@@ -1,0 +1,11 @@
+{
+  "name": "yt-hyperopt",
+  "version": "9.9.1",
+  "description": "Extensions MV3 Firefox & Chromium (Brave, Helium) — optimiseur CPU, RAM, chargement, SponsorBlock & Flash Bang Defender pour YouTube",
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "verify": "node scripts/build.mjs && node --test tests/*.test.mjs"
+  }
+}

@@ -1,0 +1,265 @@
+/* YT-HyperOpt — Native document_start CSS (Firefox 140+ & Chromium 111+) */
+
+/* 1. Flash Bang Defender */
+html[data-ytho-fb="1"] #movie_player video,
+html[data-ytho-fb="1"] #shorts-player video,
+html[data-ytho-fb="1"] .html5-video-player video,
+html[data-ytho-fb="1"] ytd-shorts video,
+html[data-ytho-fb="1"] ytd-reel-video-renderer video,
+html[data-ytho-fb="1"] ytd-reel-video-renderer-cow video,
+html[data-ytho-fb="1"] .reel-video-in-sequence-thumbnail,
+html[data-ytho-fb="1"] .ytdShortsCarouselThumbnail,
+html[data-ytho-fb="1"] #shorts-player .ytp-cued-thumbnail-overlay-image,
+html[data-ytho-fb="1"] #movie_player .ytp-cued-thumbnail-overlay-image,
+html[data-ytho-fb="1"] .html5-video-player .ytp-cued-thumbnail-overlay-image {
+  filter: brightness(var(--ytho-fb-bright, 0.55)) contrast(var(--ytho-fb-contrast, 1)) !important;
+}
+
+html[data-ytho-fb="1"][dark],
+html[data-ytho-fb="1"][dark] body,
+html[data-ytho-fb="1"][dark] ytd-app {
+  background-color: #0f0f0f !important;
+}
+
+/* 2. CSS Containment & content-visibility (cssContainment) */
+html[data-ytho-contain="1"] ytd-rich-grid-row:nth-of-type(n+3) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 340px;
+}
+html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+5),
+html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+7) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 300px;
+}
+html[data-ytho-contain="1"] ytd-rich-section-renderer:nth-of-type(n+2) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 500px;
+}
+html[data-ytho-contain="1"] yt-lockup-view-model:nth-child(n+9),
+html[data-ytho-contain="1"] ytd-horizontal-card-list-renderer:nth-child(n+3),
+html[data-ytho-contain="1"] ytm-rich-item-renderer:nth-child(n+6),
+html[data-ytho-contain="1"] ytm-video-with-context-renderer:nth-child(n+6) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 280px;
+}
+html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 120px;
+}
+html[data-ytho-contain="1"] ytd-video-renderer:nth-child(n+6),
+html[data-ytho-contain="1"] ytd-grid-video-renderer:nth-child(n+13) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 240px;
+}
+html[data-ytho-contain="1"] ytd-channel-renderer:nth-child(n+5),
+html[data-ytho-contain="1"] ytd-playlist-renderer:nth-child(n+6) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 160px;
+}
+html[data-ytho-contain="1"] ytd-shelf-renderer:nth-child(n+3) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 340px;
+}
+html[data-ytho-contain="1"] ytd-reel-shelf-renderer,
+html[data-ytho-contain="1"] grid-shelf-view-model {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 360px;
+}
+html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer #items > ytd-compact-video-renderer:nth-child(n+5),
+html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer #items > yt-lockup-view-model:nth-child(n+5),
+html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer #items > ytd-compact-playlist-renderer:nth-child(n+5),
+html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer #items > ytd-compact-radio-renderer:nth-child(n+5),
+html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer #items > ytd-compact-movie-renderer:nth-child(n+5) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 104px;
+}
+html[data-ytho-contain="1"] ytd-compact-video-renderer:nth-child(n+7) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 98px;
+}
+html[data-ytho-contain="1"] ytd-playlist-video-renderer:nth-child(n+13),
+html[data-ytho-contain="1"] ytd-comment-replies-renderer {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 80px;
+}
+html[data-ytho-contain="1"] ytd-playlist-panel-video-renderer:nth-child(n+13) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 70px;
+}
+html[data-ytho-contain="1"] ytd-comment-thread-renderer:nth-child(n+3) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 130px;
+}
+html[data-ytho-contain="1"] ytm-compact-video-renderer:nth-child(n+8) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 90px;
+}
+html[data-ytho-contain="1"] ytm-comment-thread-renderer:nth-child(n+6) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 110px;
+}
+html[data-ytho-contain="1"] ytd-transcript-segment-renderer:nth-child(n+25) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 44px;
+}
+html[data-ytho-contain="1"] ytd-macro-markers-list-item-renderer:nth-child(n+15) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 72px;
+}
+html[data-ytho-contain="1"] ytd-backstage-post-thread-renderer:nth-child(n+4) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 260px;
+}
+html[data-ytho-contain="1"] ytd-reel-item-renderer:nth-child(n+7) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 320px;
+}
+html[data-ytho-contain="1"] ytd-comments#comments,
+html[data-ytho-contain="1"] #secondary-inner,
+html[data-ytho-contain="1"] ytd-rich-grid-row,
+html[data-ytho-contain="1"] ytd-masthead,
+html[data-ytho-contain="1"] yt-live-chat-renderer,
+html[data-ytho-contain="1"] yt-live-chat-text-message-renderer,
+html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer,
+html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer,
+html[data-ytho-contain="1"] #below,
+html[data-ytho-contain="1"] #secondary,
+html[data-ytho-contain="1"] ytd-watch-metadata,
+html[data-ytho-contain="1"] ytd-item-section-renderer {
+  contain: layout style;
+}
+html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #below,
+html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #secondary,
+html[data-ytho-contain="1"] ytd-watch-grid[fullscreen] #below,
+html[data-ytho-contain="1"] ytd-watch-grid[fullscreen] #secondary {
+  content-visibility: auto;
+}
+html[data-ytho-contain="1"] ytd-page-manager > [hidden] {
+  content-visibility: hidden !important;
+}
+html[data-ytho-contain="1"] ytd-comments#comments {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 800px;
+}
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"] {
+  content-visibility: hidden !important;
+}
+
+/* 3. Instant Watch Paint (instantWatchPaint) */
+html[data-ytho-instant="1"] ytd-watch-metadata,
+html[data-ytho-instant="1"] ytd-watch-metadata #owner,
+html[data-ytho-instant="1"] ytd-watch-metadata #actions,
+html[data-ytho-instant="1"] ytd-watch-metadata #description,
+html[data-ytho-instant="1"] ytd-watch-metadata ytd-video-owner-renderer,
+html[data-ytho-instant="1"] ytd-watch-metadata ytd-text-inline-expander,
+html[data-ytho-instant="1"] ytd-watch-metadata yt-button-shape,
+html[data-ytho-instant="1"] ytd-watch-metadata .yt-spec-button-shape-next,
+html[data-ytho-instant="1"] ytd-thumbnail yt-image,
+html[data-ytho-instant="1"] ytd-thumbnail img,
+html[data-ytho-instant="1"] yt-thumbnail-view-model img,
+html[data-ytho-instant="1"] yt-core-image,
+html[data-ytho-instant="1"] yt-img-shadow,
+html[data-ytho-instant="1"] ytd-compact-video-renderer,
+html[data-ytho-instant="1"] yt-lockup-view-model,
+html[data-ytho-instant="1"] ytd-comment-thread-renderer {
+  transition-duration: 0s !important;
+}
+
+/* 4. Disable Heavy Transitions & Skeleton Animations (disableHeavyTransitions) */
+html[data-ytho-notrans="1"] #home-page-skeleton .rich-thumbnail,
+html[data-ytho-notrans="1"] #watch-page-skeleton .skeleton-bg-color,
+html[data-ytho-notrans="1"] ytd-ghost-grid-renderer .ghost-card,
+html[data-ytho-notrans="1"] ytd-ghost-grid-renderer .rich-thumbnail,
+html[data-ytho-notrans="1"] ytd-ghost-grid-renderer .skeleton-bg-color,
+html[data-ytho-notrans="1"] ytd-ghost-grid-renderer .video-details,
+html[data-ytho-notrans="1"] ytd-ghost-grid-renderer .text-shell {
+  animation: none !important;
+}
+html[data-ytho-notrans="1"] tp-yt-paper-ripple,
+html[data-ytho-notrans="1"] yt-touch-feedback-shape .yt-spec-touch-feedback-shape__fill {
+  display: none !important;
+}
+html[data-ytho-notrans="1"] #shorts-container,
+html[data-ytho-notrans="1"] ytd-shorts #shorts-container,
+html[data-ytho-notrans="1"] ytd-shorts-carousel {
+  scroll-behavior: auto !important;
+  scroll-snap-type: y mandatory;
+}
+html[data-ytho-notrans="1"] .reel-video-in-sequence-new {
+  scroll-snap-stop: always;
+}
+html[data-ytho-notrans="1"] .ytp-scrubber-button,
+html[data-ytho-notrans="1"] .ytp-scrubber-container,
+html[data-ytho-notrans="1"] .ytp-play-progress,
+html[data-ytho-notrans="1"] .ytp-load-progress,
+html[data-ytho-notrans="1"] .ytp-hover-progress,
+html[data-ytho-notrans="1"] .ytp-scrubber-pull-indicator,
+html[data-ytho-notrans="1"] .ytp-doubletap-ui-legacy,
+html[data-ytho-notrans="1"] .ytp-bezel {
+  transition-duration: 0s !important;
+}
+html[data-ytho-notrans="1"] .ytp-fullscreen-metadata,
+html[data-ytho-notrans="1"] .ytp-fullscreen-quick-actions,
+html[data-ytho-notrans="1"] .ytp-fullscreen-grid,
+html[data-ytho-notrans="1"] .ytp-playlist-menu-button,
+html[data-ytho-notrans="1"] .ytp-big-mode .ytp-title-channel,
+html[data-ytho-notrans="1"] .ytp-big-mode .ytp-title-expanded-overlay,
+html[data-ytho-notrans="1"] #full-bleed-container,
+html[data-ytho-notrans="1"] #player-full-bleed-container,
+html[data-ytho-notrans="1"] #masthead-container {
+  transition-duration: 0s !important;
+  animation-duration: 0s !important;
+}
+
+/* 5. Reduce Blur Filters (reduceBlurFilters) */
+html[data-ytho-noblur="1"] ytd-masthead #background,
+html[data-ytho-noblur="1"] #masthead-container,
+html[data-ytho-noblur="1"] #frosted-glass,
+html[data-ytho-noblur="1"] ytd-feed-filter-chip-bar-renderer #chips-wrapper,
+html[data-ytho-noblur="1"] tp-yt-iron-dropdown,
+html[data-ytho-noblur="1"] ytd-multi-page-menu-renderer,
+html[data-ytho-noblur="1"] yt-sheet-view-model,
+html[data-ytho-noblur="1"] ytd-popup-container tp-yt-paper-dialog,
+html[data-ytho-noblur="1"] .ytp-popup,
+html[data-ytho-noblur="1"] .ytp-tooltip,
+html[data-ytho-noblur="1"] .ytp-settings-menu,
+html[data-ytho-noblur="1"] .ytp-suggested-action-badge,
+html[data-ytho-noblur="1"] reel-action-bar-view-model,
+html[data-ytho-noblur="1"] ytd-reel-player-overlay-renderer .button-container,
+html[data-ytho-noblur="1"] ytd-reel-player-overlay-renderer .yt-spec-button-shape-next--overlay-dark,
+html[data-ytho-noblur="1"] ytd-shorts .yt-spec-button-shape-next--overlay,
+html[data-ytho-noblur="1"] ytd-reel-video-renderer #actions,
+html[data-ytho-noblur="1"] .ytp-fullscreen-grid-expand-button,
+html[data-ytho-noblur="1"] .ytp-fullscreen-grid-peeking .ytp-skip-ad-button {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 6. Disable Ambient Mode (disableAmbientMode) */
+html[data-ytho-noambient="1"] #cinematics,
+html[data-ytho-noambient="1"] #cinematics-container,
+html[data-ytho-noambient="1"] ytd-watch-flexy #cinematics canvas,
+html[data-ytho-noambient="1"] ytm-cinematic-container-renderer {
+  display: none !important;
+}
+html[data-ytho-noambient="1"] ytd-reel-video-renderer #cinematic-container,
+html[data-ytho-noambient="1"] ytd-reel-video-renderer-cow #cinematic-container,
+html[data-ytho-noambient="1"] ytd-shorts #cinematic-container,
+html[data-ytho-noambient="1"] .cinematic-container.ytd-reel-video-renderer,
+html[data-ytho-noambient="1"] #shorts-cinematic-container,
+html[data-ytho-noambient="1"] ytd-shorts #shorts-cinematic-container,
+html[data-ytho-noambient="1"] #cinematic-shorts-scrim,
+html[data-ytho-noambient="1"] ytd-shorts #cinematic-shorts-scrim {
+  display: none !important;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* 7. Clean Menus Account Spinner Sizing (cleanMenus) */
+html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-account"] #spinner.ytd-multi-page-menu-renderer {
+  height: var(--ytho-account-menu-h, 592px) !important;
+}
+html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-system"] #spinner.ytd-multi-page-menu-renderer {
+  height: var(--ytho-system-menu-h, 273px) !important;
+}

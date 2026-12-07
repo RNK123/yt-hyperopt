@@ -1,0 +1,115 @@
+import { findActiveOrPrimaryVideo, onSharedEvent, parseNavigableSameOriginUrl } from './dom-helpers.js';
+
+export function installSpaHeapGuard(ctx, reclaimer) {
+  const { win, doc, config, stats, natives } = ctx;
+
+  let lastNavAt = 0;
+  let navCleanupTimer = null;
+  let cachedDomCount = 0;
+  let cachedDomAt = 0;
+
+  function sampleDomCount() {
+    if (doc && typeof doc.getElementsByTagName === 'function') {
+      cachedDomCount = doc.getElementsByTagName('*').length;
+      cachedDomAt = Date.now();
+    }
+  }
+
+  function onNavFinish() {
+    const now = Date.now();
+    if (now - lastNavAt < 50) return;
+    lastNavAt = now;
+    stats.spaNavCount += 1;
+    if (navCleanupTimer !== null) {
+      natives.clearTimeout?.call(win, navCleanupTimer);
+    }
+    navCleanupTimer = natives.setTimeout.call(win, () => {
+      navCleanupTimer = null;
+      if (typeof reclaimer?.onNavigate === 'function') {
+        reclaimer.onNavigate();
+      }
+      if (typeof natives.requestIdleCallback === 'function') {
+        natives.requestIdleCallback(sampleDomCount, { timeout: 1000 });
+      } else {
+        sampleDomCount();
+      }
+    }, 1800);
+  }
+
+  onSharedEvent(win, 'yt-navigate-finish', onNavFinish, { passive: true });
+
+  function hasActiveUnsavedQueue(url) {
+    if (doc.querySelector('ytd-miniplayer[active]')) return true;
+    if (url.searchParams.get('list')?.startsWith('TLPQ')) return true;
+    const search = win.location?.search;
+    if (typeof search === 'string' && search.includes('list=TLPQ')) return true;
+    if (typeof win.location?.href === 'string' && win.location.href.includes('list=TLPQ')) {
+      try {
+        if (new URL(win.location.href).searchParams.get('list')?.startsWith('TLPQ')) return true;
+      } catch {
+        // Ignore malformed location
+      }
+    }
+    return false;
+  }
+
+  function isThresholdReached() {
+    if (config.spaNavResetThreshold > 0 && stats.spaNavCount >= config.spaNavResetThreshold) {
+      return true;
+    }
+    if (config.domNodeResetThreshold > 0) {
+      if (cachedDomAt === 0) {
+        sampleDomCount();
+      }
+      if (cachedDomCount >= config.domNodeResetThreshold) return true;
+    }
+    if (
+      config.jsHeapResetMB > 0 &&
+      win.performance?.memory?.usedJSHeapSize >= config.jsHeapResetMB * 1048576
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  doc.addEventListener(
+    'click',
+    (ev) => {
+      if (!config.enabled || !config.smartSpaHeapReset) return;
+      if (ev.defaultPrevented || ev.button !== 0) return;
+      if (ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return;
+
+      const anchor = ev.target?.closest?.('a[href]');
+      if (!anchor) return;
+      if (!isThresholdReached()) return;
+
+      const targetUrl = parseNavigableSameOriginUrl(anchor, win);
+      if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;
+
+      ev.preventDefault();
+      ev.stopImmediatePropagation?.();
+      stats.hardResetsTriggered += 1;
+      win.location.assign(targetUrl.href);
+    },
+    true
+  );
+
+  function hardReloadPreservingTime() {
+    const url = new URL(win.location.href);
+    if (url.pathname === '/watch') {
+      const video = findActiveOrPrimaryVideo(doc, win.location.href);
+      if (video && Number.isFinite(video.currentTime) && video.currentTime > 2) {
+        url.searchParams.set('t', `${Math.floor(video.currentTime)}s`);
+      }
+    }
+    stats.hardResetsTriggered += 1;
+    win.location.replace(url.href);
+  }
+
+  return {
+    hardReloadPreservingTime,
+    isResetArmed() {
+      return Boolean(config.enabled && config.smartSpaHeapReset && isThresholdReached());
+    },
+  };
+}

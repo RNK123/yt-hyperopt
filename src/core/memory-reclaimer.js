@@ -1,0 +1,451 @@
+import {
+  attachFullscreenListeners,
+  hasAnyKey,
+  isDocumentFullscreen,
+  onSharedEvent,
+  PLAYER_EXCLUDE_SELECTOR,
+  runWhenDomReady,
+  whenDocRootReady,
+} from './dom-helpers.js';
+
+export const TRANSPARENT_1X1_GIF =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+const IMG_SELECTOR =
+  'ytd-thumbnail img, yt-thumbnail-view-model img, yt-image img, yt-img-shadow img, #avatar img';
+
+export function isOffloadableImage(img) {
+  if (!img || img.tagName !== 'IMG') return false;
+  if (img.getAttribute?.('data-ytho-offloaded') === '1') return false;
+  const src = img.getAttribute('src');
+  if (!src || src.startsWith('data:') || src.startsWith('blob:')) {
+    return false;
+  }
+  const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
+  const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
+  if (w > 0 && w <= 24 && h > 0 && h <= 24) {
+    return false;
+  }
+  if (typeof img.closest === 'function' && img.closest(PLAYER_EXCLUDE_SELECTOR)) {
+    return false;
+  }
+  return true;
+}
+
+const STYLE_KEYS = new Set([
+  'enabled',
+  'cssContainment',
+  'instantWatchPaint',
+  'disableHeavyTransitions',
+  'reduceBlurFilters',
+  'disableAmbientMode',
+  'cleanMenus',
+]);
+const CSS_ATTR_FLAGS = [
+  ['data-ytho-contain', 'cssContainment'],
+  ['data-ytho-instant', 'instantWatchPaint'],
+  ['data-ytho-notrans', 'disableHeavyTransitions'],
+  ['data-ytho-noblur', 'reduceBlurFilters'],
+  ['data-ytho-noambient', 'disableAmbientMode'],
+  ['data-ytho-cleanmenus', 'cleanMenus'],
+];
+const IO_KEYS = new Set(['enabled', 'offloadOffscreenImages', 'imageOffloadMarginPx']);
+const CHAT_KEYS = new Set(['enabled', 'pruneLiveChat']);
+
+export function installMemoryReclaimer(ctx) {
+  const { win, doc, config, stats, natives } = ctx;
+
+  const savedImages = new WeakMap();
+  let observedImages = new WeakSet();
+  let lastAttrMask = -1;
+  let io = null;
+  let domObserver = null;
+  let scanScheduled = false;
+  let chatPruneTimer = null;
+  let scrollReclaimTimer = null;
+  let scrollIdleHandle = null;
+  let seekPauseUntil = 0;
+  let cachedChatItems = null;
+  let cachedChatScroller = null;
+
+  // Native MV3 content.css applies all CSS rules at document_start keyed on html[data-ytho-*="1"]
+  function syncCssAttributes() {
+    const root = doc?.documentElement;
+    if (!root) {
+      if (doc && !doc.head) {
+        whenDocRootReady(doc, win, syncCssAttributes);
+      }
+      return;
+    }
+    const enabled = Boolean(config.enabled);
+    let mask = 0;
+    if (enabled) {
+      for (let i = 0; i < CSS_ATTR_FLAGS.length; i++) {
+        if (config[CSS_ATTR_FLAGS[i][1]]) mask |= 1 << i;
+      }
+    }
+    if (mask === lastAttrMask) return;
+    lastAttrMask = mask;
+
+    for (let i = 0; i < CSS_ATTR_FLAGS.length; i++) {
+      const attr = CSS_ATTR_FLAGS[i][0];
+      if ((mask & (1 << i)) !== 0) {
+        root.setAttribute?.(attr, '1');
+      } else {
+        root.removeAttribute?.(attr);
+      }
+    }
+  }
+
+  function offloadImage(img) {
+    if (!img || img.getAttribute?.('data-ytho-offloaded') === '1') return;
+    if (!isOffloadableImage(img)) return;
+    const src = img.getAttribute('src');
+    const srcset = img.getAttribute('srcset');
+    savedImages.set(img, { src, srcset });
+    img.setAttribute('data-ytho-offloaded', '1');
+    img.setAttribute('src', TRANSPARENT_1X1_GIF);
+    if (srcset) img.removeAttribute('srcset');
+    stats.imagesOffloaded += 1;
+    stats.currentlyOffloadedImages += 1;
+  }
+
+  function restoreImage(img) {
+    const saved = savedImages.get(img);
+    if (!saved) return;
+    const currentSrc = img.getAttribute('src');
+    // Polymer recycling guard: only restore if still holding our 1x1 placeholder
+    if (currentSrc === TRANSPARENT_1X1_GIF) {
+      img.setAttribute('src', saved.src);
+      if (saved.srcset) img.setAttribute('srcset', saved.srcset);
+      stats.imagesRestored += 1;
+    }
+    savedImages.delete(img);
+    img.removeAttribute('data-ytho-offloaded');
+    if (stats.currentlyOffloadedImages > 0) {
+      stats.currentlyOffloadedImages -= 1;
+    }
+  }
+
+  function restoreAllOffloaded() {
+    if (typeof doc.querySelectorAll !== 'function') return;
+    const imgs = doc.querySelectorAll('img[data-ytho-offloaded="1"]');
+    for (let i = 0; i < imgs.length; i++) {
+      restoreImage(imgs[i]);
+    }
+    stats.currentlyOffloadedImages = 0;
+  }
+
+  function setupIntersectionObserver() {
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    observedImages = new WeakSet();
+    if (!config.enabled || !config.offloadOffscreenImages) {
+      restoreAllOffloaded();
+      return;
+    }
+    if (typeof win.IntersectionObserver !== 'function') return;
+
+    io = new win.IntersectionObserver(
+      (entries) => {
+        const inTransition = Date.now() < seekPauseUntil;
+        const fs = isDocumentFullscreen(doc);
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          if (entry.isIntersecting) {
+            restoreImage(entry.target);
+          } else if (!inTransition && !fs) {
+            offloadImage(entry.target);
+          }
+        }
+      },
+      { rootMargin: `${config.imageOffloadMarginPx}px 0px` }
+    );
+  }
+
+  function scanImages(root = doc) {
+    if (!config.enabled || !config.offloadOffscreenImages) return;
+    if (!io) setupIntersectionObserver();
+    if (!io) return;
+    if (Date.now() < seekPauseUntil) return;
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    const imgs = root.querySelectorAll(IMG_SELECTOR);
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i];
+      if (observedImages.has(img)) continue;
+      if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto') && !img.closest?.(PLAYER_EXCLUDE_SELECTOR)) {
+        img.decoding = 'async';
+      }
+      observedImages.add(img);
+      io.observe(img);
+    }
+  }
+
+  function getLiveChatItems() {
+    if (!cachedChatItems || !cachedChatItems.isConnected) {
+      cachedChatItems = doc.querySelector?.('yt-live-chat-item-list-renderer #items') || null;
+    }
+    return cachedChatItems;
+  }
+
+  function getLiveChatScroller() {
+    if (!cachedChatScroller || !cachedChatScroller.isConnected) {
+      cachedChatScroller = doc.querySelector?.('yt-live-chat-item-list-renderer #item-scroller') || null;
+    }
+    return cachedChatScroller;
+  }
+
+  function pruneLiveChat() {
+    if (!config.enabled || !config.pruneLiveChat) return;
+    if (Date.now() < seekPauseUntil) return;
+    const itemsContainer = getLiveChatItems();
+    if (!itemsContainer || !itemsContainer.children) return;
+
+    const max = config.maxLiveChatMessages;
+    if (itemsContainer.children.length <= max) return;
+
+    const scroller = getLiveChatScroller();
+    if (scroller && scroller.scrollHeight > 0) {
+      const distFromBottom =
+        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      if (distFromBottom > 120) {
+        return; // User is scrolled up reading history
+      }
+    }
+
+    while (itemsContainer.children.length > max) {
+      const first = itemsContainer.firstElementChild || itemsContainer.children[0];
+      if (!first) break;
+      first.remove();
+      stats.liveChatPruned += 1;
+    }
+  }
+
+  function scheduleChatPrune() {
+    if (chatPruneTimer !== null) return;
+    chatPruneTimer = natives.setTimeout(() => {
+      chatPruneTimer = null;
+      pruneLiveChat();
+    }, 1500);
+  }
+
+  function scheduleScan() {
+    if (scanScheduled) return;
+    scanScheduled = true;
+    const run = () => {
+      scanScheduled = false;
+      scanImages(doc);
+    };
+    if (typeof natives.requestIdleCallback === 'function') {
+      natives.requestIdleCallback(run, { timeout: 500 });
+    } else {
+      natives.setTimeout(run, 250);
+    }
+  }
+
+  function isLiveChatFrame() {
+    return Boolean(win.location?.pathname?.startsWith('/live_chat'));
+  }
+
+  function setupChatObserver(attempt = 0) {
+    if (domObserver || typeof win.MutationObserver !== 'function') return;
+    if (!isLiveChatFrame()) return;
+    const chatItems = getLiveChatItems();
+    if (!chatItems) {
+      if (attempt < 8) {
+        natives.setTimeout.call(win, () => setupChatObserver(attempt + 1), 1500);
+      }
+      return;
+    }
+
+    domObserver = new win.MutationObserver(() => {
+      if (config.pruneLiveChat) scheduleChatPrune();
+    });
+    domObserver.observe(chatItems, { childList: true });
+  }
+
+  function cleanPreviewPlayers() {
+    if (!config.enabled) return;
+    if (Date.now() < seekPauseUntil) return;
+    if (typeof doc.getElementById === 'function' && !doc.getElementById('inline-preview-player')) return;
+    const previews = doc.querySelectorAll('#inline-preview-player video');
+    for (let i = 0; i < previews.length; i++) {
+      const v = previews[i];
+      if (v.paused && !v.getAttribute('src')) continue;
+      const container = typeof v.closest === 'function' ? v.closest('#inline-preview-player') : null;
+      const isHidden =
+        !container ||
+        container.hidden ||
+        container.isConnected === false ||
+        container.getAttribute?.('hidden') !== null ||
+        container.style?.display === 'none';
+      if (isHidden) {
+        try {
+          if (typeof v.pause === 'function') v.pause();
+          v.removeAttribute('src');
+          if (typeof v.load === 'function') v.load();
+          stats.previewPlayersCleaned += 1;
+        } catch {
+          // Ignore media element errors
+        }
+      }
+    }
+  }
+
+  function purgeNow() {
+    syncCssAttributes();
+    if (config.enabled && config.offloadOffscreenImages) {
+      const hiddenPages = doc.querySelectorAll('ytd-page-manager > [hidden]');
+      for (let i = 0; i < hiddenPages.length; i++) {
+        const imgs = hiddenPages[i].querySelectorAll(IMG_SELECTOR);
+        for (let j = 0; j < imgs.length; j++) {
+          offloadImage(imgs[j]);
+        }
+      }
+      const visiblePages = doc.querySelectorAll('ytd-page-manager > :not([hidden])');
+      for (let i = 0; i < visiblePages.length; i++) {
+        const imgs = visiblePages[i].querySelectorAll('img[data-ytho-offloaded="1"]');
+        for (let j = 0; j < imgs.length; j++) {
+          if (io) {
+            io.unobserve?.(imgs[j]);
+            io.observe(imgs[j]);
+          } else {
+            restoreImage(imgs[j]);
+          }
+        }
+        scanImages(visiblePages[i]);
+      }
+      if (visiblePages.length === 0) {
+        scanImages(doc);
+      }
+      if (typeof doc.querySelectorAll === 'function') {
+        stats.currentlyOffloadedImages = doc.querySelectorAll('img[data-ytho-offloaded="1"]').length;
+      }
+    }
+    if (isLiveChatFrame()) {
+      pruneLiveChat();
+    } else {
+      cleanPreviewPlayers();
+    }
+  }
+
+  const pauseReclaim = (ms) => {
+    const until = Date.now() + ms;
+    if (until > seekPauseUntil) seekPauseUntil = until;
+  };
+  onSharedEvent(doc, 'seeking', () => { pauseReclaim(1500); }, { passive: true, capture: true });
+  onSharedEvent(doc, 'seeked', () => { seekPauseUntil = 0; }, { passive: true, capture: true });
+  attachFullscreenListeners(
+    doc,
+    config,
+    (ms) => {
+      seekPauseUntil = Date.now() + ms;
+    },
+    pauseReclaim
+  );
+  function cancelScrollReclaim() {
+    if (scrollReclaimTimer !== null) {
+      natives.clearTimeout?.call(win, scrollReclaimTimer);
+      scrollReclaimTimer = null;
+    }
+    if (scrollIdleHandle !== null) {
+      natives.cancelIdleCallback?.call(win, scrollIdleHandle);
+      scrollIdleHandle = null;
+    }
+  }
+
+  function runScrollReclaim() {
+    scrollIdleHandle = null;
+    if (!config.enabled || doc.hidden) return;
+    scanImages(doc);
+    if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) {
+      cleanPreviewPlayers();
+    }
+  }
+
+  function scheduleScrollReclaim() {
+    if (!config.enabled || doc.hidden) return;
+    if (scrollReclaimTimer !== null) {
+      natives.clearTimeout?.call(win, scrollReclaimTimer);
+      scrollReclaimTimer = null;
+    }
+    scrollReclaimTimer = natives.setTimeout.call(win, () => {
+      scrollReclaimTimer = null;
+      if (!config.enabled || doc.hidden) return;
+      if (typeof natives.requestIdleCallback === 'function') {
+        if (scrollIdleHandle !== null) {
+          natives.cancelIdleCallback?.call(win, scrollIdleHandle);
+        }
+        scrollIdleHandle = natives.requestIdleCallback(runScrollReclaim, { timeout: 1000 });
+      } else {
+        runScrollReclaim();
+      }
+    }, 1500);
+  }
+
+  onSharedEvent(doc, 'visibilitychange', () => {
+    if (doc.hidden) {
+      cancelScrollReclaim();
+      if (config.enabled) purgeNow();
+    }
+  }, { passive: true });
+
+  function onNavigate() {
+    purgeNow();
+  }
+
+  syncCssAttributes();
+  setupIntersectionObserver();
+
+  function scheduleDeferredInitialWork() {
+    natives.setTimeout.call(win, () => {
+      setupChatObserver();
+      scheduleScan();
+    }, 1500);
+  }
+
+  if (doc.readyState === 'complete') {
+    scheduleDeferredInitialWork();
+  } else {
+    win.addEventListener?.('load', scheduleDeferredInitialWork, { once: true });
+  }
+
+  let deferredReclaimStarted = false;
+  function startDeferredReclaim() {
+    if (deferredReclaimStarted) return;
+    deferredReclaimStarted = true;
+    win.addEventListener?.('scroll', scheduleScrollReclaim, { passive: true, capture: true });
+  }
+
+  runWhenDomReady(ctx, startDeferredReclaim);
+
+  return {
+    purgeNow,
+    onNavigate,
+    updateConfig(changedKeys) {
+      if (hasAnyKey(changedKeys, STYLE_KEYS)) {
+        syncCssAttributes();
+      }
+      if (hasAnyKey(changedKeys, IO_KEYS)) {
+        setupIntersectionObserver();
+        scanImages(doc);
+      }
+      if (hasAnyKey(changedKeys, CHAT_KEYS)) {
+        if (!config.enabled || !config.pruneLiveChat) {
+          if (domObserver) {
+            domObserver.disconnect();
+            domObserver = null;
+          }
+          if (chatPruneTimer !== null) {
+            natives.clearTimeout(chatPruneTimer);
+            chatPruneTimer = null;
+          }
+        } else if (isLiveChatFrame() && !domObserver) {
+          setupChatObserver(0);
+        }
+      }
+    },
+  };
+}

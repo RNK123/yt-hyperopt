@@ -1,0 +1,548 @@
+import { attachFullscreenListeners, onSharedEvent, PLAYER_EXCLUDE_SELECTOR } from './dom-helpers.js';
+
+const RIPPLE_METHODS = [
+  'uiDownAction',
+  'downAction',
+  'simulateRipple',
+  'animate',
+  'addRipple',
+];
+
+const SHORTS_CINEMATIC_METHODS = [
+  'initCinematicController',
+  'moveCinematicsToVideo',
+];
+
+const THUMB_IMAGE_METHODS = [
+  'connectedCallback',
+  'attached',
+  'onDataChanged',
+  'updateImage_',
+  'loadImage',
+  'onComponentDataChanged',
+];
+
+const THUMB_SECONDARY_SELECTOR =
+  '#secondary, ytd-watch-next-secondary-results-renderer, ytd-comments, #comments';
+
+const SHORTS_WHEEL_EXCLUDE_SELECTOR =
+  'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, ytd-comments, tp-yt-paper-dialog, ytd-popup-container, .ytp-popup, [role="dialog"], [role="menu"], input, textarea, select';
+const SHORTS_WHEEL_COOLDOWN_MS = 180;
+const SHORTS_WHEEL_PIXEL_THRESHOLD = 40;
+const SHORTS_WHEEL_ACCUM_RESET_MS = 150;
+const SHORTS_SNAP_EPSILON_PX = 4;
+
+export function installPolymerOptimizer(ctx) {
+  const { win, doc, config, stats } = ctx;
+
+  if (!win.customElements || typeof win.customElements.define !== 'function') {
+    return {};
+  }
+
+  const boundShortsScrollers = new WeakSet();
+  let feedThumbCount = 0;
+  let secondaryThumbCount = 0;
+  let fsTransitionUntil = 0;
+
+  const markFsTransition = (ms) => {
+    const until = Date.now() + ms;
+    if (until > fsTransitionUntil) fsTransitionUntil = until;
+  };
+  attachFullscreenListeners(doc, config, markFsTransition, markFsTransition);
+
+  onSharedEvent(win, 'yt-navigate-start', () => {
+    feedThumbCount = 0;
+    secondaryThumbCount = 0;
+  }, { passive: true });
+
+  // Single-pass ancestor classification: 0 = feed, 1 = secondary, 2 = excluded (player)
+  function classifyThumbContext(img, hostEl) {
+    if (img.parentElement !== undefined || hostEl.parentElement !== undefined) {
+      let el = img;
+      let seenHost = el === hostEl;
+      let sawPlayerWrapper = false;
+      let isSecondary = false;
+      while (el) {
+        if (el === hostEl) seenHost = true;
+        const id = el.id;
+        if (id) {
+          if (id === 'movie_player' || id === 'shorts-player') return 2;
+          if (id === 'secondary' || id === 'comments') isSecondary = true;
+        }
+        const tag = el.tagName;
+        if (tag === 'YTD-APP' || tag === 'BODY' || tag === 'HTML') break;
+        if (tag === 'YTD-WATCH-NEXT-SECONDARY-RESULTS-RENDERER' || tag === 'YTD-COMMENTS') {
+          isSecondary = true;
+        } else if (
+          sawPlayerWrapper &&
+          (tag === 'YTD-REEL-VIDEO-RENDERER' || tag === 'YTD-REEL-VIDEO-RENDERER-COW')
+        ) {
+          return 2;
+        }
+        const cls = el.className;
+        if (typeof cls === 'string' && cls.length > 0) {
+          if (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video')) {
+            const cl = el.classList;
+            if (cl) {
+              if (
+                cl.contains('html5-video-player') ||
+                cl.contains('ytp-tooltip-bg') ||
+                cl.contains('ytp-cued-thumbnail-overlay-image') ||
+                cl.contains('reel-video-in-sequence-new')
+              ) {
+                return 2;
+              }
+              if (cl.contains('player-wrapper')) {
+                sawPlayerWrapper = true;
+              }
+            }
+          }
+        }
+        const next = el.parentElement;
+        if (!next && !seenHost) {
+          el = hostEl;
+          seenHost = true;
+          continue;
+        }
+        el = next;
+      }
+      return isSecondary ? 1 : 0;
+    }
+    const excludeEl = typeof img.closest === 'function' ? img : hostEl;
+    if (typeof excludeEl.closest === 'function' && excludeEl.closest(PLAYER_EXCLUDE_SELECTOR)) {
+      return 2;
+    }
+    if (typeof hostEl.closest === 'function' && hostEl.closest(THUMB_SECONDARY_SELECTOR)) {
+      return 1;
+    }
+    return 0;
+  }
+
+  function applyThumbnailHints(hostEl) {
+    if (!config.enabled || !hostEl) return false;
+    if (hostEl.__ythoImgHinted) return true;
+    if (hostEl.isConnected === false) return false;
+
+    let img;
+    if (hostEl.tagName === 'IMG') {
+      img = hostEl;
+    } else {
+      img = hostEl.img || hostEl.__ythoImgEl || null;
+      if (!img) {
+        const firstChild = hostEl.firstElementChild;
+        if (firstChild && firstChild.tagName === 'IMG') {
+          img = firstChild;
+        } else {
+          img = hostEl.querySelector?.('img') || null;
+        }
+        if (img) hostEl.__ythoImgEl = img;
+      }
+    }
+    if (!img) return false;
+    if (img.__ythoImgHinted) {
+      hostEl.__ythoImgHinted = true;
+      return true;
+    }
+
+    const ctxKind = classifyThumbContext(img, hostEl);
+    img.__ythoImgHinted = true;
+    hostEl.__ythoImgHinted = true;
+    if (ctxKind === 2) return true;
+
+    if (!img.complete && (!img.decoding || img.decoding === 'auto')) {
+      img.decoding = 'async';
+      img.setAttribute?.('decoding', 'async');
+    }
+
+    if (ctxKind === 1) {
+      const idx = secondaryThumbCount++;
+      if (idx >= 6 && !img.complete) {
+        if (!img.loading || img.loading === 'auto') {
+          img.loading = 'lazy';
+          img.setAttribute?.('loading', 'lazy');
+        }
+        img.fetchPriority = 'low';
+        img.setAttribute?.('fetchpriority', 'low');
+      }
+    } else {
+      const idx = feedThumbCount++;
+      if (idx < 4) {
+        img.fetchPriority = 'high';
+        img.setAttribute?.('fetchpriority', 'high');
+      } else if (idx >= 8 && !img.complete) {
+        if (!img.loading || img.loading === 'auto') {
+          img.loading = 'lazy';
+          img.setAttribute?.('loading', 'lazy');
+        }
+        img.fetchPriority = 'low';
+        img.setAttribute?.('fetchpriority', 'low');
+      }
+    }
+    return true;
+  }
+
+  function applyImageMethods(target) {
+    for (let i = 0; i < THUMB_IMAGE_METHODS.length; i++) {
+      wrapMethod(target, THUMB_IMAGE_METHODS[i], (orig) => function hyperThumbHint() {
+        if (this && this.__ythoImgHinted) return orig.apply(this, arguments);
+        const hinted = applyThumbnailHints(this);
+        const res = orig.apply(this, arguments);
+        if (!hinted) applyThumbnailHints(this);
+        return res;
+      });
+    }
+  }
+
+  function markPatched(proto) {
+    if (!proto || proto.__ytHyperOptPatched) return false;
+    try {
+      Object.defineProperty(proto, '__ytHyperOptPatched', { value: true, configurable: true });
+    } catch {
+      // Ignore frozen prototype
+    }
+    return true;
+  }
+
+  function wrapMethod(target, method, buildWrapper) {
+    if (!target || typeof target !== 'object') return;
+    const orig = target[method];
+    if (typeof orig !== 'function' || orig.__ytHyperOptWrapped) return;
+    const wrapped = buildWrapper(orig);
+    try {
+      Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true });
+    } catch {
+      // Ignore
+    }
+    try {
+      target[method] = wrapped;
+    } catch {
+      // Ignore frozen prototype
+    }
+  }
+
+  // Polymer.legacyOptimizations=true (watch.html) defers copying methods from ctor.generatedFrom onto ctor.prototype until _registered() runs on first instantiation.
+  function patchPolymerTarget(ctor, applyToTarget) {
+    const proto = ctor?.prototype;
+    if (!markPatched(proto)) return;
+    if (ctor.generatedFrom && typeof ctor.generatedFrom === 'object') {
+      applyToTarget(ctor.generatedFrom);
+    }
+    applyToTarget(proto);
+    if (typeof proto._registered === 'function') {
+      wrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
+        const res = origRegistered.apply(this, arguments);
+        applyToTarget(proto);
+        return res;
+      });
+    }
+  }
+
+  function applyRippleMethods(target) {
+    for (let i = 0; i < RIPPLE_METHODS.length; i++) {
+      wrapMethod(target, RIPPLE_METHODS[i], (orig) => function hyperRippleNoop() {
+        if (config.enabled && config.disableRipples) {
+          stats.ripplesNeutralized += 1;
+          return undefined;
+        }
+        return orig.apply(this, arguments);
+      });
+    }
+  }
+
+  function wrapShortsScrollThrottle(instance) {
+    wrapMethod(instance?.scrollToVideoThrottle, 'fire', (origFire) => function hyperInstantShortsScroll(index, behavior) {
+      if (
+        config.enabled &&
+        config.disableHeavyTransitions &&
+        (behavior === undefined || behavior === 'smooth')
+      ) {
+        return origFire.call(this, index, 'instant');
+      }
+      return origFire.apply(this, arguments);
+    });
+  }
+
+  function hasScrollableAncestor(node, boundary) {
+    let el = node && node.nodeType === 3 ? node.parentElement : node;
+    while (el && el !== boundary) {
+      if (el.tagName === 'YTD-SHORTS-CAROUSEL') return false;
+      if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {
+        const oy = win.getComputedStyle?.(el)?.overflowY;
+        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  }
+
+  function getShortsSlideEl(shortsEl, index) {
+    if (typeof shortsEl?.getActiveReelVideo === 'function') {
+      const active = shortsEl.getActiveReelVideo(index);
+      if (active) return active;
+    }
+    return shortsEl?.querySelector?.(`.reel-video-in-sequence-new[id="${index}"]`) || null;
+  }
+
+  function computeSnapTop(scroller, slideEl) {
+    if (
+      typeof scroller?.getBoundingClientRect === 'function' &&
+      typeof slideEl?.getBoundingClientRect === 'function'
+    ) {
+      const sr = scroller.getBoundingClientRect();
+      const tr = slideEl.getBoundingClientRect();
+      if (sr.height > 0) {
+        const centerOffset = tr.height > 0 && tr.height < sr.height ? (sr.height - tr.height) / 2 : 0;
+        return Math.max(0, Math.round((scroller.scrollTop || 0) + (tr.top - sr.top) - centerOffset));
+      }
+    }
+    return null;
+  }
+
+  function snapScrollerToSlide(scroller, slideEl, onlyIfMisaligned = false) {
+    if (!scroller || !slideEl) return false;
+    const nextTop = computeSnapTop(scroller, slideEl);
+    if (nextTop !== null) {
+      if (onlyIfMisaligned && Math.abs(nextTop - (scroller.scrollTop || 0)) <= SHORTS_SNAP_EPSILON_PX) {
+        return false;
+      }
+      if (typeof scroller.scrollTo === 'function') {
+        scroller.scrollTo({ top: nextTop, behavior: 'instant' });
+      } else {
+        scroller.scrollTop = nextTop;
+      }
+      return true;
+    }
+    if (!onlyIfMisaligned && typeof slideEl.scrollIntoView === 'function') {
+      slideEl.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+      return true;
+    }
+    return false;
+  }
+
+  function findNearestShortsSlide(shortsEl, scroller) {
+    if (typeof scroller?.getBoundingClientRect !== 'function') return null;
+    const slides = shortsEl?.querySelectorAll?.('.reel-video-in-sequence-new');
+    if (!slides || slides.length === 0) return null;
+    const sr = scroller.getBoundingClientRect();
+    if (sr.height <= 0) return null;
+    const mid = sr.top + sr.height / 2;
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < slides.length; i++) {
+      const tr = slides[i].getBoundingClientRect();
+      if (tr.height <= 0) continue;
+      const dist = Math.abs(tr.top + tr.height / 2 - mid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = slides[i];
+      }
+    }
+    return best;
+  }
+
+  function attachShortsWheelSnap(shortsEl) {
+    const scroller =
+      shortsEl?.shortsContainer ||
+      shortsEl?.pageScrollElement ||
+      shortsEl?.querySelector?.('#shorts-container');
+    if (!scroller || typeof scroller.addEventListener !== 'function' || boundShortsScrollers.has(scroller)) {
+      return;
+    }
+    boundShortsScrollers.add(scroller);
+
+    let lastJumpAt = 0;
+    let wheelAccum = 0;
+    let lastDeltaAt = 0;
+
+    scroller.addEventListener(
+      'wheel',
+      (ev) => {
+        if (!config.enabled || !config.disableHeavyTransitions) return;
+        if (!ev || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+        const dy = Number(ev.deltaY) || 0;
+        const dx = Number(ev.deltaX) || 0;
+        if (dy === 0 || Math.abs(dx) > Math.abs(dy)) return;
+
+        const rawTarget = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
+        if (rawTarget && typeof rawTarget.closest === 'function' && rawTarget.closest(SHORTS_WHEEL_EXCLUDE_SELECTOR)) {
+          return;
+        }
+        if (rawTarget && hasScrollableAncestor(rawTarget, scroller)) return;
+
+        const now = Date.now();
+        if (now - lastJumpAt < SHORTS_WHEEL_COOLDOWN_MS) {
+          ev.preventDefault?.();
+          return;
+        }
+
+        let effectiveDelta;
+        if ((ev.deltaMode || 0) === 0 && Math.abs(dy) < SHORTS_WHEEL_PIXEL_THRESHOLD) {
+          if (
+            now - lastDeltaAt > SHORTS_WHEEL_ACCUM_RESET_MS ||
+            (wheelAccum > 0 && dy < 0) ||
+            (wheelAccum < 0 && dy > 0)
+          ) {
+            wheelAccum = 0;
+          }
+          wheelAccum += dy;
+          lastDeltaAt = now;
+          if (Math.abs(wheelAccum) < SHORTS_WHEEL_PIXEL_THRESHOLD) {
+            ev.preventDefault?.();
+            return;
+          }
+          effectiveDelta = wheelAccum;
+          wheelAccum = 0;
+        } else {
+          wheelAccum = 0;
+          lastDeltaAt = now;
+          effectiveDelta = dy;
+        }
+
+        const dir = effectiveDelta > 0 ? 1 : -1;
+        const baseIndex = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
+        const nextIndex = baseIndex + dir;
+
+        if (shortsEl.cowCarousel && typeof shortsEl.carouselScrollToIndex === 'function') {
+          if (typeof shortsEl.getShortAtIndex === 'function' && !shortsEl.getShortAtIndex(nextIndex)) {
+            if (dir < 0) {
+              ev.preventDefault?.();
+              shortsEl.carouselScrollToIndex(baseIndex, 'instant');
+            }
+            return;
+          }
+          ev.preventDefault?.();
+          lastJumpAt = now;
+          shortsEl.carouselScrollToIndex(nextIndex, 'instant');
+          return;
+        }
+
+        const targetSlide = getShortsSlideEl(shortsEl, nextIndex);
+        if (!targetSlide) {
+          if (dir < 0) {
+            ev.preventDefault?.();
+            const curSlide = getShortsSlideEl(shortsEl, baseIndex);
+            if (curSlide) snapScrollerToSlide(scroller, curSlide, true);
+          }
+          return;
+        }
+
+        ev.preventDefault?.();
+        lastJumpAt = now;
+        snapScrollerToSlide(scroller, targetSlide, false);
+      },
+      { passive: false }
+    );
+
+    scroller.addEventListener(
+      'scrollend',
+      () => {
+        if (!config.enabled || !config.disableHeavyTransitions || shortsEl.cowCarousel) return;
+        if (Date.now() < fsTransitionUntil || shortsEl.shouldUpdateItemHeight) return;
+        const nearest = findNearestShortsSlide(shortsEl, scroller);
+        if (nearest) snapScrollerToSlide(scroller, nearest, true);
+      },
+      { passive: true }
+    );
+  }
+
+  // Stop ytd-shorts from allocating YDZ/EEZ dual ambient <canvas> + 15fps blur loop AND force instant Shorts transitions on both <div class="reel-video-in-sequence-new"> and cowCarousel
+  function applyShortsMethods(target) {
+    for (let i = 0; i < SHORTS_CINEMATIC_METHODS.length; i++) {
+      wrapMethod(target, SHORTS_CINEMATIC_METHODS[i], (orig) => function hyperShortsNoAmbient() {
+        if (config.enabled && config.disableAmbientMode) {
+          return undefined;
+        }
+        return orig.apply(this, arguments);
+      });
+    }
+    wrapMethod(target, 'created', (origCreated) => function hyperShortsCreated() {
+      const res = origCreated.apply(this, arguments);
+      wrapShortsScrollThrottle(this);
+      return res;
+    });
+    wrapMethod(target, 'attached', (origAttached) => function hyperShortsAttached() {
+      const res = origAttached.apply(this, arguments);
+      attachShortsWheelSnap(this);
+      return res;
+    });
+  }
+
+  function rewriteSmoothScrollMethod(ctor, method) {
+    const proto = ctor?.prototype;
+    if (!markPatched(proto)) return;
+    wrapMethod(proto, method, (orig) => function hyperInstantScroll(arg) {
+      if (
+        config.enabled &&
+        config.disableHeavyTransitions &&
+        arg &&
+        typeof arg === 'object' &&
+        arg.behavior === 'smooth'
+      ) {
+        return orig.call(this, { ...arg, behavior: 'instant' });
+      }
+      return orig.apply(this, arguments);
+    });
+  }
+
+  const pendingTags = Object.create(null);
+  pendingTags['tp-yt-paper-ripple'] = (ctor) => patchPolymerTarget(ctor, applyRippleMethods);
+  pendingTags['ytd-shorts'] = (ctor) => patchPolymerTarget(ctor, applyShortsMethods);
+  pendingTags['ytd-reel-video-renderer'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView');
+  pendingTags['ytd-shorts-carousel'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo');
+  pendingTags['yt-image'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
+  pendingTags['yt-thumbnail-view-model'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
+  let pendingCount = 6;
+
+  const ce = win.customElements;
+  if (typeof ce.get === 'function') {
+    const keys = Object.keys(pendingTags);
+    for (let i = 0; i < keys.length; i++) {
+      const tag = keys[i];
+      const existing = ce.get(tag);
+      if (existing) {
+        pendingTags[tag](existing);
+        delete pendingTags[tag];
+        pendingCount -= 1;
+      }
+    }
+    const mountedShorts = doc?.querySelector?.('ytd-shorts');
+    if (mountedShorts) {
+      wrapShortsScrollThrottle(mountedShorts);
+      attachShortsWheelSnap(mountedShorts);
+    }
+  }
+
+  if (pendingCount > 0) {
+    const rawDefine = ce.define;
+    const hadOwnDefine = Object.prototype.hasOwnProperty.call(ce, 'define');
+
+    function hyperDefine(name, ctor, options) {
+      const patch = pendingTags[name];
+      if (patch !== undefined) {
+        patch(ctor);
+        delete pendingTags[name];
+        if (--pendingCount === 0 && ce.define === hyperDefine) {
+          try {
+            if (hadOwnDefine) {
+              ce.define = rawDefine;
+            } else {
+              delete ce.define;
+              if (ce.define !== rawDefine) {
+                ce.define = rawDefine;
+              }
+            }
+          } catch {
+            // Ignore read-only define property
+          }
+        }
+      }
+      return options !== undefined
+        ? rawDefine.call(ce, name, ctor, options)
+        : rawDefine.call(ce, name, ctor);
+    }
+
+    ce.define = hyperDefine;
+  }
+
+  return {};
+}
