@@ -28,7 +28,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
     if (!natives?.fetch || !url || cacheWarmedAssets.has(url)) return;
     if (!config.enabled || !config.cdnPreconnect) return;
     if (win.navigator?.connection?.saveData === true) return;
-    if (doc?.visibilityState === 'hidden') return;
+    if (doc?.hidden === true) return;
     if (!win.location?.origin || !win.location.origin.startsWith('http')) return;
     cacheWarmedAssets.add(url);
     try {
@@ -464,6 +464,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
     onAssetsDiscovered: onPlayerAssetsDiscovered,
     scheduleAssets: schedulePlayerWarmup,
     warmMedia: warmInitialMediaOrigin,
+    warmMediaFromResp: warmMediaOriginFromResp,
     warmMediaIfChanged: warmInitialMediaIfChanged,
     hookPr: hookInitialPlayerResponseForWarmup,
     hookData: hookInitialDataForTrimming,

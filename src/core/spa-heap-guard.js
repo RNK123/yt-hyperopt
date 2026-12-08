@@ -23,6 +23,19 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (navCleanupTimer !== null) {
       natives.clearTimeout?.call(win, navCleanupTimer);
     }
+    const runIdleCleanup = () => {
+      if (typeof reclaimer?.onNavigate === 'function') {
+        reclaimer.onNavigate();
+      }
+      sampleDomCount();
+    };
+    const scheduleIdleCleanup = () => {
+      if (typeof natives.requestIdleCallback === 'function') {
+        natives.requestIdleCallback(runIdleCleanup, { timeout: 1000 });
+      } else {
+        runIdleCleanup();
+      }
+    };
     const runCleanup = () => {
       navCleanupTimer = null;
       if (win.location?.pathname === '/watch') {
@@ -30,26 +43,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
         if (activeVideo && activeVideo.readyState < 2 && !activeVideo.paused) {
           navCleanupTimer = natives.setTimeout.call(win, () => {
             navCleanupTimer = null;
-            if (typeof reclaimer?.onNavigate === 'function') {
-              reclaimer.onNavigate();
-            }
-            if (typeof natives.requestIdleCallback === 'function') {
-              natives.requestIdleCallback(sampleDomCount, { timeout: 1000 });
-            } else {
-              sampleDomCount();
-            }
+            scheduleIdleCleanup();
           }, 1200);
           return;
         }
       }
-      if (typeof reclaimer?.onNavigate === 'function') {
-        reclaimer.onNavigate();
-      }
-      if (typeof natives.requestIdleCallback === 'function') {
-        natives.requestIdleCallback(sampleDomCount, { timeout: 1000 });
-      } else {
-        sampleDomCount();
-      }
+      scheduleIdleCleanup();
     };
     navCleanupTimer = natives.setTimeout.call(win, runCleanup, 1800);
   }
@@ -77,6 +76,10 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       }
     }
     return false;
+  }
+
+  if (typeof natives.requestIdleCallback === 'function') {
+    natives.requestIdleCallback(sampleDomCount, { timeout: 2000 });
   }
 
   function isThresholdReached() {

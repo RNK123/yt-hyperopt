@@ -34,7 +34,7 @@ const CDN_ORIGINS = [
   { origin: 'https://fonts.googleapis.com', anonymous: false },
 ];
 const DYNAMIC_PRECONNECT_TTL_MS = 30_000;
-const MAX_PRECONNECT_ENTRIES = 19;
+const MAX_PRECONNECT_ENTRIES = 10;
 
 function isEndpointTerminator(str, idx) {
   if (idx >= str.length) return true;
@@ -130,7 +130,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   function warmMediaTransport(origin) {
     if (!natives?.fetch || !origin || !origin.startsWith('https://')) return;
     if (win.navigator?.connection?.saveData === true) return;
-    if (doc?.visibilityState === 'hidden') return;
+    if (doc?.hidden === true) return;
     let host = '';
     try {
       host = new URL(origin).hostname;
@@ -238,13 +238,12 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
         for (let i = 0; i < entries.length; i++) {
           const name = entries[i] && entries[i].name;
           if (!name || !name.includes('googlevideo.com') || name.includes('/generate_204')) continue;
-          try {
-            const u = new URL(name);
-            if (!isGooglevideoHost(u.hostname)) continue;
-            attachPreconnect(u.origin, true, true, false);
-          } catch {
-            // Ignore malformed URL
-          }
+          if (!name.startsWith('https://')) continue;
+          const slash = name.indexOf('/', 8);
+          const origin = slash !== -1 ? name.slice(0, slash) : name;
+          const host = origin.slice(8).split(':', 1)[0];
+          if (!isGooglevideoHost(host)) continue;
+          attachPreconnect(origin, true, true, false);
         }
       });
       po.observe({ type: 'resource', buffered: true });
@@ -670,7 +669,19 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       }, { once: true, passive: true });
     }
     onSharedEvent(win, 'yt-navigate-start', warmups.resetGrid, { passive: true });
-    onSharedEvent(win, 'yt-page-data-fetched', warmups.warmMedia, { passive: true });
+    onSharedEvent(
+      win,
+      'yt-page-data-fetched',
+      (ev) => {
+        const spaPr = ev?.detail?.pageData?.playerResponse;
+        if (spaPr && typeof spaPr === 'object') {
+          warmups.warmMediaFromResp(spaPr);
+        } else {
+          warmups.warmMedia();
+        }
+      },
+      { passive: true }
+    );
     onSharedEvent(win, 'yt-navigate-finish', () => {
       if (typeof natives.requestIdleCallback === 'function') {
         natives.requestIdleCallback(warmups.warmAssets, { timeout: 2000 });

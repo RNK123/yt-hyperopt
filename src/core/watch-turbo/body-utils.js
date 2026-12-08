@@ -1,5 +1,10 @@
 import { isJsonContentType, isNonNavigableRawHref } from '../dom-helpers.js';
-import { FASTCLICK_BLOCK_SELECTOR } from './constants.js';
+import {
+  FASTCLICK_BLOCK_SELECTOR,
+  GET_WATCH_CACHE_TTL_MS,
+  MAX_GET_WATCH_CACHE_ENTRIES,
+  MAX_GET_WATCH_TOTAL_CACHE_BYTES,
+} from './constants.js';
 
 export function isHistoryMutationEndpoint(ep) {
   const c0 = ep.charCodeAt(0);
@@ -37,7 +42,7 @@ export function findMatchingKey(map, keys, freshOnly = false, now = Date.now()) 
   return null;
 }
 
-export function getWatchLookupKeys(target) {
+export function getWatchLookupKeys(target, hintStartTimeSecs = null) {
   const vid = target.videoId;
   const pl = target.playlistId;
   const idx = target.playlistIndex;
@@ -45,8 +50,9 @@ export function getWatchLookupKeys(target) {
   const keys = [getWatchCacheKey(vid, pl, idx, t)];
   const hasIdx = idx !== null && idx !== undefined;
   if (hasIdx) {
-    // URL ?index=N is 1-based while watchNextRequest.playlistIndex is 0-based
+    // URL ?index=N is 1-based while watchNextRequest/ep.index is 0-based (check both +1 and -1)
     keys.push(getWatchCacheKey(vid, pl, idx + 1, t));
+    if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, t));
     keys.push(getWatchCacheKey(vid, pl, null, t));
   }
   if (t) {
@@ -54,10 +60,55 @@ export function getWatchLookupKeys(target) {
     keys.push(getWatchCacheKey(vid, pl, idx, null));
     if (hasIdx) {
       keys.push(getWatchCacheKey(vid, pl, idx + 1, null));
+      if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, null));
       keys.push(getWatchCacheKey(vid, pl, null, null));
+    }
+  } else if (hintStartTimeSecs && Number.isFinite(hintStartTimeSecs) && hintStartTimeSecs > 0) {
+    // Clicked anchor had ?t=Ns / ep.startTimeSeconds (cached under t=hint) while get_watch body omitted startTimeSecs
+    keys.push(getWatchCacheKey(vid, pl, idx, hintStartTimeSecs));
+    if (hasIdx) {
+      keys.push(getWatchCacheKey(vid, pl, idx + 1, hintStartTimeSecs));
+      if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, hintStartTimeSecs));
+      keys.push(getWatchCacheKey(vid, pl, null, hintStartTimeSecs));
     }
   }
   return keys;
+}
+
+export function storeBoundedGetWatch(
+  map,
+  key,
+  rec,
+  maxEntries = MAX_GET_WATCH_CACHE_ENTRIES,
+  maxTotalBytes = MAX_GET_WATCH_TOTAL_CACHE_BYTES
+) {
+  if (map.has(key)) map.delete(key);
+  const recBytes = rec?.bytes?.byteLength || 0;
+  let totalBytes = recBytes;
+  const now = Date.now();
+  for (const [k, existing] of map.entries()) {
+    if (!existing || existing.expiresAt <= now) {
+      map.delete(k);
+    } else {
+      totalBytes += existing.bytes?.byteLength || 0;
+    }
+  }
+  while (map.size >= maxEntries || (map.size > 0 && totalBytes > maxTotalBytes)) {
+    const oldestKey = map.keys().next().value;
+    const oldest = map.get(oldestKey);
+    totalBytes -= oldest?.bytes?.byteLength || 0;
+    map.delete(oldestKey);
+  }
+  map.set(key, rec);
+}
+
+export function hasAnyKeyForVideoId(map, videoId) {
+  if (!map || map.size === 0 || !videoId) return false;
+  const prefix = `gw:${videoId}:`;
+  for (const k of map.keys()) {
+    if (typeof k === 'string' && k.startsWith(prefix)) return true;
+  }
+  return false;
 }
 
 export function findPresentKey(map, exactKey, fallbackKey) {
@@ -92,16 +143,24 @@ export function cancelReader(reader) {
   reader.cancel().catch(() => {});
 }
 
-export function makeGetWatchRecord(bytes, statusText, contentType, commentsToken, googlevideoOrigins) {
+export function makeGetWatchRecord(
+  bytes,
+  statusText,
+  contentType,
+  commentsToken,
+  googlevideoOrigins,
+  shieldPatched = false
+) {
   return {
     bytes,
     status: 200,
     statusText,
     contentType,
-    expiresAt: Date.now() + 45_000,
+    expiresAt: Date.now() + GET_WATCH_CACHE_TTL_MS,
     commentsToken,
     googlevideoOrigin: googlevideoOrigins[0] || null,
     googlevideoOrigins,
+    shieldPatched: Boolean(shieldPatched),
   };
 }
 

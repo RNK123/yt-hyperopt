@@ -9,10 +9,31 @@ export function createIdleSchedulerBoost(ctx) {
   let sliceScheduled = false;
   let idleWrapped = false;
   let flushTrigger = null;
+  let navVideoReady = true;
+  let navStartedAt = 0;
 
   function activateBoost(ms = 2500) {
     const until = Date.now() + ms;
     if (until > boostUntil) boostUntil = until;
+  }
+
+  function markNavStart() {
+    navVideoReady = false;
+    navStartedAt = Date.now();
+  }
+
+  function markNavPlaying() {
+    navVideoReady = true;
+  }
+
+  function isVideoLoading() {
+    if (navVideoReady || navStartedAt === 0) return false;
+    if (Date.now() - navStartedAt >= 1800) {
+      navVideoReady = true;
+      return false;
+    }
+    const activeVideo = ctx.doc?.querySelector?.('#movie_player video');
+    return Boolean(activeVideo);
   }
 
   function flushIdleSlice() {
@@ -112,7 +133,9 @@ export function createIdleSchedulerBoost(ctx) {
           win.location?.pathname === '/watch'
         ) {
           const activeVideo = ctx.doc?.querySelector?.('#movie_player video');
-          if (!activeVideo || activeVideo.readyState >= 2 || activeVideo.paused) {
+          const videoReady =
+            !isVideoLoading() && (!activeVideo || activeVideo.readyState >= 2 || activeVideo.paused);
+          if (videoReady) {
             stats.schedulerJobsPromoted += 1;
             return origAddJob.call(this, fn, 3, 30);
           }
@@ -126,5 +149,8 @@ export function createIdleSchedulerBoost(ctx) {
     boost: activateBoost,
     ensure: ensureIdleWrapper,
     wrapYt: tryWrapYtScheduler,
+    markNavStart,
+    markNavPlaying,
+    isVideoLoading,
   };
 }

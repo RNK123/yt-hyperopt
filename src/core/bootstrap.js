@@ -30,6 +30,7 @@ const YTCFG_KEYS = new Set([
   'reduceBlurFilters',
   'trimWatchPayload',
   'warpHydrationBoost',
+  'warpWatchPrefetch',
   'elementPoolCap',
   'maxInlinePreviewPlayers',
 ]);
@@ -137,6 +138,7 @@ export function bootHyperOpt(win = globalThis) {
     onWarmPlayerAssets: null,
     onWatchNextParsed: null,
     patchPlaybackPayload: null,
+    onShieldPrefetchClaimed: null,
     onXhrSend: null,
     onXhrHeader: null,
     isWatchNavActive: null,
@@ -164,6 +166,7 @@ export function bootHyperOpt(win = globalThis) {
     ytcfgHandle = installYtcfgPatcher(ctx);
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
+    ctx.onShieldPrefetchClaimed = (videoId) => playerShieldHandle.markPrefetchClaimed(videoId);
     ctx.onXhrSend = (urlStr, body) => playerShieldHandle.handleXhrSend(urlStr, body);
     installPolymerOptimizer(ctx);
     watchTurboHandle = installWatchTurbo(ctx);

@@ -1,6 +1,6 @@
 import { extractCommentsTokenFromData } from '../payload-trimmer.js';
 import { extractCurrentVideoId, setBounded } from '../dom-helpers.js';
-import { MAX_GET_WATCH_SCAN_BYTES } from './constants.js';
+import { MAX_GET_WATCH_SCAN_BYTES, STARTUP_CLONE_SCAN_BYTES } from './constants.js';
 import {
   extractCommentsContinuation,
   extractGooglevideoOrigins,
@@ -389,13 +389,21 @@ export function createCommentsAndScanner(ctx, rt) {
     };
   }
 
+  function deferCommentsUntilPlay(vid, token) {
+    if (!config.enabled || !config.warpCommentsPrefetch || !vid || !token) return false;
+    if (isLinkedCommentForTarget(vid) || isCommentTokenKnown(token)) return false;
+    pendingWatchComments = { vid, token, awaitingPlay: true, priority: 'low' };
+    return true;
+  }
+
   function tapGetWatchClone(res, targetVideoId = null) {
     if (!res || typeof res.clone !== 'function') return;
     const startWatchGen = rt.wGen;
     const startComGen = rt.cGen;
+    const startupLoading = Boolean(rt.isVideoLoading?.());
     const canComment = () =>
       rt.cGen === startComGen && canPrefetchCommentsForNav(targetVideoId);
-    const wantComments = canComment();
+    const wantComments = !startupLoading && canComment();
     if (!ctx.onPreconnectOrigin && !wantComments) return;
     if (
       res.body &&
@@ -412,6 +420,7 @@ export function createCommentsAndScanner(ctx, rt) {
     }
     if (cloned?.body && typeof cloned.body.getReader === 'function') {
       const reader = cloned.body.getReader();
+      const maxScan = startupLoading ? STARTUP_CLONE_SCAN_BYTES : MAX_GET_WATCH_SCAN_BYTES;
       const scanner = createGetWatchScanner(
         ctx.onPreconnectOrigin
           ? (origin) => {
@@ -420,10 +429,15 @@ export function createCommentsAndScanner(ctx, rt) {
           : null,
         (token) => {
           if (canComment()) {
-            prefetchComments(token, { priority: 'low' });
+            if (rt.isVideoLoading?.()) {
+              deferCommentsUntilPlay(targetVideoId, token);
+            } else {
+              prefetchComments(token, { priority: 'low' });
+            }
           }
         },
-        wantComments ? canComment : false
+        wantComments ? canComment : false,
+        maxScan
       );
       if (scanner.isDone()) {
         cancelReader(reader);
@@ -474,6 +488,7 @@ export function createCommentsAndScanner(ctx, rt) {
   return {
     prewarm: prewarmImages,
     prefetch: prefetchComments,
+    defer: deferCommentsUntilPlay,
     isLcFor: isLinkedCommentForTarget,
     canFor: canPrefetchCommentsForNav,
     handleInit: handleInitialCommentsToken,

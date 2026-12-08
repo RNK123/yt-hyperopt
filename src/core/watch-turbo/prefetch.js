@@ -26,6 +26,7 @@ import {
   isJsonResponse,
   makeGetWatchRecord,
   makeTextRecord,
+  storeBoundedGetWatch,
   toUint8Array,
 } from './body-utils.js';
 
@@ -38,7 +39,8 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     if (!client || typeof client !== 'object') return baseCtx;
     const rawGraft = client.mainAppWebInfo?.graftUrl;
     const badGraft = typeof rawGraft === 'string' && rawGraft.includes('/shorts/');
-    const badScreen = client.clientScreen === 'SHORTS' || client.clientScreen === 'CHANNEL';
+    const cs = client.clientScreen;
+    const badScreen = cs === 'SHORTS' || cs === 'CHANNEL' || cs === 'BROWSE' || cs === 'SEARCH';
     if (!badGraft && !badScreen) return baseCtx;
     const nextClient = { ...client };
     if (badScreen) nextClient.clientScreen = 'WATCH';
@@ -178,9 +180,9 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     return langs;
   }
 
-  function prefetchGetWatch(target, { urgent = false } = {}) {
-    if (!config.enabled || !config.warpWatchPrefetch || !target) return;
-    if (target.videoId === extractCurrentVideoId(win.location?.href)) return;
+  function prefetchGetWatch(target, { urgent = false, priority = null, lowPriority = false } = {}) {
+    if (!config.enabled || !config.warpWatchPrefetch || !target) return false;
+    if (target.videoId === extractCurrentVideoId(win.location?.href)) return false;
 
     const lookupKeys = getWatchLookupKeys(target);
     const key = lookupKeys[0];
@@ -195,22 +197,32 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
           ctx.onPreconnectOrigin?.(cachedRec.googlevideoOrigin);
         }
       }
-      return;
+      return true;
     }
     const existingInFlight = findMatchingKey(rt.gwF, lookupKeys, false);
     if (existingInFlight) {
-      if (urgent) rt.abortHover(existingInFlight, { includeUrgent: true });
-      return;
+      if (urgent) {
+        const ex = rt.gwF.get(existingInFlight);
+        if (ex) {
+          ex.urgent = true;
+          ex.lowPriority = false;
+        }
+        rt.abortHover(existingInFlight, { includeUrgent: true });
+      }
+      return true;
     }
 
     if (urgent) {
       rt.abortHover(lookupKeys, { includeUrgent: true });
+    } else if (lowPriority) {
+      // Idle sidebar prefetch never preempts or competes with active hover/urgent streams
+      if (rt.gwF.size >= 1) return false;
     } else if (rt.gwF.size >= 1) {
       // Avoid piling up multiple concurrent megabyte hover streams when sweeping across thumbnails
       rt.abortHover(lookupKeys, { includeUrgent: false });
     }
 
-    if (!rt.canStart(3, urgent)) return;
+    if (!rt.canStart(lowPriority ? 1 : 3, urgent)) return false;
 
     const startGen = rt.wGen;
 
@@ -287,10 +299,13 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     const watchPayload = ctx.patchPlaybackPayload
       ? ctx.patchPlaybackPayload(rawWatchPayload, { speculative: true })
       : rawWatchPayload;
+    const shieldPatched = watchPayload !== rawWatchPayload;
+    entry.shieldPatched = shieldPatched;
+    entry.lowPriority = lowPriority;
     const fetchOpts = {
       method: 'POST',
       credentials: 'include',
-      priority: 'high',
+      priority: priority || (lowPriority ? 'low' : 'high'),
       headers: rt.authHdr(),
       body: JSON.stringify(watchPayload),
     };
@@ -331,6 +346,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
             claimLinkedComment: false,
             claimComGen: rt.cGen,
             gvOrigins: new Set(),
+            shieldPatched,
             statusText: res.statusText || 'OK',
             contentType: res.headers?.get?.('Content-Type') || 'application/json',
           };
@@ -348,13 +364,13 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
             },
             (token) => {
               st.commentsToken = token;
-              if (
-                entry.claimed &&
-                !st.commentsTriggered &&
-                canTriggerClaimedComments() &&
-                com.prefetch(token, { priority: 'low' })
-              ) {
-                st.commentsTriggered = true;
+              if (entry.claimed && !st.commentsTriggered && canTriggerClaimedComments()) {
+                if (rt.isVideoLoading?.()) {
+                  com.defer(st.videoId, token);
+                  st.commentsTriggered = true;
+                } else if (com.prefetch(token, { priority: 'low' })) {
+                  st.commentsTriggered = true;
+                }
               }
             },
             () =>
@@ -457,11 +473,13 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
                   st.statusText,
                   st.contentType,
                   st.commentsToken,
-                  [...st.gvOrigins]
+                  [...st.gvOrigins],
+                  shieldPatched
                 );
                 st.rec = rec;
-                setBounded(rt.gwC, key, rec, 6);
+                storeBoundedGetWatch(rt.gwC, key, rec);
                 stats.getWatchPrefetched += 1;
+                rt.onGwReady?.(target.videoId, rec);
               } else {
                 st.chunks.length = 0;
               }
@@ -537,7 +555,8 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
               res.statusText || 'OK',
               res.headers?.get?.('Content-Type') || 'application/json',
               commentsToken,
-              googlevideoOrigins
+              googlevideoOrigins,
+              shieldPatched
             );
             if (
               !entry.claimed &&
@@ -546,8 +565,9 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
               config.warpWatchPrefetch &&
               rt.wGen === startGen
             ) {
-              setBounded(rt.gwC, key, rec, 6);
+              storeBoundedGetWatch(rt.gwC, key, rec);
               stats.getWatchPrefetched += 1;
+              rt.onGwReady?.(target.videoId, rec);
             }
             return rec;
           })
@@ -562,6 +582,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
 
     entry.promise = p;
     rt.gwF.set(key, entry);
+    return true;
   }
 
   function prefetchShorts(videoId, params = null, { urgent = false } = {}) {

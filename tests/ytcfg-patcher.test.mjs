@@ -57,8 +57,8 @@ test('ytcfg-patcher patches 2026 EXPERIMENT_FLAGS, top-level caps, ytcfg.d(), an
   assert.equal(store.EXPERIMENT_FLAGS.web_thumbnail_to_watch_transition, false);
   assert.equal(store.EXPERIMENT_FLAGS.web_thumbnail_to_watch_transition_continuous, false);
   assert.equal(store.EXPERIMENT_FLAGS.desktop_delay_player_resizing, true);
-  assert.equal(store.EXPERIMENT_FLAGS.prefetch_coordinator_max_inflight_requests, 3);
-  assert.equal(store.EXPERIMENT_FLAGS.web_imp_prefetch_hover_delay_ms, 0);
+  assert.equal(store.EXPERIMENT_FLAGS.prefetch_coordinator_max_inflight_requests, 1);
+  assert.equal(store.EXPERIMENT_FLAGS.web_imp_prefetch_hover_delay_ms, 150);
   assert.equal(store.EXPERIMENT_FLAGS.web_watch_clear_data_on_page_dispose, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_attributed_string_unmonitor_visibility_on_unmount, true);
   assert.equal(store.EXPERIMENT_FLAGS.web_concurrent_inline_playback_max_players, 1);

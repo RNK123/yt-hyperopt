@@ -82,7 +82,7 @@ test('cold /watch preloads base.js at high priority the instant ytcfg.set provid
   assert.equal(preloads.length, 1);
   assert.equal(preloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
   assert.equal(preloads[0].fetchPriority, 'high');
-  assert.equal(store.EXPERIMENT_FLAGS.kevlar_lockup_hover_delay, 0);
+  assert.equal(store.EXPERIMENT_FLAGS.kevlar_lockup_hover_delay, 32);
   assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, true);
 
   // Deduplicates repeated ytcfg.set calls
@@ -357,20 +357,17 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
   assert.equal(fetchCalls.length, 3);
 });
 
-test('iframe-guard uses O(1) live HTMLCollection for connected DocumentFragments and skips querySelectorAll when no iframe is added', () => {
-  const liveList = [];
-  const liveCollection = {
-    get length() { return liveList.length; },
-    get [0]() { return liveList[0]; },
-  };
+test('iframe-guard uses O(1) win.frames.length for connected DocumentFragments without touching getElementsByTagName("iframe")', () => {
+  const frameList = [];
+  let gtnCalls = 0;
   let qsaCalls = 0;
-  const patchedCw = { fetch: null, JSON: {} };
+  const patchedCw = { fetch: null, JSON: {}, location: { href: 'about:blank' } };
 
   function MockNode() {}
   MockNode.prototype.appendChild = function appendChild(node) {
     if (node._children) {
       for (const c of node._children) {
-        if (c.tagName === 'IFRAME') liveList.push(c);
+        if (c.tagName === 'IFRAME' && c.contentWindow) frameList.push(c.contentWindow);
       }
     }
     return node;
@@ -378,7 +375,13 @@ test('iframe-guard uses O(1) live HTMLCollection for connected DocumentFragments
   MockNode.prototype.insertBefore = MockNode.prototype.appendChild;
 
   const win = {
-    document: { getElementsByTagName: (tag) => (tag === 'iframe' ? liveCollection : []) },
+    frames: frameList,
+    document: {
+      getElementsByTagName: () => {
+        gtnCalls += 1;
+        return [];
+      },
+    },
     Node: MockNode,
     Element: { prototype: {} },
     fetch: () => {},
@@ -386,10 +389,12 @@ test('iframe-guard uses O(1) live HTMLCollection for connected DocumentFragments
   };
   installShieldIframeGuard(win, { enabled: true, proactiveAdShield: true }, null);
 
+  assert.equal(gtnCalls, 0, 'Must never allocate a live getElementsByTagName("iframe") HTMLCollection');
+
   const parent = new MockNode();
   parent.isConnected = true;
 
-  // Polymer template fragment with NO iframe: O(1) liveCollection length check, 0 querySelectorAll calls!
+  // Polymer template fragment with NO iframe: O(1) win.frames.length check, 0 querySelectorAll calls!
   const normalFrag = {
     nodeType: 11,
     _children: [{ nodeType: 1, tagName: 'DIV' }, { nodeType: 1, tagName: 'SPAN' }],
@@ -401,11 +406,17 @@ test('iframe-guard uses O(1) live HTMLCollection for connected DocumentFragments
   parent.appendChild(normalFrag);
   assert.equal(qsaCalls, 0);
 
+  // Disconnected Polymer template fragment also skips querySelectorAll completely
+  const disconnectedParent = new MockNode();
+  disconnectedParent.isConnected = false;
+  disconnectedParent.appendChild(normalFrag);
+  assert.equal(qsaCalls, 0);
+
   // Text node fast-path: skips finishPotentialIframeInsert completely
   parent.appendChild({ nodeType: 3 });
   assert.equal(qsaCalls, 0);
 
-  // Fragment containing an about:blank iframe: liveCollection length increases -> iframe patched!
+  // Fragment containing an about:blank iframe: win.frames.length increases -> iframe contentWindow patched!
   const iframeFrag = {
     nodeType: 11,
     _children: [{ nodeType: 1, tagName: 'IFRAME', src: 'about:blank', contentWindow: patchedCw }],

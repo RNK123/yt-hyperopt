@@ -24,6 +24,7 @@ import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
 import { createCommentsAndScanner } from './watch-turbo/comments-scanner.js';
 import { createHistoryCache } from './watch-turbo/history-cache.js';
 import { createWatchTurboPrefetcher } from './watch-turbo/prefetch.js';
+import { createWatchSidebarPrefetch } from './watch-turbo/sidebar-prefetch.js';
 import { attachAutoplayPrefetch } from './watch-turbo/autoplay-prefetch.js';
 import { createWatchTurboFetchHandlers } from './watch-turbo/fetch-handlers.js';
 import { attachWatchTurboInteractions } from './watch-turbo/interactions.js';
@@ -192,9 +193,11 @@ export function installWatchTurbo(ctx) {
   const prewarmedUrls = new Set();
 
   let lastHeaderCaptureAt = 0;
+  let authGeneratedAt = 0;
   let lastHistoryAuthKey = '';
   let com = null;
   let interactions = null;
+  let sidebarPrefetch = null;
 
   // Compact shared runtime state passed across watch-turbo submodules
   const rt = {
@@ -220,6 +223,7 @@ export function installWatchTurbo(ctx) {
     cGen: 0,
     popUntil: 0,
     seekUntil: 0,
+    lastNavStartAt: 0,
     navW: null,
     navB: null,
     navS: null,
@@ -237,11 +241,17 @@ export function installWatchTurbo(ctx) {
     canStart: canStartPrefetch,
     abortHover: abortUnclaimedGetWatchStreams,
     isStream: isStreamingWatchEnabled,
+    isVideoLoading: boost.isVideoLoading,
     seekBoost: triggerSeekBoost,
     navVid: extractNavVideoId,
     setPend: setPendingNav,
     getPend: getActivePendingNav,
     clrNav: clearActiveNav,
+    onGwReady: null,
+    onHoverTarget: null,
+    onAutoplayTarget: null,
+    onVideoPlaying: null,
+    pauseSidebar: null,
   };
 
   function setPendingNav(url, videoId = null, ttlMs = 10_000, hasLcOverride = null) {
@@ -317,12 +327,13 @@ export function installWatchTurbo(ctx) {
           startTimeSecs: typeof we.startTimeSeconds === 'number' && we.startTimeSeconds > 0 ? we.startTimeSeconds : null,
         },
         ts: Date.now(),
+        confirmed: true,
       };
       return;
     }
     const watchTarget = extractWatchTarget(navUrl, win.location?.origin);
     if (watchTarget) {
-      rt.navW = { target: watchTarget, ts: Date.now() };
+      rt.navW = { target: watchTarget, ts: Date.now(), confirmed: true };
       return;
     }
     if (ep?.reelWatchEndpoint?.videoId) {
@@ -415,9 +426,16 @@ export function installWatchTurbo(ctx) {
   function canPrefetch(urgent = false) {
     if (!urgent && Date.now() < rt.seekUntil) return false;
     if (!getContext()) return false;
-    if (isLoggedIn() && !captured.hasAuth) {
-      warmSapisidAuth();
-      return false;
+    if (isLoggedIn()) {
+      if (!captured.hasAuth) {
+        refreshSapisidAuth();
+        return false;
+      }
+      const authAge = Date.now() - Math.max(lastHeaderCaptureAt, authGeneratedAt);
+      if (authAge > 90_000) {
+        refreshSapisidAuth({ force: true });
+        if (!urgent && authAge > 600_000) return false;
+      }
     }
     return true;
   }
@@ -429,9 +447,10 @@ export function installWatchTurbo(ctx) {
     return true;
   }
 
-  let sapisidWarmStarted = false;
-  function warmSapisidAuth() {
-    if (sapisidWarmStarted || captured.hasAuth || !isLoggedIn()) return;
+  let sapisidRefreshInFlight = false;
+  function refreshSapisidAuth({ force = false } = {}) {
+    if (sapisidRefreshInFlight || !isLoggedIn()) return;
+    if (!force && captured.hasAuth) return;
     const subtle = win.crypto?.subtle || globalThis.crypto?.subtle;
     if (!subtle || typeof subtle.digest !== 'function') return;
     let cookieStr = '';
@@ -445,31 +464,49 @@ export function installWatchTurbo(ctx) {
       const m = cookieStr.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
       return m ? m[1] : null;
     };
-    const sapisid = readCookie('SAPISID') || readCookie('__Secure-3PAPISID');
-    if (!sapisid) return;
+    const entries = [];
+    const sapisid = readCookie('SAPISID');
+    const sapisid1p = readCookie('__Secure-1PAPISID');
+    const sapisid3p = readCookie('__Secure-3PAPISID');
+    if (sapisid) entries.push(['SAPISIDHASH', sapisid]);
+    if (sapisid1p) entries.push(['SAPISID1PHASH', sapisid1p]);
+    if (sapisid3p) entries.push(['SAPISID3PHASH', sapisid3p]);
+    if (entries.length === 0) return;
     const encoder = getTextEncoder();
     if (!encoder) return;
-    sapisidWarmStarted = true;
+    sapisidRefreshInFlight = true;
     const origin = win.location?.origin || 'https://www.youtube.com';
     const sec = Math.floor(Date.now() / 1000);
-    const input = encoder.encode(`${sec} ${sapisid} ${origin}`);
-    Promise.resolve(subtle.digest('SHA-1', input))
-      .then((buf) => {
-        if (captured.hasAuth || !buf) return;
-        const bytes = new Uint8Array(buf);
-        let hex = '';
-        for (let i = 0; i < bytes.length; i++) {
-          hex += bytes[i].toString(16).padStart(2, '0');
-        }
+    const startCaptureAt = lastHeaderCaptureAt;
+    Promise.all(
+      entries.map(([scheme, val]) =>
+        Promise.resolve(subtle.digest('SHA-1', encoder.encode(`${sec} ${val} ${origin}`))).then((buf) => {
+          if (!buf) return null;
+          const bytes = new Uint8Array(buf);
+          let hex = '';
+          for (let i = 0; i < bytes.length; i++) {
+            hex += bytes[i].toString(16).padStart(2, '0');
+          }
+          return `${scheme} ${sec}_${hex}`;
+        })
+      )
+    )
+      .then((parts) => {
+        if (lastHeaderCaptureAt > startCaptureAt) return;
+        const headerVal = parts.filter(Boolean).join(' ');
+        if (!headerVal) return;
         const out = captured.headers || {};
-        out.authorization = `SAPISIDHASH ${sec}_${hex}`;
+        out.authorization = headerVal;
         out['x-origin'] = origin;
         captured.headers = out;
         captured.hasAuth = true;
-        // Keep lastHeaderCaptureAt = 0 so YouTube's first real fetch supersedes with full auth headers
+        authGeneratedAt = Date.now();
         com?.flushIfReady?.();
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        sapisidRefreshInFlight = false;
+      });
   }
 
   function getAuthKey() {
@@ -559,17 +596,32 @@ export function installWatchTurbo(ctx) {
   com = createCommentsAndScanner(ctx, rt);
   const hist = createHistoryCache(ctx, rt);
   const pf = createWatchTurboPrefetcher(ctx, rt, com);
+  sidebarPrefetch = createWatchSidebarPrefetch(ctx, rt, pf);
+  rt.onGwReady = sidebarPrefetch.onGetWatchReady;
+  rt.onHoverTarget = sidebarPrefetch.onIntentionalHover;
+  rt.onAutoplayTarget = sidebarPrefetch.onAutoplayTarget;
+  rt.onVideoPlaying = sidebarPrefetch.onVideoPlaying;
+  rt.pauseSidebar = sidebarPrefetch.pause;
   const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
   const handleFetch = createWatchTurboFetchHandlers(ctx, rt, com, hist, boost);
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     com.reset();
     autoplay.reset();
+    sidebarPrefetch.reset();
+    interactions?.armGuard();
+    rt.lastNavStartAt = Date.now();
+    const prevNavW = rt.navW;
     const destUrl = ev?.detail?.url || '';
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
-    const keepKeys = rt.navW?.target ? getWatchLookupKeys(rt.navW.target) : null;
+    if (!rt.navW && !rt.navS && !rt.navB && prevNavW && Date.now() - prevNavW.ts < 500) {
+      rt.navW = { target: prevNavW.target, ts: prevNavW.ts, confirmed: true };
+    }
+    const hintT = prevNavW?.target?.startTimeSecs || null;
+    const keepKeys = rt.navW?.target ? getWatchLookupKeys(rt.navW.target, hintT) : null;
     abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false });
-    if (destUrl.includes('/watch') || win.location?.pathname === '/watch') {
+    if (destUrl.includes('/watch') || rt.navW || win.location?.pathname === '/watch') {
+      boost.markNavStart();
       boost.boost(2500);
       hist.invFeed();
       ctx.onWarmPlayerAssets?.();
@@ -582,6 +634,7 @@ export function installWatchTurbo(ctx) {
     rt.pendNav = null;
     rt.navS = null;
     interactions?.armGuard();
+    refreshSapisidAuth({ force: Date.now() - Math.max(lastHeaderCaptureAt, authGeneratedAt) > 90_000 });
     if (win.location?.pathname === '/watch') {
       boost.boost(2500);
       hist.invFeed();
@@ -593,6 +646,10 @@ export function installWatchTurbo(ctx) {
           navResp?.url || null,
           ev?.detail?.endpoint?.watchEndpoint?.videoId || navResp?.endpoint?.watchEndpoint?.videoId || null
         );
+      }
+      const activeVideo = doc?.querySelector?.('#movie_player video');
+      if (activeVideo && activeVideo.readyState >= 3 && !activeVideo.paused) {
+        sidebarPrefetch.onVideoPlaying();
       }
     }
     pruneExpiredCaches(false);
@@ -617,9 +674,9 @@ export function installWatchTurbo(ctx) {
 
   // 5. Hover, pointerdown, touch, focus, search, seek/fullscreen, and FastClick listeners
   interactions = attachWatchTurboInteractions(ctx, rt, com, pf, boost);
-  warmSapisidAuth();
+  refreshSapisidAuth();
   if (typeof ctx.onDomReady === 'function') {
-    ctx.onDomReady(warmSapisidAuth);
+    ctx.onDomReady(refreshSapisidAuth);
   }
 
   function updateConfig() {
@@ -629,6 +686,7 @@ export function installWatchTurbo(ctx) {
     }
     if (!config.enabled || !config.warpWatchPrefetch) {
       rt.wGen += 1;
+      sidebarPrefetch.reset();
       cancelUnclaimedGetWatchStreams();
       getWatchCache.clear();
       nextCache.clear();
@@ -655,6 +713,7 @@ export function installWatchTurbo(ctx) {
   let hiddenPurgeTimer = null;
   onSharedEvent(doc, 'visibilitychange', () => {
     if (doc.hidden) {
+      sidebarPrefetch.pause();
       cancelUnclaimedGetWatchStreams();
       pruneExpiredCaches(false);
       if (hiddenPurgeTimer === null && typeof natives.setTimeout === 'function') {

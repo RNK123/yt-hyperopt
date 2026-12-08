@@ -415,6 +415,9 @@ export function installMemoryReclaimer(ctx) {
   };
   onSharedEvent(doc, 'seeking', () => { pauseReclaim(1500); }, { passive: true, capture: true });
   onSharedEvent(doc, 'seeked', () => { seekPauseUntil = 0; }, { passive: true, capture: true });
+  onSharedEvent(win, 'yt-navigate-start', () => {
+    if (config.enabled) pauseReclaim(1500);
+  }, { passive: true });
   attachFullscreenListeners(
     doc,
     config,

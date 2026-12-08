@@ -65,7 +65,7 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
   function prefetchNextWatch({ urgent = false } = {}) {
     if (!config.enabled || !config.warpWatchPrefetch) return false;
     if (win.location?.pathname !== '/watch') return false;
-    if (!urgent && (doc.visibilityState === 'hidden' || win.navigator?.connection?.saveData === true)) {
+    if (!urgent && (doc.hidden === true || win.navigator?.connection?.saveData === true)) {
       return false;
     }
     const curVid = extractCurrentVideoId(win.location?.href);
@@ -78,6 +78,7 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
     ctx.onWatchTargetHint?.(target.videoId);
     if (rt.isStream()) {
       pf.getWatch(target, { urgent });
+      rt.onAutoplayTarget?.(target);
     } else {
       pf.next(target, { eager: urgent, urgent });
     }
@@ -90,11 +91,20 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
     (ev) => {
       if (!config.enabled || !config.warpWatchPrefetch) return;
       if (win.location?.pathname !== '/watch') return;
+      if (rt.isVideoLoading?.()) return;
       const now = Date.now();
       if (now - lastCheckAt < AUTOPLAY_CHECK_INTERVAL_MS) return;
       lastCheckAt = now;
       const video = ev?.target;
-      if (!video || video.tagName !== 'VIDEO' || video.paused || video.ended) return;
+      if (
+        !video ||
+        video.tagName !== 'VIDEO' ||
+        video.paused ||
+        video.ended ||
+        (typeof video.readyState === 'number' && video.readyState < 3)
+      ) {
+        return;
+      }
       if (video.closest?.('#inline-preview-player')) return;
       const dur = video.duration;
       const cur = video.currentTime;

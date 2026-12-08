@@ -1,37 +1,43 @@
 export function installShieldIframeGuard(win, config, winTeProto) {
   const doc = win?.document;
   const patchedIframes = new WeakSet();
-  let liveIframes = null;
-  try {
-    if (doc && typeof doc.getElementsByTagName === 'function') {
-      const col = doc.getElementsByTagName('iframe');
-      if (col && typeof col.length === 'number' && !Array.isArray(col)) {
-        liveIframes = col;
+  const patchedWindows = new WeakSet();
+  // Use win.frames.length (true O(1) browsing-context child count, zero DOM walk / zero Gecko nsContentList mutation observer)
+  const hasNativeFrames = Boolean(
+    win && win.frames && typeof win.frames.length === 'number'
+  );
+
+  function patchWindowContext(cw) {
+    if (!cw || cw === win || patchedWindows.has(cw)) return false;
+    try {
+      if (typeof win.fetch === 'function') cw.fetch = win.fetch;
+      if (typeof win.XMLHttpRequest === 'function') cw.XMLHttpRequest = win.XMLHttpRequest;
+      if (typeof win.Request === 'function') cw.Request = win.Request;
+      if (cw.JSON && win.JSON) {
+        cw.JSON.stringify = win.JSON.stringify;
+        cw.JSON.parse = win.JSON.parse;
       }
+      if (typeof win.TextEncoder === 'function') {
+        cw.TextEncoder = win.TextEncoder;
+      }
+      if (cw.TextEncoder?.prototype && winTeProto?.encode) {
+        cw.TextEncoder.prototype.encode = winTeProto.encode;
+      }
+      patchedWindows.add(cw);
+      return true;
+    } catch {
+      // Cross-origin or sandboxed iframe
+      return false;
     }
-  } catch {
-    liveIframes = null;
   }
 
   function patchIframeWindow(node) {
-    if (!node || node.tagName !== 'IFRAME') return;
+    if (!node || node.tagName !== 'IFRAME' || patchedIframes.has(node)) return;
     if (node.src && node.src !== 'about:blank') return;
     try {
       const cw = node.contentWindow;
       if (cw && cw !== win) {
-        if (typeof win.fetch === 'function') cw.fetch = win.fetch;
-        if (typeof win.XMLHttpRequest === 'function') cw.XMLHttpRequest = win.XMLHttpRequest;
-        if (typeof win.Request === 'function') cw.Request = win.Request;
-        if (cw.JSON && win.JSON) {
-          cw.JSON.stringify = win.JSON.stringify;
-          cw.JSON.parse = win.JSON.parse;
-        }
-        if (typeof win.TextEncoder === 'function') {
-          cw.TextEncoder = win.TextEncoder;
-        }
-        if (cw.TextEncoder?.prototype && winTeProto?.encode) {
-          cw.TextEncoder.prototype.encode = winTeProto.encode;
-        }
+        patchWindowContext(cw);
         patchedIframes.add(node);
       }
     } catch {
@@ -39,12 +45,30 @@ export function installShieldIframeGuard(win, config, winTeProto) {
     }
   }
 
-  function patchNewLiveIframes() {
-    if (!liveIframes) return;
-    for (let i = liveIframes.length - 1; i >= 0; i--) {
-      const el = liveIframes[i];
-      if (!el || patchedIframes.has(el)) continue;
-      patchIframeWindow(el);
+  function patchNewFrames() {
+    if (hasNativeFrames) {
+      const frames = win.frames;
+      for (let i = frames.length - 1; i >= 0; i--) {
+        try {
+          const cw = frames[i];
+          if (!cw || cw === win || patchedWindows.has(cw)) continue;
+          const href = cw.location?.href;
+          if (href && href !== 'about:blank' && href !== 'about:srcdoc') continue;
+          patchWindowContext(cw);
+        } catch {
+          // Cross-origin frame
+        }
+      }
+    }
+    if (doc && typeof doc.querySelectorAll === 'function') {
+      try {
+        const list = doc.querySelectorAll('iframe');
+        for (let i = list.length - 1; i >= 0; i--) {
+          patchIframeWindow(list[i]);
+        }
+      } catch {
+        // Ignore query errors
+      }
     }
   }
 
@@ -89,13 +113,19 @@ export function installShieldIframeGuard(win, config, winTeProto) {
     if (!config.enabled || !config.proactiveAdShield) {
       return hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
     }
-    if (nt === 11 && liveIframes && target?.isConnected === true) {
-      const beforeCount = liveIframes.length;
-      const res = hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
-      if (liveIframes.length > beforeCount) {
-        patchNewLiveIframes();
+    if (nt === 11 && hasNativeFrames) {
+      if (target?.isConnected === false) {
+        // Disconnected iframes have no live contentWindow until attached to the connected document
+        return hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
       }
-      return res;
+      if (target?.isConnected === true) {
+        const beforeCount = win.frames.length;
+        const res = hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
+        if (win.frames.length > beforeCount) {
+          patchNewFrames();
+        }
+        return res;
+      }
     }
     const pending = nt === 11 ? collectFragmentIframes(node, null) : null;
     const res = hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
@@ -156,13 +186,18 @@ export function installShieldIframeGuard(win, config, winTeProto) {
           }
           return finishPotentialIframeInsert(arg, nt, this, nativeFn, false, undefined);
         }
-        if (liveIframes && this?.isConnected === true && config.enabled && config.proactiveAdShield) {
-          const beforeCount = liveIframes.length;
-          const res = nativeFn.apply(this, arguments);
-          if (liveIframes.length > beforeCount) {
-            patchNewLiveIframes();
+        if (hasNativeFrames && config.enabled && config.proactiveAdShield) {
+          if (this?.isConnected === false) {
+            return nativeFn.apply(this, arguments);
           }
-          return res;
+          if (this?.isConnected === true) {
+            const beforeCount = win.frames.length;
+            const res = nativeFn.apply(this, arguments);
+            if (win.frames.length > beforeCount) {
+              patchNewFrames();
+            }
+            return res;
+          }
         }
         let pending = null;
         if (config.enabled && config.proactiveAdShield) {

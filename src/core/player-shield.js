@@ -807,8 +807,24 @@ export function installPlayerShield(ctx) {
     }
   }
 
+  function markPrefetchClaimed(videoId) {
+    if (!videoId || !isActiveForCurrentPage()) return;
+    const hs = getHrefState();
+    if (hs.mobile) return;
+    const st = getOrCreateVideoState(videoId);
+    st.patchedOnce = true;
+    st.lastPatchedIdx = st.idx;
+    probe.stopIfActive();
+    const mode = getCurrentMode(videoId);
+    if (mode !== 'none') {
+      recovery.scrubUa();
+      setVisibilityVisible(true);
+    }
+  }
+
   return {
     patchPayload: maybePatchObject,
+    markPrefetchClaimed,
     handleOutboundFetch,
     handleFetchResponse,
     handleXhrSend,

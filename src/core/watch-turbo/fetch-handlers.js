@@ -1,5 +1,5 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { callFetch, getApiEndpoint, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
+import { callFetch, extractCurrentVideoId, getApiEndpoint, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
 import { getBrowseCacheKey } from './constants.js';
 import { extractCommentsContinuation } from './extractors.js';
 import {
@@ -12,6 +12,7 @@ import {
   getNextCacheKey,
   getRequestSignal,
   getWatchLookupKeys,
+  hasAnyKeyForVideoId,
   hasEmptyBody,
   isHistoryMutationEndpoint,
   isJsonResponse,
@@ -71,13 +72,20 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
   }
 
   function serveGetWatchRecord(rec, targetVideoId = null) {
+    if (rec.shieldPatched && targetVideoId) {
+      ctx.onShieldPrefetchClaimed?.(targetVideoId);
+    }
     if (Array.isArray(rec.googlevideoOrigins) && rec.googlevideoOrigins.length > 0) {
       com.emitGv(rec.googlevideoOrigins);
     } else if (rec.googlevideoOrigin) {
       ctx.onPreconnectOrigin?.(rec.googlevideoOrigin);
     }
     if (rec.commentsToken && com.canFor(targetVideoId)) {
-      com.prefetch(rec.commentsToken, { priority: 'low' });
+      if (rt.isVideoLoading?.()) {
+        com.defer(targetVideoId, rec.commentsToken);
+      } else {
+        com.prefetch(rec.commentsToken, { priority: 'low' });
+      }
     }
     return makeBytesResponse(win, rec);
   }
@@ -106,14 +114,16 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     }
     st.claimComGen = rt.cGen;
     st.claimLinkedComment = com.isLcFor(vid);
-    if (
-      st.commentsToken &&
-      !st.commentsTriggered &&
-      !st.claimLinkedComment &&
-      com.canFor(vid) &&
-      com.prefetch(st.commentsToken, { priority: 'low' })
-    ) {
-      st.commentsTriggered = true;
+    if (st.shieldPatched && vid) {
+      ctx.onShieldPrefetchClaimed?.(vid);
+    }
+    if (st.commentsToken && !st.commentsTriggered && !st.claimLinkedComment && com.canFor(vid)) {
+      if (rt.isVideoLoading?.()) {
+        com.defer(vid, st.commentsToken);
+        st.commentsTriggered = true;
+      } else if (com.prefetch(st.commentsToken, { priority: 'low' })) {
+        st.commentsTriggered = true;
+      }
     }
     let onAbort = null;
     const detachAbort = () => {
@@ -182,15 +192,6 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     return Promise.resolve(response);
   }
 
-  function hasAnyKeyForVideoId(map, videoId) {
-    if (!map || map.size === 0 || !videoId) return false;
-    const prefix = `gw:${videoId}:`;
-    for (const k of map.keys()) {
-      if (typeof k === 'string' && k.startsWith(prefix)) return true;
-    }
-    return false;
-  }
-
   function fetchAndTapGetWatch(baseFetch, thisArg, args, targetVideoId, reqSignal) {
     const promise = baseFetch.apply(thisArg, args);
     if (!ctx.onPreconnectOrigin || reqSignal?.aborted || !promise || typeof promise.then !== 'function') {
@@ -204,16 +205,24 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     });
   }
 
-  function lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args) {
+  function lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, opts = null) {
     if (!target || !target.videoId || reqSignal?.aborted || com.isLcFor(target.videoId)) {
       return baseFetch.apply(thisArg, args);
     }
 
-    const lookupKeys = getWatchLookupKeys(target);
+    const hintT = opts?.hintStartTimeSecs || null;
+    const isSpeculative = Boolean(opts?.isSpeculative);
+    const lookupKeys = getWatchLookupKeys(target, hintT);
 
     const hitKey = findMatchingKey(rt.gwC, lookupKeys, true);
     if (hitKey) {
       const cached = rt.gwC.get(hitKey);
+      if (isSpeculative && !cached._specReused) {
+        // Speculative PrefetchCoordinator hover hit: serve once WITHOUT evicting rt.gwC so click still hits 0ms!
+        cached._specReused = true;
+        stats.getWatchHits += 1;
+        return Promise.resolve(makeBytesResponse(win, cached));
+      }
       rt.gwC.delete(hitKey);
       rt.navW = null;
       stats.getWatchHits += 1;
@@ -226,6 +235,10 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       const entry = rt.gwF.get(inFlightKey);
       if (entry.startGen !== rt.wGen) {
         rt.gwF.delete(inFlightKey);
+        return baseFetch.apply(thisArg, args);
+      }
+      if (isSpeculative) {
+        // Never let YouTube's speculative hover PrefetchCoordinator steal/abort our in-flight stream
         return baseFetch.apply(thisArg, args);
       }
       entry.claimed = true;
@@ -266,6 +279,9 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
           return baseFetch.apply(thisArg, args);
         }
         if (res && res.status === 200) {
+          if (entry.shieldPatched && target.videoId) {
+            ctx.onShieldPrefetchClaimed?.(target.videoId);
+          }
           stats.getWatchHits += 1;
           com.tapClone(res, target.videoId);
           return res;
@@ -743,32 +759,28 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     rt.cap.getWatchUrl = urlStr;
     hist.invFeed();
     const reqSignal = getRequestSignal(input, init);
+    const now = Date.now();
+    const freshNav = rt.navW && now - rt.navW.ts < 2000 ? rt.navW : null;
+    const hintStartTimeSecs = freshNav?.target?.startTimeSecs || null;
+    const isRealNav = Boolean(freshNav?.confirmed || (rt.lastNavStartAt && now - rt.lastNavStartAt < 2500));
+    const isSpecReq = (vid) =>
+      Boolean(!isRealNav && !freshNav && init === undefined && typeof input !== 'string' &&
+        win.location?.pathname === '/watch' && vid && extractCurrentVideoId(win.location?.href) !== vid);
     if (init && typeof init.body === 'string') {
       const target = extractTargetFromGetWatchBody(parseInitJsonBody(init));
       if (target && target.videoId && !com.isLcFor(target.videoId)) {
-        return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args);
+        return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, { hintStartTimeSecs });
       }
       return baseFetch.apply(thisArg, args);
     }
-    if (hasEmptyBody(input, init)) {
-      return baseFetch.apply(thisArg, args);
-    }
-    if (
-      !com.isLcFor(null) &&
-      (rt.gwC.size > 0 || rt.gwF.size > 0 || rt.navW) &&
-      canInspectOpaqueBody(input, init)
-    ) {
-      // Fast-path: if pointerdown / yt-navigate-start already gave us a fresh target,
-      // check cache & in-flight synchronously BEFORE paying clone() + gzip DecompressionStream + JSON.parse!
-      const freshNav = rt.navW && Date.now() - rt.navW.ts < 2000 ? rt.navW : null;
-      if (freshNav && freshNav.target?.videoId && !com.isLcFor(freshNav.target.videoId)) {
+    if (hasEmptyBody(input, init)) return baseFetch.apply(thisArg, args);
+    if ((rt.gwC.size > 0 || rt.gwF.size > 0 || rt.navW) && canInspectOpaqueBody(input, init)) {
+      if (freshNav && freshNav.confirmed && freshNav.target?.videoId && !com.isLcFor(freshNav.target.videoId)) {
         const navKeys = getWatchLookupKeys(freshNav.target);
         if (findMatchingKey(rt.gwC, navKeys, true) || findMatchingKey(rt.gwF, navKeys, false)) {
           rt.navW = null;
           return lookupGetWatchCacheOrInFlight(freshNav.target, reqSignal, baseFetch, thisArg, args);
         }
-        // Definite miss: neither cache nor in-flight holds ANY entry for this videoId.
-        // Skip opaque body decompression completely and launch the real fetch immediately!
         if (!hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) && !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)) {
           rt.navW = null;
           return fetchAndTapGetWatch(baseFetch, thisArg, args, freshNav.target.videoId, reqSignal);
@@ -779,7 +791,10 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
         if (parsed) {
           const target = extractTargetFromGetWatchBody(parsed);
           if (target && target.videoId && !com.isLcFor(target.videoId)) {
-            return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args);
+            return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, {
+              hintStartTimeSecs,
+              isSpeculative: isSpecReq(target.videoId),
+            });
           }
           return fetchAndTapGetWatch(baseFetch, thisArg, args, target?.videoId || null, reqSignal);
         }
@@ -793,10 +808,9 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       });
     }
     const target = resolveGetWatchTarget(input, init);
-    if (target && target.videoId) {
-      return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args);
-    }
-    return fetchAndTapGetWatch(baseFetch, thisArg, args, null, reqSignal);
+    return target && target.videoId
+      ? lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, { hintStartTimeSecs })
+      : fetchAndTapGetWatch(baseFetch, thisArg, args, null, reqSignal);
   }
 
   function handleFetch(input, init, urlStr, baseFetch, thisArg, args, precomputedEndpoint = null) {
