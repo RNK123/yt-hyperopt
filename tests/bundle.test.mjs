@@ -71,7 +71,14 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.equal(crManifest.content_scripts[0].world, 'MAIN');
   assert.equal(crManifest.content_scripts[0].all_frames, false);
 
-  const watchTurboSrc = fs.readFileSync(path.join(ROOT, 'src/core/watch-turbo.js'), 'utf8');
+  const watchTurboDir = path.join(ROOT, 'src/core/watch-turbo');
+  const watchTurboFiles = [
+    path.join(ROOT, 'src/core/watch-turbo.js'),
+    ...fs.readdirSync(watchTurboDir)
+      .filter((f) => f.endsWith('.js'))
+      .map((f) => path.join(watchTurboDir, f)),
+  ];
+  const watchTurboSrc = watchTurboFiles.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
   const gwDeclCount = (watchTurboSrc.match(/function\s+handleGetWatchFetch\s*\(/g) || []).length;
   assert.equal(gwDeclCount, 1, `Expected 1 handleGetWatchFetch declaration, found ${gwDeclCount}`);
 

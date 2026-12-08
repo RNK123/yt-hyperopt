@@ -1,0 +1,483 @@
+import {
+  SEEK_KEY_CODES,
+  SEEK_KEYS,
+  attachFullscreenListeners,
+  onSharedEvent,
+  runWhenDomReady,
+} from '../dom-helpers.js';
+import {
+  SEARCH_FORM_SELECTOR,
+  STATIONARY_HOVER_GUARD_MS,
+  getBrowseCacheKey,
+} from './constants.js';
+import {
+  extractBrowseTargetFromAnchor,
+  extractBrowseTargetFromInteractive,
+  extractShortsId,
+  extractWatchTarget,
+} from './extractors.js';
+import {
+  hasLinkedCommentParam,
+  isFastClickEligible,
+  isSameOriginWatchUrl,
+} from './body-utils.js';
+
+function closestAnchor(target) {
+  return target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
+}
+
+function isPrimaryUnmodifiedClick(ev) {
+  return (
+    (ev.button === undefined || ev.button === 0) &&
+    !ev.ctrlKey &&
+    !ev.metaKey &&
+    !ev.shiftKey &&
+    !ev.altKey
+  );
+}
+
+function hasFinitePointerCoords(ev) {
+  return Number.isFinite(ev.clientX) && Number.isFinite(ev.clientY);
+}
+
+export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
+  const { win, doc, config, stats, natives } = ctx;
+
+  let lastFastClick = null;
+  let hoverTimer = null;
+  let hoverSecondaryTimer = null;
+  let lastHoverHref = null;
+  let lastPointerX = NaN;
+  let lastPointerY = NaN;
+  let stationaryGuardUntil = 0;
+
+  function clearHoverTimers() {
+    if (hoverTimer !== null) {
+      natives.clearTimeout(hoverTimer);
+      hoverTimer = null;
+    }
+    if (hoverSecondaryTimer !== null) {
+      natives.clearTimeout(hoverSecondaryTimer);
+      hoverSecondaryTimer = null;
+    }
+  }
+
+  function armStationaryHoverGuard() {
+    clearHoverTimers();
+    lastHoverHref = null;
+    stationaryGuardUntil = Date.now() + STATIONARY_HOVER_GUARD_MS;
+  }
+
+  function hasPointerMoved(x, y) {
+    return (
+      Number.isFinite(lastPointerX) &&
+      Number.isFinite(lastPointerY) &&
+      (Math.abs(x - lastPointerX) >= 1 || Math.abs(y - lastPointerY) >= 1)
+    );
+  }
+
+  if (doc && typeof doc.addEventListener === 'function') {
+    onSharedEvent(doc, 'seeking', () => {
+      if (config.enabled) rt.seekBoost(1500);
+    }, { passive: true, capture: true });
+
+    onSharedEvent(doc, 'seeked', () => {
+      rt.seekUntil = 0;
+      com.flushIfReady();
+    }, { passive: true, capture: true });
+
+    onSharedEvent(doc, 'playing', (ev) => {
+      const target = ev?.target;
+      if (!target || target.tagName !== 'VIDEO' || win.location?.pathname !== '/watch') return;
+      if (target.closest?.('#inline-preview-player')) return;
+      com.onPlay();
+    }, { passive: true, capture: true });
+
+    const handlePageDataEvent = (ev) => {
+      const pd = ev?.detail?.pageData;
+      if (pd?.response) {
+        com.handlePageData(pd.response, pd.url || null, pd.endpoint?.watchEndpoint?.videoId || null);
+      }
+    };
+
+    const prefetchAnchorTarget = (anchor, eagerWatch) => {
+      const origin = win.location?.origin;
+      const watchTarget = extractWatchTarget(anchor.href, origin);
+      if (watchTarget && config.warpWatchPrefetch) {
+        if (rt.isStream()) pf.getWatch(watchTarget);
+        else pf.next(watchTarget, { eager: eagerWatch });
+        return true;
+      }
+      const shortsId = extractShortsId(anchor.href, origin);
+      if (shortsId && config.warpWatchPrefetch) {
+        pf.shorts(shortsId);
+        return true;
+      }
+      const browseTarget = extractBrowseTargetFromAnchor(anchor, origin);
+      if (browseTarget && config.warpBrowsePrefetch) {
+        pf.browse(browseTarget, anchor.href);
+        return true;
+      }
+      return false;
+    };
+
+    const activateBrowseNav = (browseTarget, anchorHref = null) => {
+      const browseKey = getBrowseCacheKey(browseTarget.browseId, browseTarget.params);
+      rt.clrNav(true);
+      rt.navB = browseKey ? { key: browseKey, ts: Date.now() } : null;
+      clearHoverTimers();
+      if (config.warpBrowsePrefetch) {
+        pf.browse(browseTarget, anchorHref);
+      }
+    };
+
+    onSharedEvent(win, 'yt-page-data-fetched', handlePageDataEvent, { passive: true });
+
+    onSharedEvent(win, 'yt-page-data-updated', (ev) => {
+      if (config.enabled) armStationaryHoverGuard();
+      handlePageDataEvent(ev);
+    }, { passive: true });
+
+    attachFullscreenListeners(
+      doc,
+      config,
+      () => rt.seekBoost(600),
+      () => rt.seekBoost(1500),
+      {
+        skipPointer: true,
+        keyMatch: (ev) => SEEK_KEY_CODES.has(ev.code) || SEEK_KEYS.has(ev.key),
+      }
+    );
+
+    let interactiveAttached = false;
+    const attachInteractiveListeners = () => {
+      if (interactiveAttached) return;
+      interactiveAttached = true;
+
+      let focusTimer = null;
+      doc.addEventListener(
+        'focusin',
+        (ev) => {
+          if (!config.enabled) return;
+          const t = ev.target;
+          if (!t || typeof t.matches !== 'function') return;
+          let isFocusVisible = false;
+          try {
+            isFocusVisible = t.matches(':focus-visible');
+          } catch {
+            isFocusVisible = false;
+          }
+          if (!isFocusVisible) return;
+          if (focusTimer !== null) natives.clearTimeout(focusTimer);
+          focusTimer = natives.setTimeout(() => {
+            focusTimer = null;
+            const anchor = closestAnchor(t);
+            if (anchor && anchor.href && prefetchAnchorTarget(anchor, false)) return;
+            if (config.warpBrowsePrefetch) {
+              const interactiveTarget = extractBrowseTargetFromInteractive(t);
+              if (interactiveTarget) pf.browse(interactiveTarget);
+            }
+          }, 120);
+        },
+        { passive: true, capture: true }
+      );
+      doc.addEventListener(
+        'focusout',
+        () => {
+          if (focusTimer !== null) {
+            natives.clearTimeout(focusTimer);
+            focusTimer = null;
+          }
+        },
+        { passive: true, capture: true }
+      );
+
+      doc.addEventListener(
+        'touchstart',
+        (ev) => {
+          if (!config.enabled || ev.touches?.length !== 1) return;
+          const anchor = closestAnchor(ev.target);
+          if (!anchor || !anchor.href) return;
+          prefetchAnchorTarget(anchor, true);
+        },
+        { passive: true, capture: true }
+      );
+
+      doc.addEventListener(
+        'submit',
+        (ev) => {
+          if (!config.enabled || !config.warpBrowsePrefetch) return;
+          const form = ev.target?.closest?.(SEARCH_FORM_SELECTOR);
+          if (!form) return;
+          const inp = form.querySelector?.('input[name="search_query"]');
+          if (inp && typeof inp.value === 'string') pf.search(inp.value);
+        },
+        { passive: true, capture: true }
+      );
+
+      onSharedEvent(doc, 'keydown', (ev) => {
+        if (!config.enabled || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey || ev.isComposing) return;
+        if (ev.key === 'Enter') {
+          const t = ev.target;
+          if (t?.name === 'search_query' && typeof t.closest === 'function' && t.closest(SEARCH_FORM_SELECTOR)) {
+            pf.search(t.value);
+          }
+        }
+      }, { passive: true, capture: true });
+
+      doc.addEventListener(
+        'scroll',
+        () => {
+          if (config.enabled) armStationaryHoverGuard();
+        },
+        { passive: true, capture: true }
+      );
+
+      doc.addEventListener(
+        'pointermove',
+        (ev) => {
+          if (ev.isTrusted !== true || ev.pointerType === 'touch') return;
+          const x = ev.clientX;
+          const y = ev.clientY;
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+          if (stationaryGuardUntil !== 0) {
+            if (Date.now() >= stationaryGuardUntil || hasPointerMoved(x, y)) {
+              stationaryGuardUntil = 0;
+            } else if (Number.isFinite(lastPointerX) && Number.isFinite(lastPointerY)) {
+              return;
+            }
+          }
+          lastPointerX = x;
+          lastPointerY = y;
+        },
+        { passive: true, capture: true }
+      );
+
+      doc.addEventListener(
+        'pointerover',
+        (ev) => {
+          if (!config.enabled) return;
+          if (ev.isTrusted === true && ev.pointerType !== 'touch') {
+            const hasCoords = hasFinitePointerCoords(ev);
+            const x = ev.clientX;
+            const y = ev.clientY;
+            if (stationaryGuardUntil > 0) {
+              if (Date.now() >= stationaryGuardUntil) {
+                stationaryGuardUntil = 0;
+                if (hasCoords) {
+                  lastPointerX = x;
+                  lastPointerY = y;
+                }
+              } else if (hasCoords && hasPointerMoved(x, y)) {
+                stationaryGuardUntil = 0;
+                lastPointerX = x;
+                lastPointerY = y;
+              } else {
+                if (hasCoords && (!Number.isFinite(lastPointerX) || !Number.isFinite(lastPointerY))) {
+                  lastPointerX = x;
+                  lastPointerY = y;
+                }
+                clearHoverTimers();
+                lastHoverHref = null;
+                return;
+              }
+            } else if (hasCoords) {
+              lastPointerX = x;
+              lastPointerY = y;
+            }
+          }
+          const anchor = closestAnchor(ev.target);
+          if (!anchor || !anchor.href) {
+            if (config.warpBrowsePrefetch) {
+              const interactiveTarget = extractBrowseTargetFromInteractive(ev.target);
+              if (interactiveTarget) {
+                const key = getBrowseCacheKey(interactiveTarget.browseId, interactiveTarget.params);
+                const hoverKey = key ? `interactive:${key}` : null;
+                if (hoverKey && hoverKey === lastHoverHref) return;
+                clearHoverTimers();
+                lastHoverHref = hoverKey;
+                hoverTimer = natives.setTimeout(() => {
+                  hoverTimer = null;
+                  pf.browse(interactiveTarget);
+                }, 75);
+                return;
+              }
+            }
+            clearHoverTimers();
+            lastHoverHref = null;
+            return;
+          }
+          if (anchor.href === lastHoverHref) return;
+          clearHoverTimers();
+          lastHoverHref = anchor.href;
+
+          const target = extractWatchTarget(anchor.href, win.location?.origin);
+          if (target && config.warpWatchPrefetch) {
+            if (rt.isStream()) {
+              hoverTimer = natives.setTimeout(() => {
+                hoverTimer = null;
+                pf.getWatch(target);
+              }, 50);
+            } else {
+              hoverTimer = natives.setTimeout(() => {
+                hoverTimer = null;
+                pf.next(target, { eager: false });
+              }, 50);
+              hoverSecondaryTimer = natives.setTimeout(() => {
+                hoverSecondaryTimer = null;
+                if (lastHoverHref === anchor.href) {
+                  pf.next(target, { eager: true });
+                  ctx.onAnchorHover?.(anchor);
+                }
+              }, 160);
+            }
+            return;
+          }
+
+          const shortsId = extractShortsId(anchor.href, win.location?.origin);
+          if (shortsId && config.warpWatchPrefetch) {
+            hoverTimer = natives.setTimeout(() => {
+              hoverTimer = null;
+              pf.shorts(shortsId);
+            }, 50);
+            return;
+          }
+
+          const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
+          if (browseTarget && config.warpBrowsePrefetch) {
+            const hoverHref = anchor.href;
+            hoverTimer = natives.setTimeout(() => {
+              hoverTimer = null;
+              pf.browse(browseTarget, hoverHref);
+            }, 60);
+          }
+
+          if (config.speculativePrefetch) {
+            hoverSecondaryTimer = natives.setTimeout(() => {
+              hoverSecondaryTimer = null;
+              if (lastHoverHref === anchor.href) {
+                ctx.onAnchorHover?.(anchor);
+              }
+            }, 180);
+          }
+        },
+        { passive: true, capture: true }
+      );
+
+      onSharedEvent(
+        doc,
+        'pointerdown',
+        (ev) => {
+          if (!config.enabled) return;
+          if (ev.isTrusted === true && ev.pointerType !== 'touch' && hasFinitePointerCoords(ev)) {
+            if (
+              stationaryGuardUntil > 0 &&
+              (Date.now() >= stationaryGuardUntil || hasPointerMoved(ev.clientX, ev.clientY))
+            ) {
+              stationaryGuardUntil = 0;
+            }
+            lastPointerX = ev.clientX;
+            lastPointerY = ev.clientY;
+          }
+          const anchor = closestAnchor(ev.target);
+          if (!anchor) {
+            if (
+              ev.target?.closest?.(
+                '.ytp-progress-bar-container, .ytp-progress-bar, .ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape'
+              )
+            ) {
+              rt.seekBoost(1500);
+              return;
+            }
+            if (isPrimaryUnmodifiedClick(ev)) {
+              const interactiveTarget = extractBrowseTargetFromInteractive(ev.target);
+              if (interactiveTarget) {
+                activateBrowseNav(interactiveTarget);
+              }
+            }
+            return;
+          }
+          ctx.onAnchorDown?.(anchor);
+          const staysInTab =
+            (!anchor.target || anchor.target === '_self') && !anchor.hasAttribute?.('download');
+          if (!isPrimaryUnmodifiedClick(ev) || !staysInTab) return;
+
+          const target = extractWatchTarget(anchor.href, win.location?.origin);
+          const sbVid = target?.videoId || rt.navVid(anchor.href);
+          if (target) {
+            rt.clrNav();
+            rt.navW = { target, ts: Date.now() };
+            rt.setPend(anchor.href, target.videoId, 2500);
+            clearHoverTimers();
+            boost.boost(2500);
+            boost.wrapYt();
+            if (config.warpWatchPrefetch) {
+              if (rt.isStream()) {
+                pf.getWatch(target);
+              } else {
+                pf.next(target, { eager: true });
+              }
+            }
+          } else if (isSameOriginWatchUrl(win, anchor.href) && hasLinkedCommentParam(win, anchor.href)) {
+            rt.clrNav();
+            rt.setPend(anchor.href, sbVid, 2500);
+            clearHoverTimers();
+          } else {
+            const shortsId = extractShortsId(anchor.href, win.location?.origin);
+            if (shortsId) {
+              rt.clrNav(true);
+              rt.navS = { videoId: shortsId, ts: Date.now() };
+              clearHoverTimers();
+              boost.boost(2500);
+              boost.wrapYt();
+              if (config.warpWatchPrefetch) {
+                pf.shorts(shortsId);
+              }
+            } else {
+              const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
+              if (browseTarget) {
+                activateBrowseNav(browseTarget, anchor.href);
+              }
+            }
+          }
+          if (sbVid) ctx.onWatchTargetHint?.(sbVid);
+
+          if (isFastClickEligible(win, config, ev, anchor)) {
+            lastFastClick = { anchor, ts: Date.now() };
+            stats.fastNavClicks += 1;
+            anchor.click();
+          }
+        },
+        { passive: true, capture: true }
+      );
+
+      doc.addEventListener(
+        'click',
+        (ev) => {
+          if (!lastFastClick || ev.isTrusted === false) return;
+          if (Date.now() - lastFastClick.ts > 600) {
+            lastFastClick = null;
+            return;
+          }
+          const anchor = closestAnchor(ev.target);
+          if (anchor && anchor === lastFastClick.anchor) {
+            lastFastClick = null;
+            ev.preventDefault();
+            ev.stopImmediatePropagation();
+          }
+        },
+        { passive: false, capture: true }
+      );
+    };
+
+    runWhenDomReady(ctx, attachInteractiveListeners);
+  }
+
+  return {
+    armGuard: armStationaryHoverGuard,
+    resetHover() {
+      clearHoverTimers();
+      lastHoverHref = null;
+    },
+  };
+}

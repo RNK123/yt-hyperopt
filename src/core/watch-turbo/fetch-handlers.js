@@ -1,0 +1,694 @@
+import { trimWatchNextPayload } from '../payload-trimmer.js';
+import { callFetch, getApiEndpoint, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
+import { getBrowseCacheKey } from './constants.js';
+import { extractCommentsContinuation } from './extractors.js';
+import {
+  canInspectOpaqueBody,
+  cancelStreamState,
+  findFreshKey,
+  findPresentKey,
+  getFreshCache,
+  getNextCacheKey,
+  getRequestSignal,
+  getWatchCacheKey,
+  hasEmptyBody,
+  isHistoryMutationEndpoint,
+  isJsonResponse,
+  makeTextRecord,
+  parseInitJsonBody,
+  readRequestBodyJson,
+  wakeStreamPull,
+} from './body-utils.js';
+
+export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
+  const { win, config, stats } = ctx;
+
+  function extractTargetFromGetWatchBody(parsed) {
+    if (!parsed || typeof parsed !== 'object') return null;
+    rt.capCtx(parsed);
+    const vid = parsed.playerRequest?.videoId || parsed.watchNextRequest?.videoId;
+    if (typeof vid !== 'string' || !vid) return null;
+    return {
+      videoId: vid,
+      playlistId: parsed.playerRequest?.playlistId || parsed.watchNextRequest?.playlistId || null,
+      playlistIndex:
+        typeof parsed.watchNextRequest?.playlistIndex === 'number'
+          ? parsed.watchNextRequest.playlistIndex
+          : null,
+      startTimeSecs: parsed.playerRequest?.startTimeSecs || null,
+    };
+  }
+
+  function extractBrowseIdFromBody(parsed) {
+    if (!parsed || typeof parsed !== 'object') return null;
+    rt.capCtx(parsed);
+    if (parsed.continuation) return null;
+    return getBrowseCacheKey(parsed.browseId, parsed.params);
+  }
+
+  function extractShortsVideoId(parsed) {
+    if (!parsed || typeof parsed !== 'object') return null;
+    rt.capCtx(parsed);
+    const vid = parsed.playerRequest?.videoId || parsed.input?.videoId;
+    return typeof vid === 'string' && vid ? vid : null;
+  }
+
+  function resolveGetWatchTarget(input, init) {
+    if (init && typeof init.body === 'string') {
+      const target = extractTargetFromGetWatchBody(parseInitJsonBody(init));
+      return target && !com.isLcFor(target.videoId) ? target : null;
+    }
+    if (hasEmptyBody(input, init)) return null;
+    if (rt.navW) {
+      const nav = rt.navW;
+      rt.navW = null;
+      if (Date.now() - nav.ts < 2000 && !com.isLcFor(nav.target?.videoId)) {
+        return nav.target;
+      }
+    }
+    return null;
+  }
+
+  function serveGetWatchRecord(rec, targetVideoId = null) {
+    if (Array.isArray(rec.googlevideoOrigins) && rec.googlevideoOrigins.length > 0) {
+      com.emitGv(rec.googlevideoOrigins);
+    } else if (rec.googlevideoOrigin) {
+      ctx.onPreconnectOrigin?.(rec.googlevideoOrigin);
+    }
+    if (rec.commentsToken && com.canFor(targetVideoId)) {
+      com.prefetch(rec.commentsToken, { priority: 'low' });
+    }
+    return makeBytesResponse(win, rec);
+  }
+
+  function claimStreamState(st, inFlightKey, reqSignal, baseFetch, thisArg, args, targetVideoId = null) {
+    if (reqSignal?.aborted) {
+      if (!st.done) cancelStreamState(st);
+      return baseFetch.apply(thisArg, args);
+    }
+    const vid = targetVideoId || st.videoId || null;
+    if (st.done) {
+      if (st.rec) {
+        rt.gwC.delete(inFlightKey);
+        stats.getWatchHits += 1;
+        return Promise.resolve(serveGetWatchRecord(st.rec, vid));
+      }
+      return baseFetch.apply(thisArg, args);
+    }
+    if (st.failed || st.cancelled || st.oversized) {
+      return baseFetch.apply(thisArg, args);
+    }
+    const RS = win.ReadableStream || globalThis.ReadableStream;
+    if (typeof RS !== 'function' || typeof win.Response !== 'function') {
+      cancelStreamState(st);
+      return baseFetch.apply(thisArg, args);
+    }
+    st.claimComGen = rt.cGen;
+    st.claimLinkedComment = com.isLcFor(vid);
+    if (
+      st.commentsToken &&
+      !st.commentsTriggered &&
+      !st.claimLinkedComment &&
+      com.canFor(vid) &&
+      com.prefetch(st.commentsToken, { priority: 'low' })
+    ) {
+      st.commentsTriggered = true;
+    }
+    let onAbort = null;
+    const detachAbort = () => {
+      if (onAbort && reqSignal && typeof reqSignal.removeEventListener === 'function') {
+        reqSignal.removeEventListener('abort', onAbort);
+      }
+      onAbort = null;
+    };
+    let response;
+    try {
+      const stream = new RS({
+        start(ctrl) {
+          for (let i = 0; i < st.chunks.length; i++) {
+            ctrl.enqueue(st.chunks[i]);
+          }
+          st.chunks.length = 0;
+          if (st.done) {
+            ctrl.close();
+          } else if (st.failed) {
+            ctrl.error(st.error || new Error('Prefetch stream failed'));
+          } else {
+            st.controller = ctrl;
+            if (reqSignal && typeof reqSignal.addEventListener === 'function') {
+              onAbort = () => {
+                onAbort = null;
+                const activeCtrl = st.controller;
+                cancelStreamState(st);
+                if (activeCtrl) {
+                  const reason =
+                    reqSignal.reason !== undefined
+                      ? reqSignal.reason
+                      : typeof win.DOMException === 'function'
+                        ? new win.DOMException('The operation was aborted.', 'AbortError')
+                        : new Error('AbortError');
+                  try {
+                    activeCtrl.error(reason);
+                  } catch {
+                    // Ignore already-closed/errored stream
+                  }
+                }
+              };
+              st.onDone = detachAbort;
+              reqSignal.addEventListener('abort', onAbort, { once: true });
+            }
+          }
+        },
+        pull() {
+          wakeStreamPull(st);
+        },
+        cancel() {
+          detachAbort();
+          cancelStreamState(st);
+        },
+      });
+      response = new win.Response(stream, {
+        status: 200,
+        statusText: st.statusText,
+        headers: { 'Content-Type': st.contentType },
+      });
+    } catch {
+      detachAbort();
+      cancelStreamState(st);
+      return baseFetch.apply(thisArg, args);
+    }
+    stats.getWatchHits += 1;
+    return Promise.resolve(response);
+  }
+
+  function lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args) {
+    if (!target || !target.videoId || reqSignal?.aborted || com.isLcFor(target.videoId)) {
+      return baseFetch.apply(thisArg, args);
+    }
+
+    const exactKey = getWatchCacheKey(
+      target.videoId,
+      target.playlistId,
+      target.playlistIndex,
+      target.startTimeSecs
+    );
+    const fallbackKey =
+      target.playlistIndex !== null && target.playlistIndex !== undefined
+        ? getWatchCacheKey(target.videoId, target.playlistId, null, target.startTimeSecs)
+        : null;
+
+    const hitKey = findFreshKey(rt.gwC, exactKey, fallbackKey);
+    if (hitKey) {
+      const cached = rt.gwC.get(hitKey);
+      rt.gwC.delete(hitKey);
+      rt.navW = null;
+      stats.getWatchHits += 1;
+      boost.boost(2500);
+      return Promise.resolve(serveGetWatchRecord(cached, target.videoId));
+    }
+
+    const inFlightKey = findPresentKey(rt.gwF, exactKey, fallbackKey);
+    if (inFlightKey) {
+      const entry = rt.gwF.get(inFlightKey);
+      if (entry.startGen !== rt.wGen) {
+        rt.gwF.delete(inFlightKey);
+        return baseFetch.apply(thisArg, args);
+      }
+      entry.claimed = true;
+      entry.releaseSlot?.();
+      rt.gwF.delete(inFlightKey);
+      rt.navW = null;
+      boost.boost(2500);
+      const claimBody = () =>
+        entry.bodyPromise.then((rec) => {
+          if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+          if (rec) {
+            rt.gwC.delete(inFlightKey);
+            stats.getWatchHits += 1;
+            return serveGetWatchRecord(rec, target.videoId);
+          }
+          return baseFetch.apply(thisArg, args);
+        });
+      if (entry.streamState) {
+        return claimStreamState(
+          entry.streamState,
+          inFlightKey,
+          reqSignal,
+          baseFetch,
+          thisArg,
+          args,
+          target.videoId
+        );
+      }
+      if (entry.bodyPromise) {
+        return claimBody();
+      }
+      return entry.promise.then((res) => {
+        if (reqSignal?.aborted) {
+          res?.body?.cancel?.().catch(() => {});
+          if (entry.streamState && !entry.streamState.done) {
+            cancelStreamState(entry.streamState);
+          }
+          return baseFetch.apply(thisArg, args);
+        }
+        if (res && res.status === 200) {
+          stats.getWatchHits += 1;
+          com.tapClone(res, target.videoId);
+          return res;
+        }
+        if (entry.streamState) {
+          return claimStreamState(
+            entry.streamState,
+            inFlightKey,
+            reqSignal,
+            baseFetch,
+            thisArg,
+            args,
+            target.videoId
+          );
+        }
+        if (entry.bodyPromise) {
+          return claimBody();
+        }
+        return baseFetch.apply(thisArg, args);
+      });
+    }
+
+    return baseFetch.apply(thisArg, args);
+  }
+
+  function resolveBrowseId(input, init) {
+    if (init && typeof init.body === 'string') {
+      const parsed = parseInitJsonBody(init);
+      return parsed ? extractBrowseIdFromBody(parsed) : null;
+    }
+    if (hasEmptyBody(input, init)) return null;
+    if (rt.navB) {
+      const nav = rt.navB;
+      rt.navB = null;
+      if (Date.now() - nav.ts < 1500) {
+        return nav.key;
+      }
+    }
+    return null;
+  }
+
+  function lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, histKey = null) {
+    const reqSignal = getRequestSignal(args[0], args[1]);
+    if (!browseId || reqSignal?.aborted) {
+      return baseFetch.apply(thisArg, args);
+    }
+
+    const cached = getFreshCache(rt.brC, browseId);
+    if (cached) {
+      rt.brC.delete(browseId);
+      rt.navB = null;
+      stats.browseHits += 1;
+      if (histKey) hist.recText(histKey, cached);
+      return Promise.resolve(makeJsonResponse(win, cached));
+    }
+
+    if (rt.brF.has(browseId)) {
+      const p = rt.brF.get(browseId);
+      rt.brF.delete(browseId);
+      return p.then((rec) => {
+        if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+        if (rec) {
+          rt.brC.delete(browseId);
+          rt.navB = null;
+          stats.browseHits += 1;
+          if (histKey) hist.recText(histKey, rec);
+          return makeJsonResponse(win, rec);
+        }
+        if (histKey) {
+          return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+        }
+        return baseFetch.apply(thisArg, args);
+      });
+    }
+
+    if (histKey) {
+      return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+    }
+    return baseFetch.apply(thisArg, args);
+  }
+
+  function serveShortsRecord(videoId, rec) {
+    rt.shC.delete(videoId);
+    rt.navS = null;
+    stats.getWatchHits += 1;
+    boost.boost(2500);
+    if (rec.googlevideoOrigin) ctx.onPreconnectOrigin?.(rec.googlevideoOrigin);
+    return makeJsonResponse(win, rec);
+  }
+
+  function lookupShortsCacheOrInFlight(videoId, baseFetch, thisArg, args, requirePlayerResponse = false) {
+    const reqSignal = getRequestSignal(args[0], args[1]);
+    if (!videoId || reqSignal?.aborted) {
+      return baseFetch.apply(thisArg, args);
+    }
+    const cached = getFreshCache(rt.shC, videoId);
+    if (cached) {
+      if (requirePlayerResponse && cached.disablePlayerResponse) {
+        return baseFetch.apply(thisArg, args);
+      }
+      return Promise.resolve(serveShortsRecord(videoId, cached));
+    }
+    const flightEntry = rt.shF.get(videoId);
+    if (flightEntry) {
+      if (requirePlayerResponse && flightEntry.disablePlayerResponse) {
+        return baseFetch.apply(thisArg, args);
+      }
+      rt.shF.delete(videoId);
+      return flightEntry.promise.then((rec) => {
+        if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+        if (rec && !(requirePlayerResponse && rec.disablePlayerResponse)) {
+          return serveShortsRecord(videoId, rec);
+        }
+        return baseFetch.apply(thisArg, args);
+      });
+    }
+    return baseFetch.apply(thisArg, args);
+  }
+
+  function handleShortsFetch(input, init, urlStr, baseFetch, thisArg, args) {
+    rt.cap.reelItemWatchUrl = urlStr;
+    let videoId = null;
+    let requirePlayerResponse = false;
+    if (init && typeof init.body === 'string') {
+      const parsed = parseInitJsonBody(init);
+      videoId = extractShortsVideoId(parsed);
+      requirePlayerResponse = parsed?.disablePlayerResponse === false;
+    } else if (!hasEmptyBody(input, init) && rt.navS) {
+      const nav = rt.navS;
+      rt.navS = null;
+      if (Date.now() - nav.ts < 2000) {
+        videoId = nav.videoId || null;
+      }
+    }
+    if (videoId) {
+      return lookupShortsCacheOrInFlight(videoId, baseFetch, thisArg, args, requirePlayerResponse);
+    }
+    if ((rt.shC.size > 0 || rt.shF.size > 0) && canInspectOpaqueBody(input, init)) {
+      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
+        lookupShortsCacheOrInFlight(
+          extractShortsVideoId(parsed),
+          baseFetch,
+          thisArg,
+          args,
+          parsed?.disablePlayerResponse === false
+        )
+      );
+    }
+    return baseFetch.apply(thisArg, args);
+  }
+
+  function handleSearchFetch(input, init, urlStr, baseFetch, thisArg, args) {
+    rt.cap.searchUrl = urlStr;
+    const parsed = parseInitJsonBody(init);
+    if (!parsed || typeof parsed.query !== 'string' || parsed.continuation || parsed.params) {
+      return baseFetch.apply(thisArg, args);
+    }
+    const q = parsed.query.trim();
+    if (!q) return baseFetch.apply(thisArg, args);
+    const authKey = rt.authKey();
+    const sKey = `${q}::${authKey}`;
+    const histKey = `search:${sKey}`;
+
+    const cached = getFreshCache(rt.srC, sKey);
+    if (cached) {
+      rt.srC.delete(sKey);
+      stats.browseHits += 1;
+      hist.recText(histKey, cached);
+      return Promise.resolve(makeJsonResponse(win, cached));
+    }
+    const flight = rt.srF.get(sKey);
+    if (flight) {
+      rt.srF.delete(sKey);
+      return flight.promise.then((rec) => {
+        if (rec) {
+          rt.srC.delete(sKey);
+          stats.browseHits += 1;
+          hist.recText(histKey, rec);
+          return makeJsonResponse(win, rec);
+        }
+        return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+      });
+    }
+    const histHit = hist.lookup(histKey);
+    if (histHit) {
+      stats.browseHits += 1;
+      if (!histHit.isPopstate) {
+        hist.reval(histKey, input, init, baseFetch, thisArg);
+      }
+      return Promise.resolve(histHit.response);
+    }
+    return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+  }
+
+  function handleBrowseFetch(input, init, urlStr, baseFetch, thisArg, args) {
+    rt.cap.browseUrl = urlStr;
+    const browseId = resolveBrowseId(input, init);
+    if (browseId) {
+      const histKey = `browse:${browseId}::${rt.authKey()}`;
+      if (!getFreshCache(rt.brC, browseId)) {
+        const histHit = hist.lookup(histKey);
+        if (histHit) {
+          stats.browseHits += 1;
+          if (!histHit.isPopstate) {
+            hist.reval(histKey, input, init, baseFetch, thisArg);
+          }
+          return Promise.resolve(histHit.response);
+        }
+      }
+      return lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, histKey);
+    }
+    if ((rt.brC.size > 0 || rt.brF.size > 0) && canInspectOpaqueBody(input, init)) {
+      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
+        lookupBrowseCacheOrInFlight(extractBrowseIdFromBody(parsed), baseFetch, thisArg, args)
+      );
+    }
+    return baseFetch.apply(thisArg, args);
+  }
+
+  function serveWatchNextRecord(key, rec, targetVideoId = null) {
+    rt.nextC.delete(key);
+    stats.watchNextHits += 1;
+    boost.boost(2500);
+    if (rec.commentsToken && com.canFor(targetVideoId)) {
+      com.prefetch(rec.commentsToken, { priority: 'low' });
+    }
+    com.prewarm(rec.bodyText);
+    return makeJsonResponse(win, rec);
+  }
+
+  function processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args) {
+    if (parsed && typeof parsed === 'object') {
+      rt.capCtx(parsed);
+      rt.cap.apiUrl = urlStr;
+    }
+
+    if (parsed && typeof parsed.videoId === 'string' && parsed.videoId && !parsed.continuation) {
+      hist.invFeed();
+      const isLinkedComment = com.isLcFor(parsed.videoId);
+      const canUseCache = config.warpWatchPrefetch && !isLinkedComment;
+      const exactKey = getNextCacheKey(parsed.videoId, parsed.playlistId, parsed.playlistIndex);
+      const fallbackKey =
+        parsed.playlistIndex != null
+          ? getNextCacheKey(parsed.videoId, parsed.playlistId, null)
+          : null;
+      if (canUseCache) {
+        const hitKey = findFreshKey(rt.nextC, exactKey, fallbackKey);
+        if (hitKey) {
+          return Promise.resolve(serveWatchNextRecord(hitKey, rt.nextC.get(hitKey), parsed.videoId));
+        }
+
+        const inFlightKey = findPresentKey(rt.nextF, exactKey, fallbackKey);
+        if (inFlightKey) {
+          const inFlightPromise = rt.nextF.get(inFlightKey);
+          rt.nextF.delete(inFlightKey);
+          return inFlightPromise.then((rec) => {
+            if (rec) {
+              return serveWatchNextRecord(inFlightKey, rec, parsed.videoId);
+            }
+            return baseFetch.apply(thisArg, args);
+          });
+        }
+      }
+
+      return baseFetch.apply(thisArg, args).then((res) => {
+        const needComments = !isLinkedComment && com.canFor(parsed.videoId);
+        if (
+          config.trimWatchPayload &&
+          res &&
+          res.status === 200 &&
+          typeof res.text === 'function' &&
+          typeof win.Response === 'function' &&
+          isJsonResponse(res)
+        ) {
+          return res.text().then((rawText) => {
+            const { text: bodyText, trimmedItems, commentsToken: trimmedToken } = trimWatchNextPayload(rawText, config);
+            if (trimmedItems > 0) {
+              stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
+            }
+            if (needComments && com.canFor(parsed.videoId)) {
+              const token = trimmedToken || extractCommentsContinuation(rawText);
+              if (token) com.prefetch(token);
+            }
+            if (config.warpImagePrewarm) {
+              com.prewarm(bodyText);
+            }
+            return makeJsonResponse(win, makeTextRecord(res, bodyText, 0));
+          });
+        }
+        if (
+          (needComments || config.warpImagePrewarm) &&
+          res &&
+          res.status === 200 &&
+          typeof res.clone === 'function'
+        ) {
+          res
+            .clone()
+            .text()
+            .then((bodyText) => {
+              if (needComments && com.canFor(parsed.videoId)) {
+                const token = extractCommentsContinuation(bodyText);
+                if (token) com.prefetch(token);
+              }
+              if (config.warpImagePrewarm) {
+                com.prewarm(bodyText);
+              }
+            })
+            .catch(() => {});
+        }
+        return res;
+      });
+    }
+
+    if (parsed && typeof parsed.continuation === 'string' && parsed.continuation && !parsed.videoId && config.warpCommentsPrefetch) {
+      const token = parsed.continuation;
+      com.trackTok(token);
+      const cached = getFreshCache(rt.ctC, token);
+      if (cached) {
+        rt.ctC.delete(token);
+        stats.commentsHits += 1;
+        return Promise.resolve(makeJsonResponse(win, cached));
+      }
+      if (rt.ctF.has(token)) {
+        const p = rt.ctF.get(token);
+        rt.ctF.delete(token);
+        return p.then((rec) => {
+          if (rec) {
+            rt.ctC.delete(token);
+            stats.commentsHits += 1;
+            return makeJsonResponse(win, rec);
+          }
+          return baseFetch.apply(thisArg, args);
+        });
+      }
+    }
+
+    return baseFetch.apply(thisArg, args);
+  }
+
+  function handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, args) {
+    rt.cap.apiUrl = urlStr;
+    if (init && typeof init.body === 'string') {
+      return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
+    }
+
+    const hasPendingNext =
+      rt.nextC.size > 0 || rt.nextF.size > 0 || rt.ctC.size > 0 || rt.ctF.size > 0;
+    if (hasPendingNext && canInspectOpaqueBody(input, init)) {
+      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
+        processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args)
+      );
+    }
+
+    return baseFetch.apply(thisArg, args);
+  }
+
+  function handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, args) {
+    rt.cap.getWatchUrl = urlStr;
+    hist.invFeed();
+    const reqSignal = getRequestSignal(input, init);
+    const target = resolveGetWatchTarget(input, init);
+    if (target && target.videoId) {
+      return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args);
+    }
+    if (
+      !com.isLcFor(null) &&
+      (rt.gwC.size > 0 || rt.gwF.size > 0) &&
+      canInspectOpaqueBody(input, init)
+    ) {
+      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
+        lookupGetWatchCacheOrInFlight(extractTargetFromGetWatchBody(parsed), reqSignal, baseFetch, thisArg, args)
+      );
+    }
+    return baseFetch.apply(thisArg, args);
+  }
+
+  function handleFetch(input, init, urlStr, baseFetch, thisArg, args, precomputedEndpoint = null) {
+    const ep = precomputedEndpoint !== null ? precomputedEndpoint : getApiEndpoint(urlStr);
+    if (!ep) {
+      return callFetch(baseFetch, thisArg, input, init, args);
+    }
+    const isStrInput = typeof input === 'string';
+
+    if (!ctx.useUnifiedFetch) {
+      rt.capFetch(input, init);
+    }
+
+    if (!config.enabled) {
+      return callFetch(baseFetch, thisArg, input, init, args);
+    }
+
+    const rawMethod = (init && init.method) || (!isStrInput && input && input.method) || 'GET';
+    if (rawMethod !== 'POST' && rawMethod.toUpperCase() !== 'POST') {
+      return callFetch(baseFetch, thisArg, input, init, args);
+    }
+
+    if (getRequestSignal(input, init)?.aborted) {
+      return callFetch(baseFetch, thisArg, input, init, args);
+    }
+
+    const c0 = ep.charCodeAt(0);
+    if (c0 === 103 && ep === 'get_watch') {
+      return config.warpWatchPrefetch
+        ? handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        : callFetch(baseFetch, thisArg, input, init, args);
+    }
+
+    if (c0 === 114 && ep === 'reel/reel_item_watch') {
+      return config.warpWatchPrefetch
+        ? handleShortsFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        : callFetch(baseFetch, thisArg, input, init, args);
+    }
+
+    if (c0 === 98 && ep === 'browse') {
+      return config.warpBrowsePrefetch
+        ? handleBrowseFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        : callFetch(baseFetch, thisArg, input, init, args);
+    }
+
+    if (c0 === 115 && ep === 'search') {
+      return config.warpBrowsePrefetch
+        ? handleSearchFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        : callFetch(baseFetch, thisArg, input, init, args);
+    }
+
+    if (c0 === 110 && ep === 'next') {
+      return config.warpWatchPrefetch || config.warpCommentsPrefetch
+        ? handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        : callFetch(baseFetch, thisArg, input, init, args);
+    }
+
+    if (rt.hiC.size > 0 && isHistoryMutationEndpoint(ep)) {
+      rt.hiC.clear();
+    }
+
+    return callFetch(baseFetch, thisArg, input, init, args);
+  }
+
+  return handleFetch;
+}

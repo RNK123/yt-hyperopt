@@ -1,0 +1,134 @@
+import { trimBrowseOrSearchPayload } from '../payload-trimmer.js';
+import { isJsonContentType, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { getFreshCache, isJsonResponse, makeTextRecord } from './body-utils.js';
+
+export function createHistoryCache(ctx, rt) {
+  const { win, config, stats } = ctx;
+  const historyRevalidating = new Set();
+
+  function invalidateHistoryFeedCache() {
+    for (const k of rt.hiC.keys()) {
+      if (k.startsWith('browse:FEhistory')) {
+        rt.hiC.delete(k);
+      }
+    }
+  }
+
+  function recordHistoryTextEntry(histKey, rec) {
+    if (!histKey || !rec || typeof rec.bodyText !== 'string') return;
+    if (!config.enabled || !config.warpBrowsePrefetch) return;
+    if (rec.bodyText.length === 0 || rec.bodyText.length > 2_097_152) return;
+    const ct = rec.contentType || 'application/json';
+    if (!isJsonContentType(ct)) return;
+    setBounded(
+      rt.hiC,
+      histKey,
+      {
+        bodyText: rec.bodyText,
+        status: rec.status || 200,
+        statusText: rec.statusText || 'OK',
+        contentType: ct,
+        expiresAt: Date.now() + 45_000,
+      },
+      6
+    );
+  }
+
+  function recordHistoryEntry(histKey, res) {
+    if (!histKey || !res || res.status !== 200 || typeof res.clone !== 'function') return;
+    const ct = res.headers?.get?.('Content-Type') || 'application/json';
+    if (!isJsonContentType(ct)) return;
+    const cl = Number(res.headers?.get?.('Content-Length'));
+    if (Number.isFinite(cl) && cl > 2_097_152) return;
+    const startGen = rt.bGen;
+    let cloned;
+    try {
+      cloned = res.clone();
+    } catch {
+      return;
+    }
+    cloned
+      .arrayBuffer()
+      .then((buf) => {
+        if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) return;
+        if (!buf || buf.byteLength === 0 || buf.byteLength > 2_097_152) return;
+        const bytes = new Uint8Array(buf);
+        setBounded(
+          rt.hiC,
+          histKey,
+          {
+            bytes,
+            status: 200,
+            statusText: res.statusText || 'OK',
+            contentType: ct,
+            expiresAt: Date.now() + 45_000,
+          },
+          6
+        );
+      })
+      .catch(() => {});
+  }
+
+  function tapHistoryResponse(res, histKey) {
+    if (res && res.status === 200 && histKey) {
+      recordHistoryEntry(histKey, res);
+    }
+    return res;
+  }
+
+  function lookupHistoryCache(histKey) {
+    if (!histKey) return null;
+    const rec = getFreshCache(rt.hiC, histKey);
+    if (!rec) return null;
+    const response =
+      typeof rec.bodyText === 'string'
+        ? makeJsonResponse(win, rec)
+        : makeBytesResponse(win, rec);
+    return { response, rec, isPopstate: Date.now() < rt.popUntil };
+  }
+
+  function revalidateHistoryCacheEntry(histKey, input, init, baseFetch, thisArg) {
+    if (!histKey || historyRevalidating.has(histKey)) return;
+    if (!config.enabled || !config.warpBrowsePrefetch) return;
+    if (win.navigator?.connection?.saveData === true) return;
+    let bgInput = input;
+    if (typeof input !== 'string' && typeof input?.clone === 'function') {
+      try {
+        bgInput = input.clone();
+      } catch {
+        return;
+      }
+    }
+    const bgInit = init && typeof init === 'object' ? { ...init, priority: 'low' } : { priority: 'low' };
+    delete bgInit.signal;
+    const startGen = rt.bGen;
+    historyRevalidating.add(histKey);
+    Promise.resolve(baseFetch.call(thisArg, bgInput, bgInit))
+      .then((res) => {
+        if (!res || res.status !== 200 || !isJsonResponse(res)) return;
+        if (typeof res.text === 'function') {
+          return res.text().then((rawText) => {
+            if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) return;
+            const { text: bodyText, trimmedItems } = trimBrowseOrSearchPayload(rawText, config);
+            if (trimmedItems > 0) {
+              stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
+            }
+            recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, 45_000));
+          });
+        }
+        recordHistoryEntry(histKey, res);
+      })
+      .catch(() => {})
+      .finally(() => {
+        historyRevalidating.delete(histKey);
+      });
+  }
+
+  return {
+    invFeed: invalidateHistoryFeedCache,
+    tap: tapHistoryResponse,
+    lookup: lookupHistoryCache,
+    reval: revalidateHistoryCacheEntry,
+    recText: recordHistoryTextEntry,
+  };
+}
