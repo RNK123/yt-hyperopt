@@ -279,7 +279,7 @@ export function installTelemetryCollector(ctx) {
 
     let domNodes = null;
     try {
-      const list = doc.getElementsByTagName?.('*');
+      const list = doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*');
       if (list && Number.isFinite(list.length)) {
         domNodes = list.length;
       }
@@ -421,7 +421,12 @@ export function installTelemetryCollector(ctx) {
       const supported = win.PerformanceObserver.supportedEntryTypes;
       if (!Array.isArray(supported) || supported.includes('paint')) {
         paintObserver = new win.PerformanceObserver((list) => {
-          if (coldLoadFcpCaptured || coldLoadInvalidated) return;
+          if (coldLoadFcpCaptured || coldLoadInvalidated) {
+          try {
+            paintObserver.disconnect();
+          } catch {}
+          return;
+        }
           const entries = list?.getEntries?.();
           if (!entries) return;
           for (let i = 0; i < entries.length; i += 1) {

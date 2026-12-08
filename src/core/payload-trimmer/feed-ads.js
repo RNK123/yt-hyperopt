@@ -1,3 +1,5 @@
+import { NATIVE_JSON_PARSE } from '../dom-helpers.js';
+
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 
 export const FEED_AD_SUBSTRING_RE =
@@ -20,7 +22,15 @@ function hasFeedAdKey(obj) {
     obj.compactPromotedVideoRenderer !== undefined ||
     obj.compactPromotedItemRenderer !== undefined ||
     obj.inFeedAdLayoutRenderer !== undefined ||
-    obj.inlineSurveyRenderer !== undefined
+    obj.inlineSurveyRenderer !== undefined ||
+    obj.searchPyvRenderer !== undefined ||
+    obj.promotedVideoRenderer !== undefined ||
+    obj.promotedSparklesTextSearchRenderer !== undefined ||
+    obj.brandVideoShelfRenderer !== undefined ||
+    obj.merchandiseShelfRenderer !== undefined ||
+    obj.ticketShelfRenderer !== undefined ||
+    obj.actionCompanionAdRenderer !== undefined ||
+    obj.imageCompanionAdRenderer !== undefined
   );
 }
 
@@ -328,7 +338,7 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
 
 export function parseJsonSafe(rawText) {
   try {
-    return JSON.parse(rawText);
+    return NATIVE_JSON_PARSE(rawText);
   } catch {
     return null;
   }

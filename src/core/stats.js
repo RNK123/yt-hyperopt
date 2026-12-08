@@ -27,6 +27,7 @@ export function createStats() {
     getWatchHits: 0,
     getWatchCacheHits: 0,
     getWatchSplitFastPaths: 0,
+    getWatchColdSplitPaths: 0,
     getWatchMisses: 0,
     playerPreloads: 0,
     browsePrefetched: 0,

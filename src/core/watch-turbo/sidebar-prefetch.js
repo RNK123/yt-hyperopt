@@ -1,4 +1,4 @@
-import { extractCurrentVideoId } from '../dom-helpers.js';
+import { extractCurrentVideoId, NATIVE_JSON_PARSE } from '../dom-helpers.js';
 import { findMatchingWatchKey, getFreshCache } from './body-utils.js';
 import { extractShortsTargetFromAnchor, extractWatchTargetFromAnchor } from './extractors.js';
 
@@ -19,10 +19,10 @@ const HOME_PREWARM_SHORTS_DELAY_MS = 450;
 const HOME_PREWARM_PAUSED_DELAY_MS = 1500;
 const HOME_PREWARM_COOLDOWN_MS = 120_000;
 const SIDEBAR_STEP_GAP_MS = 40;
-const SIDEBAR_RESUME_GAP_MS = 900;
+const SIDEBAR_RESUME_GAP_MS = 300;
 const BACKOFF_COOLDOWN_MS = 30_000;
-const WATCH_MAX_PREFETCH = 8;
-const FEED_MAX_PREFETCH = 6;
+const WATCH_MAX_PREFETCH = 4;
+const FEED_MAX_PREFETCH = 4;
 const FEED_MAX_SHORTS_PREFETCH = 2;
 const SHORTS_TAB_MAX_PREFETCH = 4;
 const SIDEBAR_DOM_SCAN_CAP = 40;
@@ -45,7 +45,7 @@ function extractPlayerResponseFromRecord(rt, rec) {
   }
   if (!text || !text.includes('"playerResponse"')) return null;
   try {
-    const parsed = JSON.parse(text);
+    const parsed = NATIVE_JSON_PARSE(text);
     let pr = null;
     if (Array.isArray(parsed)) {
       for (let i = 0; i < parsed.length && i < 8; i++) {
@@ -528,7 +528,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     if (typeof recOrPr === 'string') {
       if (recOrPr.length > MAX_PRELOAD_PARSE_BYTES) return false;
       try {
-        pr = JSON.parse(recOrPr);
+        pr = NATIVE_JSON_PARSE(recOrPr);
       } catch {
         return false;
       }
@@ -540,11 +540,12 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     if (!pr || pr.playabilityStatus?.status !== 'OK') return false;
     if (pr.videoDetails?.isLiveContent || pr.videoDetails?.isLive) return false;
     try {
-      mp.preloadVideoByPlayerVars({
+      const vars = {
         video_id: videoId,
         raw_player_response: pr,
         enablejsapi: '1',
-      });
+      };
+      mp.preloadVideoByPlayerVars(vars);
       lastPreloadedVideoId = videoId;
       stats.playerPreloads = (stats.playerPreloads || 0) + 1;
       return true;

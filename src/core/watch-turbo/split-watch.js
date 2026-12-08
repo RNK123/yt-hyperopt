@@ -227,7 +227,7 @@ function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyS
       }
       let bodyText = rawNextText;
       let commentsToken = null;
-      if (config.trimWatchPayload) {
+      if (config.trimWatchPayload && !(isClaimedFn() && ctx.hasJsonParseHook)) {
         const trimRes = trimWatchNextPayload(rawNextText, config);
         bodyText = trimRes.text;
         if (trimRes.commentsToken) commentsToken = trimRes.commentsToken;
@@ -381,10 +381,13 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       ) {
         const encoder = rt.enc();
         if (encoder) {
-          const bytes = encoder.encode(
-            `${SPLIT_PLAYER_PREFIX}${pText}${SPLIT_PLAYER_SUFFIX}${SPLIT_NEXT_PREFIX}${nRes.bodyText}${SPLIT_NEXT_SUFFIX}`
-          );
-          if (bytes.byteLength <= MAX_GET_WATCH_CACHE_BYTES) {
+          const c1 = encoder.encode(`${SPLIT_PLAYER_PREFIX}${pText}${SPLIT_PLAYER_SUFFIX}`);
+          const c2 = encoder.encode(`${SPLIT_NEXT_PREFIX}${nRes.bodyText}${SPLIT_NEXT_SUFFIX}`);
+          const totalLen = c1.byteLength + c2.byteLength;
+          if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
+            const bytes = new Uint8Array(totalLen);
+            bytes.set(c1, 0);
+            bytes.set(c2, c1.byteLength);
             const rec = makeGetWatchRecord(
               bytes,
               'OK',
@@ -393,6 +396,8 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
               splitState.gvOrigins,
               shieldPatched
             );
+            rec.chunk1Bytes = c1;
+            rec.chunk2Bytes = c2;
             splitState.rec = rec;
             splitState.done = true;
             storeBoundedGetWatch(rt.gwC, key, rec);
@@ -606,6 +611,7 @@ export function synthesizeColdSplitWatch(
       detachReqAbort();
       const gvOrigins = extractGooglevideoOrigins(playerText, 2);
       stats.getWatchSplitFastPaths = (stats.getWatchSplitFastPaths || 0) + 1;
+      stats.getWatchColdSplitPaths = (stats.getWatchColdSplitPaths || 0) + 1;
       boost.boost(2500);
       return splitWatchBuildStreamResponse(
         win,

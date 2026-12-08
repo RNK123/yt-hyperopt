@@ -228,6 +228,27 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     }
   }
 
+  // Persist last 1-2 googlevideo origins in localStorage (30m TTL, max 1 write / 60s)
+  const GV_CACHE_KEY = 'ytho:last_gv_origins_v1';
+  let lastGvPersistAt = 0;
+  try {
+    const rawGv = win.localStorage?.getItem?.(GV_CACHE_KEY);
+    if (rawGv) {
+      const parsedGv = JSON.parse(rawGv);
+      if (parsedGv && typeof parsedGv.ts === 'number' && Date.now() - parsedGv.ts < 1800_000 && Array.isArray(parsedGv.origins)) {
+        for (let i = 0; i < parsedGv.origins.length && i < 2; i++) {
+          const o = parsedGv.origins[i];
+          if (typeof o === 'string' && o.startsWith('https://')) {
+            recentMediaOrigins.push(o);
+            attachPreconnect(o, true, true, i === 0);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+
   for (let i = 0; i < CDN_ORIGINS.length; i++) {
     attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false, false);
   }
@@ -242,9 +263,17 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
           if (!name.startsWith('https://')) continue;
           const slash = name.indexOf('/', 8);
           const origin = slash !== -1 ? name.slice(0, slash) : name;
+          if (recentMediaOrigins[0] === origin && preconnected.has(`${origin}|1`)) continue;
           const host = origin.slice(8).split(':', 1)[0];
           if (!isGooglevideoHost(host)) continue;
           attachPreconnect(origin, true, true, false);
+          const now = Date.now();
+          if (now - lastGvPersistAt >= 60_000) {
+            lastGvPersistAt = now;
+            try {
+              win.localStorage?.setItem?.(GV_CACHE_KEY, JSON.stringify({ ts: now, origins: recentMediaOrigins.slice(0, 2) }));
+            } catch {}
+          }
         }
       });
       po.observe({ type: 'resource', buffered: true });
@@ -379,10 +408,16 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   }
 
   const menuHeights = createMenuHeightManager(ctx);
-  menuHeights.restore();
 
   const coldPreload = createColdLoadPreloader(ctx);
-  coldPreload.initHead();
+  const fonts = createGoogleFontDeferrer(ctx);
+  const stopSharedHeadObserver = () => {
+    coldPreload.stop();
+    fonts.stop();
+  };
+  coldPreload.initHead((node) => {
+    if (config.enabled && config.instantWatchPaint) fonts.inspectNode(node);
+  });
 
   const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs);
 
@@ -707,11 +742,13 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       menuHeights.restore();
     } else if (typeof ctx.onDomReady === 'function') {
       ctx.onDomReady(() => {
+        stopSharedHeadObserver();
         warmups.warmMedia();
         menuHeights.restore();
       });
     } else {
       doc?.addEventListener?.('DOMContentLoaded', () => {
+        stopSharedHeadObserver();
         warmups.warmMedia();
         menuHeights.restore();
       }, { once: true, passive: true });
@@ -748,9 +785,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
 
   warmups.warmAvatar();
 
-  // 5. Non-render-blocking Google Fonts CSS upgrade
-  const fonts = createGoogleFontDeferrer(ctx);
-  fonts.init();
+  // 5. Non-render-blocking Google Fonts CSS upgrade (observed via shared head observer)
 
   function clearMemoryCache() {
     apiCache.clear();
@@ -786,7 +821,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cdnPreconnect')) {
         if (!config.enabled || !config.cdnPreconnect) {
-          coldPreload.stop();
+          stopSharedHeadObserver();
         } else {
           for (let i = 0; i < CDN_ORIGINS.length; i++) {
             attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);

@@ -196,6 +196,11 @@ export function createCommentsAndScanner(ctx, rt) {
       pendingWatchComments = null;
       return;
     }
+    const v = doc?.querySelector?.('#movie_player video');
+    if ((doc?.readyState === 'loading' && !v) || (v && (v.readyState < 2 || v.paused))) {
+      deferCommentsUntilPlay(vid, token);
+      return;
+    }
     if (!rt.canPf()) {
       pendingWatchComments = { vid, token, awaitingPlay: false, priority: 'low' };
       return;

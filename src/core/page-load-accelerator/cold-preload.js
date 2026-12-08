@@ -217,13 +217,20 @@ export function createColdLoadPreloader(ctx) {
     }
   }
 
-  function initHeadPreloads() {
-    if (!config.enabled || !config.cdnPreconnect) return;
-    if (win.navigator?.connection?.saveData === true) return;
+  function initHeadPreloads(onExtraNode = null) {
+    if (!config.enabled || (!config.cdnPreconnect && !onExtraNode)) return;
+    if (!onExtraNode && win.navigator?.connection?.saveData === true) return;
     if (doc?.readyState && doc.readyState !== 'loading') return;
 
+    const dispatchNode = (node) => {
+      if (config.enabled && config.cdnPreconnect && win.navigator?.connection?.saveData !== true) {
+        inspectHeadNode(node);
+      }
+      if (typeof onExtraNode === 'function') onExtraNode(node);
+    };
+
     const scanHead = () => {
-      if (stopped || !config.enabled || !config.cdnPreconnect) return;
+      if (stopped || !config.enabled) return;
       if (!doc?.head) {
         if (doc?.documentElement && !rootObserver && typeof win.MutationObserver === 'function') {
           rootObserver = new win.MutationObserver(() => {
@@ -234,13 +241,12 @@ export function createColdLoadPreloader(ctx) {
             }
           });
           rootObserver.observe(doc.documentElement, { childList: true, subtree: false });
-          doc.addEventListener?.('DOMContentLoaded', stopHeadPreloads, { once: true, passive: true });
         }
         return;
       }
       const children = doc.head.children || doc.head.childNodes || [];
       for (let i = 0; i < children.length; i++) {
-        inspectHeadNode(children[i]);
+        dispatchNode(children[i]);
       }
       if (doc.readyState && doc.readyState !== 'loading') {
         stopHeadPreloads();
@@ -251,12 +257,11 @@ export function createColdLoadPreloader(ctx) {
           for (let i = 0; i < mutations.length; i++) {
             const added = mutations[i].addedNodes || [];
             for (let j = 0; j < added.length; j++) {
-              inspectHeadNode(added[j]);
+              dispatchNode(added[j]);
             }
           }
         });
         headObserver.observe(doc.head, { childList: true, subtree: false });
-        doc.addEventListener?.('DOMContentLoaded', stopHeadPreloads, { once: true, passive: true });
       }
     };
 
@@ -289,6 +294,7 @@ export function createColdLoadPreloader(ctx) {
 
   return {
     initHead: initHeadPreloads,
+    inspectNode: inspectHeadNode,
     stop: stopHeadPreloads,
     preloadThumbs: preloadHeroThumbnails,
   };

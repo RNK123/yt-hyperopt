@@ -28,7 +28,16 @@ export function createIdleSchedulerBoost(ctx) {
   }
 
   function isVideoLoading() {
-    if (navVideoReady || navStartedAt === 0) return false;
+    if (navVideoReady) return false;
+    if (navStartedAt === 0) {
+      const p = ctx.win?.location?.pathname || '';
+      if (p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/')) {
+        if (ctx.doc?.readyState && ctx.doc.readyState !== 'complete') return true;
+        const v = ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
+        if (v && !v.paused && v.readyState < 3) return true;
+      }
+      return false;
+    }
     if (Date.now() - navStartedAt >= 1800) {
       navVideoReady = true;
       return false;

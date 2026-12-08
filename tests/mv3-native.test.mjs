@@ -119,7 +119,7 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
 
 test('MV3 dnr-telemetry.json: valid 21-rule schema, blocks EMPTY_204_PATHS & 3p ad scripts/frames, never blocks /generate_204, PRESERVE_PATHS, googlevideo, or JSON_200_PATHS', () => {
   assert.ok(Array.isArray(DNR_RULES));
-  assert.equal(DNR_RULES.length, 21);
+  assert.equal(DNR_RULES.length, 28);
 
   const ids = new Set();
   for (const rule of DNR_RULES) {
@@ -131,7 +131,7 @@ test('MV3 dnr-telemetry.json: valid 21-rule schema, blocks EMPTY_204_PATHS & 3p 
     assert.deepEqual(rule.condition.initiatorDomains, ['www.youtube.com', 'm.youtube.com']);
     assert.ok(rule.condition.excludedRequestDomains.includes('googlevideo.com'));
     assert.ok(rule.condition.excludedRequestDomains.includes('c.youtube.com'));
-    if (rule.id >= 14 && rule.id <= 18) {
+    if ((rule.id >= 14 && rule.id <= 18) || (rule.id >= 25 && rule.id <= 28)) {
       assert.deepEqual(rule.condition.resourceTypes, [
         'script',
         'sub_frame',

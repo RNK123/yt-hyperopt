@@ -10,6 +10,8 @@ import { SHIELD_MODES, isInterruptionSnackbarText } from './payload.js';
 export function isPlayerStalledAtStart(player) {
   if (!player) return false;
   try {
+    const v = player.querySelector?.('video');
+    if (v && v.readyState >= 1 && v.buffered && v.buffered.length > 0) return false;
     const isBuf = Boolean(player.getPlayerStateObject?.()?.isBuffering);
     const st = player.getStatsForNerds?.();
     return isBuf && st?.buffer_health_seconds === '0.00 s' && st?.resolution === '0x0';
@@ -36,6 +38,8 @@ export function createShieldDomRecovery(ctx, env) {
   let observedPopupHost = null;
   let flexyObserver = null;
   let observedFlexy = null;
+  let errorScreenHidden = false;
+  let hiddenToastCount = 0;
 
   function maybeRestorePlaylist(player) {
     const href = win.location?.href || '';
@@ -56,6 +60,7 @@ export function createShieldDomRecovery(ctx, env) {
 
   function toggleErrorScreenVisibility(hide) {
     if (!doc) return;
+    if (!hide && !errorScreenHidden) return;
     try {
       const errScreen = doc.querySelector?.(
         'yt-playability-error-supported-renderers#error-screen'
@@ -65,10 +70,12 @@ export function createShieldDomRecovery(ctx, env) {
       );
       const flexy = doc.querySelector?.('ytd-watch-flexy[player-unavailable]');
       if (hide) {
+        errorScreenHidden = true;
         errScreen?.style?.setProperty?.('display', 'none', 'important');
         miniErr?.style?.setProperty?.('display', 'none', 'important');
         flexy?.removeAttribute?.('player-unavailable');
       } else {
+        errorScreenHidden = false;
         errScreen?.style?.removeProperty?.('display');
         miniErr?.style?.removeProperty?.('display');
       }
@@ -235,6 +242,7 @@ export function createShieldDomRecovery(ctx, env) {
           if (container && container.getAttribute?.('data-ytho-toast-hidden') === '1') {
             container.style?.removeProperty?.('display');
             container.removeAttribute?.('data-ytho-toast-hidden');
+            if (hiddenToastCount > 0) hiddenToastCount -= 1;
           }
           continue;
         }
@@ -242,6 +250,7 @@ export function createShieldDomRecovery(ctx, env) {
         if (container && container.style?.display !== 'none') {
           container.style?.setProperty?.('display', 'none', 'important');
           container.setAttribute?.('data-ytho-toast-hidden', '1');
+          hiddenToastCount += 1;
           stats.playerShieldToastsHidden += 1;
         }
 
@@ -252,12 +261,13 @@ export function createShieldDomRecovery(ctx, env) {
           triggerPlayerReload(videoId, st.patchedOnce && st.idx === st.lastPatchedIdx, 'snackbar');
         }
       }
-      if (typeof root.querySelectorAll === 'function') {
+      if (hiddenToastCount > 0 && typeof root.querySelectorAll === 'function') {
         const tagged = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
         for (let i = 0; i < tagged.length; i++) {
           if (!activeHiddenContainers.has(tagged[i])) {
             tagged[i]?.style?.removeProperty?.('display');
             tagged[i]?.removeAttribute?.('data-ytho-toast-hidden');
+            if (hiddenToastCount > 0) hiddenToastCount -= 1;
           }
         }
       }
@@ -268,9 +278,19 @@ export function createShieldDomRecovery(ctx, env) {
 
   function observeToastContainer(host, prevObs, setObs) {
     prevObs?.disconnect?.();
+    let scanQueued = false;
     const obs = new win.MutationObserver(() => {
-      if (!env.isOn()) return;
-      scanSnackbars(host);
+      if (!env.isOn() || scanQueued) return;
+      scanQueued = true;
+      const run = () => {
+        scanQueued = false;
+        if (env.isOn()) scanSnackbars(host);
+      };
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(run);
+      } else {
+        run();
+      }
     });
     obs.observe(host, {
       childList: true,

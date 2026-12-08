@@ -407,6 +407,24 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
       }
     }
   }
+  const pt = pr.playbackTracking;
+  if (pt && typeof pt === 'object') {
+    try {
+      delete pt.qoeUrl;
+      delete pt.atrUrl;
+      delete pt.ptrackingUrl;
+      delete pt.videostatsDelayplayUrl;
+      delete pt.youtubeRemarketingUrl;
+      delete pt.googleRemarketingUrl;
+    } catch {}
+  }
+  try {
+    if ('adBreakHeartbeatParams' in pr) delete pr.adBreakHeartbeatParams;
+    if ('adThrottlingParameters' in pr) delete pr.adThrottlingParameters;
+    if (pr.responseContext && 'serviceTrackingParams' in pr.responseContext) {
+      delete pr.responseContext.serviceTrackingParams;
+    }
+  } catch {}
 
   // Clean side effects introduced by params="eAFgAQ" (muted inline start + idle prompt)
   const audioCfg = pr.playerConfig?.audioConfig;

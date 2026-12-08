@@ -1,3 +1,4 @@
+import { NATIVE_JSON_STRINGIFY } from './dom-helpers.js';
 import {
   FEED_AD_SUBSTRING_RE,
   stripCinematicEffects,
@@ -7,6 +8,7 @@ import {
   parseJsonSafe,
 } from './payload-trimmer/feed-ads.js';
 
+export * from './payload-trimmer/feed-ads.js';
 export * from './payload-trimmer/menus.js';
 
 const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
@@ -248,7 +250,7 @@ export function trimWatchNextPayload(rawJsonText, config) {
     return { text: rawJsonText, trimmedItems: 0, commentsToken };
   }
 
-  return { text: JSON.stringify(data), trimmedItems, commentsToken };
+  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems, commentsToken };
 }
 
 function trimGetWatchArray(rawText, isTail, config) {
@@ -283,7 +285,7 @@ function trimGetWatchArray(rawText, isTail, config) {
     return { text: rawText, trimmedItems: 0, commentsToken };
   }
 
-  const serialized = JSON.stringify(parsed);
+  const serialized = NATIVE_JSON_STRINGIFY(parsed);
   return { text: isTail ? serialized.slice(1) : serialized, trimmedItems: totalTrimmed, commentsToken };
 }
 

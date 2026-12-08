@@ -99,6 +99,11 @@ export function installFlashbangDefender(ctx) {
         const contrast = (contrastPct / 100).toFixed(2);
         const filterVal =
           contrastPct === 100 ? `brightness(${bright})` : `brightness(${bright}) contrast(${contrast})`;
+        if (contrastPct !== 100) {
+          root.setAttribute?.('data-ytho-fb-contrast', '1');
+        } else {
+          root.removeAttribute?.('data-ytho-fb-contrast');
+        }
         if (root.style && typeof root.style.setProperty === 'function') {
           root.style.setProperty('--ytho-fb-bright', bright);
           root.style.setProperty('--ytho-fb-contrast', contrast);
@@ -110,6 +115,7 @@ export function installFlashbangDefender(ctx) {
         }
       } else {
         root.removeAttribute?.('data-ytho-fb');
+        root.removeAttribute?.('data-ytho-fb-contrast');
       }
     }
 

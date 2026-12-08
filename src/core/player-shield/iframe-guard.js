@@ -2,9 +2,9 @@ export function installShieldIframeGuard(win, config, winTeProto) {
   const doc = win?.document;
   const patchedIframes = new WeakSet();
   const patchedWindows = new WeakSet();
-  // Use win.frames.length (true O(1) browsing-context child count, zero DOM walk / zero Gecko nsContentList mutation observer)
+  // Use win.frames (true O(1) browsing-context child count, zero DOM walk / zero Gecko nsContentList mutation observer)
   const hasNativeFrames = Boolean(
-    win && win.frames && typeof win.frames.length === 'number'
+    win && win.frames && typeof win.frames === 'object' && 'length' in win.frames
   );
 
   function patchWindowContext(cw) {
@@ -46,6 +46,7 @@ export function installShieldIframeGuard(win, config, winTeProto) {
   }
 
   function patchNewFrames() {
+    let patchedCount = 0;
     if (hasNativeFrames) {
       const frames = win.frames;
       for (let i = frames.length - 1; i >= 0; i--) {
@@ -54,11 +55,12 @@ export function installShieldIframeGuard(win, config, winTeProto) {
           if (!cw || cw === win || patchedWindows.has(cw)) continue;
           const href = cw.location?.href;
           if (href && href !== 'about:blank' && href !== 'about:srcdoc') continue;
-          patchWindowContext(cw);
+          if (patchWindowContext(cw)) patchedCount += 1;
         } catch {
           // Cross-origin frame
         }
       }
+      if (patchedCount > 0) return;
     }
     if (doc && typeof doc.querySelectorAll === 'function') {
       try {
@@ -119,6 +121,9 @@ export function installShieldIframeGuard(win, config, winTeProto) {
       return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     }
     if (!config.enabled || !config.proactiveAdShield) {
+      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
+    }
+    if (target && target.isConnected === false) {
       return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     }
     if (nt === 11 && hasNativeFrames) {

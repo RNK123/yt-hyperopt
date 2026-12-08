@@ -202,7 +202,7 @@
     "priority": 1,
     "action": { "type": "block" },
     "condition": {
-      "urlFilter": "||youtube.com/pagead/paralleladview",
+      "urlFilter": "/pagead/paralleladview",
       "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
       "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
       "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
@@ -213,7 +213,7 @@
     "priority": 1,
     "action": { "type": "block" },
     "condition": {
-      "urlFilter": "||youtube.com/pagead/viewthroughconversion",
+      "urlFilter": "/pagead/viewthroughconversion",
       "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
       "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
       "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
@@ -224,10 +224,87 @@
     "priority": 1,
     "action": { "type": "block" },
     "condition": {
-      "urlFilter": "||youtube.com/pagead/conversion",
+      "urlFilter": "/pagead/conversion",
       "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
       "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
       "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
+    }
+  },
+  {
+    "id": 22,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||youtube.com/get_midroll_info",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
+    }
+  },
+  {
+    "id": 23,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "/pagead/aclk",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
+    }
+  },
+  {
+    "id": 24,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "/pagead/ad_status",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
+    }
+  },
+  {
+    "id": 25,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||adservice.google.com^",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest", "ping", "image", "other"]
+    }
+  },
+  {
+    "id": 26,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||www.google-analytics.com^",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest", "ping", "image", "other"]
+    }
+  },
+  {
+    "id": 27,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||www.googletagmanager.com^",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest", "ping", "image", "other"]
+    }
+  },
+  {
+    "id": 28,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||fundingchoicesmessages.google.com^",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["script", "sub_frame", "xmlhttprequest", "ping", "image", "other"]
     }
   }
 ]

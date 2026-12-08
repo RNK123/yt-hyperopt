@@ -16,7 +16,7 @@ import { installSponsorBlock } from './sponsorblock.js';
 import { installFlashbangDefender } from './flashbang-defender.js';
 import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
-import { trimWatchNextObject } from './payload-trimmer.js';
+import { stripAdsFromFeedData, stripServiceTrackingParams, trimWatchNextObject } from './payload-trimmer.js';
 
 const YTCFG_KEYS = new Set([
   'enabled',
@@ -144,6 +144,8 @@ export function bootHyperOpt(win = globalThis) {
     isWatchNavActive: null,
     isShortsNavActive: null,
     recordDiagEvent: null,
+    hasJsonParseHook: false,
+    onFeedParsed: null,
   };
 
   const timerHandle = installTimerScheduler(ctx);
@@ -208,6 +210,14 @@ export function bootHyperOpt(win = globalThis) {
       const res = trimWatchNextObject(wnObj, config);
       if (res.trimmedItems > 0) {
         stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+      }
+    };
+    ctx.onFeedParsed = (feedObj) => {
+      const res = stripAdsFromFeedData(feedObj, config);
+      const stp = stripServiceTrackingParams(feedObj) ? 1 : 0;
+      const total = (res.trimmedItems || 0) + stp;
+      if (total > 0) {
+        stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + total;
       }
     };
     pageLoadHandle.onPlayerAssetsDiscovered(
@@ -285,7 +295,7 @@ export function bootHyperOpt(win = globalThis) {
       const usedHeap = win.performance?.memory?.usedJSHeapSize;
       return {
         ...stats,
-        domNodes: doc ? doc.getElementsByTagName('*').length : 0,
+        domNodes: doc ? (doc.querySelectorAll?.('*').length ?? doc.getElementsByTagName?.('*').length ?? 0) : 0,
         jsHeapMB: usedHeap ? Math.round(usedHeap / 1048576) : null,
         isTopFrame: !isSubFrame,
         playerShieldMode: playerShieldHandle?.getMode?.() || null,

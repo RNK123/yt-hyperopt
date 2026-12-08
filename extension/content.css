@@ -1,12 +1,30 @@
 /* YT-HyperOpt — Native document_start CSS (Firefox 140+ & Chromium 111+) */
 
 /* 1. Flash Bang Defender */
+html[data-ytho-fb="1"] #movie_player,
+html[data-ytho-fb="1"] #shorts-player,
+html[data-ytho-fb="1"] .html5-video-player,
+html[data-ytho-fb="1"] .html5-video-container {
+  background-color: #000 !important;
+}
 html[data-ytho-fb="1"] #movie_player video,
 html[data-ytho-fb="1"] #shorts-player video,
 html[data-ytho-fb="1"] .html5-video-player video,
 html[data-ytho-fb="1"] ytd-shorts video,
 html[data-ytho-fb="1"] ytd-reel-video-renderer video,
-html[data-ytho-fb="1"] ytd-reel-video-renderer-cow video,
+html[data-ytho-fb="1"] ytd-reel-video-renderer-cow video {
+  opacity: var(--ytho-fb-bright, 0.55) !important;
+  filter: none !important;
+}
+html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] #movie_player video,
+html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] #shorts-player video,
+html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] .html5-video-player video,
+html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] ytd-shorts video,
+html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] ytd-reel-video-renderer video,
+html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] ytd-reel-video-renderer-cow video {
+  opacity: 1 !important;
+  filter: var(--ytho-fb-filter, brightness(var(--ytho-fb-bright, 0.55)) contrast(var(--ytho-fb-contrast, 1))) !important;
+}
 html[data-ytho-fb="1"] .reel-video-in-sequence-thumbnail,
 html[data-ytho-fb="1"] .ytdShortsCarouselThumbnail,
 html[data-ytho-fb="1"] #shorts-player .ytp-cued-thumbnail-overlay-image,
@@ -139,6 +157,38 @@ html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer,
 html[data-ytho-contain="1"] yt-live-chat-paid-sticker-renderer,
 html[data-ytho-contain="1"] yt-live-chat-viewer-engagement-message-renderer {
   contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 40px;
+}
+html[data-ytho-contain="1"] ytd-guide-entry-renderer:nth-child(n+15) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 40px;
+}
+html[data-ytho-contain="1"] ytd-notification-renderer:nth-child(n+10) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 72px;
+}
+html[data-ytho-contain="1"] ytd-rich-grid-slim-media:nth-child(n+7) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 320px;
+}
+html[data-ytho-contain="1"] ytd-thumbnail,
+html[data-ytho-contain="1"] yt-thumbnail-view-model,
+html[data-ytho-contain="1"] yt-collection-thumbnail-view-model,
+html[data-ytho-contain="1"] .reel-video-in-sequence-new {
+  contain: layout style;
+}
+html[data-ytho-contain="1"] ytd-rich-item-renderer,
+html[data-ytho-contain="1"] ytd-video-renderer,
+html[data-ytho-contain="1"] ytd-compact-video-renderer,
+html[data-ytho-contain="1"] yt-lockup-view-model,
+html[data-ytho-contain="1"] ytd-thumbnail {
+  will-change: auto !important;
+}
+html[data-ytho-hidden="1"] ytd-ghost-grid-renderer .ghost-card,
+html[data-ytho-hidden="1"] tp-yt-paper-spinner,
+html[data-ytho-hidden="1"] .ytp-spinner {
+  animation-play-state: paused !important;
 }
 html[data-ytho-contain="1"] tp-yt-app-drawer:not([opened]),
 html[data-ytho-contain="1"] ytd-mini-guide-renderer[hidden] {
@@ -266,7 +316,22 @@ html[data-ytho-noblur="1"] ytd-reel-player-overlay-renderer .yt-spec-button-shap
 html[data-ytho-noblur="1"] ytd-shorts .yt-spec-button-shape-next--overlay,
 html[data-ytho-noblur="1"] ytd-reel-video-renderer #actions,
 html[data-ytho-noblur="1"] .ytp-fullscreen-grid-expand-button,
-html[data-ytho-noblur="1"] .ytp-fullscreen-grid-peeking .ytp-skip-ad-button {
+html[data-ytho-noblur="1"] .ytp-fullscreen-grid-peeking .ytp-skip-ad-button,
+html[data-ytho-noblur="1"] badge-shape,
+html[data-ytho-noblur="1"] .yt-badge-shape--thumbnail-default,
+html[data-ytho-noblur="1"] yt-thumbnail-badge-view-model,
+html[data-ytho-noblur="1"] ytd-thumbnail-overlay-time-status-renderer,
+html[data-ytho-noblur="1"] ytd-thumbnail-overlay-toggle-button-renderer,
+html[data-ytho-noblur="1"] ytd-miniplayer,
+html[data-ytho-noblur="1"] yt-live-chat-banner-renderer,
+html[data-ytho-noblur="1"] yt-live-chat-ticker-renderer,
+html[data-ytho-noblur="1"] #frosted-glass.ytd-app,
+html[data-ytho-noblur="1"] .ytp-chrome-bottom .ytp-button,
+html[data-ytho-noblur="1"] .ytp-time-wrapper,
+html[data-ytho-noblur="1"] .ytp-pill-button,
+html[data-ytho-noblur="1"] .ytp-chapter-title,
+html[data-ytho-noblur="1"] .ytp-cards-teaser,
+html[data-ytho-noblur="1"] .ytp-ce-element {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -274,8 +339,12 @@ html[data-ytho-noblur="1"] .ytp-fullscreen-grid-peeking .ytp-skip-ad-button {
 /* 6. Disable Ambient Mode (disableAmbientMode) */
 html[data-ytho-noambient="1"] #cinematics,
 html[data-ytho-noambient="1"] #cinematics-container,
+html[data-ytho-noambient="1"] #cinematics-full-bleed-container,
+html[data-ytho-noambient="1"] ytd-watch-grid #cinematics,
 html[data-ytho-noambient="1"] ytd-watch-flexy #cinematics canvas,
-html[data-ytho-noambient="1"] ytm-cinematic-container-renderer {
+html[data-ytho-noambient="1"] ytd-cinematic-container-renderer,
+html[data-ytho-noambient="1"] ytm-cinematic-container-renderer,
+html[data-ytho-noambient="1"] .ytp-cinematic-container {
   display: none !important;
 }
 html[data-ytho-noambient="1"] ytd-reel-video-renderer #cinematic-container,

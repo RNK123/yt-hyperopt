@@ -378,6 +378,7 @@ test('installPlayerShield cold-load SABR probe detects backoffTimeMs, restores F
   const origCall = env.win.Function.prototype.call;
 
   installPlayerShield(env.ctx);
+  env.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
   assert.notEqual(env.win.Function.prototype.call, origCall);
 
   // Simulate YouTube calling fn.call(sabrState) where thisArg has requestNumber + snapshot.backoffTimeMs
@@ -540,6 +541,7 @@ test('installPlayerShield cold-load cleans SSR /watch without double-starting pl
   env.win.ytInitialPlayerResponse = {
     videoDetails: { videoId: 'vidA123' },
     playabilityStatus: { status: 'OK' },
+    streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' },
     adPlacements: [{ fake: 1 }],
     adSlots: [{ fake: 2 }],
     playerAds: [{ fake: 3 }],
@@ -586,7 +588,10 @@ test('installPlayerShield skips cold-load reload on LOGIN_REQUIRED even with SAB
     videoDetails: { videoId: 'vidA123' },
     playabilityStatus: { status: 'LOGIN_REQUIRED' },
   };
+  const origCall1 = env1.win.Function.prototype.call;
   installPlayerShield(env1.ctx);
+  assert.equal(env1.win.Function.prototype.call, origCall1, 'Should not deopt Function.prototype.call before ytInitialPlayerResponse');
+  env1.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
   const sabrFn1 = new env1.win.Function('return this.requestNumber;');
   sabrFn1.call({ requestNumber: 1, snapshot: { backoffTimeMs: 5000 } });
   const t1 = env1.timers.find((t) => !t.cleared && t.ms === 0);
@@ -607,6 +612,7 @@ test('installPlayerShield skips cold-load reload on LOGIN_REQUIRED even with SAB
     },
   });
   installPlayerShield(env2.ctx);
+  env2.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
   env2.emitDoc('DOMContentLoaded');
   assert.equal(reloads2.length, 0);
 
@@ -768,7 +774,10 @@ test('installPlayerShield cold-load accelerates backoff reload, yt-player-update
   const reloads1 = [];
   const player1 = { getCurrentTime: () => 0, loadVideoById: (id, t) => reloads1.push({ id, t }) };
   const env1 = makeMockEnv({ readyState: 'loading', player: player1, href: 'https://www.youtube.com/watch?v=vidFast1&t=1m30s' });
+  const origCall1 = env1.win.Function.prototype.call;
   installPlayerShield(env1.ctx);
+  assert.equal(env1.win.Function.prototype.call, origCall1, 'Should not deopt Function.prototype.call before ytInitialPlayerResponse');
+  env1.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
   const sabrFn = new env1.win.Function('return this.requestNumber;');
   sabrFn.call({ requestNumber: 1, snapshot: { backoffTimeMs: 4000 } });
 
@@ -788,6 +797,7 @@ test('installPlayerShield cold-load accelerates backoff reload, yt-player-update
   const env2 = makeMockEnv({ readyState: 'loading', player: null, href: 'https://www.youtube.com/watch?v=vidFast2&t=1h2m3s' });
   env2.doc.getElementById = (id) => (id === 'movie_player' ? latePlayer2 : null);
   installPlayerShield(env2.ctx);
+  env2.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
   const sabrFn2 = new env2.win.Function('return this.requestNumber;');
   sabrFn2.call({ requestNumber: 1, snapshot: { backoffTimeMs: 4000 } });
   const backoffTimer2 = env2.timers.find((t) => !t.cleared && t.ms === 0);
@@ -819,6 +829,7 @@ test('installPlayerShield cold-load accelerates backoff reload, yt-player-update
   try {
     const env4 = makeMockEnv({ readyState: 'loading', player: null });
     installPlayerShield(env4.ctx);
+    env4.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
     const sabrFn4 = new env4.win.Function('return this.requestNumber;');
     sabrFn4.call({ requestNumber: 1, snapshot: { backoffTimeMs: 4000 } });
     env4.emitDoc('DOMContentLoaded');

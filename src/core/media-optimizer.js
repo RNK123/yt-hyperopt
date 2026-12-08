@@ -71,11 +71,22 @@ export function installMediaOptimizer(ctx) {
     pauseForFullscreen
   );
 
+  let autoBlockAv1 = false;
+  try {
+    if (win.sessionStorage?.getItem?.('ytho:hw_av1_v1') === 'sw_only') {
+      autoBlockAv1 = true;
+    }
+  } catch {}
+
   function isCodecAllowed(mime) {
-    if (!config.enabled || config.codecPolicy === 'auto' || typeof mime !== 'string') {
+    if (!config.enabled || typeof mime !== 'string') {
       return true;
     }
     const lower = mime.toLowerCase();
+    if (config.codecPolicy === 'auto') {
+      if (autoBlockAv1 && (lower.includes('av01') || lower.includes('av1'))) return false;
+      return true;
+    }
     if (config.codecPolicy === 'blockAV1') {
       return !lower.includes('av01') && !lower.includes('av1');
     }
@@ -96,10 +107,47 @@ export function installMediaOptimizer(ctx) {
   let codecWrappersInstalled = false;
 
   function ensureCodecWrappers() {
-    if (codecWrappersInstalled || !config.enabled || config.codecPolicy === 'auto') {
+    if (codecWrappersInstalled || !config.enabled) {
+      return;
+    }
+    if (config.codecPolicy === 'auto' && !autoBlockAv1 && typeof win.navigator?.mediaCapabilities?.decodingInfo !== 'function') {
       return;
     }
     codecWrappersInstalled = true;
+
+    const mc = win.navigator?.mediaCapabilities;
+    if (mc && typeof mc.decodingInfo === 'function') {
+      const nativeDecodingInfo = mc.decodingInfo.bind(mc);
+      if (config.codecPolicy === 'auto' && !autoBlockAv1) {
+        try {
+          if (win.sessionStorage?.getItem?.('ytho:hw_av1_v1') == null) {
+            Promise.all([
+              nativeDecodingInfo({
+                type: 'media-source',
+                video: { contentType: 'video/mp4; codecs="av01.0.08M.08"', width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
+              }).catch(() => null),
+              nativeDecodingInfo({
+                type: 'media-source',
+                video: { contentType: 'video/webm; codecs="vp09.00.41.08"', width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
+              }).catch(() => null),
+            ]).then(([av1, vp9]) => {
+              const swOnly = Boolean(av1 && av1.powerEfficient === false && vp9 && vp9.supported && vp9.powerEfficient);
+              if (swOnly) autoBlockAv1 = true;
+              try {
+                win.sessionStorage?.setItem?.('ytho:hw_av1_v1', swOnly ? 'sw_only' : 'hw');
+              } catch {}
+            });
+          }
+        } catch {}
+      }
+      mc.decodingInfo = function hyperDecodingInfo(mediaCfg) {
+        const ct = mediaCfg?.video?.contentType;
+        if (ct && !isCodecAllowed(ct)) {
+          return Promise.resolve({ supported: false, smooth: false, powerEfficient: false });
+        }
+        return nativeDecodingInfo(mediaCfg);
+      };
+    }
 
     if (win.MediaSource && typeof win.MediaSource.isTypeSupported === 'function') {
       const nativeIsTypeSupported = win.MediaSource.isTypeSupported;
@@ -175,7 +223,7 @@ export function installMediaOptimizer(ctx) {
       stopTrimTimer();
       return;
     }
-    if (video.seeking || video.readyState < minReadyState || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    if (video.seeking || video.readyState < minReadyState || (video.duration !== Infinity && (!Number.isFinite(video.duration) || video.duration <= 0))) return;
 
     const currentTime = video.currentTime;
     const safeCutoff = currentTime - config.keepPastBufferSeconds;
@@ -209,11 +257,22 @@ export function installMediaOptimizer(ctx) {
           const rEnd = Math.min(sb.buffered.end(r), safeCutoff);
           if (rEnd > rStart) freedSec += rEnd - rStart;
         }
-        if (freedSec >= 15) {
+        if (freedSec >= 10) {
           sb.remove(start, safeCutoff);
           errorCounts.delete(sb);
           stats.mseTrimsPerformed += 1;
           stats.mseSecondsFreed += Math.round(freedSec);
+        } else if (sb.buffered.length > 1) {
+          for (let r = 1; r < sb.buffered.length; r++) {
+            const rStart = sb.buffered.start(r);
+            const prevEnd = sb.buffered.end(r - 1);
+            if (rStart > currentTime + 120 && rStart - prevEnd > 30) {
+              sb.remove(rStart, sb.buffered.end(r));
+              errorCounts.delete(sb);
+              stats.mseTrimsPerformed += 1;
+              break;
+            }
+          }
         }
       } catch {
         errorCounts.set(sb, (errorCounts.get(sb) || 0) + 1);

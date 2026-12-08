@@ -1089,6 +1089,7 @@ test('player-shield: same-realm SABR probe does not recurse on hasOwnProperty an
       natives,
       useUnifiedFetch: true,
     });
+    win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
 
     assert.notEqual(Function.prototype.call, origCall, 'SABR cold probe should arm Function.prototype.call on /watch');
 

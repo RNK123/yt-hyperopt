@@ -86,6 +86,24 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
         com.prefetch(rec.commentsToken, { priority: 'low' });
       }
     }
+    if (rec.chunk1Bytes && rec.chunk2Bytes && typeof win.ReadableStream === 'function' && typeof win.Response === 'function') {
+      const stream = new win.ReadableStream({
+        start(controller) {
+          controller.enqueue(rec.chunk1Bytes);
+          (ctx.natives?.setTimeout || setTimeout)(() => {
+            try {
+              controller.enqueue(rec.chunk2Bytes);
+              controller.close();
+            } catch {}
+          }, 0);
+        },
+      });
+      return new win.Response(stream, {
+        status: 200,
+        statusText: rec.statusText || 'OK',
+        headers: { 'Content-Type': rec.contentType || 'application/json; charset=UTF-8' },
+      });
+    }
     return makeBytesResponse(win, rec);
   }
 
@@ -608,6 +626,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       return baseFetch.apply(thisArg, args).then((res) => {
         const needComments = !isLinkedComment && com.canFor(parsed.videoId);
         if (
+          !ctx.hasJsonParseHook &&
           config.trimWatchPayload &&
           res &&
           res.status === 200 &&

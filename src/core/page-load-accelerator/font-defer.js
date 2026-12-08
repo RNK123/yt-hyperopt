@@ -160,6 +160,7 @@ export function createGoogleFontDeferrer(ctx) {
 
   return {
     init: initGoogleFontDeferral,
+    inspectNode: deferGoogleFontLink,
     stop: stopFontObserver,
     restore: restoreAllPendingFonts,
   };

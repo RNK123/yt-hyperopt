@@ -1,4 +1,4 @@
-import { trimBrowseOrSearchPayload } from '../payload-trimmer.js';
+import { stripAdsFromFeedData, stripServiceTrackingParams, trimBrowseOrSearchPayload } from '../payload-trimmer.js';
 import { isJsonContentType, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { getFreshCache, isJsonResponse, makeTextRecord } from './body-utils.js';
 
@@ -106,26 +106,52 @@ export function createHistoryCache(ctx, rt) {
       .catch(() => {});
   }
 
+  function wrapResponseJsonTrim(res, trimFn) {
+    if (!res || typeof res.json !== 'function' || typeof trimFn !== 'function') return res;
+    const origJson = res.json.bind(res);
+    try {
+      res.json = function hyperTrimmedJson() {
+        return origJson().then((obj) => {
+          if (obj && typeof obj === 'object') trimFn(obj);
+          return obj;
+        });
+      };
+    } catch {
+      // Ignore non-writable response.json
+    }
+    return res;
+  }
+
   function tapHistoryResponse(res, histKey) {
     if (!res || res.status !== 200) return res;
-    if (
-      config.enabled &&
-      config.trimWatchPayload &&
-      typeof res.text === 'function' &&
-      typeof win.Response === 'function' &&
-      isJsonResponse(res)
-    ) {
-      const startGen = rt.bGen;
-      return res.text().then((rawText) => {
-        const { text: bodyText, trimmedItems } = trimBrowseOrSearchPayload(rawText, config);
-        if (trimmedItems > 0) {
-          stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
-        }
-        if (histKey && rt.bGen === startGen) {
-          recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, getHistoryTtl(histKey)));
-        }
-        return makeJsonResponse(win, makeTextRecord(res, bodyText, 0));
-      });
+    if (config.enabled && config.trimWatchPayload && isJsonResponse(res)) {
+      if (ctx.hasJsonParseHook) {
+        const trimFn =
+          typeof ctx.onFeedParsed === 'function'
+            ? ctx.onFeedParsed
+            : (obj) => {
+                const r = stripAdsFromFeedData(obj, config);
+                const stp = stripServiceTrackingParams(obj) ? 1 : 0;
+                const total = (r.trimmedItems || 0) + stp;
+                if (total > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + total;
+              };
+        wrapResponseJsonTrim(res, trimFn);
+        if (histKey) recordHistoryEntry(histKey, res);
+        return res;
+      }
+      if (typeof res.text === 'function' && typeof win.Response === 'function') {
+        const startGen = rt.bGen;
+        return res.text().then((rawText) => {
+          const { text: bodyText, trimmedItems } = trimBrowseOrSearchPayload(rawText, config);
+          if (trimmedItems > 0) {
+            stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
+          }
+          if (histKey && rt.bGen === startGen) {
+            recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, getHistoryTtl(histKey)));
+          }
+          return makeJsonResponse(win, makeTextRecord(res, bodyText, 0));
+        });
+      }
     }
     if (histKey) {
       recordHistoryEntry(histKey, res);

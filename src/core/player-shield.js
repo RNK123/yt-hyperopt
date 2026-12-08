@@ -362,16 +362,22 @@ export function installPlayerShield(ctx) {
 
     const res = cleanPlayerResponseObject(obj, mode, isWatchPage);
     const targetVid = res.videoId || vid;
+    const curWatchVid = getCurrentWatchParams().videoId;
+    const isActiveWatchTarget = !targetVid || !curWatchVid || targetVid === curWatchVid;
     if (res.preserve && targetVid) {
       markVideoExhausted(targetVid);
-      setVisibilityVisible(false);
-      recovery.showErr();
+      if (isActiveWatchTarget) {
+        setVisibilityVisible(false);
+        recovery.showErr();
+      }
     } else if (res.unplayable && targetVid) {
       const st = getOrCreateVideoState(targetVid);
       if (st.idx >= SHIELD_MODES.length - 1) {
         st.exhausted = true;
-        setVisibilityVisible(false);
-        recovery.showErr();
+        if (isActiveWatchTarget) {
+          setVisibilityVisible(false);
+          recovery.showErr();
+        }
       } else if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
         st.idx += 1;
       }
@@ -500,6 +506,19 @@ export function installPlayerShield(ctx) {
   }
 
   const trimmedWatchNextObjs = new WeakSet();
+  const trimmedFeedObjs = new WeakSet();
+
+  function maybeTrimFeedInPlace(res) {
+    if (!res || typeof res !== 'object' || trimmedFeedObjs.has(res)) return;
+    if (
+      res.contents?.twoColumnBrowseResultsRenderer !== undefined ||
+      res.contents?.twoColumnSearchResultsRenderer !== undefined ||
+      res.onResponseReceivedActions !== undefined
+    ) {
+      trimmedFeedObjs.add(res);
+      ctx.onFeedParsed(res);
+    }
+  }
 
   function maybeTrimWatchNextInPlace(res) {
     if (!config.enabled || !config.trimWatchPayload || !ctx.onWatchNextParsed) return;
@@ -532,6 +551,7 @@ export function installPlayerShield(ctx) {
   try {
     const parseDesc = Object.getOwnPropertyDescriptor(jsonObj, 'parse');
     if (!parseDesc || parseDesc.writable) {
+      ctx.hasJsonParseHook = true;
       jsonObj.parse = function hyperShieldParse(text, reviver) {
         const res = nativeParse(text, reviver);
         if (
@@ -556,15 +576,18 @@ export function installPlayerShield(ctx) {
               handleParsedResponse(res);
             }
           }
-          if (config.trimWatchPayload && ctx.onWatchNextParsed) {
+          if (config.trimWatchPayload) {
             if (
-              res.watchNextResponse !== undefined ||
-              res.contents?.twoColumnWatchNextResults !== undefined ||
-              (Array.isArray(res) &&
-                res.length > 0 &&
-                (res[0]?.watchNextResponse !== undefined || res[1]?.watchNextResponse !== undefined))
+              ctx.onWatchNextParsed &&
+              (res.watchNextResponse !== undefined ||
+                res.contents?.twoColumnWatchNextResults !== undefined ||
+                (Array.isArray(res) &&
+                  res.length > 0 &&
+                  (res[0]?.watchNextResponse !== undefined || res[1]?.watchNextResponse !== undefined)))
             ) {
               maybeTrimWatchNextInPlace(res);
+            } else if (ctx.onFeedParsed) {
+              maybeTrimFeedInPlace(res);
             }
           }
         }
@@ -645,14 +668,21 @@ export function installPlayerShield(ctx) {
   // 1d. Thin direct about:blank iframe bypass guard (O(1) tagName check + DocumentFragment support)
   installShieldIframeGuard(win, config, winTeProto);
 
-  // 2. Cold-load SABR backoff detector (auto-detaches at DOMContentLoaded, first snapshot, or playback)
-  probe.armCold();
+  function maybeArmColdSabrProbe(pr) {
+    if (!pr || !pr.streamingData?.serverAbrStreamingUrl) return;
+    const v = doc?.querySelector?.('#movie_player video');
+    if (v && v.readyState >= 2) return;
+    probe.armCold();
+  }
 
-  // 3. Lifecycle hooks (zero full-document MutationObserver)
+  // 2. Lifecycle hooks (zero full-document MutationObserver; cold SABR probe arms lazily on playerResponse)
   function hookInitialPlayerResponseForShield() {
     const p = win.location?.pathname || '';
     if (p !== '/watch' && !p.startsWith('/shorts/') && !p.startsWith('/live/')) return;
-    if (win.ytInitialPlayerResponse !== undefined) return;
+    if (win.ytInitialPlayerResponse !== undefined) {
+      maybeArmColdSabrProbe(win.ytInitialPlayerResponse);
+      return;
+    }
     hookWindowObjectProp(
       win,
       'ytInitialPlayerResponse',
@@ -660,6 +690,7 @@ export function installPlayerShield(ctx) {
         if (val && typeof val === 'object' && !handledInitialPlayerResps.has(val) && isActiveForCurrentPage()) {
           handledInitialPlayerResps.add(val);
           handleParsedResponse(val);
+          maybeArmColdSabrProbe(val);
         }
       },
       { onExisting: false }

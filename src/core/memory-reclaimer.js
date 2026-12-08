@@ -12,7 +12,7 @@ export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 const IMG_SELECTOR =
-  'ytd-thumbnail img, yt-thumbnail-view-model img, yt-collection-thumbnail-view-model img, yt-image img, yt-img-shadow img, yt-avatar-shape img, yt-decorated-avatar-view-model img, ytm-shorts-lockup-view-model img, ytm-shorts-lockup-view-model-v2 img, #avatar img';
+  'ytd-thumbnail img, yt-thumbnail-view-model img, yt-collection-thumbnail-view-model img, yt-image img, yt-img-shadow img, yt-avatar-shape img, yt-decorated-avatar-view-model img, ytm-shorts-lockup-view-model img, ytm-shorts-lockup-view-model-v2 img, #avatar img, img.yt-core-image, img.ytCoreImageHost, yt-core-image img, ytd-playlist-thumbnail img, ytd-moving-thumbnail-renderer img, yt-image-banner-view-model img, ytd-backstage-image-renderer img';
 
 export function isOffloadableImage(img) {
   if (!img || img.tagName !== 'IMG') return false;
@@ -330,17 +330,20 @@ export function installMemoryReclaimer(ctx) {
     for (let i = 0; i < previews.length; i++) {
       const v = previews[i];
       if (v.paused && !v.getAttribute('src')) continue;
-      const container = typeof v.closest === 'function' ? v.closest('#inline-preview-player') : null;
+      const host = typeof v.closest === 'function' ? v.closest('ytd-video-preview') : null;
       const isHidden =
+        doc.hidden ||
         !container ||
         container.hidden ||
         container.isConnected === false ||
         container.getAttribute?.('hidden') !== null ||
-        container.style?.display === 'none';
+        container.style?.display === 'none' ||
+        (host && (host.hidden || !host.hasAttribute?.('active')));
       if (isHidden) {
         try {
           if (typeof v.pause === 'function') v.pause();
           v.removeAttribute('src');
+          if ('srcObject' in v) v.srcObject = null;
           if (typeof v.load === 'function') v.load();
           stats.previewPlayersCleaned += 1;
         } catch {
@@ -378,6 +381,20 @@ export function installMemoryReclaimer(ctx) {
         const imgs = page.querySelectorAll(IMG_SELECTOR);
         for (let j = 0; j < imgs.length; j++) {
           offloadImage(imgs[j]);
+        }
+        // Safe Polymer-aware trimming of hidden browse grids (preserves continuationItemRenderer)
+        if (page.tagName === 'YTD-BROWSE') {
+          const gridEl = page.querySelector?.('ytd-rich-grid-renderer');
+          const contents = gridEl?.data?.contents;
+          if (Array.isArray(contents) && contents.length > 20 && typeof gridEl.splice === 'function') {
+            const hasCont = Boolean(contents[contents.length - 1]?.continuationItemRenderer);
+            const removeCount = contents.length - 16 - (hasCont ? 1 : 0);
+            if (removeCount > 0) {
+              try {
+                gridEl.splice('data.contents', 16, removeCount);
+              } catch {}
+            }
+          }
         }
         if (typeof page.querySelectorAll === 'function') {
           const videos = page.querySelectorAll('video');
@@ -458,9 +475,8 @@ export function installMemoryReclaimer(ctx) {
   function runScrollReclaim() {
     scrollIdleHandle = null;
     if (!config.enabled || doc.hidden) return;
-    if (pushObservedCount === 0) {
-      scanImages(doc);
-    }
+    const activePage = doc.querySelector?.('ytd-page-manager > :not([hidden])') || doc;
+    scanImages(activePage);
     if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) {
       cleanPreviewPlayers();
     }
@@ -486,10 +502,33 @@ export function installMemoryReclaimer(ctx) {
     }, 1500);
   }
 
+  let hiddenVisibleOffloadTimer = null;
   onSharedEvent(doc, 'visibilitychange', () => {
+    const root = doc?.documentElement;
     if (doc.hidden) {
+      root?.setAttribute?.('data-ytho-hidden', '1');
       cancelScrollReclaim();
       if (config.enabled) purgeNow();
+      if (config.enabled && config.offloadOffscreenImages && hiddenVisibleOffloadTimer === null) {
+        hiddenVisibleOffloadTimer = natives.setTimeout?.call(win, () => {
+          hiddenVisibleOffloadTimer = null;
+          if (!doc.hidden || !config.enabled || !config.offloadOffscreenImages) return;
+          const visiblePages = doc.querySelectorAll?.('ytd-page-manager > :not([hidden])') || [];
+          for (let i = 0; i < visiblePages.length; i++) {
+            const imgs = visiblePages[i].querySelectorAll(IMG_SELECTOR);
+            for (let j = 0; j < imgs.length; j++) offloadImage(imgs[j]);
+          }
+        }, 20_000);
+      }
+    } else {
+      root?.removeAttribute?.('data-ytho-hidden');
+      if (hiddenVisibleOffloadTimer !== null) {
+        natives.clearTimeout?.call(win, hiddenVisibleOffloadTimer);
+        hiddenVisibleOffloadTimer = null;
+      }
+      if (config.enabled && config.offloadOffscreenImages) {
+        restoreVisibleOffloaded();
+      }
     }
   }, { passive: true });
 

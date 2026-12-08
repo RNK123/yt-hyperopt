@@ -1,3 +1,6 @@
+export const NATIVE_JSON_PARSE = JSON.parse;
+export const NATIVE_JSON_STRINGIFY = JSON.stringify;
+
 export const SEEK_KEY_CODES = new Set([
   'ArrowLeft', 'ArrowRight', 'KeyJ', 'KeyL', 'Home', 'End',
   'Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4',
@@ -807,7 +810,7 @@ export function findPlayingVideo(doc) {
       return v;
     }
     if (v.classList?.contains?.('html5-main-video')) return v;
-    if (!best || (v.clientWidth || 0) > (best.clientWidth || 0)) {
+    if (!best || (v.videoWidth || 0) > (best.videoWidth || 0)) {
       best = v;
     }
   }

@@ -1,4 +1,5 @@
-import { parseJsonSafe } from './feed-ads.js';
+import { NATIVE_JSON_STRINGIFY } from '../dom-helpers.js';
+import { parseJsonSafe, stripServiceTrackingParams } from './feed-ads.js';
 
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
 
@@ -280,11 +281,13 @@ export function trimAccountMenuPayload(rawJsonText, config) {
     }
   }
 
+  if (stripServiceTrackingParams(data)) trimmedItems += 1;
+
   if (trimmedItems === 0) {
     return { text: rawJsonText, trimmedItems: 0, menuStyle, estimatedHeight };
   }
 
-  return { text: JSON.stringify(data), trimmedItems, menuStyle, estimatedHeight };
+  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems, menuStyle, estimatedHeight };
 }
 
 function hasGuideFormattedTitle(sec) {
@@ -438,10 +441,12 @@ export function trimGuidePayload(rawJsonText, config) {
     if (nextItems) nextItems.push(item);
   }
 
+  if (stripServiceTrackingParams(data)) trimmedItems += 1;
+
   if (trimmedItems === 0) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
 
   if (nextItems) data.items = nextItems;
-  return { text: JSON.stringify(data), trimmedItems };
+  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems };
 }

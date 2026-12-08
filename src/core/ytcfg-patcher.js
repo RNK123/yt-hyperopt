@@ -269,6 +269,9 @@ export function installYtcfgPatcher(ctx) {
         web_enable_voting_animation: false,
         enable_player_resize_transition: false,
         web_chat_loading_animated_asset_killswitch: true,
+        web_animated_like_lazy_load: false,
+        web_subscribe_button_animation: false,
+        web_enable_sparkle_like_animation: false,
       });
     }
 
@@ -293,6 +296,13 @@ export function installYtcfgPatcher(ctx) {
         web_gel_timeout_cap: false,
         initial_gel_batch_timeout: 600000,
         web_gel_debounce_ms: 600000,
+        web_gel_buffering_timeout_ms: 600000,
+        web_logging_max_batch: 500,
+        web_csi_gel_logging_enabled: false,
+        kevlar_gel_error_routing: false,
+        enable_sli_logging: false,
+        web_log_connection_rtts: false,
+        web_enable_ab_rsp_cl: false,
         web_enable_tracing: false,
         embeds_tracing_ks: true,
         web_tracing_sample_rate: 0,
@@ -419,7 +429,6 @@ export function installYtcfgPatcher(ctx) {
         html5_preload_ads: 'false',
         html5_preload_first_vod_video_ad: 'false',
         html5_prebuffer_instream_media_vod: 'false',
-        html5_webpo_idle_priority_job: 'true',
       });
     }
     if (config.instantWatchPaint || config.disableHeavyTransitions) {
@@ -463,6 +472,9 @@ export function installYtcfgPatcher(ctx) {
         web_gel_timeout_cap: 'false',
         initial_gel_batch_timeout: '600000',
         web_gel_debounce_ms: '600000',
+        web_gel_buffering_timeout_ms: '600000',
+        web_player_enable_qoe_client_logging: 'false',
+        html5_qoe_report_cap_interval_secs: '1200',
         qoe_send_and_write: 'false',
         web_csi_action_sampling_enabled: 'false',
         web_csi_debug_sample_enabled: 'false',

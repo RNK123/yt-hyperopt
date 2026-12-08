@@ -789,13 +789,13 @@ export function installWatchTurbo(ctx) {
 
   // 5. Hover, pointerdown, touch, focus, search, seek/fullscreen, and FastClick listeners
   interactions = attachWatchTurboInteractions(ctx, rt, com, pf, boost);
-  refreshSapisidAuth();
   if (typeof ctx.onDomReady === 'function') {
     ctx.onDomReady(() => {
       refreshSapisidAuth();
       sidebarPrefetch.onRouteReady?.();
     });
   } else {
+    refreshSapisidAuth();
     sidebarPrefetch.onRouteReady?.();
   }
 

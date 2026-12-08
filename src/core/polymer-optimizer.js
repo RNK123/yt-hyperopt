@@ -271,6 +271,9 @@ export function installPolymerOptimizer(ctx) {
 
   function hasScrollableAncestor(node, boundary) {
     let el = node && node.nodeType === 3 ? node.parentElement : node;
+    if (el && typeof el.closest === 'function' && el.closest('#shorts-player, video, .player-wrapper')) {
+      return false;
+    }
     while (el && el !== boundary) {
       if (el.tagName === 'YTD-SHORTS-CAROUSEL') return false;
       if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {

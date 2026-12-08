@@ -321,13 +321,13 @@ export function installSponsorBlock(ctx) {
 
   function onTimeCheck(forceTimer = false) {
     if (!config.enabled || !config.sponsorBlock || !attachedVideo || activeSegments.length === 0) return;
-    if (!isVideoReadyForActiveId(attachedVideo)) return;
     const force = forceTimer === true;
     const t = attachedVideo.currentTime;
     if (!force && t >= lastCheckedTime && t < nextTriggerTime) {
       lastCheckedTime = t;
       return;
     }
+    if (!isVideoReadyForActiveId(attachedVideo)) return;
     if (isAdShowing()) {
       clearPrecisionTimer();
       lastCheckedTime = t;

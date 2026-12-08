@@ -92,7 +92,7 @@ export function stripModuleSyntax(source) {
 function buildIife(files, footer) {
   const chunks = files.map((rel) => {
     const abs = path.join(ROOT, rel);
-    const raw = fs.readFileSync(abs, 'utf8');
+    const raw = stripBuildBlocks(fs.readFileSync(abs, 'utf8'));
     return `// --- ${rel} ---\n${stripModuleSyntax(raw).trim()}`;
   });
   return `(() => {\n  'use strict';\n\n${chunks.join('\n\n')}\n\n${footer}\n})();\n`;
