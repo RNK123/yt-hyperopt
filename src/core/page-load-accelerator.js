@@ -3,7 +3,6 @@ import {
   getApiEndpoint,
   getRequestUrl,
   getYtcfgValue,
-  hookWindowObjectProp,
   isGooglevideoHost,
   isJsonContentType,
   makeJsonResponse,
@@ -12,12 +11,9 @@ import {
   setBounded,
   whenDocRootReady,
 } from './dom-helpers.js';
-import {
-  restoreStagedGrid,
-  trimAccountMenuPayload,
-  trimGuidePayload,
-  trimInitialDataObject,
-} from './payload-trimmer.js';
+import { createMenuHeightManager } from './page-load-accelerator/menu-heights.js';
+import { createPageLoadWarmups } from './page-load-accelerator/warmups.js';
+import { createGoogleFontDeferrer } from './page-load-accelerator/font-defer.js';
 
 const CACHE_POLICIES = [
   { endpoint: 'guide', key: 'guide', group: 'guide', ttlMs: 300_000 },
@@ -278,229 +274,10 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     }
   }
 
-  const MENU_HEIGHT_STORAGE_KEY = 'ytho_menu_h_v1';
-  const MENU_HEIGHT_SWR_PREFIX = 'ytho_menu_h_v1:';
-  const MENU_STYLE_VARS = {
-    account: '--ytho-account-menu-h',
-    system: '--ytho-system-menu-h',
-  };
-  const MENU_STYLE_ATTRS = {
-    account: 'multi-page-menu-style-type-account',
-    system: 'multi-page-menu-style-type-system',
-  };
-  const pendingMenuHeights = new Map();
-  const appliedMenuHeights = new Set();
-  let menuMeasureTimer = null;
+  const menuHeights = createMenuHeightManager(ctx);
+  menuHeights.restore();
 
-  function clampMenuHeight(raw) {
-    const n = Math.round(Number(raw));
-    return Number.isFinite(n) && n >= 200 && n <= 900 ? n : null;
-  }
-
-  function getMenuHeightSessionKey(styleKey) {
-    const loggedIn = getYtcfgValue(win, 'LOGGED_IN');
-    if (loggedIn === undefined) return null;
-    const sessionIdx = getYtcfgValue(win, 'SESSION_INDEX') ?? '';
-    const delegatedId = getYtcfgValue(win, 'DELEGATED_SESSION_ID') ?? '';
-    return `${MENU_HEIGHT_SWR_PREFIX}${styleKey}:${Boolean(loggedIn)}:${sessionIdx}:${delegatedId}`;
-  }
-
-  function flushPendingMenuHeights() {
-    const rootStyle = doc?.documentElement?.style;
-    if (!rootStyle || typeof rootStyle.setProperty !== 'function') return;
-    if (!config.enabled || !config.cleanMenus) {
-      pendingMenuHeights.clear();
-      return;
-    }
-    for (const [styleKey, heightPx] of pendingMenuHeights.entries()) {
-      const cssVar = MENU_STYLE_VARS[styleKey];
-      if (cssVar) {
-        try {
-          rootStyle.setProperty(cssVar, `${heightPx}px`);
-        } catch {
-          // Ignore read-only style mocks
-        }
-      }
-    }
-    pendingMenuHeights.clear();
-  }
-
-  function applyMenuHeightVar(styleKey, heightPx) {
-    const cssVar = MENU_STYLE_VARS[styleKey];
-    const h = clampMenuHeight(heightPx);
-    if (!cssVar || !h) return;
-    if (!config.enabled || !config.cleanMenus) return;
-    appliedMenuHeights.add(styleKey);
-    const rootStyle = doc?.documentElement?.style;
-    if (rootStyle && typeof rootStyle.setProperty === 'function') {
-      try {
-        rootStyle.setProperty(cssVar, `${h}px`);
-      } catch {
-        // Ignore read-only style mocks
-      }
-      return;
-    }
-    if (doc && !doc.documentElement) {
-      pendingMenuHeights.set(styleKey, h);
-      whenDocRootReady(doc, win, flushPendingMenuHeights);
-    }
-  }
-
-  function clearMenuHeightVars() {
-    pendingMenuHeights.clear();
-    appliedMenuHeights.clear();
-    if (menuMeasureTimer !== null) {
-      natives.clearTimeout?.(menuMeasureTimer);
-      menuMeasureTimer = null;
-    }
-    const rootStyle = doc?.documentElement?.style;
-    if (rootStyle && typeof rootStyle.removeProperty === 'function') {
-      try {
-        rootStyle.removeProperty(MENU_STYLE_VARS.account);
-        rootStyle.removeProperty(MENU_STYLE_VARS.system);
-      } catch {
-        // Ignore
-      }
-    }
-  }
-
-  function readLocalMenuHeightMap() {
-    if (!win.localStorage) return null;
-    try {
-      const raw = win.localStorage.getItem(MENU_HEIGHT_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function persistMenuHeight(styleKey, heightPx) {
-    const h = clampMenuHeight(heightPx);
-    if (!h || !MENU_STYLE_VARS[styleKey]) return;
-    const sKey = getMenuHeightSessionKey(styleKey);
-    if (sKey && win.sessionStorage) {
-      try {
-        win.sessionStorage.setItem(sKey, String(h));
-      } catch {
-        // Ignore quota / disabled sessionStorage
-      }
-    }
-    if (win.localStorage) {
-      try {
-        const map = readLocalMenuHeightMap() || {};
-        if (map[styleKey] !== h) {
-          map[styleKey] = h;
-          win.localStorage.setItem(MENU_HEIGHT_STORAGE_KEY, JSON.stringify(map));
-        }
-      } catch {
-        // Ignore quota / disabled localStorage
-      }
-    }
-  }
-
-  function restoreMenuHeightVars() {
-    if (!config.enabled || !config.cleanMenus) return;
-    const storedMap = readLocalMenuHeightMap();
-    for (const styleKey of ['account', 'system']) {
-      let h = null;
-      const sKey = getMenuHeightSessionKey(styleKey);
-      if (sKey && win.sessionStorage) {
-        try {
-          h = clampMenuHeight(win.sessionStorage.getItem(sKey));
-        } catch {
-          // Ignore
-        }
-      }
-      if (!h && storedMap) {
-        h = clampMenuHeight(storedMap[styleKey]);
-      }
-      if (h) applyMenuHeightVar(styleKey, h);
-    }
-  }
-
-  function getElementHeight(el) {
-    return el.offsetHeight || el.getBoundingClientRect?.().height || 0;
-  }
-
-  function measureRenderedAccountMenu(styleKey, attempt) {
-    menuMeasureTimer = null;
-    if (!config.enabled || !config.cleanMenus) return;
-    const expectedAttr = MENU_STYLE_ATTRS[styleKey];
-    if (!expectedAttr || typeof doc?.querySelector !== 'function') return;
-    const menu = doc.querySelector(`ytd-multi-page-menu-renderer[menu-style="${expectedAttr}"]`);
-    if (!menu) return;
-    if (menu.covered || menu.data?.showLoadingSpinner) {
-      if (attempt === 0 && typeof natives.setTimeout === 'function') {
-        menuMeasureTimer = natives.setTimeout(() => measureRenderedAccountMenu(styleKey, 1), 220);
-      }
-      return;
-    }
-    const spinner = menu.querySelector?.('#spinner');
-    const submenu = menu.querySelector?.('#submenu');
-    const container = menu.querySelector?.('#container');
-    if ((spinner && !spinner.hidden) || (submenu && !submenu.hidden) || (container && container.hidden)) {
-      if (spinner && !spinner.hidden && attempt === 0 && typeof natives.setTimeout === 'function') {
-        menuMeasureTimer = natives.setTimeout(() => measureRenderedAccountMenu(styleKey, 1), 220);
-      }
-      return;
-    }
-    const header = menu.querySelector?.('#header');
-    let measured = Math.round(getElementHeight(menu));
-    if (container && (container.scrollHeight || 0) > (container.clientHeight || 0) + 2) {
-      const headerH = header && !header.hidden ? getElementHeight(header) : 0;
-      measured = Math.round(headerH + container.scrollHeight);
-    }
-    const clamped = clampMenuHeight(measured);
-    if (clamped) {
-      applyMenuHeightVar(styleKey, clamped);
-      persistMenuHeight(styleKey, clamped);
-    }
-  }
-
-  function scheduleMenuHeightMeasure(styleKey) {
-    if (!config.enabled || !config.cleanMenus || !MENU_STYLE_ATTRS[styleKey]) return;
-    if (typeof doc?.querySelector !== 'function' || typeof natives.setTimeout !== 'function') return;
-    if (menuMeasureTimer !== null) {
-      natives.clearTimeout?.(menuMeasureTimer);
-      menuMeasureTimer = null;
-    }
-    menuMeasureTimer = natives.setTimeout(() => measureRenderedAccountMenu(styleKey, 0), 80);
-  }
-
-  restoreMenuHeightVars();
-
-  function applyMenuHeightMeta(policyKey, menuStyle, estimatedHeight) {
-    if (policyKey !== 'account_menu' || !menuStyle || !config.enabled || !config.cleanMenus) return;
-    if (estimatedHeight && !appliedMenuHeights.has(menuStyle)) {
-      applyMenuHeightVar(menuStyle, estimatedHeight);
-      persistMenuHeight(menuStyle, estimatedHeight);
-    }
-    scheduleMenuHeightMeasure(menuStyle);
-  }
-
-  function trimMenuPayload(policyKey, bodyText, applyHeight = true) {
-    if (!config.enabled || !config.cleanMenus) {
-      return { bodyText, trimmed: false, menuStyle: null, estimatedHeight: null };
-    }
-    const trimmed =
-      policyKey === 'account_menu'
-        ? trimAccountMenuPayload(bodyText, config)
-        : policyKey === 'guide'
-          ? trimGuidePayload(bodyText, config)
-          : null;
-    const menuStyle = policyKey === 'account_menu' ? trimmed?.menuStyle || null : null;
-    const estimatedHeight = policyKey === 'account_menu' ? trimmed?.estimatedHeight || null : null;
-    if (applyHeight && menuStyle) {
-      applyMenuHeightMeta(policyKey, menuStyle, estimatedHeight);
-    }
-    if (trimmed && trimmed.trimmedItems > 0) {
-      stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmed.trimmedItems;
-      return { bodyText: trimmed.text, trimmed: true, menuStyle, estimatedHeight };
-    }
-    return { bodyText, trimmed: true, menuStyle, estimatedHeight };
-  }
+  const warmups = createPageLoadWarmups(ctx, attachPreconnect);
 
   function storeApiCacheEntry(cacheKey, swrKey, policy, startGen, res, contentType, bodyText, meta = null) {
     if (!config.enabled || !config.apiResponseCache) return;
@@ -534,8 +311,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
 
   function handleFetch(input, init, urlStr, nativeFetch, thisArg, args, precomputedEndpoint = null) {
     if (!config.enabled) return null;
-    if (win.ytInitialPlayerResponse && win.ytInitialPlayerResponse !== lastWarmedInitialPr) {
-      warmInitialMediaOrigin();
+    if (win.ytInitialPlayerResponse) {
+      warmups.warmMediaIfChanged();
     }
     const cacheEnabled = Boolean(config.apiResponseCache);
     const cleanMenusEnabled = Boolean(config.cleanMenus);
@@ -622,7 +399,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
                   const ct = res.headers?.get?.('Content-Type') || 'application/json';
                   return res.text().then((bodyText) => {
                     if (shouldTrimMenu && isJsonContentType(ct)) {
-                      const trimmedRes = trimMenuPayload(policy.key, bodyText, false);
+                      const trimmedRes = menuHeights.trim(policy.key, bodyText, false);
                       storeApiCacheEntry(cacheKey, swrKey, policy, startGen, res, ct, trimmedRes.bodyText, trimmedRes);
                     } else {
                       storeApiCacheEntry(cacheKey, swrKey, policy, startGen, res, ct, bodyText);
@@ -639,10 +416,10 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
           if (shouldTrimMenu && isJsonContentType(cached.contentType)) {
             if (cached.trimmed) {
               if (cached.menuStyle) {
-                applyMenuHeightMeta(policy.key, cached.menuStyle, cached.estimatedHeight);
+                menuHeights.applyMeta(policy.key, cached.menuStyle, cached.estimatedHeight);
               }
             } else {
-              const trimmedRes = trimMenuPayload(policy.key, cached.bodyText, true);
+              const trimmedRes = menuHeights.trim(policy.key, cached.bodyText, true);
               outBodyText = trimmedRes.bodyText;
             }
           }
@@ -685,7 +462,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
           isJsonContentType(contentType)
         ) {
           return res.text().then((bodyText) => {
-            const trimmedRes = trimMenuPayload(policy.key, bodyText, true);
+            const trimmedRes = menuHeights.trim(policy.key, bodyText, true);
             if (canCache) {
               storeApiCacheEntry(
                 cacheKey,
@@ -812,504 +589,44 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     }
   }, { passive: true });
 
-  // 4. Safe Player Bundle Warmup (base.js + www-player.css) on non-/watch pages
-  const prefetchedAssets = new Set();
-  let playerWarmupScheduled = false;
-
-  function isSafePlayerAssetUrl(rawUrl, expectedExt) {
-    if (typeof rawUrl !== 'string') return false;
-    if (!/^\/s\/player\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/.test(rawUrl)) return false;
-    const pathOnly = rawUrl.split('?', 1)[0];
-    return pathOnly.endsWith(expectedExt);
-  }
-
-  const PLAYER_BASE_JS_RE = /\/s\/player\/[^/]+\/.*base\.js/;
-  const PLAYER_CSS_RE = /www-player\.css/;
-
-  function isAssetAlreadyLoaded(url, ext) {
-    const pathOnly = url.split('?', 1)[0];
-    const matchesAssetPath = (raw) => {
-      if (typeof raw !== 'string' || !raw) return false;
-      const rawPath = raw.split('?', 1)[0];
-      if (rawPath === pathOnly || rawPath.endsWith(pathOnly)) return true;
-      if (ext === '.js' && PLAYER_BASE_JS_RE.test(rawPath)) return true;
-      if (ext === '.css' && PLAYER_CSS_RE.test(rawPath)) return true;
-      return false;
-    };
-
-    if (ext === '.js' && doc.scripts && typeof doc.scripts.length === 'number') {
-      try {
-        for (let i = 0; i < doc.scripts.length; i++) {
-          const s = doc.scripts[i];
-          const raw = s?.getAttribute?.('src') || s?.src || '';
-          if (matchesAssetPath(raw)) return true;
-        }
-      } catch {
-        // Ignore document.scripts edge cases
-      }
-    }
-
-    if (typeof doc.querySelectorAll === 'function') {
-      try {
-        const nodes = doc.querySelectorAll('script[src], link[href]');
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i];
-          const raw = el.getAttribute?.('src') || el.getAttribute?.('href') || el.src || el.href || '';
-          if (matchesAssetPath(raw)) return true;
-        }
-      } catch {
-        // Ignore selector edge cases
-      }
-    } else if (typeof doc.querySelector === 'function') {
-      try {
-        if (ext === '.js' && matchesAssetPath(doc.querySelector('script[src*="/s/player/"]')?.src)) {
-          return true;
-        }
-        if (ext === '.css' && matchesAssetPath(doc.querySelector('link[href*="/s/player/"]')?.href)) {
-          return true;
-        }
-        if (doc.querySelector(`script[src="${url}"], link[href="${url}"]`)) {
-          return true;
-        }
-      } catch {
-        // Ignore selector edge cases
-      }
-    }
-
-    if (typeof win.performance?.getEntriesByType === 'function') {
-      try {
-        const entries = win.performance.getEntriesByType('resource');
-        if (Array.isArray(entries)) {
-          for (let i = 0; i < entries.length; i++) {
-            if (matchesAssetPath(entries[i]?.name)) return true;
-          }
-        }
-      } catch {
-        // Ignore performance API edge cases
-      }
-    }
-    return false;
-  }
-
-  function warmPlayerAssets() {
-    if (!config.enabled || !config.cdnPreconnect) return;
-    const p = win.location?.pathname;
-    if (p === '/watch' || (typeof p === 'string' && p.startsWith('/live/'))) return;
-    if (win.navigator?.connection?.saveData === true) return;
-    const head = doc.head || doc.documentElement;
-    if (!head || typeof doc.createElement !== 'function') return;
-
-    const wpcc = getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS');
-    const watchCfg = wpcc?.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH || wpcc?.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH;
-    const jsUrl = watchCfg?.jsUrl || getYtcfgValue(win, 'PLAYER_JS_URL');
-    const cssUrl = watchCfg?.cssUrl;
-
-    const candidates = [
-      [jsUrl, 'script', '.js'],
-      [cssUrl, 'style', '.css'],
-    ];
-    for (let i = 0; i < candidates.length; i++) {
-      const [url, asType, ext] = candidates[i];
-      if (!isSafePlayerAssetUrl(url, ext) || prefetchedAssets.has(url)) continue;
-      if (isAssetAlreadyLoaded(url, ext)) {
-        prefetchedAssets.add(url);
-        continue;
-      }
-      prefetchedAssets.add(url);
-      const link = doc.createElement('link');
-      link.rel = 'prefetch';
-      link.as = asType;
-      link.href = url;
-      head.appendChild(link);
-    }
-  }
-
-  function schedulePlayerWarmup() {
-    if (playerWarmupScheduled) return;
-    playerWarmupScheduled = true;
-    const armIdle = () => {
-      if (typeof natives.requestIdleCallback === 'function') {
-        natives.requestIdleCallback(warmPlayerAssets, { timeout: 2000 });
-      } else if (typeof natives.setTimeout === 'function') {
-        natives.setTimeout(warmPlayerAssets, 2000);
-      }
-    };
-    if (doc?.readyState === 'complete') {
-      armIdle();
-    } else if (typeof win.addEventListener === 'function') {
-      win.addEventListener('load', armIdle, { once: true, passive: true });
-    } else {
-      armIdle();
-    }
-  }
-
-  const warmedPlayerResps = new WeakSet();
-  let lastWarmedInitialPr = null;
-
-  function warmMediaOriginFromResp(playerResp) {
-    if (!config.enabled || !config.cdnPreconnect) return;
-    if (!playerResp || typeof playerResp !== 'object' || warmedPlayerResps.has(playerResp)) return;
-    warmedPlayerResps.add(playerResp);
-    if (playerResp === win.ytInitialPlayerResponse) {
-      lastWarmedInitialPr = playerResp;
-    }
-    const p = win.location?.pathname;
-    if (p !== '/watch' && !(typeof p === 'string' && (p.startsWith('/shorts/') || p.startsWith('/live/')))) {
-      return;
-    }
-    const sd = playerResp.streamingData;
-    if (!sd || typeof sd !== 'object') return;
-    const rawUrls = [];
-    if (typeof sd.serverAbrStreamingUrl === 'string' && sd.serverAbrStreamingUrl) {
-      rawUrls.push(sd.serverAbrStreamingUrl);
-    }
-    if (Array.isArray(sd.adaptiveFormats) && sd.adaptiveFormats.length > 0) {
-      const firstUrl = sd.adaptiveFormats[0]?.url;
-      if (typeof firstUrl === 'string' && firstUrl) rawUrls.push(firstUrl);
-      let lastAudioUrl = null;
-      for (let i = sd.adaptiveFormats.length - 1; i >= 0; i--) {
-        const fmt = sd.adaptiveFormats[i];
-        if (typeof fmt?.url === 'string' && fmt.url && typeof fmt.mimeType === 'string' && fmt.mimeType.startsWith('audio/')) {
-          lastAudioUrl = fmt.url;
-          break;
-        }
-      }
-      if (!lastAudioUrl) {
-        const tailUrl = sd.adaptiveFormats[sd.adaptiveFormats.length - 1]?.url;
-        if (typeof tailUrl === 'string' && tailUrl) lastAudioUrl = tailUrl;
-      }
-      if (lastAudioUrl) rawUrls.push(lastAudioUrl);
-    }
-    const warmedOrigins = new Set();
-    for (let i = 0; i < rawUrls.length && warmedOrigins.size < 2; i++) {
-      try {
-        const u = new URL(rawUrls[i]);
-        if (u.protocol !== 'https:') continue;
-        if (isGooglevideoHost(u.hostname) && !warmedOrigins.has(u.origin)) {
-          warmedOrigins.add(u.origin);
-          attachPreconnect(u.origin, true, true);
-        }
-      } catch {
-        // Ignore malformed URL
-      }
-    }
-  }
-
-  function warmInitialMediaOrigin() {
-    warmMediaOriginFromResp(win.ytInitialPlayerResponse);
-  }
-
-  function hookInitialPlayerResponseForWarmup() {
-    const p = win.location?.pathname || '';
-    if (p !== '/watch' && !p.startsWith('/shorts/') && !p.startsWith('/live/')) return;
-    if (win.ytInitialPlayerResponse !== undefined) return;
-    hookWindowObjectProp(
-      win,
-      'ytInitialPlayerResponse',
-      (val) => {
-        warmMediaOriginFromResp(val);
-      },
-      { onExisting: false }
-    );
-  }
-
-  hookInitialPlayerResponseForWarmup();
-
-  // 4b. One-Shot window.ytInitialData SSR Trimmer + Guarded Staged Grid Hydration + Early Comments Hook
-  const trimmedInitialData = new WeakSet();
-  let activeStagedGrid = null;
-  let stagedIdleId = null;
-  let stagedTimerId = null;
-  let stagedListenersAttached = false;
-  let stagedLoadHandler = null;
-  const STAGED_INTENT_EVENTS = ['scroll', 'wheel', 'touchstart', 'keydown'];
-
-  function clearStagedRestoreTriggers() {
-    if (stagedIdleId !== null) {
-      natives.cancelIdleCallback?.(stagedIdleId);
-      stagedIdleId = null;
-    }
-    if (stagedTimerId !== null) {
-      natives.clearTimeout?.(stagedTimerId);
-      stagedTimerId = null;
-    }
-    if (stagedLoadHandler) {
-      win.removeEventListener?.('load', stagedLoadHandler, false);
-      stagedLoadHandler = null;
-    }
-    if (stagedListenersAttached) {
-      stagedListenersAttached = false;
-      for (let i = 0; i < STAGED_INTENT_EVENTS.length; i++) {
-        win.removeEventListener?.(STAGED_INTENT_EVENTS[i], flushStagedGrid, true);
-      }
-    }
-  }
-
-  function flushStagedGrid() {
-    clearStagedRestoreTriggers();
-    if (!activeStagedGrid) return;
-    const sg = activeStagedGrid;
-    activeStagedGrid = null;
-    restoreStagedGrid(sg, doc);
-  }
-
-  function scheduleStagedGridRestore(stashedGrid) {
-    clearStagedRestoreTriggers();
-    activeStagedGrid = stashedGrid;
-    if (typeof win.addEventListener === 'function') {
-      stagedListenersAttached = true;
-      for (let i = 0; i < STAGED_INTENT_EVENTS.length; i++) {
-        win.addEventListener(STAGED_INTENT_EVENTS[i], flushStagedGrid, {
-          once: true,
-          passive: true,
-          capture: true,
-        });
-      }
-    }
-    const armIdle = () => {
-      stagedLoadHandler = null;
-      if (!activeStagedGrid) return;
-      if (typeof natives.requestIdleCallback === 'function') {
-        stagedIdleId = natives.requestIdleCallback(flushStagedGrid, { timeout: 1500 });
-      } else if (typeof natives.setTimeout === 'function') {
-        stagedTimerId = natives.setTimeout(flushStagedGrid, 1500);
-      } else {
-        flushStagedGrid();
-      }
-    };
-    if (doc?.readyState === 'complete') {
-      armIdle();
-    } else if (typeof win.addEventListener === 'function') {
-      stagedLoadHandler = armIdle;
-      win.addEventListener('load', armIdle, { once: true, passive: true });
-    } else {
-      armIdle();
-    }
-  }
-
-  function processInitialData(val) {
-    if (!config.enabled || !val || typeof val !== 'object' || trimmedInitialData.has(val)) return;
-    trimmedInitialData.add(val);
-    const p = win.location?.pathname || '';
-    const isGridRoute =
-      p === '/' ||
-      ((p.startsWith('/@') || p.startsWith('/channel/') || p.startsWith('/c/') || p.startsWith('/user/')) &&
-        !p.endsWith('/playlists'));
-    const canScheduleRestore = Boolean(
-      doc && (typeof natives.requestIdleCallback === 'function' || typeof natives.setTimeout === 'function')
-    );
-    const res = trimInitialDataObject(val, config, { stageGrid: isGridRoute && canScheduleRestore });
-    if (res.trimmedItems > 0) {
-      stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
-    }
-    if (res.stashedGrid) {
-      scheduleStagedGridRestore(res.stashedGrid);
-    }
-    if (res.commentsToken) {
-      ctx.onInitialCommentsToken?.(res.commentsToken);
-    }
-  }
-
-  function hookInitialDataForTrimming() {
-    hookWindowObjectProp(win, 'ytInitialData', processInitialData, { onExisting: true });
-  }
-
-  hookInitialDataForTrimming();
+  // 4. Player Asset Warmup, Initial Media Origin & ytInitialData SSR Trimmer
+  warmups.hookPr();
+  warmups.hookData();
 
   if (win && typeof win.addEventListener === 'function') {
-    schedulePlayerWarmup();
+    warmups.scheduleAssets();
     if (doc?.readyState && doc.readyState !== 'loading') {
-      warmInitialMediaOrigin();
-      restoreMenuHeightVars();
+      warmups.warmMedia();
+      menuHeights.restore();
     } else if (typeof ctx.onDomReady === 'function') {
       ctx.onDomReady(() => {
-        warmInitialMediaOrigin();
-        restoreMenuHeightVars();
+        warmups.warmMedia();
+        menuHeights.restore();
       });
     } else {
       doc?.addEventListener?.('DOMContentLoaded', () => {
-        warmInitialMediaOrigin();
-        restoreMenuHeightVars();
+        warmups.warmMedia();
+        menuHeights.restore();
       }, { once: true, passive: true });
     }
-    onSharedEvent(win, 'yt-navigate-start', () => {
-      clearStagedRestoreTriggers();
-      activeStagedGrid = null;
-    }, { passive: true });
-    onSharedEvent(win, 'yt-page-data-fetched', warmInitialMediaOrigin, { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', warmups.resetGrid, { passive: true });
+    onSharedEvent(win, 'yt-page-data-fetched', warmups.warmMedia, { passive: true });
     onSharedEvent(win, 'yt-navigate-finish', () => {
       if (typeof natives.requestIdleCallback === 'function') {
-        natives.requestIdleCallback(warmPlayerAssets, { timeout: 2000 });
+        natives.requestIdleCallback(warmups.warmAssets, { timeout: 2000 });
       } else if (typeof natives.setTimeout === 'function') {
-        natives.setTimeout(warmPlayerAssets, 500);
+        natives.setTimeout(warmups.warmAssets, 500);
       }
-      warmChannelAvatarOrigin();
-      restoreMenuHeightVars();
+      warmups.warmAvatar();
+      menuHeights.restore();
     }, { passive: true });
   }
 
-  function warmChannelAvatarOrigin() {
-    if (!config.enabled || !config.cdnPreconnect) return;
-    const p = win.location?.pathname || '';
-    if (p.startsWith('/@') || p.startsWith('/channel/') || p.startsWith('/c/') || p.startsWith('/user/')) {
-      attachPreconnect('https://yt3.googleusercontent.com', false, true);
-    }
-  }
+  warmups.warmAvatar();
 
-  warmChannelAvatarOrigin();
-
-  // Non-render-blocking Google Fonts CSS upgrade (fonts.googleapis.com/css|css2 only)
-  const FONTS_WARM_KEY = 'ytho:fonts_warm';
-  const pendingFontRestores = new Set();
-  let fontHeadObserver = null;
-  let fontRootObserver = null;
-
-  function loadWarmFonts() {
-    try {
-      const raw = win.sessionStorage?.getItem?.(FONTS_WARM_KEY);
-      if (!raw) return new Set();
-      const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? new Set(arr.filter((s) => typeof s === 'string').slice(-8)) : new Set();
-    } catch {
-      return new Set();
-    }
-  }
-
-  function markFontWarm(normUrl) {
-    if (!normUrl) return;
-    warmFonts.add(normUrl);
-    try {
-      const arr = [...warmFonts].slice(-8);
-      win.sessionStorage?.setItem?.(FONTS_WARM_KEY, JSON.stringify(arr));
-    } catch {
-      // Ignore quota/disabled storage
-    }
-  }
-
-  const warmFonts = loadWarmFonts();
-
-  function disconnectObserverSafe(obs) {
-    if (!obs) return;
-    try {
-      obs.disconnect();
-    } catch {
-      // Ignore
-    }
-  }
-
-  function stopFontObserver() {
-    disconnectObserverSafe(fontRootObserver);
-    fontRootObserver = null;
-    disconnectObserverSafe(fontHeadObserver);
-    fontHeadObserver = null;
-  }
-
-  function restoreAllPendingFonts() {
-    for (const restore of pendingFontRestores) {
-      restore();
-    }
-    pendingFontRestores.clear();
-  }
-
-  function deferGoogleFontLink(link) {
-    if (!config.enabled || !config.instantWatchPaint) return;
-    if (!link || link.tagName !== 'LINK') return;
-    if (String(link.rel || '').toLowerCase() !== 'stylesheet') return;
-    if (link.getAttribute?.('data-ytho-font-async')) return;
-    const origMedia = link.media || '';
-    if (origMedia && origMedia !== 'all' && origMedia !== 'screen') return;
-    const href = link.getAttribute?.('href');
-    if (!href) return;
-    let url;
-    try {
-      url = new URL(href, win.location?.href || 'https://www.youtube.com/');
-    } catch {
-      return;
-    }
-    if (url.hostname.toLowerCase() !== 'fonts.googleapis.com') return;
-    if (url.pathname !== '/css' && url.pathname !== '/css2') return;
-
-    const normUrl = `${url.origin}${url.pathname}${url.search}`;
-    if (link.sheet) {
-      markFontWarm(normUrl);
-      return;
-    }
-    if (warmFonts.has(normUrl)) return;
-
-    link.setAttribute?.('data-ytho-font-async', '1');
-    link.media = 'print';
-    let restored = false;
-    let timer = null;
-    const onFail = () => restore(false);
-    const restore = (fromLoad) => {
-      if (restored) return;
-      restored = true;
-      pendingFontRestores.delete(onFail);
-      if (timer !== null) {
-        natives.clearTimeout?.(timer);
-        timer = null;
-      }
-      link.media = origMedia || 'all';
-      if (fromLoad && link.sheet) {
-        markFontWarm(normUrl);
-      }
-    };
-    const onLoad = () => restore(true);
-    pendingFontRestores.add(onFail);
-    link.addEventListener?.('load', onLoad, { once: true });
-    link.addEventListener?.('error', onFail, { once: true });
-    timer = natives.setTimeout ? natives.setTimeout(onFail, 2500) : null;
-    if (link.sheet) restore(true);
-  }
-
-  function initGoogleFontDeferral() {
-    if (!config.enabled || !config.instantWatchPaint) return;
-    if (doc?.readyState && doc.readyState !== 'loading') return;
-    const scanHead = () => {
-      if (!config.enabled || !config.instantWatchPaint) return;
-      if (!doc?.head) {
-        if (doc?.documentElement && !fontRootObserver && typeof win.MutationObserver === 'function') {
-          fontRootObserver = new win.MutationObserver(() => {
-            if (doc.head) {
-              disconnectObserverSafe(fontRootObserver);
-              fontRootObserver = null;
-              scanHead();
-            }
-          });
-          fontRootObserver.observe(doc.documentElement, { childList: true, subtree: false });
-          doc.addEventListener?.('DOMContentLoaded', stopFontObserver, { once: true, passive: true });
-        }
-        return;
-      }
-      const children = doc.head.children || doc.head.childNodes || [];
-      for (let i = 0; i < children.length; i++) {
-        deferGoogleFontLink(children[i]);
-      }
-      if (doc.readyState && doc.readyState !== 'loading') {
-        stopFontObserver();
-        return;
-      }
-      if (!fontHeadObserver && typeof win.MutationObserver === 'function') {
-        fontHeadObserver = new win.MutationObserver((mutations) => {
-          for (let i = 0; i < mutations.length; i++) {
-            const added = mutations[i].addedNodes || [];
-            for (let j = 0; j < added.length; j++) {
-              deferGoogleFontLink(added[j]);
-            }
-          }
-        });
-        fontHeadObserver.observe(doc.head, { childList: true, subtree: false });
-        doc.addEventListener?.('DOMContentLoaded', stopFontObserver, { once: true, passive: true });
-      }
-    };
-    if (doc?.head) {
-      scanHead();
-    } else if (doc) {
-      whenDocRootReady(doc, win, scanHead);
-    }
-  }
-
-  initGoogleFontDeferral();
+  // 5. Non-render-blocking Google Fonts CSS upgrade
+  const fonts = createGoogleFontDeferrer(ctx);
+  fonts.init();
 
   function clearMemoryCache() {
     apiCache.clear();
@@ -1319,15 +636,15 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     handleFetch,
     triggerPrefetchForAnchor,
     injectPreconnect,
-    warmPlayerAssets,
-    warmInitialMediaOrigin,
+    warmPlayerAssets: warmups.warmAssets,
+    warmInitialMediaOrigin: warmups.warmMedia,
     clearMemoryCache,
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {
         if (!config.enabled || !config.cleanMenus) {
-          clearMenuHeightVars();
+          menuHeights.clear();
         } else {
-          restoreMenuHeightVars();
+          menuHeights.restore();
         }
         if (!changedKeys || changedKeys.has('cleanMenus')) {
           invalidateGroup('guide');
@@ -1336,8 +653,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('instantWatchPaint')) {
         if (!config.enabled || !config.instantWatchPaint) {
-          stopFontObserver();
-          restoreAllPendingFonts();
+          fonts.stop();
+          fonts.restore();
         }
       }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cdnPreconnect')) {
@@ -1345,8 +662,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
           for (let i = 0; i < CDN_ORIGINS.length; i++) {
             attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);
           }
-          warmChannelAvatarOrigin();
-          warmPlayerAssets();
+          warmups.warmAvatar();
+          warmups.warmAssets();
         }
       }
       if (changedKeys && !changedKeys.has('enabled') && !changedKeys.has('apiResponseCache')) {
