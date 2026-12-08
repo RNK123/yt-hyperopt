@@ -158,21 +158,25 @@ export function installTelemetryCollector(ctx) {
   function onMediaPlaying(ev) {
     const target = ev?.target;
     if (!target || target.tagName !== 'VIDEO') return;
+    if (typeof target.closest === 'function' && target.closest('#inline-preview-player')) return;
     const nowMs = telemetryNow(win);
     const kind = telemetryClassifyPath(win.location?.pathname || '');
 
     if (activeNavStartMs !== null && !activeNavPlayRecorded) {
+      if (activeNavInvalidated) {
+        activeNavPlayRecorded = true;
+        return;
+      }
+      if (kind !== 'watch' && kind !== 'shorts') return;
       activeNavPlayRecorded = true;
-      if (!activeNavInvalidated && (kind === 'watch' || kind === 'shorts')) {
-        const elapsed = nowMs - activeNavStartMs;
-        if (elapsed >= 0 && elapsed <= TELEMETRY_MAX_NAV_MS) {
-          const bucket =
-            kind === 'shorts'
-              ? pendingTimings.spaNavToShortsPlayingMs
-              : pendingTimings.spaNavToWatchPlayingMs;
-          telemetryPushBounded(bucket, elapsed, TELEMETRY_MAX_PENDING_SAMPLES);
-          sessionSummary.lastSpaNavPlayingMs = Math.round(elapsed);
-        }
+      const elapsed = nowMs - activeNavStartMs;
+      if (elapsed >= 0 && elapsed <= TELEMETRY_MAX_NAV_MS) {
+        const bucket =
+          kind === 'shorts'
+            ? pendingTimings.spaNavToShortsPlayingMs
+            : pendingTimings.spaNavToWatchPlayingMs;
+        telemetryPushBounded(bucket, elapsed, TELEMETRY_MAX_PENDING_SAMPLES);
+        sessionSummary.lastSpaNavPlayingMs = Math.round(elapsed);
       }
       return;
     }
@@ -326,11 +330,35 @@ export function installTelemetryCollector(ctx) {
     flushNow();
   }
 
+  function isExtensionErrorSource(filename, stack, msg) {
+    const hay = `${filename || ''}\n${stack || ''}\n${msg || ''}`;
+    return /(?:chrome-extension:\/\/|moz-extension:\/\/|yt-hyperopt|\[YT-HyperOpt)/i.test(hay);
+  }
+
+  function onRuntimeError(ev) {
+    const err = ev?.error;
+    const msg = String(ev?.message || err?.message || err || '');
+    const filename = String(ev?.filename || '');
+    const stack = String(err?.stack || '');
+    if (!isExtensionErrorSource(filename, stack, msg)) return;
+    recordEvent('runtime', 'error', msg || filename);
+  }
+
+  function onUnhandledRejection(ev) {
+    const reason = ev?.reason;
+    const msg = String(reason?.message || reason || '');
+    const stack = String(reason?.stack || '');
+    if (!isExtensionErrorSource('', stack, msg)) return;
+    recordEvent('runtime', 'unhandledrejection', msg);
+  }
+
   // Attach passive listeners
   try {
     win.addEventListener?.('yt-navigate-start', onNavigateStart, { passive: true });
     win.addEventListener?.('yt-navigate-finish', onNavigateFinish, { passive: true });
     win.addEventListener?.('pagehide', onPageHide, { passive: true });
+    win.addEventListener?.('error', onRuntimeError, { passive: true });
+    win.addEventListener?.('unhandledrejection', onUnhandledRejection, { passive: true });
     doc.addEventListener?.('playing', onMediaPlaying, { capture: true, passive: true });
     doc.addEventListener?.('visibilitychange', onVisibilityChange, { passive: true });
   } catch {
@@ -389,6 +417,8 @@ export function installTelemetryCollector(ctx) {
       win.removeEventListener?.('yt-navigate-start', onNavigateStart);
       win.removeEventListener?.('yt-navigate-finish', onNavigateFinish);
       win.removeEventListener?.('pagehide', onPageHide);
+      win.removeEventListener?.('error', onRuntimeError);
+      win.removeEventListener?.('unhandledrejection', onUnhandledRejection);
       doc.removeEventListener?.('playing', onMediaPlaying, { capture: true });
       doc.removeEventListener?.('visibilitychange', onVisibilityChange);
     } catch {

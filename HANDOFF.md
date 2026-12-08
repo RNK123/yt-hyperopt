@@ -26,8 +26,12 @@
   - `src/core/watch-turbo/{extractors,interactions,prefetch,fetch-handlers}.js` & `watch-turbo.js`: require `disablePlayerResponse === true` for meta-only `reel_item_watch` cache hits (omitted defaults to `false`), forward/match `reelWatchEndpoint.params`, inspect opaque bodies before `navS` fallback, and clear `navS` on `yt-navigate-finish`.
   - `extension/content.css` & `src/core/memory-reclaimer.js`: excluded Shorts/comments engagement panels from `content-visibility: hidden`/`auto` and `contain: layout style` so `ytd-continuation-item-renderer` refreshes reliably across Shorts; preserved `#shorts-player` `<video>` on hidden SPA pages.
 
+- **Extension Error Telemetry, Chromium E2E Log Check & Multi-Browser CLI Reader**:
+  - Wired extension-scoped `error`/`unhandledrejection` capture in `telemetry-collector.js`, callback errors in `timer-scheduler.js`, and Service Worker `error`/`unhandledrejection` capture in `background.js` (`telemetryStore.ingest`).
+  - Added real Chromium CDP E2E check (`tests/e2e/chromium-logs.mjs`) asserting 0 SW/popup exceptions, 0 `console.error`, and 0 telemetry error events, plus zero-dep `scripts/read-telemetry.mjs` (Firefox, Brave, Helium).
+
 ## Current state
-- Build (`bg-build node scripts/build.mjs`) and full test suite (`bg-build node --test tests/*.test.mjs`): **207/207 passing**, zero warnings.
+- Build (`bg-build node scripts/build.mjs`), lint (`node scripts/lint.mjs`), unit suite (**208/208 passing**), and Chromium E2E logs check (`tests/e2e/chromium-logs.mjs`): all passing, zero warnings.
 - Benchmarks: Heavy Home payload trim **6.7% → 38.7%** (5.8× more bloat removed), Heavy Watch trim **42.2% → 89.1%** (2.1× more bloat removed), `ytcfg` patch **8.2× faster**, `timer-scheduler` rebalance **7.5× faster**.
 
 ## Next

@@ -8,6 +8,7 @@ export function installTimerScheduler(ctx) {
   const nativeSetInterval = natives.setInterval;
   const nativeClearInterval = natives.clearInterval;
   const nativeRAF = natives.requestAnimationFrame;
+  const nativeCancelRAF = natives.cancelAnimationFrame;
 
   const SYNTH_BASE = 1_000_000_000;
   let nextSynthId = SYNTH_BASE;
@@ -15,7 +16,20 @@ export function installTimerScheduler(ctx) {
   const pendingTimeouts = new Map(); // synthId -> { fn, args }
   const rafQueue = []; // array of synthId
   let rafScheduled = false;
+  let rafGen = 0;
+  let rafHandle = null;
   let rafFallbackTimer = null;
+
+  function monoNow() {
+    try {
+      if (win?.performance && typeof win.performance.now === 'function') {
+        return win.performance.now();
+      }
+    } catch {
+      // Fall back to Date.now()
+    }
+    return Date.now();
+  }
 
   let burstWindowStart = 0;
   let burstCount = 0;
@@ -28,6 +42,7 @@ export function installTimerScheduler(ctx) {
     try {
       fn.apply(win, args);
     } catch (err) {
+      ctx.recordDiagEvent?.('timer-scheduler', 'callback_error', String(err?.message || err));
       if (typeof win.reportError === 'function') {
         win.reportError(err);
       } else if (win.console && typeof win.console.error === 'function') {
@@ -37,7 +52,16 @@ export function installTimerScheduler(ctx) {
   }
 
   function flushRafQueue() {
+    rafGen += 1;
     rafScheduled = false;
+    if (rafHandle !== null && typeof nativeCancelRAF === 'function') {
+      try {
+        nativeCancelRAF.call(win, rafHandle);
+      } catch {
+        // Ignore cancelAnimationFrame errors
+      }
+    }
+    rafHandle = null;
     if (rafFallbackTimer !== null) {
       nativeClearTimeout(rafFallbackTimer);
       rafFallbackTimer = null;
@@ -57,10 +81,18 @@ export function installTimerScheduler(ctx) {
   function scheduleRafFlush() {
     if (rafScheduled) return;
     rafScheduled = true;
+    const gen = rafGen;
     if (typeof nativeRAF === 'function') {
-      nativeRAF(flushRafQueue);
+      rafHandle = nativeRAF(() => {
+        if (gen !== rafGen) return;
+        rafHandle = null;
+        flushRafQueue();
+      });
     }
-    rafFallbackTimer = nativeSetTimeout(flushRafQueue, 40);
+    rafFallbackTimer = nativeSetTimeout(() => {
+      if (gen !== rafGen) return;
+      flushRafQueue();
+    }, 40);
   }
 
   let fastLaneUntil = Date.now() + 3000;
@@ -88,15 +120,21 @@ export function installTimerScheduler(ctx) {
   });
 
   function clearAnySynth(id, nativeClear) {
-    if (typeof id === 'number' && id >= SYNTH_BASE) {
-      pendingTimeouts.delete(id);
-      const entry = intervals.get(id);
+    const numId =
+      typeof id === 'number'
+        ? id
+        : typeof id === 'string' && id.trim() !== ''
+          ? Number(id)
+          : NaN;
+    if (Number.isInteger(numId) && numId >= SYNTH_BASE) {
+      pendingTimeouts.delete(numId);
+      const entry = intervals.get(numId);
       if (entry) {
         const wasBucketed = entry.bucketed;
         if (entry.nativeId !== null) {
           nativeClearInterval.call(win, entry.nativeId);
         }
-        intervals.delete(id);
+        intervals.delete(numId);
         if (wasBucketed) updateBucketedCount();
       }
       return;
@@ -195,10 +233,10 @@ export function installTimerScheduler(ctx) {
   }
 
   function runMasterTick() {
-    const now = Date.now();
+    const now = monoNow();
     for (const entry of intervals.values()) {
       if (!entry.bucketed) continue;
-      if (now >= entry.nextRun) {
+      if (now + 4 >= entry.nextRun) {
         const delay = effectiveIntervalDelay(entry);
         entry.nextRun = now + delay;
         safeInvoke(entry.fn, entry.args);
@@ -243,7 +281,7 @@ export function installTimerScheduler(ctx) {
     if (isBucketEligible(entry)) {
       entry.bucketed = true;
       entry.nativeId = null;
-      entry.nextRun = Date.now() + effectiveIntervalDelay(entry);
+      entry.nextRun = monoNow() + effectiveIntervalDelay(entry);
       if (!deferTickerSync) {
         ensureMasterTicker();
         updateBucketedCount();
@@ -286,7 +324,7 @@ export function installTimerScheduler(ctx) {
   };
 
   function rebalanceIntervals() {
-    const now = Date.now();
+    const now = monoNow();
     let hasBucketed = false;
     for (const entry of intervals.values()) {
       const stillBucketEligible = isBucketEligible(entry);

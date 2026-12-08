@@ -6,6 +6,8 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
 - Build: `bg-build node scripts/build.mjs`
 - Lint: `node scripts/lint.mjs` (syntax, JSON, relative imports, MV3-unsafe/bug patterns)
 - Full test suite: `bg-build node --test tests/*.test.mjs`
+- E2E Chromium log/SW/telemetry check: `bg-build node tests/e2e/chromium-logs.mjs`
+- Live browser telemetry (Firefox/Brave/Helium): `node scripts/read-telemetry.mjs [--browser=all|firefox|brave|helium] [--json]`
 - Build + lint + test: `bg-build bash -c 'node scripts/lint.mjs && node scripts/build.mjs && node --test tests/*.test.mjs'`
 - Targeted test: `node --test tests/<name>.test.mjs`
 

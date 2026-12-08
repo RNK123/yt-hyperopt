@@ -245,3 +245,70 @@ test('telemetry-store aggregates batches, computes percentiles/hit-rates, prunes
   assert.equal(cleared.timings.spaNavToWatchPlayingMs, null);
   assert.equal(cleared.recentEvents.length, 0);
 });
+
+test('telemetry-collector captures extension-scoped runtime errors and ignores third-party YouTube errors', () => {
+  const winListeners = new Map();
+  const dispatched = [];
+  const win = {
+    location: { pathname: '/watch' },
+    performance: { now: () => 100 },
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    addEventListener(type, fn) {
+      winListeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      winListeners.delete(type);
+    },
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+    },
+  };
+  win.top = win;
+  const doc = {
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
+    getElementsByTagName: () => [],
+  };
+
+  const collector = installTelemetryCollector({
+    win,
+    doc,
+    stats: {},
+    natives: {},
+  });
+
+  // Third-party YouTube script error must be ignored
+  winListeners.get('error')?.({
+    filename: 'https://www.youtube.com/s/desktop/base.js',
+    message: 'TypeError: yt internal noise',
+    error: { stack: 'at base.js:1:1' },
+  });
+  // Extension-origin error and unhandled rejection must be captured
+  winListeners.get('error')?.({
+    filename: 'chrome-extension://abc123/core.js',
+    message: 'TypeError: boom in core',
+    error: { stack: 'at chrome-extension://abc123/core.js:10:5' },
+  });
+  winListeners.get('unhandledrejection')?.({
+    reason: { message: 'yt-hyperopt async failure', stack: 'at moz-extension://xyz/core.js:22:3' },
+  });
+
+  collector.flush();
+  assert.equal(dispatched.length, 1);
+  const batch = JSON.parse(dispatched[0].detail);
+  assert.equal(batch.events.length, 2);
+  assert.equal(batch.events[0].mod, 'runtime');
+  assert.equal(batch.events[0].code, 'error');
+  assert.match(batch.events[0].msg, /boom in core/);
+  assert.equal(batch.events[1].code, 'unhandledrejection');
+
+  collector.destroy();
+  assert.equal(winListeners.has('error'), false);
+  assert.equal(winListeners.has('unhandledrejection'), false);
+});

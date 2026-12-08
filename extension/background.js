@@ -180,10 +180,35 @@ try {
       ? globalThis.__YTHO_TELEMETRY_STORE__.createTelemetryStore(ext)
       : null;
 
+  function recordBackgroundError(code, err) {
+    if (!telemetryStore) return;
+    const msg = String(err?.message || err || '').slice(0, 120);
+    telemetryStore
+      .ingest({
+        ts: Date.now(),
+        events: [{ ts: Date.now(), mod: 'background', code: String(code || 'error').slice(0, 48), msg }],
+      })
+      .catch(() => {});
+  }
+
+  try {
+    if (typeof globalThis.addEventListener === 'function') {
+      globalThis.addEventListener('error', (ev) => {
+        recordBackgroundError('sw_error', ev?.error || ev?.message || 'Unknown error');
+      });
+      globalThis.addEventListener('unhandledrejection', (ev) => {
+        recordBackgroundError('sw_unhandledrejection', ev?.reason || 'Unhandled rejection');
+      });
+    }
+  } catch {
+    // Ignore in test sandboxes without EventTarget globalThis
+  }
+
   let initPromise = null;
   let lastAlarmActive = null;
   let lastDnrEnabled = null;
   let lastBadgeDisabled = null;
+  let hydrated = false;
   let autoDiscardEnabled = false;
   let tabActivityCache = null;
   let tabActivityLoadPromise = null;
@@ -295,6 +320,7 @@ try {
     const clean = sanitizeConfig(cfg);
     const prevAutoDiscard = autoDiscardEnabled;
     autoDiscardEnabled = Boolean(clean.enabled && clean.autoDiscardBackgroundTabs);
+    hydrated = true;
     await Promise.all([
       syncDiscardAlarm(clean, force),
       syncDnrRuleset(clean, force),
@@ -329,6 +355,7 @@ try {
             const marker = data?.[INIT_SESSION_KEY];
             if (marker && typeof marker === 'object') {
               autoDiscardEnabled = Boolean(marker.autoDiscardEnabled);
+              hydrated = true;
               return;
             }
           } catch {
@@ -387,21 +414,31 @@ try {
     await persistTabActivity(map);
   }
 
+  async function ensureAutoDiscardReady() {
+    if (!hydrated) {
+      await hydrateOnWakeup();
+    }
+    return autoDiscardEnabled;
+  }
+
   if (ext?.tabs?.onActivated?.addListener) {
     ext.tabs.onActivated.addListener((activeInfo) => {
-      if (!autoDiscardEnabled) return;
+      if (hydrated && !autoDiscardEnabled) return;
       if (!activeInfo || typeof activeInfo.tabId !== 'number') return;
       const now = Date.now();
-      const winKey = activeInfo.windowId ?? 'default';
-      const prevTabId = activeTabByWindow.get(winKey);
-      activeTabByWindow.set(winKey, activeInfo.tabId);
-      loadTabActivity()
-        .then((map) => {
-          if (typeof prevTabId === 'number' && prevTabId !== activeInfo.tabId) {
-            map[String(prevTabId)] = now;
-          }
-          map[String(activeInfo.tabId)] = now;
-          return persistTabActivity(map);
+      ensureAutoDiscardReady()
+        .then((enabled) => {
+          if (!enabled) return;
+          const winKey = activeInfo.windowId ?? 'default';
+          const prevTabId = activeTabByWindow.get(winKey);
+          activeTabByWindow.set(winKey, activeInfo.tabId);
+          return loadTabActivity().then((map) => {
+            if (typeof prevTabId === 'number' && prevTabId !== activeInfo.tabId) {
+              map[String(prevTabId)] = now;
+            }
+            map[String(activeInfo.tabId)] = now;
+            return persistTabActivity(map);
+          });
         })
         .catch(() => {});
     });
@@ -409,32 +446,37 @@ try {
 
   if (ext?.tabs?.onUpdated?.addListener) {
     ext.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-      if (!autoDiscardEnabled) return;
+      if (hydrated && !autoDiscardEnabled) return;
       if (typeof tabId !== 'number') return;
       const tabUrl = tab?.url || changeInfo?.url;
       if (tabUrl && !isSupportedYouTubeUrl(tabUrl)) return;
       const audibleChanged = typeof changeInfo?.audible === 'boolean';
       const ytCompleted = changeInfo?.status === 'complete' && isSupportedYouTubeUrl(tabUrl);
       if (audibleChanged || ytCompleted) {
-        markTabActivity(tabId).catch(() => {});
+        ensureAutoDiscardReady()
+          .then((enabled) => (enabled ? markTabActivity(tabId) : undefined))
+          .catch(() => {});
       }
     });
   }
 
   if (ext?.tabs?.onRemoved?.addListener) {
     ext.tabs.onRemoved.addListener((tabId) => {
-      if (!autoDiscardEnabled) return;
+      if (hydrated && !autoDiscardEnabled) return;
       if (typeof tabId !== 'number') return;
-      for (const [winKey, activeId] of activeTabByWindow.entries()) {
-        if (activeId === tabId) activeTabByWindow.delete(winKey);
-      }
-      loadTabActivity()
-        .then((map) => {
-          if (Object.hasOwn(map, String(tabId))) {
-            delete map[String(tabId)];
-            return persistTabActivity(map);
+      ensureAutoDiscardReady()
+        .then((enabled) => {
+          if (!enabled) return;
+          for (const [winKey, activeId] of activeTabByWindow.entries()) {
+            if (activeId === tabId) activeTabByWindow.delete(winKey);
           }
-          return undefined;
+          return loadTabActivity().then((map) => {
+            if (Object.hasOwn(map, String(tabId))) {
+              delete map[String(tabId)];
+              return persistTabActivity(map);
+            }
+            return undefined;
+          });
         })
         .catch(() => {});
     });
@@ -784,7 +826,7 @@ try {
             continue;
           }
 
-          if (now - lastSeen >= maxIdleMs) {
+          if (now - lastSeen >= maxIdleMs && typeof ext.tabs?.discard === 'function') {
             Promise.resolve(ext.tabs.discard(tab.id)).catch(() => {});
           }
         }
