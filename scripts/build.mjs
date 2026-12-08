@@ -44,6 +44,7 @@ const CORE_FILES = [
   'src/core/watch-turbo/idle-scheduler.js',
   'src/core/watch-turbo/comments-scanner.js',
   'src/core/watch-turbo/history-cache.js',
+  'src/core/watch-turbo/split-watch.js',
   'src/core/watch-turbo/prefetch.js',
   'src/core/watch-turbo/sidebar-prefetch.js',
   'src/core/watch-turbo/autoplay-prefetch.js',

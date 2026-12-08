@@ -721,3 +721,392 @@ test('bimodal load fixes: Home speculative PrefetchCoordinator never steals gwC,
 
   for (const id of timers) globalThis.clearTimeout(id);
 });
+
+test('split-watch (Firefox UA): parallel /player + /next prefetch, early preloadVideoByPlayerVars before /next, 0ms mid-flight Chunk 1 claim, and gwC caching', async () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const preloadCalls = [];
+  const preconnects = [];
+  const timers = new Set();
+
+  let resolveNext1 = null;
+  let playerCalls = 0;
+  let nextCalls = 0;
+
+  const anchor1 = { href: 'https://www.youtube.com/watch?v=splitVid001', target: '', hasAttribute: () => false };
+  const anchor2 = { href: 'https://www.youtube.com/watch?v=splitVid002', target: '', hasAttribute: () => false };
+  const moviePlayer = {
+    classList: { contains: () => false },
+    preloadVideoByPlayerVars: (v) => preloadCalls.push(v),
+  };
+  const videoEl = { tagName: 'VIDEO', readyState: 4, paused: true, seeking: false, closest: () => null };
+
+  const win = {
+    navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', connection: { saveData: false } },
+    location: { href: 'https://www.youtube.com/watch?v=curSplit000', origin: 'https://www.youtube.com', pathname: '/watch', search: '' },
+    ytcfg: {
+      get: (k) =>
+        k === 'EXPERIMENT_FLAGS'
+          ? { web_streaming_watch: true }
+          : k === 'INNERTUBE_CONTEXT'
+            ? { client: { clientName: 'WEB', clientScreen: 'WATCH' } }
+            : k === 'LOGGED_IN'
+              ? false
+              : undefined,
+    },
+    Response: globalThis.Response,
+    ReadableStream: globalThis.ReadableStream,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
+    AbortController: globalThis.AbortController,
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    getElementById: (id) => (id === 'movie_player' ? moviePlayer : null),
+    querySelector: (s) => (s.includes('video') ? videoEl : null),
+    querySelectorAll: () => [],
+    addEventListener: (t, fn) => {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
+  };
+
+  const natives = {
+    setTimeout(fn, ms) {
+      const id = globalThis.setTimeout(fn, Math.min(ms, 15));
+      timers.add(id);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+      globalThis.clearTimeout(id);
+    },
+    fetch: (url, init) => {
+      const u = String(url);
+      if (u.includes('/youtubei/v1/player')) {
+        playerCalls += 1;
+        const vid = JSON.parse(init.body).videoId;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              playabilityStatus: { status: 'OK' },
+              videoDetails: { videoId: vid },
+              streamingData: { serverAbrStreamingUrl: `https://rr1---sn-test.googlevideo.com/videoplayback?v=${vid}` },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          )
+        );
+      }
+      if (u.includes('/youtubei/v1/next')) {
+        nextCalls += 1;
+        const vid = JSON.parse(init.body).videoId;
+        const nextJson = JSON.stringify({
+          contents: {
+            twoColumnWatchNextResults: {
+              secondaryResults: {
+                secondaryResults: {
+                  results: Array.from({ length: 16 }, (_, i) => ({ compactVideoRenderer: { videoId: `s${i}` } })),
+                },
+              },
+            },
+          },
+          videoId: vid,
+        });
+        if (vid === 'splitVid001') {
+          return new Promise((resolve) => {
+            resolveNext1 = () => resolve(new Response(nextJson, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+          });
+        }
+        return Promise.resolve(new Response(nextJson, { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    },
+  };
+
+  const stats = createStats();
+  installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats,
+    natives,
+    onPreconnectOrigin: (o) => preconnects.push(o),
+  });
+
+  // 1. Hover splitVid001 -> /player resolves immediately, /next still pending -> preconnect + preloadVideoByPlayerVars fire BEFORE /next!
+  for (const fn of docListeners.get('pointerover') || []) {
+    fn({ target: { closest: (s) => (s === 'a[href]' ? anchor1 : null) } });
+  }
+  await wait(80);
+  assert.equal(playerCalls, 1);
+  assert.equal(nextCalls, 1);
+  assert.ok(preconnects.includes('https://rr1---sn-test.googlevideo.com'), 'Preconnects googlevideo from /player before /next finishes');
+  assert.equal(preloadCalls.length, 1, 'Preloads player buffer even when current video is paused');
+  assert.equal(preloadCalls[0].video_id, 'splitVid001');
+
+  // 2. Click splitVid001 mid-flight while /next is STILL pending -> Chunk 1 (playerResponse) arrives immediately!
+  const claimRes = await win.fetch('/youtubei/v1/get_watch', {
+    method: 'POST',
+    body: JSON.stringify({ playerRequest: { videoId: 'splitVid001' } }),
+  });
+  assert.equal(claimRes.status, 200);
+  const reader = claimRes.body.getReader();
+  const chunk1 = new TextDecoder().decode((await reader.read()).value);
+  assert.ok(chunk1.includes('"playerResponse"') && chunk1.includes('STREAMING_WATCH_RESPONSE_TYPE_PLAYER_RESPONSE'));
+  assert.equal(stats.getWatchSplitFastPaths, 1);
+
+  // Resolve /next -> Chunk 2 (trimmed watchNextResponse) arrives and closes stream cleanly
+  resolveNext1();
+  const restChunks = [];
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    restChunks.push(new TextDecoder().decode(value));
+  }
+  const fullArr = JSON.parse(chunk1 + restChunks.join(''));
+  assert.equal(fullArr.length, 2);
+  assert.equal(fullArr[0].playerResponse.videoDetails.videoId, 'splitVid001');
+  assert.equal(fullArr[1].responseType, 'STREAMING_WATCH_RESPONSE_TYPE_WATCH_NEXT_RESPONSE');
+
+  // 3. Hover splitVid002 and let both /player + /next finish -> cached in gwC for 0ms hit!
+  for (const fn of docListeners.get('pointerover') || []) {
+    fn({ target: { closest: (s) => (s === 'a[href]' ? anchor2 : null) } });
+  }
+  await wait(80);
+  const cachedRes = await win.fetch('/youtubei/v1/get_watch', {
+    method: 'POST',
+    body: JSON.stringify({ playerRequest: { videoId: 'splitVid002' } }),
+  });
+  assert.equal(cachedRes.status, 200);
+  assert.equal(stats.getWatchCacheHits, 1);
+  const cachedArr = await cachedRes.json();
+  assert.equal(cachedArr.length, 2);
+  assert.equal(cachedArr[0].playerResponse.videoDetails.videoId, 'splitVid002');
+
+  for (const id of timers) globalThis.clearTimeout(id);
+});
+
+test('split-watch cold miss synthesis (Firefox UA, gzipped Request, poToken forwarded) + /player error fallback', async () => {
+  const timers = new Set();
+  const playerBodies = [];
+  let baseFallbackCount = 0;
+
+  const win = {
+    navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0', connection: { saveData: false } },
+    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
+    ytcfg: {
+      get: (k) =>
+        k === 'EXPERIMENT_FLAGS'
+          ? { web_streaming_watch: true }
+          : k === 'INNERTUBE_CONTEXT'
+            ? { client: { clientName: 'WEB' } }
+            : k === 'LOGGED_IN'
+              ? false
+              : undefined,
+    },
+    Response: globalThis.Response,
+    ReadableStream: globalThis.ReadableStream,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
+    AbortController: globalThis.AbortController,
+    addEventListener: (t, fn) => {
+      if (t === 'yt-navigate-start') win._onNavStart = fn;
+    },
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+  const natives = {
+    setTimeout(fn, ms) {
+      const id = globalThis.setTimeout(fn, Math.min(ms, 15));
+      timers.add(id);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+      globalThis.clearTimeout(id);
+    },
+    fetch: async (url, init) => {
+      const u = String(url);
+      if (u.includes('/youtubei/v1/player')) {
+        const b = JSON.parse(init.body);
+        playerBodies.push(b);
+        if (b.videoId === 'failCold001') {
+          return new Response('err', { status: 500 });
+        }
+        return new Response(JSON.stringify({ playabilityStatus: { status: 'OK' }, videoDetails: { videoId: b.videoId } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes('/youtubei/v1/next')) {
+        return new Response(JSON.stringify({ contents: {} }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      baseFallbackCount += 1;
+      return new Response('[{"playerResponse":{"videoDetails":{"videoId":"fallback"}}}]', { status: 200 });
+    },
+  };
+
+  const stats = createStats();
+  installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+
+  const coldPayload = {
+    context: { client: { clientName: 'WEB' } },
+    playerRequest: { videoId: 'coldVid0001', serviceIntegrityDimensions: { poToken: 'PO_TOKEN_123' } },
+    watchNextRequest: { videoId: 'coldVid0001' },
+  };
+  const gzReq = new Request('https://www.youtube.com/youtubei/v1/get_watch', {
+    method: 'POST',
+    headers: { 'Content-Encoding': 'gzip', 'Content-Type': 'application/json' },
+    body: gzipSync(Buffer.from(JSON.stringify(coldPayload))),
+  });
+  win._onNavStart?.({ detail: { url: '/watch?v=coldVid0001', endpoint: { watchEndpoint: { videoId: 'coldVid0001' } } } });
+  const res = await win.fetch(gzReq);
+  assert.equal(res.status, 200);
+  const arr = await res.json();
+  assert.equal(arr.length, 2);
+  assert.equal(arr[0].playerResponse.videoDetails.videoId, 'coldVid0001');
+  assert.equal(playerBodies[0].serviceIntegrityDimensions.poToken, 'PO_TOKEN_123', 'Forwards poToken verbatim');
+  assert.equal(stats.getWatchSplitFastPaths, 1);
+
+  // /player 500 falls back cleanly to baseFetch without fake 200
+  const failRes = await win.fetch('/youtubei/v1/get_watch', {
+    method: 'POST',
+    body: JSON.stringify({
+      context: { client: { clientName: 'WEB' } },
+      playerRequest: { videoId: 'failCold001' },
+      watchNextRequest: { videoId: 'failCold001' },
+    }),
+  });
+  assert.equal(failRes.status, 200);
+  assert.equal(baseFallbackCount, 1);
+
+  for (const id of timers) globalThis.clearTimeout(id);
+});
+
+test('multi-route viewport prefetch (Home), scroll-settle re-scan, HTTP 429 backoff, and pointerup sibling anchor fix', async () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const fetchCalls = [];
+  const timers = new Set();
+
+  const makeHomeCard = (vid, top, left) => {
+    const a = { href: `https://www.youtube.com/watch?v=${vid}`, target: '', hasAttribute: () => false };
+    return {
+      hidden: false,
+      closest: () => null,
+      getBoundingClientRect: () => ({ top, bottom: top + 180, left, width: 300, height: 180 }),
+      querySelector: () => a,
+      _anchor: a,
+    };
+  };
+  let cards = [
+    makeHomeCard('belowFold01', 1600, 0),
+    makeHomeCard('row1Right01', 100, 400),
+    makeHomeCard('row1Left001', 100, 0),
+  ];
+
+  const win = {
+    innerHeight: 900,
+    navigator: { userAgent: 'Mozilla/5.0 Chrome/130.0', connection: { saveData: false } },
+    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
+    ytcfg: {
+      get: (k) =>
+        k === 'EXPERIMENT_FLAGS'
+          ? { web_streaming_watch: true }
+          : k === 'INNERTUBE_CONTEXT'
+            ? { client: { clientName: 'WEB' } }
+            : k === 'LOGGED_IN'
+              ? false
+              : undefined,
+    },
+    Response: globalThis.Response,
+    ReadableStream: globalThis.ReadableStream,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
+    AbortController: globalThis.AbortController,
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    querySelector: () => null,
+    querySelectorAll: (s) => (s.includes('ytd-rich-item-renderer') ? cards : []),
+    addEventListener: (t, fn) => {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
+  };
+  let return429 = false;
+  const natives = {
+    setTimeout(fn, ms) {
+      const id = globalThis.setTimeout(fn, Math.min(ms, 15));
+      timers.add(id);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+      globalThis.clearTimeout(id);
+    },
+    fetch: async (_url, init) => {
+      const vid = JSON.parse(init.body).playerRequest.videoId;
+      fetchCalls.push(vid);
+      if (return429) return new Response('', { status: 429 });
+      return new Response(JSON.stringify([{ playerResponse: { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: vid } } }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  };
+
+  const stats = createStats();
+  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+  await wait(120);
+
+  // Viewport reading order: row1Left001 -> row1Right01 -> belowFold01
+  assert.equal(fetchCalls[0], 'row1Left001');
+  assert.equal(fetchCalls[1], 'row1Right01');
+  assert.ok(fetchCalls.includes('belowFold01'));
+
+  // Scroll-settle re-scan discovers newly visible card
+  cards = [makeHomeCard('scrollNew01', 120, 0), ...cards];
+  for (const fn of docListeners.get('scroll') || []) fn({});
+  await wait(80);
+  assert.ok(fetchCalls.includes('scrollNew01'), 'Scroll-settle re-scan prefetches newly visible Home card');
+
+  // Sibling anchor pointerdown -> pointerup on same videoId must NOT clear navW!
+  const siblingThumb = { href: 'https://www.youtube.com/watch?v=sibVid00001', target: '', hasAttribute: () => false };
+  const siblingTitle = { href: 'https://www.youtube.com/watch?v=sibVid00001', target: '', hasAttribute: () => false };
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, pointerType: 'mouse', target: { closest: (s) => (s === 'a[href]' ? siblingThumb : null) } });
+  }
+  for (const fn of docListeners.get('pointerup') || []) {
+    fn({ target: { closest: (s) => (s === 'a[href]' ? siblingTitle : null) } });
+  }
+  assert.equal(handle.isWatchNavActive(), true, 'pointerup on sibling <a> of same video preserves navW');
+
+  // HTTP 429 triggers backoff cooldown
+  return429 = true;
+  cards = [makeHomeCard('rateLimit01', 120, 0)];
+  for (const fn of docListeners.get('scroll') || []) fn({});
+  await wait(60);
+  const countAt429 = fetchCalls.length;
+  cards = [makeHomeCard('rateLimit02', 120, 0)];
+  for (const fn of docListeners.get('scroll') || []) fn({});
+  await wait(60);
+  assert.equal(fetchCalls.length, countAt429, 'HTTP 429 pauses viewport prefetch during backoff cooldown');
+
+  for (const id of timers) globalThis.clearTimeout(id);
+});

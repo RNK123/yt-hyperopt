@@ -20,6 +20,11 @@ import {
   readRequestBodyJson,
   wakeStreamPull,
 } from './body-utils.js';
+import {
+  claimSplitWatch,
+  shouldUseSplitWatch,
+  synthesizeColdSplitWatch,
+} from './split-watch.js';
 
 export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
   const { win, config, stats } = ctx;
@@ -27,6 +32,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
   function extractTargetFromGetWatchBody(parsed) {
     if (!parsed || typeof parsed !== 'object') return null;
     rt.capCtx(parsed);
+    rt.capPoToken?.(parsed.playerRequest?.serviceIntegrityDimensions);
     const vid = parsed.playerRequest?.videoId || parsed.watchNextRequest?.videoId;
     if (typeof vid !== 'string' || !vid) return null;
     return {
@@ -226,6 +232,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       rt.gwC.delete(hitKey);
       rt.navW = null;
       stats.getWatchHits += 1;
+      stats.getWatchCacheHits = (stats.getWatchCacheHits || 0) + 1;
       boost.boost(2500);
       return Promise.resolve(serveGetWatchRecord(cached, target.videoId));
     }
@@ -256,6 +263,21 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
           }
           return baseFetch.apply(thisArg, args);
         });
+      if (entry.splitState) {
+        return claimSplitWatch(
+          ctx,
+          rt,
+          com,
+          entry,
+          inFlightKey,
+          reqSignal,
+          baseFetch,
+          thisArg,
+          args,
+          target.videoId,
+          serveGetWatchRecord
+        );
+      }
       if (entry.streamState) {
         return claimStreamState(
           entry.streamState,
@@ -286,7 +308,22 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
           com.tapClone(res, target.videoId);
           return res;
         }
-        if (entry.streamState) {
+        if (entry.splitState) {
+        return claimSplitWatch(
+          ctx,
+          rt,
+          com,
+          entry,
+          inFlightKey,
+          reqSignal,
+          baseFetch,
+          thisArg,
+          args,
+          target.videoId,
+          serveGetWatchRecord
+        );
+      }
+      if (entry.streamState) {
           return claimStreamState(
             entry.streamState,
             inFlightKey,
@@ -304,6 +341,23 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       });
     }
 
+    if (!isSpeculative && opts?.parsedBody && shouldUseSplitWatch(win, rt)) {
+      return synthesizeColdSplitWatch(
+        ctx,
+        rt,
+        com,
+        boost,
+        opts.parsedBody,
+        args[0],
+        args[1],
+        reqSignal,
+        baseFetch,
+        thisArg,
+        args
+      );
+    }
+
+    stats.getWatchMisses = (stats.getWatchMisses || 0) + 1;
     return fetchAndTapGetWatch(baseFetch, thisArg, args, target.videoId, reqSignal);
   }
 
@@ -777,14 +831,19 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
         extractCurrentVideoId(win.location?.href) !== vid
       );
     if (init && typeof init.body === 'string') {
-      const target = extractTargetFromGetWatchBody(parseInitJsonBody(init));
+      const parsed = parseInitJsonBody(init);
+      const target = extractTargetFromGetWatchBody(parsed);
       if (target && target.videoId && !com.isLcFor(target.videoId)) {
-        return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, { hintStartTimeSecs });
+        return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, {
+          hintStartTimeSecs,
+          parsedBody: parsed,
+        });
       }
       return baseFetch.apply(thisArg, args);
     }
     if (hasEmptyBody(input, init)) return baseFetch.apply(thisArg, args);
-    if ((rt.gwC.size > 0 || rt.gwF.size > 0 || rt.navW) && canInspectOpaqueBody(input, init)) {
+    const useSplit = shouldUseSplitWatch(win, rt);
+    if ((rt.gwC.size > 0 || rt.gwF.size > 0 || rt.navW || useSplit) && canInspectOpaqueBody(input, init)) {
       if (freshNav && freshNav.confirmed && freshNav.target?.videoId && !com.isLcFor(freshNav.target.videoId)) {
         if (
           findMatchingWatchKey(rt.gwC, freshNav.target, hintStartTimeSecs, true) ||
@@ -795,7 +854,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
             hintStartTimeSecs,
           });
         }
-        if (!hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) && !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)) {
+        if (
+          !useSplit &&
+          !hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) &&
+          !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)
+        ) {
           rt.navW = null;
           return fetchAndTapGetWatch(baseFetch, thisArg, args, freshNav.target.videoId, reqSignal);
         }
@@ -808,6 +871,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
             return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, {
               hintStartTimeSecs,
               isSpeculative: isSpecReq(target.videoId),
+              parsedBody: parsed,
             });
           }
           return fetchAndTapGetWatch(baseFetch, thisArg, args, target?.videoId || null, reqSignal);
@@ -852,6 +916,17 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     }
 
     const c0 = ep.charCodeAt(0);
+    if (c0 === 112 && ep === 'player') {
+      rt.cap.playerUrl = urlStr;
+      if (init && typeof init.body === 'string' && init.body.includes('poToken')) {
+        const parsed = parseInitJsonBody(init);
+        if (parsed?.serviceIntegrityDimensions) {
+          rt.capPoToken?.(parsed.serviceIntegrityDimensions);
+        }
+      }
+      return callFetch(baseFetch, thisArg, input, init, args);
+    }
+
     if (c0 === 103 && ep === 'get_watch') {
       return config.warpWatchPrefetch
         ? handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))

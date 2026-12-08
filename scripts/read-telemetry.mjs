@@ -449,6 +449,12 @@ function summarize(raw) {
       browse: pct(totals.browseHits || 0, totals.browsePrefetched || 0),
       comments: pct(totals.commentsHits || 0, totals.commentsPrefetched || 0),
     },
+    watchBreakdown: {
+      cacheHits: totals.getWatchCacheHits || 0,
+      splitFastPaths: totals.getWatchSplitFastPaths || 0,
+      misses: totals.getWatchMisses || 0,
+      playerPreloads: totals.playerPreloads || 0,
+    },
     resources: {
       peakJsHeapMB: resources.peakJsHeapMB ?? null,
       peakDomNodes: resources.peakDomNodes ?? 0,
@@ -515,6 +521,12 @@ function main() {
     console.log(
       `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}% | comments=${h.comments ?? '-'}%`
     );
+    if (s.watchBreakdown) {
+      const wb = s.watchBreakdown;
+      console.log(
+        `  Watch breakdown: cacheHits=${wb.cacheHits} | splitFastPaths=${wb.splitFastPaths} | misses=${wb.misses} | playerPreloads=${wb.playerPreloads}`
+      );
+    }
     console.log(
       `  Resources: peakHeap=${s.resources.peakJsHeapMB ?? '-'}MB | peakDOM=${s.resources.peakDomNodes} | longTasks=${s.longTasks} (max ${s.resources.maxLongTaskMs}ms)`
     );

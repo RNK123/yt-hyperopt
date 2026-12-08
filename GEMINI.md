@@ -13,7 +13,7 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
 
 ## Architecture & Module Layout
 - `src/core/` (bundled into `dist/*/core.js` via `CORE_FILES` topological IIFE in `scripts/build.mjs`; no `export { }` blocks or circular imports):
-  - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `idle-scheduler`, `comments-scanner`, `history-cache`, `prefetch`, `sidebar-prefetch`, `autoplay-prefetch`, `fetch-handlers`, `interactions`).
+  - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `idle-scheduler`, `comments-scanner`, `history-cache`, `split-watch`, `prefetch`, `sidebar-prefetch`, `autoplay-prefetch`, `fetch-handlers`, `interactions`).
   - `player-shield.js` + `player-shield/` (`constants`, `payload`, `iframe-guard`, `dom-recovery`, `sabr-probe`).
   - `page-load-accelerator.js` + `page-load-accelerator/` (`menu-heights`, `warmups`, `font-defer`).
   - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`).

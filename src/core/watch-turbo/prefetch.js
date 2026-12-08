@@ -29,6 +29,7 @@ import {
   storeBoundedGetWatch,
   toUint8Array,
 } from './body-utils.js';
+import { shouldUseSplitWatch, startSplitWatchPrefetch } from './split-watch.js';
 
 export function createWatchTurboPrefetcher(ctx, rt, com) {
   const { win, config, stats } = ctx;
@@ -222,14 +223,20 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     if (urgent) {
       rt.abortHover(lookupKeys, { includeUrgent: true });
     } else if (lowPriority) {
-      // Idle sidebar prefetch never preempts or competes with active hover/urgent streams
-      if (rt.gwF.size >= 1) return false;
+      let lowCount = 0;
+      for (const ex of rt.gwF.values()) {
+        if (!ex.lowPriority) return false;
+        lowCount += 1;
+      }
+      if (lowCount >= 2) return false;
     } else if (rt.gwF.size >= 2) {
-      // Allow up to 2 concurrent hover streams so grazing an adjacent card does not kill an almost-done prefetch
-      rt.abortHover(lookupKeys, { includeUrgent: false });
+      rt.abortHover(lookupKeys, { includeUrgent: false, lowPriorityOnly: true });
+      if (rt.gwF.size >= 2) {
+        rt.abortHover(lookupKeys, { includeUrgent: false });
+      }
     }
 
-    if (!rt.canStart(lowPriority ? 1 : 3, urgent)) return false;
+    if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return false;
 
     const startGen = rt.wGen;
 
@@ -280,6 +287,10 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     if (typeof target.params === 'string' && target.params) {
       playerRequest.params = target.params;
     }
+    const poToken = rt.getPoToken?.();
+    if (poToken) {
+      playerRequest.serviceIntegrityDimensions = poToken;
+    }
 
     const AC = win.AbortController || globalThis.AbortController;
     const abortController = typeof AC === 'function' ? new AC() : null;
@@ -301,10 +312,25 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       if (rt.gwF.get(key) === entry) {
         rt.gwF.delete(key);
       }
+      rt.onSlotFreed?.();
     };
     entry.releaseSlot = releaseSlot;
 
     rt.actPf += 1;
+    entry.lowPriority = lowPriority;
+    if (shouldUseSplitWatch(win, rt)) {
+      startSplitWatchPrefetch(
+        ctx,
+        rt,
+        com,
+        target,
+        key,
+        { context, playerRequest, watchNextRequest },
+        { urgent, priority, lowPriority, startGen, abortController, entry, releaseSlot }
+      );
+      rt.gwF.set(key, entry);
+      return true;
+    }
     const rawWatchPayload = { context, playerRequest, watchNextRequest };
     const watchPayload = ctx.patchPlaybackPayload
       ? ctx.patchPlaybackPayload(rawWatchPayload, { speculative: true })
@@ -320,9 +346,14 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       body: JSON.stringify(watchPayload),
     };
     if (abortController) fetchOpts.signal = abortController.signal;
+    const fetchStartMs = Date.now();
+    let firstChunkMs = 0;
     const p = rt.nf(rt.apiUrl('get_watch', rt.cap.getWatchUrl), fetchOpts)
       .then((res) => {
         if (!res || res.status !== 200) {
+          if (res && (res.status === 429 || res.status === 403)) {
+            rt.onPrefetchBackoff?.(res.status);
+          }
           releaseSlot();
           return null;
         }
@@ -452,6 +483,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
                   return;
                 }
                 if (!value || !value.byteLength) continue;
+                if (firstChunkMs === 0) firstChunkMs = Date.now();
                 const chunk = toUint8Array(value);
                 if (!emitStreamChunk(chunk)) {
                   cancelReader(reader);
@@ -461,6 +493,14 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
               }
               scanner.finish();
               st.done = true;
+              if (
+                firstChunkMs > 0 &&
+                firstChunkMs - fetchStartMs >= 450 &&
+                Date.now() - firstChunkMs <= 80 &&
+                st.totalBytes >= 65536
+              ) {
+                rt.markBufferedGw?.();
+              }
               if (st.controller) {
                 const ctrl = st.controller;
                 st.controller = null;

@@ -41,6 +41,7 @@ export function installWatchTurbo(ctx) {
   // 2. Shared Runtime State (caches, auth/context capture, active SPA navigation targets)
   const captured = {
     apiUrl: null,
+    playerUrl: null,
     getWatchUrl: null,
     browseUrl: null,
     searchUrl: null,
@@ -49,6 +50,8 @@ export function installWatchTurbo(ctx) {
     headers: null,
     context: null,
     hasAuth: false,
+    poToken: null,
+    poTokenAt: 0,
   };
   const nativeFetch = natives.fetch || (typeof win.fetch === 'function' ? win.fetch.bind(win) : null);
 
@@ -252,10 +255,20 @@ export function installWatchTurbo(ctx) {
     getPend: getActivePendingNav,
     clrNav: clearActiveNav,
     onGwReady: null,
+    onPlayerReady: null,
+    onSlotFreed: null,
+    onScrollSettled: null,
+    onPrefetchBackoff: null,
     onHoverTarget: null,
     onAutoplayTarget: null,
     onVideoPlaying: null,
     pauseSidebar: null,
+    bufferedGw: false,
+    markBufferedGw: () => {
+      rt.bufferedGw = true;
+    },
+    capPoToken: capturePoToken,
+    getPoToken: getFreshPoToken,
   };
 
   function setPendingNav(url, videoId = null, ttlMs = 10_000, hasLcOverride = null) {
@@ -514,6 +527,18 @@ export function installWatchTurbo(ctx) {
       });
   }
 
+  function capturePoToken(sid) {
+    if (sid && typeof sid === 'object' && typeof sid.poToken === 'string' && sid.poToken) {
+      captured.poToken = sid;
+      captured.poTokenAt = Date.now();
+    }
+  }
+
+  function getFreshPoToken() {
+    if (!captured.poToken || Date.now() - captured.poTokenAt >= 600_000) return null;
+    return captured.poToken;
+  }
+
   function getAuthKey() {
     const loggedIn = getYtcfgValue(win, 'LOGGED_IN') ?? '';
     const sessionIdx = getYtcfgValue(win, 'SESSION_INDEX') ?? '';
@@ -524,12 +549,14 @@ export function installWatchTurbo(ctx) {
     if (lastHistoryAuthKey && lastHistoryAuthKey !== key) {
       historyCache.clear();
       searchPrefetchCache.clear();
+      captured.poToken = null;
+      captured.poTokenAt = 0;
     }
     lastHistoryAuthKey = key;
     return key;
   }
 
-  function abortUnclaimedGetWatchStreams(keep = null, { includeUrgent = true, keepPrefix = null } = {}) {
+  function abortUnclaimedGetWatchStreams(keep = null, { includeUrgent = true, keepPrefix = null, lowPriorityOnly = false } = {}) {
     const isKept = (k) =>
       (keepPrefix && typeof k === 'string' && k.startsWith(keepPrefix)) ||
       (keep !== null &&
@@ -537,8 +564,12 @@ export function installWatchTurbo(ctx) {
     for (const [k, entry] of getWatchInFlight.entries()) {
       if (!entry || entry.claimed || isKept(k)) continue;
       if (!includeUrgent && entry.urgent) continue;
+      if (lowPriorityOnly && !entry.lowPriority) continue;
       if (entry.streamState) {
         cancelStreamState(entry.streamState);
+      }
+      if (entry.splitState) {
+        entry.splitState.cancelled = true;
       }
       try {
         entry.abortController?.abort?.();
@@ -604,10 +635,15 @@ export function installWatchTurbo(ctx) {
   const pf = createWatchTurboPrefetcher(ctx, rt, com);
   sidebarPrefetch = createWatchSidebarPrefetch(ctx, rt, pf);
   rt.onGwReady = sidebarPrefetch.onGetWatchReady;
+  rt.onPlayerReady = sidebarPrefetch.onPlayerReady;
+  rt.onSlotFreed = sidebarPrefetch.onSlotFreed;
+  rt.onScrollSettled = sidebarPrefetch.onScrollSettled;
+  rt.onPrefetchBackoff = sidebarPrefetch.onBackoff;
   rt.onHoverTarget = sidebarPrefetch.onIntentionalHover;
   rt.onAutoplayTarget = sidebarPrefetch.onAutoplayTarget;
   rt.onVideoPlaying = sidebarPrefetch.onVideoPlaying;
   rt.pauseSidebar = sidebarPrefetch.pause;
+  rt.onRouteReady = sidebarPrefetch.onRouteReady;
   const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
   const handleFetch = createWatchTurboFetchHandlers(ctx, rt, com, hist, boost);
 
@@ -673,6 +709,7 @@ export function installWatchTurbo(ctx) {
       }
     }
     pruneExpiredCaches(false);
+    sidebarPrefetch.onNavFinish?.();
     boost.wrapYt();
   }, { passive: true });
 
@@ -696,7 +733,12 @@ export function installWatchTurbo(ctx) {
   interactions = attachWatchTurboInteractions(ctx, rt, com, pf, boost);
   refreshSapisidAuth();
   if (typeof ctx.onDomReady === 'function') {
-    ctx.onDomReady(refreshSapisidAuth);
+    ctx.onDomReady(() => {
+      refreshSapisidAuth();
+      sidebarPrefetch.onRouteReady?.();
+    });
+  } else {
+    sidebarPrefetch.onRouteReady?.();
   }
 
   function updateConfig() {
@@ -742,9 +784,12 @@ export function installWatchTurbo(ctx) {
           if (doc.hidden) pruneExpiredCaches(true);
         }, 60_000);
       }
-    } else if (hiddenPurgeTimer !== null) {
-      natives.clearTimeout?.(hiddenPurgeTimer);
-      hiddenPurgeTimer = null;
+    } else {
+      if (hiddenPurgeTimer !== null) {
+        natives.clearTimeout?.(hiddenPurgeTimer);
+        hiddenPurgeTimer = null;
+      }
+      sidebarPrefetch.onVisible?.();
     }
   }, { passive: true });
 

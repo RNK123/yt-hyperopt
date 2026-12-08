@@ -70,9 +70,11 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
 
   let lastFastClick = null;
   let lastPointerDownAnchor = null;
+  let lastPointerDownVid = null;
   let hoverTimer = null;
   let hoverSecondaryTimer = null;
   let scrollSettleTimer = null;
+  let viewportScrollTimer = null;
   let lastHoverHref = null;
   let lastPointerX = NaN;
   let lastPointerY = NaN;
@@ -174,6 +176,8 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         if (activeVideo && activeVideo.readyState >= 3 && !activeVideo.paused) {
           rt.onVideoPlaying?.();
         }
+      } else {
+        rt.onRouteReady?.();
       }
     }, { passive: true });
 
@@ -315,6 +319,14 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
               }
             }, 120);
           }
+          if (viewportScrollTimer !== null) {
+            natives.clearTimeout(viewportScrollTimer);
+          }
+          viewportScrollTimer = natives.setTimeout(() => {
+            viewportScrollTimer = null;
+            if (!config.enabled || doc.hidden === true) return;
+            rt.onScrollSettled?.();
+          }, 300);
         },
         { passive: true, capture: true }
       );
@@ -356,14 +368,12 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
               hoverTimer = null;
               pf.getWatch(target);
             }, watchHoverDwellMs);
-            if (win.location?.pathname === '/watch') {
-              hoverSecondaryTimer = natives.setTimeout(() => {
-                hoverSecondaryTimer = null;
-                if (lastHoverHref === watchHoverKey) {
-                  rt.onHoverTarget?.(target);
-                }
-              }, 110);
-            }
+            hoverSecondaryTimer = natives.setTimeout(() => {
+              hoverSecondaryTimer = null;
+              if (lastHoverHref === watchHoverKey) {
+                rt.onHoverTarget?.(target);
+              }
+            }, 45);
           } else {
             hoverTimer = natives.setTimeout(() => {
               hoverTimer = null;
@@ -525,6 +535,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
           lastPointerDownAnchor = anchor;
           const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
           const sbVid = target?.videoId || rt.navVid(anchor.href);
+          lastPointerDownVid = target?.videoId || sbVid || null;
           if (target) {
             rt.clrNav();
             rt.navW = { target, ts: Date.now(), confirmed: false };
@@ -584,6 +595,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         'pointercancel',
         () => {
           lastPointerDownAnchor = null;
+          lastPointerDownVid = null;
           if (rt.navW && !rt.navW.confirmed) rt.navW = null;
         },
         { passive: true, capture: true }
@@ -594,10 +606,17 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         (ev) => {
           if (!lastPointerDownAnchor) return;
           const upAnchor = closestAnchor(ev.target) || closestHoverAnchor(ev.target);
-          if (upAnchor !== lastPointerDownAnchor && rt.navW && !rt.navW.confirmed) {
+          const upVid = upAnchor?.href ? rt.navVid(upAnchor.href) : null;
+          if (
+            upAnchor !== lastPointerDownAnchor &&
+            (!lastPointerDownVid || upVid !== lastPointerDownVid) &&
+            rt.navW &&
+            !rt.navW.confirmed
+          ) {
             rt.navW = null;
           }
           lastPointerDownAnchor = null;
+          lastPointerDownVid = null;
         },
         { passive: true, capture: true }
       );
