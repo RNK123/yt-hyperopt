@@ -2,10 +2,10 @@
 
 MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load acceleration, SponsorBlock, and Flash Bang Defender.
 
-## Commands (wrap heavy runs with `bg-build`)
-- Build: `bg-build npm run build` (`node scripts/build.mjs`)
-- Full test suite: `bg-build npm test` (`node --test tests/*.test.mjs`)
-- Build + test: `bg-build npm run verify`
+## Commands (`npm` is not installed; invoke `node` directly, wrap heavy runs with `bg-build`)
+- Build: `bg-build node scripts/build.mjs`
+- Full test suite: `bg-build node --test tests/*.test.mjs`
+- Build + test: `bg-build bash -c 'node scripts/build.mjs && node --test tests/*.test.mjs'`
 - Targeted test: `node --test tests/<name>.test.mjs`
 
 ## Architecture & Hot Paths
