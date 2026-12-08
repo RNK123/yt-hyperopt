@@ -55,7 +55,7 @@
   border: 1px solid var(--green-border);
   background: var(--green-soft);
   color: #4ade80;
-  font: 600 10px/1.25 inherit;
+  font: 600 10px/1.25 var(--font-sans);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   cursor: pointer;
@@ -270,7 +270,7 @@
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text-muted);
-  font: 500 11px/1.2 inherit;
+  font: 500 11px/1.2 var(--font-sans);
   text-align: left;
   cursor: pointer;
   min-width: 0;

@@ -9,6 +9,7 @@
   const CSS_ATTR_FLAGS = [
     ['data-ytho-contain', 'cssContainment'],
     ['data-ytho-notrans', 'disableHeavyTransitions'],
+    ['data-ytho-noripples', 'disableRipples'],
     ['data-ytho-noblur', 'reduceBlurFilters'],
   ];
 
@@ -18,6 +19,7 @@
   let lastAttrMask = -1;
 
   let domObserver = null;
+  let observedItemsContainer = null;
   let pruneTimer = null;
   let retryTimer = null;
   let periodicTimer = null;
@@ -157,8 +159,21 @@
     }, 1500);
   }
 
+  function detachObserverIfStale() {
+    if (domObserver && !isElementConnected(observedItemsContainer)) {
+      domObserver.disconnect();
+      domObserver = null;
+      observedItemsContainer = null;
+      cachedItemsContainer = null;
+      cachedScroller = null;
+      return true;
+    }
+    return false;
+  }
+
   function setupObserver(attempt = 0) {
     if (!enabled || !pruneEnabled) return;
+    detachObserverIfStale();
     if (domObserver || typeof MutationObserver !== 'function') return;
 
     const chatItems = getItemsContainer();
@@ -172,8 +187,14 @@
       return;
     }
 
+    observedItemsContainer = chatItems;
     domObserver = new MutationObserver((mutations) => {
       if (!enabled || !pruneEnabled) return;
+      if (detachObserverIfStale()) {
+        setupObserver(0);
+        if (!domObserver) startPeriodicFallback();
+        return;
+      }
       if (Array.isArray(mutations)) {
         let added = false;
         for (let i = 0; i < mutations.length; i++) {
@@ -187,6 +208,13 @@
       schedulePrune();
     });
     domObserver.observe(chatItems, { childList: true });
+    if (chatItems.parentNode && chatItems.parentNode !== chatItems) {
+      try {
+        domObserver.observe(chatItems.parentNode, { childList: true });
+      } catch {
+        // Ignore non-Node parent stubs in tests
+      }
+    }
     pruneLiveChat();
   }
 
@@ -204,6 +232,7 @@
         stopPeriodicFallback();
         return;
       }
+      detachObserverIfStale();
       if (!domObserver) setupObserver(8);
       pruneLiveChat();
       if (domObserver) {
@@ -222,6 +251,7 @@
       domObserver.disconnect();
       domObserver = null;
     }
+    observedItemsContainer = null;
     if (pruneTimer !== null) {
       clearTimeout(pruneTimer);
       pruneTimer = null;
@@ -251,6 +281,7 @@
         stopPeriodicFallback();
         pruneLiveChat();
       } else {
+        detachObserverIfStale();
         if (!domObserver) {
           setupObserver(0);
           if (!domObserver) startPeriodicFallback();

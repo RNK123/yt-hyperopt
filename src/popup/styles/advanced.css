@@ -16,7 +16,7 @@
   border: 1px solid var(--border-hover);
   background: var(--surface-elevated);
   color: var(--text);
-  font: 600 11.5px/1.2 inherit;
+  font: 600 11.5px/1.2 var(--font-sans);
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
@@ -233,7 +233,7 @@
   border: 1px solid var(--border-hover);
   background: var(--surface-elevated);
   color: var(--text);
-  font: 600 11px/1.2 inherit;
+  font: 600 11px/1.2 var(--font-sans);
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
@@ -267,7 +267,7 @@
   border: 1px solid var(--border-hover);
   background: transparent;
   color: var(--text-muted);
-  font: 600 11.5px/1.2 inherit;
+  font: 600 11.5px/1.2 var(--font-sans);
   cursor: pointer;
   transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
@@ -349,7 +349,7 @@
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  font: 600 12px/1.2 inherit;
+  font: 600 12px/1.2 var(--font-sans);
   cursor: pointer;
   white-space: nowrap;
   transition:

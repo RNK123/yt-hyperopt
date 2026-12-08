@@ -12,6 +12,49 @@
     'spaNavToWatchPlayingMs',
     'spaNavToShortsPlayingMs',
   ];
+  const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const DAILY_FIELDS = ['sessions', 'spaNavs', 'boostHits', 'sponsorsSkipped', 'recoveries', 'longTasks'];
+  const ALLOWED_TOTAL_KEYS = new Set([
+    'sessions',
+    'flushes',
+    'longTasks',
+    'ytcfgFlagsPatched',
+    'timersCoalesced',
+    'backgroundTimersThrottled',
+    'dampenedResizeLoops',
+    'ripplesNeutralized',
+    'preconnectsInjected',
+    'apiCacheHits',
+    'apiDeduplicated',
+    'speculativePrefetches',
+    'imagesOffloaded',
+    'imagesRestored',
+    'liveChatPruned',
+    'previewPlayersCleaned',
+    'telemetrySilenced',
+    'mseTrimsPerformed',
+    'mseSecondsFreed',
+    'spaNavCount',
+    'hardResetsTriggered',
+    'watchNextPrefetched',
+    'watchNextHits',
+    'getWatchPrefetched',
+    'getWatchHits',
+    'browsePrefetched',
+    'browseHits',
+    'fastNavClicks',
+    'commentsPrefetched',
+    'commentsHits',
+    'imagesPrewarmed',
+    'idleBoosted',
+    'payloadItemsTrimmed',
+    'sponsorsSkipped',
+    'sponsorSecondsSaved',
+    'schedulerJobsPromoted',
+    'playerShieldPatched',
+    'playerShieldRecoveries',
+    'playerShieldToastsHidden',
+  ]);
 
   function detectBrowser(ext) {
     try {
@@ -37,7 +80,8 @@
   }
 
   function toDayKey(ts) {
-    const d = new Date(Number.isFinite(ts) ? ts : Date.now());
+    let d = new Date(Number.isFinite(ts) ? ts : Date.now());
+    if (Number.isNaN(d.getTime())) d = new Date();
     const y = d.getUTCFullYear();
     const m = String(d.getUTCMonth() + 1).padStart(2, '0');
     const day = String(d.getUTCDate()).padStart(2, '0');
@@ -86,6 +130,7 @@
 
     if (raw.totals && typeof raw.totals === 'object') {
       for (const [k, v] of Object.entries(raw.totals)) {
+        if (!ALLOWED_TOTAL_KEYS.has(k)) continue;
         if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
           base.totals[k] = Math.round(v);
         }
@@ -113,7 +158,17 @@
     }
 
     if (raw.daily && typeof raw.daily === 'object') {
-      base.daily = { ...raw.daily };
+      const cleanDaily = {};
+      for (const [dayKey, entry] of Object.entries(raw.daily)) {
+        if (!DAY_KEY_RE.test(dayKey) || !entry || typeof entry !== 'object') continue;
+        const cleanEntry = {};
+        for (const field of DAILY_FIELDS) {
+          const val = Number(entry[field]);
+          cleanEntry[field] = Number.isFinite(val) && val >= 0 ? Math.round(val) : 0;
+        }
+        cleanDaily[dayKey] = cleanEntry;
+      }
+      base.daily = cleanDaily;
       pruneDailyMap(base.daily);
     }
 
@@ -138,7 +193,7 @@
     const n = sorted.length;
     let sum = 0;
     for (let i = 0; i < n; i += 1) sum += sorted[i];
-    const at = (p) => sorted[Math.min(n - 1, Math.max(0, Math.floor((n - 1) * p)))];
+    const at = (p) => sorted[Math.min(n - 1, Math.max(0, Math.ceil(n * p) - 1))];
     return {
       count: n,
       avgMs: Math.round(sum / n),
@@ -227,10 +282,12 @@
 
     if (batch.deltas && typeof batch.deltas === 'object') {
       for (const [key, rawVal] of Object.entries(batch.deltas)) {
+        if (!ALLOWED_TOTAL_KEYS.has(key)) continue;
         const val = Number(rawVal);
         if (!Number.isFinite(val) || val <= 0) continue;
         const rounded = Math.round(val);
-        state.totals[key] = (state.totals[key] || 0) + rounded;
+        const prev = Object.hasOwn(state.totals, key) ? state.totals[key] : 0;
+        state.totals[key] = prev + rounded;
       }
       day.spaNavs += Math.max(0, Math.round(Number(batch.deltas.spaNavCount) || 0));
       day.boostHits +=

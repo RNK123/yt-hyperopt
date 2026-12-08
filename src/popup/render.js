@@ -229,7 +229,8 @@ function renderSnapshot(snap, options) {
   if (btnPurge) btnPurge.disabled = false;
   if (btnReload) btnReload.disabled = false;
 
-  if (snap.config && typeof snap.config === 'object' && (!fromPoll || pendingConfigWrites === 0)) {
+  const canSyncConfig = fromPoll ? pendingConfigWrites === 0 : pendingConfigWrites <= 1;
+  if (snap.config && typeof snap.config === 'object' && canSyncConfig) {
     if (!fromPoll || !isConfigShallowEqual(currentConfig, snap.config)) {
       applyConfigToControls(snap.config, false, true);
     }

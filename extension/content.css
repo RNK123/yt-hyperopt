@@ -206,9 +206,9 @@ html[data-ytho-notrans="1"] ytd-ghost-grid-renderer .video-details,
 html[data-ytho-notrans="1"] ytd-ghost-grid-renderer .text-shell {
   animation: none !important;
 }
-html[data-ytho-notrans="1"] tp-yt-paper-ripple,
-html[data-ytho-notrans="1"] yt-touch-feedback-shape .yt-spec-touch-feedback-shape__fill,
-html[data-ytho-notrans="1"] yt-touch-feedback-shape .yt-spec-touch-feedback-shape__stroke {
+html[data-ytho-noripples="1"] tp-yt-paper-ripple,
+html[data-ytho-noripples="1"] yt-touch-feedback-shape .yt-spec-touch-feedback-shape__fill,
+html[data-ytho-noripples="1"] yt-touch-feedback-shape .yt-spec-touch-feedback-shape__stroke {
   display: none !important;
 }
 html[data-ytho-notrans="1"] #shorts-container,
@@ -254,7 +254,7 @@ html[data-ytho-noblur="1"] yt-sheet-view-model,
 html[data-ytho-noblur="1"] yt-dialog-view-model,
 html[data-ytho-noblur="1"] tp-yt-iron-overlay-backdrop,
 html[data-ytho-noblur="1"] ytd-engagement-panel-title-header-renderer,
-html[data-ytho-noblur="1"] ytd-live-chat-header-renderer,
+html[data-ytho-noblur="1"] yt-live-chat-header-renderer,
 html[data-ytho-noblur="1"] ytd-popup-container tp-yt-paper-dialog,
 html[data-ytho-noblur="1"] .ytp-popup,
 html[data-ytho-noblur="1"] .ytp-tooltip,

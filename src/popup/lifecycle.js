@@ -45,7 +45,18 @@ function updateConfig(partial) {
   currentConfig = { ...currentConfig, ...partial };
   return enqueueConfigWrite(async () => {
     const stored = await storageGetConfig();
-    await storageSetConfig({ ...stored, ...partial });
+    const hasStored = stored && typeof stored === 'object' && Object.keys(stored).length > 0;
+    const base = hasStored
+      ? SHARED_CONFIG_API && typeof SHARED_CONFIG_API.migrateConfig === 'function'
+        ? SHARED_CONFIG_API.migrateConfig(stored)
+        : { ...cloneDefaultConfig(), ...stored }
+      : cloneDefaultConfig();
+    const merged = { ...base, ...partial };
+    const next =
+      SHARED_CONFIG_API && typeof SHARED_CONFIG_API.sanitizeConfig === 'function'
+        ? SHARED_CONFIG_API.sanitizeConfig(merged)
+        : merged;
+    await storageSetConfig(next);
     const snap = await sendToTab('UPDATE_CONFIG', partial);
     if (snap) renderSnapshot(snap);
   });
