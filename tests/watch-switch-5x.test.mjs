@@ -460,3 +460,264 @@ test('player-shield markPrefetchClaimed marks video patchedOnce so sabr-probe do
   assert.equal(shield.getMode('claimVid1'), 'param_first');
   assert.equal(shield.isExhausted('claimVid1'), false);
 });
+
+test('bimodal load fixes: yt-navigate-finish clears navW, sidebar skips hidden #below cards & resumes after hover pause, and streaming cache trims watchNext', async () => {
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const fetchCalls = [];
+  const timers = new Set();
+
+  const makeCard = (vid, hidden = false) => {
+    const anchor = {
+      href: `https://www.youtube.com/watch?v=${vid}`,
+      getAttribute: (n) => (n === 'href' ? `/watch?v=${vid}` : null),
+      closest: () => null,
+    };
+    return {
+      hidden,
+      closest: (sel) => (hidden && sel === '[hidden]' ? {} : null),
+      querySelector: () => anchor,
+      _anchor: anchor,
+    };
+  };
+
+  // 12 hidden cards in #below #related before #secondary cards
+  const hiddenRelated = Array.from({ length: 12 }, (_, i) => makeCard(`hidVid000${i}`, true));
+  const secCards = [makeCard('secTop00001'), makeCard('secTop00002'), makeCard('secTop00003')];
+  const videoEl = { tagName: 'VIDEO', readyState: 4, paused: false, seeking: false, closest: () => null };
+
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    getElementById: (id) => (id === 'movie_player' ? { classList: { contains: () => false } } : null),
+    querySelector: (sel) => (sel === '#movie_player video' ? videoEl : null),
+    querySelectorAll(sel) {
+      if (sel.includes('#secondary')) return secCards;
+      return [...hiddenRelated, ...secCards];
+    },
+  };
+
+  const makeLargeWatchBody = (vid) =>
+    JSON.stringify([
+      { playerResponse: { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: vid } } },
+      {
+        watchNextResponse: {
+          contents: {
+            twoColumnWatchNextResults: {
+              secondaryResults: {
+                secondaryResults: {
+                  results: Array.from({ length: 20 }, (_, i) => ({ compactVideoRenderer: { videoId: `s${i}` } })),
+                },
+              },
+            },
+          },
+        },
+      },
+    ]);
+
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=curVid00001', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=curVid00001' },
+    ytcfg: {
+      get: (k) =>
+        k === 'EXPERIMENT_FLAGS'
+          ? { web_streaming_watch: true }
+          : k === 'INNERTUBE_CONTEXT'
+            ? { client: { clientName: 'WEB', clientScreen: 'BROWSE', mainAppWebInfo: { graftUrl: '/results?search_query=foo' } }, clickTracking: { clickTrackingParams: 'stale' } }
+            : k === 'LOGGED_IN'
+              ? false
+              : undefined,
+    },
+    Response: globalThis.Response,
+    ReadableStream: globalThis.ReadableStream,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
+    AbortController: globalThis.AbortController,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+  };
+
+  const natives = {
+    setTimeout(fn, ms) {
+      const id = globalThis.setTimeout(fn, Math.min(ms, 20));
+      timers.add(id);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+      globalThis.clearTimeout(id);
+    },
+    fetch: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      const vid = body.playerRequest.videoId;
+      fetchCalls.push({ vid, body, priority: init?.priority });
+      return new Response(makeLargeWatchBody(vid), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      });
+    },
+  };
+
+  const stats = createStats();
+  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+
+  // Simulate a watch navigation whose get_watch missed cache -> yt-navigate-finish must clear navW!
+  for (const fn of winListeners.get('yt-navigate-start') || []) {
+    fn({ detail: { url: '/watch?v=curVid00001', endpoint: { watchEndpoint: { videoId: 'curVid00001' } } } });
+  }
+  assert.equal(handle.isWatchNavActive(), true);
+  for (const fn of winListeners.get('yt-navigate-finish') || []) fn({ detail: {} });
+  assert.equal(handle.isWatchNavActive(), false, 'yt-navigate-finish must clear navW so sidebar prefetch is not blocked for 15s');
+
+  // Playing starts sidebar prefetch; brushing over a card pauses and then RESUMES remaining queue!
+  for (const fn of docListeners.get('playing') || []) fn({ target: videoEl });
+  await wait(35);
+  // Brief hover over secCards[2] pauses sidebar timer mid-queue
+  for (const fn of docListeners.get('pointerover') || []) {
+    fn({ target: { closest: (s) => (s === 'a[href]' ? secCards[2]._anchor : null) } });
+  }
+  await wait(120);
+
+  const fetchedIds = [...new Set(fetchCalls.map((c) => c.vid))];
+  assert.ok(fetchedIds.includes('secTop00001'), 'Skips hidden #below cards and prefetches #secondary #1');
+  assert.ok(fetchedIds.includes('secTop00002'), 'Resumes sidebar queue after hover pause instead of permanently aborting');
+  assert.ok(fetchedIds.includes('secTop00003'));
+  assert.ok(stats.payloadItemsTrimmed >= 8, 'Streaming get_watch trims watchNextResponse before caching in gwC');
+  // Context cleanup: stale /results graftUrl and clickTracking stripped
+  assert.equal(fetchCalls[0].body.context.client.clientScreen, 'WATCH');
+  assert.equal(fetchCalls[0].body.context.client.mainAppWebInfo.graftUrl, '/watch?v=secTop00001');
+  assert.equal(fetchCalls[0].body.context.clickTracking, undefined);
+
+  for (const id of timers) globalThis.clearTimeout(id);
+});
+
+test('bimodal load fixes: Home speculative PrefetchCoordinator never steals gwC, resume t-drift & idx 0/null match, Home scroll-settle prefetches, and logged-in x-origin + params preserved', async () => {
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const fetchCalls = [];
+  const timers = new Set();
+
+  const homeAnchor = {
+    href: 'https://www.youtube.com/watch?v=homeVid0001&t=120s',
+    getAttribute: (n) => (n === 'href' ? '/watch?v=homeVid0001&t=120s' : null),
+    closest: (sel) =>
+      sel.includes('ytd-rich-item-renderer')
+        ? {
+            data: {
+              content: {
+                videoRenderer: {
+                  navigationEndpoint: {
+                    watchEndpoint: {
+                      videoId: 'homeVid0001',
+                      params: 'YAHI_TEST_PARAM',
+                      startTimeSeconds: 120.7,
+                    },
+                  },
+                },
+              },
+            },
+          }
+        : null,
+  };
+
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    cookie: 'SAPISID=abc123; __Secure-1PAPISID=def456',
+    elementFromPoint: () => ({ closest: (s) => (s === 'a[href]' ? homeAnchor : null) }),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    querySelector: () => null,
+  };
+
+  const win = {
+    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
+    ytcfg: {
+      get: (k) =>
+        k === 'EXPERIMENT_FLAGS'
+          ? { web_streaming_watch: true }
+          : k === 'INNERTUBE_CONTEXT'
+            ? { client: { clientName: 'WEB', clientScreen: 'BROWSE' } }
+            : k === 'LOGGED_IN'
+              ? true
+              : k === 'SESSION_INDEX'
+                ? '0'
+                : undefined,
+    },
+    Response: globalThis.Response,
+    ReadableStream: globalThis.ReadableStream,
+    TextDecoder: globalThis.TextDecoder,
+    TextEncoder: globalThis.TextEncoder,
+    AbortController: globalThis.AbortController,
+    crypto: globalThis.crypto,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+  };
+
+  const natives = {
+    setTimeout(fn, ms) {
+      const id = globalThis.setTimeout(fn, Math.min(ms, 20));
+      timers.add(id);
+      return id;
+    },
+    clearTimeout(id) {
+      timers.delete(id);
+      globalThis.clearTimeout(id);
+    },
+    fetch: async (_url, init) => {
+      fetchCalls.push({ body: JSON.parse(init.body), headers: init.headers });
+      return new Response(JSON.stringify([{ playerResponse: { playabilityStatus: { status: 'OK' }, videoDetails: { videoId: 'homeVid0001' } } }]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    },
+  };
+
+  const stats = createStats();
+  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+  // Simulate captured XHR auth header without x-origin -> buildAuthHeaders must still supply x-origin!
+  handle.captureHeaders([['authorization', 'SAPISIDHASH 123_abc_u'], ['x-goog-authuser', '0']]);
+
+  // 1. Move mouse on Home page, scroll, and wait for scroll-settle re-probe -> triggers Home prefetch!
+  for (const fn of docListeners.get('pointermove') || []) {
+    fn({ isTrusted: true, pointerType: 'mouse', clientX: 200, clientY: 200 });
+  }
+  for (const fn of docListeners.get('scroll') || []) fn({});
+  await wait(80);
+  assert.equal(fetchCalls.length, 1, 'Scroll-settle re-probes and prefetches on Home (/) route too');
+  assert.equal(fetchCalls[0].headers['x-origin'], 'https://www.youtube.com', 'buildAuthHeaders always includes x-origin when logged in');
+  assert.equal(fetchCalls[0].body.playerRequest.params, 'YAHI_TEST_PARAM', 'Extracts and forwards nested card watchEndpoint.params');
+
+  // 2. Repeated speculative PrefetchCoordinator requests on Home (/) must NOT evict gwC!
+  for (let i = 0; i < 2; i++) {
+    const specReq = new Request('https://www.youtube.com/youtubei/v1/get_watch', {
+      method: 'POST',
+      body: JSON.stringify({ playerRequest: { videoId: 'homeVid0001' } }),
+    });
+    const specRes = await win.fetch(specReq);
+    assert.equal(specRes.status, 200);
+  }
+  assert.equal(fetchCalls.length, 1, 'Repeated speculative Home PrefetchCoordinator calls do not evict gwC');
+
+  // 3. Real click with drifted inline-preview startTimeSecs (124s vs cached 120s) STILL hits 0ms!
+  for (const fn of winListeners.get('yt-navigate-start') || []) {
+    fn({ detail: { url: '/watch?v=homeVid0001&t=124s', endpoint: { watchEndpoint: { videoId: 'homeVid0001', startTimeSeconds: 124.9 } } } });
+  }
+  const clickRes = await win.fetch('/youtubei/v1/get_watch', {
+    method: 'POST',
+    body: JSON.stringify({ playerRequest: { videoId: 'homeVid0001', startTimeSecs: 124 } }),
+  });
+  assert.equal(clickRes.status, 200);
+  assert.equal(fetchCalls.length, 1, 'Real click with drifted t=124s still hits gwC cached at t=120s');
+
+  for (const id of timers) globalThis.clearTimeout(id);
+});

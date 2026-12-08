@@ -296,16 +296,16 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         () => {
           if (!config.enabled) return;
           armStationaryHoverGuard();
-          // After scroll settles (120ms), prefetch the card resting under a stationary cursor
+          // After scroll settles (120ms), prefetch the card resting under a stationary cursor on ANY route
           if (
-            win.location?.pathname === '/watch' &&
             Number.isFinite(lastPointerX) &&
             Number.isFinite(lastPointerY) &&
             typeof doc.elementFromPoint === 'function'
           ) {
             scrollSettleTimer = natives.setTimeout(() => {
               scrollSettleTimer = null;
-              if (!config.enabled || doc.hidden === true || rt.isVideoLoading?.()) return;
+              if (!config.enabled || doc.hidden === true) return;
+              if (win.location?.pathname === '/watch' && rt.isVideoLoading?.()) return;
               stationaryGuardUntil = 0;
               try {
                 const under = doc.elementFromPoint(lastPointerX, lastPointerY);

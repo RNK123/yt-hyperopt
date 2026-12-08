@@ -1,12 +1,16 @@
 import { extractCurrentVideoId } from '../dom-helpers.js';
-import { findMatchingKey, getWatchLookupKeys } from './body-utils.js';
+import { findMatchingWatchKey } from './body-utils.js';
 import { extractWatchTargetFromAnchor } from './extractors.js';
 
-const SIDEBAR_CARD_SELECTOR =
-  '#secondary yt-lockup-view-model, #secondary ytd-compact-video-renderer, ytd-watch-next-secondary-results-renderer yt-lockup-view-model, ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer';
+const PRIMARY_SIDEBAR_CARD_SELECTOR =
+  '#secondary yt-lockup-view-model, #secondary ytd-compact-video-renderer';
+const FALLBACK_SIDEBAR_CARD_SELECTOR =
+  'ytd-watch-next-secondary-results-renderer yt-lockup-view-model, ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer';
 const SIDEBAR_IDLE_SETTLE_MS = 600;
 const SIDEBAR_STEP_GAP_MS = 150;
+const SIDEBAR_RESUME_GAP_MS = 1200;
 const SIDEBAR_MAX_PREFETCH = 4;
+const SIDEBAR_DOM_SCAN_CAP = 40;
 const MAX_PRELOAD_PARSE_BYTES = 1_500_000;
 
 function extractPlayerResponseFromRecord(rt, rec) {
@@ -119,21 +123,26 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
       }
     }
 
-    // 2. Top visible recommendations in #secondary sidebar
-    if (out.length < limit) {
+    // 2. Top visible recommendations in #secondary sidebar first (avoids hidden #below #related cards exhausting scan)
+    const scanSelector = (selector) => {
+      if (out.length >= limit) return;
       let cards;
       try {
-        cards = doc.querySelectorAll(SIDEBAR_CARD_SELECTOR);
+        cards = doc.querySelectorAll(selector);
       } catch {
         cards = [];
       }
-      const scanCap = Math.min(cards.length, 10);
+      const scanCap = Math.min(cards.length, SIDEBAR_DOM_SCAN_CAP);
       for (let i = 0; i < scanCap && out.length < limit; i++) {
         const card = cards[i];
         if (!card || card.hidden || card.closest?.('[hidden]')) continue;
         const a = card.querySelector?.('a[href*="/watch?v="]');
         if (a) tryAddAnchor(a);
       }
+    };
+    scanSelector(PRIMARY_SIDEBAR_CARD_SELECTOR);
+    if (out.length < limit) {
+      scanSelector(FALLBACK_SIDEBAR_CARD_SELECTOR);
     }
     return out;
   }
@@ -152,8 +161,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     }
     while (queue.length > 0) {
       const target = queue.shift();
-      const lookupKeys = getWatchLookupKeys(target);
-      if (findMatchingKey(rt.gwC, lookupKeys, true) || findMatchingKey(rt.gwF, lookupKeys, false)) {
+      if (findMatchingWatchKey(rt.gwC, target, null, true) || findMatchingWatchKey(rt.gwF, target, null, false)) {
         continue;
       }
       pf.getWatch(target, { urgent: false, priority: 'low', lowPriority: true });
@@ -227,8 +235,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   function requestPlayerPreload(target) {
     if (!target || !target.videoId || !isEnvironmentReadyForIdle()) return;
     if (target.videoId === lastPreloadedVideoId) return;
-    const lookupKeys = getWatchLookupKeys(target);
-    const hitKey = findMatchingKey(rt.gwC, lookupKeys, true);
+    const hitKey = findMatchingWatchKey(rt.gwC, target, null, true);
     if (hitKey) {
       const rec = rt.gwC.get(hitKey);
       pendingPreloadTarget = null;
@@ -256,11 +263,19 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   function pause() {
     queueGen += 1;
     clearTimers();
-    queue.length = 0;
+    if (queue.length > 0 && win.location?.pathname === '/watch' && doc?.hidden !== true) {
+      const gen = queueGen;
+      stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), SIDEBAR_RESUME_GAP_MS);
+    } else if (!warmedForVideoId) {
+      // Allow re-arming if paused before the initial 600ms idle settle completed
+      retryCount = 0;
+    }
   }
 
   function reset() {
-    pause();
+    queueGen += 1;
+    clearTimers();
+    queue.length = 0;
     warmedForVideoId = null;
     lastPreloadedVideoId = null;
     pendingPreloadTarget = null;

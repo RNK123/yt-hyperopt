@@ -42,6 +42,33 @@ export function findMatchingKey(map, keys, freshOnly = false, now = Date.now()) 
   return null;
 }
 
+export function findMatchingWatchKey(map, target, hintStartTimeSecs = null, freshOnly = false, now = Date.now()) {
+  if (!map || map.size === 0 || !target || !target.videoId) return null;
+  const lookupKeys = getWatchLookupKeys(target, hintStartTimeSecs);
+  const direct = findMatchingKey(map, lookupKeys, freshOnly, now);
+  if (direct) return direct;
+
+  // Fallback for logged-in resume progress & inline-preview &t= drift on the same (videoId, playlistId)
+  const pl = target.playlistId || '';
+  const prefix = `gw:${target.videoId}:${pl}:`;
+  const idx = target.playlistIndex;
+  const hasIdx = idx !== null && idx !== undefined;
+  for (const k of map.keys()) {
+    if (typeof k !== 'string' || !k.startsWith(prefix)) continue;
+    if (hasIdx && pl) {
+      const rest = k.slice(prefix.length);
+      const colon = rest.indexOf(':');
+      const kIdxStr = colon === -1 ? rest : rest.slice(0, colon);
+      if (kIdxStr !== '') {
+        const kIdx = Number(kIdxStr);
+        if (kIdx !== idx && kIdx !== idx + 1 && kIdx !== idx - 1) continue;
+      }
+    }
+    if (freshOnly ? getFreshCache(map, k, now) : true) return k;
+  }
+  return null;
+}
+
 export function getWatchLookupKeys(target, hintStartTimeSecs = null) {
   const vid = target.videoId;
   const pl = target.playlistId;
@@ -54,6 +81,9 @@ export function getWatchLookupKeys(target, hintStartTimeSecs = null) {
     keys.push(getWatchCacheKey(vid, pl, idx + 1, t));
     if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, t));
     keys.push(getWatchCacheKey(vid, pl, null, t));
+  } else if (pl) {
+    // Anchor ep.index === 0 may have cached under idx=0 while get_watch omitted playlistIndex
+    keys.push(getWatchCacheKey(vid, pl, 0, t));
   }
   if (t) {
     // Inline preview ticks &t=Ns after hover cached t=null; YouTube still seeks via watchEndpoint/URL
@@ -62,6 +92,8 @@ export function getWatchLookupKeys(target, hintStartTimeSecs = null) {
       keys.push(getWatchCacheKey(vid, pl, idx + 1, null));
       if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, null));
       keys.push(getWatchCacheKey(vid, pl, null, null));
+    } else if (pl) {
+      keys.push(getWatchCacheKey(vid, pl, 0, null));
     }
   } else if (hintStartTimeSecs && Number.isFinite(hintStartTimeSecs) && hintStartTimeSecs > 0) {
     // Clicked anchor had ?t=Ns / ep.startTimeSeconds (cached under t=hint) while get_watch body omitted startTimeSecs
@@ -70,6 +102,8 @@ export function getWatchLookupKeys(target, hintStartTimeSecs = null) {
       keys.push(getWatchCacheKey(vid, pl, idx + 1, hintStartTimeSecs));
       if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, hintStartTimeSecs));
       keys.push(getWatchCacheKey(vid, pl, null, hintStartTimeSecs));
+    } else if (pl) {
+      keys.push(getWatchCacheKey(vid, pl, 0, hintStartTimeSecs));
     }
   }
   return keys;

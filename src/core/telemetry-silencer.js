@@ -16,7 +16,9 @@ const SAFE_XHR_HEADERS = new Set([
   'x-goog-pageid',
   'x-youtube-client-name',
   'x-youtube-client-version',
+  'x-youtube-bootstrap-logged-in',
   'x-goog-visitor-id',
+  'x-origin',
 ]);
 
 function isMediaCdnHost(hostname) {

@@ -19,7 +19,7 @@ import {
   canStreamResponse,
   cancelReader,
   concatUint8Chunks,
-  findMatchingKey,
+  findMatchingWatchKey,
   getFreshCache,
   getNextCacheKey,
   getWatchLookupKeys,
@@ -38,11 +38,16 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     const client = baseCtx.client;
     if (!client || typeof client !== 'object') return baseCtx;
     const rawGraft = client.mainAppWebInfo?.graftUrl;
-    const badGraft = typeof rawGraft === 'string' && rawGraft.includes('/shorts/');
+    const badGraft =
+      typeof rawGraft === 'string' &&
+      rawGraft.length > 0 &&
+      !rawGraft.startsWith('/watch') &&
+      !rawGraft.includes('/watch?');
     const cs = client.clientScreen;
     const badScreen = cs === 'SHORTS' || cs === 'CHANNEL' || cs === 'BROWSE' || cs === 'SEARCH';
-    if (!badGraft && !badScreen) return baseCtx;
-    const nextClient = { ...client };
+    const hasStaleClick = Boolean(baseCtx.clickTracking);
+    if (!badGraft && !badScreen && !hasStaleClick) return baseCtx;
+    const nextClient = badGraft || badScreen ? { ...client } : client;
     if (badScreen) nextClient.clientScreen = 'WATCH';
     if (badGraft) {
       nextClient.mainAppWebInfo = {
@@ -50,7 +55,9 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         graftUrl: videoId ? `/watch?v=${videoId}` : '/watch',
       };
     }
-    return { ...baseCtx, client: nextClient };
+    const nextCtx = { ...baseCtx, client: nextClient };
+    if (hasStaleClick) delete nextCtx.clickTracking;
+    return nextCtx;
   }
 
   function prefetchWatchNext(target, { eager = false, urgent = false } = {}) {
@@ -186,7 +193,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
 
     const lookupKeys = getWatchLookupKeys(target);
     const key = lookupKeys[0];
-    const cachedHitKey = findMatchingKey(rt.gwC, lookupKeys, true);
+    const cachedHitKey = findMatchingWatchKey(rt.gwC, target, null, true);
     if (cachedHitKey) {
       const cachedRec = rt.gwC.get(cachedHitKey);
       if (urgent) {
@@ -199,7 +206,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       }
       return true;
     }
-    const existingInFlight = findMatchingKey(rt.gwF, lookupKeys, false);
+    const existingInFlight = findMatchingWatchKey(rt.gwF, target, null, false);
     if (existingInFlight) {
       if (urgent) {
         const ex = rt.gwF.get(existingInFlight);
@@ -217,8 +224,8 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     } else if (lowPriority) {
       // Idle sidebar prefetch never preempts or competes with active hover/urgent streams
       if (rt.gwF.size >= 1) return false;
-    } else if (rt.gwF.size >= 1) {
-      // Avoid piling up multiple concurrent megabyte hover streams when sweeping across thumbnails
+    } else if (rt.gwF.size >= 2) {
+      // Allow up to 2 concurrent hover streams so grazing an adjacent card does not kill an almost-done prefetch
       rt.abortHover(lookupKeys, { includeUrgent: false });
     }
 
@@ -269,6 +276,9 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     }
     if (target.startTimeSecs) {
       playerRequest.startTimeSecs = target.startTimeSecs;
+    }
+    if (typeof target.params === 'string' && target.params) {
+      playerRequest.params = target.params;
     }
 
     const AC = win.AbortController || globalThis.AbortController;
@@ -349,6 +359,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
             shieldPatched,
             statusText: res.statusText || 'OK',
             contentType: res.headers?.get?.('Content-Type') || 'application/json',
+            isJson: isJsonResponse(res),
           };
           entry.streamState = st;
           const canTriggerClaimedComments = () =>
@@ -466,13 +477,36 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
                 config.warpWatchPrefetch &&
                 rt.wGen === startGen
               ) {
-                const bytes = concatUint8Chunks(st.chunks, st.totalBytes);
+                let bytes = concatUint8Chunks(st.chunks, st.totalBytes);
                 st.chunks.length = 0;
+                let commentsToken = st.commentsToken;
+                if (
+                  config.trimWatchPayload &&
+                  st.isJson &&
+                  bytes.byteLength > 0 &&
+                  bytes.byteLength <= MAX_GET_WATCH_SCAN_BYTES
+                ) {
+                  const decoder = rt.dec();
+                  const encoder = rt.enc();
+                  if (decoder && encoder) {
+                    try {
+                      const rawText = decoder.decode(bytes);
+                      const trimRes = trimGetWatchPayload(rawText, config);
+                      if (trimRes.commentsToken && !commentsToken) commentsToken = trimRes.commentsToken;
+                      if (trimRes.trimmedItems > 0) {
+                        bytes = encoder.encode(trimRes.text);
+                        stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimRes.trimmedItems;
+                      }
+                    } catch {
+                      // Preserve untrimmed bytes on decode/trim edge cases
+                    }
+                  }
+                }
                 const rec = makeGetWatchRecord(
                   bytes,
                   st.statusText,
                   st.contentType,
-                  st.commentsToken,
+                  commentsToken,
                   [...st.gvOrigins],
                   shieldPatched
                 );

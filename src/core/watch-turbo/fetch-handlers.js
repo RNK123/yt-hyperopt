@@ -6,12 +6,11 @@ import {
   canInspectOpaqueBody,
   cancelStreamState,
   findFreshKey,
-  findMatchingKey,
+  findMatchingWatchKey,
   findPresentKey,
   getFreshCache,
   getNextCacheKey,
   getRequestSignal,
-  getWatchLookupKeys,
   hasAnyKeyForVideoId,
   hasEmptyBody,
   isHistoryMutationEndpoint,
@@ -212,15 +211,16 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
 
     const hintT = opts?.hintStartTimeSecs || null;
     const isSpeculative = Boolean(opts?.isSpeculative);
-    const lookupKeys = getWatchLookupKeys(target, hintT);
 
-    const hitKey = findMatchingKey(rt.gwC, lookupKeys, true);
+    const hitKey = findMatchingWatchKey(rt.gwC, target, hintT, true);
     if (hitKey) {
       const cached = rt.gwC.get(hitKey);
-      if (isSpeculative && !cached._specReused) {
-        // Speculative PrefetchCoordinator hover hit: serve once WITHOUT evicting rt.gwC so click still hits 0ms!
-        cached._specReused = true;
-        stats.getWatchHits += 1;
+      if (isSpeculative) {
+        // Speculative PrefetchCoordinator hover hit: serve WITHOUT evicting rt.gwC so click still hits 0ms!
+        if (!cached._specReused) {
+          cached._specReused = true;
+          stats.getWatchHits += 1;
+        }
         return Promise.resolve(makeBytesResponse(win, cached));
       }
       rt.gwC.delete(hitKey);
@@ -230,7 +230,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       return Promise.resolve(serveGetWatchRecord(cached, target.videoId));
     }
 
-    const inFlightKey = findMatchingKey(rt.gwF, lookupKeys, false);
+    const inFlightKey = findMatchingWatchKey(rt.gwF, target, hintT, false);
     if (inFlightKey) {
       const entry = rt.gwF.get(inFlightKey);
       if (entry.startGen !== rt.wGen) {
@@ -761,11 +761,21 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     const reqSignal = getRequestSignal(input, init);
     const now = Date.now();
     const freshNav = rt.navW && now - rt.navW.ts < 2000 ? rt.navW : null;
-    const hintStartTimeSecs = freshNav?.target?.startTimeSecs || null;
-    const isRealNav = Boolean(freshNav?.confirmed || (rt.lastNavStartAt && now - rt.lastNavStartAt < 2500));
+    const hintStartTimeSecs = freshNav?.hintStartTimeSecs || freshNav?.target?.startTimeSecs || null;
+    const isRealNav = Boolean(
+      freshNav?.confirmed ||
+      (rt.navPending && rt.lastNavStartAt && now - rt.lastNavStartAt < 2500) ||
+      now < rt.popUntil
+    );
     const isSpecReq = (vid) =>
-      Boolean(!isRealNav && !freshNav && init === undefined && typeof input !== 'string' &&
-        win.location?.pathname === '/watch' && vid && extractCurrentVideoId(win.location?.href) !== vid);
+      Boolean(
+        !isRealNav &&
+        !freshNav &&
+        init === undefined &&
+        typeof input !== 'string' &&
+        vid &&
+        extractCurrentVideoId(win.location?.href) !== vid
+      );
     if (init && typeof init.body === 'string') {
       const target = extractTargetFromGetWatchBody(parseInitJsonBody(init));
       if (target && target.videoId && !com.isLcFor(target.videoId)) {
@@ -776,10 +786,14 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     if (hasEmptyBody(input, init)) return baseFetch.apply(thisArg, args);
     if ((rt.gwC.size > 0 || rt.gwF.size > 0 || rt.navW) && canInspectOpaqueBody(input, init)) {
       if (freshNav && freshNav.confirmed && freshNav.target?.videoId && !com.isLcFor(freshNav.target.videoId)) {
-        const navKeys = getWatchLookupKeys(freshNav.target);
-        if (findMatchingKey(rt.gwC, navKeys, true) || findMatchingKey(rt.gwF, navKeys, false)) {
+        if (
+          findMatchingWatchKey(rt.gwC, freshNav.target, hintStartTimeSecs, true) ||
+          findMatchingWatchKey(rt.gwF, freshNav.target, hintStartTimeSecs, false)
+        ) {
           rt.navW = null;
-          return lookupGetWatchCacheOrInFlight(freshNav.target, reqSignal, baseFetch, thisArg, args);
+          return lookupGetWatchCacheOrInFlight(freshNav.target, reqSignal, baseFetch, thisArg, args, {
+            hintStartTimeSecs,
+          });
         }
         if (!hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) && !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)) {
           rt.navW = null;

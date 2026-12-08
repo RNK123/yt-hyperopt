@@ -125,12 +125,14 @@ function readAnchorWatchEndpoint(anchor) {
   if (direct && typeof direct === 'object') return direct;
   if (typeof anchor.closest === 'function') {
     const host = anchor.closest(
-      'ytd-video-preview, ytd-rich-item-renderer, ytd-compact-video-renderer, ytd-playlist-panel-video-renderer, yt-lockup-view-model'
+      'ytd-video-preview, ytd-rich-item-renderer, ytd-rich-grid-media, ytd-compact-video-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer, yt-lockup-view-model'
     );
+    const hostData = host?.data || host?.__data?.data || null;
     const hostEp =
-      host?.data?.navigationEndpoint?.watchEndpoint ||
-      host?.__data?.data?.navigationEndpoint?.watchEndpoint ||
-      host?.data?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint;
+      hostData?.navigationEndpoint?.watchEndpoint ||
+      hostData?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint ||
+      hostData?.content?.videoRenderer?.navigationEndpoint?.watchEndpoint ||
+      hostData?.content?.lockupViewModel?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint;
     if (hostEp && typeof hostEp === 'object') return hostEp;
   }
   return null;
@@ -156,7 +158,15 @@ export function extractWatchTargetFromAnchor(anchor, origin = 'https://www.youtu
   if (!startTimeSecs && typeof ep.startTimeSeconds === 'number' && ep.startTimeSeconds > 0) {
     startTimeSecs = Math.floor(ep.startTimeSeconds);
   }
-  return { videoId: base.videoId, playlistId, playlistIndex, startTimeSecs, indexIsZeroBased };
+  const params = typeof ep.params === 'string' && ep.params ? ep.params : null;
+  return {
+    videoId: base.videoId,
+    playlistId,
+    playlistIndex,
+    startTimeSecs,
+    indexIsZeroBased,
+    ...(params ? { params } : {}),
+  };
 }
 
 export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {

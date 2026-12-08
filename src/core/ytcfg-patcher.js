@@ -218,10 +218,10 @@ export function installYtcfgPatcher(ctx) {
         web_thumbnail_to_watch_transition: false,
         web_thumbnail_to_watch_transition_continuous: false,
         web_delay_scroll_to_top_during_transition: false,
-        // Avoid 0ms inline-preview / PrefetchCoordinator storms that fight watch-turbo & contend with Firefox MSE decoders
+        // Avoid inline-preview / PrefetchCoordinator storms that fight watch-turbo & contend with Firefox MSE decoders
         prefetch_coordinator_max_inflight_requests: config.warpWatchPrefetch ? 1 : 2,
-        web_imp_prefetch_hover_delay_ms: config.warpWatchPrefetch ? 150 : 30,
-        web_imp_prefetch_pointer_intent_settle_delay_ms: config.warpWatchPrefetch ? 120 : 30,
+        web_imp_prefetch_hover_delay_ms: config.warpWatchPrefetch ? 800 : 30,
+        web_imp_prefetch_pointer_intent_settle_delay_ms: config.warpWatchPrefetch ? 600 : 30,
         web_imp_prefetch_pointer_intent_scroll_cooldown_ms: 250,
         web_prefetch_preload_video: true,
         web_shorts_prefetch_service_enabled: true,
