@@ -30,7 +30,11 @@ const fbContrastVal = document.getElementById('fb-contrast-val');
 
 const codecSelect = document.getElementById('codec-select');
 const advancedGroupsEl = document.getElementById('advanced-groups');
+const statsDetails = document.getElementById('stats-details');
 const statsBox = document.getElementById('stats-box');
+const diagBox = document.getElementById('diag-box');
+const btnCopyDiag = document.getElementById('btn-copy-diag');
+const btnResetDiag = document.getElementById('btn-reset-diag');
 const btnReset = document.getElementById('btn-reset');
 const btnPurge = document.getElementById('btn-purge');
 const btnReload = document.getElementById('btn-reload');
@@ -54,9 +58,13 @@ let sbHintTimer = null;
 const feedbackTimers = new Map();
 const lastRenderedText = new Map();
 let lastStatsBoxText = null;
+let lastDiagBoxText = null;
+let lastDiagReport = null;
 
 const btnPurgeDefaultLabel = btnPurge?.textContent || 'Purger RAM';
 const btnResetDefaultLabel = btnReset?.textContent || 'Réinitialiser les réglages par défaut';
+const btnCopyDiagDefaultLabel = btnCopyDiag?.textContent || 'Copier diagnostic JSON';
+const btnResetDiagDefaultLabel = btnResetDiag?.textContent || 'Vider';
 
 const checkboxes = new Map();
 const sbCategoryChips = new Map();

@@ -333,6 +333,25 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     return baseFetch.apply(thisArg, args);
   }
 
+  function extractShortsRequestMeta(parsed) {
+    if (!parsed || typeof parsed !== 'object') {
+      return { videoId: null, requirePlayerResponse: false, params: null, hasPlayerParams: false };
+    }
+    const videoId = extractShortsVideoId(parsed);
+    const params = typeof parsed.params === 'string' && parsed.params ? parsed.params : null;
+    const hasPlayerParams = Boolean(
+      (typeof parsed.playerRequest?.params === 'string' && parsed.playerRequest.params) ||
+      (typeof parsed.input?.params === 'string' && parsed.input.params)
+    );
+    return {
+      videoId,
+      // Proto3 bool defaults to false when omitted: only explicit true requests metadata-only
+      requirePlayerResponse: parsed.disablePlayerResponse !== true,
+      params,
+      hasPlayerParams,
+    };
+  }
+
   function serveShortsRecord(videoId, rec) {
     rt.shC.delete(videoId);
     rt.navS = null;
@@ -342,14 +361,25 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     return makeJsonResponse(win, rec);
   }
 
-  function lookupShortsCacheOrInFlight(videoId, baseFetch, thisArg, args, requirePlayerResponse = false) {
+  function lookupShortsCacheOrInFlight(
+    videoId,
+    baseFetch,
+    thisArg,
+    args,
+    requirePlayerResponse = false,
+    reqParams = null,
+    hasPlayerParams = false
+  ) {
     const reqSignal = getRequestSignal(args[0], args[1]);
-    if (!videoId || reqSignal?.aborted) {
+    if (!videoId || hasPlayerParams || reqSignal?.aborted) {
       return baseFetch.apply(thisArg, args);
     }
     const cached = getFreshCache(rt.shC, videoId);
     if (cached) {
       if (requirePlayerResponse && cached.disablePlayerResponse) {
+        return baseFetch.apply(thisArg, args);
+      }
+      if (reqParams && cached.params !== reqParams) {
         return baseFetch.apply(thisArg, args);
       }
       return Promise.resolve(serveShortsRecord(videoId, cached));
@@ -359,10 +389,17 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       if (requirePlayerResponse && flightEntry.disablePlayerResponse) {
         return baseFetch.apply(thisArg, args);
       }
+      if (reqParams && flightEntry.params !== reqParams) {
+        return baseFetch.apply(thisArg, args);
+      }
       rt.shF.delete(videoId);
       return flightEntry.promise.then((rec) => {
         if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
-        if (rec && !(requirePlayerResponse && rec.disablePlayerResponse)) {
+        if (
+          rec &&
+          !(requirePlayerResponse && rec.disablePlayerResponse) &&
+          !(reqParams && rec.params !== reqParams)
+        ) {
           return serveShortsRecord(videoId, rec);
         }
         return baseFetch.apply(thisArg, args);
@@ -373,32 +410,54 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
 
   function handleShortsFetch(input, init, urlStr, baseFetch, thisArg, args) {
     rt.cap.reelItemWatchUrl = urlStr;
-    let videoId = null;
-    let requirePlayerResponse = false;
     if (init && typeof init.body === 'string') {
-      const parsed = parseInitJsonBody(init);
-      videoId = extractShortsVideoId(parsed);
-      requirePlayerResponse = parsed?.disablePlayerResponse === false;
-    } else if (!hasEmptyBody(input, init) && rt.navS) {
-      const nav = rt.navS;
-      rt.navS = null;
-      if (Date.now() - nav.ts < 2000) {
-        videoId = nav.videoId || null;
-      }
-    }
-    if (videoId) {
-      return lookupShortsCacheOrInFlight(videoId, baseFetch, thisArg, args, requirePlayerResponse);
-    }
-    if ((rt.shC.size > 0 || rt.shF.size > 0) && canInspectOpaqueBody(input, init)) {
-      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
-        lookupShortsCacheOrInFlight(
-          extractShortsVideoId(parsed),
+      const meta = extractShortsRequestMeta(parseInitJsonBody(init));
+      if (meta.videoId) {
+        return lookupShortsCacheOrInFlight(
+          meta.videoId,
           baseFetch,
           thisArg,
           args,
-          parsed?.disablePlayerResponse === false
-        )
-      );
+          meta.requirePlayerResponse,
+          meta.params,
+          meta.hasPlayerParams
+        );
+      }
+      return baseFetch.apply(thisArg, args);
+    }
+    if (hasEmptyBody(input, init)) {
+      return baseFetch.apply(thisArg, args);
+    }
+    if ((rt.shC.size > 0 || rt.shF.size > 0) && canInspectOpaqueBody(input, init)) {
+      const fallbackNav = rt.navS;
+      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
+        if (parsed) {
+          const meta = extractShortsRequestMeta(parsed);
+          return lookupShortsCacheOrInFlight(
+            meta.videoId,
+            baseFetch,
+            thisArg,
+            args,
+            meta.requirePlayerResponse,
+            meta.params,
+            meta.hasPlayerParams
+          );
+        }
+        if (fallbackNav && rt.navS === fallbackNav) {
+          rt.navS = null;
+          if (Date.now() - fallbackNav.ts < 2000 && fallbackNav.videoId) {
+            return lookupShortsCacheOrInFlight(fallbackNav.videoId, baseFetch, thisArg, args, false, null, false);
+          }
+        }
+        return baseFetch.apply(thisArg, args);
+      });
+    }
+    if (rt.navS) {
+      const nav = rt.navS;
+      rt.navS = null;
+      if (Date.now() - nav.ts < 2000 && nav.videoId) {
+        return lookupShortsCacheOrInFlight(nav.videoId, baseFetch, thisArg, args, false, null, false);
+      }
     }
     return baseFetch.apply(thisArg, args);
   }

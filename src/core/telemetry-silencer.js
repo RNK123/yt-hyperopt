@@ -3,12 +3,12 @@ import { getRequestUrl, isGooglevideoHost } from './dom-helpers.js';
 const PRESERVE_PATH_RE =
   /\/(?:api\/(?:timedtext|stats\/(?:watchtime|playback)|jnn\/|drm\/)|youtubei\/v1\/(?:att\/|get_watch|reel\/|player|next|browse|search|feedback|comment|live_chat))/;
 
-const JSON_200_PATH_RE = /\/youtubei\/v1\/(?:log_event|pcs\/activeview|error_204)/;
+const JSON_200_PATH_RE = /\/youtubei\/v1\/(?:log_event|log_interaction|pcs\/activeview|error_204)/;
 
 const EMPTY_204_PATH_RE =
-  /\/(?:api\/stats\/(?:qoe|atr|delayplay|ads)|ptracking|pagead\/(?:interaction|adview|gen_204|1p-user-list\/|lvz)|pcs\/activeview|(?:csi|error|generate)_204)/;
+  /\/(?:api\/stats\/(?:qoe|atr|delayplay|ads)|ptracking|pagead\/(?:interaction|adview|paralleladview|viewthroughconversion|conversion|gen_204|1p-user-list\/|lvz)|pcs\/activeview|(?:csi|error|generate)_204)/;
 
-const TELEMETRY_HINT_RE = /log_event|play\.google\.com\/log|stats\/|ptracking|activeview|pagead\/|_204/;
+const TELEMETRY_HINT_RE = /log_event|log_interaction|play\.google\.com\/log|stats\/|ptracking|activeview|pagead\/|_204/;
 
 const SAFE_XHR_HEADERS = new Set([
   'authorization',

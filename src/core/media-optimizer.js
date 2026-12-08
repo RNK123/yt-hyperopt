@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, findPlayingVideo, getPrimaryPlayer, onSharedEvent, runWhenDomReady } from './dom-helpers.js';
+import { attachFullscreenListeners, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, onSharedEvent, runWhenDomReady } from './dom-helpers.js';
 
 export function installMediaOptimizer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
@@ -117,7 +117,7 @@ export function installMediaOptimizer(ctx) {
     }
   }
 
-  function trimPastBuffers() {
+  function trimPastBuffers(allowPausedHidden = false) {
     if (!config.enabled || !config.trimMediaBuffer) {
       stopTrimTimer();
       return;
@@ -131,12 +131,16 @@ export function installMediaOptimizer(ctx) {
     const player = getPrimaryPlayer(doc, win.location?.href);
     if (player?.classList?.contains?.('ad-showing')) return;
 
-    const video = findPlayingVideo(doc);
+    let video = findPlayingVideo(doc);
+    const minReadyState = video ? 3 : 2;
+    if (!video && allowPausedHidden && doc.hidden) {
+      video = findActiveOrPrimaryVideo(doc, win.location?.href);
+    }
     if (!video) {
       stopTrimTimer();
       return;
     }
-    if (video.seeking || video.readyState < 3 || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    if (video.seeking || video.readyState < minReadyState || !Number.isFinite(video.duration) || video.duration <= 0) return;
 
     const currentTime = video.currentTime;
     const safeCutoff = currentTime - config.keepPastBufferSeconds;
@@ -213,6 +217,7 @@ export function installMediaOptimizer(ctx) {
 
   function onScrubHover(ev) {
     if (!config.enabled) return;
+    if (Date.now() - lastPrewarmScanAt < 5000) return;
     const target = ev?.target;
     const cls = target?.className;
     const clsStr = typeof cls === 'string' ? cls : typeof cls?.baseVal === 'string' ? cls.baseVal : null;
@@ -257,7 +262,7 @@ export function installMediaOptimizer(ctx) {
     onSharedEvent(doc, 'ended', onPlaybackStopped, { capture: true, passive: true });
 
     onSharedEvent(doc, 'visibilitychange', () => {
-      if (doc.hidden) trimPastBuffers();
+      if (doc.hidden) trimPastBuffers(true);
     }, { passive: true });
   }
 

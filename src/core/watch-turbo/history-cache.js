@@ -70,7 +70,27 @@ export function createHistoryCache(ctx, rt) {
   }
 
   function tapHistoryResponse(res, histKey) {
-    if (res && res.status === 200 && histKey) {
+    if (!res || res.status !== 200) return res;
+    if (
+      config.enabled &&
+      config.trimWatchPayload &&
+      typeof res.text === 'function' &&
+      typeof win.Response === 'function' &&
+      isJsonResponse(res)
+    ) {
+      const startGen = rt.bGen;
+      return res.text().then((rawText) => {
+        const { text: bodyText, trimmedItems } = trimBrowseOrSearchPayload(rawText, config);
+        if (trimmedItems > 0) {
+          stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
+        }
+        if (histKey && rt.bGen === startGen) {
+          recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, 45_000));
+        }
+        return makeJsonResponse(win, makeTextRecord(res, bodyText, 0));
+      });
+    }
+    if (histKey) {
       recordHistoryEntry(histKey, res);
     }
     return res;

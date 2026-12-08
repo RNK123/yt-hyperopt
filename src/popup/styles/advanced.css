@@ -210,6 +210,55 @@
   overflow-x: auto;
 }
 
+.diag-section {
+  border-top: 1px solid var(--border);
+  background: #121218;
+}
+
+.diag-pre {
+  border-top: 0;
+  color: #9fb8d8;
+}
+
+.diag-actions {
+  display: flex;
+  gap: 6px;
+  padding: 0 10px 9px;
+}
+
+.btn-diag {
+  flex: 1;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hover);
+  background: var(--surface-elevated);
+  color: var(--text);
+  font: 600 11px/1.2 inherit;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-diag:hover {
+  background: #2a2a38;
+  border-color: #4b4b63;
+}
+
+.btn-diag-danger {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.btn-diag-danger:hover {
+  background: rgba(255, 59, 78, 0.1);
+  border-color: rgba(255, 59, 78, 0.45);
+  color: #ff6b7a;
+}
+
+.btn-diag.is-feedback {
+  border-color: rgba(74, 222, 128, 0.5);
+  color: #86efac;
+}
+
 /* Reset Button */
 .btn-reset {
   width: 100%;

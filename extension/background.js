@@ -1,6 +1,7 @@
 try {
-  if (typeof importScripts === 'function' && !globalThis.__YTHO_CONFIG__) {
-    importScripts('config-shared.js');
+  if (typeof importScripts === 'function') {
+    if (!globalThis.__YTHO_CONFIG__) importScripts('config-shared.js');
+    if (!globalThis.__YTHO_TELEMETRY_STORE__) importScripts('telemetry-store.js');
   }
 } catch {
   // Standalone VM test or environment without importScripts
@@ -174,6 +175,11 @@ try {
   let sbL2HydratePromise = null;
   let sbL2WriteChain = Promise.resolve();
 
+  const telemetryStore =
+    globalThis.__YTHO_TELEMETRY_STORE__?.createTelemetryStore
+      ? globalThis.__YTHO_TELEMETRY_STORE__.createTelemetryStore(ext)
+      : null;
+
   let initPromise = null;
   let lastAlarmActive = null;
   let lastDnrEnabled = null;
@@ -312,20 +318,29 @@ try {
     return initPromise;
   }
 
-  async function hydrateOnWakeup() {
-    if (ext?.storage?.session?.get) {
+  let hydratePromise = null;
+  function hydrateOnWakeup() {
+    if (hydratePromise) return hydratePromise;
+    hydratePromise = (async () => {
       try {
-        const data = await ext.storage.session.get(INIT_SESSION_KEY);
-        const marker = data?.[INIT_SESSION_KEY];
-        if (marker && typeof marker === 'object') {
-          autoDiscardEnabled = Boolean(marker.autoDiscardEnabled);
-          return;
+        if (ext?.storage?.session?.get) {
+          try {
+            const data = await ext.storage.session.get(INIT_SESSION_KEY);
+            const marker = data?.[INIT_SESSION_KEY];
+            if (marker && typeof marker === 'object') {
+              autoDiscardEnabled = Boolean(marker.autoDiscardEnabled);
+              return;
+            }
+          } catch {
+            // Fall through to full initialization
+          }
         }
-      } catch {
-        // Fall through to full initialization
+        await initBackgroundState();
+      } finally {
+        hydratePromise = null;
       }
-    }
-    await initBackgroundState();
+    })();
+    return hydratePromise;
   }
 
   // --- Tab activity tracking for auto-discard ---
@@ -628,15 +643,51 @@ try {
 
   if (ext?.runtime?.onMessage?.addListener) {
     ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-      if (!msg || msg.type !== 'SB_FETCH_SEGMENTS') return undefined;
-      fetchSponsorBlockSegments(msg.videoId, msg.categories)
-        .then((res) => {
-          if (typeof sendResponse === 'function') sendResponse(res);
-        })
-        .catch(() => {
-          if (typeof sendResponse === 'function') sendResponse({ ok: false });
-        });
-      return true;
+      if (!msg || typeof msg.type !== 'string') return undefined;
+      if (msg.type === 'SB_FETCH_SEGMENTS') {
+        fetchSponsorBlockSegments(msg.videoId, msg.categories)
+          .then((res) => {
+            if (typeof sendResponse === 'function') sendResponse(res);
+          })
+          .catch(() => {
+            if (typeof sendResponse === 'function') sendResponse({ ok: false });
+          });
+        return true;
+      }
+      if (msg.type === 'TELEMETRY_INGEST' && telemetryStore) {
+        telemetryStore
+          .ingest(msg.payload)
+          .then((res) => {
+            if (typeof sendResponse === 'function') sendResponse(res);
+          })
+          .catch(() => {
+            if (typeof sendResponse === 'function') sendResponse({ ok: false });
+          });
+        return true;
+      }
+      if (msg.type === 'TELEMETRY_GET_REPORT' && telemetryStore) {
+        telemetryStore
+          .getReport()
+          .then((report) => {
+            if (typeof sendResponse === 'function') sendResponse({ ok: true, report });
+          })
+          .catch(() => {
+            if (typeof sendResponse === 'function') sendResponse({ ok: false, report: null });
+          });
+        return true;
+      }
+      if (msg.type === 'TELEMETRY_RESET' && telemetryStore) {
+        telemetryStore
+          .reset()
+          .then((report) => {
+            if (typeof sendResponse === 'function') sendResponse({ ok: true, report });
+          })
+          .catch(() => {
+            if (typeof sendResponse === 'function') sendResponse({ ok: false, report: null });
+          });
+        return true;
+      }
+      return undefined;
     });
   }
 

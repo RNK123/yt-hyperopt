@@ -757,6 +757,16 @@ export function getPrimaryPlayer(doc, href) {
 
 export function findPlayingVideo(doc) {
   if (!doc) return null;
+  if (typeof doc.querySelector === 'function') {
+    const main = doc.querySelector('#movie_player video.html5-main-video');
+    if (main && !main.paused && !main.ended && main.readyState >= 2 && (main.videoWidth === undefined || main.videoWidth > 0)) {
+      return main;
+    }
+    const shorts = doc.querySelector('#shorts-player video');
+    if (shorts && !shorts.paused && !shorts.ended && shorts.readyState >= 2 && (shorts.videoWidth === undefined || shorts.videoWidth > 0)) {
+      return shorts;
+    }
+  }
   const videos = typeof doc.querySelectorAll === 'function' ? doc.querySelectorAll('video') : null;
   if (!videos || videos.length === 0) {
     const single = doc.querySelector?.('video.html5-main-video');

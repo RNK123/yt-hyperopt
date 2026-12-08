@@ -12,7 +12,7 @@ export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
 const IMG_SELECTOR =
-  'ytd-thumbnail img, yt-thumbnail-view-model img, yt-image img, yt-img-shadow img, #avatar img';
+  'ytd-thumbnail img, yt-thumbnail-view-model img, yt-collection-thumbnail-view-model img, yt-image img, yt-img-shadow img, yt-avatar-shape img, yt-decorated-avatar-view-model img, ytm-shorts-lockup-view-model img, ytm-shorts-lockup-view-model-v2 img, #avatar img';
 
 export function isOffloadableImage(img) {
   if (!img || img.tagName !== 'IMG') return false;
@@ -56,7 +56,9 @@ export function installMemoryReclaimer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
   const savedImages = new WeakMap();
+  const purgedHiddenPages = new WeakSet();
   let observedImages = new WeakSet();
+  let pushObservedCount = 0;
   let lastAttrMask = -1;
   let io = null;
   let domObserver = null;
@@ -165,6 +167,15 @@ export function installMemoryReclaimer(ctx) {
     );
   }
 
+  function observeImage(img) {
+    if (!config.enabled || !config.offloadOffscreenImages || !img) return;
+    if (!io) setupIntersectionObserver();
+    if (!io || observedImages.has(img)) return;
+    observedImages.add(img);
+    pushObservedCount += 1;
+    io.observe(img);
+  }
+
   function scanImages(root = doc) {
     if (!config.enabled || !config.offloadOffscreenImages) return;
     if (!io) setupIntersectionObserver();
@@ -260,8 +271,19 @@ export function installMemoryReclaimer(ctx) {
       return;
     }
 
-    domObserver = new win.MutationObserver(() => {
-      if (config.pruneLiveChat) scheduleChatPrune();
+    domObserver = new win.MutationObserver((mutations) => {
+      if (!config.pruneLiveChat) return;
+      if (Array.isArray(mutations)) {
+        let added = false;
+        for (let i = 0; i < mutations.length; i++) {
+          if (mutations[i]?.addedNodes?.length > 0) {
+            added = true;
+            break;
+          }
+        }
+        if (!added) return;
+      }
+      scheduleChatPrune();
     });
     domObserver.observe(chatItems, { childList: true });
   }
@@ -299,13 +321,38 @@ export function installMemoryReclaimer(ctx) {
     if (config.enabled && config.offloadOffscreenImages) {
       const hiddenPages = doc.querySelectorAll('ytd-page-manager > [hidden]');
       for (let i = 0; i < hiddenPages.length; i++) {
-        const imgs = hiddenPages[i].querySelectorAll(IMG_SELECTOR);
+        const page = hiddenPages[i];
+        if (purgedHiddenPages.has(page)) continue;
+        purgedHiddenPages.add(page);
+        const imgs = page.querySelectorAll(IMG_SELECTOR);
         for (let j = 0; j < imgs.length; j++) {
           offloadImage(imgs[j]);
+        }
+        if (typeof page.querySelectorAll === 'function') {
+          const videos = page.querySelectorAll('video');
+          for (let j = 0; j < videos.length; j++) {
+            const v = videos[j];
+            if (!v || (v.paused && !v.getAttribute?.('src'))) continue;
+            if (
+              typeof v.closest === 'function' &&
+              (v.closest('#movie_player') || v.closest('#shorts-player') || v.closest('ytd-miniplayer'))
+            ) {
+              continue;
+            }
+            try {
+              if (typeof v.pause === 'function') v.pause();
+              v.removeAttribute?.('src');
+              if (typeof v.load === 'function') v.load();
+              stats.previewPlayersCleaned += 1;
+            } catch {
+              // Ignore media element errors
+            }
+          }
         }
       }
       const visiblePages = doc.querySelectorAll('ytd-page-manager > :not([hidden])');
       for (let i = 0; i < visiblePages.length; i++) {
+        purgedHiddenPages.delete(visiblePages[i]);
         const imgs = visiblePages[i].querySelectorAll('img[data-ytho-offloaded="1"]');
         for (let j = 0; j < imgs.length; j++) {
           if (io) {
@@ -319,9 +366,6 @@ export function installMemoryReclaimer(ctx) {
       }
       if (visiblePages.length === 0) {
         scanImages(doc);
-      }
-      if (typeof doc.querySelectorAll === 'function') {
-        stats.currentlyOffloadedImages = doc.querySelectorAll('img[data-ytho-offloaded="1"]').length;
       }
     }
     if (isLiveChatFrame()) {
@@ -359,7 +403,9 @@ export function installMemoryReclaimer(ctx) {
   function runScrollReclaim() {
     scrollIdleHandle = null;
     if (!config.enabled || doc.hidden) return;
-    scanImages(doc);
+    if (pushObservedCount === 0) {
+      scanImages(doc);
+    }
     if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) {
       cleanPreviewPlayers();
     }
@@ -421,9 +467,12 @@ export function installMemoryReclaimer(ctx) {
 
   runWhenDomReady(ctx, startDeferredReclaim);
 
+  ctx.onThumbnailImage = observeImage;
+
   return {
     purgeNow,
     onNavigate,
+    observeImage,
     updateConfig(changedKeys) {
       if (hasAnyKey(changedKeys, STYLE_KEYS)) {
         syncCssAttributes();

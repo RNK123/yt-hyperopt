@@ -501,11 +501,11 @@ test('watch-turbo prefetches /shorts/<id> via reel_item_watch, serves 0ms hit, a
 
   const hit = await h.handle.handleFetch(
     '/youtubei/v1/reel/reel_item_watch',
-    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortVid123' } }) },
+    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortVid123' }, disablePlayerResponse: true }) },
     '/youtubei/v1/reel/reel_item_watch',
     h.baseFetch,
     h.win,
-    ['/youtubei/v1/reel/reel_item_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortVid123' } }) }]
+    ['/youtubei/v1/reel/reel_item_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortVid123' }, disablePlayerResponse: true }) }]
   );
   assert.equal(h.stats.getWatchHits, 1);
   assert.equal(hit.status, 200);
@@ -819,4 +819,109 @@ test('watch-turbo extractBrowseTargetFromInteractive falls back to ytd-browse tw
   });
   assert.equal(extractBrowseTargetFromInteractive(makeTab('Videos', false, true)), null);
   assert.equal(extractBrowseTargetFromInteractive(makeTab('Videos', true, false)), null);
+});
+
+test('watch-turbo Shorts fixes: skips FastClick on /shorts/ & Wiz links, matches disablePlayerResponse/params, and inspects opaque bodies before navS', async () => {
+  const h = makeHarness({ streaming: true });
+  await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
+
+  // 1. FastClick must NOT fire synthetic anchor.click() on /shorts/ links or Wiz attributed links
+  let shortClicks = 0;
+  const shortsAnchor = {
+    href: 'https://www.youtube.com/shorts/shortFix001',
+    target: '',
+    hasAttribute: () => false,
+    click: () => { shortClicks += 1; },
+    data: { navigationEndpoint: { reelWatchEndpoint: { videoId: 'shortFix001', params: 'CA8wAToC' } } },
+  };
+  h.docListeners.get('pointerdown')({
+    target: { closest: (sel) => (sel === 'a[href]' ? shortsAnchor : null) },
+    pointerType: 'mouse',
+    button: 0,
+  });
+  assert.equal(shortClicks, 0, 'FastClick must never trigger synthetic click on /shorts/ links');
+  assert.equal(h.stats.fastNavClicks, 0);
+
+  let attrClicks = 0;
+  const attrWatchAnchor = {
+    href: 'https://www.youtube.com/watch?v=attrVid0001',
+    target: '',
+    hasAttribute: () => false,
+    click: () => { attrClicks += 1; },
+  };
+  h.docListeners.get('pointerdown')({
+    target: {
+      closest: (sel) =>
+        sel.includes('.yt-core-attributed-string__link')
+          ? attrWatchAnchor
+          : sel === 'a[href]'
+            ? attrWatchAnchor
+            : null,
+    },
+    pointerType: 'mouse',
+    button: 0,
+  });
+  assert.equal(attrClicks, 0, 'FastClick must skip .yt-core-attributed-string__link');
+
+  await wait(30);
+  const pfCall = h.networkCalls.find((c) => c.url.includes('reel_item_watch'));
+  assert.ok(pfCall, 'pointerdown should still prefetch reel_item_watch');
+  assert.equal(JSON.parse(pfCall.body).params, 'CA8wAToC');
+
+  // 2. Omitted disablePlayerResponse (proto3 default=false) must NOT hit a disablePlayerResponse=true cache entry
+  const callsBeforeOmitted = h.networkCalls.length;
+  await h.handle.handleFetch(
+    '/youtubei/v1/reel/reel_item_watch',
+    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortFix001' }, params: 'CA8wAToC' }) },
+    '/youtubei/v1/reel/reel_item_watch',
+    h.baseFetch,
+    h.win,
+    ['/youtubei/v1/reel/reel_item_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortFix001' }, params: 'CA8wAToC' }) }]
+  );
+  assert.equal(h.networkCalls.length, callsBeforeOmitted + 1, 'Omitted disablePlayerResponse must bypass meta-only cache');
+  assert.equal(h.stats.getWatchHits, 0);
+
+  // 3. Mismatched params or playerRequest.params must bypass cache
+  const callsBeforeBadParams = h.networkCalls.length;
+  await h.handle.handleFetch(
+    '/youtubei/v1/reel/reel_item_watch',
+    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortFix001' }, params: 'DIFFERENT', disablePlayerResponse: true }) },
+    '/youtubei/v1/reel/reel_item_watch',
+    h.baseFetch,
+    h.win,
+    ['/youtubei/v1/reel/reel_item_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortFix001' }, params: 'DIFFERENT', disablePlayerResponse: true }) }]
+  );
+  assert.equal(h.networkCalls.length, callsBeforeBadParams + 1, 'Mismatched params must bypass cache');
+
+  // 4. Opaque gzipped Request for ANOTHER Short (shortFix002) must NOT be hijacked by navS (shortFix001)
+  const callsBeforeOpaqueOther = h.networkCalls.length;
+  const gzOther = new Request('https://www.youtube.com/youtubei/v1/reel/reel_item_watch', {
+    method: 'POST',
+    headers: { 'Content-Encoding': 'gzip' },
+    body: gzipSync(Buffer.from(JSON.stringify({ playerRequest: { videoId: 'shortFix002' }, disablePlayerResponse: true }))),
+  });
+  await h.handle.handleFetch(
+    gzOther,
+    undefined,
+    '/youtubei/v1/reel/reel_item_watch',
+    h.baseFetch,
+    h.win,
+    [gzOther]
+  );
+  assert.equal(h.networkCalls.length, callsBeforeOpaqueOther + 1, 'Opaque body for shortFix002 must bypass shortFix001 navS');
+  assert.equal(h.stats.getWatchHits, 0);
+
+  // 5. Exact match (videoId + params + disablePlayerResponse:true) serves 0ms hit
+  const callsBeforeExact = h.networkCalls.length;
+  const exactHit = await h.handle.handleFetch(
+    '/youtubei/v1/reel/reel_item_watch',
+    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortFix001' }, params: 'CA8wAToC', disablePlayerResponse: true }) },
+    '/youtubei/v1/reel/reel_item_watch',
+    h.baseFetch,
+    h.win,
+    ['/youtubei/v1/reel/reel_item_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'shortFix001' }, params: 'CA8wAToC', disablePlayerResponse: true }) }]
+  );
+  assert.equal(exactHit.status, 200);
+  assert.equal(h.stats.getWatchHits, 1);
+  assert.equal(h.networkCalls.length, callsBeforeExact);
 });

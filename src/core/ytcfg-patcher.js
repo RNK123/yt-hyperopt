@@ -203,10 +203,7 @@ export function installYtcfgPatcher(ctx) {
   let cachedTopEntries = null;
   let cachedPlayer = null;
   let cachedPlayerMap = null;
-  let memoRaw0 = null;
-  let memoRes0 = null;
-  let memoRaw1 = null;
-  let memoRes1 = null;
+  const serializedMemo = new Map();
   let patchedSerialized = new WeakMap();
   const origExternalFullscreen = new WeakMap();
 
@@ -241,7 +238,6 @@ export function installYtcfgPatcher(ctx) {
         web_thumbnail_to_watch_transition: false,
         web_thumbnail_to_watch_transition_continuous: false,
         web_delay_scroll_to_top_during_transition: false,
-        desktop_delay_player_resizing: false,
         prefetch_coordinator_max_inflight_requests: 3,
         web_imp_prefetch_hover_delay_ms: 0,
         web_imp_prefetch_pointer_intent_settle_delay_ms: 0,
@@ -348,7 +344,16 @@ export function installYtcfgPatcher(ctx) {
         enable_network_request_logging_on_game_events: false,
         enable_attention_logging_measure_on_shown: false,
         qoe_send_and_write: false,
+        web_enable_ad_signals_in_it_context: false,
       });
+    }
+
+    if (config.disableLottieAnimations) {
+      flags.web_animated_like = false;
+    }
+
+    if (config.trimWatchPayload) {
+      flags.web_player_enable_featured_product_banner_exclusives_on_desktop = false;
     }
 
     if (config.reduceBlurFilters) {
@@ -475,6 +480,9 @@ export function installYtcfgPatcher(ctx) {
         html5_qoe_relaxed_reporting: 'true',
         html5_qoe_relaxed_playing_heartbeat_secs: '1200',
         html5_sabr_csdai_seek_log: 'false',
+        html5_log_rebuffer_events: '0',
+        html5_log_audio_abr: 'false',
+        web_player_gvi_wexit_adunit: 'false',
       });
     }
     cachedPlayer = p;
@@ -557,13 +565,13 @@ export function installYtcfgPatcher(ctx) {
         patchedSerialized.get(cfg) !== cfg.serializedExperimentFlags
       ) {
         const raw = cfg.serializedExperimentFlags;
-        let res = raw === memoRaw0 ? memoRes0 : raw === memoRaw1 ? memoRes1 : null;
+        let res = serializedMemo.get(raw);
         if (!res) {
           res = patchSerializedPlayerFlags(raw, playerOverrides, playerMap);
-          memoRaw1 = memoRaw0;
-          memoRes1 = memoRes0;
-          memoRaw0 = raw;
-          memoRes0 = res;
+          if (serializedMemo.size >= 8) {
+            serializedMemo.delete(serializedMemo.keys().next().value);
+          }
+          serializedMemo.set(raw, res);
         }
         if (res.changed > 0) {
           trySetFlag(cfg, 'serializedExperimentFlags', res.text, res.changed);
@@ -709,10 +717,7 @@ export function installYtcfgPatcher(ctx) {
       cachedTopEntries = null;
       cachedPlayer = null;
       cachedPlayerMap = null;
-      memoRaw0 = null;
-      memoRes0 = null;
-      memoRaw1 = null;
-      memoRes1 = null;
+      serializedMemo.clear();
       patchedSerialized = new WeakMap();
       applyAllOverrides(getStore(win.ytcfg));
     },

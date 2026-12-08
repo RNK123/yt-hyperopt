@@ -128,6 +128,10 @@ export function installPolymerOptimizer(ctx) {
       img = hostEl;
     } else {
       img = hostEl.img || hostEl.__ythoImgEl || null;
+      if (img && img.isConnected === false) {
+        img = null;
+        hostEl.__ythoImgEl = null;
+      }
       if (!img) {
         const firstChild = hostEl.firstElementChild;
         if (firstChild && firstChild.tagName === 'IMG') {
@@ -166,7 +170,9 @@ export function installPolymerOptimizer(ctx) {
       }
     } else {
       const idx = feedThumbCount++;
-      if (idx < 4) {
+      const p = win.location?.pathname || '';
+      const isMediaRoute = p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/');
+      if (idx < 4 && !isMediaRoute) {
         img.fetchPriority = 'high';
         img.setAttribute?.('fetchpriority', 'high');
       } else if (idx >= 8 && !img.complete) {
@@ -178,6 +184,7 @@ export function installPolymerOptimizer(ctx) {
         img.setAttribute?.('fetchpriority', 'low');
       }
     }
+    ctx.onThumbnailImage?.(img);
     return true;
   }
 
@@ -328,6 +335,21 @@ export function installPolymerOptimizer(ctx) {
     const mid = sr.top + sr.height / 2;
     let best = null;
     let bestDist = Infinity;
+    const rawIdx = Number(shortsEl?.index);
+    if (slides.length > 5 && Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < slides.length) {
+      const lo = Math.max(0, rawIdx - 1);
+      const hi = Math.min(slides.length - 1, rawIdx + 1);
+      for (let i = lo; i <= hi; i++) {
+        const tr = slides[i].getBoundingClientRect();
+        if (tr.height <= 0) continue;
+        const dist = Math.abs(tr.top + tr.height / 2 - mid);
+        if (dist < bestDist) {
+          bestDist = dist;
+          best = slides[i];
+        }
+      }
+      if (best && bestDist < sr.height * 0.6) return best;
+    }
     for (let i = 0; i < slides.length; i++) {
       const tr = slides[i].getBoundingClientRect();
       if (tr.height <= 0) continue;

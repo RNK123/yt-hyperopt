@@ -17,10 +17,12 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
 
   // Safe Player Bundle Warmup (base.js + www-player.css) on non-/watch pages
   const prefetchedAssets = new Set();
+  const loadedAssetCache = new Set();
   let playerWarmupScheduled = false;
 
-  function isAssetAlreadyLoaded(url, ext) {
+  function isAssetAlreadyLoaded(url, ext, sharedScan = null) {
     const pathOnly = url.split('?', 1)[0];
+    if (loadedAssetCache.has(pathOnly)) return true;
     const matchesAssetPath = (raw) => {
       if (typeof raw !== 'string' || !raw) return false;
       const rawPath = raw.split('?', 1)[0];
@@ -35,34 +37,49 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
         for (let i = 0; i < doc.scripts.length; i++) {
           const s = doc.scripts[i];
           const raw = s?.getAttribute?.('src') || s?.src || '';
-          if (matchesAssetPath(raw)) return true;
+          if (matchesAssetPath(raw)) {
+            loadedAssetCache.add(pathOnly);
+            return true;
+          }
         }
       } catch {
         // Ignore document.scripts edge cases
       }
     }
 
-    if (typeof doc.querySelectorAll === 'function') {
+    if (typeof doc.querySelector === 'function') {
       try {
-        const nodes = doc.querySelectorAll('script[src], link[href]');
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i];
-          const raw = el.getAttribute?.('src') || el.getAttribute?.('href') || el.src || el.href || '';
-          if (matchesAssetPath(raw)) return true;
+        if (ext === '.js' && matchesAssetPath(doc.querySelector('script[src*="/s/player/"]')?.src)) {
+          loadedAssetCache.add(pathOnly);
+          return true;
+        }
+        if (ext === '.css' && matchesAssetPath(doc.querySelector('link[href*="/s/player/"]')?.href)) {
+          loadedAssetCache.add(pathOnly);
+          return true;
+        }
+        if (doc.querySelector(`script[src="${url}"], link[href="${url}"]`)) {
+          loadedAssetCache.add(pathOnly);
+          return true;
         }
       } catch {
         // Ignore selector edge cases
       }
-    } else if (typeof doc.querySelector === 'function') {
+    }
+
+    if (typeof doc.querySelectorAll === 'function') {
       try {
-        if (ext === '.js' && matchesAssetPath(doc.querySelector('script[src*="/s/player/"]')?.src)) {
-          return true;
+        let nodes = sharedScan?.domNodes;
+        if (nodes === undefined) {
+          nodes = doc.querySelectorAll('script[src], link[href]');
+          if (sharedScan) sharedScan.domNodes = nodes;
         }
-        if (ext === '.css' && matchesAssetPath(doc.querySelector('link[href*="/s/player/"]')?.href)) {
-          return true;
-        }
-        if (doc.querySelector(`script[src="${url}"], link[href="${url}"]`)) {
-          return true;
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i];
+          const raw = el.getAttribute?.('src') || el.getAttribute?.('href') || el.src || el.href || '';
+          if (matchesAssetPath(raw)) {
+            loadedAssetCache.add(pathOnly);
+            return true;
+          }
         }
       } catch {
         // Ignore selector edge cases
@@ -71,10 +88,17 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
 
     if (typeof win.performance?.getEntriesByType === 'function') {
       try {
-        const entries = win.performance.getEntriesByType('resource');
+        let entries = sharedScan?.perfEntries;
+        if (entries === undefined) {
+          entries = win.performance.getEntriesByType('resource');
+          if (sharedScan) sharedScan.perfEntries = entries;
+        }
         if (Array.isArray(entries)) {
           for (let i = 0; i < entries.length; i++) {
-            if (matchesAssetPath(entries[i]?.name)) return true;
+            if (matchesAssetPath(entries[i]?.name)) {
+              loadedAssetCache.add(pathOnly);
+              return true;
+            }
           }
         }
       } catch {
@@ -101,10 +125,11 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
       [jsUrl, 'script', '.js'],
       [cssUrl, 'style', '.css'],
     ];
+    const sharedScan = {};
     for (let i = 0; i < candidates.length; i++) {
       const [url, asType, ext] = candidates[i];
       if (!isSafePlayerAssetUrl(url, ext) || prefetchedAssets.has(url)) continue;
-      if (isAssetAlreadyLoaded(url, ext)) {
+      if (isAssetAlreadyLoaded(url, ext, sharedScan)) {
         prefetchedAssets.add(url);
         continue;
       }

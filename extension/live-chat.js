@@ -122,6 +122,23 @@
     }
 
     clearScrollRecheck();
+    const excess = itemsContainer.children.length - maxMessages;
+    if (excess <= 0) return 0;
+    if (excess > 1 && typeof document.createRange === 'function') {
+      const first = itemsContainer.firstElementChild || itemsContainer.children[0];
+      const last = itemsContainer.children[excess - 1];
+      if (first && last) {
+        try {
+          const range = document.createRange();
+          range.setStartBefore(first);
+          range.setEndAfter(last);
+          range.deleteContents();
+          return excess;
+        } catch {
+          // Fall back to element-by-element removal
+        }
+      }
+    }
     let pruned = 0;
     while (itemsContainer.children.length > maxMessages) {
       const first = itemsContainer.firstElementChild || itemsContainer.children[0];
@@ -155,8 +172,19 @@
       return;
     }
 
-    domObserver = new MutationObserver(() => {
-      if (enabled && pruneEnabled) schedulePrune();
+    domObserver = new MutationObserver((mutations) => {
+      if (!enabled || !pruneEnabled) return;
+      if (Array.isArray(mutations)) {
+        let added = false;
+        for (let i = 0; i < mutations.length; i++) {
+          if (mutations[i]?.addedNodes?.length > 0) {
+            added = true;
+            break;
+          }
+        }
+        if (!added) return;
+      }
+      schedulePrune();
     });
     domObserver.observe(chatItems, { childList: true });
     pruneLiveChat();

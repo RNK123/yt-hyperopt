@@ -237,14 +237,26 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     }
   }
 
-  function writeSwrCache(swrKey, rec) {
+  function writeSwrCache(swrKey, rec, startGen = null) {
     if (!swrKey || !win.sessionStorage || !rec || typeof rec.bodyText !== 'string') return;
     if (rec.bodyText.length > SWR_MAX_BYTES) return;
-    try {
-      win.sessionStorage.setItem(swrKey, JSON.stringify(rec));
-    } catch {
-      // Ignore quota / disabled sessionStorage
+    const doWrite = () => {
+      if (startGen !== null && (groupGen.get(rec.group) || 0) !== startGen) return;
+      try {
+        win.sessionStorage.setItem(swrKey, JSON.stringify(rec));
+      } catch {
+        // Ignore quota / disabled sessionStorage
+      }
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      try {
+        win.requestIdleCallback(doWrite, { timeout: 1500 });
+        return;
+      } catch {
+        // Fall through to synchronous write
+      }
     }
+    doWrite();
   }
 
   function purgeSwrGroup(group) {
@@ -298,7 +310,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       if (meta.estimatedHeight) rec.estimatedHeight = meta.estimatedHeight;
     }
     setBounded(apiCache, cacheKey, rec, 8);
-    writeSwrCache(swrKey, rec);
+    writeSwrCache(swrKey, rec, startGen);
   }
 
   function awaitSharedFlight(flight) {

@@ -13,6 +13,7 @@ html[data-ytho-fb="1"] #shorts-player .ytp-cued-thumbnail-overlay-image,
 html[data-ytho-fb="1"] #movie_player .ytp-cued-thumbnail-overlay-image,
 html[data-ytho-fb="1"] .html5-video-player .ytp-cued-thumbnail-overlay-image {
   filter: brightness(var(--ytho-fb-bright, 0.55)) contrast(var(--ytho-fb-contrast, 1)) !important;
+  filter: var(--ytho-fb-filter, brightness(var(--ytho-fb-bright, 0.55))) !important;
 }
 
 html[data-ytho-fb="1"][dark],
@@ -110,23 +111,38 @@ html[data-ytho-contain="1"] ytd-backstage-post-thread-renderer:nth-child(n+4) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 260px;
 }
-html[data-ytho-contain="1"] ytd-reel-item-renderer:nth-child(n+7) {
+html[data-ytho-contain="1"] ytd-reel-item-renderer:nth-child(n+7),
+html[data-ytho-contain="1"] ytm-shorts-lockup-view-model:nth-child(n+7),
+html[data-ytho-contain="1"] ytm-shorts-lockup-view-model-v2:nth-child(n+7) {
   content-visibility: auto;
-  contain-intrinsic-block-size: auto 320px;
+  contain-intrinsic-block-size: auto 340px;
+}
+html[data-ytho-contain="1"] ytd-comment-replies-renderer ytd-comment-view-model:nth-child(n+5),
+html[data-ytho-contain="1"] ytd-comment-replies-renderer ytd-comment-renderer:nth-child(n+5) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 96px;
 }
 html[data-ytho-contain="1"] ytd-comments#comments,
 html[data-ytho-contain="1"] #secondary-inner,
 html[data-ytho-contain="1"] ytd-rich-grid-row,
 html[data-ytho-contain="1"] ytd-masthead,
 html[data-ytho-contain="1"] yt-live-chat-renderer,
-html[data-ytho-contain="1"] yt-live-chat-text-message-renderer,
-html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer,
-html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer,
 html[data-ytho-contain="1"] #below,
 html[data-ytho-contain="1"] #secondary,
 html[data-ytho-contain="1"] ytd-watch-metadata,
 html[data-ytho-contain="1"] ytd-item-section-renderer {
   contain: layout style;
+}
+html[data-ytho-contain="1"] yt-live-chat-text-message-renderer,
+html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer,
+html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer,
+html[data-ytho-contain="1"] yt-live-chat-paid-sticker-renderer,
+html[data-ytho-contain="1"] yt-live-chat-viewer-engagement-message-renderer {
+  contain: layout style paint;
+}
+html[data-ytho-contain="1"] tp-yt-app-drawer:not([opened]),
+html[data-ytho-contain="1"] ytd-mini-guide-renderer[hidden] {
+  content-visibility: hidden !important;
 }
 html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #below,
 html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #secondary,
@@ -137,12 +153,24 @@ html[data-ytho-contain="1"] ytd-watch-grid[fullscreen] #secondary {
 html[data-ytho-contain="1"] ytd-page-manager > [hidden] {
   content-visibility: hidden !important;
 }
-html[data-ytho-contain="1"] ytd-comments#comments {
+html[data-ytho-contain="1"] ytd-watch-flexy ytd-comments#comments,
+html[data-ytho-contain="1"] ytd-watch-grid ytd-comments#comments {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 800px;
 }
-html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"] {
+html[data-ytho-contain="1"] ytd-watch-flexy ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]:not([target-id="engagement-panel-comments-section"]),
+html[data-ytho-contain="1"] ytd-watch-grid ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]:not([target-id="engagement-panel-comments-section"]) {
   content-visibility: hidden !important;
+}
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3),
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comments#comments,
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-replies-renderer {
+  content-visibility: visible;
+  contain-intrinsic-block-size: none;
+  contain: none;
+}
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-item-section-renderer {
+  contain: none;
 }
 
 /* 3. Instant Watch Paint (instantWatchPaint) */
@@ -159,6 +187,9 @@ html[data-ytho-instant="1"] ytd-thumbnail img,
 html[data-ytho-instant="1"] yt-thumbnail-view-model img,
 html[data-ytho-instant="1"] yt-core-image,
 html[data-ytho-instant="1"] yt-img-shadow,
+html[data-ytho-instant="1"] yt-avatar-shape img,
+html[data-ytho-instant="1"] yt-decorated-avatar-view-model img,
+html[data-ytho-instant="1"] ytm-shorts-lockup-view-model-v2,
 html[data-ytho-instant="1"] ytd-compact-video-renderer,
 html[data-ytho-instant="1"] yt-lockup-view-model,
 html[data-ytho-instant="1"] ytd-comment-thread-renderer {
@@ -176,7 +207,8 @@ html[data-ytho-notrans="1"] ytd-ghost-grid-renderer .text-shell {
   animation: none !important;
 }
 html[data-ytho-notrans="1"] tp-yt-paper-ripple,
-html[data-ytho-notrans="1"] yt-touch-feedback-shape .yt-spec-touch-feedback-shape__fill {
+html[data-ytho-notrans="1"] yt-touch-feedback-shape .yt-spec-touch-feedback-shape__fill,
+html[data-ytho-notrans="1"] yt-touch-feedback-shape .yt-spec-touch-feedback-shape__stroke {
   display: none !important;
 }
 html[data-ytho-notrans="1"] #shorts-container,
@@ -219,6 +251,10 @@ html[data-ytho-noblur="1"] ytd-feed-filter-chip-bar-renderer #chips-wrapper,
 html[data-ytho-noblur="1"] tp-yt-iron-dropdown,
 html[data-ytho-noblur="1"] ytd-multi-page-menu-renderer,
 html[data-ytho-noblur="1"] yt-sheet-view-model,
+html[data-ytho-noblur="1"] yt-dialog-view-model,
+html[data-ytho-noblur="1"] tp-yt-iron-overlay-backdrop,
+html[data-ytho-noblur="1"] ytd-engagement-panel-title-header-renderer,
+html[data-ytho-noblur="1"] ytd-live-chat-header-renderer,
 html[data-ytho-noblur="1"] ytd-popup-container tp-yt-paper-dialog,
 html[data-ytho-noblur="1"] .ytp-popup,
 html[data-ytho-noblur="1"] .ytp-tooltip,

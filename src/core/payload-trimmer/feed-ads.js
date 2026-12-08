@@ -1,7 +1,7 @@
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 
 export const FEED_AD_SUBSTRING_RE =
-  /adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer/;
+  /adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|cinematicContainerRenderer|serviceTrackingParams/;
 
 const STAGED_GRID_THRESHOLD = 10;
 const STAGED_GRID_INITIAL_COUNT = 8;
@@ -18,7 +18,9 @@ function hasFeedAdKey(obj) {
     obj.primetimePromoRenderer !== undefined ||
     obj.mealbarPromoRenderer !== undefined ||
     obj.compactPromotedVideoRenderer !== undefined ||
-    obj.compactPromotedItemRenderer !== undefined
+    obj.compactPromotedItemRenderer !== undefined ||
+    obj.inFeedAdLayoutRenderer !== undefined ||
+    obj.inlineSurveyRenderer !== undefined
   );
 }
 
@@ -84,8 +86,22 @@ function stripAdsFromRichGrid(richGrid) {
       richGrid.contents = res.list;
       removed += res.removed;
     }
+    let dropEmptyRows = null;
     for (let i = 0; i < richGrid.contents.length; i++) {
-      const shelf = richGrid.contents[i]?.richSectionRenderer?.content?.richShelfRenderer;
+      const entry = richGrid.contents[i];
+      const row = entry?.richGridRow;
+      if (row && Array.isArray(row.contents)) {
+        const rowRes = stripAdsFromArray(row.contents);
+        if (rowRes.removed > 0) {
+          row.contents = rowRes.list;
+          removed += rowRes.removed;
+          if (rowRes.list.length === 0) {
+            if (!dropEmptyRows) dropEmptyRows = richGrid.contents.slice(0, i);
+            continue;
+          }
+        }
+      }
+      const shelf = entry?.richSectionRenderer?.content?.richShelfRenderer;
       if (shelf && Array.isArray(shelf.contents)) {
         const shelfRes = stripAdsFromArray(shelf.contents);
         if (shelfRes.removed > 0) {
@@ -93,7 +109,9 @@ function stripAdsFromRichGrid(richGrid) {
           removed += shelfRes.removed;
         }
       }
+      if (dropEmptyRows) dropEmptyRows.push(entry);
     }
+    if (dropEmptyRows) richGrid.contents = dropEmptyRows;
   }
   return removed;
 }
@@ -163,6 +181,19 @@ export function stripCinematicEffects(data, config) {
   return removed;
 }
 
+export function stripServiceTrackingParams(data, config) {
+  if (
+    config?.silenceTelemetry !== false &&
+    data.responseContext &&
+    Array.isArray(data.responseContext.serviceTrackingParams) &&
+    data.responseContext.serviceTrackingParams.length > 0
+  ) {
+    delete data.responseContext.serviceTrackingParams;
+    return 1;
+  }
+  return 0;
+}
+
 export function stripTopLevelAds(data) {
   let removed = 0;
   for (let i = 0; i < WATCH_NEXT_AD_KEYS.length; i++) {
@@ -210,6 +241,7 @@ export function stripAdsFromFeedData(data, config, stageGrid) {
 
   trimmedItems += stripTopLevelAds(data);
   trimmedItems += stripCinematicEffects(data, config);
+  trimmedItems += stripServiceTrackingParams(data, config);
 
   if (Array.isArray(data.onResponseReceivedActions)) {
     const res = stripPromoActions(data.onResponseReceivedActions);

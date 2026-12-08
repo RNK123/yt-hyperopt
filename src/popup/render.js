@@ -115,6 +115,46 @@ function renderTechnicalStats(s) {
   statsBox.textContent = nextText;
 }
 
+function formatMsVal(stat, field) {
+  if (!stat || typeof stat[field] !== 'number') return '—';
+  return `${stat[field]}ms`;
+}
+
+function renderTelemetryReport(report) {
+  if (!diagBox) return;
+  lastDiagReport = report || null;
+  if (!report || typeof report !== 'object') {
+    const emptyMsg = 'Télémétrie auto : aucune donnée collectée.';
+    if (lastDiagBoxText !== emptyMsg) {
+      lastDiagBoxText = emptyMsg;
+      diagBox.textContent = emptyMsg;
+    }
+    return;
+  }
+
+  const tm = report.timings || {};
+  const res = report.resources || {};
+  const tot = report.totals || {};
+  const hit = report.prefetchHitRates || {};
+  const watchPlay = tm.spaNavToWatchPlayingMs;
+  const navFinish = tm.spaNavToFinishMs;
+  const peakHeap = res.peakJsHeapMB !== null && res.peakJsHeapMB !== undefined ? `${res.peakJsHeapMB} Mo` : '—';
+  const peakDom = res.peakDomNodes > 0 ? String(res.peakDomNodes) : '—';
+  const hitPct = hit.overallPct !== null && hit.overallPct !== undefined ? `${hit.overallPct}%` : '—';
+  const evCount = Array.isArray(report.recentEvents) ? report.recentEvents.length : 0;
+
+  const nextText = [
+    `Télémétrie auto (${report.daysTracked || 0}j | ${report.sessions || 0} sess. | v${report.extensionVersion || '?'})`,
+    `Watch SPA: p50 ${formatMsVal(watchPlay, 'p50Ms')} / p95 ${formatMsVal(watchPlay, 'p95Ms')} | Nav: ${formatMsVal(navFinish, 'p50Ms')}`,
+    `Prefetch hit: ${hitPct} | Pic RAM: ${peakHeap} | Pic DOM: ${peakDom}`,
+    `LongTasks: ${tot.longTasks || 0} (max ${res.maxLongTaskMs || 0}ms) | Recov: ${tot.playerShieldRecoveries || 0} | Evts: ${evCount}`,
+  ].join('\n');
+
+  if (nextText === lastDiagBoxText) return;
+  lastDiagBoxText = nextText;
+  diagBox.textContent = nextText;
+}
+
 function syncSliderControl(key, inputEl, valEl) {
   if (dirtySliders.has(key)) return;
   const raw = currentConfig[key];

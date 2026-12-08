@@ -61,7 +61,7 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.equal(ffManifest.version, '9.9.1');
   assert.equal(ffManifest.content_scripts[0].world, 'MAIN');
   assert.equal(ffManifest.content_scripts[0].all_frames, false);
-  assert.deepEqual(ffManifest.background, { scripts: ['config-shared.js', 'background.js'] });
+  assert.deepEqual(ffManifest.background, { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] });
 
   assert.equal(crManifest.manifest_version, 3);
   assert.equal(crManifest.version, '9.9.1');

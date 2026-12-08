@@ -113,8 +113,11 @@ function selectTab(targetTab, shouldFocus) {
   setClass(panelEssential, 'hidden', !isEssential);
   setClass(panelAdvanced, 'hidden', isEssential);
 
-  if (!isEssential && hasLiveSnapshot && lastStats) {
-    renderTechnicalStats(lastStats);
+  if (!isEssential) {
+    if (hasLiveSnapshot && lastStats) {
+      renderTechnicalStats(lastStats);
+    }
+    refreshTelemetryReport().catch(() => {});
   }
 
   if (shouldFocus) {
@@ -346,6 +349,66 @@ if (btnReload) {
     await sendToTab('HARD_RELOAD_KEEP_TIME');
     if (typeof window !== 'undefined' && typeof window.close === 'function') {
       window.close();
+    }
+  });
+}
+
+async function refreshTelemetryReport(flushActiveTab = false) {
+  if (!ext?.runtime?.sendMessage) return null;
+  try {
+    if (flushActiveTab && activeTabId !== null) {
+      await sendToTab('FLUSH_TELEMETRY');
+    }
+    const res = await ext.runtime.sendMessage({ type: 'TELEMETRY_GET_REPORT' });
+    const report = res && res.ok ? res.report : null;
+    renderTelemetryReport(report);
+    return report;
+  } catch {
+    return null;
+  }
+}
+
+async function copyTextToClipboard(text) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fallback below
+  }
+  return false;
+}
+
+if (statsDetails) {
+  statsDetails.addEventListener('toggle', () => {
+    if (statsDetails.open) {
+      refreshTelemetryReport(true).catch(() => {});
+    }
+  });
+}
+
+if (btnCopyDiag) {
+  btnCopyDiag.addEventListener('click', async () => {
+    const report = (await refreshTelemetryReport(true)) || lastDiagReport;
+    if (!report) {
+      showTemporaryFeedback(btnCopyDiag, btnCopyDiagDefaultLabel, 'Aucune donnée', 1400);
+      return;
+    }
+    const ok = await copyTextToClipboard(JSON.stringify(report, null, 2));
+    showTemporaryFeedback(btnCopyDiag, btnCopyDiagDefaultLabel, ok ? 'Copié ✓' : 'Erreur copie', 1500);
+  });
+}
+
+if (btnResetDiag) {
+  btnResetDiag.addEventListener('click', async () => {
+    if (!ext?.runtime?.sendMessage) return;
+    try {
+      const res = await ext.runtime.sendMessage({ type: 'TELEMETRY_RESET' });
+      renderTelemetryReport(res && res.ok ? res.report : null);
+      showTemporaryFeedback(btnResetDiag, btnResetDiagDefaultLabel, 'Vidé ✓', 1400);
+    } catch {
+      showTemporaryFeedback(btnResetDiag, btnResetDiagDefaultLabel, 'Erreur', 1400);
     }
   });
 }

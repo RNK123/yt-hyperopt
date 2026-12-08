@@ -59,6 +59,7 @@ const CORE_FILES = [
   'src/core/sponsorblock.js',
   'src/core/flashbang-defender.js',
   'src/core/spa-heap-guard.js',
+  'src/core/telemetry-collector.js',
   'src/core/bootstrap.js',
 ];
 
@@ -486,8 +487,10 @@ function mangleIifeTokens(tokens) {
   const allIdents = new Set();
   const declared = new Set();
   const blacklisted = new Set(RESERVED_GLOBALS);
-  const varPositions = new Uint8Array(n); // 1 = safe variable/decl token position
+  const varPositions = new Uint8Array(n); // 1 = var/decl position, 2 = shorthand { name } position
   const refCounts = new Map();
+  const shorthandCounts = new Map();
+  const usedVarIdents = new Set();
   let inClassHeader = false;
   let lastClosedParenKind = null;
 
@@ -625,10 +628,14 @@ function mangleIifeTokens(tokens) {
     // 2. Labels: break/continue label or label: in block
     if (prev && prev.type === 'ident' && (prev.value === 'break' || prev.value === 'continue')) {
       blacklisted.add(name);
+      usedVarIdents.add(name);
       continue;
     }
     if (next && next.type === 'punct' && next.value === ':' && top.ternaryDepth === 0) {
-      if (top.kind === 'block') blacklisted.add(name);
+      if (top.kind === 'block') {
+        blacklisted.add(name);
+        usedVarIdents.add(name);
+      }
       // In 'obj', `name:` is an object literal property key -> do not rename
       continue;
     }
@@ -657,6 +664,8 @@ function mangleIifeTokens(tokens) {
       continue;
     }
 
+    usedVarIdents.add(name);
+
     // 4. Shorthand object property OR object destructuring key: { name } / { name, ... } / { name = ... }
     if (
       top.kind === 'obj' &&
@@ -667,7 +676,8 @@ function mangleIifeTokens(tokens) {
       next.type === 'punct' &&
       (next.value === ',' || next.value === '}' || next.value === '=')
     ) {
-      blacklisted.add(name);
+      varPositions[k] = 2;
+      shorthandCounts.set(name, (shorthandCounts.get(name) || 0) + 1);
       continue;
     }
 
@@ -713,31 +723,38 @@ function mangleIifeTokens(tokens) {
     }
   }
 
-  // Rank eligible declared names by total bytes saved
+  // Rank eligible declared names by net bytes saved (accounting for shorthand expansion cost)
   const candidates = [];
   for (const name of declared) {
-    if (name.length <= 2 || blacklisted.has(name)) continue;
+    if (name.length <= 2 || blacklisted.has(name) || RESERVED_GLOBALS.has(name)) continue;
     const count = refCounts.get(name) || 0;
-    if (count === 0) continue;
-    candidates.push({ name, saved: (name.length - 1) * count });
+    const shCount = shorthandCounts.get(name) || 0;
+    const estSaved = (name.length - 2) * count - 3 * shCount;
+    if (count === 0 || estSaved <= 0) continue;
+    candidates.push({ name, count, shCount, saved: estSaved });
   }
   candidates.sort((a, b) => b.saved - a.saved);
 
-  const reserved = new Set([...RESERVED_GLOBALS, ...allIdents]);
+  const reserved = new Set([...RESERVED_GLOBALS, ...usedVarIdents]);
   const nextShort = createNameGenerator(reserved);
   const renameMap = new Map();
   for (let c = 0; c < candidates.length; c++) {
-    const orig = candidates[c].name;
+    const { name: orig, count, shCount } = candidates[c];
     const short = nextShort();
-    if (short.length < orig.length) {
+    const netSaved = (orig.length - short.length) * count - (short.length + 1) * shCount;
+    if (short.length < orig.length && netSaved > 0) {
       renameMap.set(orig, short);
     }
   }
 
   for (let k = 0; k < n; k++) {
-    if (varPositions[k]) {
+    const pos = varPositions[k];
+    if (pos === 1) {
       const mapped = renameMap.get(tokens[k].value);
       if (mapped) tokens[k].value = mapped;
+    } else if (pos === 2) {
+      const mapped = renameMap.get(tokens[k].value);
+      if (mapped) tokens[k].value = `${tokens[k].value}:${mapped}`;
     }
   }
   return tokens;
@@ -750,11 +767,33 @@ function emitMinifiedTokens(tokens) {
 
   for (let k = 0; k < tokens.length; k++) {
     const tok = tokens[k];
+    const next = k + 1 < tokens.length ? tokens[k + 1] : null;
     // Drop redundant `;` immediately before `}`
-    if (tok.type === 'punct' && tok.value === ';' && k + 1 < tokens.length && tokens[k + 1].type === 'punct' && tokens[k + 1].value === '}') {
+    if (tok.type === 'punct' && tok.value === ';' && next && next.type === 'punct' && next.value === '}') {
       continue;
     }
-    const val = tok.value;
+    // Drop trailing `,` before `}`, `]`, `)` (preserving array holes like `[1,,]`)
+    if (
+      tok.type === 'punct' &&
+      tok.value === ',' &&
+      next &&
+      next.type === 'punct' &&
+      (next.value === '}' || next.value === ']' || next.value === ')') &&
+      lastTok &&
+      !(lastTok.type === 'punct' && (lastTok.value === ',' || lastTok.value === '['))
+    ) {
+      continue;
+    }
+    let val = tok.value;
+    // Fold boolean literals `true` -> `!0`, `false` -> `!1` in value positions
+    if (
+      tok.type === 'ident' &&
+      (val === 'true' || val === 'false') &&
+      !(lastTok && lastTok.type === 'punct' && (lastTok.value === '.' || lastTok.value === '?.')) &&
+      !(next && next.type === 'punct' && (next.value === ':' || next.value === '.' || next.value === '?.' || next.value === '[' || next.value === '**'))
+    ) {
+      val = val === 'true' ? '!0' : '!1';
+    }
     const firstChar = val[0];
 
     if (out.length > 0 && lastTok) {
@@ -959,7 +998,7 @@ const contentCssBody = minifyCss(fs.readFileSync(path.join(EXT_SRC, 'content.css
 const popupCssBody = minifyCss(readPopupCssSource(ROOT));
 const dnrJsonBody = `${JSON.stringify(dnrRules)}\n`;
 const minifiedExtScripts = {};
-for (const name of ['bridge.js', 'background.js', 'live-chat.js']) {
+for (const name of ['bridge.js', 'telemetry-store.js', 'background.js', 'live-chat.js']) {
   const raw = stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8'));
   minifiedExtScripts[name] = minifyJs(raw);
 }
@@ -968,7 +1007,7 @@ minifiedExtScripts['popup.js'] = minifyJs(`(() => {\n${stripBuildBlocks(readPopu
 // 1. Firefox MV3 Extension
 const firefoxManifest = {
   ...manifestPkg,
-  background: { scripts: ['config-shared.js', 'background.js'] },
+  background: { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] },
 };
 const { corePath: ffCorePath, configSharedPath: ffConfigSharedPath, contentCssPath: ffCssPath } = writeExtensionTarget(
   FIREFOX_DIST,
@@ -1001,7 +1040,7 @@ const { corePath: crCorePath } = writeExtensionTarget(
 
 // Syntax check all generated JS files
 for (const dir of [FIREFOX_DIST, CHROMIUM_DIST]) {
-  for (const name of ['core.js', 'config-shared.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
+  for (const name of ['core.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
     execFileSync(process.execPath, ['--check', path.join(dir, name)], { stdio: 'inherit' });
   }
 }

@@ -14,6 +14,7 @@ import {
   extractBrowseTargetFromAnchor,
   extractBrowseTargetFromInteractive,
   extractShortsId,
+  extractShortsParamsFromAnchor,
   extractWatchTarget,
 } from './extractors.js';
 import {
@@ -110,7 +111,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
       }
       const shortsId = extractShortsId(anchor.href, origin);
       if (shortsId && config.warpWatchPrefetch) {
-        pf.shorts(shortsId);
+        pf.shorts(shortsId, extractShortsParamsFromAnchor(anchor));
         return true;
       }
       const browseTarget = extractBrowseTargetFromAnchor(anchor, origin);
@@ -336,9 +337,10 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
 
           const shortsId = extractShortsId(anchor.href, win.location?.origin);
           if (shortsId && config.warpWatchPrefetch) {
+            const shortsParams = extractShortsParamsFromAnchor(anchor);
             hoverTimer = natives.setTimeout(() => {
               hoverTimer = null;
-              pf.shorts(shortsId);
+              pf.shorts(shortsId, shortsParams);
             }, 50);
             return;
           }
@@ -431,7 +433,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
               boost.boost(2500);
               boost.wrapYt();
               if (config.warpWatchPrefetch) {
-                pf.shorts(shortsId);
+                pf.shorts(shortsId, extractShortsParamsFromAnchor(anchor));
               }
             } else {
               const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);

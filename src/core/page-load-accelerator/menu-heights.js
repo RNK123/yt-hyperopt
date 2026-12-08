@@ -24,7 +24,8 @@ function getElementHeight(el) {
 export function createMenuHeightManager(ctx) {
   const { win, doc, config, stats, natives } = ctx;
   const pendingMenuHeights = new Map();
-  const appliedMenuHeights = new Set();
+  const appliedMenuHeights = new Map();
+  let lastRestoredSessionSig = null;
   let menuMeasureTimer = null;
 
   function getMenuHeightSessionKey(styleKey) {
@@ -60,7 +61,8 @@ export function createMenuHeightManager(ctx) {
     const h = clampMenuHeight(heightPx);
     if (!cssVar || !h) return;
     if (!config.enabled || !config.cleanMenus) return;
-    appliedMenuHeights.add(styleKey);
+    if (appliedMenuHeights.get(styleKey) === h && doc?.documentElement?.style) return;
+    appliedMenuHeights.set(styleKey, h);
     const rootStyle = doc?.documentElement?.style;
     if (rootStyle && typeof rootStyle.setProperty === 'function') {
       try {
@@ -79,6 +81,7 @@ export function createMenuHeightManager(ctx) {
   function clearMenuHeightVars() {
     pendingMenuHeights.clear();
     appliedMenuHeights.clear();
+    lastRestoredSessionSig = null;
     if (menuMeasureTimer !== null) {
       natives.clearTimeout?.(menuMeasureTimer);
       menuMeasureTimer = null;
@@ -132,10 +135,15 @@ export function createMenuHeightManager(ctx) {
 
   function restoreMenuHeightVars() {
     if (!config.enabled || !config.cleanMenus) return;
-    const storedMap = readLocalMenuHeightMap();
+    const acctSKey = getMenuHeightSessionKey('account');
+    const sysSKey = getMenuHeightSessionKey('system');
+    const sig = `${acctSKey || ''}|${sysSKey || ''}|${doc?.documentElement ? 1 : 0}`;
+    if (sig === lastRestoredSessionSig && appliedMenuHeights.size > 0) return;
+    lastRestoredSessionSig = sig;
+    let storedMap = undefined;
     for (const styleKey of ['account', 'system']) {
       let h = null;
-      const sKey = getMenuHeightSessionKey(styleKey);
+      const sKey = styleKey === 'account' ? acctSKey : sysSKey;
       if (sKey && win.sessionStorage) {
         try {
           h = clampMenuHeight(win.sessionStorage.getItem(sKey));
@@ -143,8 +151,9 @@ export function createMenuHeightManager(ctx) {
           // Ignore
         }
       }
-      if (!h && storedMap) {
-        h = clampMenuHeight(storedMap[styleKey]);
+      if (!h) {
+        if (storedMap === undefined) storedMap = readLocalMenuHeightMap();
+        if (storedMap) h = clampMenuHeight(storedMap[styleKey]);
       }
       if (h) applyMenuHeightVar(styleKey, h);
     }

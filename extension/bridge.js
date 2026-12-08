@@ -69,6 +69,18 @@
     });
   });
 
+  window.addEventListener('yt-hyperopt:telemetry-flush', (ev) => {
+    const batch = parseDetail(ev?.detail);
+    if (!batch || typeof batch !== 'object') return;
+    if (!ext?.runtime?.sendMessage) return;
+    Promise.resolve(
+      ext.runtime.sendMessage({
+        type: 'TELEMETRY_INGEST',
+        payload: batch,
+      })
+    ).catch(() => {});
+  });
+
   window.addEventListener('yt-hyperopt:sb-req', (ev) => {
     const req = parseDetail(ev?.detail);
     if (!req || !req.id || !req.videoId) return;
@@ -107,17 +119,24 @@
   function sendToMain(type, payload) {
     return new Promise((resolve) => {
       const id = `b_${nextId++}`;
-      const timer = setTimeout(() => {
-        pending.delete(id);
-        resolve(null);
-      }, 1500);
+      let timer = null;
 
       pending.set(id, (res) => {
-        clearTimeout(timer);
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
         resolve(res);
       });
 
       emitEvent('yt-hyperopt:cmd', { id, type, payload });
+      if (pending.has(id)) {
+        timer = setTimeout(() => {
+          timer = null;
+          pending.delete(id);
+          resolve(null);
+        }, 1500);
+      }
     });
   }
 

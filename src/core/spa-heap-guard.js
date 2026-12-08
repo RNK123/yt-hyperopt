@@ -58,8 +58,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       return true;
     }
     if (config.domNodeResetThreshold > 0) {
+      const now = Date.now();
       if (cachedDomAt === 0) {
         sampleDomCount();
+      } else if (now - cachedDomAt > 30000 && typeof natives.requestIdleCallback === 'function') {
+        cachedDomAt = now;
+        natives.requestIdleCallback(sampleDomCount, { timeout: 1000 });
       }
       if (cachedDomCount >= config.domNodeResetThreshold) return true;
     }

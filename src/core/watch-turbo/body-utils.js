@@ -289,7 +289,6 @@ export function isFastClickEligible(win, config, ev, anchor) {
   const p = url.pathname;
   return (
     p === '/watch' ||
-    p.startsWith('/shorts/') ||
     p === '/' ||
     p.startsWith('/feed/') ||
     p.startsWith('/channel/') ||

@@ -1,0 +1,247 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+import { createStats } from '../src/core/stats.js';
+import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+
+function createMockEnv({ isSubFrame = false, pathname = '/watch', hidden = false } = {}) {
+  let perfNow = 100;
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const dispatched = [];
+  const intervals = [];
+
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+    }
+  }
+
+  const doc = {
+    hidden,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    getElementsByTagName() {
+      return { length: 1450 };
+    },
+  };
+
+  const win = {
+    document: doc,
+    location: { pathname },
+    CustomEvent: FakeCustomEvent,
+    performance: {
+      now: () => perfNow,
+      memory: { usedJSHeapSize: 128 * 1048576 },
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+    },
+  };
+  win.top = isSubFrame ? {} : win;
+
+  const stats = createStats();
+  const natives = {
+    setInterval(fn, ms) {
+      const id = intervals.length + 1;
+      intervals.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearInterval(id) {
+      const entry = intervals.find((x) => x.id === id);
+      if (entry) entry.cleared = true;
+    },
+    requestIdleCallback: null,
+    cancelIdleCallback: null,
+  };
+
+  const emitWin = (type, ev = {}) => {
+    for (const fn of winListeners.get(type) || []) fn(ev);
+  };
+  const emitDoc = (type, ev = {}) => {
+    for (const fn of docListeners.get(type) || []) fn(ev);
+  };
+
+  return {
+    ctx: { win, doc, stats, natives },
+    win,
+    doc,
+    stats,
+    dispatched,
+    intervals,
+    emitWin,
+    emitDoc,
+    setNow(ms) {
+      perfNow = ms;
+    },
+  };
+}
+
+function loadTelemetryStoreModule() {
+  const code = fs.readFileSync(path.join(ROOT, 'extension', 'telemetry-store.js'), 'utf8');
+  const sandbox = {
+    globalThis: {},
+    navigator: { userAgent: 'Mozilla/5.0 Gecko/20100101 Firefox/140.0' },
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Promise,
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(code, sandbox);
+  return sandbox.__YTHO_TELEMETRY_STORE__;
+}
+
+test('installTelemetryCollector skips subframes cleanly', () => {
+  const env = createMockEnv({ isSubFrame: true });
+  const handle = installTelemetryCollector(env.ctx);
+  assert.equal(handle.flush(), false);
+  assert.equal(handle.getSessionMetrics(), null);
+  assert.equal(env.intervals.length, 0);
+});
+
+test('installTelemetryCollector measures cold load, SPA navs, deltas without double counting, and flushes on hide', () => {
+  const env = createMockEnv({ pathname: '/watch' });
+  const handle = installTelemetryCollector(env.ctx);
+
+  // Cold load playing at t=420ms
+  env.setNow(420);
+  env.emitDoc('playing', { target: { tagName: 'VIDEO' } });
+
+  // SPA navigation to another watch video
+  env.setNow(1000);
+  env.emitWin('yt-navigate-start');
+  env.setNow(1180);
+  env.emitWin('yt-navigate-finish');
+  env.setNow(1340);
+  env.emitDoc('playing', { target: { tagName: 'VIDEO' } });
+
+  // Mutate stats
+  env.stats.spaNavCount += 1;
+  env.stats.getWatchPrefetched += 4;
+  env.stats.getWatchHits += 3;
+  env.stats.playerShieldRecoveries += 1;
+
+  // Trigger visibilitychange -> hidden (auto flush)
+  env.doc.hidden = true;
+  env.emitDoc('visibilitychange');
+
+  assert.equal(env.dispatched.length, 1);
+  assert.equal(env.dispatched[0].type, 'yt-hyperopt:telemetry-flush');
+  const batch1 = JSON.parse(env.dispatched[0].detail);
+  assert.equal(batch1.newSession, true);
+  assert.deepEqual(batch1.timings.coldLoadToPlayingMs, [420]);
+  assert.deepEqual(batch1.timings.spaNavToFinishMs, [180]);
+  assert.deepEqual(batch1.timings.spaNavToWatchPlayingMs, [340]);
+  assert.equal(batch1.deltas.getWatchHits, 3);
+  assert.equal(batch1.deltas.playerShieldRecoveries, 1);
+  assert.equal(batch1.resources.jsHeapMB, 128);
+  assert.equal(batch1.resources.domNodes, 1450);
+  assert.ok(batch1.events.some((e) => e.mod === 'player-shield' && e.code === 'recovery'));
+
+  // Second flush with no new changes should be a no-op
+  assert.equal(handle.flush(), false);
+
+  // Increment only getWatchHits by 2 -> delta must be 2, not 5
+  env.stats.getWatchHits += 2;
+  assert.equal(handle.flush(), true);
+  const batch2 = JSON.parse(env.dispatched[1].detail);
+  assert.equal(batch2.newSession, false);
+  assert.equal(batch2.deltas.getWatchHits, 2);
+  assert.equal(batch2.deltas.playerShieldRecoveries, undefined);
+
+  handle.destroy();
+  assert.equal(env.intervals[0].cleared, true);
+});
+
+test('telemetry-store aggregates batches, computes percentiles/hit-rates, prunes 14-day window, and resets', async () => {
+  const mod = loadTelemetryStoreModule();
+  const backing = {};
+  const ext = {
+    runtime: {
+      getManifest: () => ({ version: '9.9.1' }),
+    },
+    storage: {
+      local: {
+        async get(key) {
+          return { [key]: backing[key] };
+        },
+        async set(obj) {
+          Object.assign(backing, obj);
+        },
+      },
+    },
+  };
+
+  const store = mod.createTelemetryStore(ext);
+
+  // Ingest 16 distinct days to verify 14-day rolling pruning
+  const baseDayMs = Date.UTC(2026, 11, 1, 12, 0, 0);
+  for (let d = 0; d < 16; d += 1) {
+    await store.ingest({
+      ts: baseDayMs + d * 86_400_000,
+      newSession: true,
+      deltas: {
+        spaNavCount: 2,
+        getWatchPrefetched: 10,
+        getWatchHits: 8,
+        playerShieldRecoveries: d === 15 ? 1 : 0,
+      },
+      timings: {
+        spaNavToWatchPlayingMs: [200 + d * 10],
+      },
+      resources: {
+        jsHeapMB: 100 + d * 5,
+        domNodes: 2000 + d * 100,
+        longTasks: 1,
+        maxLongTaskMs: 60 + d * 2,
+      },
+      events: [{ ts: baseDayMs + d * 86_400_000, mod: 'test', code: `e_${d}`, msg: 'ok' }],
+    });
+  }
+
+  const report = await store.getReport();
+  assert.equal(report.extensionVersion, '9.9.1');
+  assert.equal(report.browser, 'firefox');
+  assert.equal(report.sessions, 16);
+  assert.equal(report.daysTracked, 14);
+  assert.equal(Object.keys(report.daily).length, 14);
+  assert.equal(report.prefetchHitRates.getWatchPct, 80);
+  assert.equal(report.prefetchHitRates.overallPct, 80);
+  assert.equal(report.resources.peakJsHeapMB, 175);
+  assert.equal(report.resources.peakDomNodes, 3500);
+  assert.equal(report.resources.maxLongTaskMs, 90);
+  assert.equal(report.totals.longTasks, 16);
+  assert.equal(report.timings.spaNavToWatchPlayingMs.count, 16);
+  assert.equal(report.timings.spaNavToWatchPlayingMs.minMs, 200);
+  assert.equal(report.timings.spaNavToWatchPlayingMs.maxMs, 350);
+  assert.equal(report.recentEvents.length, 16);
+
+  // Reset clears everything cleanly
+  const cleared = await store.reset();
+  assert.equal(cleared.sessions, 0);
+  assert.equal(cleared.daysTracked, 0);
+  assert.equal(cleared.timings.spaNavToWatchPlayingMs, null);
+  assert.equal(cleared.recentEvents.length, 0);
+});

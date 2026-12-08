@@ -515,13 +515,16 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     rt.gwF.set(key, entry);
   }
 
-  function prefetchShorts(videoId) {
+  function prefetchShorts(videoId, params = null) {
     if (!config.enabled || !config.warpWatchPrefetch || !videoId) return;
     if (!rt.canStart(3)) return;
     if (videoId === extractCurrentVideoId(win.location?.href)) return;
 
-    if (getFreshCache(rt.shC, videoId)) return;
-    if (rt.shF.has(videoId)) return;
+    const cleanParams = typeof params === 'string' && params ? params : null;
+    const cached = getFreshCache(rt.shC, videoId);
+    if (cached && cached.params === cleanParams) return;
+    const existingFlight = rt.shF.get(videoId);
+    if (existingFlight && existingFlight.params === cleanParams) return;
 
     const url = rt.cap.reelItemWatchUrl || rt.apiUrl('reel/reel_item_watch');
     if (!url) return;
@@ -531,15 +534,17 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     const headers = rt.authHdr();
     // Desktop YouTube sets disablePlayerResponse=true (metadata/overlay only, smaller & faster)
     const disablePlayerResponse = !rt.isMob();
-    const body = JSON.stringify({
+    const payload = {
       context,
       playerRequest: { videoId },
       disablePlayerResponse,
-    });
+    };
+    if (cleanParams) payload.params = cleanParams;
+    const body = JSON.stringify(payload);
     const startGen = rt.wGen;
     rt.actPf += 1;
 
-    const entry = { promise: null, disablePlayerResponse };
+    const entry = { promise: null, disablePlayerResponse, params: cleanParams };
     const p = rt.nf
       .call(win, url, {
         method: 'POST',
@@ -559,6 +564,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
           const rec = makeTextRecord(res, bodyText, 60_000, {
             googlevideoOrigin,
             disablePlayerResponse,
+            params: cleanParams,
           });
           setBounded(rt.shC, videoId, rec, 6);
           stats.getWatchPrefetched += 1;

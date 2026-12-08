@@ -15,6 +15,7 @@ import { installMemoryReclaimer } from './memory-reclaimer.js';
 import { installSponsorBlock } from './sponsorblock.js';
 import { installFlashbangDefender } from './flashbang-defender.js';
 import { installSpaHeapGuard } from './spa-heap-guard.js';
+import { installTelemetryCollector } from './telemetry-collector.js';
 
 const YTCFG_KEYS = new Set([
   'enabled',
@@ -103,8 +104,8 @@ export function bootHyperOpt(win = globalThis) {
           const fn = domReadyQueue.shift();
           try {
             fn();
-          } catch {
-            // Isolate deferred phase-2 init errors
+          } catch (err) {
+            ctx.recordDiagEvent?.('bootstrap', 'dom_ready_err', String(err?.message || err));
           }
         }
       },
@@ -130,6 +131,7 @@ export function bootHyperOpt(win = globalThis) {
     onXhrSend: null,
     onXhrHeader: null,
     isWatchNavActive: null,
+    recordDiagEvent: null,
   };
 
   const timerHandle = installTimerScheduler(ctx);
@@ -145,8 +147,11 @@ export function bootHyperOpt(win = globalThis) {
   let spaHandle = null;
   let sbHandle = null;
   let fbHandle = null;
+  let telemetryCollectorHandle = null;
 
   if (!isSubFrame) {
+    telemetryCollectorHandle = installTelemetryCollector(ctx);
+    ctx.recordDiagEvent = (mod, code, msg) => telemetryCollectorHandle.recordEvent(mod, code, msg);
     ytcfgHandle = installYtcfgPatcher(ctx);
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
@@ -275,6 +280,9 @@ export function bootHyperOpt(win = globalThis) {
     isResetArmed() {
       return spaHandle ? spaHandle.isResetArmed() : false;
     },
+    getTelemetrySession() {
+      return telemetryCollectorHandle ? telemetryCollectorHandle.getSessionMetrics() : null;
+    },
   };
 
   ctx.onConfigChange = (partial) => applyConfigUpdate(partial, { fromBridge: false });
@@ -305,6 +313,8 @@ export function bootHyperOpt(win = globalThis) {
     } else if (req.type === 'HARD_RELOAD_KEEP_TIME') {
       api.hardReloadPreservingTime();
       result = { ok: true };
+    } else if (req.type === 'FLUSH_TELEMETRY') {
+      result = { flushed: Boolean(telemetryCollectorHandle?.flush?.()) };
     }
 
     win.dispatchEvent(

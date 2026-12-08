@@ -489,6 +489,7 @@ export function installWatchTurbo(ctx) {
 
   onSharedEvent(win, 'yt-navigate-finish', (ev) => {
     rt.pendNav = null;
+    rt.navS = null;
     interactions?.armGuard();
     if (win.location?.pathname === '/watch') {
       boost.boost(2500);

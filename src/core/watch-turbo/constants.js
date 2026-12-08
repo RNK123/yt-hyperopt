@@ -26,7 +26,7 @@ export const BROWSE_STATIC_MAP = new Map([
 // FEdownloads / FEsmart_downloads are served 100% locally via xIx.shouldPreferLocalResponse (mainapp_app.js)
 export const LOCAL_ONLY_BROWSE_IDS = new Set(['FEdownloads', 'FEsmart_downloads']);
 export const FASTCLICK_BLOCK_SELECTOR =
-  'button, [role="button"], [role="menu"], [role="menuitem"], input, textarea, select, tp-yt-paper-dialog, ytd-popup-container, #menu, #action-menu, #reorder, .ytp-chrome-bottom, .ytp-popup';
+  'button, [role="button"], [role="menu"], [role="menuitem"], input, textarea, select, tp-yt-paper-dialog, ytd-popup-container, #menu, #action-menu, #reorder, .ytp-chrome-bottom, .ytp-popup, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, .yt-core-attributed-string__link';
 export const SEARCH_FORM_SELECTOR = 'yt-searchbox form, ytd-searchbox form, form[action="/results"]';
 
 export const SAFE_HEADERS = new Set([

@@ -97,12 +97,16 @@ export function installFlashbangDefender(ctx) {
         root.setAttribute?.('data-ytho-fb', '1');
         const bright = (brightPct / 100).toFixed(2);
         const contrast = (contrastPct / 100).toFixed(2);
+        const filterVal =
+          contrastPct === 100 ? `brightness(${bright})` : `brightness(${bright}) contrast(${contrast})`;
         if (root.style && typeof root.style.setProperty === 'function') {
           root.style.setProperty('--ytho-fb-bright', bright);
           root.style.setProperty('--ytho-fb-contrast', contrast);
+          root.style.setProperty('--ytho-fb-filter', filterVal);
         } else if (root.style) {
           root.style['--ytho-fb-bright'] = bright;
           root.style['--ytho-fb-contrast'] = contrast;
+          root.style['--ytho-fb-filter'] = filterVal;
         }
       } else {
         root.removeAttribute?.('data-ytho-fb');
@@ -151,7 +155,33 @@ export function installFlashbangDefender(ctx) {
     popoverControls.contrastCtrl.lbl.textContent = `Contraste: ${contrast}%`;
   }
 
+  let popoverDismissBound = false;
+  const onPopoverPointerDown = (e) => {
+    if (!popoverEl) return;
+    const t = e.target;
+    if (popoverEl.contains?.(t) || btnEl?.contains?.(t)) return;
+    closePopover();
+  };
+  const onPopoverKeyDown = (e) => {
+    if (popoverEl && e.key === 'Escape') closePopover();
+  };
+
+  function bindPopoverDismiss() {
+    if (popoverDismissBound) return;
+    popoverDismissBound = true;
+    doc.addEventListener?.('pointerdown', onPopoverPointerDown, { passive: true });
+    win.addEventListener?.('keydown', onPopoverKeyDown, { passive: true });
+  }
+
+  function unbindPopoverDismiss() {
+    if (!popoverDismissBound) return;
+    popoverDismissBound = false;
+    doc.removeEventListener?.('pointerdown', onPopoverPointerDown);
+    win.removeEventListener?.('keydown', onPopoverKeyDown);
+  }
+
   function closePopover() {
+    unbindPopoverDismiss();
     try {
       flushSliderSave();
     } finally {
@@ -265,6 +295,7 @@ export function installFlashbangDefender(ctx) {
     player.appendChild(pop);
     popoverEl = pop;
     popoverControls = { brightCtrl, contrastCtrl };
+    bindPopoverDismiss();
   }
 
   function ensurePlayerButton() {
@@ -380,9 +411,9 @@ export function installFlashbangDefender(ctx) {
       natives.clearTimeout(retryTimer);
       retryTimer = null;
     }
-    if (ensurePlayerButton() || attempt >= 12) return;
     const pathname = win.location?.pathname;
     if (pathname && pathname !== '/watch' && !pathname.startsWith('/live/')) return;
+    if (ensurePlayerButton() || attempt >= 12) return;
     retryTimer = natives.setTimeout(() => {
       retryTimer = null;
       mountButtonWithRetry(attempt + 1);
@@ -457,6 +488,13 @@ export function installFlashbangDefender(ctx) {
   onSharedEvent(win, 'yt-navigate-start', () => {
     clearFsRefreshTimers();
     closePopover();
+    if (btnEl && btnEl.isConnected === false) {
+      btnEl = null;
+      svgEl = null;
+      slashEl = null;
+      underlineEl = null;
+      lastBtnStateKey = -1;
+    }
   }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', syncAndMount, { passive: true });
   onSharedEvent(win, 'yt-page-data-updated', () => mountButtonWithRetry(0), { passive: true });
@@ -466,15 +504,6 @@ export function installFlashbangDefender(ctx) {
     if (deferredUiInstalled) return;
     deferredUiInstalled = true;
     syncAndMount();
-    doc.addEventListener?.('pointerdown', (e) => {
-      if (!popoverEl) return;
-      const t = e.target;
-      if (popoverEl.contains?.(t) || btnEl?.contains?.(t)) return;
-      closePopover();
-    }, { passive: true });
-    win.addEventListener?.('keydown', (e) => {
-      if (popoverEl && e.key === 'Escape') closePopover();
-    }, { passive: true });
   }
 
   runWhenDomReady(ctx, installDeferredUi);

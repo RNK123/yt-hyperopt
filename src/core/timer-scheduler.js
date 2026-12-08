@@ -239,13 +239,15 @@ export function installTimerScheduler(ctx) {
     );
   }
 
-  function startIntervalEntry(entry) {
+  function startIntervalEntry(entry, deferTickerSync = false) {
     if (isBucketEligible(entry)) {
       entry.bucketed = true;
       entry.nativeId = null;
       entry.nextRun = Date.now() + effectiveIntervalDelay(entry);
-      ensureMasterTicker();
-      updateBucketedCount();
+      if (!deferTickerSync) {
+        ensureMasterTicker();
+        updateBucketedCount();
+      }
       return;
     }
 
@@ -285,16 +287,18 @@ export function installTimerScheduler(ctx) {
 
   function rebalanceIntervals() {
     const now = Date.now();
+    let hasBucketed = false;
     for (const entry of intervals.values()) {
       const stillBucketEligible = isBucketEligible(entry);
 
       if (entry.bucketed && stillBucketEligible) {
         entry.nextRun = now + effectiveIntervalDelay(entry);
+        hasBucketed = true;
       } else if (!entry.bucketed && !stillBucketEligible && entry.nativeId !== null) {
         const desiredDelay = effectiveIntervalDelay(entry);
         if (entry.activeDelay !== desiredDelay) {
           nativeClearInterval.call(win, entry.nativeId);
-          startIntervalEntry(entry);
+          startIntervalEntry(entry, true);
         }
       } else {
         if (entry.nativeId !== null) {
@@ -302,12 +306,17 @@ export function installTimerScheduler(ctx) {
         }
         entry.bucketed = false;
         entry.activeDelay = null;
-        startIntervalEntry(entry);
+        startIntervalEntry(entry, true);
+        if (entry.bucketed) hasBucketed = true;
       }
     }
     updateBucketedCount();
-    if (masterTickerId !== null) {
+    if (hasBucketed) {
       ensureMasterTicker();
+    } else if (masterTickerId !== null) {
+      nativeClearInterval.call(win, masterTickerId);
+      masterTickerId = null;
+      masterTickerIntervalMs = 0;
     }
   }
 

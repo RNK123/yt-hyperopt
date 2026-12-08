@@ -129,6 +129,15 @@ export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {
   return m ? m[1] : null;
 }
 
+export function extractShortsParamsFromAnchor(anchor) {
+  if (!anchor || typeof anchor !== 'object') return null;
+  const ep =
+    anchor.data?.navigationEndpoint?.reelWatchEndpoint ||
+    anchor.__data?.data?.navigationEndpoint?.reelWatchEndpoint ||
+    anchor._data?.reelWatchEndpoint;
+  return typeof ep?.params === 'string' && ep.params ? ep.params : null;
+}
+
 function extractBrowseTargetFromUrl(url) {
   if (!url) return null;
   if (url.pathname === '/playlist') {

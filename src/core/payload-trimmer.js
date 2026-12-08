@@ -1,6 +1,7 @@
 import {
   FEED_AD_SUBSTRING_RE,
   stripCinematicEffects,
+  stripServiceTrackingParams,
   stripTopLevelAds,
   stripAdsFromFeedData,
   parseJsonSafe,
@@ -8,7 +9,7 @@ import {
 
 export * from './payload-trimmer/menus.js';
 
-const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot/i;
+const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
 
 function isPromotedItem(item) {
   if (!item || typeof item !== 'object') return false;
@@ -124,6 +125,38 @@ function trimWatchNextObject(data, config) {
 
   // 1b. Strip cinematic ambient mode data when disableAmbientMode is active
   trimmedItems += stripCinematicEffects(data, config);
+
+  // 1c. Strip CSI/GFEEDBACK/ECATCHER serviceTrackingParams telemetry bloat
+  trimmedItems += stripServiceTrackingParams(data, config);
+
+  // 1d. Strip commercial/promo shelves from primary watch results & product overlays
+  const primaryResults = data.contents?.twoColumnWatchNextResults?.results?.results;
+  if (primaryResults && Array.isArray(primaryResults.contents)) {
+    const pArr = primaryResults.contents;
+    let pKept = null;
+    for (let i = 0; i < pArr.length; i++) {
+      const item = pArr[i];
+      if (
+        item &&
+        typeof item === 'object' &&
+        (item.merchandiseShelfRenderer !== undefined ||
+          item.ticketShelfRenderer !== undefined ||
+          item.brandVideoShelfRenderer !== undefined ||
+          item.mealbarPromoRenderer !== undefined)
+      ) {
+        if (!pKept) pKept = pArr.slice(0, i);
+        trimmedItems += 1;
+      } else if (pKept) {
+        pKept.push(item);
+      }
+    }
+    if (pKept) primaryResults.contents = pKept;
+  }
+  const overlayRenderer = data.playerOverlays?.playerOverlayRenderer;
+  if (overlayRenderer && overlayRenderer.productsInVideoOverlayRenderer !== undefined) {
+    delete overlayRenderer.productsInVideoOverlayRenderer;
+    trimmedItems += 1;
+  }
 
   // 2. Commercial/shopping engagement panels (keep description, chapters, transcript, comments, chat)
   if (Array.isArray(data.engagementPanels)) {

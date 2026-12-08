@@ -68,7 +68,7 @@
     }
   ],
   "background": {
-    "scripts": ["config-shared.js", "background.js"]
+    "scripts": ["config-shared.js", "telemetry-store.js", "background.js"]
   },
   "commands": {
     "toggle-enabled": {

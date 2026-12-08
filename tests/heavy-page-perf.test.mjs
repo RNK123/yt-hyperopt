@@ -1,0 +1,441 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { DEFAULT_CONFIG } from '../src/core/config.js';
+import { createStats } from '../src/core/stats.js';
+import {
+  trimBrowseOrSearchPayload,
+  trimWatchNextPayload,
+} from '../src/core/payload-trimmer.js';
+import { classifyTelemetryUrl } from '../src/core/telemetry-silencer.js';
+import { installYtcfgPatcher } from '../src/core/ytcfg-patcher.js';
+import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
+import { installMediaOptimizer } from '../src/core/media-optimizer.js';
+import { installTimerScheduler } from '../src/core/timer-scheduler.js';
+import { installFlashbangDefender } from '../src/core/flashbang-defender.js';
+import { createHistoryCache } from '../src/core/watch-turbo/history-cache.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const CONTENT_CSS = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
+
+test('payload-trimmer strips richGridRow ads, empty rows, serviceTrackingParams, and watch merch/ticket/product bloat', () => {
+  const homePayload = {
+    responseContext: {
+      serviceTrackingParams: [{ service: 'CSI', params: [{ key: 'a', value: 'b' }] }],
+      maxAgeSeconds: 300,
+    },
+    contents: {
+      twoColumnBrowseResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              selected: true,
+              content: {
+                richGridRenderer: {
+                  contents: [
+                    {
+                      richGridRow: {
+                        contents: [
+                          { richItemRenderer: { content: { videoRenderer: { videoId: 'keep1' } } } },
+                          { richItemRenderer: { content: { adSlotRenderer: { slot: 1 } } } },
+                        ],
+                      },
+                    },
+                    {
+                      richGridRow: {
+                        contents: [
+                          { richItemRenderer: { content: { inFeedAdLayoutRenderer: { id: 2 } } } },
+                        ],
+                      },
+                    },
+                    {
+                      continuationItemRenderer: {
+                        continuationEndpoint: { continuationCommand: { token: 'NEXT_1' } },
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+
+  const homeRes = trimBrowseOrSearchPayload(JSON.stringify(homePayload), DEFAULT_CONFIG);
+  assert.ok(homeRes.trimmedItems >= 3, 'Expected richGridRow ad, empty row ad, and serviceTrackingParams trimmed');
+  const parsedHome = JSON.parse(homeRes.text);
+  assert.equal(parsedHome.responseContext.serviceTrackingParams, undefined);
+  assert.equal(parsedHome.responseContext.maxAgeSeconds, 300);
+  const gridContents = parsedHome.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents;
+  assert.equal(gridContents.length, 2, 'Empty ad-only richGridRow should be dropped while keeping real row + continuation');
+  assert.equal(gridContents[0].richGridRow.contents.length, 1);
+  assert.equal(gridContents[0].richGridRow.contents[0].richItemRenderer.content.videoRenderer.videoId, 'keep1');
+  assert.equal(gridContents[1].continuationItemRenderer.continuationEndpoint.continuationCommand.token, 'NEXT_1');
+
+  const watchPayload = {
+    responseContext: {
+      serviceTrackingParams: [{ service: 'GFEEDBACK', params: [] }],
+    },
+    contents: {
+      twoColumnWatchNextResults: {
+        results: {
+          results: {
+            contents: [
+              { videoPrimaryInfoRenderer: { title: 'Keep' } },
+              { merchandiseShelfRenderer: { items: [1, 2] } },
+              { ticketShelfRenderer: { events: [1] } },
+              { brandVideoShelfRenderer: { items: [1] } },
+              { mealbarPromoRenderer: { msg: 'Promo' } },
+            ],
+          },
+        },
+        secondaryResults: { secondaryResults: { results: [] } },
+      },
+    },
+    engagementPanels: [
+      { engagementPanelSectionListRenderer: { panelIdentifier: 'engagement-panel-structured-description' } },
+      { engagementPanelSectionListRenderer: { panelIdentifier: 'PAproduct_list' } },
+    ],
+    playerOverlays: {
+      playerOverlayRenderer: {
+        productsInVideoOverlayRenderer: { items: [] },
+        endScreen: { keep: true },
+      },
+    },
+  };
+
+  const watchRes = trimWatchNextPayload(JSON.stringify(watchPayload), DEFAULT_CONFIG);
+  assert.equal(watchRes.trimmedItems, 7);
+  const parsedWatch = JSON.parse(watchRes.text);
+  assert.equal(parsedWatch.responseContext.serviceTrackingParams, undefined);
+  assert.equal(parsedWatch.contents.twoColumnWatchNextResults.results.results.contents.length, 1);
+  assert.equal(parsedWatch.engagementPanels.length, 1);
+  assert.equal(parsedWatch.playerOverlays.playerOverlayRenderer.productsInVideoOverlayRenderer, undefined);
+  assert.deepEqual(parsedWatch.playerOverlays.playerOverlayRenderer.endScreen, { keep: true });
+});
+
+test('history-cache tap trims live SPA browse JSON once and serves trimmed response', async () => {
+  const stats = createStats();
+  const rt = { hiC: new Map(), bGen: 1, popUntil: 0 };
+  const hist = createHistoryCache(
+    { win: { Response: globalThis.Response }, config: { ...DEFAULT_CONFIG }, stats },
+    rt
+  );
+  const raw = JSON.stringify({
+    responseContext: { serviceTrackingParams: [{ service: 'CSI', params: [] }] },
+    contents: { sectionListRenderer: { contents: [{ adSlotRenderer: {} }, { videoRenderer: { videoId: 'ok' } }] } },
+  });
+  const fakeRes = new globalThis.Response(raw, {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+  const outRes = await hist.tap(fakeRes, 'browse:FEwhat_to_watch::anon');
+  const outJson = JSON.parse(await outRes.text());
+  assert.equal(outJson.responseContext.serviceTrackingParams, undefined);
+  assert.equal(outJson.contents.sectionListRenderer.contents.length, 1);
+  assert.ok(stats.payloadItemsTrimmed >= 2);
+  assert.ok(rt.hiC.has('browse:FEwhat_to_watch::anon'));
+});
+
+test('telemetry-silencer covers log_interaction (json200) and pagead conversion endpoints (empty204)', () => {
+  assert.equal(classifyTelemetryUrl('https://www.youtube.com/youtubei/v1/log_interaction?key=abc'), 'json200');
+  assert.equal(classifyTelemetryUrl('https://www.youtube.com/pagead/paralleladview?ai=1'), 'empty204');
+  assert.equal(classifyTelemetryUrl('https://www.youtube.com/pagead/viewthroughconversion/123/'), 'empty204');
+  assert.equal(classifyTelemetryUrl('https://www.youtube.com/pagead/conversion/123/'), 'empty204');
+  // Zero-compromise preserved endpoints remain untouched
+  assert.equal(classifyTelemetryUrl('https://www.youtube.com/api/stats/watchtime?docid=abc'), null);
+  assert.equal(classifyTelemetryUrl('https://rr1---sn-abc.googlevideo.com/videoplayback?id=1'), null);
+});
+
+test('ytcfg-patcher applies new safe 2026 flags and memoizes across >2 player contexts', () => {
+  const data = {};
+  const win = {
+    ytcfg: {
+      data_: data,
+      d() { return data; },
+      set(k, v) {
+        if (typeof k === 'object' && k) Object.assign(data, k);
+        else data[k] = v;
+      },
+      get(k) { return data[k]; },
+    },
+  };
+  const stats = createStats();
+  installYtcfgPatcher({ win, config: { ...DEFAULT_CONFIG }, stats });
+
+  const wpcc = {};
+  for (let i = 0; i < 6; i++) {
+    wpcc[`CTX_${i}`] = {
+      serializedExperimentFlags: `flag_${i}=1&html5_log_rebuffer_events=1&html5_log_audio_abr=true&web_player_gvi_wexit_adunit=true`,
+    };
+  }
+  win.ytcfg.set({ EXPERIMENT_FLAGS: {}, WEB_PLAYER_CONTEXT_CONFIGS: wpcc });
+
+  assert.equal(data.EXPERIMENT_FLAGS.web_enable_ad_signals_in_it_context, false);
+  assert.equal(data.EXPERIMENT_FLAGS.web_animated_like, false);
+  assert.equal(data.EXPERIMENT_FLAGS.web_player_enable_featured_product_banner_exclusives_on_desktop, false);
+  for (let i = 0; i < 6; i++) {
+    const s = data.WEB_PLAYER_CONTEXT_CONFIGS[`CTX_${i}`].serializedExperimentFlags;
+    assert.ok(s.includes('html5_log_rebuffer_events=0'));
+    assert.ok(s.includes('html5_log_audio_abr=false'));
+    assert.ok(s.includes('web_player_gvi_wexit_adunit=false'));
+  }
+});
+
+test('memory-reclaimer exposes push-based observeImage, deduplicates hidden page purges, and cleans hidden videos', () => {
+  const observed = [];
+  let hiddenPageScans = 0;
+  let videoPaused = false;
+  let videoSrcRemoved = false;
+  const hiddenVideo = {
+    paused: false,
+    getAttribute: () => 'blob:https://www.youtube.com/123',
+    removeAttribute: (a) => { if (a === 'src') videoSrcRemoved = true; },
+    pause: () => { videoPaused = true; },
+    load: () => {},
+    closest: () => null,
+  };
+  const hiddenPage = {
+    querySelectorAll: (sel) => {
+      if (sel === 'video') return [hiddenVideo];
+      hiddenPageScans += 1;
+      return [];
+    },
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    documentElement: { setAttribute() {}, removeAttribute() {} },
+    addEventListener() {},
+    removeEventListener() {},
+    querySelectorAll: (sel) => (sel === 'ytd-page-manager > [hidden]' ? [hiddenPage] : []),
+    getElementById: () => null,
+  };
+  const win = {
+    location: { pathname: '/' },
+    IntersectionObserver: class {
+      observe(el) { observed.push(el); }
+      unobserve() {}
+      disconnect() {}
+    },
+    addEventListener() {},
+  };
+  const stats = createStats();
+  const ctx = {
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats,
+    natives: { setTimeout: () => 1, clearTimeout() {} },
+    onSharedEvent: () => () => {},
+  };
+  const reclaimer = installMemoryReclaimer(ctx);
+
+  const img = { tagName: 'IMG' };
+  ctx.onThumbnailImage(img);
+  ctx.onThumbnailImage(img);
+  assert.equal(observed.length, 1, 'Push-based observeImage should register once');
+
+  reclaimer.purgeNow();
+  reclaimer.purgeNow();
+  assert.equal(hiddenPageScans, 1, 'Already-purged hidden page should not be re-scanned');
+  assert.equal(videoPaused, true);
+  assert.equal(videoSrcRemoved, true);
+});
+
+test('media-optimizer trims paused background-tab MSE buffers on visibilitychange to hidden', () => {
+  const visListeners = [];
+  let removedRange = null;
+  const fakeSb = {
+    updating: false,
+    buffered: { length: 1, start: () => 0, end: () => 120 },
+    remove: (s, e) => { removedRange = [s, e]; },
+  };
+  const fakeMs = {
+    readyState: 'open',
+    addSourceBuffer() { return fakeSb; },
+  };
+  function FakeMediaSource() {}
+  FakeMediaSource.prototype = fakeMs;
+
+  const pausedVideo = {
+    paused: true,
+    ended: false,
+    seeking: false,
+    readyState: 2,
+    duration: 300,
+    currentTime: 90,
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    addEventListener(ev, fn) { if (ev === 'visibilitychange') visListeners.push(fn); },
+    removeEventListener() {},
+    querySelector: (sel) => (sel === '#movie_player video.html5-main-video' ? pausedVideo : null),
+    querySelectorAll: () => [pausedVideo],
+  };
+  const win = {
+    MediaSource: FakeMediaSource,
+    WeakRef: globalThis.WeakRef,
+    location: { href: 'https://www.youtube.com/watch?v=abc12345678' },
+    addEventListener() {},
+  };
+  const stats = createStats();
+  installMediaOptimizer({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, keepPastBufferSeconds: 30 },
+    stats,
+    natives: { setInterval: () => 1, clearInterval() {} },
+    onSharedEvent: (t, ev, fn) => { t.addEventListener(ev, fn); return () => {}; },
+  });
+
+  const msInstance = new FakeMediaSource();
+  msInstance.addSourceBuffer('video/mp4');
+  doc.hidden = true;
+  for (const fn of visListeners) fn();
+  assert.deepEqual(removedRange, [0, 60]);
+  assert.equal(stats.mseTrimsPerformed, 1);
+});
+
+test('flashbang-defender emits single-op --ytho-fb-filter at 100% contrast and avoids idle popover listeners', () => {
+  const styles = {};
+  const docEvents = [];
+  const winEvents = [];
+  const doc = {
+    readyState: 'complete',
+    documentElement: {
+      setAttribute() {},
+      removeAttribute() {},
+      style: { setProperty: (k, v) => { styles[k] = v; } },
+    },
+    addEventListener: (t) => docEvents.push(t),
+    removeEventListener() {},
+    querySelector: () => null,
+    getElementById: () => null,
+  };
+  const win = {
+    location: { href: 'https://www.youtube.com/', pathname: '/' },
+    addEventListener: (t) => winEvents.push(t),
+    removeEventListener() {},
+  };
+  win.top = win;
+  installFlashbangDefender({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, flashbangEnabled: true, flashbangBrightness: 55, flashbangContrast: 100 },
+    stats: createStats(),
+    natives: { setTimeout: () => 1, clearTimeout() {}, requestAnimationFrame: () => 1 },
+    onSharedEvent: () => () => {},
+  });
+
+  assert.equal(styles['--ytho-fb-filter'], 'brightness(0.55)');
+  assert.equal(
+    docEvents.filter((e) => e === 'pointerdown').length,
+    1,
+    'Only shared fullscreen pointerdown should bind; popover pointerdown stays unbound while closed'
+  );
+  assert.ok(!winEvents.includes('keydown'), 'Popover keydown listener should not bind while closed');
+});
+
+test('timer-scheduler rebalanceIntervals syncs master ticker once per visibility flip', () => {
+  let setIntCalls = 0;
+  let clearIntCalls = 0;
+  let nextId = 1;
+  const visListeners = [];
+  const doc = {
+    hidden: false,
+    addEventListener(ev, fn) { if (ev === 'visibilitychange') visListeners.push(fn); },
+  };
+  const win = {
+    setInterval() { setIntCalls++; return nextId++; },
+    clearInterval() { clearIntCalls++; },
+    setTimeout() { return nextId++; },
+    clearTimeout() {},
+    requestAnimationFrame() { return nextId++; },
+    cancelAnimationFrame() {},
+  };
+  installTimerScheduler({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: { ...win },
+    isActivePage: () => true,
+    onSharedEvent: (t, ev, fn) => { t.addEventListener(ev, fn); return () => {}; },
+  });
+  for (let i = 0; i < 50; i++) win.setInterval(() => {}, 1000);
+  setIntCalls = 0;
+  clearIntCalls = 0;
+  doc.hidden = true;
+  for (const fn of visListeners) fn();
+  assert.equal(setIntCalls, 1, 'Going hidden should create exactly 1 master ticker for 50 bucketed intervals');
+  assert.equal(clearIntCalls, 50, 'Going hidden should clear the 50 native visible intervals');
+});
+
+test('content.css includes 2026 Wiz content-visibility, hidden guide drawers, leaf live-chat paint containment, and Wiz noblur', () => {
+  assert.ok(CONTENT_CSS.includes('ytm-shorts-lockup-view-model-v2:nth-child(n+7)'));
+  assert.ok(CONTENT_CSS.includes('ytd-comment-replies-renderer ytd-comment-view-model:nth-child(n+5)'));
+  assert.ok(CONTENT_CSS.includes('tp-yt-app-drawer:not([opened])'));
+  assert.ok(CONTENT_CSS.includes('contain: layout style paint;'));
+  assert.ok(CONTENT_CSS.includes('yt-dialog-view-model'));
+});
+
+test('Shorts comments containment & #shorts-player video preservation regressions', () => {
+  // content.css must NOT apply content-visibility: hidden to Shorts or comments engagement panels
+  assert.equal(
+    CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"] {'),
+    false,
+    'Unscoped hidden engagement panel content-visibility breaks Shorts comments refresh'
+  );
+  assert.ok(
+    CONTENT_CSS.includes(':not([target-id="engagement-panel-comments-section"])'),
+    'Comments engagement panel must be excluded from content-visibility: hidden'
+  );
+  assert.ok(
+    CONTENT_CSS.includes('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3)'),
+    'Shorts comments drawer must reset content-visibility to visible'
+  );
+
+  // memory-reclaimer must NOT strip src from #shorts-player video inside hidden SPA pages
+  let shortsVideoCleared = false;
+  const shortsVideo = {
+    paused: false,
+    getAttribute: () => 'blob:https://www.youtube.com/shorts-1',
+    removeAttribute: () => { shortsVideoCleared = true; },
+    pause: () => {},
+    load: () => {},
+    closest: (sel) => (sel === '#shorts-player' ? {} : null),
+  };
+  const hiddenShortsPage = {
+    querySelectorAll: (sel) => (sel === 'video' ? [shortsVideo] : []),
+  };
+  const reclaimer = installMemoryReclaimer({
+    win: {
+      location: { pathname: '/' },
+      IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+      addEventListener() {},
+    },
+    doc: {
+      readyState: 'complete',
+      hidden: false,
+      documentElement: { setAttribute() {}, removeAttribute() {} },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelectorAll: (sel) => (sel === 'ytd-page-manager > [hidden]' ? [hiddenShortsPage] : []),
+      getElementById: () => null,
+    },
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: { setTimeout: () => 1, clearTimeout() {} },
+    onSharedEvent: () => () => {},
+  });
+  reclaimer.purgeNow();
+  assert.equal(shortsVideoCleared, false, '#shorts-player video must remain intact in hidden SPA pages');
+});

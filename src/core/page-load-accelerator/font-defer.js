@@ -28,18 +28,23 @@ export function createGoogleFontDeferrer(ctx) {
     }
   }
 
+  let warmFonts = null;
+  function getWarmFonts() {
+    if (!warmFonts) warmFonts = loadWarmFonts();
+    return warmFonts;
+  }
+
   function markFontWarm(normUrl) {
     if (!normUrl) return;
-    warmFonts.add(normUrl);
+    const set = getWarmFonts();
+    set.add(normUrl);
     try {
-      const arr = [...warmFonts].slice(-8);
+      const arr = [...set].slice(-8);
       win.sessionStorage?.setItem?.(FONTS_WARM_KEY, JSON.stringify(arr));
     } catch {
       // Ignore quota/disabled storage
     }
   }
-
-  const warmFonts = loadWarmFonts();
 
   function stopFontObserver() {
     disconnectFontObserverSafe(fontRootObserver);
@@ -78,7 +83,7 @@ export function createGoogleFontDeferrer(ctx) {
       markFontWarm(normUrl);
       return;
     }
-    if (warmFonts.has(normUrl)) return;
+    if (getWarmFonts().has(normUrl)) return;
 
     link.setAttribute?.('data-ytho-font-async', '1');
     link.media = 'print';
