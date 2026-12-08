@@ -8,10 +8,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-const ROOT = process.cwd();
+const ROOT = path.resolve(import.meta.dirname, '..');
 const SCAN_DIRS = ['src', 'extension', 'scripts', 'tests'];
 const SKIP_DIRS = new Set(['dist', 'node_modules', '.git', 'icons']);
 const SOURCE_ROOTS = new Set(['src', 'extension']);
+
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await',
+  'in', 'instanceof', 'of', 'new', 'else', 'do',
+]);
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'catch', 'switch']);
 
 function walk(dir, out = []) {
   const full = path.join(ROOT, dir);
@@ -25,13 +31,280 @@ function walk(dir, out = []) {
   return out;
 }
 
+function stripJs(src, { stripStrings = true } = {}) {
+  const len = src.length;
+  let out = '';
+  let i = 0;
+  let canStartRegex = true;
+  let lastWord = '';
+  let prevWasDot = false;
+  const parenStack = [];
+  const tplBraceStack = [];
+
+  const emitBlank = (slice) => slice.replace(/[^\n]/g, ' ');
+
+  function scanTemplateRest(isHead) {
+    if (isHead) {
+      out += stripStrings ? ' ' : '`';
+      i += 1;
+    } else {
+      out += stripStrings ? ' ' : '}';
+      i += 1;
+    }
+    while (i < len) {
+      const ch = src[i];
+      if (ch === '\\') {
+        const next = src[i + 1] ?? '';
+        out += stripStrings ? (next === '\n' ? ' \n' : '  ') : ch + next;
+        i += 2;
+        continue;
+      }
+      if (ch === '`') {
+        out += stripStrings ? ' ' : '`';
+        i += 1;
+        lastWord = '';
+        prevWasDot = false;
+        canStartRegex = false;
+        return;
+      }
+      if (ch === '$' && src[i + 1] === '{') {
+        out += stripStrings ? '  ' : '${';
+        i += 2;
+        tplBraceStack.push(0);
+        lastWord = '';
+        prevWasDot = false;
+        canStartRegex = true;
+        return;
+      }
+      out += stripStrings ? (ch === '\n' ? '\n' : ' ') : ch;
+      i += 1;
+    }
+  }
+
+  while (i < len) {
+    const ch = src[i];
+
+    // Whitespace
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v') {
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    // Comments or regex or division
+    if (ch === '/') {
+      const next = src[i + 1];
+      if (next === '/') {
+        const start = i;
+        i += 2;
+        while (i < len && src[i] !== '\n') i += 1;
+        out += emitBlank(src.slice(start, i));
+        continue;
+      }
+      if (next === '*') {
+        const start = i;
+        i += 2;
+        while (i < len) {
+          if (src[i] === '*' && src[i + 1] === '/') {
+            i += 2;
+            break;
+          }
+          i += 1;
+        }
+        out += emitBlank(src.slice(start, i));
+        continue;
+      }
+      if (canStartRegex) {
+        const start = i;
+        i += 1;
+        let inClass = false;
+        while (i < len && src[i] !== '\n') {
+          const rc = src[i];
+          if (rc === '\\') {
+            i += 2;
+            continue;
+          }
+          if (rc === '[') inClass = true;
+          else if (rc === ']') inClass = false;
+          else if (rc === '/' && !inClass) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        while (i < len && /[a-zA-Z]/.test(src[i])) i += 1;
+        out += stripStrings ? emitBlank(src.slice(start, i)) : src.slice(start, i);
+        lastWord = '';
+        prevWasDot = false;
+        canStartRegex = false;
+        continue;
+      }
+      out += '/';
+      i += 1;
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = true;
+      continue;
+    }
+
+    // Single / double quoted strings
+    if (ch === "'" || ch === '"') {
+      const quote = ch;
+      const start = i;
+      i += 1;
+      while (i < len) {
+        const sc = src[i];
+        if (sc === '\\') {
+          i += 2;
+          continue;
+        }
+        if (sc === quote || sc === '\n') {
+          if (sc === quote) i += 1;
+          break;
+        }
+        i += 1;
+      }
+      const rawStr = src.slice(start, i);
+      out += stripStrings ? (rawStr.length >= 2 ? `${quote}${emitBlank(rawStr.slice(1, -1))}${quote}` : emitBlank(rawStr)) : rawStr;
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = false;
+      continue;
+    }
+
+    // Template literal
+    if (ch === '`') {
+      scanTemplateRest(true);
+      continue;
+    }
+
+    // Identifiers / keywords
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_' || ch === '$') {
+      const start = i;
+      i += 1;
+      while (
+        i < len &&
+        ((src[i] >= 'A' && src[i] <= 'Z') ||
+          (src[i] >= 'a' && src[i] <= 'z') ||
+          (src[i] >= '0' && src[i] <= '9') ||
+          src[i] === '_' ||
+          src[i] === '$')
+      ) {
+        i += 1;
+      }
+      const word = src.slice(start, i);
+      out += word;
+      if (prevWasDot) {
+        lastWord = '';
+        canStartRegex = false;
+      } else {
+        lastWord = word;
+        canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      }
+      prevWasDot = false;
+      continue;
+    }
+
+    // Numbers
+    if (ch >= '0' && ch <= '9') {
+      const start = i;
+      i += 1;
+      while (i < len && /[0-9a-fA-FxXoObBn_.]/.test(src[i])) i += 1;
+      out += src.slice(start, i);
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = false;
+      continue;
+    }
+
+    if (ch === '(') {
+      parenStack.push(CONTROL_PAREN_KEYWORDS.has(lastWord));
+      out += ch;
+      i += 1;
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = true;
+      continue;
+    }
+    if (ch === ')') {
+      const isControl = parenStack.length > 0 ? parenStack.pop() : false;
+      out += ch;
+      i += 1;
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = isControl;
+      continue;
+    }
+    if (ch === '{') {
+      if (tplBraceStack.length > 0) tplBraceStack[tplBraceStack.length - 1] += 1;
+      out += ch;
+      i += 1;
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = true;
+      continue;
+    }
+    if (ch === '}') {
+      if (tplBraceStack.length > 0) {
+        if (tplBraceStack[tplBraceStack.length - 1] === 0) {
+          tplBraceStack.pop();
+          scanTemplateRest(false);
+          continue;
+        }
+        tplBraceStack[tplBraceStack.length - 1] -= 1;
+      }
+      out += ch;
+      i += 1;
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = true;
+      continue;
+    }
+    if (ch === ']') {
+      out += ch;
+      i += 1;
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = false;
+      continue;
+    }
+    if (ch === '?' && src[i + 1] === '.' && !(src[i + 2] >= '0' && src[i + 2] <= '9')) {
+      out += '?.';
+      i += 2;
+      lastWord = '';
+      prevWasDot = true;
+      canStartRegex = false;
+      continue;
+    }
+    if (ch === '.') {
+      out += '.';
+      i += 1;
+      lastWord = '';
+      prevWasDot = true;
+      canStartRegex = false;
+      continue;
+    }
+    if ((ch === '+' && src[i + 1] === '+') || (ch === '-' && src[i + 1] === '-')) {
+      out += ch + ch;
+      i += 2;
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = false;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+    lastWord = '';
+    prevWasDot = false;
+    canStartRegex = true;
+  }
+
+  return out;
+}
+
 function stripCommentsAndStrings(src) {
-  return src
-    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
-    .replace(/(^|[^:\\])\/\/[^\n]*/g, '$1')
-    .replace(/`(?:\\.|[^`\\])*`/g, '""')
-    .replace(/'(?:\\.|[^'\\])*'/g, "''")
-    .replace(/"(?:\\.|[^"\\])*"/g, '""');
+  return stripJs(src, { stripStrings: true });
 }
 
 const errors = [];
@@ -72,9 +345,11 @@ for (const rel of files) {
   const lines = raw.split('\n');
   const isSource = SOURCE_ROOTS.has(rel.split(path.sep)[0]);
 
-  // 2. Resolve relative ESM imports/exports
-  const importRe = /(?:^|\n)\s*(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"](\.[^'"]+)['"]/g;
-  for (const m of raw.matchAll(importRe)) {
+  // 2. Resolve relative ESM imports/exports (on comment-stripped source)
+  const noComments = stripJs(raw, { stripStrings: false });
+  const importRe =
+    /(?:^|\n)\s*(?:import|export)\s+(?:(?:\*(?:\s+as\s+[$\w]+)?|\{[^}]*\}|[$\w]+(?:\s*,\s*(?:\*\s+as\s+[$\w]+|\{[^}]*\}))?)\s+from\s+)?['"](\.[^'"]+)['"]/g;
+  for (const m of noComments.matchAll(importRe)) {
     const spec = m[1];
     const target = path.resolve(path.dirname(full), spec);
     if (!fs.existsSync(target)) {

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { readPopupCssSource, readPopupSource } from '../src/popup/files.mjs';
 
@@ -63,11 +64,24 @@ const CORE_FILES = [
   'src/core/bootstrap.js',
 ];
 
-function stripModuleSyntax(source) {
-  return source
-    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
-    .replace(/^\s*export\s+\*\s+from\s+['"][^'"]+['"];\s*$/gm, '')
+export function stripModuleSyntax(source) {
+  // Mask comments so import/export patterns never match across or inside block/line comments
+  const comments = [];
+  const masked = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m) => {
+    const idx = comments.length;
+    comments.push(m);
+    return `\u0000C${idx}\u0000`;
+  });
+  const stripped = masked
+    .replace(
+      /^\s*import\s+(?:(?:\*(?:\s+as\s+[$\w]+)?|\{[^}]*\}|[$\w]+(?:\s*,\s*(?:\*\s+as\s+[$\w]+|\{[^}]*\}))?)\s+from\s+)?['"][^'"]+['"];?\s*$/gm,
+      ''
+    )
+    .replace(/^\s*export\s+\*\s+(?:as\s+[$\w]+\s+)?from\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*export\s*\{[^}]*\}(?:\s*from\s*['"][^'"]+['"])?;?\s*$/gm, '')
+    .replace(/^\s*export\s+default\s+/gm, '')
     .replace(/^\s*export\s+(?=(?:async\s+)?function|const|let|var|class)/gm, '');
+  return stripped.replace(/\u0000C(\d+)\u0000/g, (_, idx) => comments[Number(idx)]);
 }
 
 function buildIife(files, footer) {
@@ -135,9 +149,19 @@ const RESERVED_GLOBALS = new Set([
   ...Object.getOwnPropertyNames(globalThis),
   'window', 'document', 'self', 'top', 'parent', 'frames', 'location', 'navigator', 'history',
   'localStorage', 'sessionStorage', 'chrome', 'browser', 'performance', 'screen', 'visualViewport',
+  'importScripts', 'innerWidth', 'innerHeight', 'outerWidth', 'outerHeight', 'devicePixelRatio',
+  'scrollX', 'scrollY', 'pageXOffset', 'pageYOffset', 'scrollTo', 'scrollBy',
+  'origin', 'status', 'name', 'caches', 'customElements', 'ShadowRoot', 'NodeFilter',
+  'Range', 'Selection', 'TreeWalker', 'MessageChannel', 'MessagePort', 'BroadcastChannel',
+  'Worker', 'SharedWorker', 'Notification', 'Permissions', 'Clipboard', 'scheduler', 'navigation',
+  'addEventListener', 'removeEventListener', 'dispatchEvent', 'postMessage', 'reportError',
   'Node', 'Element', 'HTMLElement', 'HTMLMediaElement', 'HTMLVideoElement', 'HTMLAnchorElement',
-  'HTMLIFrameElement', 'MediaSource', 'SourceBuffer', 'XMLHttpRequest', 'MutationObserver',
+  'HTMLIFrameElement', 'HTMLScriptElement', 'HTMLImageElement', 'HTMLInputElement', 'HTMLButtonElement',
+  'HTMLStyleElement', 'HTMLLinkElement', 'SVGElement',
+  'MediaSource', 'SourceBuffer', 'XMLHttpRequest', 'MutationObserver',
   'IntersectionObserver', 'ResizeObserver', 'PerformanceObserver', 'CustomEvent', 'Event',
+  'MouseEvent', 'PointerEvent', 'KeyboardEvent', 'MessageEvent', 'FocusEvent', 'InputEvent',
+  'TouchEvent', 'WheelEvent', 'UIEvent',
   'EventTarget', 'Document', 'Window', 'DocumentFragment', 'DOMException', 'DOMParser',
   'AbortController', 'AbortSignal', 'DecompressionStream', 'CompressionStream',
   'Response', 'Request', 'Headers', 'TextEncoder', 'TextDecoder', 'URL', 'URLSearchParams',
@@ -146,18 +170,19 @@ const RESERVED_GLOBALS = new Set([
   'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback',
   'getComputedStyle', 'matchMedia', 'queueMicrotask', 'fetch', 'console',
   'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval',
-  'ytcfg', 'ytInitialData', 'ytInitialPlayerResponse', 'Polymer', 'trustedTypes',
+  'yt', 'ytplayer', 'ytcsi', 'ytcfg', 'ytInitialData', 'ytInitialPlayerResponse', 'ytInitialGuideData',
+  'Polymer', 'trustedTypes',
 ]);
 
 const REGEX_PREFIX_KEYWORDS = new Set([
   'return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await',
-  'in', 'instanceof', 'of', 'new', 'else', 'do',
+  'in', 'instanceof', 'new', 'else', 'do',
 ]);
 const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'catch', 'switch']);
 const BLOCK_PREFIX_KEYWORDS = new Set(['else', 'try', 'catch', 'finally', 'do']);
 const OBJ_PREFIX_KEYWORDS = new Set(['return', 'throw', 'yield', 'await', 'case', 'of', 'in', 'const', 'let', 'var']);
 const OBJ_PREFIX_PUNCTS = new Set([
-  '=', '(', '[', ',', ':', '?', '&&', '||', '??', '!', '~', '+', '-', '*', '/', '%', '**',
+  '=', '(', '[', ',', '?', '&&', '||', '??', '!', '~', '+', '-', '*', '/', '%', '**',
   '&', '|', '^', '<', '>', '<=', '>=', '==', '!=', '===', '!==',
   '+=', '-=', '*=', '/=', '%=', '**=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', '&&=', '||=', '??=',
 ]);
@@ -201,13 +226,20 @@ function needsSpaceBetween(prev, next) {
   return false;
 }
 
+function isHexDigit(ch) {
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
 function tokenizeJs(source) {
   const len = source.length;
   const tokens = [];
   const parenStack = [];
+  const braceStack = [];
   const templateBraceStack = [];
   let i = 0;
   let lastWord = '';
+  let prevWasDot = false;
   let canStartRegex = true;
   let pendingNewline = false;
   let pendingSpace = false;
@@ -231,6 +263,7 @@ function tokenizeJs(source) {
         i += 1;
         pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i));
         lastWord = '';
+        prevWasDot = false;
         canStartRegex = false;
         return;
       }
@@ -239,6 +272,7 @@ function tokenizeJs(source) {
         pushTok(isHead ? 'tpl_head' : 'tpl_mid', source.slice(start, i));
         templateBraceStack.push(0);
         lastWord = '';
+        prevWasDot = false;
         canStartRegex = true;
         return;
       }
@@ -300,6 +334,7 @@ function tokenizeJs(source) {
         while (i < len && /[a-zA-Z]/.test(source[i])) i += 1;
         pushTok('regex', source.slice(start, i));
         lastWord = '';
+        prevWasDot = false;
         canStartRegex = false;
         continue;
       }
@@ -311,6 +346,7 @@ function tokenizeJs(source) {
         i += 1;
       }
       lastWord = '';
+      prevWasDot = false;
       canStartRegex = true;
       continue;
     }
@@ -333,6 +369,7 @@ function tokenizeJs(source) {
       }
       pushTok('str', source.slice(start, i));
       lastWord = '';
+      prevWasDot = false;
       canStartRegex = false;
       continue;
     }
@@ -348,57 +385,101 @@ function tokenizeJs(source) {
       while (i < len && isIdentPart(source[i])) i += 1;
       const word = source.slice(start, i);
       pushTok('ident', word);
-      lastWord = word;
-      canStartRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      if (prevWasDot) {
+        lastWord = '';
+        canStartRegex = false;
+      } else {
+        lastWord = word;
+        const inFor = parenStack.length > 0 && parenStack[parenStack.length - 1].isFor;
+        canStartRegex = REGEX_PREFIX_KEYWORDS.has(word) || (word === 'of' && inFor);
+      }
+      prevWasDot = false;
       continue;
     }
 
     if (isDigit(ch)) {
       const start = i;
-      i += 1;
-      while (i < len) {
-        const nc = source[i];
-        if ((nc === 'e' || nc === 'E') && (source[i + 1] === '+' || source[i + 1] === '-')) {
-          i += 2;
-          continue;
+      if (ch === '0' && i + 1 < len && (source[i + 1] === 'x' || source[i + 1] === 'X')) {
+        i += 2;
+        while (i < len && (isHexDigit(source[i]) || source[i] === '_')) i += 1;
+        if (i < len && source[i] === 'n') i += 1;
+      } else if (ch === '0' && i + 1 < len && (source[i + 1] === 'b' || source[i + 1] === 'B')) {
+        i += 2;
+        while (i < len && (source[i] === '0' || source[i] === '1' || source[i] === '_')) i += 1;
+        if (i < len && source[i] === 'n') i += 1;
+      } else if (ch === '0' && i + 1 < len && (source[i + 1] === 'o' || source[i + 1] === 'O')) {
+        i += 2;
+        while (i < len && ((source[i] >= '0' && source[i] <= '7') || source[i] === '_')) i += 1;
+        if (i < len && source[i] === 'n') i += 1;
+      } else {
+        i += 1;
+        while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
+        let hasDot = false;
+        if (i < len && source[i] === '.' && source[i + 1] !== '.') {
+          // Consume decimal point only if followed by digit or non-ident (e.g. `1.` or `1.5`, not `1.5.prop`)
+          if (i + 1 >= len || !isIdentStart(source[i + 1])) {
+            hasDot = true;
+            i += 1;
+            while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
+          }
         }
-        if (isIdentPart(nc) || nc === '.') {
+        let hasExp = false;
+        if (i < len && (source[i] === 'e' || source[i] === 'E')) {
+          let ePos = i + 1;
+          if (ePos < len && (source[ePos] === '+' || source[ePos] === '-')) ePos += 1;
+          if (ePos < len && isDigit(source[ePos])) {
+            hasExp = true;
+            i = ePos + 1;
+            while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
+          }
+        }
+        if (!hasDot && !hasExp && i < len && source[i] === 'n') {
           i += 1;
-          continue;
         }
-        break;
       }
       // Strip numeric separators (e.g. 300_000 -> 300000)
       const numRaw = source.slice(start, i);
       pushTok('num', numRaw.includes('_') ? numRaw.replace(/_/g, '') : numRaw);
       lastWord = '';
+      prevWasDot = false;
       canStartRegex = false;
       continue;
     }
 
     if (ch === '(') {
-      parenStack.push(CONTROL_PAREN_KEYWORDS.has(lastWord));
+      parenStack.push({ isControl: CONTROL_PAREN_KEYWORDS.has(lastWord), isFor: lastWord === 'for' });
       pushTok('punct', '(');
       i += 1;
       lastWord = '';
+      prevWasDot = false;
       canStartRegex = true;
       continue;
     }
     if (ch === ')') {
-      const isControl = parenStack.length > 0 ? parenStack.pop() : false;
+      const popped = parenStack.length > 0 ? parenStack.pop() : null;
       pushTok('punct', ')');
       i += 1;
       lastWord = '';
-      canStartRegex = isControl;
+      prevWasDot = false;
+      canStartRegex = popped ? popped.isControl : false;
       continue;
     }
     if (ch === '{') {
       if (templateBraceStack.length > 0) {
         templateBraceStack[templateBraceStack.length - 1] += 1;
       }
+      const prevTok = tokens.length > 0 ? tokens[tokens.length - 1] : null;
+      const isExprBrace =
+        prevTok !== null &&
+        ((prevTok.type === 'punct' && OBJ_PREFIX_PUNCTS.has(prevTok.value)) ||
+          (prevTok.type === 'ident' && OBJ_PREFIX_KEYWORDS.has(prevTok.value)) ||
+          prevTok.type === 'tpl_head' ||
+          prevTok.type === 'tpl_mid');
+      braceStack.push(isExprBrace ? 'expr' : 'stmt');
       pushTok('punct', '{');
       i += 1;
       lastWord = '';
+      prevWasDot = false;
       canStartRegex = true;
       continue;
     }
@@ -412,16 +493,19 @@ function tokenizeJs(source) {
         }
         templateBraceStack[templateBraceStack.length - 1] -= 1;
       }
+      const poppedBrace = braceStack.length > 0 ? braceStack.pop() : 'stmt';
       pushTok('punct', '}');
       i += 1;
       lastWord = '';
-      canStartRegex = true;
+      prevWasDot = false;
+      canStartRegex = poppedBrace !== 'expr';
       continue;
     }
     if (ch === ']') {
       pushTok('punct', ']');
       i += 1;
       lastWord = '';
+      prevWasDot = false;
       canStartRegex = false;
       continue;
     }
@@ -440,7 +524,8 @@ function tokenizeJs(source) {
     pushTok('punct', punct);
     i += punct.length;
     lastWord = '';
-    canStartRegex = punct !== '++' && punct !== '--' && punct !== '.';
+    prevWasDot = punct === '.' || punct === '?.';
+    canStartRegex = punct !== '++' && punct !== '--' && punct !== '.' && punct !== '?.';
   }
 
   return tokens;
@@ -491,7 +576,8 @@ function mangleIifeTokens(tokens) {
   const refCounts = new Map();
   const shorthandCounts = new Map();
   const usedVarIdents = new Set();
-  let inClassHeader = false;
+  let classHeaderDepth = -1;
+  let lastColonWasExpr = false;
   let lastClosedParenKind = null;
 
   function currentBraceDepth() {
@@ -529,9 +615,12 @@ function mangleIifeTokens(tokens) {
 
     if (tok.type === 'punct') {
       const v = tok.value;
+      const colonWasExpr = lastColonWasExpr;
+      lastColonWasExpr = false;
       if (v === '(') {
         let pKind = 'expr';
-        if (prev && prev.type === 'ident' && CONTROL_PAREN_KEYWORDS.has(prev.value)) {
+        const prevNotMember = !(prev2 && prev2.type === 'punct' && (prev2.value === '.' || prev2.value === '?.'));
+        if (prev && prev.type === 'ident' && prevNotMember && CONTROL_PAREN_KEYWORDS.has(prev.value)) {
           pKind = 'control';
         } else if (
           (prev && prev.type === 'ident' && prev.value === 'function') ||
@@ -543,7 +632,8 @@ function mangleIifeTokens(tokens) {
           prev.type === 'ident' &&
           (top.kind === 'obj' || top.kind === 'class') &&
           (!prev2 ||
-            (prev2.type === 'punct' && (prev2.value === '{' || prev2.value === ',' || prev2.value === ';' || prev2.value === '}')) ||
+            (top.kind === 'class' && prev.nlBefore) ||
+            (prev2.type === 'punct' && (prev2.value === '{' || prev2.value === ',' || prev2.value === ';' || prev2.value === '}' || prev2.value === '*')) ||
             (prev2.type === 'ident' && (prev2.value === 'async' || prev2.value === 'static' || prev2.value === 'get' || prev2.value === 'set')))
         ) {
           pKind = 'funcParams';
@@ -558,6 +648,7 @@ function mangleIifeTokens(tokens) {
       } else if (v === ')') {
         const popped = delimStack.length > 1 ? delimStack.pop() : null;
         lastClosedParenKind = popped && popped.kind === 'paren' ? popped.pKind : null;
+        if (lastClosedParenKind === 'control') tok.isControlClose = true;
       } else if (v === '[') {
         delimStack.push({ kind: 'bracket', ternaryDepth: 0 });
         lastClosedParenKind = null;
@@ -566,9 +657,9 @@ function mangleIifeTokens(tokens) {
         lastClosedParenKind = null;
       } else if (v === '{') {
         let bKind = 'block';
-        if (inClassHeader) {
+        if (classHeaderDepth === delimStack.length) {
           bKind = 'class';
-          inClassHeader = false;
+          classHeaderDepth = -1;
         } else if (!prev) {
           bKind = 'block';
         } else if (prev.type === 'punct') {
@@ -578,6 +669,8 @@ function mangleIifeTokens(tokens) {
             bKind = 'block';
           } else if (prev.value === ')') {
             bKind = lastClosedParenKind === 'control' || lastClosedParenKind === 'funcParams' ? 'block' : 'block';
+          } else if (prev.value === ':') {
+            bKind = colonWasExpr ? 'obj' : 'block';
           } else if (OBJ_PREFIX_PUNCTS.has(prev.value)) {
             bKind = 'obj';
           }
@@ -597,9 +690,17 @@ function mangleIifeTokens(tokens) {
         top.ternaryDepth += 1;
         lastClosedParenKind = null;
       } else if (v === ':') {
-        if (top.ternaryDepth > 0) top.ternaryDepth -= 1;
+        if (top.ternaryDepth > 0) {
+          top.ternaryDepth -= 1;
+          lastColonWasExpr = true;
+        } else if (top.kind === 'obj') {
+          lastColonWasExpr = true;
+        }
         lastClosedParenKind = null;
       } else {
+        if (v === ';' && classHeaderDepth === delimStack.length) {
+          classHeaderDepth = -1;
+        }
         if (top.kind === 'paren' && (top.pKind === 'funcParams' || top.pKind === 'arrowParams')) {
           if (v === '=') top.inDefault = true;
           else if (v === ',') top.inDefault = false;
@@ -609,34 +710,38 @@ function mangleIifeTokens(tokens) {
       continue;
     }
 
+    lastColonWasExpr = false;
     lastClosedParenKind = null;
     if (tok.type !== 'ident') continue;
 
     const name = tok.value;
     allIdents.add(name);
-    if (name === 'class') {
-      inClassHeader = true;
-      continue;
-    }
-    if (JS_KEYWORDS.has(name)) continue;
 
-    // 1. Property access: obj.name / obj?.name
+    // 1. Property access: obj.name / obj?.name (must precede `class` keyword check!)
     if (prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) {
       continue;
     }
 
-    // 2. Labels: break/continue label or label: in block
-    if (prev && prev.type === 'ident' && (prev.value === 'break' || prev.value === 'continue')) {
-      blacklisted.add(name);
-      usedVarIdents.add(name);
-      continue;
-    }
+    // 2. Object literal property key (`{ class: ... }`, `{ name: ... }`) & labels
     if (next && next.type === 'punct' && next.value === ':' && top.ternaryDepth === 0) {
-      if (top.kind === 'block') {
+      if (top.kind === 'block' && !JS_KEYWORDS.has(name)) {
         blacklisted.add(name);
         usedVarIdents.add(name);
       }
       // In 'obj', `name:` is an object literal property key -> do not rename
+      continue;
+    }
+
+    if (name === 'class') {
+      classHeaderDepth = delimStack.length;
+      continue;
+    }
+    if (JS_KEYWORDS.has(name)) continue;
+
+    // 2b. Labels: break/continue label
+    if (prev && prev.type === 'ident' && (prev.value === 'break' || prev.value === 'continue')) {
+      blacklisted.add(name);
+      usedVarIdents.add(name);
       continue;
     }
 
@@ -647,7 +752,8 @@ function mangleIifeTokens(tokens) {
       next.type === 'punct' &&
       next.value === '(' &&
       (!prev ||
-        (prev.type === 'punct' && (prev.value === '{' || prev.value === ',' || prev.value === ';' || prev.value === '}')) ||
+        (top.kind === 'class' && tok.nlBefore) ||
+        (prev.type === 'punct' && (prev.value === '{' || prev.value === ',' || prev.value === ';' || prev.value === '}' || prev.value === '*')) ||
         (prev.type === 'ident' && (prev.value === 'async' || prev.value === 'static' || prev.value === 'get' || prev.value === 'set')))
     ) {
       continue;
@@ -658,6 +764,7 @@ function mangleIifeTokens(tokens) {
       next.type === 'punct' &&
       (next.value === '=' || next.value === ';') &&
       (!prev ||
+        tok.nlBefore ||
         (prev.type === 'punct' && (prev.value === '{' || prev.value === ';' || prev.value === '}')) ||
         (prev.type === 'ident' && prev.value === 'static'))
     ) {
@@ -714,7 +821,8 @@ function mangleIifeTokens(tokens) {
         prev.value === '(' &&
         k >= 2 &&
         tokens[k - 2].type === 'ident' &&
-        tokens[k - 2].value === 'catch'
+        tokens[k - 2].value === 'catch' &&
+        !(k >= 3 && tokens[k - 3].type === 'punct' && (tokens[k - 3].value === '.' || tokens[k - 3].value === '?.'))
       ) {
         declared.add(name);
       } else if (next && next.type === 'punct' && next.value === '=>') {
@@ -768,8 +876,20 @@ function emitMinifiedTokens(tokens) {
   for (let k = 0; k < tokens.length; k++) {
     const tok = tokens[k];
     const next = k + 1 < tokens.length ? tokens[k + 1] : null;
-    // Drop redundant `;` immediately before `}`
-    if (tok.type === 'punct' && tok.value === ';' && next && next.type === 'punct' && next.value === '}') {
+    // Drop redundant `;` immediately before `}` (keep empty statement bodies for if/while/for/else/do/label)
+    if (
+      tok.type === 'punct' &&
+      tok.value === ';' &&
+      next &&
+      next.type === 'punct' &&
+      next.value === '}' &&
+      !(
+        lastTok &&
+        (lastTok.isControlClose ||
+          (lastTok.type === 'ident' && (lastTok.value === 'else' || lastTok.value === 'do')) ||
+          (lastTok.type === 'punct' && lastTok.value === ':'))
+      )
+    ) {
       continue;
     }
     // Drop trailing `,` before `}`, `]`, `)` (preserving array holes like `[1,,]`)
@@ -786,11 +906,23 @@ function emitMinifiedTokens(tokens) {
     }
     let val = tok.value;
     // Fold boolean literals `true` -> `!0`, `false` -> `!1` in value positions
+    const isClassFieldBool =
+      next &&
+      next.type === 'punct' &&
+      (next.value === '=' || next.value === ';') &&
+      lastTok &&
+      ((lastTok.type === 'punct' && (lastTok.value === '{' || lastTok.value === ';' || lastTok.value === '}')) ||
+        (lastTok.type === 'ident' && (lastTok.value === 'static' || lastTok.value === 'get' || lastTok.value === 'set' || lastTok.value === 'async')));
     if (
       tok.type === 'ident' &&
       (val === 'true' || val === 'false') &&
+      !isClassFieldBool &&
       !(lastTok && lastTok.type === 'punct' && (lastTok.value === '.' || lastTok.value === '?.')) &&
-      !(next && next.type === 'punct' && (next.value === ':' || next.value === '.' || next.value === '?.' || next.value === '[' || next.value === '**'))
+      !(
+        next &&
+        next.type === 'punct' &&
+        (next.value === ':' || next.value === '.' || next.value === '?.' || next.value === '[' || next.value === '**' || next.value === '(')
+      )
     ) {
       val = val === 'true' ? '!0' : '!1';
     }
@@ -830,20 +962,23 @@ function emitMinifiedTokens(tokens) {
   return `${out.join('')}\n`;
 }
 
-function minifyJs(source, { mangle = true } = {}) {
+export function minifyJs(source, { mangle = true } = {}) {
   const tokens = tokenizeJs(source);
   if (mangle) mangleIifeTokens(tokens);
   return emitMinifiedTokens(tokens);
 }
 
-function minifyCss(source) {
+const CSS_NESTED_ATRULE_RE = /^@(?:media|supports|container|layer|document|scope|starting-style)\b/i;
+
+export function minifyCss(source) {
   const len = source.length;
   const out = [];
+  const braceStack = [];
   let i = 0;
-  let braceDepth = 0;
   let parenDepth = 0;
   let pendingSpace = false;
   let lastChar = '';
+  let rulePrelude = '';
 
   function emit(str) {
     if (!str) return;
@@ -853,6 +988,8 @@ function minifyCss(source) {
 
   while (i < len) {
     const ch = source[i];
+    const inDecl = braceStack.length > 0 && braceStack[braceStack.length - 1] === 'decl';
+    const inSelector = !inDecl;
 
     // Comments
     if (ch === '/' && source[i + 1] === '*') {
@@ -876,7 +1013,7 @@ function minifyCss(source) {
         lastChar !== '}' &&
         lastChar !== ';' &&
         lastChar !== ',' &&
-        !(lastChar === ':' && braceDepth > 0)
+        !(lastChar === ':' && inDecl)
       ) {
         emit(' ');
       }
@@ -914,17 +1051,24 @@ function minifyCss(source) {
       ch === '}' ||
       ch === ';' ||
       ch === ',' ||
-      (ch === '!' && braceDepth > 0) ||
-      (ch === ':' && braceDepth > 0) ||
-      (braceDepth === 0 && parenDepth === 0 && (ch === '>' || ch === '+' || ch === '~'))
+      (ch === '!' && inDecl) ||
+      (ch === ':' && inDecl) ||
+      (inSelector && parenDepth === 0 && (ch === '>' || ch === '+' || ch === '~'))
     ) {
       pendingSpace = false;
       if (ch === '}' && out.length > 0 && lastChar === ';') {
         out.pop();
         lastChar = out.length > 0 ? out[out.length - 1].slice(-1) : '';
       }
-      if (ch === '{') braceDepth += 1;
-      else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
+      if (ch === '{') {
+        braceStack.push(CSS_NESTED_ATRULE_RE.test(rulePrelude) ? 'atrule' : 'decl');
+        rulePrelude = '';
+      } else if (ch === '}') {
+        if (braceStack.length > 0) braceStack.pop();
+        rulePrelude = '';
+      } else if (ch === ';') {
+        rulePrelude = '';
+      }
       emit(ch);
       i += 1;
       continue;
@@ -937,14 +1081,17 @@ function minifyCss(source) {
         lastChar !== '}' &&
         lastChar !== ';' &&
         lastChar !== ',' &&
-        !(lastChar === ':' && braceDepth > 0) &&
-        !(braceDepth === 0 && parenDepth === 0 && (lastChar === '>' || lastChar === '+' || lastChar === '~'))
+        !(lastChar === ':' && inDecl) &&
+        !(inSelector && parenDepth === 0 && (lastChar === '>' || lastChar === '+' || lastChar === '~'))
       ) {
         emit(' ');
       }
       pendingSpace = false;
     }
 
+    if (rulePrelude.length < 32) {
+      rulePrelude += ch;
+    }
     emit(ch);
     i += 1;
   }
@@ -985,73 +1132,79 @@ function writeExtensionTarget(
   return { corePath, configSharedPath, contentCssPath, popupCssPath, dnrOutPath };
 }
 
-fs.mkdirSync(DIST, { recursive: true });
+function runBuild() {
+  fs.mkdirSync(DIST, { recursive: true });
 
-const extCoreBody = minifyJs(buildIife(CORE_FILES, '  bootHyperOpt(globalThis);'));
-const configSharedBody = minifyJs(
-  buildIife(
-    ['src/core/config.js'],
-    '  globalThis.__YTHO_CONFIG__ = Object.freeze({ CURRENT_CONFIG_VERSION, DEFAULT_CONFIG, sanitizeConfig, migrateConfig });'
-  )
-);
-const contentCssBody = minifyCss(fs.readFileSync(path.join(EXT_SRC, 'content.css'), 'utf8'));
-const popupCssBody = minifyCss(readPopupCssSource(ROOT));
-const dnrJsonBody = `${JSON.stringify(dnrRules)}\n`;
-const minifiedExtScripts = {};
-for (const name of ['bridge.js', 'telemetry-store.js', 'background.js', 'live-chat.js']) {
-  const raw = stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8'));
-  minifiedExtScripts[name] = minifyJs(raw);
-}
-minifiedExtScripts['popup.js'] = minifyJs(`(() => {\n${stripBuildBlocks(readPopupSource(ROOT))}\n})();\n`);
+  const extCoreBody = minifyJs(buildIife(CORE_FILES, '  bootHyperOpt(globalThis);'));
+  const configSharedBody = minifyJs(
+    buildIife(
+      ['src/core/config.js'],
+      '  globalThis.__YTHO_CONFIG__ = Object.freeze({ CURRENT_CONFIG_VERSION, DEFAULT_CONFIG, sanitizeConfig, migrateConfig });'
+    )
+  );
+  const contentCssBody = minifyCss(fs.readFileSync(path.join(EXT_SRC, 'content.css'), 'utf8'));
+  const popupCssBody = minifyCss(readPopupCssSource(ROOT));
+  const dnrJsonBody = `${JSON.stringify(dnrRules)}\n`;
+  const minifiedExtScripts = {};
+  for (const name of ['bridge.js', 'telemetry-store.js', 'background.js', 'live-chat.js']) {
+    const raw = stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8'));
+    minifiedExtScripts[name] = minifyJs(raw);
+  }
+  minifiedExtScripts['popup.js'] = minifyJs(`(() => {\n${stripBuildBlocks(readPopupSource(ROOT))}\n})();\n`);
 
-// 1. Firefox MV3 Extension
-const firefoxManifest = {
-  ...manifestPkg,
-  background: { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] },
-};
-const { corePath: ffCorePath, configSharedPath: ffConfigSharedPath, contentCssPath: ffCssPath } = writeExtensionTarget(
-  FIREFOX_DIST,
-  firefoxManifest,
-  extCoreBody,
-  configSharedBody,
-  contentCssBody,
-  popupCssBody,
-  dnrJsonBody,
-  minifiedExtScripts
-);
+  // 1. Firefox MV3 Extension
+  const firefoxManifest = {
+    ...manifestPkg,
+    background: { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] },
+  };
+  const { corePath: ffCorePath, configSharedPath: ffConfigSharedPath, contentCssPath: ffCssPath } = writeExtensionTarget(
+    FIREFOX_DIST,
+    firefoxManifest,
+    extCoreBody,
+    configSharedBody,
+    contentCssBody,
+    popupCssBody,
+    dnrJsonBody,
+    minifiedExtScripts
+  );
 
-// 2. Chromium MV3 Extension (Brave, Helium, Chrome)
-const { browser_specific_settings: _ignored, ...chromiumBase } = manifestPkg;
-const chromiumManifest = {
-  ...chromiumBase,
-  minimum_chrome_version: '111',
-  background: { service_worker: 'background.js' },
-};
-const { corePath: crCorePath } = writeExtensionTarget(
-  CHROMIUM_DIST,
-  chromiumManifest,
-  extCoreBody,
-  configSharedBody,
-  contentCssBody,
-  popupCssBody,
-  dnrJsonBody,
-  minifiedExtScripts
-);
+  // 2. Chromium MV3 Extension (Brave, Helium, Chrome)
+  const { browser_specific_settings: _ignored, ...chromiumBase } = manifestPkg;
+  const chromiumManifest = {
+    ...chromiumBase,
+    minimum_chrome_version: '111',
+    background: { service_worker: 'background.js' },
+  };
+  const { corePath: crCorePath } = writeExtensionTarget(
+    CHROMIUM_DIST,
+    chromiumManifest,
+    extCoreBody,
+    configSharedBody,
+    contentCssBody,
+    popupCssBody,
+    dnrJsonBody,
+    minifiedExtScripts
+  );
 
-// Syntax check all generated JS files
-for (const dir of [FIREFOX_DIST, CHROMIUM_DIST]) {
-  for (const name of ['core.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
-    execFileSync(process.execPath, ['--check', path.join(dir, name)], { stdio: 'inherit' });
+  // Syntax check all generated JS files
+  for (const dir of [FIREFOX_DIST, CHROMIUM_DIST]) {
+    for (const name of ['core.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
+      execFileSync(process.execPath, ['--check', path.join(dir, name)], { stdio: 'inherit' });
+    }
+  }
+
+  // 3. Package Firefox .xpi and Chromium .zip
+  const xpiPath = path.join(DIST, 'yt-hyperopt-firefox.xpi');
+  const chromiumZipPath = path.join(DIST, 'yt-hyperopt-chromium.zip');
+  zipDirectory(FIREFOX_DIST, xpiPath);
+  zipDirectory(CHROMIUM_DIST, chromiumZipPath);
+
+  for (const out of [ffCorePath, crCorePath, ffConfigSharedPath, ffCssPath, xpiPath, chromiumZipPath]) {
+    const kb = (fs.statSync(out).size / 1024).toFixed(1);
+    console.log(`Built ${path.relative(ROOT, out)} (${kb} KB)`);
   }
 }
 
-// 3. Package Firefox .xpi and Chromium .zip
-const xpiPath = path.join(DIST, 'yt-hyperopt-firefox.xpi');
-const chromiumZipPath = path.join(DIST, 'yt-hyperopt-chromium.zip');
-zipDirectory(FIREFOX_DIST, xpiPath);
-zipDirectory(CHROMIUM_DIST, chromiumZipPath);
-
-for (const out of [ffCorePath, crCorePath, ffConfigSharedPath, ffCssPath, xpiPath, chromiumZipPath]) {
-  const kb = (fs.statSync(out).size / 1024).toFixed(1);
-  console.log(`Built ${path.relative(ROOT, out)} (${kb} KB)`);
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  runBuild();
 }
