@@ -290,6 +290,12 @@ export function installPlayerShield(ctx) {
     const hs = getHrefState();
     const isMobile = hs.mobile;
     const vid = extractVideoIdFromPayload(obj);
+    if (
+      (vid && ctx.isShortsNavActive?.(vid)) ||
+      (!isSpeculative && !vid && ctx.isShortsNavActive?.(null) && !ctx.isWatchNavActive?.())
+    ) {
+      return obj;
+    }
 
     // Respect current player's login/content-check status for the same video
     if (vid && !isMobile) {
@@ -351,6 +357,7 @@ export function installPlayerShield(ctx) {
     if (!obj || typeof obj !== 'object' || !isActiveForCurrentPage()) return obj;
     const isWatchPage = getHrefState().watch || Boolean(ctx.isWatchNavActive?.());
     const vid = extractVideoIdFromParsedResponse(obj) || getCurrentWatchParams().videoId;
+    if (vid && ctx.isShortsNavActive?.(vid)) return obj;
     const mode = getCurrentMode(vid || '__default__');
 
     const res = cleanPlayerResponseObject(obj, mode, isWatchPage);
@@ -470,10 +477,12 @@ export function installPlayerShield(ctx) {
     if (!strDesc || strDesc.writable) {
       jsonObj.stringify = function hyperShieldStringify(value, replacer, space) {
         if (
-          value !== null &&
           typeof value === 'object' &&
+          value !== null &&
+          !Array.isArray(value) &&
           config.enabled &&
           config.proactiveAdShield &&
+          value.context !== undefined &&
           (value.playbackContext !== undefined || value.playerRequest !== undefined) &&
           value.context?.client !== undefined &&
           !patchedObjects.has(value)
@@ -551,7 +560,9 @@ export function installPlayerShield(ctx) {
             if (
               res.watchNextResponse !== undefined ||
               res.contents?.twoColumnWatchNextResults !== undefined ||
-              Array.isArray(res)
+              (Array.isArray(res) &&
+                res.length > 0 &&
+                (res[0]?.watchNextResponse !== undefined || res[1]?.watchNextResponse !== undefined))
             ) {
               maybeTrimWatchNextInPlace(res);
             }

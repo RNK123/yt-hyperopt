@@ -7,6 +7,8 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   let navCleanupTimer = null;
   let cachedDomCount = 0;
   let cachedDomAt = 0;
+  let lastNavPathname = win.location?.pathname || '';
+  let shortsSwipeNavs = 0;
 
   function sampleDomCount() {
     if (doc && typeof doc.getElementsByTagName === 'function') {
@@ -20,6 +22,11 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (now - lastNavAt < 50) return;
     lastNavAt = now;
     stats.spaNavCount += 1;
+    const curPath = win.location?.pathname || '';
+    if (lastNavPathname.startsWith('/shorts/') && curPath.startsWith('/shorts/')) {
+      shortsSwipeNavs += 1;
+    }
+    lastNavPathname = curPath;
     if (navCleanupTimer !== null) {
       natives.clearTimeout?.call(win, navCleanupTimer);
     }
@@ -83,7 +90,8 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   }
 
   function isThresholdReached() {
-    if (config.spaNavResetThreshold > 0 && stats.spaNavCount >= config.spaNavResetThreshold) {
+    const effectiveSpaNavs = Math.max(0, stats.spaNavCount - shortsSwipeNavs);
+    if (config.spaNavResetThreshold > 0 && effectiveSpaNavs >= config.spaNavResetThreshold) {
       return true;
     }
     if (config.domNodeResetThreshold > 0) {

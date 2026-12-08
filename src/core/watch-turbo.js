@@ -24,6 +24,7 @@ import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
 import { createCommentsAndScanner } from './watch-turbo/comments-scanner.js';
 import { createHistoryCache } from './watch-turbo/history-cache.js';
 import { createWatchTurboPrefetcher } from './watch-turbo/prefetch.js';
+import { createShortsTurbo } from './watch-turbo/shorts-turbo.js';
 import { createWatchSidebarPrefetch } from './watch-turbo/sidebar-prefetch.js';
 import { attachAutoplayPrefetch } from './watch-turbo/autoplay-prefetch.js';
 import { createWatchTurboFetchHandlers } from './watch-turbo/fetch-handlers.js';
@@ -47,6 +48,7 @@ export function installWatchTurbo(ctx) {
     searchUrl: null,
     reelItemWatchUrl: null,
     shortsDisablePr: null,
+    shortsDefaultPlayerParams: null,
     headers: null,
     context: null,
     hasAuth: false,
@@ -189,6 +191,11 @@ export function installWatchTurbo(ctx) {
   const getWatchInFlight = new Map();
   const shortsCache = new Map();
   const shortsInFlight = new Map();
+  const shortsPlayerCache = new Map();
+  const shortsPlayerInFlight = new Map();
+  const knownShortsIds = new Set();
+  const seenShortsMeta = new Set();
+  const seenShortsPlayer = new Set();
   const browseCache = new Map();
   const browseInFlight = new Map();
   const contCache = new Map();
@@ -202,6 +209,7 @@ export function installWatchTurbo(ctx) {
   let authGeneratedAt = 0;
   let lastHistoryAuthKey = '';
   let com = null;
+  let shorts = null;
   let interactions = null;
   let sidebarPrefetch = null;
 
@@ -215,8 +223,16 @@ export function installWatchTurbo(ctx) {
     gwF: getWatchInFlight,
     shC: shortsCache,
     shF: shortsInFlight,
+    shPC: shortsPlayerCache,
+    shPF: shortsPlayerInFlight,
+    shIds: knownShortsIds,
+    shSeenMeta: seenShortsMeta,
+    shSeenPlayer: seenShortsPlayer,
     brC: browseCache,
     brF: browseInFlight,
+    homeRec: null,
+    homeWarmedAt: 0,
+    homeWarmedAuth: '',
     ctC: contCache,
     ctF: contInFlight,
     hiC: historyCache,
@@ -262,6 +278,8 @@ export function installWatchTurbo(ctx) {
     onHoverTarget: null,
     onAutoplayTarget: null,
     onVideoPlaying: null,
+    onShortsPlaying: null,
+    markShortId: null,
     pauseSidebar: null,
     bufferedGw: false,
     markBufferedGw: () => {
@@ -547,10 +565,9 @@ export function installWatchTurbo(ctx) {
     const pageId = captured.headers?.['x-goog-pageid'] ?? '';
     const key = `${loggedIn}:${sessionIdx}:${delegatedId}:${authUser}:${pageId}`;
     if (lastHistoryAuthKey && lastHistoryAuthKey !== key) {
-      historyCache.clear();
-      searchPrefetchCache.clear();
-      captured.poToken = null;
-      captured.poTokenAt = 0;
+      historyCache.clear(); searchPrefetchCache.clear();
+      rt.homeRec = null; rt.homeWarmedAt = 0; rt.homeWarmedAuth = '';
+      captured.poToken = null; captured.poTokenAt = 0;
     }
     lastHistoryAuthKey = key;
     return key;
@@ -590,6 +607,7 @@ export function installWatchTurbo(ctx) {
       nextCache,
       getWatchCache,
       shortsCache,
+      shortsPlayerCache,
       browseCache,
       contCache,
       historyCache,
@@ -602,6 +620,13 @@ export function installWatchTurbo(ctx) {
       cancelUnclaimedGetWatchStreams();
       nextInFlight.clear();
       shortsInFlight.clear();
+      shortsPlayerInFlight.clear();
+      seenShortsMeta.clear();
+      seenShortsPlayer.clear();
+      shorts?.resetSequence?.();
+      rt.homeRec = null;
+      rt.homeWarmedAt = 0;
+      rt.homeWarmedAuth = '';
       browseInFlight.clear();
       contInFlight.clear();
       searchInFlight.clear();
@@ -633,6 +658,9 @@ export function installWatchTurbo(ctx) {
   com = createCommentsAndScanner(ctx, rt);
   const hist = createHistoryCache(ctx, rt);
   const pf = createWatchTurboPrefetcher(ctx, rt, com);
+  shorts = createShortsTurbo(ctx, rt, com, boost);
+  pf.shorts = shorts.prefetch;
+  rt.markShortId = shorts.markId;
   sidebarPrefetch = createWatchSidebarPrefetch(ctx, rt, pf);
   rt.onGwReady = sidebarPrefetch.onGetWatchReady;
   rt.onPlayerReady = sidebarPrefetch.onPlayerReady;
@@ -642,10 +670,14 @@ export function installWatchTurbo(ctx) {
   rt.onHoverTarget = sidebarPrefetch.onIntentionalHover;
   rt.onAutoplayTarget = sidebarPrefetch.onAutoplayTarget;
   rt.onVideoPlaying = sidebarPrefetch.onVideoPlaying;
+  rt.onShortsPlaying = () => {
+    sidebarPrefetch.onShortsPlaying?.();
+    shorts.onShortsPlaying?.();
+  };
   rt.pauseSidebar = sidebarPrefetch.pause;
   rt.onRouteReady = sidebarPrefetch.onRouteReady;
   const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
-  const handleFetch = createWatchTurboFetchHandlers(ctx, rt, com, hist, boost);
+  const handleFetch = createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts);
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     com.reset();
@@ -673,13 +705,29 @@ export function installWatchTurbo(ctx) {
     const keepPrefix = rt.navW?.target?.videoId
       ? `gw:${rt.navW.target.videoId}:${rt.navW.target.playlistId || ''}:`
       : null;
-    abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
-    if (destUrl.includes('/watch') || rt.navW || win.location?.pathname === '/watch') {
+    const isWatchDest =
+      destUrl.includes('/watch') ||
+      Boolean(rt.navW) ||
+      (!destUrl && !rt.navB && !rt.navS && win.location?.pathname === '/watch');
+    const isShortsDest =
+      destUrl.includes('/shorts/') || destUrl === '/shorts' || Boolean(rt.navS);
+    if (isWatchDest) {
+      abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
       boost.markNavStart();
       boost.boost(2500);
       hist.invFeed();
       ctx.onWarmPlayerAssets?.();
       ctx.onWarmMediaOrigin?.();
+    } else if (isShortsDest) {
+      abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
+      if (rt.navS?.videoId) shorts.markId(rt.navS.videoId);
+      boost.markNavStart();
+      boost.boost(2500);
+      ctx.onWarmPlayerAssets?.();
+      ctx.onWarmMediaOrigin?.();
+    } else {
+      abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
+      boost.markNavPlaying?.();
     }
     boost.wrapYt();
   }, { passive: true });
@@ -688,10 +736,12 @@ export function installWatchTurbo(ctx) {
     rt.navPending = false;
     rt.pendNav = null;
     rt.navW = null;
+    rt.navB = null;
     rt.navS = null;
     interactions?.armGuard();
     refreshSapisidAuth({ force: Date.now() - Math.max(lastHeaderCaptureAt, authGeneratedAt) > 180_000 });
-    if (win.location?.pathname === '/watch') {
+    const curPath = win.location?.pathname || '';
+    if (curPath === '/watch') {
       boost.boost(2500);
       hist.invFeed();
       const navResp = ev?.detail?.response;
@@ -706,6 +756,14 @@ export function installWatchTurbo(ctx) {
       const activeVideo = doc?.querySelector?.('#movie_player video');
       if (activeVideo && activeVideo.readyState >= 3 && !activeVideo.paused) {
         sidebarPrefetch.onVideoPlaying();
+      }
+    } else if (curPath.startsWith('/shorts/')) {
+      const curShortVid = extractCurrentVideoId(win.location?.href);
+      if (curShortVid) shorts.markId(curShortVid);
+      shorts.onShortsNavFinish(curShortVid);
+      const activeShortVideo = doc?.querySelector?.('#shorts-player video');
+      if (activeShortVideo && activeShortVideo.readyState >= 2 && !activeShortVideo.paused) {
+        rt.onShortsPlaying?.();
       }
     }
     pruneExpiredCaches(false);
@@ -755,9 +813,17 @@ export function installWatchTurbo(ctx) {
       nextInFlight.clear();
       shortsCache.clear();
       shortsInFlight.clear();
+      shortsPlayerCache.clear();
+      shortsPlayerInFlight.clear();
+      seenShortsMeta.clear();
+      seenShortsPlayer.clear();
+      shorts.resetSequence();
     }
     if (!config.enabled || !config.warpBrowsePrefetch) {
       rt.bGen += 1;
+      rt.homeRec = null;
+      rt.homeWarmedAt = 0;
+      rt.homeWarmedAuth = '';
       browseCache.clear();
       browseInFlight.clear();
       historyCache.clear();
@@ -799,6 +865,24 @@ export function installWatchTurbo(ctx) {
     return Boolean(pNav && typeof pNav.url === 'string' && pNav.url.includes('/watch'));
   }
 
+  function isShortsNavActive(videoId = null) {
+    if (videoId && knownShortsIds.has(videoId)) return true;
+    if (
+      rt.navS &&
+      Date.now() - rt.navS.ts < 15_000 &&
+      (!videoId || !rt.navS.videoId || rt.navS.videoId === videoId)
+    ) {
+      return true;
+    }
+    const pNav = getActivePendingNav();
+    return Boolean(
+      pNav &&
+        typeof pNav.url === 'string' &&
+        pNav.url.includes('/shorts/') &&
+        (!videoId || !pNav.videoId || pNav.videoId === videoId)
+    );
+  }
+
   return {
     activateBoost: boost.boost,
     tryWrapYtScheduler: boost.wrapYt,
@@ -806,6 +890,7 @@ export function installWatchTurbo(ctx) {
     captureFromFetch,
     captureHeaders,
     isWatchNavActive,
+    isShortsNavActive,
     updateConfig,
     pruneExpiredCaches,
   };

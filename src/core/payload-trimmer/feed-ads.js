@@ -124,16 +124,18 @@ function countGridItemUnits(item) {
   return 1;
 }
 
-function stageRichGridContents(richGrid) {
+function stageRichGridContents(richGrid, initialCount = STAGED_GRID_INITIAL_COUNT) {
   const contents = richGrid?.contents;
   if (!Array.isArray(contents) || contents.length === 0) return null;
+  const count = Math.max(STAGED_GRID_INITIAL_COUNT, Number(initialCount) || STAGED_GRID_INITIAL_COUNT);
+  const threshold = Math.max(STAGED_GRID_THRESHOLD, count + 2);
   let totalRealItems = 0;
   for (let i = 0; i < contents.length; i++) {
     const item = contents[i];
     if (!item || typeof item !== 'object' || item.continuationItemRenderer) continue;
     totalRealItems += countGridItemUnits(item);
   }
-  if (totalRealItems <= STAGED_GRID_THRESHOLD) return null;
+  if (totalRealItems <= threshold) return null;
 
   const initial = [];
   const stashed = [];
@@ -146,7 +148,7 @@ function stageRichGridContents(richGrid) {
       continuations.push(item);
       continue;
     }
-    if (initialRealCount < STAGED_GRID_INITIAL_COUNT) {
+    if (initialRealCount < count) {
       initial.push(item);
       initialRealCount += countGridItemUnits(item);
     } else {
@@ -235,7 +237,7 @@ function stripPromoActions(actions) {
   return { list: kept || actions, removed };
 }
 
-export function stripAdsFromFeedData(data, config, stageGrid) {
+export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount) {
   let trimmedItems = 0;
   let stashedGrid = null;
 
@@ -288,7 +290,7 @@ export function stripAdsFromFeedData(data, config, stageGrid) {
     }
     const stageTarget = selectedGrid || fallbackGrid;
     if (stageGrid && stageTarget) {
-      stashedGrid = stageRichGridContents(stageTarget);
+      stashedGrid = stageRichGridContents(stageTarget, stageInitialCount);
     }
   }
 

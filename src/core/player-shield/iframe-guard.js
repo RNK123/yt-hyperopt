@@ -106,29 +106,34 @@ export function installShieldIframeGuard(win, config, winTeProto) {
     return out;
   }
 
-  function finishPotentialIframeInsert(node, nt, target, nativeFn, hasRef, ref) {
+  function bindNativeMethod(nativeFn) {
+    return typeof Function.prototype.call?.bind === 'function'
+      ? Function.prototype.call.bind(nativeFn)
+      : function fallbackCall() {
+          return nativeFn.apply(arguments[0], Array.prototype.slice.call(arguments, 1));
+        };
+  }
+
+  function finishPotentialIframeInsert(node, nt, target, rawFn, hasRef, ref) {
     if (nt !== 11 && nt !== 1 && (nt !== undefined || node.tagName !== 'IFRAME')) {
-      return hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
+      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     }
     if (!config.enabled || !config.proactiveAdShield) {
-      return hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
+      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     }
     if (nt === 11 && hasNativeFrames) {
-      if (target?.isConnected === false) {
-        // Disconnected iframes have no live contentWindow until attached to the connected document
-        return hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
+      if (node.firstElementChild === null) {
+        return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
       }
-      if (target?.isConnected === true) {
-        const beforeCount = win.frames.length;
-        const res = hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
-        if (win.frames.length > beforeCount) {
-          patchNewFrames();
-        }
-        return res;
+      const beforeCount = win.frames.length;
+      const res = hasRef ? rawFn(target, node, ref) : rawFn(target, node);
+      if (win.frames.length > beforeCount) {
+        patchNewFrames();
       }
+      return res;
     }
     const pending = nt === 11 ? collectFragmentIframes(node, null) : null;
-    const res = hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
+    const res = hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     if (nt === 11) {
       if (pending) {
         for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);
@@ -144,24 +149,24 @@ export function installShieldIframeGuard(win, config, winTeProto) {
     try {
       const desc = Object.getOwnPropertyDescriptor(proto, methodName);
       if (desc && !desc.writable) return;
-      const nativeFn = proto[methodName];
+      const rawFn = bindNativeMethod(proto[methodName]);
       const isInsertBefore = methodName === 'insertBefore';
       proto[methodName] = isInsertBefore
         ? function hyperShieldInsertBefore(node, ref) {
-            if (!node) return nativeFn.call(this, node, ref);
+            if (!node) return rawFn(this, node, ref);
             const nt = node.nodeType;
-            if (nt !== 11 && (nt !== 1 || node.tagName !== 'IFRAME') && nt !== undefined) {
-              return nativeFn.call(this, node, ref);
-            }
-            return finishPotentialIframeInsert(node, nt, this, nativeFn, true, ref);
+            if (nt === 3 || nt === 8) return rawFn(this, node, ref);
+            if (nt === 1 && node.tagName !== 'IFRAME') return rawFn(this, node, ref);
+            if (nt !== 11 && nt !== 1 && nt !== undefined) return rawFn(this, node, ref);
+            return finishPotentialIframeInsert(node, nt, this, rawFn, true, ref);
           }
         : function hyperShieldAppendChild(node) {
-            if (!node) return nativeFn.call(this, node);
+            if (!node) return rawFn(this, node);
             const nt = node.nodeType;
-            if (nt !== 11 && (nt !== 1 || node.tagName !== 'IFRAME') && nt !== undefined) {
-              return nativeFn.call(this, node);
-            }
-            return finishPotentialIframeInsert(node, nt, this, nativeFn, false, undefined);
+            if (nt === 3 || nt === 8) return rawFn(this, node);
+            if (nt === 1 && node.tagName !== 'IFRAME') return rawFn(this, node);
+            if (nt !== 11 && nt !== 1 && nt !== undefined) return rawFn(this, node);
+            return finishPotentialIframeInsert(node, nt, this, rawFn, false, undefined);
           };
     } catch {
       // Ignore non-writable DOM prototype method
@@ -174,17 +179,18 @@ export function installShieldIframeGuard(win, config, winTeProto) {
       const desc = Object.getOwnPropertyDescriptor(proto, methodName);
       if (desc && !desc.writable) return;
       const nativeFn = proto[methodName];
+      const rawFn = bindNativeMethod(nativeFn);
       proto[methodName] = function hyperShieldMultiInsert() {
         const len = arguments.length;
-        if (len === 0) return nativeFn.apply(this, arguments);
+        if (len === 0) return rawFn(this);
         if (len === 1) {
           const arg = arguments[0];
-          if (!arg || typeof arg !== 'object') return nativeFn.call(this, arg);
+          if (!arg || typeof arg !== 'object') return rawFn(this, arg);
           const nt = arg.nodeType;
-          if (nt !== 11 && (nt !== 1 || arg.tagName !== 'IFRAME') && nt !== undefined) {
-            return nativeFn.call(this, arg);
-          }
-          return finishPotentialIframeInsert(arg, nt, this, nativeFn, false, undefined);
+          if (nt === 3 || nt === 8) return rawFn(this, arg);
+          if (nt === 1 && arg.tagName !== 'IFRAME') return rawFn(this, arg);
+          if (nt !== 11 && nt !== 1 && nt !== undefined) return rawFn(this, arg);
+          return finishPotentialIframeInsert(arg, nt, this, rawFn, false, undefined);
         }
         if (hasNativeFrames && config.enabled && config.proactiveAdShield) {
           if (this?.isConnected === false) {

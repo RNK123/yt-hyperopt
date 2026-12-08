@@ -13,9 +13,9 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
 
 ## Architecture & Module Layout
 - `src/core/` (bundled into `dist/*/core.js` via `CORE_FILES` topological IIFE in `scripts/build.mjs`; no `export { }` blocks or circular imports):
-  - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `idle-scheduler`, `comments-scanner`, `history-cache`, `split-watch`, `prefetch`, `sidebar-prefetch`, `autoplay-prefetch`, `fetch-handlers`, `interactions`).
+  - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `idle-scheduler`, `comments-scanner`, `history-cache`, `split-watch`, `shorts-turbo`, `prefetch`, `sidebar-prefetch`, `autoplay-prefetch`, `fetch-handlers`, `interactions`).
   - `player-shield.js` + `player-shield/` (`constants`, `payload`, `iframe-guard`, `dom-recovery`, `sabr-probe`).
-  - `page-load-accelerator.js` + `page-load-accelerator/` (`menu-heights`, `warmups`, `font-defer`).
+  - `page-load-accelerator.js` + `page-load-accelerator/` (`menu-heights`, `cold-preload`, `warmups`, `font-defer`).
   - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`).
   - Standalone modules: `dom-helpers.js`, `ytcfg-patcher.js`, `sponsorblock.js`, `polymer-optimizer.js`, `flashbang-defender.js`, `memory-reclaimer.js`, `telemetry-silencer.js`, `bootstrap.js`, `timer-scheduler.js`, `media-optimizer.js`, `config.js`, `spa-heap-guard.js`, `net-pipeline.js`, `dom-write-dedup.js`, `stats.js`.
 - `src/popup/`: `files.mjs` manifest + JS (`schema`, `controls`, `render`, `lifecycle`) + `styles/` (`base.css`, `controls.css`, `advanced.css`) — bundled into `dist/*/popup.{js,css}`.

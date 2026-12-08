@@ -12,7 +12,6 @@ import {
 import {
   extractBrowseTarget,
   extractCommentsContinuation,
-  extractGooglevideoOrigin,
   extractGooglevideoOrigins,
 } from './extractors.js';
 import {
@@ -659,80 +658,40 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     return true;
   }
 
-  function prefetchShorts(videoId, params = null, { urgent = false } = {}) {
-    if (!config.enabled || !config.warpWatchPrefetch || !videoId) return;
-    if (urgent) rt.abortHover(null);
-    if (!rt.canStart(3, urgent)) return;
-    if (videoId === extractCurrentVideoId(win.location?.href)) return;
-
-    const cleanParams = typeof params === 'string' && params ? params : null;
-    const cached = getFreshCache(rt.shC, videoId);
-    if (cached && cached.params === cleanParams) return;
-    const existingFlight = rt.shF.get(videoId);
-    if (existingFlight && existingFlight.params === cleanParams) return;
-
-    const url = rt.cap.reelItemWatchUrl || rt.apiUrl('reel/reel_item_watch');
-    if (!url) return;
-    const context = rt.ctx();
-    if (!context) return;
-
-    const headers = rt.authHdr();
-    // Adapt to YouTube's observed reel_item_watch disablePlayerResponse flag (defaults to !isMobile)
-    const disablePlayerResponse =
-      typeof rt.cap.shortsDisablePr === 'boolean' ? rt.cap.shortsDisablePr : !rt.isMob();
-    const payload = {
-      context,
-      playerRequest: { videoId },
-      disablePlayerResponse,
-    };
-    if (cleanParams) payload.params = cleanParams;
-    const body = JSON.stringify(payload);
-    const startGen = rt.wGen;
-    rt.actPf += 1;
-
-    const entry = { promise: null, disablePlayerResponse, params: cleanParams };
-    const p = rt.nf
-      .call(win, url, {
-        method: 'POST',
-        headers,
-        body,
-        credentials: 'include',
-        priority: 'high',
-      })
-      .then((res) => {
-        if (!res || res.status !== 200) return null;
-        return res.text().then((bodyText) => {
-          if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
-            return null;
-          }
-          const googlevideoOrigin = extractGooglevideoOrigin(bodyText);
-          if (googlevideoOrigin) ctx.onPreconnectOrigin?.(googlevideoOrigin);
-          const rec = makeTextRecord(res, bodyText, 60_000, {
-            googlevideoOrigin,
-            disablePlayerResponse,
-            params: cleanParams,
-          });
-          setBounded(rt.shC, videoId, rec, 6);
-          stats.getWatchPrefetched += 1;
-          return rec;
-        });
-      })
-      .catch(() => null)
-      .finally(() => {
-        rt.actPf = Math.max(0, rt.actPf - 1);
-        if (rt.shF.get(videoId) === entry) {
-          rt.shF.delete(videoId);
-        }
-      });
-
-    entry.promise = p;
-    rt.shF.set(videoId, entry);
+  function buildBrowseContext(baseCtx, browseId) {
+    if (!baseCtx || typeof baseCtx !== 'object') return baseCtx;
+    const client = baseCtx.client;
+    if (!client || typeof client !== 'object') return baseCtx;
+    const cs = client.clientScreen;
+    const badScreen = cs === 'WATCH' || cs === 'SHORTS' || cs === 'CHANNEL';
+    const rawGraft = client.mainAppWebInfo?.graftUrl;
+    const isHome = browseId === 'FEwhat_to_watch';
+    const badGraft =
+      isHome &&
+      typeof rawGraft === 'string' &&
+      (rawGraft.startsWith('/watch') || rawGraft.startsWith('/shorts/'));
+    const hasStaleClick = Boolean(baseCtx.clickTracking);
+    if (!badScreen && !badGraft && !hasStaleClick) return baseCtx;
+    const nextClient = badScreen || badGraft ? { ...client } : client;
+    if (badScreen) nextClient.clientScreen = 'BROWSE';
+    if (badGraft) {
+      nextClient.mainAppWebInfo = {
+        ...client.mainAppWebInfo,
+        graftUrl: '/',
+      };
+    }
+    const nextCtx = { ...baseCtx, client: nextClient };
+    if (hasStaleClick) delete nextCtx.clickTracking;
+    return nextCtx;
   }
 
-  function prefetchBrowse(target, anchorHref = null, { urgent = false } = {}) {
+  function prefetchBrowse(target, anchorHref = null, { urgent = false, lowPriority = false, ttlMs = null } = {}) {
     if (!config.enabled || !config.warpBrowsePrefetch || !target?.browseId) return;
-    if (urgent) rt.abortHover(null);
-    if (!rt.canStart(3, urgent)) return;
+    if (urgent) rt.abortHover(null, { includeUrgent: true });
+    else if (!lowPriority && rt.actPf >= 3) {
+      rt.abortHover(null, { includeUrgent: false, lowPriorityOnly: true });
+    }
+    if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return;
 
     const key = getBrowseCacheKey(target.browseId, target.params);
     if (!key) return;
@@ -751,24 +710,39 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       if (currentBrowse && currentBrowse.browseId === target.browseId) return;
     }
 
+    const authKey = rt.authKey();
+    if (
+      key === 'FEwhat_to_watch' &&
+      rt.homeRec &&
+      rt.homeRec.expiresAt > Date.now() &&
+      rt.homeWarmedAuth === authKey
+    ) {
+      return;
+    }
     if (getFreshCache(rt.brC, key)) return;
     if (rt.brF.has(key)) return;
 
     const startGen = rt.bGen;
-    const context = rt.ctx();
+    const context = buildBrowseContext(rt.ctx(), target.browseId);
     const bodyObj = target.params
       ? { context, browseId: target.browseId, params: target.params }
       : { context, browseId: target.browseId };
+    const effectiveTtl = ttlMs || (key === 'FEwhat_to_watch' ? 300_000 : 30_000);
     rt.actPf += 1;
     const p = rt.nf(rt.apiUrl('browse', rt.cap.browseUrl), {
       method: 'POST',
       credentials: 'include',
-      priority: 'high',
+      priority: lowPriority ? 'low' : 'high',
       headers: rt.authHdr(),
       body: JSON.stringify(bodyObj),
     })
       .then(async (res) => {
-        if (!res || res.status !== 200) return null;
+        if (!res || res.status !== 200) {
+          if (res && (res.status === 429 || res.status === 403)) {
+            rt.onPrefetchBackoff?.(res.status);
+          }
+          return null;
+        }
         const rawText = await res.text();
         if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) {
           return null;
@@ -777,8 +751,13 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         if (trimmedItems > 0) {
           stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
         }
-        const rec = makeTextRecord(res, bodyText, 30_000);
+        const rec = makeTextRecord(res, bodyText, effectiveTtl);
         setBounded(rt.brC, key, rec, 4);
+        if (key === 'FEwhat_to_watch') {
+          rt.homeRec = rec;
+          rt.homeWarmedAt = Date.now();
+          rt.homeWarmedAuth = authKey;
+        }
         stats.browsePrefetched += 1;
         return rec;
       })
@@ -786,6 +765,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       .finally(() => {
         rt.actPf = Math.max(0, rt.actPf - 1);
         if (rt.brF.get(key) === p) rt.brF.delete(key);
+        rt.onSlotFreed?.();
       });
 
     rt.brF.set(key, p);
@@ -840,7 +820,6 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
   return {
     next: prefetchWatchNext,
     getWatch: prefetchGetWatch,
-    shorts: prefetchShorts,
     browse: prefetchBrowse,
     search: prefetchSearch,
   };

@@ -315,7 +315,12 @@ export function trimInitialDataObject(data, config, options = null) {
     return { trimmedItems, commentsToken: null, stashedGrid: null };
   }
 
-  const { trimmedItems, stashedGrid } = stripAdsFromFeedData(data, config, Boolean(options?.stageGrid));
+  const { trimmedItems, stashedGrid } = stripAdsFromFeedData(
+    data,
+    config,
+    Boolean(options?.stageGrid),
+    options?.stageInitialCount
+  );
   return { trimmedItems, commentsToken: null, stashedGrid };
 }
 

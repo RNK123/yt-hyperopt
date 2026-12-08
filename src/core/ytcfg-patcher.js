@@ -219,7 +219,7 @@ export function installYtcfgPatcher(ctx) {
         web_thumbnail_to_watch_transition_continuous: false,
         web_delay_scroll_to_top_during_transition: false,
         // Avoid inline-preview / PrefetchCoordinator storms that fight watch-turbo & contend with Firefox MSE decoders
-        prefetch_coordinator_max_inflight_requests: config.warpWatchPrefetch ? 1 : 2,
+        prefetch_coordinator_max_inflight_requests: config.warpWatchPrefetch ? 3 : 2,
         web_imp_prefetch_hover_delay_ms: config.warpWatchPrefetch ? 800 : 30,
         web_imp_prefetch_pointer_intent_settle_delay_ms: config.warpWatchPrefetch ? 600 : 30,
         web_imp_prefetch_pointer_intent_scroll_cooldown_ms: 250,
@@ -229,6 +229,16 @@ export function installYtcfgPatcher(ctx) {
         web_shorts_early_continuation: true,
         web_shorts_early_continuation_number_prior_to_last_short: 4,
         mweb_delay_response_received_actions: 0,
+        defer_menus: true,
+        defer_overlays: true,
+        wil_icon_render_when_idle: true,
+        web_watch_stop_scheduler_on_player_response: true,
+        kevlar_home_skeleton: true,
+        kevlar_prevent_polymer_dynamic_font_load: true,
+        web_cold_open_animation_initial_delay: 0,
+        web_cold_open_animation_min_play_ms: 0,
+        service_worker_push_home_page_prompt: false,
+        service_worker_push_watch_page_prompt: false,
       });
     }
 
@@ -264,6 +274,12 @@ export function installYtcfgPatcher(ctx) {
 
     if (config.trimWatchPayload) {
       flags.web_enable_shopping_timely_shelf_client = false;
+      flags.enable_active_view_display_ad_renderer_web_home = false;
+      flags.web_watch_next_secondary_results_limit_results = true;
+      flags.web_watch_next_secondary_results_initial_items_count = Math.max(
+        6,
+        Math.min(Number(config.maxInitialSidebarItems) || 12, 12)
+      );
     }
 
     if (config.silenceTelemetry) {
@@ -398,6 +414,12 @@ export function installYtcfgPatcher(ctx) {
         html5_consume_all_buffered_bytes_one_poll: 'true',
         html5_sabr_fetch_on_idle_network_preloaded_players: 'true',
         web_prefetch_preload_video: 'true',
+        web_player_defer_modules: 'true',
+        html5_defer_modules_on_ads_only: 'false',
+        html5_preload_ads: 'false',
+        html5_preload_first_vod_video_ad: 'false',
+        html5_prebuffer_instream_media_vod: 'false',
+        html5_webpo_idle_priority_job: 'true',
       });
     }
     if (config.instantWatchPaint || config.disableHeavyTransitions) {
@@ -535,7 +557,10 @@ export function installYtcfgPatcher(ctx) {
     }
     const playerOverrides = getPlayerFlagOverrides();
     const playerMap = getPlayerFlagOverrideMap();
-    for (const cfg of Object.values(wpcc)) {
+    let lastRaw = null;
+    let lastRes = null;
+    for (const key in wpcc) {
+      const cfg = wpcc[key];
       if (!cfg || typeof cfg !== 'object') continue;
       if (config.silenceTelemetry && cfg.enableCsiLogging !== false) {
         trySetFlag(cfg, 'enableCsiLogging', false);
@@ -550,12 +575,9 @@ export function installYtcfgPatcher(ctx) {
       } else if (!config.fastFullscreen) {
         restoreExternalFullscreen(cfg);
       }
-      if (
-        typeof cfg.serializedExperimentFlags === 'string' &&
-        patchedSerialized.get(cfg) !== cfg.serializedExperimentFlags
-      ) {
-        const raw = cfg.serializedExperimentFlags;
-        let res = serializedMemo.get(raw);
+      const raw = cfg.serializedExperimentFlags;
+      if (typeof raw === 'string' && patchedSerialized.get(cfg) !== raw) {
+        let res = raw === lastRaw ? lastRes : serializedMemo.get(raw);
         if (!res) {
           res = patchSerializedPlayerFlags(raw, playerOverrides, playerMap);
           if (serializedMemo.size >= 8) {
@@ -563,6 +585,8 @@ export function installYtcfgPatcher(ctx) {
           }
           serializedMemo.set(raw, res);
         }
+        lastRaw = raw;
+        lastRes = res;
         if (res.changed > 0) {
           trySetFlag(cfg, 'serializedExperimentFlags', res.text, res.changed);
         }

@@ -93,6 +93,8 @@ export function installTelemetryCollector(ctx) {
 
   let sessionSent = false;
   let coldLoadCaptured = false;
+  let coldLoadFcpCaptured = false;
+  let coldLoadFinishCaptured = false;
   let coldLoadInvalidated = Boolean(doc.hidden);
   let activeNavStartMs = null;
   let activeNavInvalidated = false;
@@ -103,9 +105,12 @@ export function installTelemetryCollector(ctx) {
   let pendingIdleFlushId = null;
   let flushTimerId = null;
   let longTaskObserver = null;
+  let paintObserver = null;
   let destroyed = false;
 
   const pendingTimings = {
+    coldLoadFcpMs: [],
+    coldLoadToFinishMs: [],
     coldLoadToPlayingMs: [],
     spaNavToFinishMs: [],
     spaNavToWatchPlayingMs: [],
@@ -113,6 +118,8 @@ export function installTelemetryCollector(ctx) {
   };
 
   const sessionSummary = {
+    coldLoadFcpMs: null,
+    coldLoadToFinishMs: null,
     coldLoadToPlayingMs: null,
     lastSpaNavFinishMs: null,
     lastSpaNavPlayingMs: null,
@@ -150,7 +157,18 @@ export function installTelemetryCollector(ctx) {
   }
 
   function onNavigateFinish() {
-    if (activeNavStartMs === null || activeNavInvalidated || activeNavFinishRecorded) return;
+    if (activeNavStartMs === null) {
+      if (!coldLoadFinishCaptured && !coldLoadInvalidated) {
+        coldLoadFinishCaptured = true;
+        const nowMs = telemetryNow(win);
+        if (nowMs >= 0 && nowMs <= TELEMETRY_MAX_COLD_LOAD_MS) {
+          telemetryPushBounded(pendingTimings.coldLoadToFinishMs, nowMs, TELEMETRY_MAX_PENDING_SAMPLES);
+          sessionSummary.coldLoadToFinishMs = Math.round(nowMs);
+        }
+      }
+      return;
+    }
+    if (activeNavInvalidated || activeNavFinishRecorded) return;
     activeNavFinishRecorded = true;
     const elapsed = telemetryNow(win) - activeNavStartMs;
     if (elapsed >= 0 && elapsed <= TELEMETRY_MAX_NAV_MS) {
@@ -165,6 +183,10 @@ export function installTelemetryCollector(ctx) {
     if (typeof target.closest === 'function' && target.closest('#inline-preview-player')) return;
     const nowMs = telemetryNow(win);
     const kind = telemetryClassifyPath(win.location?.pathname || '');
+    if (typeof target.closest === 'function') {
+      if (kind === 'shorts' && target.closest('#movie_player')) return;
+      if (kind === 'watch' && target.closest('#shorts-player')) return;
+    }
 
     if (activeNavStartMs !== null && !activeNavPlayRecorded) {
       if (activeNavInvalidated) {
@@ -394,6 +416,39 @@ export function installTelemetryCollector(ctx) {
     longTaskObserver = null;
   }
 
+  try {
+    if (typeof win.PerformanceObserver === 'function') {
+      const supported = win.PerformanceObserver.supportedEntryTypes;
+      if (!Array.isArray(supported) || supported.includes('paint')) {
+        paintObserver = new win.PerformanceObserver((list) => {
+          if (coldLoadFcpCaptured || coldLoadInvalidated) return;
+          const entries = list?.getEntries?.();
+          if (!entries) return;
+          for (let i = 0; i < entries.length; i += 1) {
+            const e = entries[i];
+            if (e?.name === 'first-contentful-paint' && Number.isFinite(e.startTime) && e.startTime >= 0) {
+              coldLoadFcpCaptured = true;
+              if (e.startTime <= TELEMETRY_MAX_COLD_LOAD_MS) {
+                telemetryPushBounded(pendingTimings.coldLoadFcpMs, e.startTime, TELEMETRY_MAX_PENDING_SAMPLES);
+                sessionSummary.coldLoadFcpMs = Math.round(e.startTime);
+              }
+              try {
+                paintObserver?.disconnect();
+              } catch {
+                // Ignore
+              }
+              paintObserver = null;
+              break;
+            }
+          }
+        });
+        paintObserver.observe({ type: 'paint', buffered: true });
+      }
+    }
+  } catch {
+    paintObserver = null;
+  }
+
   if (typeof natives?.setInterval === 'function') {
     flushTimerId = natives.setInterval(scheduleIdleFlush, TELEMETRY_FLUSH_INTERVAL_MS);
   }
@@ -416,6 +471,14 @@ export function installTelemetryCollector(ctx) {
         // Ignore disconnect error
       }
       longTaskObserver = null;
+    }
+    if (paintObserver) {
+      try {
+        paintObserver.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+      paintObserver = null;
     }
     try {
       win.removeEventListener?.('yt-navigate-start', onNavigateStart);

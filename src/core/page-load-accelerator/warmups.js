@@ -12,7 +12,7 @@ function isSafePlayerAssetUrl(rawUrl, expectedExt) {
   return pathOnly.endsWith(expectedExt);
 }
 
-export function createPageLoadWarmups(ctx, attachPreconnect) {
+export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null) {
   const { win, doc, config, stats, natives } = ctx;
 
   // Safe Player Bundle Warmup (base.js + www-player.css)
@@ -106,9 +106,9 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
       }
       return;
     }
-    // Non-media routes (Home, Search, Subscriptions, Channel): start low-priority prefetch early
-    // once <head> is ready instead of waiting 3-5s for window.load + requestIdleCallback(2000).
-    if (doc.head || doc.documentElement) {
+    // Non-media routes (Home, Search, Subscriptions, Channel): defer low-priority warmup
+    // while document is still loading to avoid contending with critical CSS/JS/thumbnails.
+    if (doc.readyState && doc.readyState !== 'loading') {
       warmPlayerAssets();
     }
   }
@@ -248,41 +248,68 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
   function schedulePlayerWarmup() {
     if (playerWarmupScheduled) return;
     playerWarmupScheduled = true;
-    const runEarly = () => {
-      const p = win.location?.pathname;
-      if (isMediaPathname(p)) {
+    const p = win.location?.pathname;
+    if (isMediaPathname(p)) {
+      const runEarly = () => {
         const { jsUrl } = resolvePlayerAssetUrls();
         if (jsUrl) preloadPlayerScript(jsUrl, { highPriority: true });
+      };
+      if (doc?.readyState === 'complete' || doc?.readyState === 'interactive') {
+        runEarly();
+      } else if (typeof ctx.onDomReady === 'function') {
+        ctx.onDomReady(runEarly);
+      } else if (typeof doc?.addEventListener === 'function') {
+        doc.addEventListener('DOMContentLoaded', runEarly, { once: true, passive: true });
+      } else if (typeof win.addEventListener === 'function') {
+        win.addEventListener('load', runEarly, { once: true, passive: true });
+      } else {
+        runEarly();
+      }
+      return;
+    }
+
+    if (doc?.readyState === 'complete' || doc?.readyState === 'interactive') {
+      warmPlayerAssets();
+      return;
+    }
+
+    let fired = false;
+    const scheduleIdleWarm = () => {
+      if (fired) return;
+      fired = true;
+      win.removeEventListener?.('yt-navigate-finish', scheduleIdleWarm, false);
+      win.removeEventListener?.('load', scheduleIdleWarm, false);
+      if (typeof natives.requestIdleCallback === 'function') {
+        natives.requestIdleCallback(warmPlayerAssets, { timeout: 1500 });
+      } else if (typeof natives.setTimeout === 'function') {
+        natives.setTimeout(warmPlayerAssets, 350);
       } else {
         warmPlayerAssets();
       }
     };
-    if (doc?.readyState === 'complete' || doc?.readyState === 'interactive') {
-      runEarly();
-    } else if (typeof ctx.onDomReady === 'function') {
-      ctx.onDomReady(runEarly);
-    } else if (typeof doc?.addEventListener === 'function') {
-      doc.addEventListener('DOMContentLoaded', runEarly, { once: true, passive: true });
-    } else if (typeof win.addEventListener === 'function') {
-      win.addEventListener('load', runEarly, { once: true, passive: true });
+    if (typeof win.addEventListener === 'function') {
+      win.addEventListener('yt-navigate-finish', scheduleIdleWarm, { once: true, passive: true });
+      win.addEventListener('load', scheduleIdleWarm, { once: true, passive: true });
     } else {
-      runEarly();
+      scheduleIdleWarm();
     }
   }
 
   const warmedPlayerResps = new WeakSet();
   let lastWarmedInitialPr = null;
 
-  function warmMediaOriginFromResp(playerResp) {
+  function warmMediaOriginFromResp(playerResp, fromSpa = false) {
     if (!config.enabled || !config.cdnPreconnect) return;
     if (!playerResp || typeof playerResp !== 'object' || warmedPlayerResps.has(playerResp)) return;
     warmedPlayerResps.add(playerResp);
     if (playerResp === win.ytInitialPlayerResponse) {
       lastWarmedInitialPr = playerResp;
     }
-    const p = win.location?.pathname;
-    if (p !== '/watch' && !(typeof p === 'string' && (p.startsWith('/shorts/') || p.startsWith('/live/')))) {
-      return;
+    if (!fromSpa) {
+      const p = win.location?.pathname;
+      if (p !== '/watch' && !(typeof p === 'string' && (p.startsWith('/shorts/') || p.startsWith('/live/')))) {
+        return;
+      }
     }
     const sd = playerResp.streamingData;
     if (!sd || typeof sd !== 'object') return;
@@ -365,6 +392,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
       stagedTimerId = null;
     }
     if (stagedLoadHandler) {
+      win.removeEventListener?.('yt-navigate-finish', stagedLoadHandler, false);
       win.removeEventListener?.('load', stagedLoadHandler, false);
       stagedLoadHandler = null;
     }
@@ -398,12 +426,14 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
       }
     }
     const armIdle = () => {
+      win.removeEventListener?.('yt-navigate-finish', armIdle, false);
+      win.removeEventListener?.('load', armIdle, false);
       stagedLoadHandler = null;
       if (!activeStagedGrid) return;
       if (typeof natives.requestIdleCallback === 'function') {
-        stagedIdleId = natives.requestIdleCallback(flushStagedGrid, { timeout: 1500 });
+        stagedIdleId = natives.requestIdleCallback(flushStagedGrid, { timeout: 800 });
       } else if (typeof natives.setTimeout === 'function') {
-        stagedTimerId = natives.setTimeout(flushStagedGrid, 1500);
+        stagedTimerId = natives.setTimeout(flushStagedGrid, 800);
       } else {
         flushStagedGrid();
       }
@@ -412,6 +442,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
       armIdle();
     } else if (typeof win.addEventListener === 'function') {
       stagedLoadHandler = armIdle;
+      win.addEventListener('yt-navigate-finish', armIdle, { once: true, passive: true });
       win.addEventListener('load', armIdle, { once: true, passive: true });
     } else {
       armIdle();
@@ -424,12 +455,18 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
     const p = win.location?.pathname || '';
     const isGridRoute =
       p === '/' ||
+      p === '/feed/subscriptions' ||
       ((p.startsWith('/@') || p.startsWith('/channel/') || p.startsWith('/c/') || p.startsWith('/user/')) &&
         !p.endsWith('/playlists'));
     const canScheduleRestore = Boolean(
       doc && (typeof natives.requestIdleCallback === 'function' || typeof natives.setTimeout === 'function')
     );
-    const res = trimInitialDataObject(val, config, { stageGrid: isGridRoute && canScheduleRestore });
+    const iw = Number(win.innerWidth) || 0;
+    const stageInitialCount = iw >= 2300 ? 12 : iw >= 1800 ? 10 : 8;
+    const res = trimInitialDataObject(val, config, {
+      stageGrid: isGridRoute && canScheduleRestore,
+      stageInitialCount,
+    });
     if (res.trimmedItems > 0) {
       stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     }
@@ -438,6 +475,9 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
     }
     if (res.commentsToken) {
       ctx.onInitialCommentsToken?.(res.commentsToken);
+    }
+    if (!isMediaPathname(p)) {
+      preloadThumbs?.(val);
     }
   }
 
@@ -450,6 +490,58 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
     const p = win.location?.pathname || '';
     if (p.startsWith('/@') || p.startsWith('/channel/') || p.startsWith('/c/') || p.startsWith('/user/')) {
       attachPreconnect('https://yt3.googleusercontent.com', false, true);
+    }
+  }
+
+  function stageSpaHomeData(pageData) {
+    if (!config.enabled || !pageData || typeof pageData !== 'object') return false;
+    const resp = pageData.response;
+    if (!resp || typeof resp !== 'object' || trimmedInitialData.has(resp)) return false;
+    const isHome =
+      pageData.url === '/' ||
+      pageData.endpoint?.browseEndpoint?.browseId === 'FEwhat_to_watch';
+    if (!isHome) return false;
+    trimmedInitialData.add(resp);
+    const canScheduleRestore = Boolean(
+      doc && (typeof natives.requestIdleCallback === 'function' || typeof natives.setTimeout === 'function')
+    );
+    const res = trimInitialDataObject(resp, config, { stageGrid: canScheduleRestore });
+    if (res.trimmedItems > 0) {
+      stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+    }
+    if (!res.stashedGrid) return false;
+    clearStagedRestoreTriggers();
+    activeStagedGrid = res.stashedGrid;
+    if (typeof win.addEventListener === 'function') {
+      stagedListenersAttached = true;
+      for (let i = 0; i < STAGED_INTENT_EVENTS.length; i++) {
+        win.addEventListener(STAGED_INTENT_EVENTS[i], flushStagedGrid, {
+          once: true,
+          passive: true,
+          capture: true,
+        });
+      }
+    }
+    if (typeof natives.setTimeout === 'function') {
+      stagedTimerId = natives.setTimeout(flushStagedGrid, 2500);
+    }
+    return true;
+  }
+
+  function flushGridAfterNav() {
+    if (!activeStagedGrid) return;
+    const runIdle = () => {
+      if (!activeStagedGrid) return;
+      if (typeof natives.requestIdleCallback === 'function') {
+        stagedIdleId = natives.requestIdleCallback(flushStagedGrid, { timeout: 500 });
+      } else {
+        flushStagedGrid();
+      }
+    };
+    if (typeof natives.requestAnimationFrame === 'function') {
+      natives.requestAnimationFrame(runIdle);
+    } else {
+      runIdle();
     }
   }
 
@@ -469,6 +561,8 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
     hookPr: hookInitialPlayerResponseForWarmup,
     hookData: hookInitialDataForTrimming,
     warmAvatar: warmChannelAvatarOrigin,
+    stageSpaHome: stageSpaHomeData,
+    flushAfterNav: flushGridAfterNav,
     resetGrid: resetStagedGrid,
   };
 }

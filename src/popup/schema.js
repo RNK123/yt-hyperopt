@@ -5,7 +5,7 @@ const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
 
 /* @ytho-strip-start */
 const FALLBACK_DEFAULT_CONFIG = Object.freeze({
-  configVersion: 10,
+  configVersion: 11,
   enabled: true,
   patchYtcfg: true,
   disableAmbientMode: true,
@@ -22,8 +22,8 @@ const FALLBACK_DEFAULT_CONFIG = Object.freeze({
   maxLiveChatMessages: 120,
   silenceTelemetry: true,
   smartSpaHeapReset: true,
-  spaNavResetThreshold: 35,
-  domNodeResetThreshold: 30000,
+  spaNavResetThreshold: 75,
+  domNodeResetThreshold: 55000,
   trimMediaBuffer: true,
   keepPastBufferSeconds: 30,
   codecPolicy: 'auto',

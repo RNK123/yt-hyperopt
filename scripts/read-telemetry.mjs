@@ -436,6 +436,8 @@ function summarize(raw) {
     playerShieldRecoveries: totals.playerShieldRecoveries || 0,
     hardResetsTriggered: totals.hardResetsTriggered || 0,
     latenciesMs: {
+      coldFcpP50: percentile(timings.coldLoadFcpMs, 50),
+      coldFinishP50: percentile(timings.coldLoadToFinishMs, 50),
       coldLoadP50: percentile(timings.coldLoadToPlayingMs, 50),
       coldLoadP95: percentile(timings.coldLoadToPlayingMs, 95),
       spaFinishP50: percentile(timings.spaNavToFinishMs, 50),
@@ -516,7 +518,7 @@ function main() {
       `  Sessions: ${s.sessions} | SPA navs: ${s.spaNavCount} | Updated: ${s.updatedAt || '-'}`
     );
     console.log(
-      `  Latencies (ms): coldLoad p50=${l.coldLoadP50 ?? '-'}/p95=${l.coldLoadP95 ?? '-'} | spaFinish p50=${l.spaFinishP50 ?? '-'}/p95=${l.spaFinishP95 ?? '-'} | watchPlay p50=${l.watchPlayP50 ?? '-'} | shortsPlay p50=${l.shortsPlayP50 ?? '-'}`
+      `  Latencies (ms): coldFcp=${l.coldFcpP50 ?? '-'} | coldFinish=${l.coldFinishP50 ?? '-'} | coldLoad p50=${l.coldLoadP50 ?? '-'}/p95=${l.coldLoadP95 ?? '-'} | spaFinish p50=${l.spaFinishP50 ?? '-'}/p95=${l.spaFinishP95 ?? '-'} | watchPlay p50=${l.watchPlayP50 ?? '-'} | shortsPlay p50=${l.shortsPlayP50 ?? '-'}`
     );
     console.log(
       `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}% | comments=${h.comments ?? '-'}%`

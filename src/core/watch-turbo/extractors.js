@@ -188,12 +188,61 @@ export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {
   return m ? m[1] : null;
 }
 
-export function extractShortsParamsFromAnchor(anchor) {
+function readAnchorShortsEndpoint(anchor) {
   if (!anchor || typeof anchor !== 'object') return null;
-  const ep =
-    anchor.data?.navigationEndpoint?.reelWatchEndpoint ||
-    anchor.__data?.data?.navigationEndpoint?.reelWatchEndpoint ||
-    anchor._data?.reelWatchEndpoint;
+  const pickEp = (obj) =>
+    obj?.navigationEndpoint?.reelWatchEndpoint ||
+    obj?.onTap?.innertubeCommand?.reelWatchEndpoint ||
+    obj?.entity?.onTap?.innertubeCommand?.reelWatchEndpoint ||
+    obj?.content?.shortsLockupViewModel?.onTap?.innertubeCommand?.reelWatchEndpoint ||
+    obj?.content?.reelItemRenderer?.navigationEndpoint?.reelWatchEndpoint ||
+    obj?.shortsLockupViewModel?.onTap?.innertubeCommand?.reelWatchEndpoint ||
+    obj?.rendererContext?.commandContext?.onTap?.innertubeCommand?.reelWatchEndpoint ||
+    null;
+
+  const direct =
+    pickEp(anchor.data) ||
+    pickEp(anchor.__data?.data) ||
+    anchor._data?.reelWatchEndpoint ||
+    null;
+  if (direct && typeof direct === 'object') return direct;
+
+  if (typeof anchor.closest === 'function') {
+    const host = anchor.closest(
+      'ytm-shorts-lockup-view-model-v2, ytm-shorts-lockup-view-model, ytd-reel-item-renderer, ytd-rich-item-renderer, yt-lockup-view-model, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer'
+    );
+    const hostEp = pickEp(host?.data) || pickEp(host?.__data?.data) || null;
+    if (hostEp && typeof hostEp === 'object') return hostEp;
+  }
+  return null;
+}
+
+export function extractShortsTargetFromAnchor(anchor, origin = 'https://www.youtube.com') {
+  if (!anchor || typeof anchor !== 'object') return null;
+  const urlVid = extractShortsId(anchor.href, origin);
+  const ep = readAnchorShortsEndpoint(anchor);
+  let videoId = urlVid;
+  if (!videoId && typeof anchor.href === 'string') {
+    const u = parseOriginUrl(anchor.href, origin);
+    if (u && (u.pathname === '/shorts' || u.pathname === '/shorts/')) {
+      if (typeof ep?.videoId === 'string' && ep.videoId) {
+        videoId = ep.videoId;
+      }
+    }
+  }
+  if (!videoId) return null;
+  if (!ep || (ep.videoId && ep.videoId !== videoId)) {
+    return { videoId, params: null, playerParams: null };
+  }
+  return {
+    videoId,
+    params: typeof ep.params === 'string' && ep.params ? ep.params : null,
+    playerParams: typeof ep.playerParams === 'string' && ep.playerParams ? ep.playerParams : null,
+  };
+}
+
+export function extractShortsParamsFromAnchor(anchor) {
+  const ep = readAnchorShortsEndpoint(anchor);
   return typeof ep?.params === 'string' && ep.params ? ep.params : null;
 }
 

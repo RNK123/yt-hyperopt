@@ -12,10 +12,16 @@ export function isHistoryMutationEndpoint(ep) {
     (c0 === 115 && ep.startsWith('subscription/')) ||
     (c0 === 112 && ep.startsWith('playlist/')) ||
     (c0 === 98 && (ep === 'browse/edit_playlist' || ep.startsWith('browse/edit_'))) ||
+    (c0 === 97 && ep === 'account/set_setting')
+  );
+}
+
+export function isLightInteractionMutationEndpoint(ep) {
+  const c0 = ep.charCodeAt(0);
+  return (
     (c0 === 99 && ep.startsWith('comment/')) ||
     (c0 === 108 && ep.startsWith('like/')) ||
-    (c0 === 100 && ep.startsWith('dislike/')) ||
-    (c0 === 97 && ep === 'account/set_setting')
+    (c0 === 100 && ep.startsWith('dislike/'))
   );
 }
 

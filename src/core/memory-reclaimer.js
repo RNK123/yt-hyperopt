@@ -350,6 +350,23 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
+  function restoreVisibleOffloaded() {
+    if (!config.enabled || !config.offloadOffscreenImages || typeof doc.querySelectorAll !== 'function') return;
+    const visiblePages = doc.querySelectorAll('ytd-page-manager > :not([hidden])');
+    for (let i = 0; i < visiblePages.length; i++) {
+      purgedHiddenPages.delete(visiblePages[i]);
+      const imgs = visiblePages[i].querySelectorAll('img[data-ytho-offloaded="1"]');
+      for (let j = 0; j < imgs.length; j++) {
+        if (io) {
+          io.unobserve?.(imgs[j]);
+          io.observe(imgs[j]);
+        } else {
+          restoreImage(imgs[j]);
+        }
+      }
+    }
+  }
+
   function purgeNow() {
     syncCssAttributes();
     if (config.enabled && config.offloadOffscreenImages) {
@@ -418,6 +435,7 @@ export function installMemoryReclaimer(ctx) {
   onSharedEvent(win, 'yt-navigate-start', () => {
     if (config.enabled) pauseReclaim(1500);
   }, { passive: true });
+  onSharedEvent(win, 'yt-navigate-finish', restoreVisibleOffloaded, { passive: true });
   attachFullscreenListeners(
     doc,
     config,

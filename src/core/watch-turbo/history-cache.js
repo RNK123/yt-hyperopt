@@ -6,6 +6,32 @@ export function createHistoryCache(ctx, rt) {
   const { win, config, stats } = ctx;
   const historyRevalidating = new Set();
 
+  function getHistoryTtl(histKey) {
+    if (typeof histKey === 'string') {
+      if (histKey.startsWith('browse:FEwhat_to_watch::')) return 300_000;
+      if (histKey.startsWith('browse:FEsubscriptions::')) return 120_000;
+    }
+    return 45_000;
+  }
+
+  function invalidateLikedFeedCache() {
+    for (const k of rt.hiC.keys()) {
+      if (k.startsWith('browse:VLLL') || k.startsWith('browse:FEplaylist_aggregation')) {
+        rt.hiC.delete(k);
+      }
+    }
+    for (const k of rt.brC.keys()) {
+      if (k === 'VLLL' || k.startsWith('VLLL::') || k === 'FEplaylist_aggregation' || k.startsWith('FEplaylist_aggregation::')) {
+        rt.brC.delete(k);
+      }
+    }
+    for (const k of rt.brF.keys()) {
+      if (k === 'VLLL' || k.startsWith('VLLL::') || k === 'FEplaylist_aggregation' || k.startsWith('FEplaylist_aggregation::')) {
+        rt.brF.delete(k);
+      }
+    }
+  }
+
   function invalidateHistoryFeedCache() {
     for (const k of rt.hiC.keys()) {
       if (k.startsWith('browse:FEhistory')) {
@@ -38,7 +64,7 @@ export function createHistoryCache(ctx, rt) {
         status: rec.status || 200,
         statusText: rec.statusText || 'OK',
         contentType: ct,
-        expiresAt: Date.now() + 45_000,
+        expiresAt: Date.now() + getHistoryTtl(histKey),
       },
       6
     );
@@ -72,7 +98,7 @@ export function createHistoryCache(ctx, rt) {
             status: 200,
             statusText: res.statusText || 'OK',
             contentType: ct,
-            expiresAt: Date.now() + 45_000,
+            expiresAt: Date.now() + getHistoryTtl(histKey),
           },
           6
         );
@@ -96,7 +122,7 @@ export function createHistoryCache(ctx, rt) {
           stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
         }
         if (histKey && rt.bGen === startGen) {
-          recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, 45_000));
+          recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, getHistoryTtl(histKey)));
         }
         return makeJsonResponse(win, makeTextRecord(res, bodyText, 0));
       });
@@ -144,7 +170,7 @@ export function createHistoryCache(ctx, rt) {
             if (trimmedItems > 0) {
               stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
             }
-            recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, 45_000));
+            recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, getHistoryTtl(histKey)));
           });
         }
         recordHistoryEntry(histKey, res);
@@ -157,6 +183,7 @@ export function createHistoryCache(ctx, rt) {
 
   return {
     invFeed: invalidateHistoryFeedCache,
+    invLikedOnly: invalidateLikedFeedCache,
     tap: tapHistoryResponse,
     lookup: lookupHistoryCache,
     reval: revalidateHistoryCacheEntry,

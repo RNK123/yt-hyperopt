@@ -23,7 +23,7 @@ try {
   /* @ytho-strip-start */
   // Fallback config utilities when executed standalone without config-shared.js
   function createFallbackConfigApi() {
-    const CURRENT_CONFIG_VERSION = 10;
+    const CURRENT_CONFIG_VERSION = 11;
     const DEFAULT_CONFIG = Object.freeze({
       configVersion: CURRENT_CONFIG_VERSION,
       enabled: true,
@@ -42,8 +42,8 @@ try {
       maxLiveChatMessages: 120,
       silenceTelemetry: true,
       smartSpaHeapReset: true,
-      spaNavResetThreshold: 35,
-      domNodeResetThreshold: 30000,
+      spaNavResetThreshold: 75,
+      domNodeResetThreshold: 55000,
       trimMediaBuffer: true,
       keepPastBufferSeconds: 30,
       codecPolicy: 'auto',
@@ -136,10 +136,10 @@ try {
       const ver = Number(raw.configVersion) || 0;
       if (ver >= CURRENT_CONFIG_VERSION) return sanitizeConfig(raw);
       const next = { ...raw };
-      if (Number(next.spaNavResetThreshold) > 0 && Number(next.spaNavResetThreshold) <= 12) {
+      if (Number(next.spaNavResetThreshold) > 0 && Number(next.spaNavResetThreshold) <= 35) {
         next.spaNavResetThreshold = DEFAULT_CONFIG.spaNavResetThreshold;
       }
-      if (Number(next.domNodeResetThreshold) > 0 && Number(next.domNodeResetThreshold) <= 14000) {
+      if (Number(next.domNodeResetThreshold) > 0 && Number(next.domNodeResetThreshold) <= 30000) {
         next.domNodeResetThreshold = DEFAULT_CONFIG.domNodeResetThreshold;
       }
       if (Number(next.jsHeapResetMB) > 0 && Number(next.jsHeapResetMB) <= 700) {

@@ -129,9 +129,9 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.ok(migEv);
   assert.deepEqual(JSON.parse(migEv.detail).result, { ok: true });
   const migCfg = s3.__YT_HYPEROPT__.getConfig();
-  assert.equal(migCfg.configVersion, 10);
-  assert.equal(migCfg.spaNavResetThreshold, 35);
-  assert.equal(migCfg.domNodeResetThreshold, 30000);
+  assert.equal(migCfg.configVersion, 11);
+  assert.equal(migCfg.spaNavResetThreshold, 75);
+  assert.equal(migCfg.domNodeResetThreshold, 55000);
   assert.equal(migCfg.jsHeapResetMB, 1200);
   assert.equal(migCfg.elementPoolCap, 40);
   assert.equal(migCfg.keepPastBufferSeconds, 30);

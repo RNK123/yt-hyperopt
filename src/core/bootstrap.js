@@ -142,6 +142,7 @@ export function bootHyperOpt(win = globalThis) {
     onXhrSend: null,
     onXhrHeader: null,
     isWatchNavActive: null,
+    isShortsNavActive: null,
     recordDiagEvent: null,
   };
 
@@ -172,6 +173,7 @@ export function bootHyperOpt(win = globalThis) {
     watchTurboHandle = installWatchTurbo(ctx);
     ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);
     ctx.isWatchNavActive = () => watchTurboHandle.isWatchNavActive();
+    ctx.isShortsNavActive = (videoId) => watchTurboHandle.isShortsNavActive(videoId);
     pageLoadHandle = installPageLoadAccelerator(ctx, () => spaHandle);
     installNetPipeline(ctx, {
       telemetry: telemetryHandle,

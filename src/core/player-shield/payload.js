@@ -206,7 +206,7 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
   }
 
   const graftUrl = client.mainAppWebInfo?.graftUrl;
-  if (typeof graftUrl === 'string' && graftUrl.includes('/shorts/')) {
+  if (client.clientScreen === 'SHORTS' || (typeof graftUrl === 'string' && graftUrl.includes('/shorts/'))) {
     return makeNoChange(payload, null, mode);
   }
 

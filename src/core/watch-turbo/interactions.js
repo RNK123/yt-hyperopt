@@ -13,8 +13,7 @@ import {
 import {
   extractBrowseTargetFromAnchor,
   extractBrowseTargetFromInteractive,
-  extractShortsId,
-  extractShortsParamsFromAnchor,
+  extractShortsTargetFromAnchor,
   extractWatchTargetFromAnchor,
 } from './extractors.js';
 import {
@@ -24,9 +23,19 @@ import {
 } from './body-utils.js';
 
 const HOVER_CARD_SELECTOR =
-  'yt-lockup-view-model, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer, ytd-reel-item-renderer, ytm-shorts-lockup-view-model';
+  'yt-lockup-view-model, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2';
 const HOVER_ACTION_BLOCK_SELECTOR =
   'button, yt-icon-button, ytd-menu-renderer, ytd-thumbnail-overlay-toggle-button-renderer, [role="button"]';
+
+function isSeedlessShortsHref(href, origin) {
+  if (!href || typeof href !== 'string') return false;
+  try {
+    const u = new URL(href, origin || 'https://www.youtube.com');
+    return (!origin || u.origin === origin) && (u.pathname === '/shorts' || u.pathname === '/shorts/');
+  } catch {
+    return false;
+  }
+}
 
 function closestAnchor(target) {
   if (!target || typeof target.closest !== 'function') return null;
@@ -35,6 +44,10 @@ function closestAnchor(target) {
   const preview = target.closest('ytd-video-preview');
   if (preview && typeof preview.querySelector === 'function') {
     return preview.querySelector('a#media-container-link[href]') || preview.querySelector('a[href]');
+  }
+  const logoHost = target.closest('ytd-topbar-logo-renderer');
+  if (logoHost && typeof logoHost.querySelector === 'function') {
+    return logoHost.querySelector('a#logo[href], a[href="/"]');
   }
   return null;
 }
@@ -121,11 +134,18 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
 
     onSharedEvent(doc, 'playing', (ev) => {
       const target = ev?.target;
-      if (!target || target.tagName !== 'VIDEO' || win.location?.pathname !== '/watch') return;
+      if (!target || target.tagName !== 'VIDEO') return;
       if (target.closest?.('#inline-preview-player')) return;
-      boost.markNavPlaying?.();
-      com.onPlay();
-      rt.onVideoPlaying?.();
+      const p = win.location?.pathname || '';
+      if (p === '/watch') {
+        boost.markNavPlaying?.();
+        com.onPlay();
+        rt.onVideoPlaying?.();
+      } else if (p.startsWith('/shorts/')) {
+        if (target.closest?.('#movie_player')) return;
+        boost.markNavPlaying?.();
+        rt.onShortsPlaying?.();
+      }
     }, { passive: true, capture: true });
 
     const handlePageDataEvent = (ev) => {
@@ -143,9 +163,9 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         else pf.next(watchTarget, { eager: eagerWatch });
         return true;
       }
-      const shortsId = extractShortsId(anchor.href, origin);
-      if (shortsId && config.warpWatchPrefetch) {
-        pf.shorts(shortsId, extractShortsParamsFromAnchor(anchor));
+      const shortsTarget = extractShortsTargetFromAnchor(anchor, origin);
+      if (shortsTarget && config.warpWatchPrefetch) {
+        pf.shorts(shortsTarget);
         return true;
       }
       const browseTarget = extractBrowseTargetFromAnchor(anchor, origin);
@@ -161,6 +181,8 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
       rt.clrNav(true);
       rt.navB = browseKey ? { key: browseKey, ts: Date.now() } : null;
       clearHoverTimers();
+      rt.pauseSidebar?.();
+      boost.markNavPlaying?.();
       if (config.warpBrowsePrefetch) {
         pf.browse(browseTarget, anchorHref, { urgent: true });
       }
@@ -282,14 +304,18 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
               else pf.next(watchTarget, { eager: true, urgent: true });
               return;
             }
-            const shortsId = extractShortsId(anchor.href, win.location?.origin);
-            if (shortsId && config.warpWatchPrefetch) {
+            const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
+            if (shortsTarget && config.warpWatchPrefetch) {
               rt.clrNav(true);
-              rt.navS = { videoId: shortsId, ts: Date.now() };
+              rt.markShortId?.(shortsTarget.videoId);
+              rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
+              rt.setPend(anchor.href, shortsTarget.videoId, 2500);
+              rt.pauseSidebar?.();
+              boost.markNavStart?.();
               ctx.onWarmPlayerAssets?.();
               ctx.onWarmMediaOrigin?.();
-              ctx.onWatchTargetHint?.(shortsId);
-              pf.shorts(shortsId, extractShortsParamsFromAnchor(anchor), { urgent: true });
+              ctx.onWatchTargetHint?.(shortsTarget.videoId);
+              pf.shorts(shortsTarget, null, { urgent: true });
             }
           }
         }
@@ -390,19 +416,29 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
           return;
         }
 
-        const shortsId = extractShortsId(anchor.href, win.location?.origin);
-        if (shortsId && config.warpWatchPrefetch) {
-          const shortsHoverKey = `s:${shortsId}`;
+        const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
+        if (shortsTarget && config.warpWatchPrefetch) {
+          const shortsHoverKey = `s:${shortsTarget.videoId}`;
           if (shortsHoverKey === lastHoverHref) return;
           clearHoverTimers();
           lastHoverHref = shortsHoverKey;
+          rt.pauseSidebar?.();
+          rt.markShortId?.(shortsTarget.videoId);
           ctx.onWarmPlayerAssets?.();
           ctx.onWarmMediaOrigin?.();
-          const shortsParams = extractShortsParamsFromAnchor(anchor);
           hoverTimer = natives.setTimeout(() => {
             hoverTimer = null;
-            pf.shorts(shortsId, shortsParams);
-          }, 30);
+            pf.shorts(shortsTarget);
+          }, 15);
+          return;
+        }
+        if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
+          if (anchor.href === lastHoverHref) return;
+          clearHoverTimers();
+          lastHoverHref = anchor.href;
+          rt.pauseSidebar?.();
+          ctx.onWarmPlayerAssets?.();
+          ctx.onWarmMediaOrigin?.();
           return;
         }
 
@@ -413,10 +449,15 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
         if (browseTarget && config.warpBrowsePrefetch) {
           const hoverHref = anchor.href;
-          hoverTimer = natives.setTimeout(() => {
-            hoverTimer = null;
+          rt.pauseSidebar?.();
+          if (browseTarget.browseId === 'FEwhat_to_watch') {
             pf.browse(browseTarget, hoverHref);
-          }, 60);
+          } else {
+            hoverTimer = natives.setTimeout(() => {
+              hoverTimer = null;
+              pf.browse(browseTarget, hoverHref);
+            }, 60);
+          }
         }
 
         if (config.speculativePrefetch) {
@@ -559,19 +600,33 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
             rt.setPend(anchor.href, sbVid, 2500);
             clearHoverTimers();
           } else {
-            const shortsId = extractShortsId(anchor.href, win.location?.origin);
-            if (shortsId) {
+            const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
+            if (shortsTarget) {
               rt.clrNav(true);
-              rt.navS = { videoId: shortsId, ts: Date.now() };
+              rt.markShortId?.(shortsTarget.videoId);
+              rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
+              rt.setPend(anchor.href, shortsTarget.videoId, 2500);
               clearHoverTimers();
               rt.pauseSidebar?.();
+              boost.markNavStart?.();
               boost.boost(2500);
               boost.wrapYt();
               ctx.onWarmPlayerAssets?.();
               ctx.onWarmMediaOrigin?.();
               if (config.warpWatchPrefetch) {
-                pf.shorts(shortsId, extractShortsParamsFromAnchor(anchor), { urgent: true });
+                pf.shorts(shortsTarget, null, { urgent: true });
               }
+            } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
+              rt.clrNav(true);
+              rt.setPend(anchor.href, null, 2500);
+              clearHoverTimers();
+              rt.pauseSidebar?.();
+              rt.abortHover?.(null, { includeUrgent: true });
+              boost.markNavStart?.();
+              boost.boost(2500);
+              boost.wrapYt();
+              ctx.onWarmPlayerAssets?.();
+              ctx.onWarmMediaOrigin?.();
             } else {
               const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
               if (browseTarget) {

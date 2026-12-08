@@ -9,6 +9,7 @@ import {
   SHIELD_SEEK_STALL_MS,
   SHIELD_STALL_PATCHED_MS,
   SHIELD_STALL_UNPATCHED_MS,
+  hasOwn,
   isPreservedPlayerResponse,
   readBackoffResult,
 } from './constants.js';
@@ -185,7 +186,12 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
         const hyperShieldFnCall = function hyperShieldFnCall(thisArg) {
           if (sabrProbeActive && !inSabrProbe && thisArg !== null && typeof thisArg === 'object') {
             try {
-              if (thisArg.requestNumber && thisArg.snapshot) {
+              if (
+                hasOwn(thisArg, 'requestNumber') &&
+                hasOwn(thisArg, 'snapshot') &&
+                thisArg.requestNumber &&
+                thisArg.snapshot
+              ) {
                 inspectSabrCandidate(thisArg);
               }
             } catch {
@@ -211,9 +217,11 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
             if (!t || t.tagName !== 'VIDEO' || t.closest?.('#inline-preview-player')) return;
             stopSabrProbe();
           };
+          doc.addEventListener('loadedmetadata', onEarlyMediaReady, true);
           doc.addEventListener('loadeddata', onEarlyMediaReady, true);
           doc.addEventListener('playing', onEarlyMediaReady, true);
           detachColdMediaListeners = () => {
+            doc.removeEventListener('loadedmetadata', onEarlyMediaReady, true);
             doc.removeEventListener('loadeddata', onEarlyMediaReady, true);
             doc.removeEventListener('playing', onEarlyMediaReady, true);
           };

@@ -399,8 +399,8 @@ test('MV3 background.js: config migration, on-demand alarm, badge OFF, DNR toggl
 
   assert.equal(bg.localWrites.length, 1);
   assert.equal(bg.localStore.ytHyperOptConfig.configVersion, CURRENT_CONFIG_VERSION);
-  assert.equal(bg.localStore.ytHyperOptConfig.spaNavResetThreshold, 35);
-  assert.equal(bg.localStore.ytHyperOptConfig.domNodeResetThreshold, 30000);
+  assert.equal(bg.localStore.ytHyperOptConfig.spaNavResetThreshold, 75);
+  assert.equal(bg.localStore.ytHyperOptConfig.domNodeResetThreshold, 55000);
   assert.equal(bg.localStore.ytHyperOptConfig.speculativePrefetch, false);
   assert.equal(bg.localStore.ytHyperOptConfig.flashbangBrightness, 42);
   assert.equal(bg.alarmsMap.size, 0, 'Alarm must NOT be created when autoDiscardBackgroundTabs is false');

@@ -496,8 +496,9 @@ test('watch-turbo prefetches /shorts/<id> via reel_item_watch, serves 0ms hit, a
   h.docListeners.get('pointerover')({ target: { closest: () => shortsAnchor } });
   await wait(120);
   assert.equal(h.stats.getWatchPrefetched, 1);
-  assert.equal(h.networkCalls.length, callsAfterAuth + 1);
+  assert.equal(h.networkCalls.length, callsAfterAuth + 2);
   assert.ok(h.networkCalls[callsAfterAuth].url.includes('/youtubei/v1/reel/reel_item_watch'));
+  assert.ok(h.networkCalls[callsAfterAuth + 1].url.includes('/youtubei/v1/player'));
 
   const hit = await h.handle.handleFetch(
     '/youtubei/v1/reel/reel_item_watch',
@@ -509,7 +510,10 @@ test('watch-turbo prefetches /shorts/<id> via reel_item_watch, serves 0ms hit, a
   );
   assert.equal(h.stats.getWatchHits, 1);
   assert.equal(hit.status, 200);
-  assert.equal(h.networkCalls.length, callsAfterAuth + 1);
+  assert.equal(h.networkCalls.length, callsAfterAuth + 2);
+
+  // /youtubei/v1/player was also prefetched in parallel
+  assert.ok(h.networkCalls[callsAfterAuth + 1].url.includes('/youtubei/v1/player'));
 
   // reel_watch_sequence must always bypass cache
   await h.handle.handleFetch(
@@ -520,7 +524,7 @@ test('watch-turbo prefetches /shorts/<id> via reel_item_watch, serves 0ms hit, a
     h.win,
     ['/youtubei/v1/reel/reel_watch_sequence', { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ_1' }) }]
   );
-  assert.equal(h.networkCalls.length, callsAfterAuth + 2);
+  assert.equal(h.networkCalls.length, callsAfterAuth + 3);
 });
 
 test('watch-turbo forwards captionParams in prefetchGetWatch from yt-player-caption-language-preferences', async () => {

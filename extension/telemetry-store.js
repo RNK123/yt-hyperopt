@@ -7,6 +7,8 @@
   const MAX_DAILY_DAYS = 14;
   const MAX_RECENT_EVENTS = 40;
   const TIMING_BUCKETS = [
+    'coldLoadFcpMs',
+    'coldLoadToFinishMs',
     'coldLoadToPlayingMs',
     'spaNavToFinishMs',
     'spaNavToWatchPlayingMs',
@@ -106,6 +108,8 @@
         longTasks: 0,
       },
       timings: {
+        coldLoadFcpMs: [],
+        coldLoadToFinishMs: [],
         coldLoadToPlayingMs: [],
         spaNavToFinishMs: [],
         spaNavToWatchPlayingMs: [],

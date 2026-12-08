@@ -1,6 +1,7 @@
 export function createIdleSchedulerBoost(ctx) {
   const { win, config, stats, natives } = ctx;
-  let boostUntil = win.location?.pathname === '/watch' ? Date.now() + 2500 : 0;
+  const initPath = win.location?.pathname || '';
+  let boostUntil = initPath === '/watch' || initPath.startsWith('/shorts/') ? Date.now() + 2500 : 0;
   const IDLE_SYNTH_BASE = 2_000_000_000;
   let nextIdleId = IDLE_SYNTH_BASE;
   const idleQueue = [];
@@ -32,7 +33,7 @@ export function createIdleSchedulerBoost(ctx) {
       navVideoReady = true;
       return false;
     }
-    const activeVideo = ctx.doc?.querySelector?.('#movie_player video');
+    const activeVideo = ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
     return Boolean(activeVideo);
   }
 
@@ -132,7 +133,7 @@ export function createIdleSchedulerBoost(ctx) {
           Date.now() < boostUntil &&
           win.location?.pathname === '/watch'
         ) {
-          const activeVideo = ctx.doc?.querySelector?.('#movie_player video');
+          const activeVideo = ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
           const videoReady =
             !isVideoLoading() && (!activeVideo || activeVideo.readyState >= 2 || activeVideo.paused);
           if (videoReady) {

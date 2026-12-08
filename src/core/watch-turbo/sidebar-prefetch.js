@@ -1,6 +1,6 @@
 import { extractCurrentVideoId } from '../dom-helpers.js';
-import { findMatchingWatchKey } from './body-utils.js';
-import { extractWatchTargetFromAnchor } from './extractors.js';
+import { findMatchingWatchKey, getFreshCache } from './body-utils.js';
+import { extractShortsTargetFromAnchor, extractWatchTargetFromAnchor } from './extractors.js';
 
 const PRIMARY_SIDEBAR_CARD_SELECTOR =
   '#secondary yt-lockup-view-model, #secondary ytd-compact-video-renderer';
@@ -8,15 +8,23 @@ const FALLBACK_SIDEBAR_CARD_SELECTOR =
   'ytd-watch-next-secondary-results-renderer yt-lockup-view-model, ytd-watch-next-secondary-results-renderer ytd-compact-video-renderer';
 const FEED_CARD_SELECTOR =
   'ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer, yt-lockup-view-model';
+const SHORTS_CARD_SELECTOR =
+  'ytm-shorts-lockup-view-model-v2, ytm-shorts-lockup-view-model, ytd-reel-item-renderer';
 
 const WATCH_IDLE_SETTLE_MS = 250;
 const FEED_IDLE_SETTLE_MS = 300;
 const WATCH_PAUSED_FALLBACK_MS = 900;
+const HOME_PREWARM_WATCH_DELAY_MS = 900;
+const HOME_PREWARM_SHORTS_DELAY_MS = 450;
+const HOME_PREWARM_PAUSED_DELAY_MS = 1500;
+const HOME_PREWARM_COOLDOWN_MS = 120_000;
 const SIDEBAR_STEP_GAP_MS = 40;
 const SIDEBAR_RESUME_GAP_MS = 900;
 const BACKOFF_COOLDOWN_MS = 30_000;
 const WATCH_MAX_PREFETCH = 8;
 const FEED_MAX_PREFETCH = 6;
+const FEED_MAX_SHORTS_PREFETCH = 2;
+const SHORTS_TAB_MAX_PREFETCH = 4;
 const SIDEBAR_DOM_SCAN_CAP = 40;
 const FEED_DOM_SCAN_CAP = 48;
 const MAX_PRELOAD_PARSE_BYTES = 1_500_000;
@@ -62,6 +70,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   let idleTimer = null;
   let stepTimer = null;
   let fallbackTimer = null;
+  let homeWarmTimer = null;
   let queue = [];
   let warmedViewKey = null;
   let retryCount = 0;
@@ -86,6 +95,10 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
       natives.clearTimeout?.call(win, fallbackTimer);
       fallbackTimer = null;
     }
+    if (homeWarmTimer !== null) {
+      natives.clearTimeout?.call(win, homeWarmTimer);
+      homeWarmTimer = null;
+    }
   }
 
   function isWatchRoute() {
@@ -107,6 +120,47 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     );
   }
 
+  function isMediaRoute() {
+    const p = win.location?.pathname || '';
+    return p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/');
+  }
+
+  function hasHomeLogoAnchor() {
+    const el = doc?.querySelector?.('a#logo[href="/"], ytd-topbar-logo-renderer a[href="/"]');
+    return Boolean(el && (el.tagName === 'A' || typeof el.href === 'string'));
+  }
+
+  function scheduleHomePrewarm(delayMs) {
+    if (!config.enabled || !config.warpBrowsePrefetch || !isMediaRoute() || !hasHomeLogoAnchor()) return;
+    if (doc?.hidden === true || win.navigator?.connection?.saveData === true) return;
+    if (Date.now() < backoffUntil || rt.navPending || rt.isVideoLoading?.()) return;
+    const authKey = rt.authKey();
+    if (
+      (rt.homeRec && rt.homeRec.expiresAt > Date.now() && rt.homeWarmedAuth === authKey) ||
+      getFreshCache(rt.brC, 'FEwhat_to_watch') ||
+      rt.brF.has('FEwhat_to_watch')
+    ) {
+      return;
+    }
+    if (rt.homeWarmedAt && Date.now() - rt.homeWarmedAt < HOME_PREWARM_COOLDOWN_MS && rt.homeWarmedAuth === authKey) {
+      return;
+    }
+    if (homeWarmTimer !== null) return;
+    const gen = queueGen;
+    homeWarmTimer = natives.setTimeout.call(win, () => {
+      homeWarmTimer = null;
+      if (gen !== queueGen || !config.enabled || !config.warpBrowsePrefetch || !isMediaRoute()) return;
+      if (doc?.hidden === true || win.navigator?.connection?.saveData === true) return;
+      if (Date.now() < backoffUntil || rt.navPending || rt.isVideoLoading?.()) return;
+      const origin = win.location?.origin || 'https://www.youtube.com';
+      pf.browse({ browseId: 'FEwhat_to_watch' }, `${origin}/`, {
+        urgent: false,
+        lowPriority: true,
+        ttlMs: 300_000,
+      });
+    }, delayMs);
+  }
+
   function getCurrentViewKey() {
     if (isWatchRoute()) {
       const vid = extractCurrentVideoId(win.location?.href);
@@ -123,6 +177,10 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     if (doc?.hidden === true) return false;
     if (win.navigator?.connection?.saveData === true) return false;
     if (Date.now() < backoffUntil) return false;
+    const now = Date.now();
+    if (rt.navPending || (rt.navB && now - rt.navB.ts < 5000) || (rt.navS && now - rt.navS.ts < 5000)) {
+      return false;
+    }
     if (rt.isVideoLoading?.() || ctx.isWatchNavActive?.()) return false;
     if (isWatchRoute()) {
       const mp = doc?.getElementById?.('movie_player');
@@ -225,20 +283,51 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     }
 
     // Feed routes (Home, Subscriptions, Search, Channel, Playlist)
+    const isShortsTab = (win.location?.pathname || '').endsWith('/shorts');
     let feedCards;
-    try {
-      feedCards = doc.querySelectorAll(FEED_CARD_SELECTOR);
-    } catch {
-      feedCards = [];
+    if (!isShortsTab) {
+      try {
+        feedCards = doc.querySelectorAll(FEED_CARD_SELECTOR);
+      } catch {
+        feedCards = [];
+      }
+      const sorted = sortAndFilterViewportCards(
+        feedCards,
+        Math.min(feedCards.length, FEED_DOM_SCAN_CAP),
+        '[hidden], #secondary, ytd-miniplayer'
+      );
+      for (let i = 0; i < sorted.length && out.length < limit; i++) {
+        const a = sorted[i].card.querySelector?.('a[href*="/watch?v="]');
+        if (a) tryAddAnchor(a);
+      }
     }
-    const sorted = sortAndFilterViewportCards(
-      feedCards,
-      Math.min(feedCards.length, FEED_DOM_SCAN_CAP),
-      '[hidden], #secondary, ytd-miniplayer'
-    );
-    for (let i = 0; i < sorted.length && out.length < limit; i++) {
-      const a = sorted[i].card.querySelector?.('a[href*="/watch?v="]');
-      if (a) tryAddAnchor(a);
+
+    // Visible Shorts cards on Home, Subscriptions, Search, Channel /shorts tab
+    let shortsCards;
+    try {
+      shortsCards = doc.querySelectorAll(SHORTS_CARD_SELECTOR);
+    } catch {
+      shortsCards = [];
+    }
+    if (shortsCards && shortsCards.length > 0) {
+      const shortsCap = isShortsTab ? SHORTS_TAB_MAX_PREFETCH : FEED_MAX_SHORTS_PREFETCH;
+      const sortedShorts = sortAndFilterViewportCards(
+        shortsCards,
+        Math.min(shortsCards.length, FEED_DOM_SCAN_CAP),
+        '[hidden], #secondary, ytd-miniplayer'
+      );
+      let addedShorts = 0;
+      for (let i = 0; i < sortedShorts.length && addedShorts < shortsCap && out.length < limit; i++) {
+        if (!isShortsTab && !sortedShorts[i].inView) continue;
+        const a = sortedShorts[i].card.querySelector?.('a[href*="/shorts/"]');
+        if (!a || !a.href) continue;
+        const st = extractShortsTargetFromAnchor(a, origin);
+        if (!st || !st.videoId || seen.has(st.videoId)) continue;
+        if (skipAttempted && attemptedVids.has(st.videoId)) continue;
+        seen.add(st.videoId);
+        out.push({ kind: 'shorts', target: st, videoId: st.videoId });
+        addedShorts += 1;
+      }
     }
     return out;
   }
@@ -269,14 +358,26 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
       return;
     }
     while (queue.length > 0 && lowInFlight < 2) {
-      const target = queue.shift();
-      if (!target || !target.videoId) continue;
-      if (findMatchingWatchKey(rt.gwC, target, null, true) || findMatchingWatchKey(rt.gwF, target, null, false)) {
-        recordAttempted(target.videoId);
+      const item = queue.shift();
+      if (!item || !item.videoId) continue;
+      if (item.kind === 'shorts') {
+        if (getFreshCache(rt.shC, item.videoId) || rt.shF.has(item.videoId)) {
+          recordAttempted(item.videoId);
+          continue;
+        }
+        recordAttempted(item.videoId);
+        if (pf.shorts(item.target, null, { urgent: false, lowPriority: true })) {
+          lowInFlight += 1;
+          break;
+        }
         continue;
       }
-      recordAttempted(target.videoId);
-      if (pf.getWatch(target, { urgent: false, priority: 'low', lowPriority: true })) {
+      if (findMatchingWatchKey(rt.gwC, item, null, true) || findMatchingWatchKey(rt.gwF, item, null, false)) {
+        recordAttempted(item.videoId);
+        continue;
+      }
+      recordAttempted(item.videoId);
+      if (pf.getWatch(item, { urgent: false, priority: 'low', lowPriority: true })) {
         lowInFlight += 1;
         break;
       }
@@ -324,6 +425,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   }
 
   function onVideoPlaying() {
+    scheduleHomePrewarm(HOME_PREWARM_WATCH_DELAY_MS);
     if (suspended && queue.length > 0 && isEnvironmentReadyForIdle()) {
       suspended = false;
       const gen = queueGen;
@@ -337,7 +439,14 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     scheduleIdleStart(WATCH_IDLE_SETTLE_MS, false);
   }
 
+  function onShortsPlaying() {
+    scheduleHomePrewarm(HOME_PREWARM_SHORTS_DELAY_MS);
+  }
+
   function onRouteReady() {
+    if (isMediaRoute()) {
+      scheduleHomePrewarm(HOME_PREWARM_PAUSED_DELAY_MS);
+    }
     if (!isEnvironmentReadyForIdle()) return;
     if (isWatchRoute()) {
       if (fallbackTimer === null && !warmedViewKey) {
@@ -531,6 +640,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
 
   return {
     onVideoPlaying,
+    onShortsPlaying,
     onRouteReady,
     onNavFinish,
     onVisible,

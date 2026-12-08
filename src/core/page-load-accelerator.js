@@ -12,6 +12,7 @@ import {
   whenDocRootReady,
 } from './dom-helpers.js';
 import { createMenuHeightManager } from './page-load-accelerator/menu-heights.js';
+import { createColdLoadPreloader } from './page-load-accelerator/cold-preload.js';
 import { createPageLoadWarmups } from './page-load-accelerator/warmups.js';
 import { createGoogleFontDeferrer } from './page-load-accelerator/font-defer.js';
 
@@ -258,8 +259,15 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   const groupGen = new Map();
   const swrRevalidating = new Set();
   const SWR_PREFIX = 'ytho_swr_v1:';
+  const SWR_L2_PREFIX = 'ytho_swr_l2_v1:';
   const SWR_MAX_BYTES = 256 * 1024;
   const SWR_REVALIDATE_AGE_MS = 30_000;
+
+  function getL2SwrKey(policy) {
+    return policy && (policy.key === 'guide' || policy.key === 'account_menu')
+      ? `${SWR_L2_PREFIX}${policy.group}:${policy.key}`
+      : null;
+  }
 
   function getSwrStorageKey(policy) {
     if (!policy || (policy.key !== 'guide' && policy.key !== 'account_menu')) return null;
@@ -272,28 +280,63 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     return `${SWR_PREFIX}${policy.group}:${policy.key}:${Boolean(loggedIn)}:${sessionIdx}:${delegatedId}:${hl}:${gl}:${config.cleanMenus ? '1' : '0'}`;
   }
 
-  function readSwrCache(swrKey) {
-    if (!swrKey || !win.sessionStorage) return null;
-    try {
-      const raw = win.sessionStorage.getItem(swrKey);
-      if (!raw) return null;
-      const rec = JSON.parse(raw);
-      if (!rec || typeof rec.bodyText !== 'string' || !rec.expiresAt) return null;
-      return rec;
-    } catch {
-      return null;
+  function readSwrCache(swrKey, policy = null) {
+    if (!swrKey) return null;
+    if (win.sessionStorage) {
+      try {
+        const raw = win.sessionStorage.getItem(swrKey);
+        if (raw) {
+          const rec = JSON.parse(raw);
+          if (rec && typeof rec.bodyText === 'string' && rec.expiresAt) return rec;
+        }
+      } catch {
+        // Ignore sessionStorage read errors
+      }
     }
+    const l2Key = getL2SwrKey(policy);
+    if (l2Key && win.localStorage) {
+      try {
+        const raw = win.localStorage.getItem(l2Key);
+        if (!raw) return null;
+        const wrap = JSON.parse(raw);
+        const rec = wrap?.rec;
+        if (wrap?.swrKey !== swrKey || !rec || typeof rec.bodyText !== 'string' || !rec.expiresAt) return null;
+        if (rec.expiresAt <= Date.now()) {
+          win.localStorage.removeItem(l2Key);
+          return null;
+        }
+        try {
+          win.sessionStorage?.setItem?.(swrKey, JSON.stringify(rec));
+        } catch {
+          // Ignore sessionStorage promotion errors
+        }
+        return rec;
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 
-  function writeSwrCache(swrKey, rec, startGen = null) {
-    if (!swrKey || !win.sessionStorage || !rec || typeof rec.bodyText !== 'string') return;
+  function writeSwrCache(swrKey, rec, startGen = null, policy = null) {
+    if (!swrKey || !rec || typeof rec.bodyText !== 'string') return;
     if (rec.bodyText.length > SWR_MAX_BYTES) return;
+    const l2Key = getL2SwrKey(policy);
     const doWrite = () => {
       if (startGen !== null && (groupGen.get(rec.group) || 0) !== startGen) return;
-      try {
-        win.sessionStorage.setItem(swrKey, JSON.stringify(rec));
-      } catch {
-        // Ignore quota / disabled sessionStorage
+      if (win.sessionStorage) {
+        try {
+          win.sessionStorage.setItem(swrKey, JSON.stringify(rec));
+        } catch {
+          // Ignore quota / disabled sessionStorage
+        }
+      }
+      if (l2Key && win.localStorage) {
+        try {
+          win.localStorage.setItem(l2Key, JSON.stringify({ swrKey, rec }));
+        } catch {
+          // Ignore quota / disabled localStorage
+        }
       }
     };
     if (typeof win.requestIdleCallback === 'function') {
@@ -307,19 +350,21 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     doWrite();
   }
 
-  function purgeSwrGroup(group) {
-    if (!win.sessionStorage) return;
+  function purgeSwrStorage(store, prefix) {
+    if (!store) return;
     try {
-      const prefix = group ? `${SWR_PREFIX}${group}:` : SWR_PREFIX;
-      for (let i = win.sessionStorage.length - 1; i >= 0; i--) {
-        const k = win.sessionStorage.key(i);
-        if (k && k.startsWith(prefix)) {
-          win.sessionStorage.removeItem(k);
-        }
+      for (let i = store.length - 1; i >= 0; i--) {
+        const k = store.key(i);
+        if (k && k.startsWith(prefix)) store.removeItem(k);
       }
     } catch {
       // Ignore
     }
+  }
+
+  function purgeSwrGroup(group) {
+    purgeSwrStorage(win.sessionStorage, group ? `${SWR_PREFIX}${group}:` : SWR_PREFIX);
+    purgeSwrStorage(win.localStorage, group ? `${SWR_L2_PREFIX}${group}:` : SWR_L2_PREFIX);
   }
 
   function invalidateGroup(group) {
@@ -336,7 +381,10 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   const menuHeights = createMenuHeightManager(ctx);
   menuHeights.restore();
 
-  const warmups = createPageLoadWarmups(ctx, attachPreconnect);
+  const coldPreload = createColdLoadPreloader(ctx);
+  coldPreload.initHead();
+
+  const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs);
 
   function storeApiCacheEntry(cacheKey, swrKey, policy, startGen, res, contentType, bodyText, meta = null) {
     if (!config.enabled || !config.apiResponseCache) return;
@@ -357,7 +405,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       if (meta.estimatedHeight) rec.estimatedHeight = meta.estimatedHeight;
     }
     setBounded(apiCache, cacheKey, rec, 8);
-    writeSwrCache(swrKey, rec, startGen);
+    writeSwrCache(swrKey, rec, startGen, policy);
   }
 
   function awaitSharedFlight(flight) {
@@ -421,7 +469,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       let cached = apiCache.get(cacheKey);
       let fromSwr = false;
       if (!cached && swrKey) {
-        cached = readSwrCache(swrKey);
+        cached = readSwrCache(swrKey, policy);
         if (cached) {
           if (cached.expiresAt > now) {
             setBounded(apiCache, cacheKey, cached, 8);
@@ -673,16 +721,21 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       win,
       'yt-page-data-fetched',
       (ev) => {
-        const spaPr = ev?.detail?.pageData?.playerResponse;
+        const pd = ev?.detail?.pageData;
+        const spaPr = pd?.playerResponse;
         if (spaPr && typeof spaPr === 'object') {
-          warmups.warmMediaFromResp(spaPr);
+          warmups.warmMediaFromResp(spaPr, true);
         } else {
           warmups.warmMedia();
+        }
+        if (pd) {
+          warmups.stageSpaHome(pd);
         }
       },
       { passive: true }
     );
     onSharedEvent(win, 'yt-navigate-finish', () => {
+      warmups.flushAfterNav();
       if (typeof natives.requestIdleCallback === 'function') {
         natives.requestIdleCallback(warmups.warmAssets, { timeout: 2000 });
       } else if (typeof natives.setTimeout === 'function') {
@@ -732,7 +785,9 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
         }
       }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cdnPreconnect')) {
-        if (config.enabled && config.cdnPreconnect) {
+        if (!config.enabled || !config.cdnPreconnect) {
+          coldPreload.stop();
+        } else {
           for (let i = 0; i < CDN_ORIGINS.length; i++) {
             attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);
           }

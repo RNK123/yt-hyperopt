@@ -1,5 +1,5 @@
 export const STORAGE_KEY = '__yt_hyperopt_cfg_v1';
-export const CURRENT_CONFIG_VERSION = 10;
+export const CURRENT_CONFIG_VERSION = 11;
 
 export const DEFAULT_CONFIG = Object.freeze({
   configVersion: CURRENT_CONFIG_VERSION,
@@ -19,8 +19,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxLiveChatMessages: 120,
   silenceTelemetry: true,
   smartSpaHeapReset: true,
-  spaNavResetThreshold: 35,
-  domNodeResetThreshold: 30000,
+  spaNavResetThreshold: 75,
+  domNodeResetThreshold: 55000,
   trimMediaBuffer: true,
   keepPastBufferSeconds: 30,
   codecPolicy: 'auto', // 'auto' | 'blockAV1' | 'forceH264'
@@ -149,9 +149,9 @@ export function migrateConfig(raw) {
   }
   const next = { ...raw };
   const spaNav = Number(next.spaNavResetThreshold);
-  if (spaNav > 0 && spaNav <= 12) next.spaNavResetThreshold = DEFAULT_CONFIG.spaNavResetThreshold;
+  if (spaNav > 0 && spaNav <= 35) next.spaNavResetThreshold = DEFAULT_CONFIG.spaNavResetThreshold;
   const domNodes = Number(next.domNodeResetThreshold);
-  if (domNodes > 0 && domNodes <= 14000) next.domNodeResetThreshold = DEFAULT_CONFIG.domNodeResetThreshold;
+  if (domNodes > 0 && domNodes <= 30000) next.domNodeResetThreshold = DEFAULT_CONFIG.domNodeResetThreshold;
   const jsHeap = Number(next.jsHeapResetMB);
   if (jsHeap > 0 && jsHeap <= 700) next.jsHeapResetMB = DEFAULT_CONFIG.jsHeapResetMB;
   const poolCap = Number(next.elementPoolCap);

@@ -536,6 +536,10 @@ export function installPolymerOptimizer(ctx) {
 
   if (pendingCount > 0) {
     const rawDefine = ce.define;
+    const nativeDefine =
+      typeof rawDefine.bind === 'function'
+        ? rawDefine.bind(ce)
+        : (n, c, o) => (o !== undefined ? rawDefine.call(ce, n, c, o) : rawDefine.call(ce, n, c));
     const hadOwnDefine = Object.prototype.hasOwnProperty.call(ce, 'define');
 
     function hyperDefine(name, ctor, options) {
@@ -558,9 +562,7 @@ export function installPolymerOptimizer(ctx) {
           }
         }
       }
-      return options !== undefined
-        ? rawDefine.call(ce, name, ctor, options)
-        : rawDefine.call(ce, name, ctor);
+      return options !== undefined ? nativeDefine(name, ctor, options) : nativeDefine(name, ctor);
     }
 
     ce.define = hyperDefine;
