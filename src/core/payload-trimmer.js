@@ -340,17 +340,22 @@ export function restoreStagedGrid(stashedGrid, doc) {
 
   let gridEl = null;
   if (doc) {
+    const matchesStashed = (el) => {
+      if (!el?.data) return false;
+      if (el.data === stashedGrid.grid || el.data.contents === contents) return true;
+      return contents.length > 0 && Array.isArray(el.data.contents) && el.data.contents[0] === contents[0];
+    };
     if (typeof doc.querySelectorAll === 'function') {
       const grids = doc.querySelectorAll('ytd-rich-grid-renderer');
       for (let i = 0; i < grids.length; i++) {
-        if (grids[i]?.data === stashedGrid.grid || grids[i]?.data?.contents === contents) {
+        if (matchesStashed(grids[i])) {
           gridEl = grids[i];
           break;
         }
       }
-      if (!gridEl && grids.length === 1) gridEl = grids[0];
     } else if (typeof doc.querySelector === 'function') {
-      gridEl = doc.querySelector('ytd-rich-grid-renderer');
+      const candidate = doc.querySelector('ytd-rich-grid-renderer');
+      if (matchesStashed(candidate)) gridEl = candidate;
     }
   }
 

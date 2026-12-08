@@ -12,6 +12,16 @@ export function createHistoryCache(ctx, rt) {
         rt.hiC.delete(k);
       }
     }
+    for (const k of rt.brC.keys()) {
+      if (k === 'FEhistory' || k.startsWith('FEhistory::')) {
+        rt.brC.delete(k);
+      }
+    }
+    for (const k of rt.brF.keys()) {
+      if (k === 'FEhistory' || k.startsWith('FEhistory::')) {
+        rt.brF.delete(k);
+      }
+    }
   }
 
   function recordHistoryTextEntry(histKey, rec) {
@@ -36,6 +46,7 @@ export function createHistoryCache(ctx, rt) {
 
   function recordHistoryEntry(histKey, res) {
     if (!histKey || !res || res.status !== 200 || typeof res.clone !== 'function') return;
+    if (!config.enabled || !config.warpBrowsePrefetch) return;
     const ct = res.headers?.get?.('Content-Type') || 'application/json';
     if (!isJsonContentType(ct)) return;
     const cl = Number(res.headers?.get?.('Content-Length'));

@@ -87,7 +87,10 @@ export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') 
     }
     if (!needFallback) {
       if (!videoId) return null;
-      const playlistIndex = idxRaw !== null && Number.isFinite(Number(idxRaw)) ? Number(idxRaw) : null;
+      const playlistIndex =
+        idxRaw !== null && idxRaw.trim() !== '' && Number.isFinite(Number(idxRaw))
+          ? Number(idxRaw)
+          : null;
       return {
         videoId,
         playlistId: playlistId || null,
@@ -105,7 +108,10 @@ export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') 
 
   const playlistId = url.searchParams.get('list') || null;
   const idxRaw = url.searchParams.get('index');
-  const playlistIndex = idxRaw !== null && Number.isFinite(Number(idxRaw)) ? Number(idxRaw) : null;
+  const playlistIndex =
+    idxRaw !== null && idxRaw.trim() !== '' && Number.isFinite(Number(idxRaw))
+      ? Number(idxRaw)
+      : null;
   const startTimeSecs = parseTimeParamSeconds(url.searchParams.get('t'));
   return { videoId, playlistId, playlistIndex, startTimeSecs };
 }

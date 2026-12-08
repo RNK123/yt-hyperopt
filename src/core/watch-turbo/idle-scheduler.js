@@ -16,7 +16,7 @@ export function createIdleSchedulerBoost(ctx) {
   }
 
   function flushIdleSlice() {
-    sliceScheduled = false;
+    sliceScheduled = true;
     const sliceStart = Date.now();
     while (idleQueueHead < idleQueue.length && Date.now() - sliceStart < 10) {
       const id = idleQueue[idleQueueHead++];
@@ -34,11 +34,11 @@ export function createIdleSchedulerBoost(ctx) {
       }
     }
     if (idleQueueHead < idleQueue.length) {
-      sliceScheduled = true;
       flushTrigger();
     } else {
       idleQueue.length = 0;
       idleQueueHead = 0;
+      sliceScheduled = false;
     }
   }
 

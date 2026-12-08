@@ -148,10 +148,18 @@ export function installWatchTurbo(ctx) {
   function extractNavVideoId(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return null;
     const origin = win.location?.origin;
-    if (origin && rawUrl.charCodeAt(0) !== 47) {
-      if (!rawUrl.startsWith(origin)) {
-        const u = parseOriginUrl(rawUrl, origin);
-        if (!u) return null;
+    if (origin) {
+      const isRootRel = rawUrl.charCodeAt(0) === 47 && rawUrl.charCodeAt(1) !== 47;
+      if (!isRootRel) {
+        let sameOriginPrefix = false;
+        if (rawUrl.startsWith(origin)) {
+          const after = rawUrl.charCodeAt(origin.length);
+          sameOriginPrefix = Number.isNaN(after) || after === 47 || after === 63 || after === 35;
+        }
+        if (!sameOriginPrefix) {
+          const u = parseOriginUrl(rawUrl, origin);
+          if (!u) return null;
+        }
       }
     }
     return extractCurrentVideoId(rawUrl, origin || 'https://www.youtube.com');
@@ -446,6 +454,11 @@ export function installWatchTurbo(ctx) {
       rt.bGen += 1;
       rt.cGen += 1;
       cancelUnclaimedGetWatchStreams();
+      nextInFlight.clear();
+      shortsInFlight.clear();
+      browseInFlight.clear();
+      contInFlight.clear();
+      searchInFlight.clear();
       for (let i = 0; i < caches.length; i++) caches[i].clear();
       prewarmedUrls.clear();
       com.clearPrewarm();
@@ -537,11 +550,14 @@ export function installWatchTurbo(ctx) {
       cancelUnclaimedGetWatchStreams();
       getWatchCache.clear();
       nextCache.clear();
+      nextInFlight.clear();
       shortsCache.clear();
+      shortsInFlight.clear();
     }
     if (!config.enabled || !config.warpBrowsePrefetch) {
       rt.bGen += 1;
       browseCache.clear();
+      browseInFlight.clear();
       historyCache.clear();
       searchPrefetchCache.clear();
       searchInFlight.clear();
@@ -550,6 +566,7 @@ export function installWatchTurbo(ctx) {
       rt.cGen += 1;
       com.clearPending();
       contCache.clear();
+      contInFlight.clear();
     }
   }
 
