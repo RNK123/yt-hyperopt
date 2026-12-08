@@ -67,6 +67,10 @@ export function bootHyperOpt(win = globalThis) {
       typeof win.requestAnimationFrame === 'function'
         ? win.requestAnimationFrame.bind(win)
         : null,
+    cancelAnimationFrame:
+      typeof win.cancelAnimationFrame === 'function'
+        ? win.cancelAnimationFrame.bind(win)
+        : null,
     requestIdleCallback:
       typeof win.requestIdleCallback === 'function'
         ? win.requestIdleCallback.bind(win)

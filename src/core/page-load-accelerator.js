@@ -280,9 +280,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       if (rec.group === group) apiCache.delete(k);
     }
     purgeSwrGroup(group);
-    for (const k of inFlight.keys()) {
-      const pol = CACHE_POLICIES.find((p) => k.startsWith(`${p.key}:`));
-      if (pol && pol.group === group) inFlight.delete(k);
+    for (const [k, flight] of inFlight.entries()) {
+      if (flight && flight.group === group) inFlight.delete(k);
     }
   }
 
@@ -456,7 +455,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     }
 
     const startGen = groupGen.get(policy.group) || 0;
-    const entry = { promise: null, waiters: 1 };
+    const entry = { promise: null, waiters: 1, group: policy.group };
     const clearFlight = () => {
       if (canShareFlight && inFlight.get(cacheKey) === entry) {
         inFlight.delete(cacheKey);

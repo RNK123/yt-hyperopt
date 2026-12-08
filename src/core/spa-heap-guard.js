@@ -61,9 +61,13 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       const now = Date.now();
       if (cachedDomAt === 0) {
         sampleDomCount();
-      } else if (now - cachedDomAt > 30000 && typeof natives.requestIdleCallback === 'function') {
+      } else if (now - cachedDomAt > 30000) {
         cachedDomAt = now;
-        natives.requestIdleCallback(sampleDomCount, { timeout: 1000 });
+        if (typeof natives.requestIdleCallback === 'function') {
+          natives.requestIdleCallback(sampleDomCount, { timeout: 1000 });
+        } else {
+          natives.setTimeout.call(win, sampleDomCount, 0);
+        }
       }
       if (cachedDomCount >= config.domNodeResetThreshold) return true;
     }

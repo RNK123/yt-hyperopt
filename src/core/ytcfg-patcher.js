@@ -75,9 +75,8 @@ export function patchSerializedPlayerFlags(serialized, overrides, precomputedOve
 
   const len = serialized.length;
   const matched = new Set();
+  const changedKeys = new Set();
   const replacements = [];
-  let bareHits = null;
-  let changed = 0;
   let pos = 0;
 
   while (pos < len) {
@@ -104,25 +103,20 @@ export function patchSerializedPlayerFlags(serialized, overrides, precomputedOve
               if ((lenMidMask[kLen] & bM) !== 0) {
                 const k = serialized.slice(pos, keyEnd);
                 const targetVal = overrideMap.get(k);
-                if (targetVal !== undefined && !matched.has(k)) {
+                if (targetVal !== undefined) {
+                  matched.add(k);
                   if (isValued) {
-                    matched.add(k);
-                    if (bareHits) bareHits.delete(k);
                     const valStart = eq + 1;
                     if (
                       segEnd - valStart !== targetVal.length ||
                       !serialized.startsWith(targetVal, valStart)
                     ) {
                       replacements.push({ start: valStart, end: segEnd, val: targetVal });
-                      changed += 1;
+                      changedKeys.add(k);
                     }
-                  } else if (!(bareHits && bareHits.has(k))) {
-                    if (!bareHits) bareHits = new Map();
-                    bareHits.set(k, {
-                      start: pos,
-                      end: segEnd,
-                      val: targetVal !== '' ? `${k}=${targetVal}` : null,
-                    });
+                  } else if (targetVal !== '') {
+                    replacements.push({ start: pos, end: segEnd, val: `${k}=${targetVal}` });
+                    changedKeys.add(k);
                   }
                 }
               }
@@ -135,37 +129,23 @@ export function patchSerializedPlayerFlags(serialized, overrides, precomputedOve
     pos = segEnd + 1;
   }
 
-  let needsSort = false;
-  if (bareHits && bareHits.size > 0) {
-    for (const [k, hit] of bareHits) {
-      matched.add(k);
-      if (hit.val !== null) {
-        replacements.push(hit);
-        changed += 1;
-        needsSort = true;
-      }
-    }
-  }
-
   const appends = [];
   if (matched.size < overrideMap.size) {
     for (const [k, v] of overrideMap) {
       if (!matched.has(k)) {
         appends.push(`${k}=${v}`);
-        changed += 1;
+        changedKeys.add(k);
       }
     }
   }
 
+  const changed = changedKeys.size;
   if (changed === 0) {
     return { text: serialized, changed: 0 };
   }
 
   let out;
   if (replacements.length > 0) {
-    if (needsSort && replacements.length > 1) {
-      replacements.sort((a, b) => a.start - b.start);
-    }
     let built = '';
     let cursor = 0;
     for (let i = 0; i < replacements.length; i++) {
@@ -374,12 +354,12 @@ export function installYtcfgPatcher(ctx) {
 
   function getTopLevelOverrides() {
     if (cachedTop) return cachedTop;
+    const top = Object.create(null);
     if (!config.enabled || !config.patchYtcfg) {
-      cachedTop = {};
+      cachedTop = top;
       cachedTopEntries = [];
       return cachedTop;
     }
-    const top = {};
     if (config.elementPoolCap > 0 && config.elementPoolCap < 75) {
       top.ELEMENT_POOL_DEFAULT_CAP = config.elementPoolCap;
     }
@@ -615,18 +595,17 @@ export function installYtcfgPatcher(ctx) {
       return ytcfg;
     }
 
-    try {
-      Object.defineProperty(ytcfg, '__ytHyperOptWrapped', {
-        value: true,
-        configurable: true,
-      });
-    } catch {
-      // Ignore if non-extensible
-    }
-
     applyAllOverrides(getStore(ytcfg));
 
     if (typeof ytcfg.set === 'function') {
+      try {
+        Object.defineProperty(ytcfg, '__ytHyperOptWrapped', {
+          value: true,
+          configurable: true,
+        });
+      } catch {
+        // Ignore if non-extensible
+      }
       const origSet = ytcfg.set;
       ytcfg.set = function patchedSet(arg1, arg2) {
         if (arg1 && typeof arg1 === 'object') {
@@ -684,6 +663,33 @@ export function installYtcfgPatcher(ctx) {
         }
         return origSet.apply(this, arguments);
       };
+    } else {
+      try {
+        const setDesc = Object.getOwnPropertyDescriptor(ytcfg, 'set');
+        if (!setDesc || setDesc.configurable) {
+          let pendingSet = undefined;
+          Object.defineProperty(ytcfg, 'set', {
+            configurable: true,
+            enumerable: true,
+            get() {
+              return pendingSet;
+            },
+            set(fn) {
+              Object.defineProperty(ytcfg, 'set', {
+                value: fn,
+                writable: true,
+                configurable: true,
+                enumerable: true,
+              });
+              if (typeof fn === 'function') {
+                wrapYtcfg(ytcfg);
+              }
+            },
+          });
+        }
+      } catch {
+        // Ignore non-configurable stub
+      }
     }
 
     return ytcfg;
@@ -719,7 +725,10 @@ export function installYtcfgPatcher(ctx) {
       cachedPlayerMap = null;
       serializedMemo.clear();
       patchedSerialized = new WeakMap();
-      applyAllOverrides(getStore(win.ytcfg));
+      if (win.ytcfg) {
+        wrapYtcfg(win.ytcfg);
+        applyAllOverrides(getStore(win.ytcfg));
+      }
     },
   };
 }

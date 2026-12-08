@@ -37,6 +37,7 @@ const STYLE_KEYS = new Set([
   'cssContainment',
   'instantWatchPaint',
   'disableHeavyTransitions',
+  'disableRipples',
   'reduceBlurFilters',
   'disableAmbientMode',
   'cleanMenus',
@@ -45,6 +46,7 @@ const CSS_ATTR_FLAGS = [
   ['data-ytho-contain', 'cssContainment'],
   ['data-ytho-instant', 'instantWatchPaint'],
   ['data-ytho-notrans', 'disableHeavyTransitions'],
+  ['data-ytho-noripples', 'disableRipples'],
   ['data-ytho-noblur', 'reduceBlurFilters'],
   ['data-ytho-noambient', 'disableAmbientMode'],
   ['data-ytho-cleanmenus', 'cleanMenus'],
@@ -62,8 +64,10 @@ export function installMemoryReclaimer(ctx) {
   let lastAttrMask = -1;
   let io = null;
   let domObserver = null;
+  let observedChatItems = null;
   let scanScheduled = false;
   let chatPruneTimer = null;
+  let chatRetryTimer = null;
   let scrollReclaimTimer = null;
   let scrollIdleHandle = null;
   let seekPauseUntil = 0;
@@ -144,6 +148,7 @@ export function installMemoryReclaimer(ctx) {
       io = null;
     }
     observedImages = new WeakSet();
+    pushObservedCount = 0;
     if (!config.enabled || !config.offloadOffscreenImages) {
       restoreAllOffloaded();
       return;
@@ -176,11 +181,11 @@ export function installMemoryReclaimer(ctx) {
     io.observe(img);
   }
 
-  function scanImages(root = doc) {
+  function scanImages(root = doc, force = false) {
     if (!config.enabled || !config.offloadOffscreenImages) return;
     if (!io) setupIntersectionObserver();
     if (!io) return;
-    if (Date.now() < seekPauseUntil) return;
+    if (!force && Date.now() < seekPauseUntil) return;
     if (!root || typeof root.querySelectorAll !== 'function') return;
     const imgs = root.querySelectorAll(IMG_SELECTOR);
     for (let i = 0; i < imgs.length; i++) {
@@ -260,19 +265,41 @@ export function installMemoryReclaimer(ctx) {
     return Boolean(win.location?.pathname?.startsWith('/live_chat'));
   }
 
+  function detachStaleChatObserver() {
+    if (domObserver && (!observedChatItems || observedChatItems.isConnected === false)) {
+      domObserver.disconnect();
+      domObserver = null;
+      observedChatItems = null;
+      cachedChatItems = null;
+      cachedChatScroller = null;
+      return true;
+    }
+    return false;
+  }
+
   function setupChatObserver(attempt = 0) {
+    if (!config.enabled || !config.pruneLiveChat) return;
+    detachStaleChatObserver();
     if (domObserver || typeof win.MutationObserver !== 'function') return;
     if (!isLiveChatFrame()) return;
     const chatItems = getLiveChatItems();
     if (!chatItems) {
-      if (attempt < 8) {
-        natives.setTimeout.call(win, () => setupChatObserver(attempt + 1), 1500);
+      if (attempt < 8 && chatRetryTimer === null) {
+        chatRetryTimer = natives.setTimeout.call(win, () => {
+          chatRetryTimer = null;
+          setupChatObserver(attempt + 1);
+        }, 1500);
       }
       return;
     }
 
+    observedChatItems = chatItems;
     domObserver = new win.MutationObserver((mutations) => {
-      if (!config.pruneLiveChat) return;
+      if (!config.enabled || !config.pruneLiveChat) return;
+      if (detachStaleChatObserver()) {
+        setupChatObserver(0);
+        return;
+      }
       if (Array.isArray(mutations)) {
         let added = false;
         for (let i = 0; i < mutations.length; i++) {
@@ -286,6 +313,13 @@ export function installMemoryReclaimer(ctx) {
       scheduleChatPrune();
     });
     domObserver.observe(chatItems, { childList: true });
+    if (chatItems.parentNode && chatItems.parentNode !== chatItems) {
+      try {
+        domObserver.observe(chatItems.parentNode, { childList: true });
+      } catch {
+        // Ignore non-Node parent stubs in tests
+      }
+    }
   }
 
   function cleanPreviewPlayers() {
@@ -479,7 +513,7 @@ export function installMemoryReclaimer(ctx) {
       }
       if (hasAnyKey(changedKeys, IO_KEYS)) {
         setupIntersectionObserver();
-        scanImages(doc);
+        scanImages(doc, true);
       }
       if (hasAnyKey(changedKeys, CHAT_KEYS)) {
         if (!config.enabled || !config.pruneLiveChat) {
@@ -487,12 +521,18 @@ export function installMemoryReclaimer(ctx) {
             domObserver.disconnect();
             domObserver = null;
           }
+          observedChatItems = null;
           if (chatPruneTimer !== null) {
             natives.clearTimeout(chatPruneTimer);
             chatPruneTimer = null;
           }
-        } else if (isLiveChatFrame() && !domObserver) {
-          setupChatObserver(0);
+          if (chatRetryTimer !== null) {
+            natives.clearTimeout?.call(win, chatRetryTimer);
+            chatRetryTimer = null;
+          }
+        } else if (isLiveChatFrame()) {
+          detachStaleChatObserver();
+          if (!domObserver) setupChatObserver(0);
         }
       }
     },

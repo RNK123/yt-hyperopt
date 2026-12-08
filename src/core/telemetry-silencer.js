@@ -235,6 +235,7 @@ export function installTelemetrySilencer(ctx) {
         if (st.spoofed) clearSpoofedProps(this, st);
         st.url = isYti ? urlStr : null;
         st.mode = mode;
+        st.async = arguments.length < 3 || arguments[2] !== false;
       }
       return nativeOpen.apply(this, arguments);
     };
@@ -287,7 +288,8 @@ export function installTelemetrySilencer(ctx) {
         const statusText = isJson ? 'OK' : 'No Content';
         const body = isJson ? '{}' : '';
 
-        queueMicrotask(() => {
+        const isAsync = st.async !== false;
+        const completeSpoof = () => {
           if (st.gen !== sendGen) return;
           const defineProp = (prop, value) => Object.defineProperty(xhr, prop, { value, configurable: true });
           try {
@@ -329,7 +331,12 @@ export function installTelemetrySilencer(ctx) {
           emit('readystatechange', 'onreadystatechange');
           emit('load', 'onload');
           emit('loadend', 'onloadend');
-        });
+        };
+        if (isAsync) {
+          queueMicrotask(completeSpoof);
+        } else {
+          completeSpoof();
+        }
         return;
       }
       if (st && st.url && typeof ctx.onXhrSend === 'function' && arguments.length > 0 && arguments[0] != null) {

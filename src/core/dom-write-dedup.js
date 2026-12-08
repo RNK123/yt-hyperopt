@@ -25,11 +25,13 @@ export function installDomWriteDedup(ctx) {
 
         this._disconnected = false;
         this._debounceTimer = null;
-        this._lastEntries = null;
+        this._pendingEntries = null;
+        this._pendingFallback = null;
 
         this._native = new NativeRO((entries) => {
           if (this._disconnected) return;
           if (!config.enabled || !config.resizeLoopGuard) {
+            this._clearDebounce();
             return callback.call(this, entries, this);
           }
 
@@ -49,20 +51,36 @@ export function installDomWriteDedup(ctx) {
           }
 
           if (now < dampenedUntil) {
-            this._lastEntries = entries;
+            if (Array.isArray(entries)) {
+              for (let i = 0; i < entries.length; i++) {
+                const entry = entries[i];
+                if (entry && entry.target) {
+                  if (!this._pendingEntries) this._pendingEntries = new Map();
+                  this._pendingEntries.set(entry.target, entry);
+                } else {
+                  this._pendingFallback = entries;
+                }
+              }
+            } else {
+              this._pendingFallback = entries;
+            }
             stats.dampenedResizeLoops += 1;
             if (this._debounceTimer === null) {
               this._debounceTimer = natives.setTimeout(() => {
                 this._debounceTimer = null;
                 if (this._disconnected) return;
-                const pending = this._lastEntries;
-                this._lastEntries = null;
+                const map = this._pendingEntries;
+                const fb = this._pendingFallback;
+                this._pendingEntries = null;
+                this._pendingFallback = null;
+                const pending = map && map.size > 0 ? Array.from(map.values()) : fb;
                 if (pending) callback.call(this, pending, this);
               }, 120);
             }
             return;
           }
 
+          this._clearDebounce();
           return callback.call(this, entries, this);
         });
       }
@@ -72,7 +90,8 @@ export function installDomWriteDedup(ctx) {
           natives.clearTimeout(this._debounceTimer);
           this._debounceTimer = null;
         }
-        this._lastEntries = null;
+        this._pendingEntries = null;
+        this._pendingFallback = null;
       }
 
       observe(target, options) {
@@ -81,6 +100,9 @@ export function installDomWriteDedup(ctx) {
       }
 
       unobserve(target) {
+        if (this._pendingEntries && target) {
+          this._pendingEntries.delete(target);
+        }
         return this._native.unobserve(target);
       }
 

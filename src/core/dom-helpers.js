@@ -156,18 +156,18 @@ export function extractCurrentVideoId(href, baseOrigin) {
       const h = href.indexOf('#', pathStart);
       const pathEnd = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
       const pathLen = pathEnd - pathStart;
-      if (hasWatch && pathLen === 6 && href.startsWith('/watch', pathStart)) {
+      if (pathLen === 6 && href.startsWith('/watch', pathStart)) {
         if (q === -1 || (h !== -1 && h < q)) return null;
         const searchEnd = h !== -1 ? h : len;
         const fastV = extractQueryParamFast(href.slice(q, searchEnd), 'v');
         if (fastV !== undefined) return fastV;
-      } else if (hasShorts && pathLen > 8 && href.startsWith('/shorts/', pathStart)) {
+      } else if (pathLen > 8 && href.startsWith('/shorts/', pathStart)) {
         const idStart = pathStart + 8;
         const slash = href.indexOf('/', idStart);
         const idEnd = slash !== -1 && slash < pathEnd ? slash : pathEnd;
         const id = href.slice(idStart, idEnd);
         if (!id.includes('%')) return id || null;
-      } else if (hasLive && pathLen > 6 && href.startsWith('/live/', pathStart)) {
+      } else if (pathLen > 6 && href.startsWith('/live/', pathStart)) {
         const idStart = pathStart + 6;
         const slash = href.indexOf('/', idStart);
         const idEnd = slash !== -1 && slash < pathEnd ? slash : pathEnd;
@@ -368,6 +368,18 @@ export function hookWindowObjectProp(win, prop, callback, options = {}) {
       }
       if (prevSet) {
         prevSet.call(win, val);
+        try {
+          if (Object.getOwnPropertyDescriptor(win, prop)?.set === setter) {
+            Object.defineProperty(win, prop, {
+              get: prevGet,
+              set: prevSet,
+              configurable: true,
+              enumerable: desc.enumerable,
+            });
+          }
+        } catch {
+          // Ignore if non-configurable
+        }
       } else {
         try {
           Object.defineProperty(win, prop, {
@@ -380,9 +392,10 @@ export function hookWindowObjectProp(win, prop, callback, options = {}) {
           // Ignore if non-configurable
         }
       }
-      for (let i = 0; i < callbacks.length; i++) {
+      const list = callbacks.splice(0, callbacks.length);
+      for (let i = 0; i < list.length; i++) {
         try {
-          callbacks[i](val);
+          list[i](val);
         } catch {
           // Isolate callback errors
         }
