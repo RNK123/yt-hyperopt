@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { readPopupCssSource, readPopupSource } from '../src/popup/files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DIST = path.join(ROOT, 'dist');
@@ -955,14 +956,14 @@ const configSharedBody = minifyJs(
   )
 );
 const contentCssBody = minifyCss(fs.readFileSync(path.join(EXT_SRC, 'content.css'), 'utf8'));
-const popupCssBody = minifyCss(fs.readFileSync(path.join(EXT_SRC, 'popup.css'), 'utf8'));
+const popupCssBody = minifyCss(readPopupCssSource(ROOT));
 const dnrJsonBody = `${JSON.stringify(dnrRules)}\n`;
 const minifiedExtScripts = {};
-for (const name of ['bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
-  let raw = stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8'));
-  if (name === 'popup.js') raw = `(() => {\n${raw}\n})();\n`;
+for (const name of ['bridge.js', 'background.js', 'live-chat.js']) {
+  const raw = stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8'));
   minifiedExtScripts[name] = minifyJs(raw);
 }
+minifiedExtScripts['popup.js'] = minifyJs(`(() => {\n${stripBuildBlocks(readPopupSource(ROOT))}\n})();\n`);
 
 // 1. Firefox MV3 Extension
 const firefoxManifest = {

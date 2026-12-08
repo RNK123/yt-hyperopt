@@ -5,12 +5,12 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 import { DEFAULT_CONFIG } from '../src/core/config.js';
+import { readPopupSource } from '../src/popup/files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const POPUP_JS_PATH = path.join(ROOT, 'extension/popup.js');
 const POPUP_HTML_PATH = path.join(ROOT, 'extension/popup.html');
 const CONFIG_SHARED_PATH = path.join(ROOT, 'dist/firefox-extension/config-shared.js');
-const POPUP_SRC = fs.readFileSync(POPUP_JS_PATH, 'utf8');
+const POPUP_SRC = readPopupSource(ROOT);
 const POPUP_HTML = fs.readFileSync(POPUP_HTML_PATH, 'utf8');
 
 const flushMicrotasks = async (turns = 3) => {

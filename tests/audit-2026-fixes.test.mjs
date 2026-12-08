@@ -27,6 +27,7 @@ import { installTimerScheduler } from '../src/core/timer-scheduler.js';
 import { extractBrowseTarget, installWatchTurbo } from '../src/core/watch-turbo.js';
 import { installFlashbangDefender } from '../src/core/flashbang-defender.js';
 import { bootHyperOpt } from '../src/core/bootstrap.js';
+import { POPUP_JS_FILES, readPopupSource } from '../src/popup/files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -156,7 +157,7 @@ test('static hygiene: zero innerHTML/outerHTML/insertAdjacentHTML/document.write
   for (const rel of [
     'extension/background.js',
     'extension/bridge.js',
-    'extension/popup.js',
+    ...POPUP_JS_FILES,
     'dist/firefox-extension/core.js',
     'dist/chromium-extension/core.js',
   ]) {
@@ -1486,7 +1487,7 @@ test('extension bridge.js syncs without redundant write-back, merges partial con
   assert.equal(savedBridge[0].ytHyperOptConfig.codecPolicy, 'blockAV1');
 
   // popup.js: when www.youtube.com tab returns null snapshot, still hydrates sliders & checkboxes from storage
-  const popupSrc = fs.readFileSync(path.join(ROOT, 'extension/popup.js'), 'utf8');
+  const popupSrc = readPopupSource(ROOT);
   function mkEl() {
     const classes = new Set();
     const attrs = new Map();

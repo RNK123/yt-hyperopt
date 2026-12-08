@@ -18,11 +18,12 @@ import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js
 import { installMemoryReclaimer, isOffloadableImage } from '../src/core/memory-reclaimer.js';
 import { installMediaOptimizer } from '../src/core/media-optimizer.js';
 import { trimInitialDataObject, restoreStagedGrid, trimGetWatchTail } from '../src/core/payload-trimmer.js';
+import { readPopupSource } from '../src/popup/files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const BG_SRC = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
 const LIVE_CHAT_SRC = fs.readFileSync(path.join(ROOT, 'extension/live-chat.js'), 'utf8');
-const POPUP_SRC = fs.readFileSync(path.join(ROOT, 'extension/popup.js'), 'utf8');
+const POPUP_SRC = readPopupSource(ROOT);
 const CONTENT_CSS = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
 const TELEMETRY_SRC = fs.readFileSync(path.join(ROOT, 'src/core/telemetry-silencer.js'), 'utf8');
 const CONFIG_SHARED_PATH = path.join(ROOT, 'dist/firefox-extension/config-shared.js');
