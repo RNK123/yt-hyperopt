@@ -4,8 +4,9 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
 
 ## Commands (`npm` is not installed; invoke `node` directly, wrap heavy runs with `bg-build`)
 - Build: `bg-build node scripts/build.mjs`
+- Lint: `node scripts/lint.mjs` (syntax, JSON, relative imports, MV3-unsafe/bug patterns)
 - Full test suite: `bg-build node --test tests/*.test.mjs`
-- Build + test: `bg-build bash -c 'node scripts/build.mjs && node --test tests/*.test.mjs'`
+- Build + lint + test: `bg-build bash -c 'node scripts/lint.mjs && node scripts/build.mjs && node --test tests/*.test.mjs'`
 - Targeted test: `node --test tests/<name>.test.mjs`
 
 ## Architecture & Module Layout
