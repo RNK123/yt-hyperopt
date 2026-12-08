@@ -28,7 +28,9 @@ const CORE_FILES = [
   'src/core/polymer-optimizer.js',
   'src/core/telemetry-silencer.js',
   'src/core/player-shield.js',
+  'src/core/payload-trimmer/feed-ads.js',
   'src/core/payload-trimmer.js',
+  'src/core/payload-trimmer/menus.js',
   'src/core/watch-turbo.js',
   'src/core/page-load-accelerator.js',
   'src/core/net-pipeline.js',
@@ -45,6 +47,7 @@ const CORE_FILES = [
 function stripModuleSyntax(source) {
   return source
     .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+    .replace(/^\s*export\s+\*\s+from\s+['"][^'"]+['"];\s*$/gm, '')
     .replace(/^\s*export\s+(?=(?:async\s+)?function|const|let|var|class)/gm, '');
 }
 

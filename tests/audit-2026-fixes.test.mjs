@@ -137,11 +137,20 @@ test('static hygiene: zero innerHTML/outerHTML/insertAdjacentHTML/document.write
   const exportBlockRe = /^\s*export\s*\{/m;
 
   const coreDir = path.join(ROOT, 'src/core');
-  for (const f of fs.readdirSync(coreDir)) {
-    if (!f.endsWith('.js')) continue;
-    const text = fs.readFileSync(path.join(coreDir, f), 'utf8');
-    assert.equal(forbiddenSinkRe.test(text), false, `Forbidden DOM sink in src/core/${f}`);
-    assert.equal(exportBlockRe.test(text), false, `Forbidden export { } in src/core/${f}`);
+  const walkJs = (dir) => {
+    const out = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...walkJs(full));
+      else if (entry.name.endsWith('.js')) out.push(full);
+    }
+    return out;
+  };
+  for (const full of walkJs(coreDir)) {
+    const rel = path.relative(ROOT, full);
+    const text = fs.readFileSync(full, 'utf8');
+    assert.equal(forbiddenSinkRe.test(text), false, `Forbidden DOM sink in ${rel}`);
+    assert.equal(exportBlockRe.test(text), false, `Forbidden export { } in ${rel}`);
   }
 
   for (const rel of [
