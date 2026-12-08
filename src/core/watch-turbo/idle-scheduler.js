@@ -111,8 +111,11 @@ export function createIdleSchedulerBoost(ctx) {
           Date.now() < boostUntil &&
           win.location?.pathname === '/watch'
         ) {
-          stats.schedulerJobsPromoted += 1;
-          return origAddJob.call(this, fn, 3, 30);
+          const activeVideo = ctx.doc?.querySelector?.('#movie_player video');
+          if (!activeVideo || activeVideo.readyState >= 2 || activeVideo.paused) {
+            stats.schedulerJobsPromoted += 1;
+            return origAddJob.call(this, fn, 3, 30);
+          }
         }
         return origAddJob.apply(this, arguments);
       };

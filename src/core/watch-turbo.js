@@ -24,6 +24,7 @@ import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
 import { createCommentsAndScanner } from './watch-turbo/comments-scanner.js';
 import { createHistoryCache } from './watch-turbo/history-cache.js';
 import { createWatchTurboPrefetcher } from './watch-turbo/prefetch.js';
+import { attachAutoplayPrefetch } from './watch-turbo/autoplay-prefetch.js';
 import { createWatchTurboFetchHandlers } from './watch-turbo/fetch-handlers.js';
 import { attachWatchTurboInteractions } from './watch-turbo/interactions.js';
 
@@ -558,10 +559,12 @@ export function installWatchTurbo(ctx) {
   com = createCommentsAndScanner(ctx, rt);
   const hist = createHistoryCache(ctx, rt);
   const pf = createWatchTurboPrefetcher(ctx, rt, com);
+  const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
   const handleFetch = createWatchTurboFetchHandlers(ctx, rt, com, hist, boost);
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     com.reset();
+    autoplay.reset();
     const destUrl = ev?.detail?.url || '';
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
     const keepKeys = rt.navW?.target ? getWatchLookupKeys(rt.navW.target) : null;
@@ -569,6 +572,8 @@ export function installWatchTurbo(ctx) {
     if (destUrl.includes('/watch') || win.location?.pathname === '/watch') {
       boost.boost(2500);
       hist.invFeed();
+      ctx.onWarmPlayerAssets?.();
+      ctx.onWarmMediaOrigin?.();
     }
     boost.wrapYt();
   }, { passive: true });

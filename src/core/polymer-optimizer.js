@@ -160,13 +160,13 @@ export function installPolymerOptimizer(ctx) {
 
     if (ctxKind === 1) {
       const idx = secondaryThumbCount++;
-      if (idx >= 6 && !img.complete) {
-        if (!img.loading || img.loading === 'auto') {
+      if (!img.complete) {
+        img.fetchPriority = 'low';
+        img.setAttribute?.('fetchpriority', 'low');
+        if (idx >= 6 && (!img.loading || img.loading === 'auto')) {
           img.loading = 'lazy';
           img.setAttribute?.('loading', 'lazy');
         }
-        img.fetchPriority = 'low';
-        img.setAttribute?.('fetchpriority', 'low');
       }
     } else {
       const idx = feedThumbCount++;

@@ -184,8 +184,17 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
 
     const lookupKeys = getWatchLookupKeys(target);
     const key = lookupKeys[0];
-    if (findMatchingKey(rt.gwC, lookupKeys, true)) {
-      if (urgent) rt.abortHover(lookupKeys, { includeUrgent: true });
+    const cachedHitKey = findMatchingKey(rt.gwC, lookupKeys, true);
+    if (cachedHitKey) {
+      const cachedRec = rt.gwC.get(cachedHitKey);
+      if (urgent) {
+        rt.abortHover(lookupKeys, { includeUrgent: true });
+        if (Array.isArray(cachedRec?.googlevideoOrigins) && cachedRec.googlevideoOrigins.length > 0) {
+          com.emitGv(cachedRec.googlevideoOrigins);
+        } else if (cachedRec?.googlevideoOrigin) {
+          ctx.onPreconnectOrigin?.(cachedRec.googlevideoOrigin);
+        }
+      }
       return;
     }
     const existingInFlight = findMatchingKey(rt.gwF, lookupKeys, false);

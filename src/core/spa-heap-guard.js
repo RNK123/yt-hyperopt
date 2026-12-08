@@ -23,8 +23,25 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (navCleanupTimer !== null) {
       natives.clearTimeout?.call(win, navCleanupTimer);
     }
-    navCleanupTimer = natives.setTimeout.call(win, () => {
+    const runCleanup = () => {
       navCleanupTimer = null;
+      if (win.location?.pathname === '/watch') {
+        const activeVideo = doc?.querySelector?.('#movie_player video');
+        if (activeVideo && activeVideo.readyState < 2 && !activeVideo.paused) {
+          navCleanupTimer = natives.setTimeout.call(win, () => {
+            navCleanupTimer = null;
+            if (typeof reclaimer?.onNavigate === 'function') {
+              reclaimer.onNavigate();
+            }
+            if (typeof natives.requestIdleCallback === 'function') {
+              natives.requestIdleCallback(sampleDomCount, { timeout: 1000 });
+            } else {
+              sampleDomCount();
+            }
+          }, 1200);
+          return;
+        }
+      }
       if (typeof reclaimer?.onNavigate === 'function') {
         reclaimer.onNavigate();
       }
@@ -33,7 +50,8 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       } else {
         sampleDomCount();
       }
-    }, 1800);
+    };
+    navCleanupTimer = natives.setTimeout.call(win, runCleanup, 1800);
   }
 
   function cancelPendingNavCleanup() {

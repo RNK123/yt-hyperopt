@@ -16,6 +16,7 @@ import { installSponsorBlock } from './sponsorblock.js';
 import { installFlashbangDefender } from './flashbang-defender.js';
 import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
+import { trimWatchNextObject } from './payload-trimmer.js';
 
 const YTCFG_KEYS = new Set([
   'enabled',
@@ -132,6 +133,9 @@ export function bootHyperOpt(win = globalThis) {
     onWatchTargetHint: null,
     onPreconnectOrigin: null,
     onWarmMediaOrigin: null,
+    onPlayerAssetsDiscovered: null,
+    onWarmPlayerAssets: null,
+    onWatchNextParsed: null,
     patchPlaybackPayload: null,
     onXhrSend: null,
     onXhrHeader: null,
@@ -192,6 +196,19 @@ export function bootHyperOpt(win = globalThis) {
     ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
     ctx.onPreconnectOrigin = (origin) => pageLoadHandle.injectPreconnect(origin);
     ctx.onWarmMediaOrigin = () => pageLoadHandle.warmLastMediaOrigin();
+    ctx.onPlayerAssetsDiscovered = (jsUrl, cssUrl) =>
+      pageLoadHandle.onPlayerAssetsDiscovered(jsUrl, cssUrl);
+    ctx.onWarmPlayerAssets = () => pageLoadHandle.warmPlayerAssetsForIntent();
+    ctx.onWatchNextParsed = (wnObj) => {
+      const res = trimWatchNextObject(wnObj, config);
+      if (res.trimmedItems > 0) {
+        stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+      }
+    };
+    pageLoadHandle.onPlayerAssetsDiscovered(
+      win.ytcfg?.get?.('PLAYER_JS_URL') || null,
+      win.ytcfg?.get?.('PLAYER_CSS_URL') || null
+    );
   }
 
   const snapshotConfig = () => ({ ...config, sponsorBlockCategories: [...config.sponsorBlockCategories] });

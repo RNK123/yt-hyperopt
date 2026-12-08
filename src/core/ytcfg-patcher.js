@@ -221,6 +221,9 @@ export function installYtcfgPatcher(ctx) {
         prefetch_coordinator_max_inflight_requests: 3,
         web_imp_prefetch_hover_delay_ms: 0,
         web_imp_prefetch_pointer_intent_settle_delay_ms: 0,
+        web_imp_prefetch_pointer_intent_scroll_cooldown_ms: 0,
+        kevlar_lockup_hover_delay: 0,
+        web_prefetch_preload_video: true,
         web_shorts_prefetch_service_enabled: true,
         kevlar_enable_shorts_prefetch_in_sequence: true,
         web_shorts_early_continuation: true,
@@ -388,6 +391,13 @@ export function installYtcfgPatcher(ctx) {
         html5_reset_rate_limiter_on_user_seek: 'true',
         html5_min_readbehind_secs: '20',
         html5_min_readbehind_cap_secs: '30',
+        html5_gapless_ended_transition_buffer_ms: '50',
+        html5_preload_wait_time_secs: '0.0',
+        html5_slow_start_no_media_source_delay_ms: '0',
+        html5_gapless_slow_start_delay_ms: '0',
+        html5_consume_all_buffered_bytes_one_poll: 'true',
+        html5_sabr_fetch_on_idle_network_preloaded_players: 'true',
+        web_prefetch_preload_video: 'true',
       });
     }
     if (config.instantWatchPaint || config.disableHeavyTransitions) {
@@ -570,12 +580,47 @@ export function installYtcfgPatcher(ctx) {
     }
   }
 
+  function notifyPlayerAssets(jsUrl, cssUrl) {
+    if (!ctx.onPlayerAssetsDiscovered || (!jsUrl && !cssUrl)) return;
+    try {
+      ctx.onPlayerAssetsDiscovered(jsUrl || null, cssUrl || null);
+    } catch {
+      // Never break ytcfg.set on preload callback error
+    }
+  }
+
+  function extractPlayerAssetsFromWpcc(wpcc) {
+    if (!wpcc || typeof wpcc !== 'object') return { jsUrl: null, cssUrl: null };
+    const watchCfg =
+      wpcc.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH ||
+      wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH;
+    if (watchCfg && typeof watchCfg === 'object') {
+      return {
+        jsUrl: typeof watchCfg.jsUrl === 'string' ? watchCfg.jsUrl : null,
+        cssUrl: typeof watchCfg.cssUrl === 'string' ? watchCfg.cssUrl : null,
+      };
+    }
+    let jsUrl = null;
+    let cssUrl = null;
+    for (const cfg of Object.values(wpcc)) {
+      if (!cfg || typeof cfg !== 'object') continue;
+      if (!jsUrl && typeof cfg.jsUrl === 'string' && cfg.jsUrl) jsUrl = cfg.jsUrl;
+      if (!cssUrl && typeof cfg.cssUrl === 'string' && cfg.cssUrl) cssUrl = cfg.cssUrl;
+      if (jsUrl && cssUrl) break;
+    }
+    return { jsUrl, cssUrl };
+  }
+
   function applyAllOverrides(store) {
     if (!store || typeof store !== 'object') return;
     applyOverrideEntriesToObject(store, getTopLevelOverrideEntries());
     clearZwiebackPings(store);
     applyOverrideEntriesToObject(store.EXPERIMENT_FLAGS, getFlagOverrideEntries());
     applyPlayerContextOverrides(store.WEB_PLAYER_CONTEXT_CONFIGS);
+    const wpccAssets = extractPlayerAssetsFromWpcc(store.WEB_PLAYER_CONTEXT_CONFIGS);
+    const jsUrl = wpccAssets.jsUrl || (typeof store.PLAYER_JS_URL === 'string' ? store.PLAYER_JS_URL : null);
+    const cssUrl = wpccAssets.cssUrl || (typeof store.PLAYER_CSS_URL === 'string' ? store.PLAYER_CSS_URL : null);
+    if (jsUrl || cssUrl) notifyPlayerAssets(jsUrl, cssUrl);
   }
 
   function getStore(ytcfg) {
@@ -626,6 +671,14 @@ export function installYtcfgPatcher(ctx) {
           if (arg1.WEB_PLAYER_CONTEXT_CONFIGS) {
             applyPlayerContextOverrides(arg1.WEB_PLAYER_CONTEXT_CONFIGS);
           }
+          const wpccAssets = arg1.WEB_PLAYER_CONTEXT_CONFIGS
+            ? extractPlayerAssetsFromWpcc(arg1.WEB_PLAYER_CONTEXT_CONFIGS)
+            : null;
+          const jsUrl =
+            wpccAssets?.jsUrl || (typeof arg1.PLAYER_JS_URL === 'string' ? arg1.PLAYER_JS_URL : null);
+          const cssUrl =
+            wpccAssets?.cssUrl || (typeof arg1.PLAYER_CSS_URL === 'string' ? arg1.PLAYER_CSS_URL : null);
+          if (jsUrl || cssUrl) notifyPlayerAssets(jsUrl, cssUrl);
           return origSet.apply(this, arguments);
         }
 
@@ -642,7 +695,16 @@ export function installYtcfgPatcher(ctx) {
           }
           if (arg1 === 'WEB_PLAYER_CONTEXT_CONFIGS' && arg2 && typeof arg2 === 'object') {
             applyPlayerContextOverrides(arg2);
+            const wpccAssets = extractPlayerAssetsFromWpcc(arg2);
+            if (wpccAssets.jsUrl || wpccAssets.cssUrl) {
+              notifyPlayerAssets(wpccAssets.jsUrl, wpccAssets.cssUrl);
+            }
             return origSet.apply(this, arguments);
+          }
+          if (arg1 === 'PLAYER_JS_URL' && typeof arg2 === 'string' && arg2) {
+            notifyPlayerAssets(arg2, null);
+          } else if (arg1 === 'PLAYER_CSS_URL' && typeof arg2 === 'string' && arg2) {
+            notifyPlayerAssets(null, arg2);
           }
           if (
             arg1 === 'ZWIEBACK_PING_URLS' &&

@@ -1,4 +1,18 @@
 export function installShieldIframeGuard(win, config, winTeProto) {
+  const doc = win?.document;
+  const patchedIframes = new WeakSet();
+  let liveIframes = null;
+  try {
+    if (doc && typeof doc.getElementsByTagName === 'function') {
+      const col = doc.getElementsByTagName('iframe');
+      if (col && typeof col.length === 'number' && !Array.isArray(col)) {
+        liveIframes = col;
+      }
+    }
+  } catch {
+    liveIframes = null;
+  }
+
   function patchIframeWindow(node) {
     if (!node || node.tagName !== 'IFRAME') return;
     if (node.src && node.src !== 'about:blank') return;
@@ -18,9 +32,19 @@ export function installShieldIframeGuard(win, config, winTeProto) {
         if (cw.TextEncoder?.prototype && winTeProto?.encode) {
           cw.TextEncoder.prototype.encode = winTeProto.encode;
         }
+        patchedIframes.add(node);
       }
     } catch {
       // Cross-origin or sandboxed iframe
+    }
+  }
+
+  function patchNewLiveIframes() {
+    if (!liveIframes) return;
+    for (let i = liveIframes.length - 1; i >= 0; i--) {
+      const el = liveIframes[i];
+      if (!el || patchedIframes.has(el)) continue;
+      patchIframeWindow(el);
     }
   }
 
@@ -65,6 +89,14 @@ export function installShieldIframeGuard(win, config, winTeProto) {
     if (!config.enabled || !config.proactiveAdShield) {
       return hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
     }
+    if (nt === 11 && liveIframes && target?.isConnected === true) {
+      const beforeCount = liveIframes.length;
+      const res = hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
+      if (liveIframes.length > beforeCount) {
+        patchNewLiveIframes();
+      }
+      return res;
+    }
     const pending = nt === 11 ? collectFragmentIframes(node, null) : null;
     const res = hasRef ? nativeFn.call(target, node, ref) : nativeFn.call(target, node);
     if (nt === 11) {
@@ -88,13 +120,17 @@ export function installShieldIframeGuard(win, config, winTeProto) {
         ? function hyperShieldInsertBefore(node, ref) {
             if (!node) return nativeFn.call(this, node, ref);
             const nt = node.nodeType;
-            if (nt === 1 && node.tagName !== 'IFRAME') return nativeFn.call(this, node, ref);
+            if (nt !== 11 && (nt !== 1 || node.tagName !== 'IFRAME') && nt !== undefined) {
+              return nativeFn.call(this, node, ref);
+            }
             return finishPotentialIframeInsert(node, nt, this, nativeFn, true, ref);
           }
         : function hyperShieldAppendChild(node) {
             if (!node) return nativeFn.call(this, node);
             const nt = node.nodeType;
-            if (nt === 1 && node.tagName !== 'IFRAME') return nativeFn.call(this, node);
+            if (nt !== 11 && (nt !== 1 || node.tagName !== 'IFRAME') && nt !== undefined) {
+              return nativeFn.call(this, node);
+            }
             return finishPotentialIframeInsert(node, nt, this, nativeFn, false, undefined);
           };
     } catch {
@@ -115,8 +151,18 @@ export function installShieldIframeGuard(win, config, winTeProto) {
           const arg = arguments[0];
           if (!arg || typeof arg !== 'object') return nativeFn.call(this, arg);
           const nt = arg.nodeType;
-          if (nt === 1 && arg.tagName !== 'IFRAME') return nativeFn.call(this, arg);
+          if (nt !== 11 && (nt !== 1 || arg.tagName !== 'IFRAME') && nt !== undefined) {
+            return nativeFn.call(this, arg);
+          }
           return finishPotentialIframeInsert(arg, nt, this, nativeFn, false, undefined);
+        }
+        if (liveIframes && this?.isConnected === true && config.enabled && config.proactiveAdShield) {
+          const beforeCount = liveIframes.length;
+          const res = nativeFn.apply(this, arguments);
+          if (liveIframes.length > beforeCount) {
+            patchNewLiveIframes();
+          }
+          return res;
         }
         let pending = null;
         if (config.enabled && config.proactiveAdShield) {

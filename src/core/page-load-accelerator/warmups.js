@@ -15,10 +15,113 @@ function isSafePlayerAssetUrl(rawUrl, expectedExt) {
 export function createPageLoadWarmups(ctx, attachPreconnect) {
   const { win, doc, config, stats, natives } = ctx;
 
-  // Safe Player Bundle Warmup (base.js + www-player.css) on non-/watch pages
+  // Safe Player Bundle Warmup (base.js + www-player.css)
   const prefetchedAssets = new Set();
+  const preloadedAssets = new Set();
+  const cacheWarmedAssets = new Set();
   const loadedAssetCache = new Set();
   let playerWarmupScheduled = false;
+  let discoveredJsUrl = null;
+  let discoveredCssUrl = null;
+
+  function warmAssetIntoHttpCache(url) {
+    if (!natives?.fetch || !url || cacheWarmedAssets.has(url)) return;
+    if (!config.enabled || !config.cdnPreconnect) return;
+    if (win.navigator?.connection?.saveData === true) return;
+    if (doc?.visibilityState === 'hidden') return;
+    if (!win.location?.origin || !win.location.origin.startsWith('http')) return;
+    cacheWarmedAssets.add(url);
+    try {
+      Promise.resolve(
+        natives.fetch(url, {
+          method: 'GET',
+          credentials: 'same-origin',
+          cache: 'force-cache',
+          priority: 'low',
+        })
+      )
+        .then((res) => (res && res.ok && typeof res.arrayBuffer === 'function' ? res.arrayBuffer() : null))
+        .catch(() => {});
+    } catch {
+      // Ignore fetch warmup failure in sandbox/test environments
+    }
+  }
+
+  function isMediaPathname(p) {
+    return p === '/watch' || (typeof p === 'string' && (p.startsWith('/shorts/') || p.startsWith('/live/')));
+  }
+
+  function resolvePlayerAssetUrls(hintJsUrl = null, hintCssUrl = null) {
+    const wpcc = getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS');
+    const watchCfg =
+      wpcc?.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH ||
+      wpcc?.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH;
+    const jsUrl = hintJsUrl || watchCfg?.jsUrl || getYtcfgValue(win, 'PLAYER_JS_URL') || discoveredJsUrl;
+    const cssUrl = hintCssUrl || watchCfg?.cssUrl || getYtcfgValue(win, 'PLAYER_CSS_URL') || discoveredCssUrl;
+    if (typeof jsUrl === 'string' && jsUrl) discoveredJsUrl = jsUrl;
+    if (typeof cssUrl === 'string' && cssUrl) discoveredCssUrl = cssUrl;
+    return { jsUrl, cssUrl };
+  }
+
+  function injectAssetLink(head, rel, asType, url, highPriority = false) {
+    const link = doc.createElement('link');
+    link.rel = rel;
+    link.as = asType;
+    link.href = url;
+    if (highPriority) {
+      link.fetchPriority = 'high';
+      link.setAttribute?.('fetchpriority', 'high');
+    }
+    head.appendChild(link);
+  }
+
+  function preloadPlayerScript(jsUrl, { highPriority = true } = {}) {
+    if (!config.enabled || !config.cdnPreconnect) return false;
+    if (win.navigator?.connection?.saveData === true) return false;
+    const head = doc.head || doc.documentElement;
+    if (!head || typeof doc.createElement !== 'function') return false;
+    if (!isSafePlayerAssetUrl(jsUrl, '.js') || preloadedAssets.has(jsUrl)) return false;
+    if (isAssetAlreadyLoaded(jsUrl, '.js')) {
+      preloadedAssets.add(jsUrl);
+      prefetchedAssets.add(jsUrl);
+      return false;
+    }
+    preloadedAssets.add(jsUrl);
+    prefetchedAssets.add(jsUrl);
+    injectAssetLink(head, 'preload', 'script', jsUrl, highPriority);
+    return true;
+  }
+
+  function onPlayerAssetsDiscovered(jsUrl, cssUrl) {
+    if (typeof jsUrl === 'string' && jsUrl) discoveredJsUrl = jsUrl;
+    if (typeof cssUrl === 'string' && cssUrl) discoveredCssUrl = cssUrl;
+    if (!config.enabled || !config.cdnPreconnect) return;
+    if (win.navigator?.connection?.saveData === true) return;
+    const p = win.location?.pathname;
+    if (isMediaPathname(p)) {
+      // Cold /watch, /shorts/, /live/: base.js URL appears in <head> ytcfg ~700-1100ms BEFORE
+      // <script src="...base.js"> at the tail of the streamed HTML. Preload immediately at high priority!
+      if (discoveredJsUrl) {
+        preloadPlayerScript(discoveredJsUrl, { highPriority: true });
+      }
+      return;
+    }
+    // Non-media routes (Home, Search, Subscriptions, Channel): start low-priority prefetch early
+    // once <head> is ready instead of waiting 3-5s for window.load + requestIdleCallback(2000).
+    if (doc.head || doc.documentElement) {
+      warmPlayerAssets();
+    }
+  }
+
+  function warmPlayerAssetsForIntent() {
+    if (!config.enabled || !config.cdnPreconnect) return;
+    if (win.navigator?.connection?.saveData === true) return;
+    const { jsUrl } = resolvePlayerAssetUrls();
+    if (jsUrl) {
+      preloadPlayerScript(jsUrl, { highPriority: true });
+    }
+    warmPlayerAssets();
+  }
 
   function isAssetAlreadyLoaded(url, ext, sharedScan = null) {
     const pathOnly = url.split('?', 1)[0];
@@ -116,10 +219,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
     const head = doc.head || doc.documentElement;
     if (!head || typeof doc.createElement !== 'function') return;
 
-    const wpcc = getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS');
-    const watchCfg = wpcc?.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH || wpcc?.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH;
-    const jsUrl = watchCfg?.jsUrl || getYtcfgValue(win, 'PLAYER_JS_URL');
-    const cssUrl = watchCfg?.cssUrl;
+    const { jsUrl, cssUrl } = resolvePlayerAssetUrls();
 
     const candidates = [
       [jsUrl, 'script', '.js'],
@@ -134,30 +234,39 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
         continue;
       }
       prefetchedAssets.add(url);
-      const link = doc.createElement('link');
-      link.rel = 'prefetch';
-      link.as = asType;
-      link.href = url;
-      head.appendChild(link);
+      injectAssetLink(head, 'prefetch', asType, url, false);
+      if (ext === '.js' || ext === '.css') {
+        if (doc?.readyState === 'loading' && typeof ctx.onDomReady === 'function') {
+          ctx.onDomReady(() => warmAssetIntoHttpCache(url));
+        } else {
+          warmAssetIntoHttpCache(url);
+        }
+      }
     }
   }
 
   function schedulePlayerWarmup() {
     if (playerWarmupScheduled) return;
     playerWarmupScheduled = true;
-    const armIdle = () => {
-      if (typeof natives.requestIdleCallback === 'function') {
-        natives.requestIdleCallback(warmPlayerAssets, { timeout: 2000 });
-      } else if (typeof natives.setTimeout === 'function') {
-        natives.setTimeout(warmPlayerAssets, 2000);
+    const runEarly = () => {
+      const p = win.location?.pathname;
+      if (isMediaPathname(p)) {
+        const { jsUrl } = resolvePlayerAssetUrls();
+        if (jsUrl) preloadPlayerScript(jsUrl, { highPriority: true });
+      } else {
+        warmPlayerAssets();
       }
     };
-    if (doc?.readyState === 'complete') {
-      armIdle();
+    if (doc?.readyState === 'complete' || doc?.readyState === 'interactive') {
+      runEarly();
+    } else if (typeof ctx.onDomReady === 'function') {
+      ctx.onDomReady(runEarly);
+    } else if (typeof doc?.addEventListener === 'function') {
+      doc.addEventListener('DOMContentLoaded', runEarly, { once: true, passive: true });
     } else if (typeof win.addEventListener === 'function') {
-      win.addEventListener('load', armIdle, { once: true, passive: true });
+      win.addEventListener('load', runEarly, { once: true, passive: true });
     } else {
-      armIdle();
+      runEarly();
     }
   }
 
@@ -351,6 +460,8 @@ export function createPageLoadWarmups(ctx, attachPreconnect) {
 
   return {
     warmAssets: warmPlayerAssets,
+    warmAssetsForIntent: warmPlayerAssetsForIntent,
+    onAssetsDiscovered: onPlayerAssetsDiscovered,
     scheduleAssets: schedulePlayerWarmup,
     warmMedia: warmInitialMediaOrigin,
     warmMediaIfChanged: warmInitialMediaIfChanged,

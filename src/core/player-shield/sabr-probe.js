@@ -26,6 +26,7 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
   let stallTimer = null;
   let restoreFnCall = null;
   let pendingColdTimer = null;
+  let detachColdMediaListeners = null;
 
   function clearStallTimer() {
     if (stallTimer !== null) {
@@ -47,6 +48,11 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
     if (pendingColdTimer !== null) {
       natives.clearTimeout(pendingColdTimer);
       pendingColdTimer = null;
+    }
+    if (detachColdMediaListeners) {
+      const detach = detachColdMediaListeners;
+      detachColdMediaListeners = null;
+      detach();
     }
     if (restoreFnCall) {
       const fn = restoreFnCall;
@@ -199,6 +205,19 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
         };
         fnProto.call = hyperShieldFnCall;
         pendingColdTimer = natives.setTimeout(stopSabrProbe, SHIELD_COLD_PROBE_TIMEOUT_MS);
+        if (doc && typeof doc.addEventListener === 'function' && typeof doc.removeEventListener === 'function') {
+          const onEarlyMediaReady = (ev) => {
+            const t = ev?.target;
+            if (!t || t.tagName !== 'VIDEO' || t.closest?.('#inline-preview-player')) return;
+            stopSabrProbe();
+          };
+          doc.addEventListener('loadeddata', onEarlyMediaReady, true);
+          doc.addEventListener('playing', onEarlyMediaReady, true);
+          detachColdMediaListeners = () => {
+            doc.removeEventListener('loadeddata', onEarlyMediaReady, true);
+            doc.removeEventListener('playing', onEarlyMediaReady, true);
+          };
+        }
       }
     } catch {
       stopSabrProbe();

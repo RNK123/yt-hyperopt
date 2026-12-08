@@ -116,7 +116,7 @@ export function extractCommentsTokenFromData(data) {
   return null;
 }
 
-function trimWatchNextObject(data, config) {
+export function trimWatchNextObject(data, config) {
   const commentsToken = extractCommentsTokenFromData(data);
   let trimmedItems = 0;
 

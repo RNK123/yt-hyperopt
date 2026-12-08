@@ -124,7 +124,37 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   // 1. Early CDN Preconnect Warmup (deferred via one-shot root observer if head/html not yet parsed at document-start)
   const preconnected = new Map(); // key -> { el, ts, dynamic }
   const pendingPreconnects = new Map(); // key -> { origin, anonymous, dynamic }
+  const warmedTransport = new Map(); // origin -> ts
   const recentMediaOrigins = [];
+
+  function warmMediaTransport(origin) {
+    if (!natives?.fetch || !origin || !origin.startsWith('https://')) return;
+    if (win.navigator?.connection?.saveData === true) return;
+    if (doc?.visibilityState === 'hidden') return;
+    let host = '';
+    try {
+      host = new URL(origin).hostname;
+    } catch {
+      return;
+    }
+    if (!isGooglevideoHost(host)) return;
+    const now = Date.now();
+    const prevTs = warmedTransport.get(origin);
+    if (prevTs && now - prevTs < DYNAMIC_PRECONNECT_TTL_MS) return;
+    setBounded(warmedTransport, origin, now, 16);
+    try {
+      Promise.resolve(
+        natives.fetch(`${origin}/generate_204`, {
+          method: 'GET',
+          mode: 'no-cors',
+          credentials: 'omit',
+          cache: 'no-store',
+        })
+      ).catch(() => {});
+    } catch {
+      // Ignore transport warmup failure in restricted test/sandbox environments
+    }
+  }
 
   function rememberMediaOrigin(origin) {
     if (!origin || !origin.includes('googlevideo.com')) return;
@@ -135,7 +165,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     if (recentMediaOrigins.length > 2) recentMediaOrigins.length = 2;
   }
 
-  function attachPreconnect(origin, anonymous, dynamic) {
+  function attachPreconnect(origin, anonymous, dynamic, warmTransport = dynamic && anonymous) {
     if (!config.enabled || !config.cdnPreconnect || !origin) return;
     if (win.location?.origin && origin === win.location.origin) return;
     if (dynamic) rememberMediaOrigin(origin);
@@ -143,7 +173,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     const key = `${origin}|${anonymous ? '1' : '0'}`;
     if (!target) {
       if (!pendingPreconnects.has(key)) {
-        pendingPreconnects.set(key, { origin, anonymous, dynamic });
+        pendingPreconnects.set(key, { origin, anonymous, dynamic, warmTransport });
         whenDocRootReady(doc, win, flushPendingPreconnects);
       }
       return;
@@ -172,6 +202,9 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     target.appendChild(link);
     preconnected.set(key, { el: link, ts: now, dynamic });
     stats.preconnectsInjected += 1;
+    if (warmTransport) {
+      warmMediaTransport(origin);
+    }
   }
 
   function flushPendingPreconnects() {
@@ -179,23 +212,23 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     const items = [...pendingPreconnects.values()];
     pendingPreconnects.clear();
     for (let i = 0; i < items.length; i++) {
-      attachPreconnect(items[i].origin, items[i].anonymous, items[i].dynamic);
+      attachPreconnect(items[i].origin, items[i].anonymous, items[i].dynamic, items[i].warmTransport);
     }
   }
 
   function injectPreconnect(origin, anonymous = true) {
-    attachPreconnect(origin, anonymous, true);
+    attachPreconnect(origin, anonymous, true, anonymous);
   }
 
   function warmLastMediaOrigin() {
     if (!config.enabled || !config.cdnPreconnect || recentMediaOrigins.length === 0) return;
     for (let i = 0; i < recentMediaOrigins.length; i++) {
-      attachPreconnect(recentMediaOrigins[i], true, true);
+      attachPreconnect(recentMediaOrigins[i], true, true, i === 0);
     }
   }
 
   for (let i = 0; i < CDN_ORIGINS.length; i++) {
-    attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);
+    attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false, false);
   }
 
   if (typeof win.PerformanceObserver === 'function' && config.cdnPreconnect) {
@@ -204,13 +237,11 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
         const entries = list.getEntries();
         for (let i = 0; i < entries.length; i++) {
           const name = entries[i] && entries[i].name;
-          if (!name || !name.includes('googlevideo.com')) continue;
+          if (!name || !name.includes('googlevideo.com') || name.includes('/generate_204')) continue;
           try {
             const u = new URL(name);
             if (!isGooglevideoHost(u.hostname)) continue;
-            injectPreconnect(u.origin);
-            po.disconnect();
-            break;
+            attachPreconnect(u.origin, true, true, false);
           } catch {
             // Ignore malformed URL
           }
@@ -667,6 +698,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     injectPreconnect,
     warmLastMediaOrigin,
     warmPlayerAssets: warmups.warmAssets,
+    warmPlayerAssetsForIntent: warmups.warmAssetsForIntent,
+    onPlayerAssetsDiscovered: warmups.onAssetsDiscovered,
     warmInitialMediaOrigin: warmups.warmMedia,
     clearMemoryCache,
     updateConfig(changedKeys) {

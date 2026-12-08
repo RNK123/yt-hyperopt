@@ -490,6 +490,36 @@ export function installPlayerShield(ctx) {
     // Non-writable JSON.stringify: fallback hooks in TextEncoder/Request/fetch/XHR still apply
   }
 
+  const trimmedWatchNextObjs = new WeakSet();
+
+  function maybeTrimWatchNextInPlace(res) {
+    if (!config.enabled || !config.trimWatchPayload || !ctx.onWatchNextParsed) return;
+    if (res.contents?.twoColumnWatchNextResults) {
+      if (!trimmedWatchNextObjs.has(res)) {
+        trimmedWatchNextObjs.add(res);
+        ctx.onWatchNextParsed(res);
+      }
+      return;
+    }
+    if (res.watchNextResponse?.contents?.twoColumnWatchNextResults) {
+      if (!trimmedWatchNextObjs.has(res.watchNextResponse)) {
+        trimmedWatchNextObjs.add(res.watchNextResponse);
+        ctx.onWatchNextParsed(res.watchNextResponse);
+      }
+      return;
+    }
+    if (Array.isArray(res) && res.length > 0) {
+      const lim = res.length < 8 ? res.length : 8;
+      for (let i = 0; i < lim; i++) {
+        const wn = res[i]?.watchNextResponse;
+        if (wn && wn.contents?.twoColumnWatchNextResults && !trimmedWatchNextObjs.has(wn)) {
+          trimmedWatchNextObjs.add(wn);
+          ctx.onWatchNextParsed(wn);
+        }
+      }
+    }
+  }
+
   try {
     const parseDesc = Object.getOwnPropertyDescriptor(jsonObj, 'parse');
     if (!parseDesc || parseDesc.writable) {
@@ -499,22 +529,32 @@ export function installPlayerShield(ctx) {
           res !== null &&
           typeof res === 'object' &&
           (typeof text !== 'string' || text.length >= 20) &&
-          config.enabled &&
-          config.proactiveAdShield
+          config.enabled
         ) {
-          let hasPlayer = res.playabilityStatus !== undefined || res.playerResponse !== undefined;
-          if (!hasPlayer && Array.isArray(res) && res.length > 0) {
-            const lim = res.length < 8 ? res.length : 8;
-            for (let i = 0; i < lim; i++) {
-              const item = res[i];
-              if (item && typeof item === 'object' && item.playerResponse !== undefined) {
-                hasPlayer = true;
-                break;
+          if (config.proactiveAdShield) {
+            let hasPlayer = res.playabilityStatus !== undefined || res.playerResponse !== undefined;
+            if (!hasPlayer && Array.isArray(res) && res.length > 0) {
+              const lim = res.length < 8 ? res.length : 8;
+              for (let i = 0; i < lim; i++) {
+                const item = res[i];
+                if (item && typeof item === 'object' && item.playerResponse !== undefined) {
+                  hasPlayer = true;
+                  break;
+                }
               }
             }
+            if (hasPlayer) {
+              handleParsedResponse(res);
+            }
           }
-          if (hasPlayer) {
-            handleParsedResponse(res);
+          if (config.trimWatchPayload && ctx.onWatchNextParsed) {
+            if (
+              res.watchNextResponse !== undefined ||
+              res.contents?.twoColumnWatchNextResults !== undefined ||
+              Array.isArray(res)
+            ) {
+              maybeTrimWatchNextInPlace(res);
+            }
           }
         }
         return res;

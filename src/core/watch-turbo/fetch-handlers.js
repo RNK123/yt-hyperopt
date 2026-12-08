@@ -182,6 +182,28 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     return Promise.resolve(response);
   }
 
+  function hasAnyKeyForVideoId(map, videoId) {
+    if (!map || map.size === 0 || !videoId) return false;
+    const prefix = `gw:${videoId}:`;
+    for (const k of map.keys()) {
+      if (typeof k === 'string' && k.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  function fetchAndTapGetWatch(baseFetch, thisArg, args, targetVideoId, reqSignal) {
+    const promise = baseFetch.apply(thisArg, args);
+    if (!ctx.onPreconnectOrigin || reqSignal?.aborted || !promise || typeof promise.then !== 'function') {
+      return promise;
+    }
+    return promise.then((res) => {
+      if (res && res.status === 200 && !reqSignal?.aborted) {
+        com.tapClone(res, targetVideoId);
+      }
+      return res;
+    });
+  }
+
   function lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args) {
     if (!target || !target.videoId || reqSignal?.aborted || com.isLcFor(target.videoId)) {
       return baseFetch.apply(thisArg, args);
@@ -266,7 +288,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       });
     }
 
-    return baseFetch.apply(thisArg, args);
+    return fetchAndTapGetWatch(baseFetch, thisArg, args, target.videoId, reqSignal);
   }
 
   function resolveBrowseId(input, init) {
@@ -551,6 +573,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       return baseFetch.apply(thisArg, args);
     }
     if ((rt.brC.size > 0 || rt.brF.size > 0 || rt.hiC.size > 0 || rt.navB) && canInspectOpaqueBody(input, init)) {
+      const freshNavB = rt.navB && Date.now() - rt.navB.ts < 1500 ? rt.navB : null;
+      if (freshNavB && freshNavB.key && (getFreshCache(rt.brC, freshNavB.key) || rt.brF.has(freshNavB.key))) {
+        rt.navB = null;
+        return serveOrLookupBrowse(freshNavB.key, input, init, baseFetch, thisArg, args);
+      }
       const fallbackNav = rt.navB;
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
         if (parsed) {
@@ -731,6 +758,22 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       (rt.gwC.size > 0 || rt.gwF.size > 0 || rt.navW) &&
       canInspectOpaqueBody(input, init)
     ) {
+      // Fast-path: if pointerdown / yt-navigate-start already gave us a fresh target,
+      // check cache & in-flight synchronously BEFORE paying clone() + gzip DecompressionStream + JSON.parse!
+      const freshNav = rt.navW && Date.now() - rt.navW.ts < 2000 ? rt.navW : null;
+      if (freshNav && freshNav.target?.videoId && !com.isLcFor(freshNav.target.videoId)) {
+        const navKeys = getWatchLookupKeys(freshNav.target);
+        if (findMatchingKey(rt.gwC, navKeys, true) || findMatchingKey(rt.gwF, navKeys, false)) {
+          rt.navW = null;
+          return lookupGetWatchCacheOrInFlight(freshNav.target, reqSignal, baseFetch, thisArg, args);
+        }
+        // Definite miss: neither cache nor in-flight holds ANY entry for this videoId.
+        // Skip opaque body decompression completely and launch the real fetch immediately!
+        if (!hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) && !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)) {
+          rt.navW = null;
+          return fetchAndTapGetWatch(baseFetch, thisArg, args, freshNav.target.videoId, reqSignal);
+        }
+      }
       const fallbackNav = rt.navW;
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
         if (parsed) {
@@ -738,7 +781,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
           if (target && target.videoId && !com.isLcFor(target.videoId)) {
             return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args);
           }
-          return baseFetch.apply(thisArg, args);
+          return fetchAndTapGetWatch(baseFetch, thisArg, args, target?.videoId || null, reqSignal);
         }
         if (fallbackNav && rt.navW === fallbackNav) {
           rt.navW = null;
@@ -746,14 +789,14 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
             return lookupGetWatchCacheOrInFlight(fallbackNav.target, reqSignal, baseFetch, thisArg, args);
           }
         }
-        return baseFetch.apply(thisArg, args);
+        return fetchAndTapGetWatch(baseFetch, thisArg, args, null, reqSignal);
       });
     }
     const target = resolveGetWatchTarget(input, init);
     if (target && target.videoId) {
       return lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args);
     }
-    return baseFetch.apply(thisArg, args);
+    return fetchAndTapGetWatch(baseFetch, thisArg, args, null, reqSignal);
   }
 
   function handleFetch(input, init, urlStr, baseFetch, thisArg, args, precomputedEndpoint = null) {

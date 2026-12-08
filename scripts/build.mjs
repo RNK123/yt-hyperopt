@@ -45,6 +45,7 @@ const CORE_FILES = [
   'src/core/watch-turbo/comments-scanner.js',
   'src/core/watch-turbo/history-cache.js',
   'src/core/watch-turbo/prefetch.js',
+  'src/core/watch-turbo/autoplay-prefetch.js',
   'src/core/watch-turbo/fetch-handlers.js',
   'src/core/watch-turbo/interactions.js',
   'src/core/watch-turbo.js',
