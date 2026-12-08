@@ -131,6 +131,7 @@ export function bootHyperOpt(win = globalThis) {
     onAnchorDown: null,
     onWatchTargetHint: null,
     onPreconnectOrigin: null,
+    onWarmMediaOrigin: null,
     patchPlaybackPayload: null,
     onXhrSend: null,
     onXhrHeader: null,
@@ -190,6 +191,7 @@ export function bootHyperOpt(win = globalThis) {
     ctx.onAnchorDown = (anchor) => pageLoadHandle.triggerPrefetchForAnchor(anchor);
     ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
     ctx.onPreconnectOrigin = (origin) => pageLoadHandle.injectPreconnect(origin);
+    ctx.onWarmMediaOrigin = () => pageLoadHandle.warmLastMediaOrigin();
   }
 
   const snapshotConfig = () => ({ ...config, sponsorBlockCategories: [...config.sponsorBlockCategories] });

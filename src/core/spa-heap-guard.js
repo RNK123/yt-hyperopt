@@ -36,6 +36,14 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     }, 1800);
   }
 
+  function cancelPendingNavCleanup() {
+    if (navCleanupTimer !== null) {
+      natives.clearTimeout?.call(win, navCleanupTimer);
+      navCleanupTimer = null;
+    }
+  }
+
+  onSharedEvent(win, 'yt-navigate-start', cancelPendingNavCleanup, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavFinish, { passive: true });
 
   function hasActiveUnsavedQueue(url) {

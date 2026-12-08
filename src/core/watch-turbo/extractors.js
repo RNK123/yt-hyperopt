@@ -116,6 +116,49 @@ export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') 
   return { videoId, playlistId, playlistIndex, startTimeSecs };
 }
 
+function readAnchorWatchEndpoint(anchor) {
+  if (!anchor || typeof anchor !== 'object') return null;
+  const direct =
+    anchor.data?.navigationEndpoint?.watchEndpoint ||
+    anchor.__data?.data?.navigationEndpoint?.watchEndpoint ||
+    anchor._data?.watchEndpoint;
+  if (direct && typeof direct === 'object') return direct;
+  if (typeof anchor.closest === 'function') {
+    const host = anchor.closest(
+      'ytd-video-preview, ytd-rich-item-renderer, ytd-compact-video-renderer, ytd-playlist-panel-video-renderer, yt-lockup-view-model'
+    );
+    const hostEp =
+      host?.data?.navigationEndpoint?.watchEndpoint ||
+      host?.__data?.data?.navigationEndpoint?.watchEndpoint ||
+      host?.data?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint;
+    if (hostEp && typeof hostEp === 'object') return hostEp;
+  }
+  return null;
+}
+
+export function extractWatchTargetFromAnchor(anchor, origin = 'https://www.youtube.com') {
+  if (!anchor || typeof anchor !== 'object') return null;
+  const base = extractWatchTarget(anchor.href, origin);
+  if (!base) return null;
+  const ep = readAnchorWatchEndpoint(anchor);
+  if (!ep || (ep.videoId && ep.videoId !== base.videoId)) {
+    return base;
+  }
+  let { playlistId, playlistIndex, startTimeSecs } = base;
+  let indexIsZeroBased = false;
+  if (!playlistId && typeof ep.playlistId === 'string' && ep.playlistId) {
+    playlistId = ep.playlistId;
+  }
+  if (typeof ep.index === 'number' && Number.isFinite(ep.index)) {
+    playlistIndex = ep.index;
+    indexIsZeroBased = true;
+  }
+  if (!startTimeSecs && typeof ep.startTimeSeconds === 'number' && ep.startTimeSeconds > 0) {
+    startTimeSecs = Math.floor(ep.startTimeSeconds);
+  }
+  return { videoId: base.videoId, playlistId, playlistIndex, startTimeSecs, indexIsZeroBased };
+}
+
 export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {
   if (!rawHref || typeof rawHref !== 'string' || !rawHref.includes('/shorts/')) return null;
   const pathStart = findSameOriginPathStart(rawHref, origin);

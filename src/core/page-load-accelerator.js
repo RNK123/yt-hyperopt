@@ -33,7 +33,7 @@ const CDN_ORIGINS = [
   { origin: 'https://fonts.gstatic.com', anonymous: true },
   { origin: 'https://fonts.googleapis.com', anonymous: false },
 ];
-const DYNAMIC_PRECONNECT_TTL_MS = 45_000;
+const DYNAMIC_PRECONNECT_TTL_MS = 30_000;
 const MAX_PRECONNECT_ENTRIES = 19;
 
 function isEndpointTerminator(str, idx) {
@@ -124,10 +124,21 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   // 1. Early CDN Preconnect Warmup (deferred via one-shot root observer if head/html not yet parsed at document-start)
   const preconnected = new Map(); // key -> { el, ts, dynamic }
   const pendingPreconnects = new Map(); // key -> { origin, anonymous, dynamic }
+  const recentMediaOrigins = [];
+
+  function rememberMediaOrigin(origin) {
+    if (!origin || !origin.includes('googlevideo.com')) return;
+    const idx = recentMediaOrigins.indexOf(origin);
+    if (idx === 0) return;
+    if (idx !== -1) recentMediaOrigins.splice(idx, 1);
+    recentMediaOrigins.unshift(origin);
+    if (recentMediaOrigins.length > 2) recentMediaOrigins.length = 2;
+  }
 
   function attachPreconnect(origin, anonymous, dynamic) {
     if (!config.enabled || !config.cdnPreconnect || !origin) return;
     if (win.location?.origin && origin === win.location.origin) return;
+    if (dynamic) rememberMediaOrigin(origin);
     const target = doc.head || doc.documentElement;
     const key = `${origin}|${anonymous ? '1' : '0'}`;
     if (!target) {
@@ -174,6 +185,13 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
 
   function injectPreconnect(origin, anonymous = true) {
     attachPreconnect(origin, anonymous, true);
+  }
+
+  function warmLastMediaOrigin() {
+    if (!config.enabled || !config.cdnPreconnect || recentMediaOrigins.length === 0) return;
+    for (let i = 0; i < recentMediaOrigins.length; i++) {
+      attachPreconnect(recentMediaOrigins[i], true, true);
+    }
   }
 
   for (let i = 0; i < CDN_ORIGINS.length; i++) {
@@ -647,6 +665,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     handleFetch,
     triggerPrefetchForAnchor,
     injectPreconnect,
+    warmLastMediaOrigin,
     warmPlayerAssets: warmups.warmAssets,
     warmInitialMediaOrigin: warmups.warmMedia,
     clearMemoryCache,

@@ -15,7 +15,11 @@ import {
   extractShortsId,
   extractWatchTarget,
 } from './watch-turbo/extractors.js';
-import { cancelStreamState, hasLinkedCommentParam } from './watch-turbo/body-utils.js';
+import {
+  cancelStreamState,
+  getWatchLookupKeys,
+  hasLinkedCommentParam,
+} from './watch-turbo/body-utils.js';
 import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
 import { createCommentsAndScanner } from './watch-turbo/comments-scanner.js';
 import { createHistoryCache } from './watch-turbo/history-cache.js';
@@ -39,6 +43,7 @@ export function installWatchTurbo(ctx) {
     browseUrl: null,
     searchUrl: null,
     reelItemWatchUrl: null,
+    shortsDisablePr: null,
     headers: null,
     context: null,
     hasAuth: false,
@@ -130,9 +135,14 @@ export function installWatchTurbo(ctx) {
 
   function captureContext(parsed) {
     const c = parsed?.context;
-    if (c && typeof c === 'object' && !Array.isArray(c) && c.client?.clientScreen !== 'CHANNEL') {
-      captured.context = c;
+    if (!c || typeof c !== 'object' || Array.isArray(c) || c.client?.clientScreen === 'CHANNEL') {
+      return;
     }
+    const graft = c.client?.mainAppWebInfo?.graftUrl;
+    if (typeof graft === 'string' && graft.includes('/shorts/') && captured.context) {
+      return;
+    }
+    captured.context = c;
   }
 
   // When YouTube streams /get_watch, it never calls /next on click, so prefetching /next is pure waste.
@@ -224,6 +234,7 @@ export function installWatchTurbo(ctx) {
     authKey: getAuthKey,
     canPf: canPrefetch,
     canStart: canStartPrefetch,
+    abortHover: abortUnclaimedGetWatchStreams,
     isStream: isStreamingWatchEnabled,
     seekBoost: triggerSeekBoost,
     navVid: extractNavVideoId,
@@ -400,18 +411,64 @@ export function installWatchTurbo(ctx) {
     boost.boost(ms);
   }
 
-  function canPrefetch() {
-    if (Date.now() < rt.seekUntil) return false;
+  function canPrefetch(urgent = false) {
+    if (!urgent && Date.now() < rt.seekUntil) return false;
     if (!getContext()) return false;
-    if (isLoggedIn() && !captured.hasAuth) return false;
+    if (isLoggedIn() && !captured.hasAuth) {
+      warmSapisidAuth();
+      return false;
+    }
     return true;
   }
 
-  function canStartPrefetch(maxActive = 2) {
-    if (!nativeFetch || !canPrefetch()) return false;
-    if (rt.actPf >= maxActive) return false;
+  function canStartPrefetch(maxActive = 2, urgent = false) {
+    if (!nativeFetch || !canPrefetch(urgent)) return false;
+    if (!urgent && rt.actPf >= maxActive) return false;
     if (win.navigator?.connection?.saveData) return false;
     return true;
+  }
+
+  let sapisidWarmStarted = false;
+  function warmSapisidAuth() {
+    if (sapisidWarmStarted || captured.hasAuth || !isLoggedIn()) return;
+    const subtle = win.crypto?.subtle || globalThis.crypto?.subtle;
+    if (!subtle || typeof subtle.digest !== 'function') return;
+    let cookieStr = '';
+    try {
+      cookieStr = typeof doc?.cookie === 'string' ? doc.cookie : '';
+    } catch {
+      return;
+    }
+    if (!cookieStr) return;
+    const readCookie = (name) => {
+      const m = cookieStr.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+      return m ? m[1] : null;
+    };
+    const sapisid = readCookie('SAPISID') || readCookie('__Secure-3PAPISID');
+    if (!sapisid) return;
+    const encoder = getTextEncoder();
+    if (!encoder) return;
+    sapisidWarmStarted = true;
+    const origin = win.location?.origin || 'https://www.youtube.com';
+    const sec = Math.floor(Date.now() / 1000);
+    const input = encoder.encode(`${sec} ${sapisid} ${origin}`);
+    Promise.resolve(subtle.digest('SHA-1', input))
+      .then((buf) => {
+        if (captured.hasAuth || !buf) return;
+        const bytes = new Uint8Array(buf);
+        let hex = '';
+        for (let i = 0; i < bytes.length; i++) {
+          hex += bytes[i].toString(16).padStart(2, '0');
+        }
+        const out = captured.headers || {};
+        out.authorization = `SAPISIDHASH ${sec}_${hex}`;
+        out['x-origin'] = origin;
+        captured.headers = out;
+        captured.hasAuth = true;
+        // Keep lastHeaderCaptureAt = 0 so YouTube's first real fetch supersedes with full auth headers
+        com?.flushIfReady?.();
+      })
+      .catch(() => {});
   }
 
   function getAuthKey() {
@@ -429,14 +486,28 @@ export function installWatchTurbo(ctx) {
     return key;
   }
 
-  function cancelUnclaimedGetWatchStreams() {
+  function abortUnclaimedGetWatchStreams(keep = null, { includeUrgent = true } = {}) {
+    const isKept = (k) =>
+      keep !== null &&
+      (typeof keep === 'string' ? k === keep : Array.isArray(keep) ? keep.includes(k) : false);
     for (const [k, entry] of getWatchInFlight.entries()) {
-      if (!entry || entry.claimed) continue;
+      if (!entry || entry.claimed || isKept(k)) continue;
+      if (!includeUrgent && entry.urgent) continue;
       if (entry.streamState) {
         cancelStreamState(entry.streamState);
       }
+      try {
+        entry.abortController?.abort?.();
+      } catch {
+        // Ignore abort errors
+      }
+      entry.releaseSlot?.();
       getWatchInFlight.delete(k);
     }
+  }
+
+  function cancelUnclaimedGetWatchStreams() {
+    abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
   }
 
   function pruneExpiredCaches(clearAll = false) {
@@ -493,6 +564,8 @@ export function installWatchTurbo(ctx) {
     com.reset();
     const destUrl = ev?.detail?.url || '';
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
+    const keepKeys = rt.navW?.target ? getWatchLookupKeys(rt.navW.target) : null;
+    abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false });
     if (destUrl.includes('/watch') || win.location?.pathname === '/watch') {
       boost.boost(2500);
       hist.invFeed();
@@ -539,6 +612,10 @@ export function installWatchTurbo(ctx) {
 
   // 5. Hover, pointerdown, touch, focus, search, seek/fullscreen, and FastClick listeners
   interactions = attachWatchTurboInteractions(ctx, rt, com, pf, boost);
+  warmSapisidAuth();
+  if (typeof ctx.onDomReady === 'function') {
+    ctx.onDomReady(warmSapisidAuth);
+  }
 
   function updateConfig() {
     boost.ensure();
@@ -570,8 +647,21 @@ export function installWatchTurbo(ctx) {
     }
   }
 
+  let hiddenPurgeTimer = null;
   onSharedEvent(doc, 'visibilitychange', () => {
-    if (doc.hidden) pruneExpiredCaches(true);
+    if (doc.hidden) {
+      cancelUnclaimedGetWatchStreams();
+      pruneExpiredCaches(false);
+      if (hiddenPurgeTimer === null && typeof natives.setTimeout === 'function') {
+        hiddenPurgeTimer = natives.setTimeout(() => {
+          hiddenPurgeTimer = null;
+          if (doc.hidden) pruneExpiredCaches(true);
+        }, 60_000);
+      }
+    } else if (hiddenPurgeTimer !== null) {
+      natives.clearTimeout?.(hiddenPurgeTimer);
+      hiddenPurgeTimer = null;
+    }
   }, { passive: true });
 
   function isWatchNavActive() {

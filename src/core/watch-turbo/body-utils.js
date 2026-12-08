@@ -28,6 +28,38 @@ export function findFreshKey(map, exactKey, fallbackKey, now = Date.now()) {
   return null;
 }
 
+export function findMatchingKey(map, keys, freshOnly = false, now = Date.now()) {
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!k) continue;
+    if (freshOnly ? getFreshCache(map, k, now) : map.has(k)) return k;
+  }
+  return null;
+}
+
+export function getWatchLookupKeys(target) {
+  const vid = target.videoId;
+  const pl = target.playlistId;
+  const idx = target.playlistIndex;
+  const t = target.startTimeSecs;
+  const keys = [getWatchCacheKey(vid, pl, idx, t)];
+  const hasIdx = idx !== null && idx !== undefined;
+  if (hasIdx) {
+    // URL ?index=N is 1-based while watchNextRequest.playlistIndex is 0-based
+    keys.push(getWatchCacheKey(vid, pl, idx + 1, t));
+    keys.push(getWatchCacheKey(vid, pl, null, t));
+  }
+  if (t) {
+    // Inline preview ticks &t=Ns after hover cached t=null; YouTube still seeks via watchEndpoint/URL
+    keys.push(getWatchCacheKey(vid, pl, idx, null));
+    if (hasIdx) {
+      keys.push(getWatchCacheKey(vid, pl, idx + 1, null));
+      keys.push(getWatchCacheKey(vid, pl, null, null));
+    }
+  }
+  return keys;
+}
+
 export function findPresentKey(map, exactKey, fallbackKey) {
   if (map.has(exactKey)) return exactKey;
   if (fallbackKey && map.has(fallbackKey)) return fallbackKey;
@@ -66,7 +98,7 @@ export function makeGetWatchRecord(bytes, statusText, contentType, commentsToken
     status: 200,
     statusText,
     contentType,
-    expiresAt: Date.now() + 30_000,
+    expiresAt: Date.now() + 45_000,
     commentsToken,
     googlevideoOrigin: googlevideoOrigins[0] || null,
     googlevideoOrigins,

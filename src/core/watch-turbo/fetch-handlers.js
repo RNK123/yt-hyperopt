@@ -6,11 +6,12 @@ import {
   canInspectOpaqueBody,
   cancelStreamState,
   findFreshKey,
+  findMatchingKey,
   findPresentKey,
   getFreshCache,
   getNextCacheKey,
   getRequestSignal,
-  getWatchCacheKey,
+  getWatchLookupKeys,
   hasEmptyBody,
   isHistoryMutationEndpoint,
   isJsonResponse,
@@ -186,18 +187,9 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       return baseFetch.apply(thisArg, args);
     }
 
-    const exactKey = getWatchCacheKey(
-      target.videoId,
-      target.playlistId,
-      target.playlistIndex,
-      target.startTimeSecs
-    );
-    const fallbackKey =
-      target.playlistIndex !== null && target.playlistIndex !== undefined
-        ? getWatchCacheKey(target.videoId, target.playlistId, null, target.startTimeSecs)
-        : null;
+    const lookupKeys = getWatchLookupKeys(target);
 
-    const hitKey = findFreshKey(rt.gwC, exactKey, fallbackKey);
+    const hitKey = findMatchingKey(rt.gwC, lookupKeys, true);
     if (hitKey) {
       const cached = rt.gwC.get(hitKey);
       rt.gwC.delete(hitKey);
@@ -207,7 +199,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       return Promise.resolve(serveGetWatchRecord(cached, target.videoId));
     }
 
-    const inFlightKey = findPresentKey(rt.gwF, exactKey, fallbackKey);
+    const inFlightKey = findMatchingKey(rt.gwF, lookupKeys, false);
     if (inFlightKey) {
       const entry = rt.gwF.get(inFlightKey);
       if (entry.startGen !== rt.wGen) {
@@ -417,6 +409,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
     if (init && typeof init.body === 'string') {
       const meta = extractShortsRequestMeta(parseInitJsonBody(init));
       if (meta.videoId) {
+        rt.cap.shortsDisablePr = !meta.requirePlayerResponse;
         return lookupShortsCacheOrInFlight(
           meta.videoId,
           baseFetch,
@@ -438,6 +431,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost) {
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
         if (parsed) {
           const meta = extractShortsRequestMeta(parsed);
+          if (meta.videoId) rt.cap.shortsDisablePr = !meta.requirePlayerResponse;
           return lookupShortsCacheOrInFlight(
             meta.videoId,
             baseFetch,

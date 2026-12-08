@@ -276,11 +276,19 @@ export function installPlayerShield(ctx) {
 
   function maybePatchObject(obj, options) {
     if (!obj || typeof obj !== 'object' || patchedObjects.has(obj)) return obj;
-    if (!isActiveForCurrentPage()) return obj;
+    const isSpeculative = Boolean(options?.speculative);
+    if (isSpeculative) {
+      if (!isEnabled() || isPremiumUser()) return obj;
+      const href = win.location?.href || '';
+      if (href.includes('/embed/') || href.includes('youtube.com/tv') || href.includes('/live_chat')) {
+        return obj;
+      }
+    } else if (!isActiveForCurrentPage()) {
+      return obj;
+    }
 
     const hs = getHrefState();
     const isMobile = hs.mobile;
-    const isSpeculative = Boolean(options?.speculative);
     const vid = extractVideoIdFromPayload(obj);
 
     // Respect current player's login/content-check status for the same video
