@@ -141,7 +141,16 @@ export function createShieldDomRecovery(ctx, env) {
 
     try {
       const t = info.startSeconds || 0;
-      const curTime = typeof player.getCurrentTime === 'function' ? player.getCurrentTime() : 0;
+      const loadedId =
+        player.getVideoData?.()?.video_id ||
+        player.getPlayerResponse?.()?.videoDetails?.videoId ||
+        null;
+      const sameVideoLoaded = !loadedId || loadedId === targetId;
+      const stalledAtStart = reason === 'error' && isPlayerStalledAtStart(player);
+      const curTime =
+        sameVideoLoaded && !stalledAtStart && typeof player.getCurrentTime === 'function'
+          ? player.getCurrentTime()
+          : 0;
       const resumeAt = Number.isFinite(curTime) && curTime > 1 ? Math.floor(curTime) : t;
       player.loadVideoById(targetId, resumeAt);
       stats.playerShieldRecoveries += 1;
@@ -182,8 +191,22 @@ export function createShieldDomRecovery(ctx, env) {
         const vid = pr?.videoDetails?.videoId || env.watch().videoId;
         if (!vid) return;
         const st = env.vidState(vid);
-        // Only advance if our current mode already sent a patched request and response parser did not advance yet
-        triggerPlayerReload(vid, st.patchedOnce && st.idx === st.lastPatchedIdx, 'error');
+        // Advance if current mode already sent a patched request OR a prior retry could not patch (YAHI/CHANNEL skip)
+        const shouldAdvance = (st.patchedOnce && st.idx === st.lastPatchedIdx) || (!st.patchedOnce && st.retries > 0);
+        triggerPlayerReload(vid, shouldAdvance, 'error');
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  function restoreHiddenSnackbars(root) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    try {
+      const hidden = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
+      for (let i = 0; i < hidden.length; i++) {
+        hidden[i]?.style?.removeProperty?.('display');
+        hidden[i]?.removeAttribute?.('data-ytho-toast-hidden');
       }
     } catch {
       // Ignore
@@ -199,18 +222,26 @@ export function createShieldDomRecovery(ctx, env) {
               '.snackbarViewModelTitle, yt-formatted-string#text.yt-notification-action-renderer'
             )
           : [];
+      const activeHiddenContainers = new Set();
       for (let i = 0; i < titles.length; i++) {
         const titleEl = titles[i];
         const text = titleEl?.textContent || '';
-        if (!isInterruptionSnackbarText(text)) continue;
-
         const container =
           titleEl.closest?.('.ytSnackbarContainerOpened') ||
           titleEl.closest?.('snackbar-view-model') ||
           titleEl.closest?.('#toast') ||
           titleEl;
+        if (!isInterruptionSnackbarText(text)) {
+          if (container && container.getAttribute?.('data-ytho-toast-hidden') === '1') {
+            container.style?.removeProperty?.('display');
+            container.removeAttribute?.('data-ytho-toast-hidden');
+          }
+          continue;
+        }
+        if (container) activeHiddenContainers.add(container);
         if (container && container.style?.display !== 'none') {
           container.style?.setProperty?.('display', 'none', 'important');
+          container.setAttribute?.('data-ytho-toast-hidden', '1');
           stats.playerShieldToastsHidden += 1;
         }
 
@@ -219,6 +250,15 @@ export function createShieldDomRecovery(ctx, env) {
         if (videoId && isPlayerStalledAtStart(player)) {
           const st = env.vidState(videoId);
           triggerPlayerReload(videoId, st.patchedOnce && st.idx === st.lastPatchedIdx, 'snackbar');
+        }
+      }
+      if (typeof root.querySelectorAll === 'function') {
+        const tagged = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
+        for (let i = 0; i < tagged.length; i++) {
+          if (!activeHiddenContainers.has(tagged[i])) {
+            tagged[i]?.style?.removeProperty?.('display');
+            tagged[i]?.removeAttribute?.('data-ytho-toast-hidden');
+          }
         }
       }
     } catch {
@@ -295,6 +335,8 @@ export function createShieldDomRecovery(ctx, env) {
     } catch {
       // Ignore
     }
+    restoreHiddenSnackbars(doc);
+    toggleErrorScreenVisibility(false);
     snackbarObserver = null;
     observedSnackbarHost = null;
     popupObserver = null;
@@ -307,6 +349,7 @@ export function createShieldDomRecovery(ctx, env) {
     scrubUa: scrubStaleUboUaTag,
     reload: triggerPlayerReload,
     checkErr: checkPlayerErrorState,
+    showErr: () => toggleErrorScreenVisibility(false),
     scanSnack: scanSnackbars,
     attachObs: attachScopedObservers,
     detachObs: detachScopedObservers,

@@ -5,8 +5,32 @@ export function installMediaOptimizer(ctx) {
 
   const trackedBuffers = new Set(); // holds { ref: WeakRef<SourceBuffer>, msRef: WeakRef<MediaSource> }
   const errorCounts = new WeakMap();
+  const msBlobUrls = new WeakMap();
   let fullscreenPauseUntil = 0;
   let trimTimer = null;
+
+  function isBufferDetached(sb, ms) {
+    if (!sb) return true;
+    if (ms) {
+      if (ms.readyState === 'closed') return true;
+      try {
+        const list = ms.sourceBuffers;
+        if (list && typeof list.length === 'number') {
+          let found = false;
+          for (let i = 0; i < list.length; i++) {
+            if (list[i] === sb) {
+              found = true;
+              break;
+            }
+          }
+          if (!found) return true;
+        }
+      } catch {
+        // Ignore mock sourceBuffers access errors
+      }
+    }
+    return false;
+  }
 
   function stopTrimTimer() {
     if (trimTimer !== null) {
@@ -25,7 +49,7 @@ export function installMediaOptimizer(ctx) {
     for (const item of trackedBuffers) {
       const sb = item.ref.deref();
       const ms = item.msRef.deref();
-      if (!sb || (ms && ms.readyState === 'closed')) {
+      if (isBufferDetached(sb, ms)) {
         trackedBuffers.delete(item);
       }
     }
@@ -99,6 +123,17 @@ export function installMediaOptimizer(ctx) {
 
   ensureCodecWrappers();
 
+  if (win.URL && typeof win.URL.createObjectURL === 'function' && win.MediaSource) {
+    const nativeCreateObjectURL = win.URL.createObjectURL;
+    win.URL.createObjectURL = function hyperCreateObjectURL(obj) {
+      const url = nativeCreateObjectURL.apply(this, arguments);
+      if (typeof url === 'string' && obj && obj instanceof win.MediaSource) {
+        msBlobUrls.set(obj, url);
+      }
+      return url;
+    };
+  }
+
   if (win.MediaSource && win.MediaSource.prototype && typeof win.WeakRef === 'function') {
     const msProto = win.MediaSource.prototype;
     const nativeAddSourceBuffer = msProto.addSourceBuffer;
@@ -145,13 +180,20 @@ export function installMediaOptimizer(ctx) {
     const currentTime = video.currentTime;
     const safeCutoff = currentTime - config.keepPastBufferSeconds;
     if (safeCutoff <= 0) return;
+    const videoSrc = video.currentSrc || video.src || '';
+    const videoSrcObject = video.srcObject || null;
 
     for (const item of trackedBuffers) {
       const sb = item.ref.deref();
       const ms = item.msRef.deref();
-      if (!sb || (ms && ms.readyState === 'closed')) {
+      if (isBufferDetached(sb, ms)) {
         trackedBuffers.delete(item);
         continue;
+      }
+      if (ms) {
+        if (videoSrcObject && videoSrcObject !== ms) continue;
+        const msUrl = msBlobUrls.get(ms);
+        if (videoSrc && msUrl && msUrl !== videoSrc) continue;
       }
       if (sb.updating || (errorCounts.get(sb) || 0) >= 3) continue;
       if (ms && ms.readyState && ms.readyState !== 'open') continue;
@@ -160,11 +202,18 @@ export function installMediaOptimizer(ctx) {
         const start = sb.buffered.start(0);
         const end = sb.buffered.end(sb.buffered.length - 1);
         if (start > currentTime || end < currentTime - 5 || safeCutoff >= end - 5) continue;
-        if (safeCutoff - start >= 15) {
+        let freedSec = 0;
+        for (let r = 0; r < sb.buffered.length; r++) {
+          const rStart = sb.buffered.start(r);
+          if (rStart >= safeCutoff) break;
+          const rEnd = Math.min(sb.buffered.end(r), safeCutoff);
+          if (rEnd > rStart) freedSec += rEnd - rStart;
+        }
+        if (freedSec >= 15) {
           sb.remove(start, safeCutoff);
           errorCounts.delete(sb);
           stats.mseTrimsPerformed += 1;
-          stats.mseSecondsFreed += Math.round(safeCutoff - start);
+          stats.mseSecondsFreed += Math.round(freedSec);
         }
       } catch {
         errorCounts.set(sb, (errorCounts.get(sb) || 0) + 1);

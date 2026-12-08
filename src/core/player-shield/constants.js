@@ -50,17 +50,16 @@ export function readBackoffResult(obj) {
     return null;
   }
   if (!hasKey) return null;
-  let val;
+  let active = false;
   try {
-    val = obj.backoffTimeMs;
+    const val = obj.backoffTimeMs;
+    if (val !== undefined && val !== null && val !== false) {
+      const num = typeof val === 'number' ? val : Number(val);
+      active = Number.isFinite(num) && num > 0;
+    }
   } catch {
     return { found: true, hasBackoff: false };
   }
-  const active =
-    val !== undefined &&
-    val !== null &&
-    val !== false &&
-    (typeof val === 'number' ? val > 0 : Number(val) !== 0);
   return { found: true, hasBackoff: active };
 }
 

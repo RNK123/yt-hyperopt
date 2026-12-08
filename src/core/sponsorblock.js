@@ -160,13 +160,17 @@ export function installSponsorBlock(ctx) {
     btn.textContent = 'Annuler';
     btn.style.cssText =
       'padding:3px 8px;border-radius:4px;border:1px solid #555;background:#2a2a34;color:#fff;cursor:pointer;font-size:11px;';
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
       if (seg.UUID) userUnskipped.add(seg.UUID);
       resetTimeTracking();
       if (video) video.currentTime = seg.segment[0];
       clearToast();
     });
 
+    const stopBubble = (e) => e?.stopPropagation?.();
+    toast.addEventListener?.('click', stopBubble);
+    toast.addEventListener?.('dblclick', stopBubble);
     toast.appendChild(span);
     toast.appendChild(btn);
     player.appendChild(toast);
@@ -215,6 +219,23 @@ export function installSponsorBlock(ctx) {
     return userUnskipped.has(seg.UUID) || autoSkippedUUIDs.has(seg.UUID);
   }
 
+  function isVideoReadyForActiveId(video) {
+    if (!video) return false;
+    if (typeof video.readyState === 'number' && video.readyState < 1) return false;
+    if (!attachedPlayer || attachedPlayer.isConnected === false) {
+      attachedPlayer = getPrimaryPlayer(doc, win.location?.href);
+    }
+    try {
+      const loadedId = attachedPlayer?.getVideoData?.()?.video_id;
+      if (typeof loadedId === 'string' && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) {
+        return false;
+      }
+    } catch {
+      // Ignore getVideoData errors
+    }
+    return true;
+  }
+
   function isAdShowing() {
     if (!attachedPlayer || attachedPlayer.isConnected === false) {
       attachedPlayer = getPrimaryPlayer(doc, win.location?.href);
@@ -250,7 +271,7 @@ export function installSponsorBlock(ctx) {
   }
 
   function scheduleNextPrecisionSkip(video, force = false) {
-    if (!config.enabled || !config.sponsorBlock || !video || video.paused || activeSegments.length === 0) {
+    if (!config.enabled || !config.sponsorBlock || !video || video.paused || activeSegments.length === 0 || !isVideoReadyForActiveId(video)) {
       clearPrecisionTimer();
       return;
     }
@@ -300,6 +321,7 @@ export function installSponsorBlock(ctx) {
 
   function onTimeCheck(forceTimer = false) {
     if (!config.enabled || !config.sponsorBlock || !attachedVideo || activeSegments.length === 0) return;
+    if (!isVideoReadyForActiveId(attachedVideo)) return;
     const force = forceTimer === true;
     const t = attachedVideo.currentTime;
     if (!force && t >= lastCheckedTime && t < nextTriggerTime) {
@@ -312,11 +334,16 @@ export function installSponsorBlock(ctx) {
       return;
     }
 
-    // Re-arm auto-skipped segments only on rewind or forced check
+    // Re-arm auto-skipped segments on rewind/loop or forced check (including segments starting < 1.5s)
     if (autoSkippedUUIDs.size > 0 && (t < lastCheckedTime - 0.5 || force)) {
       for (let i = 0; i < activeSegments.length; i++) {
         const seg = activeSegments[i];
-        if (seg.UUID && autoSkippedUUIDs.has(seg.UUID) && t < seg.segment[0] - 1.5) {
+        if (!seg.UUID || !autoSkippedUUIDs.has(seg.UUID)) continue;
+        const start = seg.segment[0];
+        if (
+          t < start - 1.5 ||
+          (start < 1.5 && t <= start + 0.25 && lastCheckedTime > start + 1.5)
+        ) {
           autoSkippedUUIDs.delete(seg.UUID);
         }
       }
@@ -330,6 +357,12 @@ export function installSponsorBlock(ctx) {
     lastCheckedTime = postTime;
     nextTriggerTime = computeNextTriggerTime(postTime);
     scheduleNextPrecisionSkip(attachedVideo, force);
+  }
+
+  function onEnded() {
+    clearPrecisionTimer();
+    autoSkippedUUIDs.clear();
+    resetTimeTracking();
   }
 
   function onSeeking() {
@@ -348,7 +381,10 @@ export function installSponsorBlock(ctx) {
   }
 
   function onMetadataOrDuration() {
-    if (attachedVideo) renderMarkers(attachedVideo);
+    if (attachedVideo) {
+      renderMarkers(attachedVideo);
+      onTimeCheck(true);
+    }
   }
 
   const videoEvents = [
@@ -356,7 +392,7 @@ export function installSponsorBlock(ctx) {
     ['seeking', onSeeking],
     ['ratechange', onRateChange],
     ['pause', clearPrecisionTimer],
-    ['ended', clearPrecisionTimer],
+    ['ended', onEnded],
     ['loadedmetadata', onMetadataOrDuration],
     ['durationchange', onMetadataOrDuration],
   ];
@@ -656,7 +692,14 @@ export function installSponsorBlock(ctx) {
           attachVideo(activeShortVideo);
           renderMarkers(activeShortVideo);
           onTimeCheck(true);
+          return;
         }
+      }
+      if (activeSegments.length > 0) {
+        if (!doc.getElementById?.('yt-hyperopt-sb-bar')) {
+          renderMarkers(attachedVideo);
+        }
+        onTimeCheck(true);
       }
       return;
     }
@@ -675,13 +718,15 @@ export function installSponsorBlock(ctx) {
     ensureVideoAttached(vid, 0);
 
     const segments = await fetchSegments(vid);
-    if (activeVideoId !== vid) return;
+    if (!config.enabled || !config.sponsorBlock || activeVideoId !== vid) return;
     activeSegments = segments;
     resetTimeTracking();
     syncTimeUpdateListener();
     if (attachedVideo) {
-      renderMarkers(attachedVideo);
-      onTimeCheck();
+      if (isVideoReadyForActiveId(attachedVideo)) {
+        renderMarkers(attachedVideo);
+        onTimeCheck();
+      }
     }
   }
 
@@ -703,6 +748,9 @@ export function installSponsorBlock(ctx) {
       if (!hasAnyKey(changedKeys, SB_CONFIG_KEYS)) return;
       if (!config.enabled || !config.sponsorBlock) {
         clearActiveUiAndTimers();
+        activeVideoId = null;
+        activeSegments = [];
+        resetTimeTracking();
         detachVideo();
       } else {
         activeVideoId = null;

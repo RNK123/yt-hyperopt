@@ -424,19 +424,23 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
   }
 
   if (Array.isArray(pr.messages) && pr.messages.length > 0 && mode === 'param_first') {
-    let writeIdx = 0;
-    let removed = false;
-    for (let i = 0; i < pr.messages.length; i++) {
-      const msg = pr.messages[i];
-      if (msg && typeof msg === 'object' && 'youThereRenderer' in msg) {
-        removed = true;
-        continue;
+    try {
+      let writeIdx = 0;
+      let removed = false;
+      for (let i = 0; i < pr.messages.length; i++) {
+        const msg = pr.messages[i];
+        if (msg && typeof msg === 'object' && 'youThereRenderer' in msg) {
+          removed = true;
+          continue;
+        }
+        pr.messages[writeIdx++] = msg;
       }
-      pr.messages[writeIdx++] = msg;
-    }
-    if (removed) {
-      pr.messages.length = writeIdx;
-      cleaned = true;
+      if (removed) {
+        pr.messages.length = writeIdx;
+        cleaned = true;
+      }
+    } catch {
+      // Ignore frozen arrays/objects
     }
   }
 

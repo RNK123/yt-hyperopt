@@ -36,17 +36,17 @@ export function installPlayerShield(ctx) {
   let premiumChecked = false;
   let visibilityOverridden = false;
   let origVisibilityDesc = null;
-  let recentPatchedJson0 = null;
-  let recentPatchedJson1 = null;
+  const recentPatchedJsons = [];
+  let recentPatchedJsonPos = 0;
   let recentPatchedU8_0 = null;
   let recentPatchedU8_1 = null;
   const handledInitialPlayerResps = new WeakSet();
 
   function rememberPatchedJson(str) {
     if (typeof str !== 'string') return str;
-    if (str !== recentPatchedJson0) {
-      recentPatchedJson1 = recentPatchedJson0;
-      recentPatchedJson0 = str;
+    if (!recentPatchedJsons.includes(str)) {
+      recentPatchedJsons[recentPatchedJsonPos] = str;
+      recentPatchedJsonPos = (recentPatchedJsonPos + 1) % 6;
     }
     return str;
   }
@@ -350,15 +350,15 @@ export function installPlayerShield(ctx) {
     if (res.preserve && targetVid) {
       markVideoExhausted(targetVid);
       setVisibilityVisible(false);
+      recovery.showErr();
     } else if (res.unplayable && targetVid) {
       const st = getOrCreateVideoState(targetVid);
-      if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
-        if (st.idx < SHIELD_MODES.length - 1) {
-          st.idx += 1;
-        } else {
-          st.exhausted = true;
-          setVisibilityVisible(false);
-        }
+      if (st.idx >= SHIELD_MODES.length - 1) {
+        st.exhausted = true;
+        setVisibilityVisible(false);
+        recovery.showErr();
+      } else if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
+        st.idx += 1;
       }
     }
     return obj;
@@ -366,20 +366,11 @@ export function installPlayerShield(ctx) {
 
   function patchJsonStringBody(rawBody) {
     if (typeof rawBody !== 'string' || rawBody.length < 20) return rawBody;
-    // O(1) direct-equality fast-skip for the last 2 strings emitted by hyperShieldStringify/patchJsonStringBody
-    if (rawBody === recentPatchedJson0 || rawBody === recentPatchedJson1) {
+    // O(1) direct-equality fast-skip for recently emitted strings from hyperShieldStringify/patchJsonStringBody
+    if (recentPatchedJsons.includes(rawBody)) {
       return rawBody;
     }
     if (!rawBody.includes('"playbackContext"') && !rawBody.includes('"playerRequest"')) {
-      return rawBody;
-    }
-    // Fast skip when already patched with param_first cleanly
-    if (
-      rawBody.includes('"eAFgAQ"') &&
-      rawBody.includes('"lactMilliseconds"') &&
-      !rawBody.includes('"appInstallData"') &&
-      !SHIELD_UBO_UA_TAG_RE.test(rawBody)
-    ) {
       return rawBody;
     }
     if (!isActiveForCurrentPage()) return rawBody;
@@ -538,7 +529,7 @@ export function installPlayerShield(ctx) {
               input.length >= 20 &&
               input.charCodeAt(0) === 123
             ) {
-              if (input === recentPatchedJson0 || input === recentPatchedJson1) {
+              if (recentPatchedJsons.includes(input)) {
                 return rememberPatchedU8(nativeWinTextEncode.call(this, input));
               }
               if (
@@ -652,6 +643,7 @@ export function installPlayerShield(ctx) {
       if (ev?.target?.tagName !== 'VIDEO') return;
       probe.clearStall();
       probe.stopIfActive();
+      recovery.showErr();
     };
     onSharedEvent(doc, 'playing', onPlaybackResumed, { passive: true, capture: true });
     onSharedEvent(doc, 'canplay', onPlaybackResumed, { passive: true, capture: true });
@@ -677,6 +669,7 @@ export function installPlayerShield(ctx) {
     () => {
       probe.onNavStart();
       recovery.scrubUa();
+      recovery.showErr();
     },
     { passive: true }
   );

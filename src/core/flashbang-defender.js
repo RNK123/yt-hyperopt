@@ -291,7 +291,11 @@ export function installFlashbangDefender(ctx) {
     });
     pop.appendChild(resetBtn);
 
-    pop.addEventListener('click', (e) => e.stopPropagation());
+    const stopBubble = (e) => e.stopPropagation();
+    pop.addEventListener('click', stopBubble);
+    pop.addEventListener('dblclick', stopBubble);
+    pop.addEventListener('mousedown', stopBubble);
+    pop.addEventListener('pointerdown', stopBubble);
     player.appendChild(pop);
     popoverEl = pop;
     popoverControls = { brightCtrl, contrastCtrl };

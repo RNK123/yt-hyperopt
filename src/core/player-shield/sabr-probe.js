@@ -169,21 +169,22 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
             if (video && video.readyState >= 2) {
               stopSabrProbe();
             }
+          } catch {
+            // Never allow probe errors to throw out of Function.prototype.call
           } finally {
             inSabrProbe = false;
           }
         };
 
         const hyperShieldFnCall = function hyperShieldFnCall(thisArg) {
-          if (
-            sabrProbeActive &&
-            !inSabrProbe &&
-            thisArg !== null &&
-            typeof thisArg === 'object' &&
-            thisArg.requestNumber &&
-            thisArg.snapshot
-          ) {
-            inspectSabrCandidate(thisArg);
+          if (sabrProbeActive && !inSabrProbe && thisArg !== null && typeof thisArg === 'object') {
+            try {
+              if (thisArg.requestNumber && thisArg.snapshot) {
+                inspectSabrCandidate(thisArg);
+              }
+            } catch {
+              // Ignore cross-origin WindowProxy / throwing Proxy getters
+            }
           }
           return reflectApply(nativeCall, this, arguments);
         };
