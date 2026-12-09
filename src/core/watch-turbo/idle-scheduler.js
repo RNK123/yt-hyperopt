@@ -1,7 +1,10 @@
+import { isFn, isMediaPath } from '../dom-helpers.js';
+
 export function createIdleSchedulerBoost(ctx) {
   const { win, config, stats, natives } = ctx;
   const initPath = win.location?.pathname || '';
   let boostUntil = initPath === '/watch' || initPath.startsWith('/shorts/') ? Date.now() + 2500 : 0;
+  const getActiveVideo = () => ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
   const IDLE_SYNTH_BASE = 2_000_000_000;
   let nextIdleId = IDLE_SYNTH_BASE;
   const idleQueue = [];
@@ -30,10 +33,9 @@ export function createIdleSchedulerBoost(ctx) {
   function isVideoLoading() {
     if (navVideoReady) return false;
     if (navStartedAt === 0) {
-      const p = ctx.win?.location?.pathname || '';
-      if (p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/')) {
+      if (isMediaPath(ctx.win?.location?.pathname || '')) {
         if (ctx.doc?.readyState && ctx.doc.readyState !== 'complete') return true;
-        const v = ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
+        const v = getActiveVideo();
         if (v && !v.paused && v.readyState < 3) return true;
       }
       return false;
@@ -42,8 +44,7 @@ export function createIdleSchedulerBoost(ctx) {
       navVideoReady = true;
       return false;
     }
-    const activeVideo = ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
-    return Boolean(activeVideo);
+    return Boolean(getActiveVideo());
   }
 
   function flushIdleSlice() {
@@ -60,7 +61,7 @@ export function createIdleSchedulerBoost(ctx) {
           timeRemaining: () => Math.max(0, 10 - (Date.now() - sliceStart)),
         });
       } catch (err) {
-        if (typeof win.reportError === 'function') win.reportError(err);
+        if (isFn(win.reportError)) win.reportError(err);
         else win.console?.error?.('[YT-HyperOpt idle]', err);
       }
     }
@@ -74,12 +75,12 @@ export function createIdleSchedulerBoost(ctx) {
   }
 
   function ensureIdleWrapper() {
-    if (idleWrapped || !config.boostIdleCallbacks || typeof natives.requestIdleCallback !== 'function') {
+    if (idleWrapped || !config.boostIdleCallbacks || !isFn(natives.requestIdleCallback)) {
       return;
     }
     idleWrapped = true;
 
-    if (typeof win.MessageChannel === 'function') {
+    if (isFn(win.MessageChannel)) {
       const ch = new win.MessageChannel();
       ch.port1.onmessage = flushIdleSlice;
       flushTrigger = () => ch.port2.postMessage(null);
@@ -92,7 +93,7 @@ export function createIdleSchedulerBoost(ctx) {
         config.enabled &&
         config.boostIdleCallbacks &&
         config.warpHydrationBoost &&
-        typeof cb === 'function' &&
+        isFn(cb) &&
         Date.now() < boostUntil
       ) {
         const id = nextIdleId++;
@@ -113,7 +114,7 @@ export function createIdleSchedulerBoost(ctx) {
         idleMap.delete(id);
         return;
       }
-      if (typeof natives.cancelIdleCallback === 'function') {
+      if (isFn(natives.cancelIdleCallback)) {
         return natives.cancelIdleCallback.call(win, id);
       }
     };
@@ -130,7 +131,7 @@ export function createIdleSchedulerBoost(ctx) {
 
     // NOTE: setPriorityThreshold is intentionally left native — YouTube's player calls
     // setPriorityThreshold(4) during video startup to keep secondary UI off the main thread.
-    if (typeof inst.addJob === 'function') {
+    if (isFn(inst.addJob)) {
       const origAddJob = inst.addJob;
       inst.addJob = function hyperAddJob(fn, priority, delayMs) {
         // Accelerate only YouTube's 1000ms QUZ comments job on /watch; leave priority 0 DEFERRED_DETACH in idle
@@ -142,7 +143,7 @@ export function createIdleSchedulerBoost(ctx) {
           Date.now() < boostUntil &&
           win.location?.pathname === '/watch'
         ) {
-          const activeVideo = ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
+          const activeVideo = getActiveVideo();
           const videoReady =
             !isVideoLoading() && (!activeVideo || activeVideo.readyState >= 2 || activeVideo.paused);
           if (videoReady) {

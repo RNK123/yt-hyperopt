@@ -1,3 +1,5 @@
+import { isStr } from '../dom-helpers.js';
+
 export const COMMENT_CMD_G_RE = /"continuationCommand"\s*:\s*\{[^{}]*"token"\s*:\s*"([^"]+)"/g;
 export const COMMENT_CMD_RE = /"continuationCommand"\s*:\s*\{[^{}]*"token"\s*:\s*"([^"]+)"/;
 export const TOKEN_FALLBACK_RE = /"token"\s*:\s*"([^"]+)"/;
@@ -45,26 +47,21 @@ export const SAFE_HEADERS = new Set([
 ]);
 
 export function parseOriginUrl(rawHref, origin) {
-  if (!rawHref || typeof rawHref !== 'string') return null;
-  let url;
+  if (!isStr(rawHref) || !rawHref) return null;
   try {
-    url = new URL(rawHref, origin);
+    const url = new URL(rawHref, origin || 'https://www.youtube.com');
+    return origin && url.origin !== origin ? null : url;
   } catch {
     return null;
   }
-  if (origin && url.origin !== origin) return null;
-  return url;
 }
 
 export function isValidBrowseEndpoint(ep) {
-  return Boolean(
-    ep && typeof ep.browseId === 'string' && ep.browseId && !LOCAL_ONLY_BROWSE_IDS.has(ep.browseId)
-  );
+  return Boolean(ep && isStr(ep.browseId) && ep.browseId && !LOCAL_ONLY_BROWSE_IDS.has(ep.browseId));
 }
 
 export function getBrowseCacheKey(browseId, params) {
-  if (!browseId || typeof browseId !== 'string') return null;
-  if (params === undefined || params === null || params === '') return browseId;
-  if (typeof params !== 'string') return null;
-  return `${browseId}::${params}`;
+  if (!isStr(browseId) || !browseId) return null;
+  if (params == null || params === '') return browseId;
+  return isStr(params) ? `${browseId}::${params}` : null;
 }

@@ -319,7 +319,7 @@ export function isDocumentFullscreen(doc) {
 
 export function isEditableTarget(target) {
   const tag = target?.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable || target?.closest?.('[contenteditable="true"]'));
 }
 
 const sharedEventHubs = new WeakMap();

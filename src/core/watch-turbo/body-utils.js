@@ -1,9 +1,10 @@
-import { isJsonContentType, isNonNavigableRawHref } from '../dom-helpers.js';
+import { forEachHeader, isFn, isJsonContentType, isNonNavigableRawHref, isStr } from '../dom-helpers.js';
 import {
   FASTCLICK_BLOCK_SELECTOR,
   GET_WATCH_CACHE_TTL_MS,
   MAX_GET_WATCH_CACHE_ENTRIES,
   MAX_GET_WATCH_TOTAL_CACHE_BYTES,
+  parseOriginUrl,
 } from './constants.js';
 
 export function isHistoryMutationEndpoint(ep) {
@@ -34,9 +35,7 @@ export function getFreshCache(map, key, now = Date.now()) {
 }
 
 export function findFreshKey(map, exactKey, fallbackKey, now = Date.now()) {
-  if (getFreshCache(map, exactKey, now)) return exactKey;
-  if (fallbackKey && getFreshCache(map, fallbackKey, now)) return fallbackKey;
-  return null;
+  return findMatchingKey(map, [exactKey, fallbackKey], true, now);
 }
 
 export function findMatchingKey(map, keys, freshOnly = false, now = Date.now()) {
@@ -80,37 +79,24 @@ export function getWatchLookupKeys(target, hintStartTimeSecs = null) {
   const pl = target.playlistId;
   const idx = target.playlistIndex;
   const t = target.startTimeSecs;
-  const keys = [getWatchCacheKey(vid, pl, idx, t)];
   const hasIdx = idx !== null && idx !== undefined;
-  if (hasIdx) {
-    // URL ?index=N is 1-based while watchNextRequest/ep.index is 0-based (check both +1 and -1)
-    keys.push(getWatchCacheKey(vid, pl, idx + 1, t));
-    if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, t));
-    keys.push(getWatchCacheKey(vid, pl, null, t));
-  } else if (pl) {
-    // Anchor ep.index === 0 may have cached under idx=0 while get_watch omitted playlistIndex
-    keys.push(getWatchCacheKey(vid, pl, 0, t));
-  }
-  if (t) {
-    // Inline preview ticks &t=Ns after hover cached t=null; YouTube still seeks via watchEndpoint/URL
-    keys.push(getWatchCacheKey(vid, pl, idx, null));
+  const keys = [];
+  const pushVariants = (tVal) => {
+    keys.push(getWatchCacheKey(vid, pl, idx, tVal));
     if (hasIdx) {
-      keys.push(getWatchCacheKey(vid, pl, idx + 1, null));
-      if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, null));
-      keys.push(getWatchCacheKey(vid, pl, null, null));
+      // URL ?index=N is 1-based while watchNextRequest/ep.index is 0-based (check both +1 and -1)
+      keys.push(getWatchCacheKey(vid, pl, idx + 1, tVal));
+      if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, tVal));
+      keys.push(getWatchCacheKey(vid, pl, null, tVal));
     } else if (pl) {
-      keys.push(getWatchCacheKey(vid, pl, 0, null));
+      // Anchor ep.index === 0 may have cached under idx=0 while get_watch omitted playlistIndex
+      keys.push(getWatchCacheKey(vid, pl, 0, tVal));
     }
-  } else if (hintStartTimeSecs && Number.isFinite(hintStartTimeSecs) && hintStartTimeSecs > 0) {
-    // Clicked anchor had ?t=Ns / ep.startTimeSeconds (cached under t=hint) while get_watch body omitted startTimeSecs
-    keys.push(getWatchCacheKey(vid, pl, idx, hintStartTimeSecs));
-    if (hasIdx) {
-      keys.push(getWatchCacheKey(vid, pl, idx + 1, hintStartTimeSecs));
-      if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, hintStartTimeSecs));
-      keys.push(getWatchCacheKey(vid, pl, null, hintStartTimeSecs));
-    } else if (pl) {
-      keys.push(getWatchCacheKey(vid, pl, 0, hintStartTimeSecs));
-    }
+  };
+  pushVariants(t);
+  if (t) pushVariants(null);
+  else if (hintStartTimeSecs && Number.isFinite(hintStartTimeSecs) && hintStartTimeSecs > 0) {
+    pushVariants(hintStartTimeSecs);
   }
   return keys;
 }
@@ -152,9 +138,7 @@ export function hasAnyKeyForVideoId(map, videoId) {
 }
 
 export function findPresentKey(map, exactKey, fallbackKey) {
-  if (map.has(exactKey)) return exactKey;
-  if (fallbackKey && map.has(fallbackKey)) return fallbackKey;
-  return null;
+  return findMatchingKey(map, [exactKey, fallbackKey], false);
 }
 
 export function wakeStreamPull(st) {
@@ -272,26 +256,18 @@ export function hasBinaryInitBody(init) {
 
 export function hasGzipEncodingHeader(headers) {
   if (!headers) return false;
-  if (Array.isArray(headers)) {
-    for (let i = 0; i < headers.length; i++) {
-      const entry = headers[i];
-      if (Array.isArray(entry) && entry.length >= 2 && String(entry[0]).toLowerCase() === 'content-encoding') {
-        return String(entry[1]).toLowerCase().includes('gzip');
-      }
-    }
-    return false;
-  }
-  if (typeof headers.get === 'function') {
+  if (isFn(headers.get)) {
     return String(headers.get('Content-Encoding') || '').toLowerCase().includes('gzip');
   }
-  if (typeof headers === 'object') {
-    for (const [k, v] of Object.entries(headers)) {
-      if (String(k).toLowerCase() === 'content-encoding') {
-        return String(v).toLowerCase().includes('gzip');
-      }
+  let found = false;
+  let decided = false;
+  forEachHeader(headers, (k, v) => {
+    if (!decided && String(k).toLowerCase() === 'content-encoding') {
+      decided = true;
+      found = String(v).toLowerCase().includes('gzip');
     }
-  }
-  return false;
+  });
+  return found;
 }
 
 export function hasEmptyBody(input, init) {
@@ -346,13 +322,7 @@ export async function decodeJsonBytes(win, getTextDecoder, bytes, headerIsGzip) 
 
 export async function readRequestBodyJson(win, getTextDecoder, input, init) {
   if (init && init.body !== undefined) {
-    if (typeof init.body === 'string') {
-      try {
-        return JSON.parse(init.body);
-      } catch {
-        return null;
-      }
-    }
+    if (isStr(init.body)) return parseInitJsonBody(init);
     if (hasBinaryInitBody(init)) {
       try {
         return await decodeJsonBytes(win, getTextDecoder, toUint8Array(init.body), hasGzipEncodingHeader(init.headers));
@@ -362,9 +332,7 @@ export async function readRequestBodyJson(win, getTextDecoder, input, init) {
     }
     return null;
   }
-  if (!input || typeof input === 'string' || input.body === null || typeof input.clone !== 'function') {
-    return null;
-  }
+  if (!input || isStr(input) || input.body === null || !isFn(input.clone)) return null;
   try {
     const cloned = input.clone();
     const buf = await cloned.arrayBuffer();
@@ -387,36 +355,19 @@ export function hasLinkedCommentParam(win, rawUrl) {
 }
 
 export function isSameOriginWatchUrl(win, rawHref) {
-  if (!rawHref || typeof rawHref !== 'string' || !rawHref.includes('/watch')) return false;
-  const origin = win.location?.origin || 'https://www.youtube.com';
-  try {
-    const url = new URL(rawHref, origin);
-    return (!win.location?.origin || url.origin === win.location.origin) && url.pathname === '/watch';
-  } catch {
-    return false;
-  }
+  if (!isStr(rawHref) || !rawHref.includes('/watch')) return false;
+  return parseOriginUrl(rawHref, win.location?.origin || '')?.pathname === '/watch';
 }
 
 export function isFastClickEligible(win, config, ev, anchor) {
-  if (!config.fastPointerNavigation || ev.defaultPrevented) return false;
-  if (!anchor || !anchor.href) return false;
-  const rawHref = anchor.getAttribute?.('href');
-  if (isNonNavigableRawHref(rawHref)) {
-    return false;
-  }
+  if (!config.fastPointerNavigation || ev.defaultPrevented || !anchor?.href) return false;
+  if (isNonNavigableRawHref(anchor.getAttribute?.('href'))) return false;
   if (ev.pointerType !== 'mouse' || ev.isPrimary === false) return false;
   if (anchor.target && anchor.target !== '_self') return false;
   if (anchor.hasAttribute?.('download')) return false;
-  if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest(FASTCLICK_BLOCK_SELECTOR)) {
-    return false;
-  }
-  let url;
-  try {
-    url = new URL(anchor.href, win.location?.origin || 'https://www.youtube.com');
-  } catch {
-    return false;
-  }
-  if (win.location?.origin && url.origin !== win.location.origin) return false;
+  if (ev.target?.closest?.(FASTCLICK_BLOCK_SELECTOR)) return false;
+  const url = parseOriginUrl(anchor.href, win.location?.origin || '');
+  if (!url) return false;
   const p = url.pathname;
   return (
     p === '/watch' ||

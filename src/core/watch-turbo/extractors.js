@@ -1,4 +1,4 @@
-import { extractQueryParamFast, parseTimeParamSeconds } from '../dom-helpers.js';
+import { extractQueryParamFast, isFn, isObj, isStr, parseTimeParamSeconds } from '../dom-helpers.js';
 import {
   AVATAR_RE,
   BROWSE_CHANNEL_RE,
@@ -31,14 +31,33 @@ function findSameOriginPathStart(rawHref, origin) {
   return -1;
 }
 
-export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') {
-  if (!rawHref || typeof rawHref !== 'string' || !rawHref.includes('/watch')) return null;
+function parseWatchPathBounds(rawHref, origin) {
   const pathStart = findSameOriginPathStart(rawHref, origin);
-  if (pathStart !== -1 && !rawHref.includes('/.', pathStart)) {
-    const len = rawHref.length;
-    const q = rawHref.indexOf('?', pathStart);
-    const h = rawHref.indexOf('#', pathStart);
-    const pathEnd = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
+  if (pathStart === -1 || rawHref.includes('/.', pathStart)) return null;
+  const len = rawHref.length;
+  const q = rawHref.indexOf('?', pathStart);
+  const h = rawHref.indexOf('#', pathStart);
+  const pathEnd = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
+  return { pathStart, pathEnd, q, h, len };
+}
+
+function buildWatchTarget(videoId, playlistId, idxRaw, tRaw) {
+  if (!videoId) return null;
+  const playlistIndex =
+    idxRaw !== null && idxRaw.trim() !== '' && Number.isFinite(Number(idxRaw)) ? Number(idxRaw) : null;
+  return {
+    videoId,
+    playlistId: playlistId || null,
+    playlistIndex,
+    startTimeSecs: parseTimeParamSeconds(tRaw),
+  };
+}
+
+export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') {
+  if (!isStr(rawHref) || !rawHref.includes('/watch')) return null;
+  const bounds = parseWatchPathBounds(rawHref, origin);
+  if (bounds) {
+    const { pathStart, pathEnd, q, h, len } = bounds;
     if (pathEnd - pathStart !== 6 || !rawHref.startsWith('/watch', pathStart)) return null;
     if (q === -1 || (h !== -1 && h < q)) return null;
 
@@ -50,6 +69,11 @@ export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') 
     let tRaw = null;
     let needFallback = false;
     let pos = q + 1;
+    const slicePlainParam = (eq, amp) => {
+      const val = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
+      if (val.includes('%') || val.includes('+')) { needFallback = true; return null; }
+      return val;
+    };
     while (pos <= sEnd) {
       let amp = rawHref.indexOf('&', pos);
       if (amp === -1 || amp > sEnd) amp = sEnd;
@@ -60,24 +84,16 @@ export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') 
         if (kLen === 1) {
           const kc = rawHref.charCodeAt(pos);
           if (kc === 118 && videoId === null) {
-            const val = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
-            if (val.includes('%') || val.includes('+')) { needFallback = true; break; }
-            videoId = val;
+            if ((videoId = slicePlainParam(eq, amp)) === null) break;
           } else if (kc === 116 && tRaw === null) {
-            const val = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
-            if (val.includes('%') || val.includes('+')) { needFallback = true; break; }
-            tRaw = val;
+            if ((tRaw = slicePlainParam(eq, amp)) === null) break;
           }
         } else if (kLen === 2 && rawHref.charCodeAt(pos) === 108 && rawHref.charCodeAt(pos + 1) === 99) {
           return null; // ?lc=
         } else if (kLen === 4 && playlistId === null && rawHref.startsWith('list', pos)) {
-          const val = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
-          if (val.includes('%') || val.includes('+')) { needFallback = true; break; }
-          playlistId = val;
+          if ((playlistId = slicePlainParam(eq, amp)) === null) break;
         } else if (kLen === 5 && idxRaw === null && rawHref.startsWith('index', pos)) {
-          const val = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
-          if (val.includes('%') || val.includes('+')) { needFallback = true; break; }
-          idxRaw = val;
+          if ((idxRaw = slicePlainParam(eq, amp)) === null) break;
         } else if (rawHref.includes('%', pos) && rawHref.indexOf('%', pos) < keyEnd) {
           needFallback = true;
           break;
@@ -85,35 +101,17 @@ export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') 
       }
       pos = amp + 1;
     }
-    if (!needFallback) {
-      if (!videoId) return null;
-      const playlistIndex =
-        idxRaw !== null && idxRaw.trim() !== '' && Number.isFinite(Number(idxRaw))
-          ? Number(idxRaw)
-          : null;
-      return {
-        videoId,
-        playlistId: playlistId || null,
-        playlistIndex,
-        startTimeSecs: parseTimeParamSeconds(tRaw),
-      };
-    }
+    if (!needFallback) return buildWatchTarget(videoId, playlistId, idxRaw, tRaw);
   }
 
   const url = parseOriginUrl(rawHref, origin);
-  if (!url || url.pathname !== '/watch') return null;
-  if (url.searchParams.has('lc')) return null;
-  const videoId = url.searchParams.get('v');
-  if (!videoId) return null;
-
-  const playlistId = url.searchParams.get('list') || null;
-  const idxRaw = url.searchParams.get('index');
-  const playlistIndex =
-    idxRaw !== null && idxRaw.trim() !== '' && Number.isFinite(Number(idxRaw))
-      ? Number(idxRaw)
-      : null;
-  const startTimeSecs = parseTimeParamSeconds(url.searchParams.get('t'));
-  return { videoId, playlistId, playlistIndex, startTimeSecs };
+  if (!url || url.pathname !== '/watch' || url.searchParams.has('lc')) return null;
+  return buildWatchTarget(
+    url.searchParams.get('v'),
+    url.searchParams.get('list'),
+    url.searchParams.get('index'),
+    url.searchParams.get('t')
+  );
 }
 
 function readAnchorWatchEndpoint(anchor) {
@@ -170,12 +168,10 @@ export function extractWatchTargetFromAnchor(anchor, origin = 'https://www.youtu
 }
 
 export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {
-  if (!rawHref || typeof rawHref !== 'string' || !rawHref.includes('/shorts/')) return null;
-  const pathStart = findSameOriginPathStart(rawHref, origin);
-  if (pathStart !== -1 && !rawHref.includes('/.', pathStart)) {
-    const q = rawHref.indexOf('?', pathStart);
-    const h = rawHref.indexOf('#', pathStart);
-    const pathEnd = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : rawHref.length;
+  if (!isStr(rawHref) || !rawHref.includes('/shorts/')) return null;
+  const bounds = parseWatchPathBounds(rawHref, origin);
+  if (bounds) {
+    const { pathStart, pathEnd } = bounds;
     if (pathEnd - pathStart >= 19 && rawHref.startsWith('/shorts/', pathStart)) {
       const m = SHORTS_PATH_RE.exec(rawHref.slice(pathStart, pathEnd));
       return m ? m[1] : null;
@@ -183,8 +179,7 @@ export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {
     return null;
   }
   const url = parseOriginUrl(rawHref, origin);
-  if (!url) return null;
-  const m = SHORTS_PATH_RE.exec(url.pathname);
+  const m = url && SHORTS_PATH_RE.exec(url.pathname);
   return m ? m[1] : null;
 }
 
@@ -236,14 +231,9 @@ export function extractShortsTargetFromAnchor(anchor, origin = 'https://www.yout
   }
   return {
     videoId,
-    params: typeof ep.params === 'string' && ep.params ? ep.params : null,
-    playerParams: typeof ep.playerParams === 'string' && ep.playerParams ? ep.playerParams : null,
+    params: isStr(ep.params) && ep.params ? ep.params : null,
+    playerParams: isStr(ep.playerParams) && ep.playerParams ? ep.playerParams : null,
   };
-}
-
-export function extractShortsParamsFromAnchor(anchor) {
-  const ep = readAnchorShortsEndpoint(anchor);
-  return typeof ep?.params === 'string' && ep.params ? ep.params : null;
 }
 
 function extractBrowseTargetFromUrl(url) {
@@ -262,13 +252,10 @@ function extractBrowseTargetFromUrl(url) {
 }
 
 export function extractBrowseTarget(rawHref, origin = 'https://www.youtube.com') {
-  if (!rawHref || typeof rawHref !== 'string') return null;
-  const pathStart = findSameOriginPathStart(rawHref, origin);
-  if (pathStart !== -1 && !rawHref.includes('/.', pathStart)) {
-    const len = rawHref.length;
-    const q = rawHref.indexOf('?', pathStart);
-    const h = rawHref.indexOf('#', pathStart);
-    const pathEnd = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
+  if (!isStr(rawHref)) return null;
+  const bounds = parseWatchPathBounds(rawHref, origin);
+  if (bounds) {
+    const { pathStart, pathEnd, q, h, len } = bounds;
     const hasSearch = q !== -1 && (h === -1 || q < h) && (h !== -1 ? h : len) > q + 1;
     const pathname = pathStart === pathEnd ? '/' : rawHref.slice(pathStart, pathEnd);
     if (pathname === '/playlist') {
@@ -328,42 +315,13 @@ function scanGooglevideoOriginAt(rawText, suffixIdx) {
   p -= 1;
   if (p > 0 && rawText.charCodeAt(p - 1) === 92) p -= 1;
   if (p < 6 || rawText.charCodeAt(p - 1) !== 58) return null;
-  const protoStart = p - 6;
-  const s0 = rawText.charCodeAt(protoStart);
-  const s1 = rawText.charCodeAt(protoStart + 1);
-  const s2 = rawText.charCodeAt(protoStart + 2);
-  const s3 = rawText.charCodeAt(protoStart + 3);
-  const s4 = rawText.charCodeAt(protoStart + 4);
-  if (
-    (s0 !== 104 && s0 !== 72) ||
-    (s1 !== 116 && s1 !== 84) ||
-    (s2 !== 116 && s2 !== 84) ||
-    (s3 !== 112 && s3 !== 80) ||
-    (s4 !== 115 && s4 !== 83)
-  ) {
-    return null;
-  }
+  if (rawText.slice(p - 6, p - 1).toLowerCase() !== 'https') return null;
   const host = rawText.slice(start, suffixIdx + GOOGLEVIDEO_SUFFIX_LEN);
   return { host, hasUpper };
 }
 
 export function extractGooglevideoOrigin(rawText) {
-  if (!rawText || typeof rawText !== 'string') return null;
-  let pos = rawText.indexOf(GOOGLEVIDEO_SUFFIX);
-  while (pos !== -1) {
-    const hit = scanGooglevideoOriginAt(rawText, pos);
-    if (hit) return `https://${hit.hasUpper ? hit.host.toLowerCase() : hit.host}`;
-    pos = rawText.indexOf(GOOGLEVIDEO_SUFFIX, pos + GOOGLEVIDEO_SUFFIX_LEN);
-  }
-  if (rawText.includes('GOOGLEVIDEO')) {
-    GOOGLEVIDEO_CI_RE.lastIndex = 0;
-    let m;
-    while ((m = GOOGLEVIDEO_CI_RE.exec(rawText)) !== null) {
-      const hit = scanGooglevideoOriginAt(rawText, m.index);
-      if (hit) return `https://${hit.host.toLowerCase()}`;
-    }
-  }
-  return null;
+  return extractGooglevideoOrigins(rawText, 1)[0] || null;
 }
 
 export function extractGooglevideoOrigins(rawText, limit = 2) {
@@ -427,6 +385,11 @@ function urlMatchesTarget(rawUrl, targetPath, targetSearch, origin) {
   }
 }
 
+function formatBrowseTarget(ep) {
+  if (!isValidBrowseEndpoint(ep) || (ep.params != null && !isStr(ep.params))) return null;
+  return ep.params ? { browseId: ep.browseId, params: ep.params } : { browseId: ep.browseId };
+}
+
 export function extractBrowseTargetFromInteractive(targetEl) {
   if (!targetEl || typeof targetEl.closest !== 'function') return null;
   const el = targetEl.closest('yt-tab-shape, yt-chip-cloud-chip-renderer');
@@ -457,9 +420,7 @@ export function extractBrowseTargetFromInteractive(targetEl) {
         }
       }
     }
-    if (!isValidBrowseEndpoint(ep)) return null;
-    if (ep.params !== undefined && ep.params !== null && typeof ep.params !== 'string') return null;
-    return ep.params ? { browseId: ep.browseId, params: ep.params } : { browseId: ep.browseId };
+    return formatBrowseTarget(ep);
   }
 
   if (el.getAttribute?.('aria-selected') === 'true' || el.hasAttribute?.('selected') || el.selected === true) {
@@ -481,20 +442,20 @@ export function extractBrowseTargetFromAnchor(anchor, origin = 'https://www.yout
   const targetPath = normalizePathname(url.pathname);
   const targetSearch = url.search;
   const acceptEp = (ep, requireCanonicalMatch, navEp = null) => {
-    if (!isValidBrowseEndpoint(ep)) return null;
-    if (ep.params !== undefined && ep.params !== null && typeof ep.params !== 'string') return null;
+    const target = formatBrowseTarget(ep);
+    if (!target) return null;
     const metaUrl = navEp?.commandMetadata?.webCommandMetadata?.url;
-    if (typeof metaUrl === 'string' && metaUrl && !urlMatchesTarget(metaUrl, targetPath, targetSearch, origin)) {
+    if (isStr(metaUrl) && metaUrl && !urlMatchesTarget(metaUrl, targetPath, targetSearch, origin)) {
       return null;
     }
-    if (typeof ep.canonicalBaseUrl === 'string' && ep.canonicalBaseUrl) {
+    if (isStr(ep.canonicalBaseUrl) && ep.canonicalBaseUrl) {
       if (!urlMatchesTarget(ep.canonicalBaseUrl, targetPath, targetSearch, origin)) {
         return null;
       }
     } else if (requireCanonicalMatch) {
       return null;
     }
-    return ep.params ? { browseId: ep.browseId, params: ep.params } : { browseId: ep.browseId };
+    return target;
   };
 
   const directNav = anchor.data?.navigationEndpoint;

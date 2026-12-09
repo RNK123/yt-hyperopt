@@ -1,5 +1,5 @@
 import { extractCommentsTokenFromData } from '../payload-trimmer.js';
-import { extractCurrentVideoId, setBounded } from '../dom-helpers.js';
+import { addBoundedSet, extractCurrentVideoId, isFn, isObj, isStr, scheduleIdle, setBounded } from '../dom-helpers.js';
 import { MAX_GET_WATCH_SCAN_BYTES, STARTUP_CLONE_SCAN_BYTES } from './constants.js';
 import {
   extractCommentsContinuation,
@@ -28,9 +28,7 @@ export function createCommentsAndScanner(ctx, rt) {
   let prewarmRefIdx = 0;
 
   function trackWatchCommentToken(token) {
-    if (!token) return;
-    if (currentWatchCommentTokens.size >= 16) currentWatchCommentTokens.clear();
-    currentWatchCommentTokens.add(token);
+    if (token) addBoundedSet(currentWatchCommentTokens, token, 16);
   }
 
   function resetWatchCommentsState() {
@@ -147,10 +145,11 @@ export function createCommentsAndScanner(ctx, rt) {
     );
   }
 
+  const isWatchNoLc = () => win.location?.pathname === '/watch' && !isCurrentLocationLinkedComment();
+
   function runDeferredCommentsPrefetch(vid, token, priority = null) {
     if (!config.enabled || !config.warpCommentsPrefetch || !vid || !token) return;
-    if (isCurrentLocationLinkedComment()) return;
-    if (vid === lastWatchCommentsVid) return;
+    if (isCurrentLocationLinkedComment() || vid === lastWatchCommentsVid) return;
     if (isCommentTokenKnown(token)) {
       lastWatchCommentsVid = vid;
       pendingWatchComments = null;
@@ -166,8 +165,7 @@ export function createCommentsAndScanner(ctx, rt) {
     scheduledWatchCommentsKey = schedKey;
     const fire = () => {
       if (scheduledWatchCommentsKey === schedKey) scheduledWatchCommentsKey = null;
-      if (!config.enabled || !config.warpCommentsPrefetch) return;
-      if (win.location?.pathname !== '/watch' || isCurrentLocationLinkedComment()) return;
+      if (!config.enabled || !config.warpCommentsPrefetch || !isWatchNoLc()) return;
       if (extractCurrentVideoId(win.location?.href) !== vid) return;
       if (currentWatchCommentTokens.has(token)) {
         lastWatchCommentsVid = vid;
@@ -179,16 +177,11 @@ export function createCommentsAndScanner(ctx, rt) {
         pendingWatchComments = { vid, token, awaitingPlay: false, priority };
       }
     };
-    if (typeof natives.requestIdleCallback === 'function') {
-      natives.requestIdleCallback(fire, { timeout: 1000 });
-    } else {
-      natives.setTimeout.call(win, fire, 200);
-    }
+    scheduleIdle(natives, fire, 1000, 200, win);
   }
 
   function handleInitialCommentsToken(token) {
-    if (!config.enabled || !config.warpCommentsPrefetch || !token) return;
-    if (win.location?.pathname !== '/watch' || isCurrentLocationLinkedComment()) return;
+    if (!config.enabled || !config.warpCommentsPrefetch || !token || !isWatchNoLc()) return;
     const vid = extractCurrentVideoId(win.location?.href);
     if (!vid || vid === lastWatchCommentsVid) return;
     if (isCommentTokenKnown(token)) {
@@ -216,13 +209,7 @@ export function createCommentsAndScanner(ctx, rt) {
   function flushPendingWatchComments() {
     if (!pendingWatchComments) return;
     const { vid, token, priority } = pendingWatchComments;
-    if (
-      !config.enabled ||
-      !config.warpCommentsPrefetch ||
-      win.location?.pathname !== '/watch' ||
-      isCurrentLocationLinkedComment() ||
-      extractCurrentVideoId(win.location?.href) !== vid
-    ) {
+    if (!config.enabled || !config.warpCommentsPrefetch || !isWatchNoLc() || extractCurrentVideoId(win.location?.href) !== vid) {
       pendingWatchComments = null;
       return;
     }
@@ -234,8 +221,7 @@ export function createCommentsAndScanner(ctx, rt) {
   }
 
   function tryPrefetchWatchCommentsFromData(dataObj) {
-    if (!config.enabled || !config.warpCommentsPrefetch || !dataObj || typeof dataObj !== 'object') return;
-    if (win.location?.pathname !== '/watch' || isCurrentLocationLinkedComment()) return;
+    if (!config.enabled || !config.warpCommentsPrefetch || !isObj(dataObj) || !isWatchNoLc()) return;
     const vid = extractCurrentVideoId(win.location?.href);
     if (!vid || vid === lastWatchCommentsVid) return;
     const token = extractCommentsTokenFromData(dataObj);
@@ -356,7 +342,6 @@ export function createCommentsAndScanner(ctx, rt) {
 
     return {
       gvOrigins,
-      getCommentsToken: () => commentsToken,
       isDone: allComplete,
       feed(chunk) {
         if (!chunk || !chunk.byteLength) return;
@@ -444,32 +429,21 @@ export function createCommentsAndScanner(ctx, rt) {
         wantComments ? canComment : false,
         maxScan
       );
-      if (scanner.isDone()) {
+      const shouldStop = () => !config.enabled || rt.wGen !== startWatchGen || scanner.isDone();
+      if (shouldStop()) {
         cancelReader(reader);
         return;
       }
       (async () => {
         try {
           while (true) {
-            if (!config.enabled || rt.wGen !== startWatchGen || scanner.isDone()) {
-              cancelReader(reader);
-              return;
-            }
             const { value, done } = await reader.read();
             if (done) break;
-            if (!config.enabled || rt.wGen !== startWatchGen || scanner.isDone()) {
-              cancelReader(reader);
-              return;
-            }
+            if (shouldStop()) { cancelReader(reader); return; }
             if (value) scanner.feed(value);
-            if (scanner.isDone()) {
-              cancelReader(reader);
-              return;
-            }
+            if (shouldStop()) { cancelReader(reader); return; }
           }
-          if (config.enabled && rt.wGen === startWatchGen) {
-            scanner.finish();
-          }
+          if (config.enabled && rt.wGen === startWatchGen) scanner.finish();
         } catch {
           // Ignore clone read failures
         }

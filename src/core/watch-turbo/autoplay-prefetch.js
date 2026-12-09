@@ -1,54 +1,32 @@
-import { extractCurrentVideoId, onSharedEvent } from '../dom-helpers.js';
+import { extractCurrentVideoId, isEditableTarget, isFn, onSharedEvent } from '../dom-helpers.js';
 import { extractWatchTargetFromAnchor } from './extractors.js';
-
-function isEditableTarget(el) {
-  if (!el || typeof el !== 'object') return false;
-  const tag = el.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (el.isContentEditable) return true;
-  return Boolean(typeof el.closest === 'function' && el.closest('[contenteditable="true"]'));
-}
 
 const AUTOPLAY_PREFETCH_LEAD_SECS = 18;
 const AUTOPLAY_MIN_DURATION_SECS = 15;
 const AUTOPLAY_CHECK_INTERVAL_MS = 2000;
 
 function findNextPlaylistAnchor(doc) {
-  if (!doc || typeof doc.querySelector !== 'function') return null;
-  const selected = doc.querySelector('ytd-playlist-panel-video-renderer[selected]');
-  if (!selected) return null;
-  let sibling = selected.nextElementSibling;
-  while (sibling) {
-    if (sibling.tagName === 'YTD-PLAYLIST-PANEL-VIDEO-RENDERER') {
-      const a = sibling.querySelector?.('a[href*="/watch?v="]');
-      if (a && a.href) return a;
+  for (let s = doc.querySelector?.('ytd-playlist-panel-video-renderer[selected]')?.nextElementSibling; s; s = s.nextElementSibling) {
+    if (s.tagName === 'YTD-PLAYLIST-PANEL-VIDEO-RENDERER') {
+      const a = s.querySelector?.('a[href*="/watch?v="]');
+      if (a?.href) return a;
     }
-    sibling = sibling.nextElementSibling;
   }
   return null;
 }
 
 export function findNextWatchTarget(win, doc) {
-  if (!doc || typeof doc.querySelector !== 'function') return null;
+  if (!isFn(doc?.querySelector)) return null;
   const origin = win?.location?.origin || 'https://www.youtube.com';
   const curVid = extractCurrentVideoId(win?.location?.href);
-  const hasList = Boolean(win?.location?.search && win.location.search.includes('list='));
-
-  const candidates = [];
-  if (hasList) {
-    const plAnchor = findNextPlaylistAnchor(doc);
-    if (plAnchor) candidates.push(plAnchor);
-  }
-  const endscreen = doc.querySelector('.ytp-autonav-endscreen-link-container[href*="/watch?v="]');
-  if (endscreen) candidates.push(endscreen);
-  const nextBtn = doc.querySelector('.ytp-next-button[href*="/watch?v="]');
-  if (nextBtn) candidates.push(nextBtn);
-
+  const candidates = [
+    win?.location?.search?.includes('list=') ? findNextPlaylistAnchor(doc) : null,
+    doc.querySelector('.ytp-autonav-endscreen-link-container[href*="/watch?v="]'),
+    doc.querySelector('.ytp-next-button[href*="/watch?v="]'),
+  ];
   for (let i = 0; i < candidates.length; i++) {
-    const target = extractWatchTargetFromAnchor(candidates[i], origin);
-    if (target && target.videoId && target.videoId !== curVid) {
-      return target;
-    }
+    const target = candidates[i] && extractWatchTargetFromAnchor(candidates[i], origin);
+    if (target?.videoId && target.videoId !== curVid) return target;
   }
   return null;
 }
