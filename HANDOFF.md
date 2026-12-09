@@ -2,16 +2,18 @@
 
 ## Done
 - **Zero-compromise performance sweep — Phase 1 (`1aec578`..`0db36a7`) + Phase 2 (`9be9000`..`b4f792a`)**:
-  - **Bundle, minifier & popup (`9be9000`, `5de2ede`)**: Scope-aware 1-char local/param mangling (braced & braceless `for`/`for await`), `function`-decl newline drop, safe `true`/`false` -> `!0`/`!1`; `content.css` `exclude_matches` for `embed`/`redirect`/`signin`/`logout` (preserving `live_chat*`); lazy popup Advanced tab DOM (**207 -> 56 sync nodes, -72.9%**).
-  - **Runtime, Gecko DOM, CSS & SW (`ef70d49`, `5de2ede`)**: Eliminated Gecko live `nsContentList` in `telemetry-collector`, `live-chat`, `memory-reclaimer`; debounced `telemetry-store` `storage.local.set` (**-90% writes**) + `onSuspend` flush; 200ms wheel memoization in `polymer-optimizer`; single-pass `dom-recovery` popup MO (**-50% queries, -28.9% warm**); narrowed `yt-interaction > :is(.fill, .stroke)` in `content.css`.
-  - **Load, split-watch & streaming (`1faa3d1`, `5de2ede`, `b4f792a`)**: Live split-watch `/next` priority `'low'` -> `'auto'`; single-buffer split-watch framing (**-57.6% cold, -37.9% warm, -62.5% warm ArrayBuffer allocs**); SIMD `Uint8Array.prototype.indexOf` byte scanner in `stream-scanner` (**-57.6% cold**, zero `TextDecoder` allocs); raw `Uint8Array` Shorts prefetch/serve (**-12.1% warm mean**); skipped redundant `history-cache` stream teeing; deferred non-critical `document_start` hooks in `bootstrap` & `interactions`.
-  - All modified `src/`, `extension/`, and `scripts/` files remain `< 800` lines (max: `scripts/build/js-minifier.mjs` 793, `src/core/watch-turbo/shorts-turbo.js` 792, `extension/background.js` 780).
+  - Scope-aware 1-char local/param minifier, lazy popup Advanced tab DOM (-72.9% sync nodes), `content.css` `exclude_matches`, Gecko `nsContentList` removal, debounced `telemetry-store`, 200ms wheel memoization, single-pass `dom-recovery` MO, single-buffer split-watch framing, SIMD `Uint8Array.indexOf` byte scanner, raw `Uint8Array` Shorts prefetch, deferred `document_start` hooks.
+- **Phase 3 root-cause bottleneck sweep (`095258b`..`0b57c34`)**:
+  - **Network, streaming & SW (`c68a2e1`)**: Warm `rt.homeRec` no longer stalls `/browse` continuations on opaque `Request.clone().arrayBuffer()` + `JSON.parse` (**25.1× warm / 15.2× cold**); narrowed `history-cache` `res.clone()` to high-value back-button routes and skipped duplicate `FEwhat_to_watch` clone; length-indexed `recentPatchedJsons` + 128 KB skip + internal `ctx.nativeTextEncode` bypass (**1.22× warm non-player, 2.85× cold 256 KB**); 45s `captureHeaders` throttle for logged-out sessions; byte-level `prefetchGetWatch` fallback; debounced `background.js` `persistTabActivity` (1500ms + `onSuspend` flush).
+  - **Runtime DOM, CSS & Live Chat (`095258b`, `0243bc6`)**: Removed sync `querySelectorAll('*')` in `spa-heap-guard` click (**66.2× warm / 3.6× cold**) and `telemetry-collector` flush/`visibilitychange`/`pagehide`; 20s + height-change gate on `memory-reclaimer` scroll `scanImages` and deferred `visibilitychange` `purgeNow()`; deduplicated/split hot rightmost-key CSS `:is(...)` rules in `content.css`; batched `live-chat` img hints via `requestIdleCallback` (**6.93× warm / 2.22× cold** on 100-msg burst).
+  - **Startup, `ytcfg` & Popup (`c270413`, `0b57c34`)**: Cached DOM count in `bootstrap.js` `api.getStats()`; skipped redundant full-doc `querySelector` in `warmups.js` `isAssetAlreadyLoaded` during `ytcfg.set`; removed `cold-preload` head MO indirection & disconnected head MO on `doc.body`; cached/lazy `sessionStorage` in `font-defer.js`; optimistic popup hydration in `src/popup/lifecycle.js` guarded against in-flight toggle races.
+  - All modified `src/`, `extension/`, `scripts/` files `< 800` lines (max: `background.js` 796L, `js-minifier.mjs` 793L, `shorts-turbo.js` 792L, `memory-reclaimer.js` 784L).
 
 ## Current state
-- **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings (109 JS/MJS, 4 JSON).
-- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **271.8 KiB** (`278,287 B`, **-4.3% raw / -7.3% gzip**, `vm.Script` **-12.4% cold / -12.2% warm p50**); `dist/yt-hyperopt-firefox.xpi` **121.5 KiB (-6.0%)**; `dist/yt-hyperopt-chromium.zip` **121.4 KiB (-6.0%)**.
-- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **327/327 passing**, 0 failed.
+- **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings (112 JS/MJS, 4 JSON).
+- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **273.8 KiB** (`280,331 B`); `dist/yt-hyperopt-firefox.xpi` **122.4 KiB**; `dist/yt-hyperopt-chromium.zip` **122.3 KiB**.
+- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **345/345 passing**, 0 failed (18 new Phase 3 regression tests).
 - **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: **PASSED** (0 SW/popup/telemetry errors).
 
 ## Next
-- Reload/reinstall `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) in the browser and compare live `coldFcp`, `spaFinishP95`, `watchPlayP50`, and `peakDOM` via `node scripts/read-telemetry.mjs`.
+- Reload/reinstall `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) and verify live `coldFcpP50`, `coldLoadP50`, `spaFinishP95`, `watchPlayP50`, and `peakDOM` via `node scripts/read-telemetry.mjs`.
