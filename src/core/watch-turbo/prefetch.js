@@ -92,9 +92,17 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
           return null;
         }
-        const { text: bodyText, trimmedItems, commentsToken: trimmedToken } = trimWatchNextPayload(rawText, config);
-        const commentsToken = trimmedToken || extractCommentsContinuation(rawText);
-        if (trimmedItems > 0) stats.payloadItemsTrimmed += trimmedItems;
+        let bodyText = rawText;
+        let commentsToken = null;
+        if (!ctx.hasJsonParseHook) {
+          const trimRes = trimWatchNextPayload(rawText, config);
+          bodyText = trimRes.text;
+          commentsToken = trimRes.commentsToken || null;
+          if (trimRes.trimmedItems > 0) stats.payloadItemsTrimmed += trimRes.trimmedItems;
+        }
+        if (!commentsToken && config.warpCommentsPrefetch) {
+          commentsToken = extractCommentsContinuation(rawText);
+        }
         const rec = makeTextRecord(res, bodyText, 90_000, { commentsToken });
         setBounded(rt.nextC, key, rec, 6);
         stats.watchNextPrefetched += 1;
@@ -167,6 +175,8 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
   function prefetchGetWatch(target, { urgent = false, priority = null, lowPriority = false } = {}) {
     if (!config.enabled || !config.warpWatchPrefetch || !target) return false;
     if (target.videoId === extractCurrentVideoId(win.location?.href)) return false;
+    const specExp = rt.ytSpecGw?.get(target.videoId);
+    if (specExp && specExp > Date.now()) return false;
 
     const lookupKeys = getWatchLookupKeys(target);
     const key = lookupKeys[0];
@@ -206,6 +216,20 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       if (rt.gwF.size >= 2) {
         rt.abortHover(lookupKeys, { includeUrgent: false });
       }
+    }
+
+    if (urgent && rt.isAuthStale?.() && rt.nf && rt.ctx() && !win.navigator?.connection?.saveData) {
+      const authP = rt.refreshAuth?.({ force: true });
+      if (authP) {
+        const startGen = rt.wGen;
+        authP.then((ok) => {
+          if (ok && rt.wGen === startGen && !rt.navPending) {
+            prefetchGetWatch(target, { urgent, priority, lowPriority });
+          }
+        });
+        return true;
+      }
+      if (rt.isAuthExpired?.()) return false;
     }
 
     if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return false;
@@ -622,7 +646,9 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       baseCtx,
       cs === 'WATCH' || cs === 'SHORTS' || cs === 'CHANNEL',
       'BROWSE',
-      browseId === 'FEwhat_to_watch' && isStr(rawGraft) && (rawGraft.startsWith('/watch') || rawGraft.startsWith('/shorts/')),
+      browseId === 'FEwhat_to_watch' &&
+        isStr(rawGraft) &&
+        (rawGraft.startsWith('/watch') || rawGraft.startsWith('/shorts/') || rawGraft.startsWith('/live/')),
       '/'
     );
   }
@@ -639,7 +665,14 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     else if (!lowPriority && rt.actPf >= 3) {
       rt.abortHover(null, { includeUrgent: false, lowPriorityOnly: true });
     }
-    if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return;
+    let pendingAuth = null;
+    if (urgent && rt.isAuthStale?.()) {
+      if (!rt.nf || !rt.ctx() || win.navigator?.connection?.saveData) return;
+      pendingAuth = rt.refreshAuth?.({ force: true }) || null;
+      if (!pendingAuth && rt.isAuthExpired?.()) return;
+    } else if (!rt.canStart(lowPriority ? 2 : 3, urgent)) {
+      return;
+    }
 
     const key = getBrowseCacheKey(target.browseId, target.params);
     if (!key) return;
@@ -676,14 +709,24 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       ? { context, browseId: target.browseId, params: target.params }
       : { context, browseId: target.browseId };
     const effectiveTtl = ttlMs || (key === 'FEwhat_to_watch' ? 300_000 : 30_000);
+    const entry = { promise: null, claimed: false };
     rt.actPf += 1;
-    const p = rt.nf(rt.apiUrl('browse', rt.cap.browseUrl), {
-      method: 'POST',
-      credentials: 'include',
-      priority: lowPriority ? 'low' : 'high',
-      headers: rt.authHdr(),
-      body: JSON.stringify(bodyObj),
-    })
+    const fireBrowse = () =>
+      rt.nf(rt.apiUrl('browse', rt.cap.browseUrl), {
+        method: 'POST',
+        credentials: 'include',
+        priority: lowPriority ? 'low' : 'high',
+        headers: rt.authHdr(),
+        body: JSON.stringify(bodyObj),
+      });
+    const fetchPromise = pendingAuth
+      ? pendingAuth.then((ok) => {
+          if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) return null;
+          if (!ok && rt.isAuthExpired?.()) return null;
+          return fireBrowse();
+        })
+      : fireBrowse();
+    const p = fetchPromise
       .then(async (res) => {
         if (!res || res.status !== 200) {
           if (res && (res.status === 429 || res.status === 403)) {
@@ -691,16 +734,23 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
           }
           return null;
         }
+        if (entry.claimed && ctx.hasJsonParseHook) {
+          stats.browsePrefetched += 1;
+          return { rawRes: res };
+        }
         const rawText = await res.text();
-        if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) {
+        if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
           return null;
         }
-        const rec = makeTextRecord(res, trimBrowseOrSearchAndCount(rawText), effectiveTtl);
-        setBounded(rt.brC, key, rec, 4);
-        if (key === 'FEwhat_to_watch') {
-          rt.homeRec = rec;
-          rt.homeWarmedAt = Date.now();
-          rt.homeWarmedAuth = authKey;
+        const bodyText = ctx.hasJsonParseHook ? rawText : trimBrowseOrSearchAndCount(rawText);
+        const rec = makeTextRecord(res, bodyText, effectiveTtl);
+        if (!entry.claimed) {
+          setBounded(rt.brC, key, rec, 4);
+          if (key === 'FEwhat_to_watch') {
+            rt.homeRec = rec;
+            rt.homeWarmedAt = Date.now();
+            rt.homeWarmedAuth = authKey;
+          }
         }
         stats.browsePrefetched += 1;
         return rec;
@@ -708,11 +758,12 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
       .catch(() => null)
       .finally(() => {
         rt.actPf = Math.max(0, rt.actPf - 1);
-        if (rt.brF.get(key) === p) rt.brF.delete(key);
+        if (rt.brF.get(key) === entry) rt.brF.delete(key);
         rt.onSlotFreed?.();
       });
 
-    rt.brF.set(key, p);
+    entry.promise = p;
+    rt.brF.set(key, entry);
   }
 
   function prefetchSearch(query) {
@@ -741,7 +792,8 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) {
           return null;
         }
-        const rec = makeTextRecord(res, trimBrowseOrSearchAndCount(rawText), 8_000);
+        const bodyText = ctx.hasJsonParseHook ? rawText : trimBrowseOrSearchAndCount(rawText);
+        const rec = makeTextRecord(res, bodyText, 8_000);
         setBounded(rt.srC, sKey, rec, 4);
         stats.browsePrefetched += 1;
         return rec;

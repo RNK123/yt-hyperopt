@@ -500,7 +500,7 @@ export function installMemoryReclaimer(ctx) {
   onSharedEvent(win, 'yt-navigate-start', () => {
     if (config.enabled) pauseReclaim(1500);
   }, { passive: true });
-  onSharedEvent(win, 'yt-navigate-finish', restoreVisibleOffloaded, { passive: true });
+  onSharedEvent(win, 'yt-navigate-finish', () => restoreVisibleOffloaded(false), { passive: true });
   attachFullscreenListeners(
     doc,
     config,

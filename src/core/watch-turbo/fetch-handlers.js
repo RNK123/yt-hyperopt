@@ -1,5 +1,5 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { callFetch, extractCurrentVideoId, getApiEndpoint, isFn, isObj, isStr, makeAbortError, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
+import { callFetch, extractCurrentVideoId, getApiEndpoint, isFn, isObj, isStr, makeAbortError, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { getBrowseCacheKey } from './constants.js';
 import { extractCommentsContinuation } from './extractors.js';
 import {
@@ -208,6 +208,9 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
 
     const hintT = opts?.hintStartTimeSecs || null;
     const isSpeculative = Boolean(opts?.isSpeculative);
+    if (isSpeculative && target.videoId && rt.ytSpecGw) {
+      setBounded(rt.ytSpecGw, target.videoId, Date.now() + 30_000, 12);
+    }
 
     const hitKey = findMatchingWatchKey(rt.gwC, target, hintT, true);
     if (hitKey) {
@@ -361,15 +364,28 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     }
 
     if (rt.brF.has(browseId)) {
-      const p = rt.brF.get(browseId);
+      const flight = rt.brF.get(browseId);
       rt.brF.delete(browseId);
+      const p = isFn(flight?.then) ? flight : flight?.promise;
+      if (flight && !isFn(flight.then)) flight.claimed = true;
+      if (!p) {
+        return histKey
+          ? baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey))
+          : baseFetch.apply(thisArg, args);
+      }
       return p.then((rec) => {
-        if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+        if (reqSignal?.aborted) {
+          rec?.rawRes?.body?.cancel?.().catch?.(() => {});
+          return baseFetch.apply(thisArg, args);
+        }
         if (rec) {
           rt.brC.delete(browseId);
           if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
           rt.navB = null;
           stats.browseHits += 1;
+          if (rec.rawRes) {
+            return hist.tap(rec.rawRes, histKey);
+          }
           if (histKey) hist.recText(histKey, rec);
           return makeJsonResponse(win, rec);
         }

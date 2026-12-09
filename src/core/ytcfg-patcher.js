@@ -264,10 +264,10 @@ export function installYtcfgPatcher(ctx) {
         web_thumbnail_to_watch_transition: false,
         web_thumbnail_to_watch_transition_continuous: false,
         web_delay_scroll_to_top_during_transition: false,
-        // Avoid inline-preview / PrefetchCoordinator storms that fight watch-turbo & contend with Firefox MSE decoders
+        // Keep YouTube's native PrefetchCoordinator responsive while capping concurrency to avoid MSE contention
         prefetch_coordinator_max_inflight_requests: config.warpWatchPrefetch ? 3 : 2,
-        web_imp_prefetch_hover_delay_ms: config.warpWatchPrefetch ? 800 : 30,
-        web_imp_prefetch_pointer_intent_settle_delay_ms: config.warpWatchPrefetch ? 600 : 30,
+        web_imp_prefetch_hover_delay_ms: 30,
+        web_imp_prefetch_pointer_intent_settle_delay_ms: 30,
         web_imp_prefetch_pointer_intent_scroll_cooldown_ms: 250,
         web_prefetch_preload_video: false,
         web_shorts_prefetch_service_enabled: true,

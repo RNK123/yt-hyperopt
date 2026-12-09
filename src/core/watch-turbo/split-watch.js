@@ -27,6 +27,25 @@ function splitWatchIsJsonObjectText(txt) {
   return txt.trimStart().charCodeAt(0) === 123; // '{'
 }
 
+function splitWatchIsJsonObjectBytes(bytes) {
+  if (!bytes || bytes.byteLength < 2) return false;
+  const lim = bytes.byteLength < 64 ? bytes.byteLength : 64;
+  for (let i = 0; i < lim; i++) {
+    const b = bytes[i];
+    if (b === 32 || b === 9 || b === 10 || b === 13) continue;
+    return b === 123; // '{'
+  }
+  return false;
+}
+
+let cachedNextPrefixBytes = null;
+let cachedNextSuffixBytes = null;
+function getSplitNextFramingBytes(encoder) {
+  if (!cachedNextPrefixBytes) cachedNextPrefixBytes = encoder.encode(SPLIT_NEXT_PREFIX);
+  if (!cachedNextSuffixBytes) cachedNextSuffixBytes = encoder.encode(SPLIT_NEXT_SUFFIX);
+  return { prefix: cachedNextPrefixBytes, suffix: cachedNextSuffixBytes };
+}
+
 function extractCleanSplitHeaders(input, init, rt) {
   const out = {};
   const accept = (k, v) => {
@@ -87,8 +106,17 @@ function splitWatchBuildChunk1(encoder, playerText) {
   return encoder.encode(`${SPLIT_PLAYER_PREFIX}${playerText}${SPLIT_PLAYER_SUFFIX}`);
 }
 
-function splitWatchBuildChunk2(encoder, nextText) {
-  return encoder.encode(`${SPLIT_NEXT_PREFIX}${nextText}${SPLIT_NEXT_SUFFIX}`);
+function splitWatchBuildChunk2(encoder, nextRes) {
+  if (nextRes && nextRes.bodyBytes) {
+    const { prefix, suffix } = getSplitNextFramingBytes(encoder);
+    const out = new Uint8Array(prefix.byteLength + nextRes.bodyBytes.byteLength + suffix.byteLength);
+    out.set(prefix, 0);
+    out.set(nextRes.bodyBytes, prefix.byteLength);
+    out.set(suffix, prefix.byteLength + nextRes.bodyBytes.byteLength);
+    return out;
+  }
+  const text = isStr(nextRes) ? nextRes : nextRes?.bodyText || '';
+  return encoder.encode(`${SPLIT_NEXT_PREFIX}${text}${SPLIT_NEXT_SUFFIX}`);
 }
 
 function splitWatchBuildStreamResponse(
@@ -148,7 +176,9 @@ function splitWatchBuildStreamResponse(
         .then((nextRes) => {
           detachAbort();
           if (cancelled || reqSignal?.aborted) return;
-          if (!nextRes || !splitWatchIsJsonObjectText(nextRes.bodyText)) {
+          const hasNextBytes = Boolean(nextRes && splitWatchIsJsonObjectBytes(nextRes.bodyBytes));
+          const hasNextText = Boolean(nextRes && splitWatchIsJsonObjectText(nextRes.bodyText));
+          if (!hasNextBytes && !hasNextText) {
             try {
               ctrl.error(new Error('Split watch next failed'));
             } catch {
@@ -169,7 +199,14 @@ function splitWatchBuildStreamResponse(
             }
           }
           try {
-            ctrl.enqueue(splitWatchBuildChunk2(encoder, nextRes.bodyText));
+            if (hasNextBytes) {
+              const { prefix, suffix } = getSplitNextFramingBytes(encoder);
+              ctrl.enqueue(prefix);
+              ctrl.enqueue(nextRes.bodyBytes);
+              ctrl.enqueue(suffix);
+            } else {
+              ctrl.enqueue(splitWatchBuildChunk2(encoder, nextRes.bodyText));
+            }
             ctrl.close();
           } catch {
             // Ignore already-closed/errored stream
@@ -217,6 +254,20 @@ function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyS
         }
         return null;
       }
+      if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
+        return null;
+      }
+      const needStringTrim = Boolean(config.trimWatchPayload && !(isClaimedFn() && ctx.hasJsonParseHook));
+      const needCommentsScan = Boolean(config.warpCommentsPrefetch);
+      if (!needStringTrim && !needCommentsScan && isFn(res.arrayBuffer)) {
+        const buf = await res.arrayBuffer();
+        const bodyBytes = new Uint8Array(buf);
+        if (!splitWatchIsJsonObjectBytes(bodyBytes)) return null;
+        if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
+          return null;
+        }
+        return { bodyText: null, bodyBytes, commentsToken: null };
+      }
       const rawNextText = await res.text();
       if (!splitWatchIsJsonObjectText(rawNextText)) return null;
       if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
@@ -224,7 +275,7 @@ function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyS
       }
       let bodyText = rawNextText;
       let commentsToken = null;
-      if (config.trimWatchPayload && !(isClaimedFn() && ctx.hasJsonParseHook)) {
+      if (needStringTrim) {
         const trimRes = trimWatchNextPayload(rawNextText, config);
         bodyText = trimRes.text;
         if (trimRes.commentsToken) commentsToken = trimRes.commentsToken;
@@ -232,10 +283,10 @@ function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyS
           stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimRes.trimmedItems;
         }
       }
-      if (!commentsToken && config.warpCommentsPrefetch) {
+      if (!commentsToken && needCommentsScan) {
         commentsToken = extractCommentsContinuation(rawNextText);
       }
-      return { bodyText, commentsToken };
+      return { bodyText, bodyBytes: null, commentsToken };
     })
     .catch(() => null);
 }
@@ -311,8 +362,20 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       return null;
     });
 
-  const fetchNext = (prio) =>
-    splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyStr, prio, signal, startGen, () => entry.claimed);
+  const fetchNext = (prio, freshHeaders = false) =>
+    splitWatchFetchNext(
+      ctx,
+      rt,
+      config,
+      stats,
+      nextUrl,
+      freshHeaders ? rt.authHdr() : headers,
+      nextBodyStr,
+      prio,
+      signal,
+      startGen,
+      () => entry.claimed
+    );
 
   const nextPromise = fetchNext(nextPriority).then((res) => {
     if (res) {
@@ -324,7 +387,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
 
   splitState.playerPromise = playerPromise;
   splitState.nextPromise = nextPromise;
-  splitState.retryNextFn = () => fetchNext('high');
+  splitState.retryNextFn = () => fetchNext('high', true);
 
   const combinedPromise = Promise.all([playerPromise, nextPromise])
     .then(([pText, nRes]) => {
@@ -340,7 +403,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         const encoder = rt.enc();
         if (encoder) {
           const c1 = splitWatchBuildChunk1(encoder, pText);
-          const c2 = splitWatchBuildChunk2(encoder, nRes.bodyText);
+          const c2 = splitWatchBuildChunk2(encoder, nRes);
           const totalLen = c1.byteLength + c2.byteLength;
           if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
             const bytes = new Uint8Array(totalLen);

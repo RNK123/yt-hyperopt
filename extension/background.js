@@ -22,7 +22,7 @@ try {
 
   /* @ytho-strip-start */
   function createFallbackConfigApi() {
-    const CURRENT_CONFIG_VERSION = 12;
+    const CURRENT_CONFIG_VERSION = 13;
     const DEFAULT_CONFIG = Object.freeze({
       configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
       disableLottieAnimations: true, timerScheduler: true, coalesceVisibleTimeouts: false,
@@ -33,7 +33,7 @@ try {
       autoDiscardMinutes: 20, cdnPreconnect: true, apiResponseCache: false, speculativePrefetch: false,
       disableRipples: true, disableHeavyTransitions: true, fastFullscreen: true, warpWatchPrefetch: true,
       warpBrowsePrefetch: true, fastPointerNavigation: false, warpCommentsPrefetch: false, warpImagePrewarm: false,
-      warpHydrationBoost: false, boostIdleCallbacks: false, instantWatchPaint: true, trimWatchPayload: true,
+      warpHydrationBoost: true, boostIdleCallbacks: false, instantWatchPaint: true, trimWatchPayload: true,
       cleanMenus: true, maxInitialSidebarItems: 12, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
       flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 1200,
@@ -83,7 +83,9 @@ try {
         next.apiResponseCache = false;
         next.fastPointerNavigation = false;
         next.warpCommentsPrefetch = false;
-        next.warpHydrationBoost = false;
+      }
+      if (ver === 12 && next.warpHydrationBoost === false) {
+        next.warpHydrationBoost = true;
       }
       next.configVersion = CURRENT_CONFIG_VERSION;
       return sanitizeConfig(next);

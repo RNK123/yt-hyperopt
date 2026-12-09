@@ -28,14 +28,15 @@ function isSeedlessShortsHref(href, origin) {
 }
 
 function closestAnchor(target) {
-  if (!target || !isFn(target.closest)) return null;
-  const direct = target.closest('a[href]');
+  const el = target && target.nodeType === 3 ? target.parentElement : target;
+  if (!el || !isFn(el.closest)) return null;
+  const direct = el.closest('a[href]');
   if (direct) return direct;
-  const preview = target.closest('ytd-video-preview');
+  const preview = el.closest('ytd-video-preview');
   if (preview && isFn(preview.querySelector)) {
     return preview.querySelector('a#media-container-link[href]') || preview.querySelector('a[href]');
   }
-  const logoHost = target.closest('ytd-topbar-logo-renderer');
+  const logoHost = el.closest('ytd-topbar-logo-renderer');
   if (logoHost && isFn(logoHost.querySelector)) {
     return logoHost.querySelector('a#logo[href], a[href="/"]');
   }
@@ -118,7 +119,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
       if (!target || target.tagName !== 'VIDEO') return;
       if (target.closest?.('#inline-preview-player')) return;
       const p = win.location?.pathname || '';
-      if (p === '/watch') {
+      if (p === '/watch' || p.startsWith('/live/')) {
         boost.markNavPlaying?.();
         com.onPlay();
         rt.onVideoPlaying?.();
@@ -191,7 +192,8 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
     onSharedEvent(win, 'yt-page-data-updated', (ev) => {
       if (config.enabled) armStationaryHoverGuard();
       handlePageDataEvent(ev);
-      if (win.location?.pathname === '/watch') {
+      const p = win.location?.pathname || '';
+      if (p === '/watch' || p.startsWith('/live/')) {
         const activeVideo = doc?.querySelector?.('#movie_player video');
         if (activeVideo && activeVideo.readyState >= 3 && !activeVideo.paused) {
           rt.onVideoPlaying?.();

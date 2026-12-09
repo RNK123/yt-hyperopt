@@ -175,6 +175,7 @@ export function installWatchTurbo(ctx) {
   const nextInFlight = new Map();
   const getWatchCache = new Map();
   const getWatchInFlight = new Map();
+  const ytSpecGetWatch = new Map();
   const shortsCache = new Map();
   const shortsInFlight = new Map();
   const shortsPlayerCache = new Map();
@@ -207,6 +208,7 @@ export function installWatchTurbo(ctx) {
     nextF: nextInFlight,
     gwC: getWatchCache,
     gwF: getWatchInFlight,
+    ytSpecGw: ytSpecGetWatch,
     shC: shortsCache,
     shF: shortsInFlight,
     shPC: shortsPlayerCache,
@@ -248,6 +250,10 @@ export function installWatchTurbo(ctx) {
     authKey: getAuthKey,
     canPf: canPrefetch,
     canStart: canStartPrefetch,
+    refreshAuth: refreshSapisidAuth,
+    isAuthExpired,
+    isAuthStale,
+    isLoggedIn,
     abortHover: abortUnclaimedGetWatchStreams,
     isStream: isStreamingWatchEnabled,
     isVideoLoading: boost.isVideoLoading,
@@ -432,6 +438,18 @@ export function installWatchTurbo(ctx) {
     boost.boost(ms);
   }
 
+  function getAuthAgeMs() {
+    return Date.now() - Math.max(lastHeaderCaptureAt, authGeneratedAt);
+  }
+
+  function isAuthStale() {
+    return isLoggedIn() && (!captured.hasAuth || getAuthAgeMs() > 180_000);
+  }
+
+  function isAuthExpired() {
+    return isLoggedIn() && (!captured.hasAuth || getAuthAgeMs() > 300_000);
+  }
+
   function canPrefetch(urgent = false) {
     if (!urgent && Date.now() < rt.seekUntil) return false;
     if (!getContext()) return false;
@@ -440,10 +458,10 @@ export function installWatchTurbo(ctx) {
         refreshSapisidAuth();
         return false;
       }
-      const authAge = Date.now() - Math.max(lastHeaderCaptureAt, authGeneratedAt);
+      const authAge = getAuthAgeMs();
       if (authAge > 180_000) {
         refreshSapisidAuth({ force: true });
-        if (!urgent && authAge > 600_000) return false;
+        if (authAge > 300_000) return false;
       }
     }
     return true;
@@ -456,19 +474,20 @@ export function installWatchTurbo(ctx) {
     return true;
   }
 
-  let sapisidRefreshInFlight = false;
+  let sapisidRefreshPromise = null;
   function refreshSapisidAuth({ force = false } = {}) {
-    if (sapisidRefreshInFlight || !isLoggedIn()) return;
-    if (!force && captured.hasAuth) return;
+    if (!isLoggedIn()) return null;
+    if (!force && captured.hasAuth) return null;
+    if (sapisidRefreshPromise) return sapisidRefreshPromise;
     const subtle = win.crypto?.subtle || globalThis.crypto?.subtle;
-    if (!subtle || !isFn(subtle.digest)) return;
+    if (!subtle || !isFn(subtle.digest)) return null;
     let cookieStr = '';
     try {
       cookieStr = isStr(doc?.cookie) ? doc.cookie : '';
     } catch {
-      return;
+      return null;
     }
-    if (!cookieStr) return;
+    if (!cookieStr) return null;
     const readCookie = (name) => {
       const m = cookieStr.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
       return m ? m[1] : null;
@@ -482,14 +501,13 @@ export function installWatchTurbo(ctx) {
       const val = readCookie(cname);
       if (val) entries.push([scheme, val]);
     }
-    if (entries.length === 0) return;
+    if (entries.length === 0) return null;
     const encoder = getTextEncoder();
-    if (!encoder) return;
-    sapisidRefreshInFlight = true;
+    if (!encoder) return null;
     const origin = win.location?.origin || 'https://www.youtube.com';
     const sec = Math.floor(Date.now() / 1000);
     const startCaptureAt = lastHeaderCaptureAt;
-    Promise.all(
+    const p = Promise.all(
       entries.map(([scheme, val]) =>
         Promise.resolve(subtle.digest('SHA-1', encoder.encode(`${sec} ${val} ${origin}`))).then((buf) => {
           if (!buf) return null;
@@ -503,9 +521,9 @@ export function installWatchTurbo(ctx) {
       )
     )
       .then((parts) => {
-        if (lastHeaderCaptureAt > startCaptureAt) return;
+        if (lastHeaderCaptureAt > startCaptureAt) return true;
         const headerVal = parts.filter(Boolean).join(' ');
-        if (!headerVal) return;
+        if (!headerVal) return false;
         const out = captured.headers || {};
         out.authorization = headerVal;
         out['x-origin'] = origin;
@@ -513,11 +531,14 @@ export function installWatchTurbo(ctx) {
         captured.hasAuth = true;
         authGeneratedAt = Date.now();
         com?.flushIfReady?.();
+        return true;
       })
-      .catch(() => {})
+      .catch(() => false)
       .finally(() => {
-        sapisidRefreshInFlight = false;
+        if (sapisidRefreshPromise === p) sapisidRefreshPromise = null;
       });
+    sapisidRefreshPromise = p;
+    return p;
   }
 
   function capturePoToken(sid) {
@@ -581,7 +602,7 @@ export function installWatchTurbo(ctx) {
     rt.wGen += 1;
     cancelUnclaimedGetWatchStreams();
     for (const m of [
-      getWatchCache, nextCache, nextInFlight, shortsCache, shortsInFlight,
+      getWatchCache, ytSpecGetWatch, nextCache, nextInFlight, shortsCache, shortsInFlight,
       shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
     ]) m.clear();
     shorts?.resetSequence?.();
@@ -616,6 +637,9 @@ export function installWatchTurbo(ctx) {
       for (const [k, rec] of m.entries()) {
         if (!rec || rec.expiresAt <= now) m.delete(k);
       }
+    }
+    for (const [k, exp] of ytSpecGetWatch.entries()) {
+      if (!exp || exp <= now) ytSpecGetWatch.delete(k);
     }
     if (prewarmedUrls.size > 32) prewarmedUrls.clear();
   }
@@ -678,8 +702,9 @@ export function installWatchTurbo(ctx) {
       : null;
     const isWatchDest =
       destUrl.includes('/watch') ||
+      destUrl.includes('/live/') ||
       Boolean(rt.navW) ||
-      (!destUrl && !rt.navB && !rt.navS && win.location?.pathname === '/watch');
+      (!destUrl && !rt.navB && !rt.navS && (win.location?.pathname === '/watch' || win.location?.pathname?.startsWith('/live/')));
     const isShortsDest =
       destUrl.includes('/shorts/') || destUrl === '/shorts' || Boolean(rt.navS);
     shorts.onShortsNavStart(isShortsDest);
@@ -708,9 +733,10 @@ export function installWatchTurbo(ctx) {
     rt.navB = null;
     rt.navS = null;
     interactions?.armGuard();
-    refreshSapisidAuth({ force: Date.now() - Math.max(lastHeaderCaptureAt, authGeneratedAt) > 180_000 });
+    refreshSapisidAuth({ force: getAuthAgeMs() > 180_000 });
+    abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
     const curPath = win.location?.pathname || '';
-    if (curPath === '/watch') {
+    if (curPath === '/watch' || curPath.startsWith('/live/')) {
       boost.boost(2500);
       hist.invFeed();
       const navResp = ev?.detail?.response;

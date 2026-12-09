@@ -5,7 +5,7 @@ const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
 
 /* @ytho-strip-start */
 const FALLBACK_DEFAULT_CONFIG = Object.freeze({
-  configVersion: 12, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
+  configVersion: 13, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
   timerScheduler: true, coalesceVisibleTimeouts: false, backgroundIntervalFloorMs: 1000, resizeLoopGuard: true,
   cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 900,
   pruneLiveChat: true, maxLiveChatMessages: 120, silenceTelemetry: true, smartSpaHeapReset: true,
@@ -13,7 +13,7 @@ const FALLBACK_DEFAULT_CONFIG = Object.freeze({
   codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,
   apiResponseCache: false, speculativePrefetch: false, disableRipples: true, disableHeavyTransitions: true,
   fastFullscreen: true, warpWatchPrefetch: true, warpBrowsePrefetch: true, fastPointerNavigation: false,
-  warpCommentsPrefetch: false, warpImagePrewarm: false, warpHydrationBoost: false, boostIdleCallbacks: false,
+  warpCommentsPrefetch: false, warpImagePrewarm: false, warpHydrationBoost: true, boostIdleCallbacks: false,
   instantWatchPaint: true, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 12,
   proactiveAdShield: true, sponsorBlock: true,
   sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
