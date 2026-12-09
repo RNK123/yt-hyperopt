@@ -9,6 +9,7 @@ import { createGoogleFontDeferrer } from '../src/core/page-load-accelerator/font
 import { installYtcfgPatcher } from '../src/core/ytcfg-patcher.js';
 import { installShieldIframeGuard } from '../src/core/player-shield/iframe-guard.js';
 import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
+import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
 
 test('cold-preload: derives m=late,app and spf.js/network.js on /watch, skips duplicate on Home', async () => {
   const appended = [];
@@ -322,4 +323,19 @@ test('telemetry-collector: captures coldLoadFcpMs and coldLoadToFinishMs', () =>
   assert.equal(summary.coldLoadFcpMs, 310);
   assert.equal(summary.coldLoadToFinishMs, 420);
   tel.destroy();
+});
+
+test('idle-scheduler: isVideoLoading() is true on cold /watch and /shorts/ while loading, false after markNavPlaying()', () => {
+  for (const pathname of ['/watch', '/shorts/abc12345678']) {
+    const boost = createIdleSchedulerBoost({
+      win: { location: { pathname } },
+      doc: { readyState: 'loading', querySelector: () => null },
+      config: { ...DEFAULT_CONFIG },
+      stats: createStats(),
+      natives: { setTimeout, clearTimeout, requestIdleCallback: () => 1 },
+    });
+    assert.equal(boost.isVideoLoading(), true, `${pathname} should be loading initially`);
+    boost.markNavPlaying();
+    assert.equal(boost.isVideoLoading(), false, `${pathname} should be ready after markNavPlaying()`);
+  }
 });

@@ -271,7 +271,7 @@ export function installSponsorBlock(ctx) {
       scheduledSegUUID = null;
       if (!config.enabled || !config.sponsorBlock || video !== attachedVideo || video.paused) return;
       if (isAdShowing()) return;
-      const active = findNextActive(video.currentTime);
+      const active = findActiveSegment(activeSegments, video.currentTime, userUnskipped, autoSkippedUUIDs);
       if (active) {
         skipSegment(active, video);
         const postTime = video.currentTime;
@@ -440,10 +440,7 @@ export function installSponsorBlock(ctx) {
       const done = () => {
         if (settled) return;
         settled = true;
-        if (timer !== null) {
-          natives.clearTimeout(timer);
-          timer = null;
-        }
+        timer = clearTimer(natives, timer);
         doc.removeEventListener?.('DOMContentLoaded', done);
         resolve();
       };

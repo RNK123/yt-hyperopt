@@ -120,3 +120,59 @@ test('sponsorblock defers cold lookup until DOMContentLoaded while firing hover 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(fetchCount, 2);
 });
+
+test('sponsorblock precisionTimer skips active segment without ReferenceError when not ad-showing', async () => {
+  const listeners = new Map();
+  const player = {
+    isConnected: true,
+    classList: { contains: () => false },
+    appendChild: () => {},
+  };
+  const video = {
+    currentTime: 9.95,
+    duration: 120,
+    paused: false,
+    playbackRate: 1,
+    addEventListener: (t, fn) => listeners.set(t, fn),
+    removeEventListener: () => {},
+  };
+  const doc = {
+    getElementById: () => null,
+    querySelector: (sel) => {
+      if (sel === '#movie_player') return player;
+      if (sel === '#movie_player video.html5-main-video') return video;
+      return null;
+    },
+    createElement: () => ({ style: {}, appendChild() {}, addEventListener() {} }),
+  };
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=precSkip01', pathname: '/watch' },
+    crypto: globalThis.crypto,
+    addEventListener: () => {},
+  };
+  const stats = createStats();
+  installSponsorBlock({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats,
+    natives: {
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => [{
+          videoID: 'precSkip01',
+          segments: [{ UUID: 'u-prec', category: 'sponsor', actionType: 'skip', segment: [10, 20] }],
+        }],
+      }),
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 15));
+  video.currentTime = 10.1;
+  await new Promise((r) => setTimeout(r, 105));
+  assert.equal(video.currentTime, 20);
+  assert.equal(stats.sponsorsSkipped, 1);
+});

@@ -13,7 +13,7 @@ export function createIdleSchedulerBoost(ctx) {
   let sliceScheduled = false;
   let idleWrapped = false;
   let flushTrigger = null;
-  let navVideoReady = true;
+  let navVideoReady = !isMediaPath(initPath);
   let navStartedAt = 0;
 
   function activateBoost(ms = 2500) {
