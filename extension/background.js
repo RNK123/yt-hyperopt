@@ -21,114 +21,49 @@ try {
   const SB_MAX_ENTRIES = 100;
 
   /* @ytho-strip-start */
-  // Fallback config utilities when executed standalone without config-shared.js
   function createFallbackConfigApi() {
     const CURRENT_CONFIG_VERSION = 11;
     const DEFAULT_CONFIG = Object.freeze({
-      configVersion: CURRENT_CONFIG_VERSION,
-      enabled: true,
-      patchYtcfg: true,
-      disableAmbientMode: true,
-      disableLottieAnimations: true,
-      timerScheduler: true,
-      coalesceVisibleTimeouts: false,
-      backgroundIntervalFloorMs: 1000,
-      resizeLoopGuard: true,
-      cssContainment: true,
-      reduceBlurFilters: true,
-      offloadOffscreenImages: true,
-      imageOffloadMarginPx: 900,
-      pruneLiveChat: true,
-      maxLiveChatMessages: 120,
-      silenceTelemetry: true,
-      smartSpaHeapReset: true,
-      spaNavResetThreshold: 75,
-      domNodeResetThreshold: 55000,
-      trimMediaBuffer: true,
-      keepPastBufferSeconds: 30,
-      codecPolicy: 'auto',
-      autoDiscardBackgroundTabs: false,
-      autoDiscardMinutes: 20,
-      cdnPreconnect: true,
-      apiResponseCache: true,
-      speculativePrefetch: false,
-      disableRipples: true,
-      disableHeavyTransitions: true,
-      fastFullscreen: true,
-      warpWatchPrefetch: true,
-      warpBrowsePrefetch: true,
-      fastPointerNavigation: true,
-      warpCommentsPrefetch: true,
-      warpImagePrewarm: false,
-      warpHydrationBoost: true,
-      boostIdleCallbacks: false,
-      instantWatchPaint: true,
-      trimWatchPayload: true,
-      cleanMenus: true,
-      maxInitialSidebarItems: 12,
-      proactiveAdShield: true,
-      sponsorBlock: true,
+      configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
+      disableLottieAnimations: true, timerScheduler: true, coalesceVisibleTimeouts: false,
+      backgroundIntervalFloorMs: 1000, resizeLoopGuard: true, cssContainment: true, reduceBlurFilters: true,
+      offloadOffscreenImages: true, imageOffloadMarginPx: 900, pruneLiveChat: true, maxLiveChatMessages: 120,
+      silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 75, domNodeResetThreshold: 55000,
+      trimMediaBuffer: true, keepPastBufferSeconds: 30, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
+      autoDiscardMinutes: 20, cdnPreconnect: true, apiResponseCache: true, speculativePrefetch: false,
+      disableRipples: true, disableHeavyTransitions: true, fastFullscreen: true, warpWatchPrefetch: true,
+      warpBrowsePrefetch: true, fastPointerNavigation: true, warpCommentsPrefetch: true, warpImagePrewarm: false,
+      warpHydrationBoost: true, boostIdleCallbacks: false, instantWatchPaint: true, trimWatchPayload: true,
+      cleanMenus: true, maxInitialSidebarItems: 12, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
-      flashbangDefender: true,
-      flashbangBrightness: 55,
-      flashbangContrast: 100,
-      jsHeapResetMB: 1200,
-      elementPoolCap: 40,
-      maxInlinePreviewPlayers: 1,
+      flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 1200,
+      elementPoolCap: 40, maxInlinePreviewPlayers: 1,
     });
-    const SB_CATEGORIES = new Set([
-      'sponsor',
-      'selfpromo',
-      'interaction',
-      'intro',
-      'outro',
-      'music_offtopic',
-      'preview',
-      'filler',
-    ]);
+    const SB_CATEGORIES = new Set(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic', 'preview', 'filler']);
     const CODEC_POLICIES = new Set(['auto', 'blockAV1', 'forceH264']);
     const INT_BOUNDS = [
-      ['configVersion', 0, 1000],
-      ['backgroundIntervalFloorMs', 250, 10000],
-      ['imageOffloadMarginPx', 200, 4000],
-      ['maxLiveChatMessages', 30, 500],
-      ['spaNavResetThreshold', 0, 100],
-      ['domNodeResetThreshold', 0, 100000],
-      ['keepPastBufferSeconds', 20, 300],
-      ['autoDiscardMinutes', 2, 240],
-      ['maxInitialSidebarItems', 6, 40],
-      ['flashbangBrightness', 20, 95],
-      ['flashbangContrast', 80, 130],
-      ['jsHeapResetMB', 0, 4096],
-      ['elementPoolCap', 0, 75],
-      ['maxInlinePreviewPlayers', 1, 12],
+      ['configVersion', 0, 1000], ['backgroundIntervalFloorMs', 250, 10000], ['imageOffloadMarginPx', 200, 4000],
+      ['maxLiveChatMessages', 30, 500], ['spaNavResetThreshold', 0, 100], ['domNodeResetThreshold', 0, 100000],
+      ['keepPastBufferSeconds', 20, 300], ['autoDiscardMinutes', 2, 240], ['maxInitialSidebarItems', 6, 40],
+      ['flashbangBrightness', 20, 95], ['flashbangContrast', 80, 130], ['jsHeapResetMB', 0, 4096],
+      ['elementPoolCap', 0, 75], ['maxInlinePreviewPlayers', 1, 12],
     ];
     const clampInt = (val, min, max, fallback) => {
       const n = Number(val);
-      if (!Number.isFinite(n)) return fallback;
-      return Math.min(max, Math.max(min, Math.round(n)));
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
     };
     const sanitizeConfig = (raw) => {
       const src = raw && typeof raw === 'object' ? raw : {};
-      const out = {
-        ...DEFAULT_CONFIG,
-        sponsorBlockCategories: [...DEFAULT_CONFIG.sponsorBlockCategories],
-      };
-      for (const key of Object.keys(DEFAULT_CONFIG)) {
-        if (typeof DEFAULT_CONFIG[key] === 'boolean' && typeof src[key] === 'boolean') {
-          out[key] = src[key];
-        }
+      const out = { ...DEFAULT_CONFIG, sponsorBlockCategories: [...DEFAULT_CONFIG.sponsorBlockCategories] };
+      for (const k of Object.keys(DEFAULT_CONFIG)) {
+        if (typeof DEFAULT_CONFIG[k] === 'boolean' && typeof src[k] === 'boolean') out[k] = src[k];
       }
-      for (const [key, min, max] of INT_BOUNDS) {
-        out[key] = clampInt(src[key], min, max, DEFAULT_CONFIG[key]);
-      }
+      for (const [k, min, max] of INT_BOUNDS) out[k] = clampInt(src[k], min, max, DEFAULT_CONFIG[k]);
       if (Array.isArray(src.sponsorBlockCategories)) {
-        const filtered = src.sponsorBlockCategories.filter((c) => typeof c === 'string' && SB_CATEGORIES.has(c));
-        if (filtered.length > 0) out.sponsorBlockCategories = filtered;
+        const f = src.sponsorBlockCategories.filter((c) => typeof c === 'string' && SB_CATEGORIES.has(c));
+        if (f.length > 0) out.sponsorBlockCategories = f;
       }
-      if (CODEC_POLICIES.has(src.codecPolicy)) {
-        out.codecPolicy = src.codecPolicy;
-      }
+      if (CODEC_POLICIES.has(src.codecPolicy)) out.codecPolicy = src.codecPolicy;
       return out;
     };
     const migrateConfig = (raw) => {
@@ -136,24 +71,12 @@ try {
       const ver = Number(raw.configVersion) || 0;
       if (ver >= CURRENT_CONFIG_VERSION) return sanitizeConfig(raw);
       const next = { ...raw };
-      if (Number(next.spaNavResetThreshold) > 0 && Number(next.spaNavResetThreshold) <= 35) {
-        next.spaNavResetThreshold = DEFAULT_CONFIG.spaNavResetThreshold;
+      for (const [k, maxLegacy] of [['spaNavResetThreshold', 35], ['domNodeResetThreshold', 30000], ['jsHeapResetMB', 700]]) {
+        if (Number(next[k]) > 0 && Number(next[k]) <= maxLegacy) next[k] = DEFAULT_CONFIG[k];
       }
-      if (Number(next.domNodeResetThreshold) > 0 && Number(next.domNodeResetThreshold) <= 30000) {
-        next.domNodeResetThreshold = DEFAULT_CONFIG.domNodeResetThreshold;
-      }
-      if (Number(next.jsHeapResetMB) > 0 && Number(next.jsHeapResetMB) <= 700) {
-        next.jsHeapResetMB = DEFAULT_CONFIG.jsHeapResetMB;
-      }
-      if (Number(next.elementPoolCap) > 0 && (Number(next.elementPoolCap) <= 20 || (ver < 10 && Number(next.elementPoolCap) === 75))) {
-        next.elementPoolCap = DEFAULT_CONFIG.elementPoolCap;
-      }
-      if (ver < 10 && Number(next.keepPastBufferSeconds) === 60) {
-        next.keepPastBufferSeconds = DEFAULT_CONFIG.keepPastBufferSeconds;
-      }
-      if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) {
-        next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
-      }
+      if (Number(next.elementPoolCap) > 0 && (Number(next.elementPoolCap) <= 20 || (ver < 10 && Number(next.elementPoolCap) === 75))) next.elementPoolCap = DEFAULT_CONFIG.elementPoolCap;
+      if (ver < 10 && Number(next.keepPastBufferSeconds) === 60) next.keepPastBufferSeconds = DEFAULT_CONFIG.keepPastBufferSeconds;
+      if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
       if (next.speculativePrefetch === true) next.speculativePrefetch = false;
       if (next.warpImagePrewarm === true) next.warpImagePrewarm = false;
       next.configVersion = CURRENT_CONFIG_VERSION;
@@ -168,12 +91,20 @@ try {
     (typeof createFallbackConfigApi === 'function' ? createFallbackConfigApi() : null);
   const { CURRENT_CONFIG_VERSION, sanitizeConfig, migrateConfig } = configApi;
 
+  function makeQueue() {
+    let chain = Promise.resolve();
+    return (task) => {
+      chain = chain.then(task, task);
+      return chain;
+    };
+  }
+
   const TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
   const sbL1Cache = new Map();
   const sbInFlight = new Map();
   let sbL2Hydrated = false;
   let sbL2HydratePromise = null;
-  let sbL2WriteChain = Promise.resolve();
+  const enqueueSbL2 = makeQueue();
 
   const telemetryStore =
     globalThis.__YTHO_TELEMETRY_STORE__?.createTelemetryStore
@@ -193,16 +124,16 @@ try {
 
   try {
     if (typeof globalThis.addEventListener === 'function') {
-      globalThis.addEventListener('error', (ev) => {
-        recordBackgroundError('sw_error', ev?.error || ev?.message || 'Unknown error');
-      });
-      globalThis.addEventListener('unhandledrejection', (ev) => {
-        recordBackgroundError('sw_unhandledrejection', ev?.reason || 'Unhandled rejection');
-      });
+      for (const [evName, code, fallback] of [
+        ['error', 'sw_error', 'Unknown error'],
+        ['unhandledrejection', 'sw_unhandledrejection', 'Unhandled rejection'],
+      ]) {
+        globalThis.addEventListener(evName, (ev) => {
+          recordBackgroundError(code, ev?.error || ev?.reason || ev?.message || fallback);
+        });
+      }
     }
-  } catch {
-    // Ignore in test sandboxes without EventTarget globalThis
-  }
+  } catch {}
 
   let initPromise = null;
   let lastAlarmActive = null;
@@ -212,7 +143,7 @@ try {
   let autoDiscardEnabled = false;
   let tabActivityCache = null;
   let tabActivityLoadPromise = null;
-  let tabActivityWriteChain = Promise.resolve();
+  const enqueueTabActivity = makeQueue();
   const activeTabByWindow = new Map();
 
   async function readStoredConfigRaw() {
@@ -394,17 +325,13 @@ try {
   }
 
   function persistTabActivity(map) {
-    const run = async () => {
+    return enqueueTabActivity(async () => {
       try {
         if (ext?.storage?.session?.set) {
           await ext.storage.session.set({ [TAB_ACTIVITY_KEY]: { ...map } });
         }
-      } catch {
-        // Ignore session storage write failure
-      }
-    };
-    tabActivityWriteChain = tabActivityWriteChain.then(run, run);
-    return tabActivityWriteChain;
+      } catch {}
+    });
   }
 
   async function markTabActivity(tabId, ts = Date.now()) {
@@ -421,64 +348,54 @@ try {
     return autoDiscardEnabled;
   }
 
+  function onAutoDiscardTabEvent(tabId, fn) {
+    if ((hydrated && !autoDiscardEnabled) || typeof tabId !== 'number') return;
+    ensureAutoDiscardReady()
+      .then((enabled) => (enabled ? fn() : undefined))
+      .catch(() => {});
+  }
+
   if (ext?.tabs?.onActivated?.addListener) {
     ext.tabs.onActivated.addListener((activeInfo) => {
-      if (hydrated && !autoDiscardEnabled) return;
-      if (!activeInfo || typeof activeInfo.tabId !== 'number') return;
-      const now = Date.now();
-      ensureAutoDiscardReady()
-        .then((enabled) => {
-          if (!enabled) return;
-          const winKey = activeInfo.windowId ?? 'default';
-          const prevTabId = activeTabByWindow.get(winKey);
-          activeTabByWindow.set(winKey, activeInfo.tabId);
-          return loadTabActivity().then((map) => {
-            if (typeof prevTabId === 'number' && prevTabId !== activeInfo.tabId) {
-              map[String(prevTabId)] = now;
-            }
-            map[String(activeInfo.tabId)] = now;
-            return persistTabActivity(map);
-          });
-        })
-        .catch(() => {});
+      const tabId = activeInfo?.tabId;
+      onAutoDiscardTabEvent(tabId, () => {
+        const now = Date.now();
+        const winKey = activeInfo.windowId ?? 'default';
+        const prevTabId = activeTabByWindow.get(winKey);
+        activeTabByWindow.set(winKey, tabId);
+        return loadTabActivity().then((map) => {
+          if (typeof prevTabId === 'number' && prevTabId !== tabId) map[String(prevTabId)] = now;
+          map[String(tabId)] = now;
+          return persistTabActivity(map);
+        });
+      });
     });
   }
 
   if (ext?.tabs?.onUpdated?.addListener) {
     ext.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-      if (hydrated && !autoDiscardEnabled) return;
-      if (typeof tabId !== 'number') return;
       const tabUrl = tab?.url || changeInfo?.url;
       if (tabUrl && !isSupportedYouTubeUrl(tabUrl)) return;
-      const audibleChanged = typeof changeInfo?.audible === 'boolean';
-      const ytCompleted = changeInfo?.status === 'complete' && isSupportedYouTubeUrl(tabUrl);
-      if (audibleChanged || ytCompleted) {
-        ensureAutoDiscardReady()
-          .then((enabled) => (enabled ? markTabActivity(tabId) : undefined))
-          .catch(() => {});
+      if (typeof changeInfo?.audible === 'boolean' || (changeInfo?.status === 'complete' && isSupportedYouTubeUrl(tabUrl))) {
+        onAutoDiscardTabEvent(tabId, () => markTabActivity(tabId));
       }
     });
   }
 
   if (ext?.tabs?.onRemoved?.addListener) {
     ext.tabs.onRemoved.addListener((tabId) => {
-      if (hydrated && !autoDiscardEnabled) return;
-      if (typeof tabId !== 'number') return;
-      ensureAutoDiscardReady()
-        .then((enabled) => {
-          if (!enabled) return;
-          for (const [winKey, activeId] of activeTabByWindow.entries()) {
-            if (activeId === tabId) activeTabByWindow.delete(winKey);
+      onAutoDiscardTabEvent(tabId, () => {
+        for (const [winKey, activeId] of activeTabByWindow.entries()) {
+          if (activeId === tabId) activeTabByWindow.delete(winKey);
+        }
+        return loadTabActivity().then((map) => {
+          if (Object.hasOwn(map, String(tabId))) {
+            delete map[String(tabId)];
+            return persistTabActivity(map);
           }
-          return loadTabActivity().then((map) => {
-            if (Object.hasOwn(map, String(tabId))) {
-              delete map[String(tabId)];
-              return persistTabActivity(map);
-            }
-            return undefined;
-          });
-        })
-        .catch(() => {});
+          return undefined;
+        });
+      });
     });
   }
 
@@ -550,9 +467,15 @@ try {
   }
 
   function enqueueSbL2Write(now) {
-    const run = () => writeSbL2(now);
-    sbL2WriteChain = sbL2WriteChain.then(run, run);
-    return sbL2WriteChain;
+    return enqueueSbL2(() => writeSbL2(now));
+  }
+
+  function getFreshSbL1(cacheKey, now) {
+    const entry = sbL1Cache.get(cacheKey);
+    if (!entry) return null;
+    if (entry.expiresAt > now) return { ok: true, segments: entry.segments };
+    sbL1Cache.delete(cacheKey);
+    return null;
   }
 
   async function computeSha256Prefix4(videoId) {
@@ -589,14 +512,8 @@ try {
     }
 
     const cacheKey = `${videoId}:${cats.join(',')}`;
-    const now = Date.now();
-    const l1 = sbL1Cache.get(cacheKey);
-    if (l1) {
-      if (l1.expiresAt > now) {
-        return { ok: true, segments: l1.segments };
-      }
-      sbL1Cache.delete(cacheKey);
-    }
+    const l1Hit = getFreshSbL1(cacheKey, Date.now());
+    if (l1Hit) return l1Hit;
 
     if (sbInFlight.has(cacheKey)) {
       return sbInFlight.get(cacheKey);
@@ -606,13 +523,8 @@ try {
       try {
         if (!sbL2Hydrated) {
           await ensureSbL2Hydrated();
-          const hydrated = sbL1Cache.get(cacheKey);
-          if (hydrated) {
-            if (hydrated.expiresAt > Date.now()) {
-              return { ok: true, segments: hydrated.segments };
-            }
-            sbL1Cache.delete(cacheKey);
-          }
+          const l2Hit = getFreshSbL1(cacheKey, Date.now());
+          if (l2Hit) return l2Hit;
         }
 
         const prefix = await computeSha256Prefix4(videoId);
@@ -683,72 +595,34 @@ try {
     });
   }
 
+  function replyAsync(promise, sendResponse, fallback, wrapReport = false) {
+    promise
+      .then((res) => {
+        if (typeof sendResponse === 'function') sendResponse(wrapReport ? { ok: true, report: res } : res);
+      })
+      .catch(() => {
+        if (typeof sendResponse === 'function') sendResponse(fallback);
+      });
+    return true;
+  }
+
   if (ext?.runtime?.onMessage?.addListener) {
     ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || typeof msg.type !== 'string') return undefined;
-      if (msg.type === 'SB_FETCH_SEGMENTS') {
-        fetchSponsorBlockSegments(msg.videoId, msg.categories)
-          .then((res) => {
-            if (typeof sendResponse === 'function') sendResponse(res);
-          })
-          .catch(() => {
-            if (typeof sendResponse === 'function') sendResponse({ ok: false });
-          });
-        return true;
-      }
-      if (msg.type === 'TELEMETRY_INGEST' && telemetryStore) {
-        telemetryStore
-          .ingest(msg.payload)
-          .then((res) => {
-            if (typeof sendResponse === 'function') sendResponse(res);
-          })
-          .catch(() => {
-            if (typeof sendResponse === 'function') sendResponse({ ok: false });
-          });
-        return true;
-      }
-      if (msg.type === 'TELEMETRY_GET_REPORT' && telemetryStore) {
-        telemetryStore
-          .getReport()
-          .then((report) => {
-            if (typeof sendResponse === 'function') sendResponse({ ok: true, report });
-          })
-          .catch(() => {
-            if (typeof sendResponse === 'function') sendResponse({ ok: false, report: null });
-          });
-        return true;
-      }
-      if (msg.type === 'TELEMETRY_RESET' && telemetryStore) {
-        telemetryStore
-          .reset()
-          .then((report) => {
-            if (typeof sendResponse === 'function') sendResponse({ ok: true, report });
-          })
-          .catch(() => {
-            if (typeof sendResponse === 'function') sendResponse({ ok: false, report: null });
-          });
-        return true;
-      }
+      if (msg.type === 'SB_FETCH_SEGMENTS') return replyAsync(fetchSponsorBlockSegments(msg.videoId, msg.categories), sendResponse, { ok: false });
+      if (!telemetryStore) return undefined;
+      if (msg.type === 'TELEMETRY_INGEST') return replyAsync(telemetryStore.ingest(msg.payload), sendResponse, { ok: false });
+      if (msg.type === 'TELEMETRY_GET_REPORT') return replyAsync(telemetryStore.getReport(), sendResponse, { ok: false, report: null }, true);
+      if (msg.type === 'TELEMETRY_RESET') return replyAsync(telemetryStore.reset(), sendResponse, { ok: false, report: null }, true);
       return undefined;
     });
   }
 
   function isSupportedYouTubeUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return false;
-    if (
-      rawUrl.startsWith('https://www.youtube.com/') ||
-      rawUrl.startsWith('https://m.youtube.com/') ||
-      rawUrl === 'https://www.youtube.com' ||
-      rawUrl === 'https://m.youtube.com'
-    ) {
-      return true;
-    }
     try {
       const u = new URL(rawUrl);
-      return (
-        u.protocol === 'https:' &&
-        (u.hostname === 'www.youtube.com' || u.hostname === 'm.youtube.com')
-      );
+      return u.protocol === 'https:' && (u.hostname === 'www.youtube.com' || u.hostname === 'm.youtube.com');
     } catch {
       return false;
     }

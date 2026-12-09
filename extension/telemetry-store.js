@@ -94,34 +94,27 @@
     return `${y}-${m}-${day}`;
   }
 
+  const RESOURCE_KEYS = ['peakJsHeapMB', 'lastJsHeapMB', 'peakDomNodes', 'lastDomNodes', 'maxLongTaskMs'];
+  const HIT_RATE_SPECS = [
+    ['getWatchPct', 'getWatchHits', 'getWatchPrefetched'],
+    ['watchNextPct', 'watchNextHits', 'watchNextPrefetched'],
+    ['browsePct', 'browseHits', 'browsePrefetched'],
+    ['commentsPct', 'commentsHits', 'commentsPrefetched'],
+  ];
+
   function createEmptyState(ext) {
     const now = Date.now();
+    const timings = {};
+    for (const bucket of TIMING_BUCKETS) timings[bucket] = [];
     return {
       schemaVersion: SCHEMA_VERSION,
       extensionVersion: getExtensionVersion(ext),
       browser: detectBrowser(ext),
       createdAt: now,
       updatedAt: now,
-      totals: {
-        sessions: 0,
-        flushes: 0,
-        longTasks: 0,
-      },
-      timings: {
-        coldLoadFcpMs: [],
-        coldLoadToFinishMs: [],
-        coldLoadToPlayingMs: [],
-        spaNavToFinishMs: [],
-        spaNavToWatchPlayingMs: [],
-        spaNavToShortsPlayingMs: [],
-      },
-      resources: {
-        peakJsHeapMB: null,
-        lastJsHeapMB: null,
-        peakDomNodes: 0,
-        lastDomNodes: 0,
-        maxLongTaskMs: 0,
-      },
+      totals: { sessions: 0, flushes: 0, longTasks: 0 },
+      timings,
+      resources: { peakJsHeapMB: null, lastJsHeapMB: null, peakDomNodes: 0, lastDomNodes: 0, maxLongTaskMs: 0 },
       daily: {},
       recentEvents: [],
     };
@@ -158,11 +151,9 @@
 
     if (raw.resources && typeof raw.resources === 'object') {
       const r = raw.resources;
-      if (typeof r.peakJsHeapMB === 'number' && Number.isFinite(r.peakJsHeapMB)) base.resources.peakJsHeapMB = r.peakJsHeapMB;
-      if (typeof r.lastJsHeapMB === 'number' && Number.isFinite(r.lastJsHeapMB)) base.resources.lastJsHeapMB = r.lastJsHeapMB;
-      if (typeof r.peakDomNodes === 'number' && Number.isFinite(r.peakDomNodes)) base.resources.peakDomNodes = r.peakDomNodes;
-      if (typeof r.lastDomNodes === 'number' && Number.isFinite(r.lastDomNodes)) base.resources.lastDomNodes = r.lastDomNodes;
-      if (typeof r.maxLongTaskMs === 'number' && Number.isFinite(r.maxLongTaskMs)) base.resources.maxLongTaskMs = r.maxLongTaskMs;
+      for (const k of RESOURCE_KEYS) {
+        if (typeof r[k] === 'number' && Number.isFinite(r[k])) base.resources[k] = r[k];
+      }
     }
 
     if (raw.daily && typeof raw.daily === 'object') {
@@ -226,16 +217,17 @@
       timingSummary[bucket] = computePercentiles(state.timings?.[bucket]);
     }
 
-    const totalPrefetched =
-      (t.getWatchPrefetched || 0) +
-      (t.watchNextPrefetched || 0) +
-      (t.browsePrefetched || 0) +
-      (t.commentsPrefetched || 0);
-    const totalHits =
-      (t.getWatchHits || 0) +
-      (t.watchNextHits || 0) +
-      (t.browseHits || 0) +
-      (t.commentsHits || 0);
+    let totalPrefetched = 0;
+    let totalHits = 0;
+    const prefetchHitRates = {};
+    for (const [outKey, hitKey, prefKey] of HIT_RATE_SPECS) {
+      const h = t[hitKey] || 0;
+      const p = t[prefKey] || 0;
+      totalHits += h;
+      totalPrefetched += p;
+      prefetchHitRates[outKey] = computeHitRate(h, p);
+    }
+    prefetchHitRates.overallPct = computeHitRate(totalHits, totalPrefetched);
 
     return {
       schemaVersion: state.schemaVersion,
@@ -248,13 +240,7 @@
       sessions: t.sessions || 0,
       flushes: t.flushes || 0,
       timings: timingSummary,
-      prefetchHitRates: {
-        getWatchPct: computeHitRate(t.getWatchHits, t.getWatchPrefetched),
-        watchNextPct: computeHitRate(t.watchNextHits, t.watchNextPrefetched),
-        browsePct: computeHitRate(t.browseHits, t.browsePrefetched),
-        commentsPct: computeHitRate(t.commentsHits, t.commentsPrefetched),
-        overallPct: computeHitRate(totalHits, totalPrefetched),
-      },
+      prefetchHitRates,
       resources: { ...state.resources },
       totals: { ...t },
       daily: { ...state.daily },
@@ -276,19 +262,15 @@
     }
 
     if (!state.daily[dayKey]) {
-      state.daily[dayKey] = {
-        sessions: 0,
-        spaNavs: 0,
-        boostHits: 0,
-        sponsorsSkipped: 0,
-        recoveries: 0,
-        longTasks: 0,
-      };
+      const emptyDay = {};
+      for (const f of DAILY_FIELDS) emptyDay[f] = 0;
+      state.daily[dayKey] = emptyDay;
     }
     const day = state.daily[dayKey];
     if (batch.newSession) day.sessions += 1;
 
     if (batch.deltas && typeof batch.deltas === 'object') {
+      const posInt = (k) => Math.max(0, Math.round(Number(batch.deltas[k]) || 0));
       for (const [key, rawVal] of Object.entries(batch.deltas)) {
         if (!ALLOWED_TOTAL_KEYS.has(key)) continue;
         const val = Number(rawVal);
@@ -297,14 +279,10 @@
         const prev = Object.hasOwn(state.totals, key) ? state.totals[key] : 0;
         state.totals[key] = prev + rounded;
       }
-      day.spaNavs += Math.max(0, Math.round(Number(batch.deltas.spaNavCount) || 0));
-      day.boostHits +=
-        Math.max(0, Math.round(Number(batch.deltas.getWatchHits) || 0)) +
-        Math.max(0, Math.round(Number(batch.deltas.browseHits) || 0)) +
-        Math.max(0, Math.round(Number(batch.deltas.commentsHits) || 0)) +
-        Math.max(0, Math.round(Number(batch.deltas.fastNavClicks) || 0));
-      day.sponsorsSkipped += Math.max(0, Math.round(Number(batch.deltas.sponsorsSkipped) || 0));
-      day.recoveries += Math.max(0, Math.round(Number(batch.deltas.playerShieldRecoveries) || 0));
+      day.spaNavs += posInt('spaNavCount');
+      day.boostHits += posInt('getWatchHits') + posInt('browseHits') + posInt('commentsHits') + posInt('fastNavClicks');
+      day.sponsorsSkipped += posInt('sponsorsSkipped');
+      day.recoveries += posInt('playerShieldRecoveries');
     }
 
     if (batch.timings && typeof batch.timings === 'object') {

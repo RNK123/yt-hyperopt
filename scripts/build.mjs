@@ -10,18 +10,6 @@ const EXT_SRC = path.join(ROOT, 'extension');
 const FIREFOX_DIST = path.join(DIST, 'firefox-extension');
 const CHROMIUM_DIST = path.join(DIST, 'chromium-extension');
 
-const { version: VERSION } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const manifestPkg = JSON.parse(fs.readFileSync(path.join(EXT_SRC, 'manifest.json'), 'utf8'));
-if (manifestPkg.version !== VERSION) {
-  throw new Error(`Version mismatch: package.json=${VERSION} vs extension/manifest.json=${manifestPkg.version}`);
-}
-
-const dnrPath = path.join(EXT_SRC, 'dnr-telemetry.json');
-const dnrRules = JSON.parse(fs.readFileSync(dnrPath, 'utf8'));
-if (!Array.isArray(dnrRules) || dnrRules.length === 0) {
-  throw new Error('extension/dnr-telemetry.json must be a non-empty JSON array of rules');
-}
-
 const CORE_FILES = [
   'src/core/config.js',
   'src/core/stats.js',
@@ -204,69 +192,55 @@ const MULTI_CHAR_PUNCTS = [
   '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
 ];
 
-function isIdentStart(ch) {
-  const code = ch.charCodeAt(0);
-  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 36;
-}
-
-function isIdentPart(ch) {
-  const code = ch.charCodeAt(0);
-  return isIdentStart(ch) || (code >= 48 && code <= 57);
-}
-
-function isDigit(ch) {
-  const code = ch.charCodeAt(0);
-  return code >= 48 && code <= 57;
-}
+const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch);
+const isIdentPart = (ch) => /[A-Za-z0-9_$]/.test(ch);
+const isDigit = (ch) => ch >= '0' && ch <= '9';
+const isHexDigit = (ch) => /[0-9A-Fa-f]/.test(ch);
 
 function needsSpaceBetween(prev, next) {
   if (!prev || !next) return false;
   if (isIdentPart(prev) && isIdentPart(next)) return true;
-  if (prev === '+' && next === '+') return true;
-  if (prev === '-' && next === '-') return true;
+  if ((prev === '+' && next === '+') || (prev === '-' && next === '-')) return true;
   if (prev === '/' && (next === '/' || next === '*')) return true;
   if (isDigit(prev) && next === '.') return true;
-  if (prev === '<' && next === '!') return true;
-  if (prev === '-' && next === '>') return true;
-  return false;
+  return (prev === '<' && next === '!') || (prev === '-' && next === '>');
 }
 
-function isHexDigit(ch) {
-  const code = ch.charCodeAt(0);
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
-}
-
-function tokenizeJs(source) {
+export function tokenizeJs(source) {
   const len = source.length;
   const tokens = [];
   const parenStack = [];
   const braceStack = [];
   const templateBraceStack = [];
   let i = 0;
+  let line = 1;
   let lastWord = '';
   let prevWasDot = false;
   let canStartRegex = true;
   let pendingNewline = false;
   let pendingSpace = false;
 
-  function pushTok(type, value) {
-    tokens.push({ type, value, nlBefore: pendingNewline, spBefore: pendingSpace });
+  function pushTok(type, value, tokLine = line) {
+    tokens.push({ type, value, line: tokLine, nlBefore: pendingNewline, spBefore: pendingSpace });
     pendingNewline = false;
     pendingSpace = false;
   }
 
   function scanTemplateRest(isHead) {
     const start = isHead ? i : i - 1; // include opening ` or closing }
+    const startLine = line;
     if (isHead) i += 1;
     while (i < len) {
       const ch = source[i];
       if (ch === '\\') {
+        if (source[i + 1] === '\n') line += 1;
         i += 2;
         continue;
       }
+      if (ch === '\n') line += 1;
       if (ch === '`') {
         i += 1;
-        pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i));
+        pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i), startLine);
         lastWord = '';
         prevWasDot = false;
         canStartRegex = false;
@@ -274,7 +248,7 @@ function tokenizeJs(source) {
       }
       if (ch === '$' && source[i + 1] === '{') {
         i += 2;
-        pushTok(isHead ? 'tpl_head' : 'tpl_mid', source.slice(start, i));
+        pushTok(isHead ? 'tpl_head' : 'tpl_mid', source.slice(start, i), startLine);
         templateBraceStack.push(0);
         lastWord = '';
         prevWasDot = false;
@@ -283,15 +257,21 @@ function tokenizeJs(source) {
       }
       i += 1;
     }
-    pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i));
+    pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i), startLine);
   }
 
   while (i < len) {
     const ch = source[i];
 
     if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === '\v') {
-      if (ch === '\n' || ch === '\r') pendingNewline = true;
-      else pendingSpace = true;
+      if (ch === '\n') {
+        line += 1;
+        pendingNewline = true;
+      } else if (ch === '\r') {
+        pendingNewline = true;
+      } else {
+        pendingSpace = true;
+      }
       i += 1;
       continue;
     }
@@ -311,7 +291,12 @@ function tokenizeJs(source) {
             i += 2;
             break;
           }
-          if (source[i] === '\n' || source[i] === '\r') hadNl = true;
+          if (source[i] === '\n') {
+            line += 1;
+            hadNl = true;
+          } else if (source[i] === '\r') {
+            hadNl = true;
+          }
           i += 1;
         }
         if (hadNl) pendingNewline = true;
@@ -359,20 +344,23 @@ function tokenizeJs(source) {
     if (ch === "'" || ch === '"') {
       const quote = ch;
       const start = i;
+      const startLine = line;
       i += 1;
       while (i < len) {
         const sc = source[i];
         if (sc === '\\') {
+          if (source[i + 1] === '\n') line += 1;
           i += 2;
           continue;
         }
+        if (sc === '\n') line += 1;
         if (sc === quote) {
           i += 1;
           break;
         }
         i += 1;
       }
-      pushTok('str', source.slice(start, i));
+      pushTok('str', source.slice(start, i), startLine);
       lastWord = '';
       prevWasDot = false;
       canStartRegex = false;
@@ -574,7 +562,6 @@ function mangleIifeTokens(tokens) {
     }
   }
 
-  const allIdents = new Set();
   const declared = new Set();
   const blacklisted = new Set(RESERVED_GLOBALS);
   const varPositions = new Uint8Array(n); // 1 = var/decl position, 2 = shorthand { name } position
@@ -665,26 +652,27 @@ function mangleIifeTokens(tokens) {
         if (classHeaderDepth === delimStack.length) {
           bKind = 'class';
           classHeaderDepth = -1;
-        } else if (!prev) {
-          bKind = 'block';
-        } else if (prev.type === 'punct') {
-          if (prev.value === ';' || prev.value === '}' || prev.value === '=>') {
-            bKind = 'block';
-          } else if (prev.value === '{') {
-            bKind = 'block';
-          } else if (prev.value === ')') {
-            bKind = lastClosedParenKind === 'control' || lastClosedParenKind === 'funcParams' ? 'block' : 'block';
-          } else if (prev.value === ':') {
-            bKind = colonWasExpr ? 'obj' : 'block';
-          } else if (OBJ_PREFIX_PUNCTS.has(prev.value)) {
+        } else if (prev) {
+          if (prev.type === 'punct') {
+            if (prev.value === ':') {
+              bKind = colonWasExpr ? 'obj' : 'block';
+            } else if (
+              prev.value !== ';' &&
+              prev.value !== '}' &&
+              prev.value !== '=>' &&
+              prev.value !== '{' &&
+              prev.value !== ')' &&
+              OBJ_PREFIX_PUNCTS.has(prev.value)
+            ) {
+              bKind = 'obj';
+            }
+          } else if (prev.type === 'ident') {
+            if (!BLOCK_PREFIX_KEYWORDS.has(prev.value) && OBJ_PREFIX_KEYWORDS.has(prev.value)) {
+              bKind = 'obj';
+            }
+          } else if (prev.type === 'tpl_head' || prev.type === 'tpl_mid') {
             bKind = 'obj';
           }
-        } else if (prev.type === 'ident') {
-          if (BLOCK_PREFIX_KEYWORDS.has(prev.value)) bKind = 'block';
-          else if (OBJ_PREFIX_KEYWORDS.has(prev.value)) bKind = 'obj';
-          else bKind = 'block';
-        } else if (prev.type === 'tpl_head' || prev.type === 'tpl_mid') {
-          bKind = 'obj';
         }
         delimStack.push({ kind: bKind, ternaryDepth: 0 });
         lastClosedParenKind = null;
@@ -720,7 +708,6 @@ function mangleIifeTokens(tokens) {
     if (tok.type !== 'ident') continue;
 
     const name = tok.value;
-    allIdents.add(name);
 
     // 1. Property access: obj.name / obj?.name (must precede `class` keyword check!)
     if (prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) {
@@ -948,11 +935,6 @@ function emitMinifiedTokens(tokens) {
           out.push('\n');
           lastChar = '\n';
         }
-      } else if (tok.spBefore) {
-        if (needsSpaceBetween(lastChar, firstChar)) {
-          out.push(' ');
-          lastChar = ' ';
-        }
       } else if (needsSpaceBetween(lastChar, firstChar)) {
         out.push(' ');
         lastChar = ' ';
@@ -1101,7 +1083,15 @@ export function minifyCss(source) {
     i += 1;
   }
 
-  return `${out.join('')}\n`;
+  return `${out.join('')}\n`.replace(/#([0-9a-fA-F])\1([0-9a-fA-F])\2([0-9a-fA-F])\3(?=[;,}\s!])/g, '#$1$2$3').replace(/([:\s,(])0+(\.\d+)/g, '$1$2');
+}
+
+function minifyHtml(html) {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/>\s+</g, '><')
+    .replace(/<([a-zA-Z0-9-]+)\s+([^>]*?)>/g, (_, tag, attrs) => `<${tag} ${attrs.replace(/\s+/g, ' ').trim()}>`)
+    .trim() + '\n';
 }
 
 function writeExtensionTarget(
@@ -1129,15 +1119,25 @@ function writeExtensionTarget(
   for (const [name, body] of Object.entries(minifiedExtScripts)) {
     fs.writeFileSync(path.join(targetDir, name), body, 'utf8');
   }
+  fs.writeFileSync(path.join(targetDir, 'manifest.json'), JSON.stringify(manifest), 'utf8');
   fs.writeFileSync(
-    path.join(targetDir, 'manifest.json'),
-    `${JSON.stringify(manifest, null, 2)}\n`,
+    path.join(targetDir, 'popup.html'),
+    minifyHtml(fs.readFileSync(path.join(EXT_SRC, 'popup.html'), 'utf8')),
     'utf8'
   );
   return { corePath, configSharedPath, contentCssPath, popupCssPath, dnrOutPath };
 }
 
 function runBuild() {
+  const { version: VERSION } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const manifestPkg = JSON.parse(fs.readFileSync(path.join(EXT_SRC, 'manifest.json'), 'utf8'));
+  if (manifestPkg.version !== VERSION) {
+    throw new Error(`Version mismatch: package.json=${VERSION} vs extension/manifest.json=${manifestPkg.version}`);
+  }
+  const dnrRules = JSON.parse(fs.readFileSync(path.join(EXT_SRC, 'dnr-telemetry.json'), 'utf8'));
+  if (!Array.isArray(dnrRules) || dnrRules.length === 0) {
+    throw new Error('extension/dnr-telemetry.json must be a non-empty JSON array of rules');
+  }
   fs.mkdirSync(DIST, { recursive: true });
 
   const extCoreBody = minifyJs(buildIife(CORE_FILES, '  bootHyperOpt(globalThis);'));

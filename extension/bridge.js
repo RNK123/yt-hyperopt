@@ -120,19 +120,14 @@
     return new Promise((resolve) => {
       const id = `b_${nextId++}`;
       let timer = null;
-
       pending.set(id, (res) => {
-        if (timer !== null) {
-          clearTimeout(timer);
-          timer = null;
-        }
+        if (timer !== null) clearTimeout(timer);
+        timer = null;
         resolve(res);
       });
-
       emitEvent('yt-hyperopt:cmd', { id, type, payload });
       if (pending.has(id)) {
         timer = setTimeout(() => {
-          timer = null;
           pending.delete(id);
           resolve(null);
         }, 1500);
@@ -141,19 +136,14 @@
   }
 
   function waitForCoreReady() {
-    if (document.documentElement?.getAttribute?.('data-ytho-ready') === '1') {
-      return Promise.resolve();
-    }
+    if (document.documentElement?.getAttribute?.('data-ytho-ready') === '1') return Promise.resolve();
     return new Promise((resolve) => {
       let settled = false;
       let timer = null;
       const done = () => {
         if (settled) return;
         settled = true;
-        if (timer !== null) {
-          clearTimeout(timer);
-          timer = null;
-        }
+        if (timer !== null) clearTimeout(timer);
         window.removeEventListener('yt-hyperopt:ready', done);
         resolve();
       };

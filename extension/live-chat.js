@@ -34,21 +34,9 @@
     return Math.min(500, Math.max(30, Math.round(n)));
   }
 
-  function isElementConnected(el) {
-    return Boolean(el && el.isConnected !== false);
-  }
-
-  function getItemsContainer() {
-    if (isElementConnected(cachedItemsContainer)) return cachedItemsContainer;
-    cachedItemsContainer = document.querySelector(ITEMS_SELECTOR);
-    return cachedItemsContainer;
-  }
-
-  function getScroller() {
-    if (isElementConnected(cachedScroller)) return cachedScroller;
-    cachedScroller = document.querySelector(SCROLLER_SELECTOR);
-    return cachedScroller;
-  }
+  const isConnected = (el) => Boolean(el && el.isConnected !== false);
+  const getItemsContainer = () => (isConnected(cachedItemsContainer) ? cachedItemsContainer : (cachedItemsContainer = document.querySelector(ITEMS_SELECTOR)));
+  const getScroller = () => (isConnected(cachedScroller) ? cachedScroller : (cachedScroller = document.querySelector(SCROLLER_SELECTOR)));
 
   function syncCssAttributes(cfg) {
     const root = document.documentElement;
@@ -159,16 +147,28 @@
     }, 1500);
   }
 
-  function detachObserverIfStale() {
-    if (domObserver && !isElementConnected(observedItemsContainer)) {
+  function clearDomRefs() {
+    if (domObserver) {
       domObserver.disconnect();
       domObserver = null;
-      observedItemsContainer = null;
-      cachedItemsContainer = null;
-      cachedScroller = null;
-      return true;
     }
-    return false;
+    observedItemsContainer = null;
+    cachedItemsContainer = null;
+    cachedScroller = null;
+  }
+
+  function detachObserverIfStale() {
+    if (!domObserver || isConnected(observedItemsContainer)) return false;
+    clearDomRefs();
+    return true;
+  }
+
+  function ensureObserved(attempt = 0) {
+    detachObserverIfStale();
+    if (!domObserver) {
+      setupObserver(attempt);
+      if (!domObserver) startPeriodicFallback();
+    }
   }
 
   function setupObserver(attempt = 0) {
@@ -191,8 +191,7 @@
     domObserver = new MutationObserver((mutations) => {
       if (!enabled || !pruneEnabled) return;
       if (detachObserverIfStale()) {
-        setupObserver(0);
-        if (!domObserver) startPeriodicFallback();
+        ensureObserved(0);
         return;
       }
       if (Array.isArray(mutations)) {
@@ -232,12 +231,9 @@
         stopPeriodicFallback();
         return;
       }
-      detachObserverIfStale();
-      if (!domObserver) setupObserver(8);
+      ensureObserved(8);
       pruneLiveChat();
-      if (domObserver) {
-        stopPeriodicFallback();
-      }
+      if (domObserver) stopPeriodicFallback();
     }, 25000);
   }
 
@@ -247,11 +243,7 @@
   }
 
   function stopWatching() {
-    if (domObserver) {
-      domObserver.disconnect();
-      domObserver = null;
-    }
-    observedItemsContainer = null;
+    clearDomRefs();
     if (pruneTimer !== null) {
       clearTimeout(pruneTimer);
       pruneTimer = null;
@@ -262,8 +254,6 @@
     }
     stopPeriodicFallback();
     clearScrollRecheck();
-    cachedItemsContainer = null;
-    cachedScroller = null;
   }
 
   if (ext?.storage?.onChanged?.addListener) {
@@ -281,11 +271,7 @@
         stopPeriodicFallback();
         pruneLiveChat();
       } else {
-        detachObserverIfStale();
-        if (!domObserver) {
-          setupObserver(0);
-          if (!domObserver) startPeriodicFallback();
-        }
+        ensureObserved(0);
         pruneLiveChat();
       }
     },

@@ -110,9 +110,7 @@ function renderTechnicalStats(s) {
     `Scheduler: ${s.schedulerJobsPromoted || 0} coms accélérés | Cache API: ${s.apiCacheHits}`,
     `Télémétrie: ${s.telemetrySilenced} | Chat: ${s.liveChatPruned} | MSE: ${s.mseSecondsFreed}s`,
   ].join('\n');
-  if (nextText === lastStatsBoxText) return;
-  lastStatsBoxText = nextText;
-  statsBox.textContent = nextText;
+  if (nextText) setTextIfChanged(statsBox, 'statsBox', nextText);
 }
 
 function formatMsVal(stat, field) {
@@ -124,11 +122,7 @@ function renderTelemetryReport(report) {
   if (!diagBox) return;
   lastDiagReport = report || null;
   if (!report || typeof report !== 'object') {
-    const emptyMsg = 'Télémétrie auto : aucune donnée collectée.';
-    if (lastDiagBoxText !== emptyMsg) {
-      lastDiagBoxText = emptyMsg;
-      diagBox.textContent = emptyMsg;
-    }
+    setTextIfChanged(diagBox, 'diagBox', 'Télémétrie auto : aucune donnée collectée.');
     return;
   }
 
@@ -150,9 +144,7 @@ function renderTelemetryReport(report) {
     `LongTasks: ${tot.longTasks || 0} (max ${res.maxLongTaskMs || 0}ms) | Recov: ${tot.playerShieldRecoveries || 0} | Evts: ${evCount}`,
   ].join('\n');
 
-  if (nextText === lastDiagBoxText) return;
-  lastDiagBoxText = nextText;
-  diagBox.textContent = nextText;
+  setTextIfChanged(diagBox, 'diagBox', nextText);
 }
 
 function syncSliderControl(key, inputEl, valEl) {
@@ -173,11 +165,8 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
   merged.sponsorBlockCategories = normalizeCategories(merged.sponsorBlockCategories);
   merged.autoDiscardMinutes = clampAutoDiscardMinutes(merged.autoDiscardMinutes);
 
-  if (dirtySliders.has('flashbangBrightness')) {
-    merged.flashbangBrightness = currentConfig.flashbangBrightness;
-  }
-  if (dirtySliders.has('flashbangContrast')) {
-    merged.flashbangContrast = currentConfig.flashbangContrast;
+  for (const key of dirtySliders) {
+    merged[key] = currentConfig[key];
   }
 
   currentConfig = merged;
@@ -209,13 +198,7 @@ function renderSnapshot(snap, options) {
     lastStats = null;
     setClass(inactiveBanner, 'hidden', false);
     setClass(kpiStrip, 'hidden', true);
-    if (statsBox) {
-      const idleMsg = 'Ouvrez un onglet YouTube pour voir les stats en direct.';
-      if (lastStatsBoxText !== idleMsg) {
-        lastStatsBoxText = idleMsg;
-        statsBox.textContent = idleMsg;
-      }
-    }
+    setTextIfChanged(statsBox, 'statsBox', 'Ouvrez un onglet YouTube pour voir les stats en direct.');
     if (btnPurge) btnPurge.disabled = true;
     if (btnReload) btnReload.disabled = true;
     updateHeaderAndDisabledState();

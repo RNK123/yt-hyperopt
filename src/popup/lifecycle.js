@@ -41,21 +41,26 @@ function enqueueConfigWrite(task) {
   return configWriteChain;
 }
 
+function commitConfig(next, syncPayload) {
+  return enqueueConfigWrite(async () => {
+    await storageSetConfig(next);
+    const snap = await sendToTab('UPDATE_CONFIG', syncPayload);
+    if (snap) renderSnapshot(snap);
+  });
+}
+
 function updateConfig(partial) {
   currentConfig = { ...currentConfig, ...partial };
   return enqueueConfigWrite(async () => {
     const stored = await storageGetConfig();
     const hasStored = stored && typeof stored === 'object' && Object.keys(stored).length > 0;
     const base = hasStored
-      ? SHARED_CONFIG_API && typeof SHARED_CONFIG_API.migrateConfig === 'function'
+      ? SHARED_CONFIG_API?.migrateConfig
         ? SHARED_CONFIG_API.migrateConfig(stored)
         : { ...cloneDefaultConfig(), ...stored }
       : cloneDefaultConfig();
     const merged = { ...base, ...partial };
-    const next =
-      SHARED_CONFIG_API && typeof SHARED_CONFIG_API.sanitizeConfig === 'function'
-        ? SHARED_CONFIG_API.sanitizeConfig(merged)
-        : merged;
+    const next = SHARED_CONFIG_API?.sanitizeConfig ? SHARED_CONFIG_API.sanitizeConfig(merged) : merged;
     await storageSetConfig(next);
     const snap = await sendToTab('UPDATE_CONFIG', partial);
     if (snap) renderSnapshot(snap);
@@ -63,49 +68,30 @@ function updateConfig(partial) {
 }
 
 function replaceConfig(fullConfig) {
-  const sanitized =
-    SHARED_CONFIG_API && typeof SHARED_CONFIG_API.sanitizeConfig === 'function'
-      ? SHARED_CONFIG_API.sanitizeConfig(fullConfig)
-      : {
-          ...cloneDefaultConfig(),
-          ...fullConfig,
-          sponsorBlockCategories: normalizeCategories(fullConfig?.sponsorBlockCategories),
-          autoDiscardMinutes: clampAutoDiscardMinutes(fullConfig?.autoDiscardMinutes),
-        };
-  currentConfig = {
-    ...sanitized,
-    sponsorBlockCategories: [...sanitized.sponsorBlockCategories],
-  };
-  return enqueueConfigWrite(async () => {
-    const payload = {
-      ...sanitized,
-      sponsorBlockCategories: [...sanitized.sponsorBlockCategories],
-    };
-    await storageSetConfig(payload);
-    const snap = await sendToTab('UPDATE_CONFIG', payload);
-    if (snap) renderSnapshot(snap);
-  });
+  const sanitized = SHARED_CONFIG_API?.sanitizeConfig
+    ? SHARED_CONFIG_API.sanitizeConfig(fullConfig)
+    : {
+        ...cloneDefaultConfig(),
+        ...fullConfig,
+        sponsorBlockCategories: normalizeCategories(fullConfig?.sponsorBlockCategories),
+        autoDiscardMinutes: clampAutoDiscardMinutes(fullConfig?.autoDiscardMinutes),
+      };
+  currentConfig = { ...sanitized, sponsorBlockCategories: [...sanitized.sponsorBlockCategories] };
+  const payload = { ...sanitized, sponsorBlockCategories: [...sanitized.sponsorBlockCategories] };
+  return commitConfig(payload, payload);
 }
 
 function handleToggleChange(key, checked) {
   currentConfig[key] = Boolean(checked);
-  if (key === 'enabled') {
-    updateHeaderAndDisabledState();
-  } else if (key === 'flashbangDefender') {
-    updateFlashbangSlidersVisibility();
-  } else if (key === 'sponsorBlock') {
+  if (key === 'enabled') updateHeaderAndDisabledState();
+  else if (key === 'flashbangDefender') updateFlashbangSlidersVisibility();
+  else if (key === 'sponsorBlock') {
     updateSponsorBlockCategoriesUI();
-    if (hasLiveSnapshot && lastStats) {
-      renderKpis(lastStats, currentConfig);
-    }
-  } else if (key === 'autoDiscardBackgroundTabs') {
-    updateGroupCounts();
-    updateAutoDiscardDelayUI();
+    if (hasLiveSnapshot && lastStats) renderKpis(lastStats, currentConfig);
   } else {
     updateGroupCounts();
-    if (hasLiveSnapshot && lastStats) {
-      renderKpis(lastStats, currentConfig);
-    }
+    if (key === 'autoDiscardBackgroundTabs') updateAutoDiscardDelayUI();
+    else if (hasLiveSnapshot && lastStats) renderKpis(lastStats, currentConfig);
   }
   updateConfig({ [key]: Boolean(checked) });
 }
@@ -115,11 +101,8 @@ function selectTab(targetTab, shouldFocus) {
 
   setAttr(tabEssential, 'aria-selected', isEssential ? 'true' : 'false');
   setAttr(tabEssential, 'tabindex', isEssential ? '0' : '-1');
-  setClass(tabEssential, 'is-active', isEssential);
-
   setAttr(tabAdvanced, 'aria-selected', isEssential ? 'false' : 'true');
   setAttr(tabAdvanced, 'tabindex', isEssential ? '-1' : '0');
-  setClass(tabAdvanced, 'is-active', !isEssential);
 
   setClass(panelEssential, 'hidden', !isEssential);
   setClass(panelAdvanced, 'hidden', isEssential);
@@ -150,17 +133,13 @@ function bindTabs() {
     });
     btn.addEventListener('keydown', (ev) => {
       if (!ev) return;
-      if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
-        const next = btn === tabEssential ? 'advanced' : 'essential';
-        selectTab(next, true);
-      } else if (ev.key === 'Home') {
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
-        selectTab('essential', true);
-      } else if (ev.key === 'End') {
-        if (typeof ev.preventDefault === 'function') ev.preventDefault();
-        selectTab('advanced', true);
-      }
+      const next =
+        ev.key === 'ArrowRight' || ev.key === 'ArrowLeft'
+          ? btn === tabEssential ? 'advanced' : 'essential'
+          : ev.key === 'Home' ? 'essential' : ev.key === 'End' ? 'advanced' : null;
+      if (!next) return;
+      ev.preventDefault?.();
+      selectTab(next, true);
     });
   }
 }
@@ -206,8 +185,10 @@ function bindSlider(inputEl, valEl, key) {
   }
 }
 
-function showTemporaryFeedback(btn, defaultLabel, feedbackText, durationMs) {
+function showTemporaryFeedback(btn, feedbackText, durationMs) {
   if (!btn) return;
+  if (!feedbackDefaultLabels.has(btn)) feedbackDefaultLabels.set(btn, btn.textContent || '');
+  const defaultLabel = feedbackDefaultLabels.get(btn);
   btn.textContent = feedbackText;
   setClass(btn, 'is-feedback', true);
 
@@ -291,20 +272,9 @@ function cleanupLifecycle() {
 
 function isSupportedYouTubeUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return false;
-  if (
-    rawUrl.startsWith('https://www.youtube.com/') ||
-    rawUrl.startsWith('https://m.youtube.com/') ||
-    rawUrl === 'https://www.youtube.com' ||
-    rawUrl === 'https://m.youtube.com'
-  ) {
-    return true;
-  }
   try {
     const u = new URL(rawUrl);
-    return (
-      u.protocol === 'https:' &&
-      (u.hostname === 'www.youtube.com' || u.hostname === 'm.youtube.com')
-    );
+    return u.protocol === 'https:' && (u.hostname === 'www.youtube.com' || u.hostname === 'm.youtube.com');
   } catch {
     return false;
   }
@@ -350,7 +320,7 @@ if (btnPurge) {
   btnPurge.addEventListener('click', async () => {
     const snap = await sendToTab('PURGE_NOW');
     if (snap) renderSnapshot(snap);
-    showTemporaryFeedback(btnPurge, btnPurgeDefaultLabel, 'Purgé ✓', 1200);
+    showTemporaryFeedback(btnPurge, 'Purgé ✓', 1200);
   });
 }
 
@@ -403,11 +373,11 @@ if (btnCopyDiag) {
   btnCopyDiag.addEventListener('click', async () => {
     const report = (await refreshTelemetryReport(true)) || lastDiagReport;
     if (!report) {
-      showTemporaryFeedback(btnCopyDiag, btnCopyDiagDefaultLabel, 'Aucune donnée', 1400);
+      showTemporaryFeedback(btnCopyDiag, 'Aucune donnée', 1400);
       return;
     }
     const ok = await copyTextToClipboard(JSON.stringify(report, null, 2));
-    showTemporaryFeedback(btnCopyDiag, btnCopyDiagDefaultLabel, ok ? 'Copié ✓' : 'Erreur copie', 1500);
+    showTemporaryFeedback(btnCopyDiag, ok ? 'Copié ✓' : 'Erreur copie', 1500);
   });
 }
 
@@ -417,9 +387,9 @@ if (btnResetDiag) {
     try {
       const res = await ext.runtime.sendMessage({ type: 'TELEMETRY_RESET' });
       renderTelemetryReport(res && res.ok ? res.report : null);
-      showTemporaryFeedback(btnResetDiag, btnResetDiagDefaultLabel, 'Vidé ✓', 1400);
+      showTemporaryFeedback(btnResetDiag, 'Vidé ✓', 1400);
     } catch {
-      showTemporaryFeedback(btnResetDiag, btnResetDiagDefaultLabel, 'Erreur', 1400);
+      showTemporaryFeedback(btnResetDiag, 'Erreur', 1400);
     }
   });
 }
@@ -430,7 +400,7 @@ if (btnReset) {
     const defaults = cloneDefaultConfig();
     applyConfigToControls(defaults, true);
     await replaceConfig(defaults);
-    showTemporaryFeedback(btnReset, btnResetDefaultLabel, 'Réinitialisé ✓', 1500);
+    showTemporaryFeedback(btnReset, 'Réinitialisé ✓', 1500);
   });
 }
 
