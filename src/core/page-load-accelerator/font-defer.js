@@ -8,9 +8,17 @@ export function createGoogleFontDeferrer(ctx) {
   const pendingFontRestores = new Set();
 
   let warmFonts = null;
+  let cachedSs;
+  function getSessionStorage() {
+    if (cachedSs === undefined) {
+      cachedSs = getSafeStorage(win, 'sessionStorage');
+    }
+    return cachedSs;
+  }
+
   function getWarmFonts() {
     if (!warmFonts) {
-      const ss = getSafeStorage(win, 'sessionStorage');
+      const ss = getSessionStorage();
       const arr = ss ? readJsonStorage(ss, FONTS_WARM_KEY) : null;
       warmFonts = Array.isArray(arr) ? new Set(arr.filter(isStr).slice(-8)) : new Set();
     }
@@ -19,10 +27,17 @@ export function createGoogleFontDeferrer(ctx) {
 
   function markFontWarm(normUrl) {
     if (!normUrl) return;
-    const set = getWarmFonts();
-    set.add(normUrl);
-    const ss = getSafeStorage(win, 'sessionStorage');
-    if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, [...set].slice(-8));
+    const persist = () => {
+      const set = getWarmFonts();
+      set.add(normUrl);
+      const ss = getSessionStorage();
+      if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, [...set].slice(-8));
+    };
+    if (doc?.readyState === 'loading' && natives.setTimeout) {
+      natives.setTimeout(persist, 0);
+    } else {
+      persist();
+    }
   }
 
   function restoreAllPendingFonts() {
@@ -33,29 +48,29 @@ export function createGoogleFontDeferrer(ctx) {
   }
 
   function deferGoogleFontLink(link) {
-    if (!config.enabled || !config.instantWatchPaint) return;
-    if (!link || link.tagName !== 'LINK') return;
-    if (String(link.rel || '').toLowerCase() !== 'stylesheet') return;
-    if (link.getAttribute?.('data-ytho-font-async')) return;
+    if (!config.enabled || !config.instantWatchPaint) return false;
+    if (!link || link.tagName !== 'LINK') return false;
+    if (String(link.rel || '').toLowerCase() !== 'stylesheet') return false;
+    if (link.getAttribute?.('data-ytho-font-async')) return true;
     const origMedia = link.media || '';
-    if (origMedia && origMedia !== 'all' && origMedia !== 'screen') return;
+    if (origMedia && origMedia !== 'all' && origMedia !== 'screen') return false;
     const href = link.getAttribute?.('href');
-    if (!href || !href.includes('fonts.googleapis.com')) return;
+    if (!href || !href.includes('fonts.googleapis.com')) return false;
     let url;
     try {
       url = new URL(href, win.location?.href || 'https://www.youtube.com/');
     } catch {
-      return;
+      return false;
     }
-    if (url.hostname.toLowerCase() !== 'fonts.googleapis.com') return;
-    if (url.pathname !== '/css' && url.pathname !== '/css2') return;
+    if (url.hostname.toLowerCase() !== 'fonts.googleapis.com') return false;
+    if (url.pathname !== '/css' && url.pathname !== '/css2') return false;
 
     const normUrl = `${url.origin}${url.pathname}${url.search}`;
     if (link.sheet) {
       markFontWarm(normUrl);
-      return;
+      return true;
     }
-    if (getWarmFonts().has(normUrl)) return;
+    if (getWarmFonts().has(normUrl)) return true;
 
     link.setAttribute?.('data-ytho-font-async', '1');
     link.media = 'print';
@@ -78,6 +93,7 @@ export function createGoogleFontDeferrer(ctx) {
     link.addEventListener?.('error', onFail, { once: true });
     timer = natives.setTimeout ? natives.setTimeout(onFail, 2500) : null;
     if (link.sheet) restore(true);
+    return true;
   }
 
   let obs = null;
@@ -87,7 +103,8 @@ export function createGoogleFontDeferrer(ctx) {
       if (!config.enabled || !config.instantWatchPaint) return;
       if (!obs) {
         obs = createHeadNodeObserver(win, doc, (node) => {
-          if (config.enabled && config.instantWatchPaint) deferGoogleFontLink(node);
+          if (config.enabled && config.instantWatchPaint) return deferGoogleFontLink(node);
+          return false;
         }, { stopOnDcl: true });
       }
       obs.init();

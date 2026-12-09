@@ -415,22 +415,34 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 async function init() {
   selectTab('essential', false);
-  const storedPromise = storageGetConfig();
+  let snapshotResolved = false;
+  const storedPromise = storageGetConfig().then((stored) => {
+    if (!snapshotResolved && !configHydrated && pendingConfigWrites === 0) {
+      applyConfigToControls(stored, true);
+    }
+    return stored;
+  });
   const tab = await queryActiveTab();
   if (tab && typeof tab.id === 'number' && isSupportedYouTubeUrl(tab.url)) {
     activeTabId = tab.id;
     const snap = await sendToTab('GET_SNAPSHOT');
+    snapshotResolved = true;
     renderSnapshot(snap);
     if (!snap || !snap.config) {
       const stored = await storedPromise;
-      applyConfigToControls(stored, true);
+      if (!configHydrated && pendingConfigWrites === 0) {
+        applyConfigToControls(stored, true);
+      }
     }
     startLiveStatsPolling();
   } else {
     activeTabId = null;
+    snapshotResolved = true;
     renderSnapshot(null);
     const stored = await storedPromise;
-    applyConfigToControls(stored, true);
+    if (!configHydrated && pendingConfigWrites === 0) {
+      applyConfigToControls(stored, true);
+    }
   }
   scheduleAdvancedGroupsBuild();
 }

@@ -88,7 +88,9 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       return false;
     };
 
+    let scannedScripts = false;
     if (ext === '.js' && doc.scripts && typeof doc.scripts.length === 'number') {
+      scannedScripts = true;
       try {
         for (let i = 0; i < doc.scripts.length; i++) {
           const s = doc.scripts[i];
@@ -99,20 +101,42 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
           }
         }
       } catch {
+        scannedScripts = false;
         // Ignore document.scripts edge cases
       }
     }
 
-    if (isFn(doc.querySelector)) {
+    if (ext === '.js') {
+      if (!scannedScripts && isFn(doc.querySelector)) {
+        try {
+          if (
+            matchesAssetPath(doc.querySelector('script[src*="/s/player/"]')?.src) ||
+            doc.querySelector(`script[src="${url}"]`)
+          ) {
+            loadedAssetCache.add(pathOnly);
+            return true;
+          }
+        } catch {
+          // Ignore selector edge cases
+        }
+      }
+    } else if (ext === '.css') {
+      const cssRoot = doc.head && isFn(doc.head.querySelector) ? doc.head : doc;
+      if (isFn(cssRoot.querySelector)) {
+        try {
+          if (
+            matchesAssetPath(cssRoot.querySelector('link[href*="/s/player/"]')?.href) ||
+            cssRoot.querySelector(`link[href="${url}"]`)
+          ) {
+            loadedAssetCache.add(pathOnly);
+            return true;
+          }
+        } catch {
+          // Ignore selector edge cases
+        }
+      }
+    } else if (isFn(doc.querySelector)) {
       try {
-        if (ext === '.js' && matchesAssetPath(doc.querySelector('script[src*="/s/player/"]')?.src)) {
-          loadedAssetCache.add(pathOnly);
-          return true;
-        }
-        if (ext === '.css' && matchesAssetPath(doc.querySelector('link[href*="/s/player/"]')?.href)) {
-          loadedAssetCache.add(pathOnly);
-          return true;
-        }
         if (doc.querySelector(`script[src="${url}"], link[href="${url}"]`)) {
           loadedAssetCache.add(pathOnly);
           return true;

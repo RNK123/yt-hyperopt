@@ -1,0 +1,361 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { bootHyperOpt } from '../src/core/bootstrap.js';
+import { DEFAULT_CONFIG } from '../src/core/config.js';
+import { createStats } from '../src/core/stats.js';
+import { createPageLoadWarmups } from '../src/core/page-load-accelerator/warmups.js';
+import { createHeadNodeObserver } from '../src/core/page-load-accelerator/cold-preload.js';
+import { createGoogleFontDeferrer } from '../src/core/page-load-accelerator/font-defer.js';
+import { POPUP_JS_FILES } from '../src/popup/files.mjs';
+
+function makeMinimalEnv({ pathname = '/', readyState = 'loading' } = {}) {
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const rootAttrs = new Map();
+  const rootStyle = {};
+  let getElementsByTagNameCalls = 0;
+
+  const doc = {
+    readyState,
+    hidden: false,
+    head: { children: [], appendChild() {} },
+    body: readyState === 'loading' ? null : {},
+    documentElement: {
+      style: rootStyle,
+      setAttribute(k, v) { rootAttrs.set(k, String(v)); },
+      getAttribute(k) { return rootAttrs.get(k) ?? null; },
+      removeAttribute(k) { rootAttrs.delete(k); },
+    },
+    scripts: [],
+    createElement(tag) {
+      return {
+        tagName: tag.toUpperCase(),
+        style: {},
+        attrs: new Map(),
+        setAttribute(k, v) { this.attrs.set(k, String(v)); },
+        getAttribute(k) { return this.attrs.get(k) ?? null; },
+        removeAttribute(k) { this.attrs.delete(k); },
+        addEventListener() {},
+        remove() {},
+      };
+    },
+    getElementsByTagName(tag) {
+      if (tag === '*') getElementsByTagNameCalls += 1;
+      return { length: 123 };
+    },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+  };
+
+  let idleCb = null;
+  const win = {
+    document: doc,
+    location: {
+      href: `https://www.youtube.com${pathname}`,
+      origin: 'https://www.youtube.com',
+      pathname,
+      search: '',
+    },
+    navigator: { userAgent: 'Mozilla/5.0' },
+    performance: { now: () => 100, getEntriesByType: () => [] },
+    setTimeout: (fn) => { return 1; },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestIdleCallback: (fn) => { idleCb = fn; return 1; },
+    cancelIdleCallback: () => {},
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+    dispatchEvent() {},
+    CustomEvent: class CustomEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    },
+  };
+  win.top = win;
+
+  return {
+    win,
+    doc,
+    rootAttrs,
+    getGetElementsByTagNameCalls: () => getElementsByTagNameCalls,
+    fireDcl() {
+      doc.readyState = 'interactive';
+      doc.body = {};
+      for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
+    },
+    runIdle() {
+      if (idleCb) {
+        const fn = idleCb;
+        idleCb = null;
+        fn();
+      }
+    },
+  };
+}
+
+test('bootstrap defers installFlashbangDefender until DOMContentLoaded when loading', () => {
+  const env = makeMinimalEnv({ pathname: '/', readyState: 'loading' });
+  bootHyperOpt(env.win);
+  assert.equal(env.rootAttrs.has('data-ytho-fb'), false, 'Flashbang Defender must not run at document_start');
+  env.fireDcl();
+  assert.equal(env.rootAttrs.get('data-ytho-fb'), '1', 'Flashbang Defender must activate on DOMContentLoaded');
+});
+
+test('bootstrap getStats uses cached DOM count from spa-heap-guard when available', () => {
+  const env = makeMinimalEnv({ pathname: '/watch', readyState: 'complete' });
+  const api = bootHyperOpt(env.win);
+  // Before idle sampling, getStats falls back to getElementsByTagName('*')
+  const s1 = api.getStats();
+  assert.equal(s1.domNodes, 123);
+  assert.equal(env.getGetElementsByTagNameCalls(), 1);
+
+  // Trigger spa-heap-guard idle DOM sample (uses querySelectorAll('*') -> 0)
+  env.runIdle();
+  const callsBefore = env.getGetElementsByTagNameCalls();
+  const s2 = api.getStats();
+  assert.equal(s2.domNodes, 0);
+  assert.equal(env.getGetElementsByTagNameCalls(), callsBefore, 'getStats must not scan DOM when cached count is fresh');
+});
+
+test('warmups isAssetAlreadyLoaded skips doc.querySelector for .js when doc.scripts exists and scopes .css to doc.head', () => {
+  let docQsCalls = 0;
+  let headQsCalls = 0;
+  const appended = [];
+  const doc = {
+    readyState: 'loading',
+    scripts: [{ src: 'https://www.youtube.com/s/player/abc123/base.js' }],
+    head: {
+      appendChild(el) { appended.push(el); },
+      querySelector(sel) {
+        headQsCalls += 1;
+        if (sel.includes('/s/player/')) return { href: 'https://www.youtube.com/s/player/abc123/www-player.css' };
+        return null;
+      },
+    },
+    querySelector() {
+      docQsCalls += 1;
+      return null;
+    },
+    createElement(tag) { return { tagName: tag.toUpperCase(), setAttribute() {} }; },
+  };
+  const win = {
+    document: doc,
+    location: { pathname: '/watch', origin: 'https://www.youtube.com' },
+    navigator: {},
+  };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() };
+  const warmups = createPageLoadWarmups(ctx, () => {});
+
+  warmups.onAssetsDiscovered('/s/player/abc123/player_ias.vflset/en_US/base.js', '/s/player/abc123/www-player.css');
+  assert.equal(docQsCalls, 0, 'must not call full-document doc.querySelector when doc.scripts and doc.head.querySelector exist');
+  assert.equal(headQsCalls, 1, 'must scope .css lookup to doc.head.querySelector');
+  assert.equal(appended.length, 0, 'already-loaded assets must not be preloaded');
+});
+
+test('head observer disconnects immediately when doc.body exists or Google Font link is handled', () => {
+  let disconnected = 0;
+  let obsCb = null;
+  class FakeMutationObserver {
+    constructor(cb) { obsCb = cb; }
+    observe() {}
+    disconnect() { disconnected += 1; }
+  }
+
+  let ssReads = 0;
+  let ssWrites = 0;
+  const fakeSessionStorage = {
+    getItem() { ssReads += 1; return null; },
+    setItem() { ssWrites += 1; },
+  };
+
+  const doc = {
+    readyState: 'loading',
+    head: { children: [], appendChild() {} },
+    body: null,
+    addEventListener() {},
+  };
+  const timeouts = [];
+  const win = {
+    document: doc,
+    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/' },
+    MutationObserver: FakeMutationObserver,
+    sessionStorage: fakeSessionStorage,
+  };
+  const natives = {
+    setTimeout(fn) { timeouts.push(fn); return timeouts.length; },
+    clearTimeout() {},
+  };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives };
+  const fonts = createGoogleFontDeferrer(ctx);
+  fonts.init();
+
+  assert.equal(ssReads, 0, 'sessionStorage must not be read before a Google Font link is seen');
+  assert.equal(disconnected, 0);
+
+  // Non-font node does not read sessionStorage or disconnect
+  obsCb([{ addedNodes: [{ tagName: 'META' }] }]);
+  assert.equal(ssReads, 0);
+  assert.equal(disconnected, 0);
+
+  // Google Font link triggers lazy read and disconnects observer immediately
+  const fontLink = {
+    tagName: 'LINK',
+    rel: 'stylesheet',
+    media: '',
+    attrs: new Map([['href', 'https://fonts.googleapis.com/css2?family=Roboto:wght@400&display=swap']]),
+    getAttribute(k) { return this.attrs.get(k) ?? null; },
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    addEventListener() {},
+  };
+  obsCb([{ addedNodes: [fontLink] }]);
+  assert.equal(ssReads, 1, 'sessionStorage read lazily once Google Font link is seen');
+  assert.equal(fontLink.media, 'print', 'Google Font link must be deferred');
+  assert.equal(disconnected, 1, 'head observer must disconnect once Google Font link is handled');
+  assert.equal(ssWrites, 0, 'no sync sessionStorage write during <head> parse');
+});
+
+test('createHeadNodeObserver disconnects when doc.body appears', () => {
+  let disconnected = 0;
+  let obsCb = null;
+  class FakeMutationObserver {
+    constructor(cb) { obsCb = cb; }
+    observe() {}
+    disconnect() { disconnected += 1; }
+  }
+  const doc = { readyState: 'loading', head: { children: [] }, body: null, addEventListener() {} };
+  const win = { MutationObserver: FakeMutationObserver };
+  const obs = createHeadNodeObserver(win, doc, () => false, { stopOnDcl: true });
+  obs.init();
+  assert.equal(disconnected, 0);
+  doc.body = {};
+  obsCb([{ addedNodes: [{ tagName: 'STYLE' }] }]);
+  assert.equal(disconnected, 1, 'head observer must disconnect as soon as doc.body exists');
+});
+
+test('popup lifecycle renders stored config optimistically before GET_SNAPSHOT resolves and reconciles after', async () => {
+  const popupCode = POPUP_JS_FILES
+    .map((f) => fs.readFileSync(path.resolve(f), 'utf8'))
+    .join('\n');
+
+  let resolveSnap;
+  const snapPromise = new Promise((r) => { resolveSnap = r; });
+
+  const elements = new Map();
+  const makeEl = (id = '') => ({
+    id,
+    textContent: '',
+    checked: false,
+    disabled: false,
+    value: '',
+    open: false,
+    classList: {
+      classes: new Set(),
+      add(c) { this.classes.add(c); },
+      remove(c) { this.classes.delete(c); },
+      toggle(c, force) {
+        if (force === undefined) {
+          if (this.classes.has(c)) this.classes.delete(c);
+          else this.classes.add(c);
+        } else if (force) this.classes.add(c);
+        else this.classes.delete(c);
+      },
+      contains(c) { return this.classes.has(c); },
+    },
+    attrs: new Map(),
+    children: [],
+    setAttribute(k, v) { this.attrs.set(k, String(v)); },
+    getAttribute(k) { return this.attrs.get(k) ?? null; },
+    appendChild(child) { this.children.push(child); return child; },
+    addEventListener() {},
+    removeEventListener() {},
+    querySelectorAll() { return []; },
+  });
+
+  const ids = [
+    'toggle-enabled', 'status-pill', 'status-text', 'main-content', 'inactive-banner',
+    'kpi-strip', 'kpi-mem-val', 'kpi-mem-sub', 'kpi-sb-val', 'kpi-sb-sub',
+    'kpi-boost-val', 'kpi-boost-sub', 'stats-box', 'diag-box', 'stats-details',
+    'essential-list', 'advanced-groups', 'sb-categories', 'sb-hint', 'codec-select',
+    'auto-discard-delay-wrap', 'auto-discard-delay', 'auto-discard-delay-val',
+    'tab-essential', 'tab-advanced', 'panel-essential', 'panel-advanced',
+    'btn-purge', 'btn-reload', 'btn-reset', 'btn-copy-diag', 'btn-reset-diag',
+  ];
+  for (const id of ids) elements.set(id, makeEl(id));
+
+  const sandbox = {
+    URL,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    document: {
+      hidden: false,
+      getElementById: (id) => elements.get(id) || null,
+      createElement: (tag) => makeEl(tag),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    window: {
+      addEventListener() {},
+      removeEventListener() {},
+      close() {},
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ ytHyperOptConfig: { enabled: false, sponsorBlock: false } }),
+          set: async () => {},
+        },
+        onChanged: { addListener() {}, removeListener() {} },
+      },
+      tabs: {
+        query: async () => [{ id: 42, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }],
+        sendMessage: async (_tabId, msg) => {
+          if (msg.type === 'GET_SNAPSHOT') return snapPromise;
+          return null;
+        },
+      },
+      runtime: { sendMessage: async () => ({ ok: false }) },
+    },
+  };
+
+  vm.runInNewContext(popupCode, sandbox);
+  // Flush microtasks so storage.local.get resolves while GET_SNAPSHOT is still pending
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(
+    elements.get('toggle-enabled').checked,
+    false,
+    'stored config must hydrate controls optimistically before GET_SNAPSHOT resolves'
+  );
+  assert.equal(elements.get('status-text').textContent, 'En pause');
+
+  // Now resolve GET_SNAPSHOT with live-tab override (enabled: true)
+  resolveSnap({
+    stats: { domNodes: 500, jsHeapMB: 80, spaNavCount: 1, getWatchHits: 2, browseHits: 1, ytcfgFlagsPatched: 5, sponsorsSkipped: 0, sponsorSecondsSaved: 0, telemetrySilenced: 3, liveChatPruned: 0, mseSecondsFreed: 0 },
+    config: { enabled: true, sponsorBlock: true },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(
+    elements.get('toggle-enabled').checked,
+    true,
+    'live GET_SNAPSHOT config must reconcile over optimistic stored config'
+  );
+  assert.equal(elements.get('status-text').textContent, 'Actif');
+});

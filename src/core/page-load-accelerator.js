@@ -85,9 +85,7 @@ export function installPageLoadAccelerator(ctx) {
     fonts.stop();
   };
   if (config.enabled && config.instantWatchPaint) {
-    coldPreload.initHead((node) => {
-      if (config.enabled && config.instantWatchPaint) fonts.inspectNode(node);
-    });
+    fonts.init();
   }
 
   const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs);

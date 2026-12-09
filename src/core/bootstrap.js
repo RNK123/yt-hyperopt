@@ -198,8 +198,8 @@ export function bootHyperOpt(win = globalThis) {
     } else {
       onDomReady(ensureSponsorBlock);
     }
-    fbHandle = installFlashbangDefender(ctx);
     onDomReady(() => {
+      fbHandle = installFlashbangDefender(ctx);
       spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
     });
 
@@ -286,9 +286,16 @@ export function bootHyperOpt(win = globalThis) {
   const api = {
     getStats() {
       const usedHeap = win.performance?.memory?.usedJSHeapSize;
+      const cachedDom = ctx.getCachedDomCount?.();
+      const domNodes =
+        typeof cachedDom === 'number'
+          ? cachedDom
+          : doc
+            ? (doc.getElementsByTagName?.('*')?.length ?? doc.querySelectorAll?.('*')?.length ?? 0)
+            : 0;
       return {
         ...stats,
-        domNodes: doc ? (doc.getElementsByTagName?.('*')?.length ?? doc.querySelectorAll?.('*')?.length ?? 0) : 0,
+        domNodes,
         jsHeapMB: usedHeap ? Math.round(usedHeap / 1048576) : null,
         isTopFrame: !isSubFrame,
         playerShieldMode: playerShieldHandle?.getMode?.() || null,
