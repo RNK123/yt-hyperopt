@@ -5,12 +5,13 @@ import path from 'node:path';
 import vm from 'node:vm';
 
 import { DEFAULT_CONFIG } from '../src/core/config.js';
-import { readPopupSource } from '../src/popup/files.mjs';
+import { readPopupSource, readPopupCssSource } from '../src/popup/files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const POPUP_HTML_PATH = path.join(ROOT, 'extension/popup.html');
 const CONFIG_SHARED_PATH = path.join(ROOT, 'dist/firefox-extension/config-shared.js');
 const POPUP_SRC = readPopupSource(ROOT);
+const POPUP_CSS = readPopupCssSource(ROOT);
 const POPUP_HTML = fs.readFileSync(POPUP_HTML_PATH, 'utf8');
 
 const flushMicrotasks = async (turns = 3) => {
@@ -248,11 +249,6 @@ function createPopupHarness({
   reg('sb-categories', 'div', { classes: 'subcard subcard-sb is-collapsed' });
   reg('sb-categories-grid', 'div', { classes: 'sb-categories-grid' });
   reg('sb-cat-hint', 'span', { textContent: 'Min. 1 active' });
-  reg('fb-sliders', 'div', { classes: 'subcard' });
-  reg('fb-bright', 'input', { value: '55' });
-  reg('fb-bright-val', 'span', { textContent: '55%' });
-  reg('fb-contrast', 'input', { value: '100' });
-  reg('fb-contrast-val', 'span', { textContent: '100%' });
 
   reg('codec-select', 'select', { value: 'auto' });
   reg('advanced-groups', 'div');
@@ -405,6 +401,17 @@ test('popup static hygiene and HTML/JS DOM contract coherence', () => {
       `DOM ID #${id} referenced in popup.js is missing from popup.html`
     );
   }
+
+  // Subcards/sub-controls must collapse via display:none + GPU reveal (no max-height transition fighting popup resize)
+  const subcardBlock = POPUP_CSS.match(/\.subcard\s*\{[^}]*\}/)?.[0] || '';
+  const subcardCollapsed = POPUP_CSS.match(/\.subcard\.is-collapsed\s*\{[^}]*\}/)?.[0] || '';
+  const subControlCollapsed = POPUP_CSS.match(/\.sub-control-row\.is-collapsed\s*\{[^}]*\}/)?.[0] || '';
+  assert.ok(subcardBlock.includes('animation: subcard-reveal'), '.subcard must use GPU-only subcard-reveal animation');
+  assert.equal(/max-height\s*:/.test(subcardBlock), false, '.subcard must not animate max-height');
+  assert.equal(/border-left\s*:/.test(subcardBlock), false, '.subcard must use ::before accent strip instead of border-left miter');
+  assert.ok(/display\s*:\s*none/.test(subcardCollapsed), '.subcard.is-collapsed must use display: none');
+  assert.ok(/display\s*:\s*none/.test(subControlCollapsed), '.sub-control-row.is-collapsed must use display: none');
+  assert.ok(POPUP_CSS.includes('.subcard::before'), '.subcard::before accent strip missing');
 });
 
 test('init on active YouTube tab renders KPIs (with and without jsHeapMB), stats, status pill, and enabled actions', async () => {
@@ -517,12 +524,8 @@ test('init off YouTube hides KPI strip, shows banner, disables footer actions, h
   assert.equal(h.els.get('status-text').textContent, 'Hors YouTube');
   assert.equal(h.els.get('btn-purge').disabled, true);
   assert.equal(h.els.get('btn-reload').disabled, true);
-  assert.equal(h.els.get('fb-bright').value, '38');
-  assert.equal(h.els.get('fb-bright-val').textContent, '38%');
-  assert.equal(h.els.get('fb-contrast').value, '118');
-  assert.equal(h.els.get('fb-contrast-val').textContent, '118%');
   assert.equal(h.els.get('codec-select').value, 'blockAV1');
-  assert.equal(h.els.get('fb-sliders').classList.contains('is-collapsed'), true);
+  assert.equal(h.findCheckboxByKey('flashbangDefender').checked, false);
   assert.equal(h.findCheckboxByKey('autoDiscardBackgroundTabs').checked, true);
 
   // Spoofed URL & non-HTTPS YouTube URL must never send messages
@@ -667,7 +670,7 @@ test('all 21 active boolean toggles are rendered (5 unused options removed), wir
   }
 
   // Check structure of essential list & advanced groups
-  const essentialCards = h.els.get('essential-list').children;
+  const essentialCards = h.els.get('essential-list').children.filter((c) => c.classList.contains('toggle-card'));
   assert.equal(essentialCards.length, 4);
   assert.deepEqual(
     essentialCards.map((c) => c.queryAll((n) => n.tagName === 'INPUT')[0].getAttribute('data-key')),
@@ -687,8 +690,8 @@ test('all 21 active boolean toggles are rendered (5 unused options removed), wir
   const getGroupCounts = () =>
     advDetails.map((d) => d.queryAll((n) => n.classList.contains('adv-count'))[0].textContent);
 
-  // Initial defaults: speed=5/5, ui=5/5, memory=4/4, privacy=1/2
-  assert.deepEqual(getGroupCounts(), ['5/5', '5/5', '4/4', '1/2']);
+  // Initial defaults: speed=4/5 (fastFullscreen off by default), ui=5/5, memory=4/4, privacy=1/2
+  assert.deepEqual(getGroupCounts(), ['4/5', '5/5', '4/4', '1/2']);
 
   // Verify every single one of the 21 toggles exists, matches DEFAULT_CONFIG, and persists on change
   for (const key of expected21Keys) {
@@ -706,79 +709,35 @@ test('all 21 active boolean toggles are rendered (5 unused options removed), wir
     assert.equal(sent.payload[key], nextVal, `UPDATE_CONFIG missing ${key}=${nextVal}`);
   }
 
-  // After inverting every toggle, counts invert cleanly: 0/5, 0/5, 0/4, 1/2
-  assert.deepEqual(getGroupCounts(), ['0/5', '0/5', '0/4', '1/2']);
-  assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
+  // After inverting every toggle, counts invert cleanly: 1/5, 0/5, 0/4, 1/2
+  assert.deepEqual(getGroupCounts(), ['1/5', '0/5', '0/4', '1/2']);
+  assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
+  assert.equal(advDetails[1].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
   assert.equal(advDetails[3].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
 });
 
-test('FlashBang toggle collapses/expands #fb-sliders and sliders debounce 120ms + flush on change and pagehide', async () => {
+test('FlashBang toggle persists enabled state without popup intensity sliders', async () => {
   const h = createPopupHarness({
     snapshot: { stats: makeSampleStats(), config: { ...DEFAULT_CONFIG } },
   });
   await flushMicrotasks();
 
+  assert.equal(POPUP_HTML.includes('id="fb-sliders"'), false);
+  assert.equal(POPUP_HTML.includes('id="fb-bright"'), false);
+  assert.equal(POPUP_HTML.includes('id="fb-contrast"'), false);
+
   const fbToggle = h.findCheckboxByKey('flashbangDefender');
-  const fbSliders = h.els.get('fb-sliders');
-  assert.equal(fbSliders.classList.contains('is-collapsed'), false);
+  assert.equal(fbToggle.checked, true);
 
   fbToggle.checked = false;
   fbToggle.dispatch('change');
-  assert.equal(fbSliders.classList.contains('is-collapsed'), true);
+  await flushMicrotasks();
+  assert.equal(h.getStorage().flashbangDefender, false);
 
   fbToggle.checked = true;
   fbToggle.dispatch('change');
-  assert.equal(fbSliders.classList.contains('is-collapsed'), false);
   await flushMicrotasks();
-
-  // Debounce test on brightness slider
-  const bright = h.els.get('fb-bright');
-  const brightVal = h.els.get('fb-bright-val');
-  const updatesBefore = h.sentMessages.filter((m) => m.type === 'UPDATE_CONFIG').length;
-
-  bright.value = '48';
-  bright.dispatch('input');
-  assert.equal(brightVal.textContent, '48%');
-
-  h.timers.advance(80);
-  bright.value = '42';
-  bright.dispatch('input');
-  assert.equal(brightVal.textContent, '42%');
-  await flushMicrotasks();
-  assert.equal(h.sentMessages.filter((m) => m.type === 'UPDATE_CONFIG').length, updatesBefore);
-
-  h.timers.advance(120);
-  await flushMicrotasks();
-  const brightUpdates = h.sentMessages.filter((m) => m.type === 'UPDATE_CONFIG' && 'flashbangBrightness' in m.payload);
-  assert.equal(brightUpdates.length, 1);
-  assert.equal(brightUpdates[0].payload.flashbangBrightness, 42);
-
-  // pagehide flushes pending contrast slider immediately without duplicate send after 120ms
-  const contrast = h.els.get('fb-contrast');
-  const contrastVal = h.els.get('fb-contrast-val');
-  contrast.value = '116';
-  contrast.dispatch('input');
-  assert.equal(contrastVal.textContent, '116%');
-
-  h.win.dispatch('pagehide');
-  await flushMicrotasks();
-  h.timers.advance(200);
-  await flushMicrotasks();
-
-  const contrastUpdates = h.sentMessages.filter((m) => m.type === 'UPDATE_CONFIG' && 'flashbangContrast' in m.payload);
-  assert.equal(contrastUpdates.length, 1);
-  assert.equal(contrastUpdates[0].payload.flashbangContrast, 116);
-
-  // change event flushes immediately without waiting 120ms
-  bright.value = '60';
-  bright.dispatch('input');
-  bright.dispatch('change');
-  await flushMicrotasks();
-  h.timers.advance(200);
-  await flushMicrotasks();
-  const brightAfterChange = h.sentMessages.filter((m) => m.type === 'UPDATE_CONFIG' && 'flashbangBrightness' in m.payload);
-  assert.equal(brightAfterChange.length, 2);
-  assert.equal(brightAfterChange[1].payload.flashbangBrightness, 60);
+  assert.equal(h.getStorage().flashbangDefender, true);
 });
 
 test('footer actions (#btn-purge feedback + snapshot refresh, #btn-reload closes window) and #btn-reset + #codec-select', async () => {
@@ -828,7 +787,6 @@ test('footer actions (#btn-purge feedback + snapshot refresh, #btn-reload closes
   fbCb.checked = false;
   fbCb.dispatch('change');
   await flushMicrotasks();
-  assert.equal(h.els.get('fb-sliders').classList.contains('is-collapsed'), true);
 
   const btnReset = h.els.get('btn-reset');
   btnReset.dispatch('click');
@@ -837,12 +795,7 @@ test('footer actions (#btn-purge feedback + snapshot refresh, #btn-reload closes
   assert.equal(sbCb.checked, true);
   assert.equal(discardCb.checked, false);
   assert.equal(fbCb.checked, true);
-  assert.equal(h.els.get('fb-sliders').classList.contains('is-collapsed'), false);
   assert.equal(codec.value, 'auto');
-  assert.equal(h.els.get('fb-bright').value, '55');
-  assert.equal(h.els.get('fb-bright-val').textContent, '55%');
-  assert.equal(h.els.get('fb-contrast').value, '100');
-  assert.equal(h.els.get('fb-contrast-val').textContent, '100%');
   assert.equal(h.getStorage().codecPolicy, 'auto');
   assert.equal(h.getStorage().flashbangBrightness, 55);
   assert.equal(h.getStorage().flashbangContrast, 100);
@@ -920,6 +873,15 @@ test('SponsorBlock 8-category selector toggles categories, updates pill counter,
   const grid = h.els.get('sb-categories-grid');
   const hint = h.els.get('sb-cat-hint');
 
+  // #sb-categories must be placed inside #essential-list immediately after the SponsorBlock toggle card
+  const essentialChildren = h.els.get('essential-list').children;
+  const sbCardIdx = essentialChildren.findIndex((c) => c.queryAll((n) => n.id === 'opt-sponsorBlock').length > 0);
+  const fbCardIdx = essentialChildren.findIndex((c) => c.queryAll((n) => n.id === 'opt-flashbangDefender').length > 0);
+  const sbPanelIdx = essentialChildren.indexOf(panel);
+  assert.ok(sbCardIdx >= 0);
+  assert.equal(sbPanelIdx, sbCardIdx + 1, '#sb-categories must appear directly under the SponsorBlock row');
+  assert.equal(fbCardIdx, sbPanelIdx + 1, 'Flash Bang Defender row must follow #sb-categories');
+
   assert.ok(toggleBtn, 'Missing #sb-cat-toggle button');
   assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false');
   assert.equal(panel.classList.contains('is-collapsed'), true);
@@ -977,7 +939,7 @@ test('SponsorBlock 8-category selector toggles categories, updates pill counter,
   assert.equal(panel.classList.contains('is-collapsed'), true);
 });
 
-test('live 1500ms stats refresh updates KPIs + Shield mode, protects dirty sliders, and stops on pagehide/reload', async () => {
+test('live 1500ms stats refresh updates KPIs + Shield mode and stops on pagehide/reload', async () => {
   let pollCount = 0;
   let resolveSlowPoll = null;
   const h = createPopupHarness({
@@ -1015,30 +977,13 @@ test('live 1500ms stats refresh updates KPIs + Shield mode, protects dirty slide
   assert.equal(h.timers.intervalCount(), 1);
   assert.ok(h.els.get('stats-box').textContent.includes('Shield [param_first]'));
 
-  // User starts dragging brightness slider (dirty, debounce not flushed yet)
-  const bright = h.els.get('fb-bright');
-  const brightVal = h.els.get('fb-bright-val');
-  bright.value = '37';
-  bright.dispatch('input');
-  assert.equal(brightVal.textContent, '37%');
-
-  // Advance to t=1450ms and re-drag right before the 1500ms poll boundary so the slider stays dirty
-  h.timers.advance(1450);
-  await flushMicrotasks();
-  // Now re-drag at t=1450ms so slider is dirty when the 1500ms interval ticks at t=1500ms
-  bright.value = '33';
-  bright.dispatch('input');
-  assert.equal(brightVal.textContent, '33%');
-
-  h.timers.advance(50); // t=1500ms -> 2nd GET_SNAPSHOT fires returning flashbangBrightness: 70
+  h.timers.advance(1500); // t=1500ms -> 2nd GET_SNAPSHOT fires
   await flushMicrotasks();
 
-  // Live stats updated, including Shield mode with exhausted marker, while dirty slider was NOT clobbered!
+  // Live stats updated, including Shield mode with exhausted marker
   assert.equal(h.els.get('kpi-mem-val').textContent, '188 Mo');
   assert.equal(h.els.get('kpi-mem-sub').textContent, '2400 nœuds');
   assert.ok(h.els.get('stats-box').textContent.includes('Shield [client_screen!]'));
-  assert.equal(bright.value, '33');
-  assert.equal(brightVal.textContent, '33%');
 
   // Non-overlapping poll guard: t=3000ms starts 3rd poll (pending), t=4500ms must NOT overlap
   h.timers.advance(1500);

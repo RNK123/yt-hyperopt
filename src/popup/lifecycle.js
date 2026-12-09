@@ -84,7 +84,6 @@ function replaceConfig(fullConfig) {
 function handleToggleChange(key, checked) {
   currentConfig[key] = Boolean(checked);
   if (key === 'enabled') updateHeaderAndDisabledState();
-  else if (key === 'flashbangDefender') updateFlashbangSlidersVisibility();
   else if (key === 'sponsorBlock') {
     updateSponsorBlockCategoriesUI();
     if (hasLiveSnapshot && lastStats) renderKpis(lastStats, currentConfig);
@@ -146,47 +145,6 @@ function bindTabs() {
       ev.preventDefault?.();
       selectTab(next, true);
     });
-  }
-}
-
-function bindSlider(inputEl, valEl, key) {
-  if (!inputEl) return;
-  let timer = null;
-  let dirty = false;
-
-  const flush = () => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
-    if (!dirty) return;
-    dirty = false;
-    const nextVal = Number(inputEl.value);
-    currentConfig[key] = nextVal;
-    updateConfig({ [key]: nextVal }).finally(() => {
-      if (!dirty) dirtySliders.delete(key);
-    });
-  };
-
-  inputEl.addEventListener('input', () => {
-    if (valEl) valEl.textContent = `${inputEl.value}%`;
-    dirty = true;
-    dirtySliders.add(key);
-    if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(flush, 120);
-  });
-
-  inputEl.addEventListener('change', () => {
-    if (!dirty && Number(inputEl.value) !== Number(currentConfig[key])) {
-      if (valEl) valEl.textContent = `${inputEl.value}%`;
-      dirty = true;
-      dirtySliders.add(key);
-    }
-    flush();
-  });
-
-  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('pagehide', flush);
   }
 }
 
@@ -318,9 +276,6 @@ if (codecSelect) {
   });
 }
 
-bindSlider(fbBright, fbBrightVal, 'flashbangBrightness');
-bindSlider(fbContrast, fbContrastVal, 'flashbangContrast');
-
 if (btnPurge) {
   btnPurge.addEventListener('click', async () => {
     const snap = await sendToTab('PURGE_NOW');
@@ -401,7 +356,6 @@ if (btnResetDiag) {
 
 if (btnReset) {
   btnReset.addEventListener('click', async () => {
-    dirtySliders.clear();
     const defaults = cloneDefaultConfig();
     applyConfigToControls(defaults, true);
     await replaceConfig(defaults);

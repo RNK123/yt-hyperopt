@@ -22,11 +22,6 @@ const essentialList = document.getElementById('essential-list');
 const sbCategoriesEl = document.getElementById('sb-categories');
 const sbCategoriesGrid = document.getElementById('sb-categories-grid');
 const sbCatHint = document.getElementById('sb-cat-hint');
-const fbSliders = document.getElementById('fb-sliders');
-const fbBright = document.getElementById('fb-bright');
-const fbBrightVal = document.getElementById('fb-bright-val');
-const fbContrast = document.getElementById('fb-contrast');
-const fbContrastVal = document.getElementById('fb-contrast-val');
 
 const codecSelect = document.getElementById('codec-select');
 const advancedGroupsEl = document.getElementById('advanced-groups');
@@ -63,7 +58,6 @@ let lastDiagReport = null;
 
 const checkboxes = new Map();
 const sbCategoryChips = new Map();
-const dirtySliders = new Set();
 const groupMeta = [];
 const groupByKey = new Map();
 
@@ -132,7 +126,7 @@ function createToggleItem([key, titleText, descText], rowClass) {
       'sb-cat-count',
       `Catégories (${currentConfig.sponsorBlockCategories.length}/${SPONSORBLOCK_CATEGORIES.length})`
     );
-    const chev = createEl('span', 'sb-cat-chevron', '▾');
+    const chev = createEl('span', 'sb-cat-chevron');
     setAttr(chev, 'aria-hidden', 'true');
 
     trigger.appendChild(countSpan);
@@ -174,7 +168,15 @@ function createToggleItem([key, titleText, descText], rowClass) {
 }
 
 function buildEssentialList() {
-  renderList(essentialList, ESSENTIAL_ITEMS, (item) => createToggleItem(item, 'toggle-card'));
+  if (!essentialList) return;
+  const frag = typeof document.createDocumentFragment === 'function' ? document.createDocumentFragment() : essentialList;
+  for (const item of ESSENTIAL_ITEMS) {
+    frag.appendChild(createToggleItem(item, 'toggle-card'));
+    if (item[0] === 'sponsorBlock' && sbCategoriesEl) {
+      frag.appendChild(sbCategoriesEl);
+    }
+  }
+  if (frag !== essentialList) essentialList.appendChild(frag);
 }
 
 function flashSbMinHint() {

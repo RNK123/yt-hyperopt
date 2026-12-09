@@ -720,13 +720,13 @@ test('ytcfg-patcher clears ZWIEBACK_PING_URLS, applies verified 2026 flags, and 
   win.ytcfg.set({ ZWIEBACK_PING_URLS: ['https://www.google.com/pagead/lvz?evtid=3'] });
   assert.deepEqual(store.ZWIEBACK_PING_URLS, []);
 
-  // Dynamic fastFullscreen toggle updates & restores externalFullscreen
+  // Dynamic fastFullscreen toggle updates & restores externalFullscreen (default preserves externalFullscreen=true for fullscreen chapters/comments/chat)
   const wp = store.WEB_PLAYER_CONTEXT_CONFIGS.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH;
-  assert.equal(wp.externalFullscreen, false);
-  api.updateConfig({ fastFullscreen: false });
   assert.equal(wp.externalFullscreen, true);
   api.updateConfig({ fastFullscreen: true });
   assert.equal(wp.externalFullscreen, false);
+  api.updateConfig({ fastFullscreen: false });
+  assert.equal(wp.externalFullscreen, true);
 
   // Absent ZWIEBACK_PING_URLS is not created on store
   const store2 = { EXPERIMENT_FLAGS: {} };
@@ -1438,7 +1438,7 @@ test('regression: rootless DCL cleanup, cdnPreconnect re-enable, SVG pointerover
   // 4. ytcfg-patcher restores externalFullscreen when enabled=false or patchYtcfg=false, and sets web_tracing_max_spans_per_page=0
   const wp = { externalFullscreen: true, serializedExperimentFlags: '' };
   const store = { EXPERIMENT_FLAGS: {}, WEB_PLAYER_CONTEXT_CONFIGS: { watch: wp } };
-  const yCfg = { ...DEFAULT_CONFIG };
+  const yCfg = { ...DEFAULT_CONFIG, fastFullscreen: true };
   const ytH = installYtcfgPatcher({ win: { ytcfg: { d: () => store, set() {} } }, config: yCfg, stats: createStats() });
   assert.equal(wp.externalFullscreen, false);
   assert.equal(store.EXPERIMENT_FLAGS.web_tracing_max_spans_per_page, 0);

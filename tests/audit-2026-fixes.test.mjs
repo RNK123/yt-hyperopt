@@ -1505,7 +1505,7 @@ test('extension bridge.js syncs without redundant write-back, merges partial con
     'tab-essential', 'tab-advanced', 'panel-essential', 'panel-advanced',
     'main-content', 'inactive-banner', 'kpi-strip',
     'kpi-mem-val', 'kpi-mem-sub', 'kpi-sb-val', 'kpi-sb-sub', 'kpi-boost-val', 'kpi-boost-sub',
-    'essential-list', 'fb-sliders', 'fb-bright', 'fb-bright-val', 'fb-contrast', 'fb-contrast-val',
+    'essential-list', 'sb-categories', 'sb-categories-grid', 'sb-cat-hint',
     'codec-select', 'advanced-groups', 'stats-box', 'btn-reset', 'btn-purge', 'btn-reload',
   ];
   const els = new Map(popupIds.map((k) => [k, mkEl()]));
@@ -1530,10 +1530,6 @@ test('extension bridge.js syncs without redundant write-back, merges partial con
   };
   vm.runInNewContext(popupSrc, popupCtx);
   await wait(15);
-  assert.equal(els.get('fb-bright').value, '44');
-  assert.equal(els.get('fb-bright-val').textContent, '44%');
-  assert.equal(els.get('fb-contrast').value, '112');
-  assert.equal(els.get('fb-contrast-val').textContent, '112%');
   assert.equal(els.get('codec-select').value, 'blockAV1');
   assert.equal(els.get('toggle-enabled').checked, true);
   assert.equal(els.get('btn-purge').disabled, true);

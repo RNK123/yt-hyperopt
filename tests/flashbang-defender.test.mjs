@@ -18,7 +18,11 @@ test('flashbang-defender uses pure-CSS fixed dimming (0% CPU, no canvas/setInter
     insertBefore(el) { controlsChildren.unshift(el); this.firstChild = el; },
     appendChild(el) { controlsChildren.push(el); },
   };
-  const player = { appendChild: () => {} };
+  const player = {
+    children: [],
+    appendChild(el) { el.parentNode = this; this.children.push(el); },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720, bottom: 720 }),
+  };
   const byId = new Map();
   const rootAttrs = new Map();
   const rootStyleProps = new Map();
@@ -95,6 +99,10 @@ test('flashbang-defender uses pure-CSS fixed dimming (0% CPU, no canvas/setInter
   // while flashbang-defender toggles data-ytho-fb + CSS variables on <html> in O(1)
   assert.equal(byId.get('yt-hyperopt-fb-css'), undefined);
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"]'));
+  assert.ok(
+    !CONTENT_CSS.match(/html\[data-ytho-fb="1"\][^{]*\.reel-video-in-sequence-new[^{]*\{[^}]*background-color\s*:\s*#000/i),
+    'outer Shorts slide wrapper .reel-video-in-sequence-new must not get a #000 background frame'
+  );
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"] .reel-video-in-sequence-thumbnail'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"] .ytdShortsCarouselThumbnail'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"] #shorts-player .ytp-cued-thumbnail-overlay-image'));
@@ -107,10 +115,11 @@ test('flashbang-defender uses pure-CSS fixed dimming (0% CPU, no canvas/setInter
   assert.equal(stats.fbEnabled, true);
   assert.equal(stats.fbBrightnessPct, 55);
 
-  // Native player button mounted
+  // Native player button mounted (no native browser title tooltip)
   const btn = byId.get('yt-hyperopt-fb-btn');
   assert.ok(btn);
   assert.equal(btn.getAttribute('aria-pressed'), 'true');
+  assert.equal(btn.title, undefined);
   assert.equal(controlsChildren.length, 1);
 
   // Left-click toggles off cleanly
@@ -211,7 +220,11 @@ test('flashbang-defender adjusts brightness via mouse wheel on hover without cli
     insertBefore(el) { controlsChildren.unshift(el); this.firstChild = el; },
     appendChild(el) { controlsChildren.push(el); },
   };
-  const player = { appendChild: () => {} };
+  const player = {
+    children: [],
+    appendChild(el) { el.parentNode = this; this.children.push(el); },
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720, bottom: 720 }),
+  };
   const byId = new Map();
   const rootAttrs = new Map();
   const rootStyleProps = new Map();
@@ -299,7 +312,11 @@ test('flashbang-defender adjusts brightness via mouse wheel on hover without cli
   });
 
   const btn = byId.get('yt-hyperopt-fb-btn');
+  const label = byId.get('yt-hyperopt-fb-label');
   assert.ok(btn);
+  assert.ok(label);
+  assert.equal(label.parentNode, btn);
+  assert.equal(label.textContent, 'Off');
   assert.deepEqual(btn.getListenerOpts('wheel'), { passive: false });
   assert.equal(btn.getAttribute('aria-pressed'), 'false');
 
@@ -325,18 +342,20 @@ test('flashbang-defender adjusts brightness via mouse wheel on hover without cli
   assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.50');
   assert.equal(stats.fbBrightnessPct, 50);
 
-  // Badge shows 50%
-  const badge = btn.children[btn.children.length - 1];
-  assert.equal(badge.textContent, '50%');
-  assert.equal(badge.style.opacity, '1');
+  // Permanent Shorts-style percentage label next to the shield icon updates live on wheel scroll
+  assert.equal(label.textContent, '50%');
+  assert.equal(label.style.color, '#ffb300');
+  assert.equal(byId.get('yt-hyperopt-fb-wheel-badge'), undefined);
 
   // Clamps at lower bound (20%) and upper bound (95%)
   for (let i = 0; i < 10; i++) btn.dispatch('wheel', { deltaY: 100 });
   assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.20');
   assert.equal(stats.fbBrightnessPct, 20);
+  assert.equal(label.textContent, '20%');
   for (let i = 0; i < 20; i++) btn.dispatch('wheel', { deltaY: -100 });
   assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.95');
   assert.equal(stats.fbBrightnessPct, 95);
+  assert.equal(label.textContent, '95%');
 
   // Fire debounced 150ms save timer -> commits once
   const saveTimer = pendingTimeouts.find((t) => !t.cleared && t.delay === 150);
@@ -346,11 +365,10 @@ test('flashbang-defender adjusts brightness via mouse wheel on hover without cli
   assert.equal(config.flashbangDefender, true);
   assert.equal(config.flashbangBrightness, 95);
 
-  // Fire 900ms badge hide timer -> fades out badge
-  const hideTimer = pendingTimeouts.find((t) => !t.cleared && t.delay === 900);
-  assert.ok(hideTimer);
-  hideTimer.fn();
-  assert.equal(badge.style.opacity, '0');
+  // Left-click toggles off and updates label back to Off (just like Shorts)
+  btn.dispatch('click');
+  assert.equal(config.flashbangDefender, false);
+  assert.equal(label.textContent, 'Off');
 });
 
 test('flashbang-defender mounts interactive Shorts button with wheel control and relocates on next Short', () => {
@@ -463,6 +481,9 @@ test('flashbang-defender mounts interactive Shorts button with wheel control and
   assert.equal(shortsWrap.parentNode, actions1);
   assert.equal(shortsLabel.textContent, '55%');
   assert.equal(shortsBtn.getAttribute('aria-pressed'), 'true');
+  assert.equal(shortsBtn.title, undefined);
+  // Shorts button already displays a permanent percentage label beneath it — no redundant floating wheel badge
+  assert.equal(shortsBtn.children.filter((c) => c.tagName === 'SPAN').length, 0);
 
   // Wheel scroll on Shorts button changes brightness and prevents Shorts feed scrolling
   const ev = shortsBtn.dispatch('wheel', { deltaY: -120 });
@@ -470,6 +491,7 @@ test('flashbang-defender mounts interactive Shorts button with wheel control and
   assert.equal(ev.stopped, true);
   assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.60');
   assert.equal(shortsLabel.textContent, '60%');
+  assert.equal(shortsBtn.children.filter((c) => c.tagName === 'SPAN').length, 0);
 
   // Left-click toggles off and updates Shorts label to Off
   shortsBtn.dispatch('click');

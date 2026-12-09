@@ -20,12 +20,6 @@ function updateHeaderAndDisabledState() {
   }
 }
 
-function updateFlashbangSlidersVisibility() {
-  const collapsed = !currentConfig.flashbangDefender;
-  setClass(fbSliders, 'is-collapsed', collapsed);
-  setAttr(fbSliders, 'aria-hidden', collapsed ? 'true' : 'false');
-}
-
 function setTextIfChanged(el, cacheKey, value) {
   if (!el) return;
   const next = String(value);
@@ -156,15 +150,6 @@ function renderTelemetryReport(report) {
   setTextIfChanged(diagBox, 'diagBox', nextText);
 }
 
-function syncSliderControl(key, inputEl, valEl) {
-  if (dirtySliders.has(key)) return;
-  const raw = currentConfig[key];
-  if (raw === undefined || raw === null) return;
-  const val = String(raw);
-  if (inputEl) inputEl.value = val;
-  if (valEl) valEl.textContent = `${val}%`;
-}
-
 function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
   const source = cfg && typeof cfg === 'object' ? cfg : {};
   const merged = mergeWithDefaults
@@ -173,10 +158,6 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
 
   merged.sponsorBlockCategories = normalizeCategories(merged.sponsorBlockCategories);
   merged.autoDiscardMinutes = clampAutoDiscardMinutes(merged.autoDiscardMinutes);
-
-  for (const key of dirtySliders) {
-    merged[key] = currentConfig[key];
-  }
 
   currentConfig = merged;
   configHydrated = true;
@@ -187,13 +168,10 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
   if (codecSelect && currentConfig.codecPolicy) {
     codecSelect.value = currentConfig.codecPolicy;
   }
-  syncSliderControl('flashbangBrightness', fbBright, fbBrightVal);
-  syncSliderControl('flashbangContrast', fbContrast, fbContrastVal);
 
   updateGroupCounts();
   updateSponsorBlockCategoriesUI();
   updateAutoDiscardDelayUI();
-  updateFlashbangSlidersVisibility();
   updateHeaderAndDisabledState();
   if (!skipKpis && hasLiveSnapshot && lastStats) {
     renderKpis(lastStats, currentConfig);

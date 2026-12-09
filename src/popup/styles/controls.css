@@ -82,13 +82,18 @@
 
 .sb-cat-chevron {
   display: inline-block;
-  font-size: 9px;
-  line-height: 1;
-  transition: transform 0.18s ease;
+  width: 5px;
+  height: 5px;
+  margin-left: 1px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-1.5px) rotate(45deg);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  flex-shrink: 0;
 }
 
 .sb-cat-trigger[aria-expanded="true"] .sb-cat-chevron {
-  transform: rotate(180deg);
+  transform: translateY(1px) rotate(-135deg);
 }
 
 .toggle-desc {
@@ -187,37 +192,44 @@
   outline-offset: 2px;
 }
 
-/* Contextual Subcards (SponsorBlock & Flash Bang) */
+/* Contextual Subcard (SponsorBlock Categories) */
+@keyframes subcard-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .subcard {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 9px 11px 10px;
+  gap: 5px;
+  padding: 7px 10px 8px 12px;
   background: #14141b;
   border: 1px solid var(--border);
-  border-left: 2px solid var(--accent);
   border-radius: var(--radius-md);
-  max-height: 160px;
-  opacity: 1;
-  overflow: hidden;
-  transition:
-    max-height 0.22s ease,
-    opacity 0.18s ease,
-    padding 0.22s ease,
-    margin 0.22s ease,
-    border-color 0.18s ease;
+  animation: subcard-reveal 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.subcard::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent);
+  pointer-events: none;
 }
 
 .subcard.is-collapsed {
-  max-height: 0;
-  opacity: 0;
-  padding-top: 0;
-  padding-bottom: 0;
-  margin-top: -8px;
-  border-top-width: 0;
-  border-bottom-width: 0;
-  border-color: transparent;
-  pointer-events: none;
+  display: none;
 }
 
 .subcard-title {
@@ -249,14 +261,17 @@
 
 /* SponsorBlock Categories Subcard */
 .subcard-sb {
-  border-left-color: var(--green);
-  max-height: 220px;
+  border-color: rgba(34, 197, 94, 0.24);
+}
+
+.subcard-sb::before {
+  background: var(--green);
 }
 
 .sb-cat-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
+  gap: 4px 5px;
 }
 
 .sb-chip {
@@ -265,7 +280,7 @@
   align-items: center;
   gap: 6px;
   width: 100%;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface);
@@ -329,94 +344,3 @@
 .sb-chip[data-category="music_offtopic"] .sb-dot { background: #ff9900; }
 .sb-chip[data-category="preview"] .sb-dot { background: #008fd6; }
 .sb-chip[data-category="filler"] .sb-dot { background: #7300ff; }
-
-/* Range Sliders */
-.slider-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.slider-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.slider-label {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-.val-pill {
-  color: var(--text);
-}
-
-.range-input {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 100%;
-  height: 16px;
-  margin: 0;
-  background: transparent;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.range-input:focus-visible {
-  border-radius: 4px;
-}
-
-.range-input::-webkit-slider-runnable-track {
-  height: 5px;
-  border-radius: var(--radius-pill);
-  background: #292938;
-}
-
-.range-input::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 15px;
-  height: 15px;
-  margin-top: -5px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid var(--text);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  transition: transform 0.14s ease, box-shadow 0.14s ease;
-}
-
-.range-input:hover::-webkit-slider-thumb {
-  transform: scale(1.1);
-  box-shadow: 0 0 0 4px rgba(255, 59, 78, 0.22);
-}
-
-.range-input::-moz-range-track {
-  height: 5px;
-  border-radius: var(--radius-pill);
-  background: #292938;
-  border: 0;
-}
-
-.range-input::-moz-range-progress {
-  height: 5px;
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-}
-
-.range-input::-moz-range-thumb {
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid var(--text);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  transition: transform 0.14s ease, box-shadow 0.14s ease;
-}
-
-.range-input:hover::-moz-range-thumb {
-  transform: scale(1.1);
-  box-shadow: 0 0 0 4px rgba(255, 59, 78, 0.22);
-}

@@ -5,14 +5,14 @@ const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
 
 /* @ytho-strip-start */
 const FALLBACK_DEFAULT_CONFIG = Object.freeze({
-  configVersion: 13, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
+  configVersion: 14, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
   timerScheduler: true, coalesceVisibleTimeouts: false, backgroundIntervalFloorMs: 1000, resizeLoopGuard: true,
   cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 900,
   pruneLiveChat: true, maxLiveChatMessages: 120, silenceTelemetry: true, smartSpaHeapReset: true,
   spaNavResetThreshold: 75, domNodeResetThreshold: 55000, trimMediaBuffer: true, keepPastBufferSeconds: 30,
   codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,
   apiResponseCache: false, speculativePrefetch: false, disableRipples: true, disableHeavyTransitions: true,
-  fastFullscreen: true, warpWatchPrefetch: true, warpBrowsePrefetch: true, fastPointerNavigation: false,
+  fastFullscreen: false, warpWatchPrefetch: true, warpBrowsePrefetch: true, fastPointerNavigation: false,
   warpCommentsPrefetch: false, warpImagePrewarm: false, warpHydrationBoost: true, boostIdleCallbacks: false,
   instantWatchPaint: true, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 12,
   proactiveAdShield: true, sponsorBlock: true,
@@ -55,7 +55,7 @@ const ADVANCED_GROUPS = [
     ['warpWatchPrefetch', 'Démarrage vidéo au clic', 'Prépare la vidéo dès le clic confirmé'],
     ['warpBrowsePrefetch', 'Navigation rapide des pages', 'Prépare chaînes et flux dès le clic'],
     ['instantWatchPaint', 'Rendu immédiat de la page', 'Affiche l’interface vidéo sans délai inutile'],
-    ['fastFullscreen', 'Plein écran direct', 'Supprime le délai d’entrée en plein écran'],
+    ['fastFullscreen', 'Plein écran direct', 'Lecteur seul : masque chapitres, commentaires et chat en plein écran'],
     ['trimWatchPayload', 'Allègement des réponses vidéo', 'Filtre les données superflues avant affichage'],
   ]],
   ['ui', 'Interface & Effets', false, [
