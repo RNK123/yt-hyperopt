@@ -13,7 +13,8 @@ export function installTimerScheduler(ctx) {
 
   const intervals = new Map(); // synthId -> { fn, args, requestedDelay, activeDelay, nativeId, bucketed, nextRun, throttled }
   let masterTickerId = null;
-  let masterTickerIntervalMs = 250;
+  let masterTickerIntervalMs = 0;
+  let bucketedCount = 0;
 
   function safeInvoke(fn, args) {
     try {
@@ -43,7 +44,20 @@ export function installTimerScheduler(ctx) {
           nativeClearInterval.call(win, entry.nativeId);
         }
         intervals.delete(numId);
-        if (wasBucketed) updateBucketedCount();
+        if (wasBucketed) {
+          bucketedCount = Math.max(0, bucketedCount - 1);
+          if (bucketedCount === 0) {
+            syncMasterTicker(Infinity);
+          } else {
+            const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+            const removedDelay = Math.max(entry.requestedDelay, floor);
+            if (removedDelay <= masterTickerIntervalMs) {
+              syncMasterTicker(recomputeBucketedMinDelay());
+            } else {
+              stats.bucketedIntervalsActive = bucketedCount;
+            }
+          }
+        }
       }
       return;
     }
@@ -74,18 +88,20 @@ export function installTimerScheduler(ctx) {
       : entry.requestedDelay;
   }
 
-  function updateBucketedCount() {
+  function recomputeBucketedMinDelay() {
     const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
-    let count = 0;
     let minDelay = Infinity;
     for (const entry of intervals.values()) {
       if (!entry.bucketed) continue;
-      count += 1;
       const d = Math.max(entry.requestedDelay, floor);
       if (d < minDelay) minDelay = d;
     }
-    stats.bucketedIntervalsActive = count;
-    if (count === 0) {
+    return minDelay;
+  }
+
+  function syncMasterTicker(desiredMinDelay) {
+    stats.bucketedIntervalsActive = bucketedCount;
+    if (bucketedCount === 0) {
       if (masterTickerId !== null) {
         nativeClearInterval.call(win, masterTickerId);
         masterTickerId = null;
@@ -93,7 +109,8 @@ export function installTimerScheduler(ctx) {
       }
       return;
     }
-    const desired = Math.max(floor, minDelay);
+    const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+    const desired = Math.max(floor, desiredMinDelay);
     if (masterTickerId !== null && masterTickerIntervalMs === desired) return;
     if (masterTickerId !== null) {
       nativeClearInterval.call(win, masterTickerId);
@@ -125,16 +142,25 @@ export function installTimerScheduler(ctx) {
 
   function startIntervalEntry(entry, deferTickerSync = false) {
     if (isBucketEligible(entry)) {
-      entry.bucketed = true;
+      if (!entry.bucketed) {
+        entry.bucketed = true;
+        bucketedCount += 1;
+      }
       entry.nativeId = null;
       entry.nextRun = monoNow(win) + effectiveIntervalDelay(entry);
       if (!deferTickerSync) {
-        updateBucketedCount();
+        const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+        const entryDelay = Math.max(entry.requestedDelay, floor);
+        const nextMin = masterTickerId === null ? entryDelay : Math.min(masterTickerIntervalMs, entryDelay);
+        syncMasterTicker(nextMin);
       }
       return;
     }
 
-    entry.bucketed = false;
+    if (entry.bucketed) {
+      entry.bucketed = false;
+      bucketedCount = Math.max(0, bucketedCount - 1);
+    }
     const delay = effectiveIntervalDelay(entry);
     entry.activeDelay = delay;
     entry.nativeId = nativeSetInterval.call(win, () => {
@@ -174,6 +200,9 @@ export function installTimerScheduler(ctx) {
   function rebalanceIntervals() {
     if (intervals.size === 0 && masterTickerId === null) return;
     const now = monoNow(win);
+    const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+    let nextBucketedCount = 0;
+    let minDelay = Infinity;
     for (const entry of intervals.values()) {
       const stillBucketEligible = isBucketEligible(entry);
 
@@ -193,8 +222,14 @@ export function installTimerScheduler(ctx) {
         entry.activeDelay = null;
         startIntervalEntry(entry, true);
       }
+      if (entry.bucketed) {
+        nextBucketedCount += 1;
+        const d = Math.max(entry.requestedDelay, floor);
+        if (d < minDelay) minDelay = d;
+      }
     }
-    updateBucketedCount();
+    bucketedCount = nextBucketedCount;
+    syncMasterTicker(minDelay);
   }
 
   onSharedEvent(doc, 'visibilitychange', rebalanceIntervals, { passive: true });

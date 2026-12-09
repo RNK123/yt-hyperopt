@@ -107,7 +107,7 @@ html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+5) {
   contain-intrinsic-block-size: auto 300px;
 }
 html[data-ytho-contain="1"] ytd-reel-item-renderer:nth-child(n+7),
-html[data-ytho-contain="1"] :is(ytd-rich-grid-row:nth-of-type(n+3), ytd-shelf-renderer:nth-child(n+3), ytm-shorts-lockup-view-model:nth-child(n+7), ytm-shorts-lockup-view-model-v2:nth-child(n+7)) {
+html[data-ytho-contain="1"] :is(ytd-rich-grid-row:nth-child(n+3), ytd-shelf-renderer:nth-child(n+3), ytm-shorts-lockup-view-model:nth-child(n+7), ytm-shorts-lockup-view-model-v2:nth-child(n+7)) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 340px;
 }

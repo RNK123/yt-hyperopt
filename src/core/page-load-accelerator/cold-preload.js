@@ -215,13 +215,11 @@ export function createColdLoadPreloader(ctx) {
   const canPreload = () =>
     Boolean(config.enabled && config.cdnPreconnect && win.navigator?.connection?.saveData !== true);
 
-  const obs = createHeadNodeObserver(win, doc, (node) => {
-    if (!stopped && config.enabled && isFn(extraNodeCb)) extraNodeCb(node);
-  });
+  let obs = null;
 
   function stopHeadPreloads() {
     stopped = true;
-    obs.stop();
+    if (obs) obs.stop();
   }
 
   function clearSpaPreloads() {
@@ -246,6 +244,11 @@ export function createColdLoadPreloader(ctx) {
   function initHeadPreloads(onExtraNode = null) {
     if (!config.enabled || !isFn(onExtraNode)) return;
     extraNodeCb = onExtraNode;
+    if (!obs) {
+      obs = createHeadNodeObserver(win, doc, (node) => {
+        if (!stopped && config.enabled && isFn(extraNodeCb)) extraNodeCb(node);
+      });
+    }
     obs.init();
   }
 

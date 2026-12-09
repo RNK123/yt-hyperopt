@@ -597,13 +597,19 @@ export function installMemoryReclaimer(ctx) {
     if (!config.enabled || doc.hidden) return;
     const activePage = doc.querySelector?.('ytd-page-manager > :not([hidden])') || doc;
     const now = Date.now();
-    const pageHeight = activePage?.scrollHeight || 0;
     const pageChanged = activePage !== lastScrollScanPage;
-    const heightGrew = pageHeight === 0 || pageHeight !== lastScrollScanHeight;
-    if (
-      lastScrollScanAt === 0 ||
-      (now - lastScrollScanAt >= SCROLL_SCAN_COOLDOWN_MS && (pageChanged || heightGrew))
-    ) {
+    let shouldScan = lastScrollScanAt === 0;
+    let pageHeight = lastScrollScanHeight;
+    if (!shouldScan && now - lastScrollScanAt >= SCROLL_SCAN_COOLDOWN_MS) {
+      if (pageChanged) {
+        shouldScan = true;
+        pageHeight = 0;
+      } else {
+        pageHeight = activePage?.scrollHeight || 0;
+        shouldScan = pageHeight === 0 || pageHeight !== lastScrollScanHeight;
+      }
+    }
+    if (shouldScan) {
       lastScrollScanAt = now;
       lastScrollScanPage = activePage;
       lastScrollScanHeight = pageHeight;

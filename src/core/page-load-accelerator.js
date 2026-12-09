@@ -317,10 +317,15 @@ export function installPageLoadAccelerator(ctx) {
 
   const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs, coldPreload.preloadWatch);
 
+  let mediaWarmedOnFetch = false;
+
   // 2. Menu Payload Trimming (/guide & /account/account_menu)
   function handleFetch(input, init, urlStr, nativeFetch, thisArg, args, precomputedEndpoint = null) {
     if (!config.enabled) return null;
-    if (win.ytInitialPlayerResponse) warmups.warmMediaIfChanged();
+    if (!mediaWarmedOnFetch && (!doc.readyState || doc.readyState === 'loading') && win.ytInitialPlayerResponse) {
+      mediaWarmedOnFetch = true;
+      warmups.warmMediaIfChanged();
+    }
     if (!config.cleanMenus) return null;
     if ((init?.signal?.aborted) || (input?.signal?.aborted)) return null;
 

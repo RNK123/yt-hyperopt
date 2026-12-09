@@ -292,11 +292,26 @@ export function installTelemetryCollector(ctx) {
     }
   }
 
+  function startFlushTimer() {
+    if (destroyed || doc.hidden || flushTimerId !== null || !isFn(natives?.setInterval)) return;
+    flushTimerId = natives.setInterval(scheduleIdleFlush, TELEMETRY_FLUSH_INTERVAL_MS);
+  }
+
+  function stopFlushTimer() {
+    if (flushTimerId !== null && isFn(natives?.clearInterval)) {
+      natives.clearInterval(flushTimerId);
+    }
+    flushTimerId = null;
+  }
+
   function onVisibilityChange() {
     if (doc.hidden) {
       coldLoadInvalidated = true;
       activeNavInvalidated = true;
+      stopFlushTimer();
       flushNow();
+    } else {
+      startFlushTimer();
     }
   }
 
@@ -378,15 +393,12 @@ export function installTelemetryCollector(ctx) {
     }
   });
 
-  if (isFn(natives?.setInterval)) {
-    flushTimerId = natives.setInterval(scheduleIdleFlush, TELEMETRY_FLUSH_INTERVAL_MS);
-  }
+  startFlushTimer();
 
   function destroy() {
     if (destroyed) return;
     destroyed = true;
-    if (flushTimerId !== null && isFn(natives?.clearInterval)) natives.clearInterval(flushTimerId);
-    flushTimerId = null;
+    stopFlushTimer();
     if (isFn(natives?.cancelIdleCallback)) {
       if (pendingIdleFlushId !== null) natives.cancelIdleCallback(pendingIdleFlushId);
       if (domSampleIdleId !== null) natives.cancelIdleCallback(domSampleIdleId);

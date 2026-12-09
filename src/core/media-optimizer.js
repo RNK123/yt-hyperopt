@@ -52,19 +52,21 @@ export function installMediaOptimizer(ctx) {
   let autoBlockAv1 = false;
   let hwAv1Cached = false;
   const uaSig = String(win.navigator?.userAgent || '').slice(0, 80);
-  const parsedAv1 = readJsonStorage(win.localStorage, 'ytho:hw_av1_v2');
-  if (parsedAv1 && parsedAv1.ua === uaSig && Date.now() - (parsedAv1.ts || 0) < 7 * 86_400_000) {
-    hwAv1Cached = true;
-    if (parsedAv1.status === 'sw_only') autoBlockAv1 = true;
-  }
-  if (!hwAv1Cached) {
-    try {
-      const rawSs = win.sessionStorage?.getItem?.('ytho:hw_av1_v1');
-      if (rawSs != null) {
-        hwAv1Cached = true;
-        if (rawSs === 'sw_only') autoBlockAv1 = true;
-      }
-    } catch {}
+  if (config.enabled && config.codecPolicy === 'auto') {
+    const parsedAv1 = readJsonStorage(win.localStorage, 'ytho:hw_av1_v2');
+    if (parsedAv1 && parsedAv1.ua === uaSig && Date.now() - (parsedAv1.ts || 0) < 7 * 86_400_000) {
+      hwAv1Cached = true;
+      if (parsedAv1.status === 'sw_only') autoBlockAv1 = true;
+    }
+    if (!hwAv1Cached) {
+      try {
+        const rawSs = win.sessionStorage?.getItem?.('ytho:hw_av1_v1');
+        if (rawSs != null) {
+          hwAv1Cached = true;
+          if (rawSs === 'sw_only') autoBlockAv1 = true;
+        }
+      } catch {}
+    }
   }
 
   function isCodecAllowed(mime) {
