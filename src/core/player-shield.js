@@ -2,7 +2,6 @@ import { extractCurrentVideoId, extractQueryParamFast, getRequestUrl, hookWindow
 import {
   SHIELD_MAX_TRACKED_VIDEOS,
   SHIELD_PRESERVE_STATUSES,
-  SHIELD_UBO_UA_TAG_RE,
   extractVideoIdFromPayload,
 } from './player-shield/constants.js';
 import {

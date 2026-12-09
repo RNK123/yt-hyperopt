@@ -1,4 +1,4 @@
-import { forEachHeader, isFn, isJsonContentType, isNonNavigableRawHref, isObj, isStr } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, forEachHeader, isFn, isJsonContentType, isNonNavigableRawHref, isObj, isStr } from '../dom-helpers.js';
 import {
   FASTCLICK_BLOCK_SELECTOR,
   GET_WATCH_CACHE_TTL_MS,
@@ -194,7 +194,7 @@ export function makeTextRecord(res, bodyText, ttlMs, extra = null) {
 export function parseInitJsonBody(init) {
   if (!init || !isStr(init.body)) return null;
   try {
-    return JSON.parse(init.body);
+    return NATIVE_JSON_PARSE(init.body);
   } catch {
     return null;
   }
@@ -309,7 +309,7 @@ async function decodeJsonBytes(win, getTextDecoder, bytes, headerIsGzip) {
     if (!decoder) return null;
     text = decoder.decode(bytes);
   }
-  return JSON.parse(text);
+  return NATIVE_JSON_PARSE(text);
 }
 
 export async function readRequestBodyJson(win, getTextDecoder, input, init) {

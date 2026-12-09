@@ -52,7 +52,6 @@ export function installMemoryReclaimer(ctx) {
   const savedImages = new WeakMap();
   const purgedHiddenPages = new WeakSet();
   let observedImages = new WeakSet();
-  let pushObservedCount = 0;
   let lastAttrMask = -1;
   let io = null;
   let domObserver = null;
@@ -140,7 +139,6 @@ export function installMemoryReclaimer(ctx) {
       io = null;
     }
     observedImages = new WeakSet();
-    pushObservedCount = 0;
     if (!config.enabled || !config.offloadOffscreenImages) {
       restoreAllOffloaded();
       return;
@@ -169,7 +167,6 @@ export function installMemoryReclaimer(ctx) {
     if (!io) setupIntersectionObserver();
     if (!io || observedImages.has(img)) return;
     observedImages.add(img);
-    pushObservedCount += 1;
     io.observe(img);
   }
 

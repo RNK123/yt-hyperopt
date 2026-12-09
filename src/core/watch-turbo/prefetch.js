@@ -3,7 +3,7 @@ import {
   trimGetWatchPayload,
   trimWatchNextPayload,
 } from '../payload-trimmer.js';
-import { extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, setBounded } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, extractCurrentVideoId, getYtcfgValue, isObj, isStr, setBounded } from '../dom-helpers.js';
 import {
   MAX_GET_WATCH_CACHE_BYTES,
   MAX_GET_WATCH_SCAN_BYTES,
@@ -131,7 +131,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     } else {
       let parsed;
       try {
-        parsed = JSON.parse(raw);
+        parsed = NATIVE_JSON_PARSE(raw);
       } catch {
         return null;
       }
@@ -143,7 +143,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         }
         if (isStr(parsed.data)) {
           try {
-            parsed = JSON.parse(parsed.data);
+            parsed = NATIVE_JSON_PARSE(parsed.data);
           } catch {
             return null;
           }

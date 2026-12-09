@@ -201,19 +201,6 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     return Promise.resolve(response);
   }
 
-  function fetchAndTapGetWatch(baseFetch, thisArg, args, targetVideoId, reqSignal) {
-    const promise = baseFetch.apply(thisArg, args);
-    if (!ctx.onPreconnectOrigin || reqSignal?.aborted || !promise || !isFn(promise.then)) {
-      return promise;
-    }
-    return promise.then((res) => {
-      if (res && res.status === 200 && !reqSignal?.aborted) {
-        com.tapClone(res, targetVideoId);
-      }
-      return res;
-    });
-  }
-
   function lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, opts = null) {
     if (!target || !target.videoId || reqSignal?.aborted || com.isLcFor(target.videoId)) {
       return baseFetch.apply(thisArg, args);

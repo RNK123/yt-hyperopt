@@ -1,4 +1,4 @@
-import { clearTimer, isFn, isObj } from '../dom-helpers.js';
+import { clearTimer, isFn } from '../dom-helpers.js';
 import {
   SHIELD_COLD_PROBE_TIMEOUT_MS,
   SHIELD_MAX_SABR_CHECKS,

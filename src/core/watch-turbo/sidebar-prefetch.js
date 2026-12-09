@@ -1,4 +1,4 @@
-import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, isChannelPath, isFn, isMediaPath, isObj, isStr } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, isChannelPath, isFn, isMediaPath, isStr } from '../dom-helpers.js';
 import { findMatchingWatchKey, getFreshCache } from './body-utils.js';
 import { extractShortsTargetFromAnchor, extractWatchTargetFromAnchor } from './extractors.js';
 

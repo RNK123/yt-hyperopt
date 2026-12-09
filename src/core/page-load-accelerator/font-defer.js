@@ -78,16 +78,20 @@ export function createGoogleFontDeferrer(ctx) {
     if (link.sheet) restore(true);
   }
 
-  const obs = createHeadNodeObserver(win, doc, (node) => {
-    if (config.enabled && config.instantWatchPaint) deferGoogleFontLink(node);
-  }, { stopOnDcl: true });
+  let obs = null;
 
   return {
     init() {
-      if (config.enabled && config.instantWatchPaint) obs.init();
+      if (!config.enabled || !config.instantWatchPaint) return;
+      if (!obs) {
+        obs = createHeadNodeObserver(win, doc, (node) => {
+          if (config.enabled && config.instantWatchPaint) deferGoogleFontLink(node);
+        }, { stopOnDcl: true });
+      }
+      obs.init();
     },
     inspectNode: deferGoogleFontLink,
-    stop: obs.stop,
+    stop: () => obs?.stop(),
     restore: restoreAllPendingFonts,
   };
 }

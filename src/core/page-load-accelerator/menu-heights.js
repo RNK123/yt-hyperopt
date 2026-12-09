@@ -82,10 +82,7 @@ export function createMenuHeightManager(ctx) {
     pendingMenuHeights.clear();
     appliedMenuHeights.clear();
     lastRestoredSessionSig = null;
-    if (menuMeasureTimer !== null) {
-      natives.clearTimeout?.(menuMeasureTimer);
-      menuMeasureTimer = null;
-    }
+    menuMeasureTimer = clearTimer(natives, menuMeasureTimer);
     const rootStyle = doc?.documentElement?.style;
     if (rootStyle && isFn(rootStyle.removeProperty)) {
       try {
