@@ -219,7 +219,7 @@ html[data-ytho-noblur="1"] :is(#masthead-container, #frosted-glass, ytd-feed-fil
   -webkit-backdrop-filter: none !important;
 }
 html[data-ytho-noblur="1"] :is(.contribYtLightShapeStaticWashLight, .player-container-background-image) {
-  filter: none !important;
+  display: none !important;
 }
 
 /* 6. Disable Ambient Mode (disableAmbientMode) */
