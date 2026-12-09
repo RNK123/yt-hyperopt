@@ -7,6 +7,16 @@ export function createIdleSchedulerBoost(ctx) {
   const getActiveVideo = () => ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
   let navVideoReady = !isMediaPath(initPath);
   let navStartedAt = 0;
+  let watchPageDataUpdateDepth = 0;
+  let syntheticJobSeq = -900_000_000;
+  const pendingMicroJobs = new Map();
+
+  const enqueueMicrotask =
+    typeof win.queueMicrotask === 'function'
+      ? (fn) => win.queueMicrotask(fn)
+      : typeof globalThis.queueMicrotask === 'function'
+        ? (fn) => globalThis.queueMicrotask(fn)
+        : (fn) => Promise.resolve().then(fn);
 
   function activateBoost(ms = 2500) {
     const until = Date.now() + ms;
@@ -18,8 +28,31 @@ export function createIdleSchedulerBoost(ctx) {
     navStartedAt = Date.now();
   }
 
-  function markNavPlaying() {
+  function markNavPlaying(fromVideoPlaying = false) {
     navVideoReady = true;
+    if (
+      fromVideoPlaying &&
+      config.enabled &&
+      (config.warpHydrationBoost || config.instantWatchPaint)
+    ) {
+      const p = win.location?.pathname || '';
+      if (p === '/watch' || p.startsWith('/live/')) {
+        try {
+          win.yt?.scheduler?.instance?.clearPriorityThreshold?.();
+        } catch {
+          // Ignore scheduler clear errors
+        }
+      }
+    }
+  }
+
+  function runWithWatchPageDataUpdate(fn) {
+    watchPageDataUpdateDepth += 1;
+    try {
+      return fn();
+    } finally {
+      watchPageDataUpdateDepth -= 1;
+    }
   }
 
   function isVideoLoading() {
@@ -53,6 +86,30 @@ export function createIdleSchedulerBoost(ctx) {
     if (isFn(inst.addJob)) {
       const origAddJob = inst.addJob;
       inst.addJob = function hyperAddJob(fn, priority, delayMs) {
+        // Bypass priority-2 freeze for ytd-page-manager.updatePageData on /watch via cancelable microtask
+        if (
+          watchPageDataUpdateDepth > 0 &&
+          config.enabled &&
+          (config.instantWatchPaint || config.warpHydrationBoost) &&
+          priority === 2 &&
+          delayMs === undefined &&
+          isFn(fn)
+        ) {
+          const jobId = --syntheticJobSeq;
+          pendingMicroJobs.set(jobId, fn);
+          stats.schedulerJobsPromoted += 1;
+          enqueueMicrotask(() => {
+            const cb = pendingMicroJobs.get(jobId);
+            if (!cb) return;
+            pendingMicroJobs.delete(jobId);
+            try {
+              cb();
+            } catch (err) {
+              win.yt?.logging?.errors?.log?.(err);
+            }
+          });
+          return jobId;
+        }
         // Accelerate only YouTube's 1000ms QUZ comments job on /watch; leave priority 0 DEFERRED_DETACH in idle
         if (
           config.enabled &&
@@ -72,6 +129,22 @@ export function createIdleSchedulerBoost(ctx) {
         return origAddJob.apply(this, arguments);
       };
     }
+
+    if (isFn(inst.cancelJob)) {
+      const origCancelJob = inst.cancelJob;
+      inst.cancelJob = function hyperCancelJob(jobId) {
+        if (pendingMicroJobs.delete(jobId)) return;
+        return origCancelJob.apply(this, arguments);
+      };
+    }
+
+    if (isFn(inst.cancelAllJobs)) {
+      const origCancelAll = inst.cancelAllJobs;
+      inst.cancelAllJobs = function hyperCancelAllJobs() {
+        pendingMicroJobs.clear();
+        return origCancelAll.apply(this, arguments);
+      };
+    }
   }
 
   return {
@@ -80,5 +153,6 @@ export function createIdleSchedulerBoost(ctx) {
     markNavStart,
     markNavPlaying,
     isVideoLoading,
+    runWithWatchPageDataUpdate,
   };
 }

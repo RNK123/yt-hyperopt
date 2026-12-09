@@ -1,4 +1,5 @@
 import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, isDocumentFullscreen, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
+import { registerWatchUiPatches } from './polymer-optimizer/watch-ui.js';
 
 const RIPPLE_METHODS = [
   'uiDownAction',
@@ -626,7 +627,8 @@ export function installPolymerOptimizer(ctx) {
   pendingTags['ytd-shorts-carousel'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo');
   pendingTags['yt-image'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
   pendingTags['yt-thumbnail-view-model'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
-  let pendingCount = 6;
+  registerWatchUiPatches(ctx, pendingTags, { markPatched, wrapMethod, patchPolymerTarget });
+  let pendingCount = Object.keys(pendingTags).length;
   const extraImageTags = new Set(['yt-img-shadow', 'yt-avatar-shape', 'yt-decorated-avatar-view-model']);
 
   const ce = win.customElements;

@@ -88,7 +88,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     if (target.closest?.('#inline-preview-player')) return;
     const p = win.location?.pathname || '';
     if (p === '/watch' || p.startsWith('/live/')) {
-      boost.markNavPlaying?.();
+      boost.markNavPlaying?.(true);
     } else if (p.startsWith('/shorts/')) {
       if (target.closest?.('#movie_player')) return;
       boost.markNavPlaying?.();

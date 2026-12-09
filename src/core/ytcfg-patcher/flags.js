@@ -158,7 +158,7 @@ export function buildExperimentFlags(config) {
     flags.web_watch_next_secondary_results_limit_results = true;
     flags.web_watch_next_secondary_results_initial_items_count = Math.max(
       6,
-      Math.min(Number(config.maxInitialSidebarItems) || 12, 12)
+      Math.min(Number(config.maxInitialSidebarItems) || 12, 8)
     );
     flags.web_player_enable_featured_product_banner_exclusives_on_desktop = false;
   }

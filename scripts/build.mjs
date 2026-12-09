@@ -26,6 +26,7 @@ const CORE_FILES = [
   'src/core/ytcfg-patcher/serialized.js',
   'src/core/ytcfg-patcher/flags.js',
   'src/core/ytcfg-patcher.js',
+  'src/core/polymer-optimizer/watch-ui.js',
   'src/core/polymer-optimizer.js',
   'src/core/telemetry-silencer.js',
   'src/core/player-shield/constants.js',

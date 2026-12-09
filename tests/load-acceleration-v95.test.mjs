@@ -707,7 +707,7 @@ test('media-optimizer wraps codec APIs lazily and fast-filters pointerover, whil
   assert.equal(win.HTMLMediaElement.prototype.canPlayType('video/mp4; codecs="av01"'), '');
   assert.equal(win.MediaSource.isTypeSupported('video/webm; codecs="vp9"'), true);
 
-  // polymer-optimizer unwraps customElements.define after all 6 targets are defined
+  // polymer-optimizer unwraps customElements.define after all 11 targets are defined
   const origDefine = function define() {};
   const ce = { get: () => null, define: origDefine };
   installPolymerOptimizer({ win: { customElements: ce }, config: { ...DEFAULT_CONFIG }, stats: createStats() });
@@ -719,8 +719,13 @@ test('media-optimizer wraps codec APIs lazily and fast-filters pointerover, whil
   ce.define('ytd-reel-video-renderer', class {});
   ce.define('ytd-shorts-carousel', class {});
   ce.define('yt-image', class {});
-  assert.notEqual(ce.define, origDefine);
   ce.define('yt-thumbnail-view-model', class {});
+  ce.define('ytd-page-manager', class {});
+  ce.define('ytd-watch-flexy', class {});
+  ce.define('ytd-structured-description-content-renderer', class {});
+  ce.define('ytd-watch-next-secondary-results-renderer', class {});
+  assert.notEqual(ce.define, origDefine);
+  ce.define('ytd-item-section-renderer', class {});
   assert.equal(ce.define, origDefine);
 });
 
@@ -1222,7 +1227,12 @@ test('regression: rootless DCL cleanup, cdnPreconnect re-enable, SVG pointerover
   protoCe.define('ytd-shorts-carousel', class {});
   protoCe.define('yt-image', class {});
   protoCe.define('yt-thumbnail-view-model', class {});
+  protoCe.define('ytd-page-manager', class {});
+  protoCe.define('ytd-watch-flexy', class {});
+  protoCe.define('ytd-structured-description-content-renderer', class {});
+  protoCe.define('ytd-watch-next-secondary-results-renderer', class {});
+  protoCe.define('ytd-item-section-renderer', class {});
   assert.equal(Object.prototype.hasOwnProperty.call(protoCe, 'define'), false);
   assert.equal(protoCe.define, ProtoCE.prototype.define);
-  assert.deepEqual(argCounts, [2, 3, 2, 2, 2, 2]);
+  assert.deepEqual(argCounts, [2, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
 });

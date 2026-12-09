@@ -19,7 +19,8 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
   - `player-shield.js` + `player-shield/` (`constants`, `payload`, `iframe-guard`, `dom-recovery`, `stall-watchdog`, `request-hooks`).
   - `page-load-accelerator.js` + `page-load-accelerator/` (`menu-heights`, `cold-preload`, `warmups`, `font-defer`).
   - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`).
-  - Standalone modules: `sponsorblock.js`, `polymer-optimizer.js`, `flashbang-defender.js`, `memory-reclaimer.js`, `telemetry-silencer.js`, `telemetry-collector.js`, `bootstrap.js`, `timer-scheduler.js`, `media-optimizer.js`, `config.js`, `spa-heap-guard.js`, `net-pipeline.js`, `dom-write-dedup.js`, `stats.js`.
+  - `polymer-optimizer.js` + `polymer-optimizer/` (`watch-ui`).
+  - Standalone modules: `sponsorblock.js`, `flashbang-defender.js`, `memory-reclaimer.js`, `telemetry-silencer.js`, `telemetry-collector.js`, `bootstrap.js`, `timer-scheduler.js`, `media-optimizer.js`, `config.js`, `spa-heap-guard.js`, `net-pipeline.js`, `dom-write-dedup.js`, `stats.js`.
 - `src/popup/`: `files.mjs` manifest + JS (`schema`, `controls`, `render`, `lifecycle`) + `styles/` (`base.css`, `controls.css`, `advanced.css`) — bundled into `dist/*/popup.{js,css}`.
 - `scripts/`: `build.mjs` + `build/` (`js-tokenizer`, `js-minifier`, `css-minifier`), `lint.mjs`, `read-telemetry.mjs`.
 - `extension/`: `manifest.json`, `background.js`, `bridge.js`, `live-chat.js`, `telemetry-store.js`, `dnr-telemetry.json`, `content.css`, `popup.html`, `icons/`.

@@ -30,8 +30,9 @@ export * from './watch-turbo/extractors.js';
 export function installWatchTurbo(ctx) {
   const { win, doc, config, natives } = ctx;
 
-  // 1. Warp Hydration Boost (Watch QUZ comments scheduler promotion)
+  // 1. Warp Hydration Boost (Watch QUZ comments scheduler promotion + watch updatePageData unblock)
   const boost = createIdleSchedulerBoost(ctx);
+  ctx.runWithWatchPageDataUpdate = boost.runWithWatchPageDataUpdate;
 
   // 2. Shared Runtime State (caches, auth/context capture, active SPA navigation targets)
   const nativeFetch = natives.fetch || (isFn(win.fetch) ? win.fetch.bind(win) : null);

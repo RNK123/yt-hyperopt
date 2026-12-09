@@ -10,6 +10,7 @@ import { extractCommentsTokenFromWatchNext } from '../src/core/payload-trimmer.j
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { startSplitWatchPrefetch, synthesizeColdSplitWatch } from '../src/core/watch-turbo/split-watch.js';
 import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
+import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
 import { buildExperimentFlags } from '../src/core/ytcfg-patcher/flags.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -337,4 +338,264 @@ test('watch-ui-load: content.css defers sidebar content-visibility to nth-child(
   const flags = buildExperimentFlags({ ...DEFAULT_CONFIG });
   assert.equal(flags.web_watch_stop_scheduler_on_player_response, false);
   assert.equal(flags.mweb_watch_stop_scheduler_on_player_response, false);
+  assert.equal(flags.web_watch_next_secondary_results_initial_items_count, 8);
+});
+
+test('watch-ui-load: PolySi ytd-page-manager skips watch view-transition and unblocks priority-2 updatePageData via cancelable microtask', async () => {
+  const scheduled = [];
+  const clearedThresholds = [];
+  const docListeners = new Map();
+  const registry = new Map();
+  const ce = {
+    get: (t) => registry.get(t),
+    define(t, c) { registry.set(t, c); },
+  };
+  const schedInst = {
+    threshold: 4,
+    setPriorityThreshold(t) { this.threshold = t; },
+    clearPriorityThreshold() { this.threshold = 0; clearedThresholds.push(true); },
+    addJob(fn, prio, delay) { scheduled.push({ fn, prio, delay }); return 42; },
+    cancelJob() {},
+    cancelAllJobs() {},
+  };
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=abc', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=abc' },
+    customElements: ce,
+    yt: { scheduler: { instance: schedInst } },
+    addEventListener() {},
+  };
+  const doc = {
+    readyState: 'complete',
+    querySelectorAll: () => [],
+    addEventListener(t, fn) {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
+  };
+  const config = { ...DEFAULT_CONFIG };
+  const stats = createStats();
+  const ctx = { win, doc, config, stats, natives: { setTimeout, clearTimeout } };
+  installPolymerOptimizer(ctx);
+  installWatchTurbo(ctx);
+
+  // PolySi wrapper for ytd-page-manager
+  const executed = [];
+  class PmController {
+    shouldRunWatchNextLoadedTransition() { return true; }
+    updatePageData(M) {
+      if (this.updatePageDataJobId) schedInst.cancelJob(this.updatePageDataJobId);
+      const run = () => executed.push(M.id);
+      if (M && M.page === 'watch') {
+        this.updatePageDataJobId = schedInst.addJob(run, 2);
+      } else {
+        run();
+      }
+    }
+  }
+  class PmHost {
+    mountComponent() {
+      this.polymerController = new PmController();
+      return this.polymerController;
+    }
+    createElement() { return this.mountComponent(); }
+  }
+  ce.define('ytd-page-manager', PmHost);
+  const host = new PmHost();
+  host.createElement();
+  const pmc = host.polymerController;
+
+  // 1. shouldRunWatchNextLoadedTransition returns false when enabled, delegates when disabled
+  assert.equal(pmc.shouldRunWatchNextLoadedTransition(), false);
+  config.instantWatchPaint = false;
+  config.disableHeavyTransitions = false;
+  assert.equal(pmc.shouldRunWatchNextLoadedTransition(), true);
+  config.instantWatchPaint = true;
+  config.disableHeavyTransitions = true;
+
+  // 2. Rapid double updatePageData cancels first microtask and executes only second, bypassing schedInst.addJob(fn, 2)!
+  pmc.updatePageData({ page: 'watch', id: 'vid1' });
+  pmc.updatePageData({ page: 'watch', id: 'vid2' });
+  assert.equal(scheduled.length, 0, 'Watch updatePageData must not block behind priority-2 scheduler queue');
+  assert.deepEqual(executed, [], 'Must defer to microtask so yt-page-data-fetched finishes dispatching first');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(executed, ['vid2'], 'Cancelled first job must not run; latest watch job must run in microtask');
+
+  // 3. Filler watch update stays on normal scheduler path
+  pmc.updatePageData({ page: 'watch', filler: true, id: 'filler1' });
+  assert.equal(scheduled.length, 1);
+
+  // 4. Real /watch video playing event clears lingering priorityThreshold, inline preview does not
+  for (const fn of docListeners.get('playing') || []) {
+    fn({ target: { tagName: 'VIDEO', closest: (sel) => sel === '#inline-preview-player' } });
+  }
+  assert.equal(clearedThresholds.length, 0);
+  for (const fn of docListeners.get('playing') || []) {
+    fn({ target: { tagName: 'VIDEO', closest: () => null } });
+  }
+  assert.equal(clearedThresholds.length, 1);
+  assert.equal(schedInst.threshold, 0);
+});
+
+test('watch-ui-load: ytd-watch-flexy defers collapsed panels, hidden info/meta, and microformat to prio 0 while keeping expanded panels and visible containers sync', () => {
+  const registry = new Map();
+  const ce = {
+    get: (t) => registry.get(t),
+    define(t, c) { registry.set(t, c); },
+  };
+  const win = { customElements: ce, addEventListener() {} };
+  const doc = { readyState: 'complete', querySelectorAll: () => [], addEventListener() {} };
+  const config = { ...DEFAULT_CONFIG };
+  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+
+  const applied = [];
+  const cancelledJobs = [];
+  const hostListeners = new Map();
+  class FlexyCtor {
+    constructor() {
+      this.hostElement = this;
+      this.renderJobsMap_ = {
+        panels: { cancel: () => cancelledJobs.push('panels') },
+      };
+      this._containers = {
+        'info-contents': { hidden: true },
+        'meta-contents': { hidden: false },
+        panels: { querySelector: () => null },
+      };
+    }
+    addEventListener(t, fn) {
+      if (!hostListeners.has(t)) hostListeners.set(t, []);
+      hostListeners.get(t).push(fn);
+    }
+    querySelector(sel) {
+      return this._containers[sel.replace(/^#/, '')] || null;
+    }
+    stampDomArray_() {}
+    rendererStamperApplyChangeRecord_(prop, cid, rec) {
+      applied.push({ prop, cid, prio: this.stampDom[prop]?.renderPriority, initPrio: this.stampDom[prop]?.initialRenderPriority, path: rec.path });
+    }
+    updateEngagementPanelExpanded_() {}
+  }
+  FlexyCtor.prototype.stampDom = {
+    engagementPanels: { id: 'panels', initialRenderPriority: 1 },
+    info: { id: 'info-contents' },
+    meta: { id: 'meta-contents' },
+    'playerData.microformat': { id: 'microformat' },
+  };
+  ce.define('ytd-watch-flexy', FlexyCtor);
+
+  const flexy = new FlexyCtor();
+  // 1. Collapsed panels -> prio 0, initialRenderPriority deleted, stale renderJob cancelled
+  const collapsedPanels = [{ engagementPanelSectionListRenderer: { visibility: 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN' } }];
+  flexy.rendererStamperApplyChangeRecord_('engagementPanels', 'panels', { path: 'engagementPanels', value: collapsedPanels });
+  assert.equal(applied[0].prio, 0);
+  assert.equal(applied[0].initPrio, undefined);
+  assert.deepEqual(cancelledJobs, ['panels']);
+
+  // 2. yt-action opening panel before idle stamp ran flushes synchronously with prio=undefined!
+  for (const fn of hostListeners.get('yt-action') || []) {
+    fn({ detail: { actionName: 'changeEngagementPanelVisibilityAction' } });
+  }
+  assert.equal(applied.length, 2);
+  assert.equal(applied[1].prio, undefined);
+
+  // 3. Expanded panel in data -> stamps synchronously (prio=undefined)
+  const expandedPanels = [{ engagementPanelSectionListRenderer: { visibility: 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED' } }];
+  flexy.rendererStamperApplyChangeRecord_('engagementPanels', 'panels', { path: 'engagementPanels', value: expandedPanels });
+  assert.equal(applied[2].prio, undefined);
+
+  // 4. Hidden #info-contents -> prio 0; visible #meta-contents -> sync (undefined); microformat -> prio 0
+  flexy.rendererStamperApplyChangeRecord_('info', 'info-contents', { path: 'info', value: {} });
+  flexy.rendererStamperApplyChangeRecord_('meta', 'meta-contents', { path: 'meta', value: {} });
+  flexy.rendererStamperApplyChangeRecord_('playerData.microformat', 'microformat', { path: 'playerData.microformat', value: {} });
+  assert.equal(applied[3].prio, 0);
+  assert.equal(applied[4].prio, undefined);
+  assert.equal(applied[5].prio, 0);
+});
+
+test('watch-ui-load: PolySi structured description defers while hidden and flushes synchronously on expand; secondary initialCount raised to 8 only inside #secondary', () => {
+  const registry = new Map();
+  const ce = {
+    get: (t) => registry.get(t),
+    define(t, c) { registry.set(t, c); },
+  };
+  const win = { customElements: ce, addEventListener() {} };
+  const doc = { readyState: 'complete', querySelectorAll: () => [], addEventListener() {} };
+  const config = { ...DEFAULT_CONFIG };
+  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+
+  // 1. ytd-structured-description-content-renderer (PolySi)
+  const sdcCalls = [];
+  class SdcCtrl {
+    constructor(host) {
+      this.hostElement = host;
+      this.renderJobsMap_ = {};
+    }
+    stampDomArray_() {}
+    rendererStamperApplyChangeRecord_(prop, cid, rec) {
+      sdcCalls.push({ prop, cid, prio: this.stampDom[prop]?.renderPriority, len: rec.value?.length });
+    }
+    onHiddenChanged() { sdcCalls.push({ onHidden: true, hidden: this.hostElement.hidden }); }
+  }
+  SdcCtrl.prototype.stampDom = { stampedItems: { id: 'items' } };
+  class SdcHost {
+    constructor() { this.hidden = true; }
+    mountComponent() {
+      this.polymerController = new SdcCtrl(this);
+      return this.polymerController;
+    }
+    createElement() { return this.mountComponent(); }
+  }
+  ce.define('ytd-structured-description-content-renderer', SdcHost);
+  const sdcHost = new SdcHost();
+  sdcHost.createElement();
+  const sdcc = sdcHost.polymerController;
+
+  // Collapsed -> prio 0
+  sdcc.rendererStamperApplyChangeRecord_('stampedItems', 'items', { path: 'stampedItems', value: [1, 2, 3] });
+  assert.equal(sdcCalls[0].prio, 0);
+  // User clicks "...more" before idle fires -> flushes synchronously BEFORE orig onHiddenChanged!
+  sdcHost.hidden = false;
+  sdcc.onHiddenChanged();
+  assert.equal(sdcCalls[1].prio, undefined);
+  assert.equal(sdcCalls[1].len, 3);
+  assert.equal(sdcCalls[2].onHidden, true);
+
+  // If stampDomArray_ already ran during idle, expanding must NOT double-stamp
+  sdcCalls.length = 0;
+  sdcHost.hidden = true;
+  sdcc.rendererStamperApplyChangeRecord_('stampedItems', 'items', { path: 'stampedItems', value: [4, 5] });
+  sdcc.stampDomArray_([4, 5], 'items');
+  sdcHost.hidden = false;
+  sdcc.onHiddenChanged();
+  assert.equal(sdcCalls.length, 2, 'Must not re-stamp on expand once idle stamp already ran');
+  assert.equal(sdcCalls[1].onHidden, true);
+
+  // 2. ytd-watch-next-secondary-results-renderer & ytd-item-section-renderer initialCount
+  class IsrCtrl {
+    constructor(host) {
+      this.hostElement = host;
+      this.initialCount = 2;
+    }
+    setInitialItemsOnDataChanged() {}
+  }
+  class IsrHost {
+    constructor(inSecondary) { this._inSec = inSecondary; }
+    closest(sel) { return this._inSec && sel.includes('#secondary') ? {} : null; }
+    mountComponent() {
+      this.polymerController = new IsrCtrl(this);
+      return this.polymerController;
+    }
+    createElement() { return this.mountComponent(); }
+  }
+  ce.define('ytd-item-section-renderer', IsrHost);
+  const secIsr = new IsrHost(true);
+  secIsr.createElement();
+  secIsr.polymerController.setInitialItemsOnDataChanged();
+  assert.equal(secIsr.polymerController.initialCount, 8);
+
+  const commentsIsr = new IsrHost(false);
+  commentsIsr.createElement();
+  commentsIsr.polymerController.setInitialItemsOnDataChanged();
+  assert.equal(commentsIsr.polymerController.initialCount, 2, 'Must leave non-secondary item-section-renderer initialCount untouched');
 });
