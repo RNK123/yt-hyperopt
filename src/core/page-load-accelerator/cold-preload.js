@@ -301,6 +301,8 @@ export function createColdLoadPreloader(ctx) {
     return preloadThumbsFromData(initialData, p === '/results', false);
   }
 
+  const preloadedSpaFeeds = new WeakSet();
+
   function preloadSpaFeedThumbnails(feedData) {
     if (!config.enabled || !config.cdnPreconnect || !isObj(feedData)) return 0;
     if (win.navigator?.connection?.saveData === true) return 0;
@@ -310,6 +312,8 @@ export function createColdLoadPreloader(ctx) {
     if (!isSearch && !c.twoColumnBrowseResultsRenderer && !c.singleColumnBrowseResultsRenderer) {
       return 0;
     }
+    if (preloadedSpaFeeds.has(feedData)) return 0;
+    preloadedSpaFeeds.add(feedData);
     clearSpaPreloads();
     return preloadThumbsFromData(feedData, isSearch, true);
   }

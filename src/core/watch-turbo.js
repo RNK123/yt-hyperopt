@@ -23,6 +23,7 @@ import { createWatchTurboPrefetcher } from './watch-turbo/prefetch.js';
 import { createShortsTurbo } from './watch-turbo/shorts-turbo.js';
 import { attachAutoplayPrefetch } from './watch-turbo/autoplay-prefetch.js';
 import { createPredictiveNextPrefetcher } from './watch-turbo/predictive-next.js';
+import { createPredictiveBrowsePrefetcher } from './watch-turbo/predictive-browse.js';
 import { createOptimisticWatchUi } from './watch-turbo/optimistic-ui.js';
 import { createWatchTurboFetchHandlers } from './watch-turbo/fetch-handlers.js';
 import { attachWatchTurboInteractions } from './watch-turbo/interactions.js';
@@ -61,6 +62,7 @@ export function installWatchTurbo(ctx) {
 
   let shorts = null;
   let predNext = null;
+  let predBrowse = null;
   let optUi = null;
   let poTokenProbeMisses = 0;
 
@@ -69,6 +71,7 @@ export function installWatchTurbo(ctx) {
     historyCache.clear();
     searchPrefetchCache.clear();
     predNext?.clearAll?.();
+    predBrowse?.clearAll?.();
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
   });
@@ -184,6 +187,8 @@ export function installWatchTurbo(ctx) {
     claimSpecNext: null,
     onPredictivePointerDown: null,
     onPredictiveVideoPlaying: null,
+    onPredictiveBrowsePointerDown: null,
+    hasFreshExplicitBrowseCache: null,
     isStream: isStreamingWatchEnabled,
     isVideoLoading: boost.isVideoLoading,
     seekBoost: triggerSeekBoost,
@@ -351,6 +356,7 @@ export function installWatchTurbo(ctx) {
     rt.bGen += 1;
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
+    predBrowse?.clearAll?.();
     for (const m of [browseInFlight, searchInFlight]) {
       for (const entry of m.values()) {
         if (entry && !entry.claimed) {
@@ -397,14 +403,21 @@ export function installWatchTurbo(ctx) {
   rt.onShortsPlaying = () => shorts.onShortsPlaying?.();
   const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
   predNext = createPredictiveNextPrefetcher(ctx, rt, scannerApi);
+  predBrowse = createPredictiveBrowsePrefetcher(ctx, rt, pf);
   optUi = createOptimisticWatchUi(ctx);
   rt.hasSpecNext = predNext.hasSpecNext;
   rt.claimSpecNext = predNext.claimSpecNext;
   rt.onPredictivePointerDown = (anchor, target) => {
     predNext.onPointerDown(target);
+    predBrowse.onPointerDown(null);
     optUi.captureFromCard(anchor, target);
   };
-  rt.onPredictiveVideoPlaying = () => predNext.onVideoPlaying();
+  rt.onPredictiveVideoPlaying = () => {
+    predNext.onVideoPlaying();
+    predBrowse.onVideoPlaying();
+  };
+  rt.onPredictiveBrowsePointerDown = (browseKey) => predBrowse.onPointerDown(browseKey);
+  rt.hasFreshExplicitBrowseCache = (browseKey) => predBrowse.hasFreshExplicitCache(browseKey);
   const handleFetch = createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, shorts);
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
@@ -464,6 +477,7 @@ export function installWatchTurbo(ctx) {
       optUi.clear();
       if (isShortsDest && rt.navS?.videoId) shorts.markId(rt.navS.videoId);
     }
+    predBrowse.onNavStart(rt.navB?.key || null);
     if (isWatchDest || isShortsDest) {
       boost.markNavStart();
       boost.boost(2500);
@@ -494,6 +508,7 @@ export function installWatchTurbo(ctx) {
   onSharedEvent(win, 'yt-page-data-updated', () => {
     optUi.clear();
     predNext.onPageDataUpdated();
+    predBrowse.onPageDataUpdated();
   }, { passive: true });
 
   onSharedEvent(win, 'yt-navigate-finish', () => {
@@ -546,6 +561,9 @@ export function installWatchTurbo(ctx) {
       predNext?.clearAll?.();
       optUi?.clear?.();
     }
+    if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi) {
+      predBrowse?.clearAll?.();
+    }
     if (!config.enabled || !config.warpBrowsePrefetch) clearBrowseCaches();
   }
 
@@ -553,6 +571,7 @@ export function installWatchTurbo(ctx) {
   onSharedEvent(doc, 'visibilitychange', () => {
     if (doc.hidden) {
       cancelUnclaimedGetWatchStreams();
+      predBrowse?.onHidden?.();
       pruneExpiredCaches(false);
       if (hiddenPurgeTimer === null && isFn(natives.setTimeout)) {
         hiddenPurgeTimer = natives.setTimeout(() => {

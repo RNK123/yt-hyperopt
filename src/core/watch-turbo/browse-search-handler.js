@@ -10,6 +10,9 @@ import {
 } from './body-utils.js';
 import { hasFreshHomeRec } from './browse-prefetch.js';
 
+const EXPLICIT_HOME_TTL_MS = 150_000;
+const EXPLICIT_SUBS_TTL_MS = 75_000;
+
 export function createBrowseSearchHandlers(ctx, rt, hist) {
   const { win, config, stats } = ctx;
 
@@ -136,23 +139,48 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     return baseFetch.apply(thisArg, args);
   }
 
+  function hasFreshExplicitHist(browseId, histKey, now = Date.now()) {
+    if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi) return false;
+    const explicitTtl =
+      browseId === 'FEwhat_to_watch'
+        ? EXPLICIT_HOME_TTL_MS
+        : browseId === 'FEsubscriptions'
+          ? EXPLICIT_SUBS_TTL_MS
+          : 0;
+    if (!explicitTtl) return false;
+    const rec = rt.hiC.get(histKey);
+    return Boolean(
+      rec &&
+        rec.expiresAt > now &&
+        typeof rec.storedAt === 'number' &&
+        now - rec.storedAt < explicitTtl
+    );
+  }
+
   function serveOrLookupBrowse(browseId, baseFetch, thisArg, args) {
     if (!browseId) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     const curPath = win.location?.pathname || '';
+    const now = Date.now();
+    const isPopstate = now < rt.popUntil;
     const isHomeSelfRefresh =
       browseId === 'FEwhat_to_watch' &&
       (curPath === '/' || curPath === '') &&
-      Date.now() >= rt.popUntil;
+      !isPopstate;
+    const isSubsSelfRefresh =
+      browseId === 'FEsubscriptions' &&
+      curPath === '/feed/subscriptions' &&
+      !isPopstate;
     const authKey = rt.authKey();
     const histKey = `browse:${browseId}::${authKey}`;
-    if (isHomeSelfRefresh) {
+    if (isHomeSelfRefresh || isSubsSelfRefresh) {
       rt.hiC.delete(histKey);
+      if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
     }
     if (
-      Date.now() < rt.popUntil &&
+      (isPopstate || hasFreshExplicitHist(browseId, histKey, now)) &&
       !(browseId === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) &&
       !getFreshCache(rt.brC, browseId) &&
       !rt.brF.has(browseId)
@@ -184,13 +212,16 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     const freshNavB = rt.navB && now - rt.navB.ts < 1500 ? rt.navB : null;
     const canUseHomeRec = Boolean(rt.homeRec && (freshNavB || now < rt.popUntil));
     if ((rt.brC.size > 0 || rt.brF.size > 0 || canUseHist || canUseHomeRec || freshNavB) && canInspectOpaqueBody(input, init)) {
+      const authKey = rt.authKey();
+      const navHistKey = freshNavB?.key ? `browse:${freshNavB.key}::${authKey}` : null;
       if (
         freshNavB &&
         freshNavB.key &&
         (getFreshCache(rt.brC, freshNavB.key) ||
           rt.brF.has(freshNavB.key) ||
-          (freshNavB.key === 'FEwhat_to_watch' && hasFreshHomeRec(rt, rt.authKey())) ||
-          (canUseHist && getFreshCache(rt.hiC, `browse:${freshNavB.key}::${rt.authKey()}`)))
+          (freshNavB.key === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) ||
+          (canUseHist && getFreshCache(rt.hiC, navHistKey)) ||
+          hasFreshExplicitHist(freshNavB.key, navHistKey, now))
       ) {
         rt.navB = null;
         return serveOrLookupBrowse(freshNavB.key, baseFetch, thisArg, args);

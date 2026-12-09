@@ -261,11 +261,24 @@ test('proactive Home pre-warm on /watch, pinned against brC eviction, 0ms logo c
   );
   handle.captureFromFetch('/youtubei/v1/next', { headers: { Authorization: 'SAPISIDHASH xyz' } });
 
-  // Trigger playing on /watch -> must NOT proactively pre-warm FEwhat_to_watch
+  // Trigger playing on /watch -> pre-warms FEwhat_to_watch at low priority when predictiveWatchUi is true
   docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
   await wait(45);
   const homeWarm = networkCalls.find((c) => c.url.includes('/browse') && c.body.includes('FEwhat_to_watch'));
-  assert.equal(homeWarm, undefined, 'Home FEwhat_to_watch must not be speculatively pre-warmed');
+  assert.ok(homeWarm, 'Home FEwhat_to_watch should be warmed on calm /watch when predictiveWatchUi is true');
+  assert.equal(homeWarm.priority, 'low');
+
+  // With predictiveWatchUi: false, Home FEwhat_to_watch must NOT be speculatively pre-warmed
+  config.predictiveWatchUi = false;
+  handle.updateConfig();
+  const callsBeforeDisabled = networkCalls.length;
+  docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
+  await wait(45);
+  assert.equal(
+    networkCalls.slice(callsBeforeDisabled).find((c) => c.url.includes('/browse') && c.body.includes('FEwhat_to_watch')),
+    undefined,
+    'Home FEwhat_to_watch must not be speculatively pre-warmed when predictiveWatchUi is false'
+  );
 
   // Clicking logo (/) from /watch must NOT warm player assets/media origin!
   const warmBeforeLogo = warmedAssets + warmedMedia;

@@ -182,6 +182,8 @@ export function installPageLoadAccelerator(ctx) {
           warmups.trimSpaHome(pd);
           if (isObj(pd.response) && (pd.response.contents?.twoColumnWatchNextResults || pd.response.contents?.singleColumnWatchNextResults)) {
             coldPreload.preloadWatch(pd.response, true);
+          } else if (isObj(pd.response) && (pd.response.contents?.twoColumnBrowseResultsRenderer || pd.response.contents?.singleColumnBrowseResultsRenderer || pd.response.contents?.twoColumnSearchResultsRenderer)) {
+            coldPreload.preloadSpaThumbs(pd.response);
           }
         }
       },

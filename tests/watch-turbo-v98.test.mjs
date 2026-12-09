@@ -80,10 +80,19 @@ test('watch-turbo v9.8 popstate historyCache serves on popstate, bypasses normal
   await wait(15);
   const callsAfterBrowse = h.networkCalls.length;
 
-  // 2. Normal navigation (no popstate) must NOT hit historyCache
+  // 2. Normal navigation (no popstate) bypasses historyCache when predictiveWatchUi is false
+  h.config.predictiveWatchUi = false;
+  h.handle.updateConfig();
   await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
   assert.equal(h.networkCalls.length, callsAfterBrowse + 1);
   await wait(15);
+
+  // 2b. With predictiveWatchUi: true, explicit forward click hits historyCache (0 network calls)
+  h.config.predictiveWatchUi = true;
+  h.handle.updateConfig();
+  const explicitHit = await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
+  assert.equal(explicitHit.status, 200);
+  assert.equal(h.networkCalls.length, callsAfterBrowse + 1);
 
   // 3. popstate hits historyCache (0 network calls)
   h.winListeners.get('popstate')({});

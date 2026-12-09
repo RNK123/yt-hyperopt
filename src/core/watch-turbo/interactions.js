@@ -134,10 +134,15 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
 
   const activateBrowseNav = (browseTarget, anchorHref = null) => {
     const browseKey = getBrowseCacheKey(browseTarget.browseId, browseTarget.params);
+    rt.onPredictiveBrowsePointerDown?.(browseKey);
     rt.clrNav(true);
     rt.navB = browseKey ? { key: browseKey, ts: Date.now() } : null;
     boost.markNavPlaying?.();
-    if (config.warpBrowsePrefetch) {
+    const curPath = win.location?.pathname || '';
+    const isSelfRefresh =
+      (browseKey === 'FEwhat_to_watch' && (curPath === '/' || curPath === '')) ||
+      (browseKey === 'FEsubscriptions' && curPath === '/feed/subscriptions');
+    if (config.warpBrowsePrefetch && (isSelfRefresh || !rt.hasFreshExplicitBrowseCache?.(browseKey))) {
       pf.browse(browseTarget, anchorHref, { urgent: true });
     }
   };
