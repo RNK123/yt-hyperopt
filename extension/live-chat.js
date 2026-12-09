@@ -177,10 +177,10 @@
       }
       if (node.childElementCount === 0) continue;
       const imgs =
-        typeof node.getElementsByTagName === 'function'
-          ? node.getElementsByTagName('img')
-          : typeof node.querySelectorAll === 'function'
-            ? node.querySelectorAll('img')
+        typeof node.querySelectorAll === 'function'
+          ? node.querySelectorAll('img')
+          : typeof node.getElementsByTagName === 'function'
+            ? node.getElementsByTagName('img')
             : null;
       if (!imgs || imgs.length === 0) continue;
       for (let k = 0; k < imgs.length; k++) {

@@ -237,8 +237,8 @@ test('memory-reclaimer and flashbang-defender set data-ytho-* & dim attributes i
   assert.equal(rootStyle['--ytho-fb-contrast'], '1.00');
 
   // Verify extension/content.css carries all corresponding document_start rules
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7)'));
-  assert.ok(CONTENT_CSS.includes('contain-intrinsic-block-size: auto 120px'));
+  assert.ok(CONTENT_CSS.includes('ytd-watch-next-secondary-results-renderer :is(#items, #contents) > :is(ytd-compact-video-renderer, yt-lockup-view-model'));
+  assert.ok(CONTENT_CSS.includes('contain-intrinsic-block-size: auto 104px'));
   assert.equal(CONTENT_CSS.includes('contain-intrinsic-size:'), false);
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-rich-section-renderer:nth-of-type(n+2)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-comment-thread-renderer:nth-child(n+3)'));

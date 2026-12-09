@@ -29,7 +29,14 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
   const stats = createStats();
   stats.spaNavCount = 12;
   const config = { ...DEFAULT_CONFIG, spaNavResetThreshold: 12 };
-  const natives = { setTimeout: globalThis.setTimeout };
+  const scheduledTimers = [];
+  const natives = {
+    setTimeout: (fn, delay) => {
+      const id = scheduledTimers.length + 1;
+      scheduledTimers.push({ id, fn, delay });
+      return id;
+    },
+  };
 
   installSpaHeapGuard({ win, doc, config, stats, natives }, null);
 
@@ -96,7 +103,7 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
   assert.equal(closestCalled, true);
   assert.equal(domScanCount, 0);
 
-  // Clicking an anchor link checks threshold (invokes getElementsByTagName('*')) and skips reload when below threshold
+  // Clicking an anchor link when uncached schedules idle DOM sampling without blocking synchronously
   prevented = false;
   clickHandler({
     defaultPrevented: false,
@@ -115,7 +122,10 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
       }),
     },
   });
-  assert.equal(domScanCount, 1);
+  assert.equal(domScanCount, 0);
   assert.equal(prevented, false);
   assert.equal(stats.hardResetsTriggered, 1);
+  assert.ok(scheduledTimers.length > 0, 'should schedule deferred DOM sample');
+  scheduledTimers[scheduledTimers.length - 1].fn();
+  assert.equal(domScanCount, 1);
 });

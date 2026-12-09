@@ -357,8 +357,8 @@ test('live-chat.js: batches img hinting asynchronously instead of synchronous qu
     tagName: 'YT-LIVE-CHAT-TEXT-MESSAGE-RENDERER',
     isConnected: true,
     childElementCount: 2,
-    getElementsByTagName(tag) {
-      if (tag === 'img') {
+    querySelectorAll(sel) {
+      if (sel === 'img') {
         qsaCalls += 1;
         return [img];
       }
@@ -370,7 +370,7 @@ test('live-chat.js: batches img hinting asynchronously instead of synchronous qu
     tagName: 'SPAN',
     isConnected: true,
     childElementCount: 0,
-    getElementsByTagName() {
+    querySelectorAll() {
       qsaCalls += 1;
       return [];
     },

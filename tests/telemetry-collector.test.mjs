@@ -81,7 +81,7 @@ function createMockEnv({ isSubFrame = false, pathname = '/watch', hidden = false
   };
 
   return {
-    ctx: { win, doc, stats, natives },
+    ctx: { win, doc, stats, natives, getCachedDomCount: () => 1450 },
     win,
     doc,
     stats,

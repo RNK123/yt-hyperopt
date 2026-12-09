@@ -80,24 +80,41 @@ test('P2-1a: telemetry-collector prefers querySelectorAll(*) over getElementsByT
     },
     addEventListener() {},
   };
+  const idleCbs = [];
+  const collectorNatives = {
+    ...makeNatives(),
+    requestIdleCallback: (fn) => {
+      idleCbs.push(fn);
+      return idleCbs.length;
+    },
+    cancelIdleCallback: () => {},
+  };
+  const stats1 = createStats();
   const collector = installTelemetryCollector({
     win,
     doc,
     config: { ...DEFAULT_CONFIG },
-    stats: createStats(),
-    natives: makeNatives(),
-    getCachedDomCount: () => null,
+    stats: stats1,
+    natives: collectorNatives,
   });
   collector.flush(true);
-  assert.equal(qsaCalls, 1, 'should call querySelectorAll("*") first');
-  assert.equal(gtnCalls, 0, 'should not call getElementsByTagName("*") when querySelectorAll exists');
-  assert.equal(JSON.parse(dispatched[0]?.detail || '{}')?.resources?.domNodes, 42);
+  assert.equal(qsaCalls, 0, 'flush must not synchronously call querySelectorAll("*")');
+  assert.equal(gtnCalls, 0, 'flush must not synchronously call getElementsByTagName("*")');
+  assert.equal(idleCbs.length, 1, 'should schedule idle DOM sample');
+  idleCbs[0]();
+  assert.equal(qsaCalls, 1, 'idle sample should call querySelectorAll("*") first');
+  assert.equal(gtnCalls, 0, 'idle sample should not call getElementsByTagName("*") when querySelectorAll exists');
+  stats1.spaNavCount += 1;
+  collector.flush(true);
+  assert.equal(JSON.parse(dispatched[1]?.detail || '{}')?.resources?.domNodes, 42);
 
   // Fallback when querySelectorAll is absent
   let fbGtnCalls = 0;
   const fbDispatched = [];
+  const fbIdleCbs = [];
   const fbWin = { ...win, dispatchEvent: (ev) => fbDispatched.push(ev) };
   fbWin.top = fbWin;
+  const fbStats = createStats();
   const fbCollector = installTelemetryCollector({
     win: fbWin,
     doc: {
@@ -112,13 +129,24 @@ test('P2-1a: telemetry-collector prefers querySelectorAll(*) over getElementsByT
       addEventListener() {},
     },
     config: { ...DEFAULT_CONFIG },
-    stats: createStats(),
-    natives: makeNatives(),
-    getCachedDomCount: () => null,
+    stats: fbStats,
+    natives: {
+      ...makeNatives(),
+      requestIdleCallback: (fn) => {
+        fbIdleCbs.push(fn);
+        return fbIdleCbs.length;
+      },
+      cancelIdleCallback: () => {},
+    },
   });
   fbCollector.flush(true);
-  assert.equal(fbGtnCalls, 1, 'should fall back to getElementsByTagName("*")');
-  assert.equal(JSON.parse(fbDispatched[0]?.detail || '{}')?.resources?.domNodes, 17);
+  assert.equal(fbGtnCalls, 0, 'flush must not synchronously call getElementsByTagName("*")');
+  assert.equal(fbIdleCbs.length, 1);
+  fbIdleCbs[0]();
+  assert.equal(fbGtnCalls, 1, 'idle sample should fall back to getElementsByTagName("*")');
+  fbStats.spaNavCount += 1;
+  fbCollector.flush(true);
+  assert.equal(JSON.parse(fbDispatched[1]?.detail || '{}')?.resources?.domNodes, 17);
 });
 
 test('P2-1b: live-chat.js prefers querySelectorAll(img) over getElementsByTagName(img) with fallback', () => {

@@ -488,7 +488,7 @@ test('RT-08: content.css adds layout+style containment for feed cards without pa
     /ytd-rich-item-renderer,\s*ytd-video-renderer,\s*yt-lockup-view-model,\s*ytd-compact-video-renderer[\s\S]*?contain:\s*layout style;/
   );
   assert.ok(CONTENT_CSS.includes('ytd-watch-next-secondary-results-renderer :is(#items, #contents) >'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7)'));
+  assert.equal(CONTENT_CSS.includes('html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7)'), false);
 });
 
 test('RT-09: polymer-optimizer skips redundant setAttribute when reflected property matches and early-exits on feed grid container', () => {

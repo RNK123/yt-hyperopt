@@ -106,9 +106,18 @@ test('memory-reclaimer sets data-ytho-notrans for 0s seek scrubber CSS and pause
   const docListeners = new Map();
   const root = makeMockRoot();
   let imgQueries = 0;
+  const timers = [];
   const win = {
     addEventListener() {},
-    setTimeout: () => 1,
+    setTimeout: (fn, delay) => {
+      const id = timers.length + 1;
+      timers.push({ id, fn, delay, cleared: false });
+      return id;
+    },
+    clearTimeout: (id) => {
+      const entry = timers.find((t) => t.id === id);
+      if (entry) entry.cleared = true;
+    },
     setInterval: () => 2,
     location: { pathname: '/watch' },
     IntersectionObserver: class {
@@ -139,7 +148,7 @@ test('memory-reclaimer sets data-ytho-notrans for 0s seek scrubber CSS and pause
       return [];
     },
   };
-  const natives = { setTimeout: win.setTimeout, setInterval: win.setInterval };
+  const natives = { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout, setInterval: win.setInterval };
   const config = { ...DEFAULT_CONFIG };
   const handle = installMemoryReclaimer({ win, doc, config, stats: createStats(), natives });
 
@@ -160,9 +169,13 @@ test('memory-reclaimer sets data-ytho-notrans for 0s seek scrubber CSS and pause
   handle.purgeNow();
   assert.equal(imgQueries, 1);
 
-  // Backgrounding the tab triggers hidden-page reclaim without re-scanning/restoring visible pages
+  // Backgrounding the tab defers hidden-page reclaim via setTimeout(..., 0) without blocking visibilitychange
   doc.hidden = true;
   for (const fn of docListeners.get('visibilitychange') || []) fn();
+  assert.equal(hiddenOffloadQueries, 0);
+  for (const t of timers) {
+    if (!t.cleared && t.delay === 0) t.fn();
+  }
   assert.equal(hiddenOffloadQueries, 1);
   assert.equal(imgQueries, 1);
 });
@@ -171,9 +184,18 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
   const docListeners = new Map();
   const root = makeMockRoot();
   let imgQueries = 0;
+  const timers = [];
   const win = {
     addEventListener() {},
-    setTimeout: () => 1,
+    setTimeout: (fn, delay) => {
+      const id = timers.length + 1;
+      timers.push({ id, fn, delay, cleared: false });
+      return id;
+    },
+    clearTimeout: (id) => {
+      const entry = timers.find((t) => t.id === id);
+      if (entry) entry.cleared = true;
+    },
     setInterval: () => 2,
     location: { pathname: '/watch' },
     IntersectionObserver: class {
@@ -195,7 +217,7 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
       return [];
     },
   };
-  const natives = { setTimeout: win.setTimeout, setInterval: win.setInterval };
+  const natives = { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout, setInterval: win.setInterval };
   const config = { ...DEFAULT_CONFIG };
   const handle = installMemoryReclaimer({ win, doc, config, stats: createStats(), natives });
 
@@ -289,7 +311,7 @@ test('memory-reclaimer IO skips offloadImage during fullscreen/transition and de
     },
     querySelectorAll: () => [],
   };
-  const natives = { setTimeout: win.setTimeout, setInterval: win.setInterval };
+  const natives = { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout, setInterval: win.setInterval };
   const stats = createStats();
   installMemoryReclaimer({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
 

@@ -311,11 +311,19 @@ test('live-chat.js syncs data-ytho-hidden on visibilitychange and hints newly ad
     querySelector: (sel) => (sel.includes('#items') ? itemsContainer : null),
     addEventListener: (t, fn) => docListeners.set(t, fn),
   };
+  const pendingTimers = [];
   const win = {
     document: doc,
     addEventListener() {},
-    setTimeout: () => 1,
-    clearTimeout() {},
+    setTimeout: (fn, delay) => {
+      const id = pendingTimers.length + 1;
+      pendingTimers.push({ id, fn, delay, cleared: false });
+      return id;
+    },
+    clearTimeout: (id) => {
+      const entry = pendingTimers.find((t) => t.id === id);
+      if (entry) entry.cleared = true;
+    },
     setInterval: () => 1,
     clearInterval() {},
     MutationObserver: class {
@@ -337,6 +345,10 @@ test('live-chat.js syncs data-ytho-hidden on visibilitychange and hints newly ad
 
   const chatImg = { nodeType: 1, tagName: 'IMG', decoding: 'auto', loading: 'auto' };
   obsCb([{ addedNodes: [chatImg] }]);
+  assert.equal(chatImg.decoding, 'auto');
+  for (const t of pendingTimers) {
+    if (!t.cleared && t.delay === 50) t.fn();
+  }
   assert.equal(chatImg.decoding, 'async');
   assert.equal(chatImg.loading, 'lazy');
 });
