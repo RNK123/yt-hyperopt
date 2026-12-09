@@ -346,16 +346,75 @@ export function installPlayerShield(ctx) {
     return obj;
   }
 
-  // 1. Thin direct wrappers: JSON.stringify, JSON.parse, TextEncoder.encode, Request, about:blank iframe
-  const { winTeProto, patchJsonStringBody, patchRequestBody } = installShieldRequestHooks(ctx, {
+  // 1. Thin direct wrappers: JSON.stringify, JSON.parse, TextEncoder.encode, Request
+  const { patchJsonStringBody, patchRequestBody } = installShieldRequestHooks(ctx, {
     isActiveForCurrentPage,
     maybePatchObject,
     handleParsedResponse,
     patchedObjects,
   });
-  installShieldIframeGuard(win, config, winTeProto);
 
-  // 2. Lifecycle hooks
+  const isPlayerEp = (urlStr, endpoint) =>
+    endpoint !== null ? endpoint === 'player' || endpoint === 'get_watch' : isPlayerApiUrl(urlStr);
+
+  // 2. Hooks reused directly by iframe-guard.js, net-pipeline.js, telemetry-silencer.js, and watch-turbo.js
+  function handleOutboundFetch(input, init, urlStr, endpoint = null) {
+    if (!isPlayerEp(urlStr, endpoint) || !isActiveForCurrentPage()) return null;
+    if (init && init.body != null) {
+      const nextBody = patchRequestBody(init.body);
+      if (nextBody !== init.body) {
+        return { input, init: { ...init, body: nextBody } };
+      }
+    }
+    return null;
+  }
+
+  function handleFetchResponse(urlStr, promise, endpoint = null) {
+    if (!isFn(promise?.then) || !isPlayerEp(urlStr, endpoint) || !isActiveForCurrentPage()) return promise;
+    return promise.then((res) => {
+      if (!res || !isFn(res.json) || res.__ytHyperOptShielded) return res;
+      const origJson = res.json.bind(res);
+      try {
+        Object.defineProperty(res, '__ytHyperOptShielded', { value: true });
+        res.json = function hyperShieldResponseJson() {
+          return origJson().then((data) => handleParsedResponse(data));
+        };
+      } catch {
+        // Ignore frozen Response instances
+      }
+      return res;
+    });
+  }
+
+  function handleXhrSend(urlStr, body) {
+    if (!isPlayerApiUrl(urlStr) || !isActiveForCurrentPage()) return body;
+    if (Array.isArray(body) && isStr(body[0])) {
+      const next = patchJsonStringBody(body[0]);
+      if (next !== body[0]) {
+        const clone = body.slice();
+        clone[0] = next;
+        return clone;
+      }
+      return body;
+    }
+    return patchRequestBody(body);
+  }
+
+  // Same-realm about:blank iframe guard (preserves BotGuard / WebPO realm integrity)
+  installShieldIframeGuard(win, config, {
+    isActiveForCurrentPage,
+    maybePatchObject,
+    handleParsedResponse,
+    patchedObjects,
+    patchJsonStringBody,
+    patchRequestBody,
+    handleOutboundFetch,
+    handleFetchResponse,
+    handleXhrSend,
+    onPoTokenCaptured: (sid) => ctx.onPoTokenCaptured?.(sid),
+  });
+
+  // 3. Lifecycle hooks
   if (isMediaPath(win.location?.pathname || '') && win.ytInitialPlayerResponse === undefined) {
     hookWindowObjectProp(
       win,
@@ -451,52 +510,6 @@ export function installPlayerShield(ctx) {
     },
     { passive: true }
   );
-
-  const isPlayerEp = (urlStr, endpoint) =>
-    endpoint !== null ? endpoint === 'player' || endpoint === 'get_watch' : isPlayerApiUrl(urlStr);
-
-  // 3. Hooks reused directly by net-pipeline.js, telemetry-silencer.js, and watch-turbo.js
-  function handleOutboundFetch(input, init, urlStr, endpoint = null) {
-    if (!isPlayerEp(urlStr, endpoint) || !isActiveForCurrentPage()) return null;
-    if (init && init.body != null) {
-      const nextBody = patchRequestBody(init.body);
-      if (nextBody !== init.body) {
-        return { input, init: { ...init, body: nextBody } };
-      }
-    }
-    return null;
-  }
-
-  function handleFetchResponse(urlStr, promise, endpoint = null) {
-    if (!isFn(promise?.then) || !isPlayerEp(urlStr, endpoint) || !isActiveForCurrentPage()) return promise;
-    return promise.then((res) => {
-      if (!res || !isFn(res.json) || res.__ytHyperOptShielded) return res;
-      const origJson = res.json.bind(res);
-      try {
-        Object.defineProperty(res, '__ytHyperOptShielded', { value: true });
-        res.json = function hyperShieldResponseJson() {
-          return origJson().then((data) => handleParsedResponse(data));
-        };
-      } catch {
-        // Ignore frozen Response instances
-      }
-      return res;
-    });
-  }
-
-  function handleXhrSend(urlStr, body) {
-    if (!isPlayerApiUrl(urlStr) || !isActiveForCurrentPage()) return body;
-    if (Array.isArray(body) && isStr(body[0])) {
-      const next = patchJsonStringBody(body[0]);
-      if (next !== body[0]) {
-        const clone = body.slice();
-        clone[0] = next;
-        return clone;
-      }
-      return body;
-    }
-    return patchRequestBody(body);
-  }
 
   function updateConfig() {
     if (!isEnabled()) {

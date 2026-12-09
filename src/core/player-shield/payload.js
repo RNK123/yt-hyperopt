@@ -144,7 +144,8 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
   if (
     payload.createCommentParams !== undefined ||
     payload.settingItemIds !== undefined ||
-    payload.captionsRequested !== undefined
+    payload.captionsRequested !== undefined ||
+    payload.playerRequest?.captionsRequested !== undefined
   ) {
     return makeNoChange(payload, null, mode);
   }

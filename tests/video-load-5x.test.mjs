@@ -358,7 +358,8 @@ test('iframe-guard uses O(1) win.frames.length for connected DocumentFragments w
   const frameList = [];
   let gtnCalls = 0;
   let qsaCalls = 0;
-  const patchedCw = { fetch: null, JSON: {}, location: { href: 'about:blank' } };
+  const origCwFetch = () => Promise.resolve({});
+  const patchedCw = { fetch: origCwFetch, JSON: {}, location: { href: 'about:blank' } };
 
   function MockNode() {}
   MockNode.prototype.appendChild = function appendChild(node) {
@@ -424,7 +425,8 @@ test('iframe-guard uses O(1) win.frames.length for connected DocumentFragments w
   };
   parent.appendChild(iframeFrag);
   assert.equal(qsaCalls, 0);
-  assert.equal(patchedCw.fetch, win.fetch);
+  assert.notEqual(patchedCw.fetch, origCwFetch);
+  assert.notEqual(patchedCw.fetch, win.fetch);
 });
 
 test('in-place JSON.parse watchNextResponse trimming, low-priority all sidebar thumbs, and spa-heap-guard video-loading defer', async () => {

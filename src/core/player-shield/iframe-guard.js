@@ -1,9 +1,23 @@
-import { isFn, isObj } from '../dom-helpers.js';
+import { getRequestUrl, isFn, isObj, isStr } from '../dom-helpers.js';
+import { isPlayerApiUrl } from './payload.js';
 
-export function installShieldIframeGuard(win, config, winTeProto) {
+export function installShieldIframeGuard(win, config, hooks = null) {
   const doc = win?.document;
   const patchedIframes = new WeakSet();
   const patchedWindows = new WeakSet();
+  const isActive = isFn(hooks?.isActiveForCurrentPage)
+    ? hooks.isActiveForCurrentPage
+    : () => Boolean(config?.enabled && config?.proactiveAdShield);
+  const maybePatchObject = isFn(hooks?.maybePatchObject) ? hooks.maybePatchObject : (obj) => obj;
+  const handleParsedResponse = isFn(hooks?.handleParsedResponse) ? hooks.handleParsedResponse : null;
+  const patchedObjects = hooks?.patchedObjects || null;
+  const patchJsonStringBody = isFn(hooks?.patchJsonStringBody) ? hooks.patchJsonStringBody : (s) => s;
+  const patchRequestBody = isFn(hooks?.patchRequestBody) ? hooks.patchRequestBody : (b) => b;
+  const handleOutboundFetch = isFn(hooks?.handleOutboundFetch) ? hooks.handleOutboundFetch : null;
+  const handleFetchResponse = isFn(hooks?.handleFetchResponse) ? hooks.handleFetchResponse : null;
+  const handleXhrSend = isFn(hooks?.handleXhrSend) ? hooks.handleXhrSend : null;
+  const onPoTokenCaptured = isFn(hooks?.onPoTokenCaptured) ? hooks.onPoTokenCaptured : null;
+
   // Use win.frames (true O(1) browsing-context child count, zero DOM walk / zero Gecko nsContentList mutation observer)
   const hasNativeFrames = Boolean(
     win && isObj(win.frames) && 'length' in win.frames
@@ -12,16 +26,213 @@ export function installShieldIframeGuard(win, config, winTeProto) {
   function patchWindowContext(cw) {
     if (!cw || cw === win || patchedWindows.has(cw)) return false;
     try {
-      for (const k of ['fetch', 'XMLHttpRequest', 'Request', 'TextEncoder']) {
-        if (isFn(win[k])) cw[k] = win[k];
+      // 1. cw.fetch: wrap cw's own fetch; fast-path non-player URLs (BotGuard/WebPO/timedtext) untouched
+      if (isFn(cw.fetch)) {
+        try {
+          const fetchDesc = Object.getOwnPropertyDescriptor(cw, 'fetch');
+          if (!fetchDesc || fetchDesc.writable || fetchDesc.configurable) {
+            const nativeCwFetch = cw.fetch;
+            cw.fetch = function hyperShieldCwFetch(input, init) {
+              const urlStr = getRequestUrl(input);
+              if (!isPlayerApiUrl(urlStr)) {
+                return nativeCwFetch.apply(cw, arguments);
+              }
+              let nextInput = input;
+              let nextInit = init;
+              if (config.enabled && config.proactiveAdShield && handleOutboundFetch) {
+                const patched = handleOutboundFetch(input, init, urlStr);
+                if (patched) {
+                  nextInput = patched.input;
+                  nextInit = patched.init;
+                }
+              }
+              const promise =
+                arguments.length <= 1
+                  ? nativeCwFetch.call(cw, nextInput)
+                  : nativeCwFetch.call(cw, nextInput, nextInit);
+              return handleFetchResponse ? handleFetchResponse(urlStr, promise) : promise;
+            };
+          }
+        } catch {
+          // Ignore non-writable cw.fetch
+        }
       }
-      if (cw.JSON && win.JSON) {
-        cw.JSON.stringify = win.JSON.stringify;
-        cw.JSON.parse = win.JSON.parse;
+
+      // 2. cw.Request: subclass cw's own Request (preserves instanceof cw.Request)
+      if (isFn(cw.Request)) {
+        try {
+          const reqDesc = Object.getOwnPropertyDescriptor(cw, 'Request');
+          if (!reqDesc || reqDesc.writable || reqDesc.configurable) {
+            const CwNativeRequest = cw.Request;
+            cw.Request = class HyperShieldCwRequest extends CwNativeRequest {
+              constructor(input, init) {
+                if (arguments.length <= 1) {
+                  super(input);
+                  return;
+                }
+                if (init && init.body != null && isActive()) {
+                  const urlStr = getRequestUrl(input);
+                  if (isPlayerApiUrl(urlStr)) {
+                    const nextBody = patchRequestBody(init.body);
+                    if (nextBody !== init.body) {
+                      super(input, { ...init, body: nextBody });
+                      return;
+                    }
+                  }
+                }
+                super(input, init);
+              }
+            };
+          }
+        } catch {
+          // Ignore non-writable cw.Request
+        }
       }
-      if (cw.TextEncoder?.prototype && winTeProto?.encode) {
-        cw.TextEncoder.prototype.encode = winTeProto.encode;
+
+      // 3. cw.XMLHttpRequest: wrap cw's own prototype open/send (never overwrite constructor)
+      const cwXhrProto = cw.XMLHttpRequest?.prototype;
+      if (cwXhrProto && isFn(cwXhrProto.open) && isFn(cwXhrProto.send)) {
+        try {
+          const openDesc = Object.getOwnPropertyDescriptor(cwXhrProto, 'open');
+          const sendDesc = Object.getOwnPropertyDescriptor(cwXhrProto, 'send');
+          if ((!openDesc || openDesc.writable) && (!sendDesc || sendDesc.writable)) {
+            const nativeCwOpen = cwXhrProto.open;
+            const nativeCwSend = cwXhrProto.send;
+            const cwXhrUrls = new WeakMap();
+            cwXhrProto.open = function hyperShieldCwXhrOpen(method, url) {
+              if (url != null) {
+                cwXhrUrls.set(this, isStr(url) ? url : String(url));
+              } else {
+                cwXhrUrls.delete(this);
+              }
+              return nativeCwOpen.apply(this, arguments);
+            };
+            cwXhrProto.send = function hyperShieldCwXhrSend(body) {
+              const url = cwXhrUrls.get(this);
+              if (url && isPlayerApiUrl(url) && body != null && handleXhrSend) {
+                const nextBody = handleXhrSend(url, body);
+                if (nextBody !== body) {
+                  return nativeCwSend.call(this, nextBody);
+                }
+              }
+              return nativeCwSend.apply(this, arguments);
+            };
+          }
+        } catch {
+          // Ignore non-writable cw.XMLHttpRequest.prototype methods
+        }
       }
+
+      // 4. cw.JSON.stringify & cw.JSON.parse: wrap cw's own methods (preserves cw.Object / cw.Array realm)
+      const cwJson = cw.JSON;
+      if (cwJson) {
+        if (isFn(cwJson.stringify)) {
+          try {
+            const strDesc = Object.getOwnPropertyDescriptor(cwJson, 'stringify');
+            if (!strDesc || strDesc.writable) {
+              const nativeCwStringify = cwJson.stringify;
+              cwJson.stringify = function hyperShieldCwStringify(value, replacer, space) {
+                if (
+                  config.enabled &&
+                  isObj(value) &&
+                  !Array.isArray(value) &&
+                  value.context !== undefined &&
+                  (value.playbackContext !== undefined || value.playerRequest !== undefined)
+                ) {
+                  if (onPoTokenCaptured) {
+                    const sid =
+                      value.serviceIntegrityDimensions ||
+                      value.playerRequest?.serviceIntegrityDimensions;
+                    if (sid) onPoTokenCaptured(sid);
+                  }
+                  if (
+                    config.proactiveAdShield &&
+                    value.context?.client !== undefined &&
+                    (!patchedObjects || !patchedObjects.has(value))
+                  ) {
+                    const patched = maybePatchObject(value);
+                    if (patched !== value) {
+                      return nativeCwStringify.call(this, patched, replacer, space);
+                    }
+                  }
+                }
+                return nativeCwStringify.apply(this, arguments);
+              };
+            }
+          } catch {
+            // Ignore non-writable cw.JSON.stringify
+          }
+        }
+        if (isFn(cwJson.parse)) {
+          try {
+            const parseDesc = Object.getOwnPropertyDescriptor(cwJson, 'parse');
+            if (!parseDesc || parseDesc.writable) {
+              const nativeCwParse = cwJson.parse;
+              cwJson.parse = function hyperShieldCwParse(text, reviver) {
+                const res = nativeCwParse.apply(this, arguments);
+                if (
+                  config.enabled &&
+                  config.proactiveAdShield &&
+                  handleParsedResponse &&
+                  isObj(res) &&
+                  (!isStr(text) || text.length >= 20)
+                ) {
+                  if (Array.isArray(res)) {
+                    const len = res.length;
+                    if (len > 0) {
+                      const lim = len < 8 ? len : 8;
+                      for (let i = 0; i < lim; i++) {
+                        const item = res[i];
+                        if (isObj(item) && item.playerResponse !== undefined) {
+                          handleParsedResponse(res);
+                          break;
+                        }
+                      }
+                    }
+                  } else if (res.playabilityStatus !== undefined || res.playerResponse !== undefined) {
+                    handleParsedResponse(res);
+                  }
+                }
+                return res;
+              };
+            }
+          } catch {
+            // Ignore non-writable cw.JSON.parse
+          }
+        }
+      }
+
+      // 5. cw.TextEncoder.prototype.encode: wrap cw's own encode (returns same-realm cw.Uint8Array)
+      const cwTeProto = cw.TextEncoder?.prototype;
+      if (cwTeProto && isFn(cwTeProto.encode)) {
+        try {
+          const encDesc = Object.getOwnPropertyDescriptor(cwTeProto, 'encode');
+          if (!encDesc || encDesc.writable) {
+            const nativeCwEncode = cwTeProto.encode;
+            cwTeProto.encode = function hyperShieldCwTextEncode(input) {
+              if (
+                config.enabled &&
+                config.proactiveAdShield &&
+                isStr(input) &&
+                input.length >= 20 &&
+                input.length <= 131_072 &&
+                input.charCodeAt(0) === 123 &&
+                isActive() &&
+                (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))
+              ) {
+                const next = patchJsonStringBody(input, true);
+                if (next !== input) {
+                  return nativeCwEncode.call(this, next);
+                }
+              }
+              return nativeCwEncode.apply(this, arguments);
+            };
+          }
+        } catch {
+          // Ignore non-writable cw.TextEncoder.prototype.encode
+        }
+      }
+
       patchedWindows.add(cw);
       return true;
     } catch {
