@@ -387,11 +387,17 @@ export function installWatchTurbo(ctx) {
     const prevNavW = rt.navW;
     const prevNavB = rt.navB;
     const destUrl = ev?.detail?.url || '';
+    const navUrl = typeof destUrl === 'string' ? destUrl : '';
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
     if (!rt.navW && !rt.navS && !rt.navB) {
       if (prevNavW && Date.now() - prevNavW.ts < 500) {
         rt.navW = { target: prevNavW.target, ts: prevNavW.ts, confirmed: true };
-      } else if (prevNavB && Date.now() - prevNavB.ts < 500) {
+      } else if (
+        prevNavB &&
+        Date.now() - prevNavB.ts < 500 &&
+        !(ev?.detail?.endpoint?.browseEndpoint?.params) &&
+        (!navUrl || /^\/@[^/?#]+\/?$/.test(navUrl))
+      ) {
         rt.navB = prevNavB;
       }
     } else if (

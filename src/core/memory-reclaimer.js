@@ -199,11 +199,12 @@ export function installMemoryReclaimer(ctx) {
     if (!io) return;
     if (!force && Date.now() < seekPauseUntil) return;
     if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
+    const usedTagName = Boolean(isFn(root?.getElementsByTagName));
     const imgs = getImgElements(root);
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
       if (!img || observedImages.has(img)) continue;
-      if (isFn(img.hasAttribute) ? !img.hasAttribute('src') : !img.getAttribute?.('src')) continue;
+      if (usedTagName && (isFn(img.hasAttribute) ? !img.hasAttribute('src') : !img.getAttribute?.('src'))) continue;
       if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto') && !img.closest?.(PLAYER_EXCLUDE_SELECTOR)) {
         img.decoding = 'async';
       }

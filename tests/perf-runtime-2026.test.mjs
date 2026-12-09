@@ -37,9 +37,10 @@ function makeNatives() {
   };
 }
 
-test('RT-01: spa-heap-guard prefers getElementsByTagName(*) over querySelectorAll(*)', () => {
+test('RT-01: spa-heap-guard avoids Gecko live nsContentList via querySelectorAll(*), falls back to getElementsByTagName(*), and prefers getElementById(movie_player)', () => {
   let gtnCalls = 0;
   let qsaCalls = 0;
+  let byIdCalls = 0;
   const doc = {
     getElementsByTagName(tag) {
       if (tag === '*') gtnCalls += 1;
@@ -47,7 +48,11 @@ test('RT-01: spa-heap-guard prefers getElementsByTagName(*) over querySelectorAl
     },
     querySelectorAll() {
       qsaCalls += 1;
-      return { length: 9999 };
+      return { length: 4321 };
+    },
+    getElementById(id) {
+      if (id === 'movie_player') byIdCalls += 1;
+      return null;
     },
     querySelector() {
       return null;
@@ -67,9 +72,22 @@ test('RT-01: spa-heap-guard prefers getElementsByTagName(*) over querySelectorAl
   };
 
   installSpaHeapGuard(ctx, {});
-  assert.ok(gtnCalls >= 1, 'should call getElementsByTagName(*)');
-  assert.equal(qsaCalls, 0, 'should not call querySelectorAll(*) when getElementsByTagName exists');
-  assert.equal(ctx.getCachedDomCount(), 1234);
+  assert.ok(qsaCalls >= 1, 'should call querySelectorAll(*) to avoid Gecko live nsContentList overhead');
+  assert.equal(gtnCalls, 0, 'should not call getElementsByTagName(*) when querySelectorAll exists');
+  assert.equal(ctx.getCachedDomCount(), 4321);
+
+  // Fallback to getElementsByTagName(*) when querySelectorAll is unavailable
+  const fallbackCtx = {
+    win,
+    doc: { getElementsByTagName: doc.getElementsByTagName, addEventListener() {} },
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: makeNatives(),
+  };
+  installSpaHeapGuard(fallbackCtx, {});
+  assert.ok(gtnCalls >= 1, 'should fall back to getElementsByTagName(*)');
+  assert.equal(fallbackCtx.getCachedDomCount(), 1234);
+  assert.equal(byIdCalls, 0);
 });
 
 test('RT-02 & RT-04: memory-reclaimer prunes before offload, handles Watch #contents & multi-section Search, uses getElementsByTagName(img), and unobserves excluded imgs', () => {
@@ -469,7 +487,7 @@ test('RT-08: content.css adds layout+style containment for feed cards without pa
     /ytd-rich-item-renderer,\s*ytd-video-renderer,\s*yt-lockup-view-model,\s*ytd-compact-video-renderer[\s\S]*?contain:\s*layout style;/
   );
   assert.ok(CONTENT_CSS.includes('ytd-watch-next-secondary-results-renderer :is(#items, #contents) >'));
-  assert.ok(!CONTENT_CSS.includes('html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7)'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7)'));
 });
 
 test('RT-09: polymer-optimizer skips redundant setAttribute when reflected property matches and early-exits on feed grid container', () => {

@@ -4,7 +4,9 @@
 html[data-ytho-fb="1"] :is(#movie_player, #shorts-player, .html5-video-player, .html5-video-container, .ytp-cued-thumbnail-overlay) {
   background-color: #000 !important;
 }
-html[data-ytho-fb="1"] :is(#movie_player, #shorts-player, .html5-video-player, ytd-shorts, ytd-reel-video-renderer, ytd-reel-video-renderer-cow) video {
+html[data-ytho-fb="1"] #movie_player video,
+html[data-ytho-fb="1"] #shorts-player video,
+html[data-ytho-fb="1"] :is(.html5-video-player, ytd-shorts, ytd-reel-video-renderer, ytd-reel-video-renderer-cow) video {
   opacity: var(--ytho-fb-bright, 0.55) !important;
   filter: none !important;
 }
@@ -138,6 +140,11 @@ html[data-ytho-contain="1"] ytd-playlist-renderer:nth-child(n+6) {
 html[data-ytho-contain="1"] :is(ytd-reel-shelf-renderer, grid-shelf-view-model) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 360px;
+}
+html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7),
+html[data-ytho-contain="1"] #secondary ytd-compact-video-renderer:nth-child(n+7) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 120px;
 }
 html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer :is(#items, #contents) > :is(ytd-compact-video-renderer, yt-lockup-view-model, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer):nth-child(n+5) {
   content-visibility: auto;
