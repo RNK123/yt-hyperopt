@@ -148,22 +148,14 @@ export function migrateConfig(raw) {
     return sanitizeConfig(raw);
   }
   const next = { ...raw };
-  const spaNav = Number(next.spaNavResetThreshold);
-  if (spaNav > 0 && spaNav <= 35) next.spaNavResetThreshold = DEFAULT_CONFIG.spaNavResetThreshold;
-  const domNodes = Number(next.domNodeResetThreshold);
-  if (domNodes > 0 && domNodes <= 30000) next.domNodeResetThreshold = DEFAULT_CONFIG.domNodeResetThreshold;
-  const jsHeap = Number(next.jsHeapResetMB);
-  if (jsHeap > 0 && jsHeap <= 700) next.jsHeapResetMB = DEFAULT_CONFIG.jsHeapResetMB;
+  for (const [k, maxLegacy] of [['spaNavResetThreshold', 35], ['domNodeResetThreshold', 30000], ['jsHeapResetMB', 700]]) {
+    const v = Number(next[k]);
+    if (v > 0 && v <= maxLegacy) next[k] = DEFAULT_CONFIG[k];
+  }
   const poolCap = Number(next.elementPoolCap);
-  if (poolCap > 0 && (poolCap <= 20 || (ver < 10 && poolCap === 75))) {
-    next.elementPoolCap = DEFAULT_CONFIG.elementPoolCap;
-  }
-  if (ver < 10 && Number(next.keepPastBufferSeconds) === 60) {
-    next.keepPastBufferSeconds = DEFAULT_CONFIG.keepPastBufferSeconds;
-  }
-  if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) {
-    next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
-  }
+  if (poolCap > 0 && (poolCap <= 20 || (ver < 10 && poolCap === 75))) next.elementPoolCap = DEFAULT_CONFIG.elementPoolCap;
+  if (ver < 10 && Number(next.keepPastBufferSeconds) === 60) next.keepPastBufferSeconds = DEFAULT_CONFIG.keepPastBufferSeconds;
+  if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
   if (next.speculativePrefetch === true) next.speculativePrefetch = false;
   if (next.warpImagePrewarm === true) next.warpImagePrewarm = false;
   next.configVersion = CURRENT_CONFIG_VERSION;

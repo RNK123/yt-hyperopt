@@ -1,62 +1,18 @@
+import { isFn, isStr, monoNow } from './dom-helpers.js';
+
 const TELEMETRY_FLUSH_INTERVAL_MS = 60_000;
 const TELEMETRY_MAX_PENDING_SAMPLES = 30;
 const TELEMETRY_MAX_PENDING_EVENTS = 20;
 const TELEMETRY_MAX_NAV_MS = 30_000;
 const TELEMETRY_MAX_COLD_LOAD_MS = 60_000;
-
-const TELEMETRY_DELTA_KEYS = Object.freeze([
-  'ytcfgFlagsPatched',
-  'timersCoalesced',
-  'backgroundTimersThrottled',
-  'dampenedResizeLoops',
-  'ripplesNeutralized',
-  'preconnectsInjected',
-  'apiCacheHits',
-  'apiDeduplicated',
-  'speculativePrefetches',
-  'imagesOffloaded',
-  'imagesRestored',
-  'liveChatPruned',
-  'previewPlayersCleaned',
-  'telemetrySilenced',
-  'mseTrimsPerformed',
-  'mseSecondsFreed',
-  'spaNavCount',
-  'hardResetsTriggered',
-  'watchNextPrefetched',
-  'watchNextHits',
-  'getWatchPrefetched',
-  'getWatchHits',
-  'getWatchCacheHits',
-  'getWatchSplitFastPaths',
-  'getWatchMisses',
-  'playerPreloads',
-  'browsePrefetched',
-  'browseHits',
-  'fastNavClicks',
-  'commentsPrefetched',
-  'commentsHits',
-  'imagesPrewarmed',
-  'idleBoosted',
-  'payloadItemsTrimmed',
-  'sponsorsSkipped',
-  'sponsorSecondsSaved',
-  'schedulerJobsPromoted',
-  'playerShieldPatched',
-  'playerShieldRecoveries',
-  'playerShieldToastsHidden',
+const NON_DELTA_STAT_KEYS = new Set([
+  'startedAt',
+  'bucketedIntervalsActive',
+  'currentlyOffloadedImages',
+  'getWatchColdSplitPaths',
+  'fbEnabled',
+  'fbBrightnessPct',
 ]);
-
-function telemetryNow(win) {
-  try {
-    if (win?.performance && typeof win.performance.now === 'function') {
-      return win.performance.now();
-    }
-  } catch {
-    // Ignore performance.now failure
-  }
-  return Date.now();
-}
 
 function telemetryClassifyPath(pathname) {
   if (typeof pathname !== 'string') return 'other';
@@ -129,10 +85,11 @@ export function installTelemetryCollector(ctx) {
   };
 
   const pendingEvents = [];
+  const deltaKeys = Object.keys(stats || {}).filter((k) => !NON_DELTA_STAT_KEYS.has(k));
   const lastFlushedCounters = Object.create(null);
-  for (let i = 0; i < TELEMETRY_DELTA_KEYS.length; i += 1) {
-    const key = TELEMETRY_DELTA_KEYS[i];
-    lastFlushedCounters[key] = Number(stats?.[key]) || 0;
+  for (let i = 0; i < deltaKeys.length; i += 1) {
+    const key = deltaKeys[i];
+    lastFlushedCounters[key] = Number(stats[key]) || 0;
   }
 
   function recordEvent(mod, code, msg) {
@@ -149,7 +106,7 @@ export function installTelemetryCollector(ctx) {
   }
 
   function onNavigateStart() {
-    activeNavStartMs = telemetryNow(win);
+    activeNavStartMs = monoNow(win);
     activeNavInvalidated = Boolean(doc.hidden);
     activeNavFinishRecorded = false;
     activeNavPlayRecorded = false;
@@ -160,7 +117,7 @@ export function installTelemetryCollector(ctx) {
     if (activeNavStartMs === null) {
       if (!coldLoadFinishCaptured && !coldLoadInvalidated) {
         coldLoadFinishCaptured = true;
-        const nowMs = telemetryNow(win);
+        const nowMs = monoNow(win);
         if (nowMs >= 0 && nowMs <= TELEMETRY_MAX_COLD_LOAD_MS) {
           telemetryPushBounded(pendingTimings.coldLoadToFinishMs, nowMs, TELEMETRY_MAX_PENDING_SAMPLES);
           sessionSummary.coldLoadToFinishMs = Math.round(nowMs);
@@ -170,7 +127,7 @@ export function installTelemetryCollector(ctx) {
     }
     if (activeNavInvalidated || activeNavFinishRecorded) return;
     activeNavFinishRecorded = true;
-    const elapsed = telemetryNow(win) - activeNavStartMs;
+    const elapsed = monoNow(win) - activeNavStartMs;
     if (elapsed >= 0 && elapsed <= TELEMETRY_MAX_NAV_MS) {
       telemetryPushBounded(pendingTimings.spaNavToFinishMs, elapsed, TELEMETRY_MAX_PENDING_SAMPLES);
       sessionSummary.lastSpaNavFinishMs = Math.round(elapsed);
@@ -181,7 +138,7 @@ export function installTelemetryCollector(ctx) {
     const target = ev?.target;
     if (!target || target.tagName !== 'VIDEO') return;
     if (typeof target.closest === 'function' && target.closest('#inline-preview-player')) return;
-    const nowMs = telemetryNow(win);
+    const nowMs = monoNow(win);
     const kind = telemetryClassifyPath(win.location?.pathname || '');
     if (typeof target.closest === 'function') {
       if (kind === 'shorts' && target.closest('#movie_player')) return;
@@ -220,8 +177,8 @@ export function installTelemetryCollector(ctx) {
     const deltas = Object.create(null);
     let hasData = !sessionSent;
 
-    for (let i = 0; i < TELEMETRY_DELTA_KEYS.length; i += 1) {
-      const key = TELEMETRY_DELTA_KEYS[i];
+    for (let i = 0; i < deltaKeys.length; i += 1) {
+      const key = deltaKeys[i];
       const current = Number(stats?.[key]) || 0;
       const prev = lastFlushedCounters[key] || 0;
       const diff = current - prev;
@@ -378,81 +335,66 @@ export function installTelemetryCollector(ctx) {
     recordEvent('runtime', 'unhandledrejection', msg);
   }
 
-  // Attach passive listeners
-  try {
-    win.addEventListener?.('yt-navigate-start', onNavigateStart, { passive: true });
-    win.addEventListener?.('yt-navigate-finish', onNavigateFinish, { passive: true });
-    win.addEventListener?.('pagehide', onPageHide, { passive: true });
-    win.addEventListener?.('error', onRuntimeError, { passive: true });
-    win.addEventListener?.('unhandledrejection', onUnhandledRejection, { passive: true });
-    doc.addEventListener?.('playing', onMediaPlaying, { capture: true, passive: true });
-    doc.addEventListener?.('visibilitychange', onVisibilityChange, { passive: true });
-  } catch {
-    // Ignore listener errors in minimal test environments
+  const listeners = [
+    [win, 'yt-navigate-start', onNavigateStart, { passive: true }],
+    [win, 'yt-navigate-finish', onNavigateFinish, { passive: true }],
+    [win, 'pagehide', onPageHide, { passive: true }],
+    [win, 'error', onRuntimeError, { passive: true }],
+    [win, 'unhandledrejection', onUnhandledRejection, { passive: true }],
+    [doc, 'playing', onMediaPlaying, { capture: true, passive: true }],
+    [doc, 'visibilitychange', onVisibilityChange, { passive: true }],
+  ];
+  for (const [target, ev, fn, opts] of listeners) {
+    try { target.addEventListener?.(ev, fn, opts); } catch {}
   }
 
-  // Optional zero-allocation longtask observer
-  try {
-    if (typeof win.PerformanceObserver === 'function') {
+  function attachPerfObserver(type, opts, onEntries) {
+    try {
+      if (!isFn(win.PerformanceObserver)) return null;
       const supported = win.PerformanceObserver.supportedEntryTypes;
-      if (!Array.isArray(supported) || supported.includes('longtask')) {
-        longTaskObserver = new win.PerformanceObserver((list) => {
-          const entries = list?.getEntries?.();
-          if (!entries) return;
-          for (let i = 0; i < entries.length; i += 1) {
-            const dur = entries[i]?.duration;
-            if (Number.isFinite(dur) && dur > 0) {
-              pendingLongTasks += 1;
-              sessionSummary.longTasks += 1;
-              if (dur > pendingMaxLongTaskMs) pendingMaxLongTaskMs = dur;
-              if (dur > sessionSummary.maxLongTaskMs) sessionSummary.maxLongTaskMs = Math.round(dur);
-            }
-          }
-        });
-        longTaskObserver.observe({ entryTypes: ['longtask'] });
+      if (Array.isArray(supported) && !supported.includes(type)) return null;
+      const obs = new win.PerformanceObserver((list) => {
+        const entries = list?.getEntries?.();
+        if (entries) onEntries(entries, obs);
+      });
+      obs.observe(opts);
+      return obs;
+    } catch {
+      return null;
+    }
+  }
+
+  longTaskObserver = attachPerfObserver('longtask', { entryTypes: ['longtask'] }, (entries) => {
+    for (let i = 0; i < entries.length; i += 1) {
+      const dur = entries[i]?.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        pendingLongTasks += 1;
+        sessionSummary.longTasks += 1;
+        if (dur > pendingMaxLongTaskMs) pendingMaxLongTaskMs = dur;
+        if (dur > sessionSummary.maxLongTaskMs) sessionSummary.maxLongTaskMs = Math.round(dur);
       }
     }
-  } catch {
-    longTaskObserver = null;
-  }
+  });
 
-  try {
-    if (typeof win.PerformanceObserver === 'function') {
-      const supported = win.PerformanceObserver.supportedEntryTypes;
-      if (!Array.isArray(supported) || supported.includes('paint')) {
-        paintObserver = new win.PerformanceObserver((list) => {
-          if (coldLoadFcpCaptured || coldLoadInvalidated) {
-          try {
-            paintObserver.disconnect();
-          } catch {}
-          return;
+  paintObserver = attachPerfObserver('paint', { type: 'paint', buffered: true }, (entries, obs) => {
+    if (coldLoadFcpCaptured || coldLoadInvalidated) {
+      try { obs.disconnect(); } catch {}
+      return;
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const e = entries[i];
+      if (e?.name === 'first-contentful-paint' && Number.isFinite(e.startTime) && e.startTime >= 0) {
+        coldLoadFcpCaptured = true;
+        if (e.startTime <= TELEMETRY_MAX_COLD_LOAD_MS) {
+          telemetryPushBounded(pendingTimings.coldLoadFcpMs, e.startTime, TELEMETRY_MAX_PENDING_SAMPLES);
+          sessionSummary.coldLoadFcpMs = Math.round(e.startTime);
         }
-          const entries = list?.getEntries?.();
-          if (!entries) return;
-          for (let i = 0; i < entries.length; i += 1) {
-            const e = entries[i];
-            if (e?.name === 'first-contentful-paint' && Number.isFinite(e.startTime) && e.startTime >= 0) {
-              coldLoadFcpCaptured = true;
-              if (e.startTime <= TELEMETRY_MAX_COLD_LOAD_MS) {
-                telemetryPushBounded(pendingTimings.coldLoadFcpMs, e.startTime, TELEMETRY_MAX_PENDING_SAMPLES);
-                sessionSummary.coldLoadFcpMs = Math.round(e.startTime);
-              }
-              try {
-                paintObserver?.disconnect();
-              } catch {
-                // Ignore
-              }
-              paintObserver = null;
-              break;
-            }
-          }
-        });
-        paintObserver.observe({ type: 'paint', buffered: true });
+        try { obs.disconnect(); } catch {}
+        paintObserver = null;
+        break;
       }
     }
-  } catch {
-    paintObserver = null;
-  }
+  });
 
   if (typeof natives?.setInterval === 'function') {
     flushTimerId = natives.setInterval(scheduleIdleFlush, TELEMETRY_FLUSH_INTERVAL_MS);
@@ -485,16 +427,8 @@ export function installTelemetryCollector(ctx) {
       }
       paintObserver = null;
     }
-    try {
-      win.removeEventListener?.('yt-navigate-start', onNavigateStart);
-      win.removeEventListener?.('yt-navigate-finish', onNavigateFinish);
-      win.removeEventListener?.('pagehide', onPageHide);
-      win.removeEventListener?.('error', onRuntimeError);
-      win.removeEventListener?.('unhandledrejection', onUnhandledRejection);
-      doc.removeEventListener?.('playing', onMediaPlaying, { capture: true });
-      doc.removeEventListener?.('visibilitychange', onVisibilityChange);
-    } catch {
-      // Ignore cleanup errors
+    for (const [target, ev, fn, opts] of listeners) {
+      try { target.removeEventListener?.(ev, fn, opts?.capture ? { capture: true } : undefined); } catch {}
     }
   }
 

@@ -1,6 +1,87 @@
 export const NATIVE_JSON_PARSE = JSON.parse;
 export const NATIVE_JSON_STRINGIFY = JSON.stringify;
 
+export const isFn = (v) => typeof v === 'function';
+export const isStr = (v) => typeof v === 'string';
+export const isObj = (v) => Boolean(v && typeof v === 'object');
+export const isMediaPath = (p) => p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/');
+export const isChannelPath = (p) => p.startsWith('/@') || p.startsWith('/channel/') || p.startsWith('/c/') || p.startsWith('/user/');
+
+export const SAFE_YTI_HEADERS = new Set([
+  'authorization',
+  'x-goog-authuser',
+  'x-goog-pageid',
+  'x-youtube-client-name',
+  'x-youtube-client-version',
+  'x-youtube-bootstrap-logged-in',
+  'x-goog-visitor-id',
+  'x-origin',
+]);
+
+export function forEachHeader(headers, fn) {
+  if (!headers) return;
+  if (Array.isArray(headers)) {
+    for (let i = 0; i < headers.length; i++) if (headers[i]) fn(headers[i][0], headers[i][1]);
+  } else if (isFn(headers.forEach)) {
+    headers.forEach((v, k) => fn(k, v));
+  } else if (isObj(headers)) {
+    for (const [k, v] of Object.entries(headers)) fn(k, v);
+  }
+}
+
+export function monoNow(win) {
+  try { if (isFn(win?.performance?.now)) return win.performance.now(); } catch {}
+  return Date.now();
+}
+
+export function clearTimer(natives, id, win) {
+  if (id !== null) win ? natives.clearTimeout?.call(win, id) : natives.clearTimeout?.(id);
+  return null;
+}
+
+export function scheduleIdle(natives, fn, timeout = 1000, fallbackMs = 0, win = null) {
+  if (isFn(natives?.requestIdleCallback)) return natives.requestIdleCallback(fn, { timeout });
+  if (fallbackMs === null) { fn(); return null; }
+  return win ? natives.setTimeout.call(win, fn, fallbackMs) : natives.setTimeout(fn, fallbackMs);
+}
+
+export function addBoundedSet(set, val, max) {
+  if (set.size >= max) set.clear();
+  set.add(val);
+}
+
+export function extractOriginFast(urlStr) {
+  if (!isStr(urlStr)) return null;
+  if (urlStr.startsWith('https://')) {
+    const slash = urlStr.indexOf('/', 8);
+    return slash !== -1 ? urlStr.slice(0, slash) : urlStr;
+  }
+  try { return new URL(urlStr).origin; } catch { return null; }
+}
+
+export function filterLazy(arr, keepPred) {
+  let out = null;
+  for (let i = 0; i < arr.length; i++) {
+    if (keepPred(arr[i], i)) { if (out) out.push(arr[i]); }
+    else if (!out) out = arr.slice(0, i);
+  }
+  return out || arr;
+}
+
+export function readJsonStorage(storage, key) {
+  try { const raw = storage?.getItem?.(key); return raw ? NATIVE_JSON_PARSE(raw) : null; } catch { return null; }
+}
+
+export function writeJsonStorage(storage, key, val) {
+  try { storage?.setItem?.(key, NATIVE_JSON_STRINGIFY(val)); } catch {}
+}
+
+export function makeAbortError(win) {
+  return isFn(win?.DOMException)
+    ? new win.DOMException('The operation was aborted.', 'AbortError')
+    : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+}
+
 export const SEEK_KEY_CODES = new Set([
   'ArrowLeft', 'ArrowRight', 'KeyJ', 'KeyL', 'Home', 'End',
   'Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4',
@@ -96,18 +177,7 @@ export function getApiEndpoint(urlStr) {
 }
 
 export function hasApiEndpoint(urlStr, endpoint) {
-  if (!urlStr || typeof urlStr !== 'string') return false;
-  const q = urlStr.indexOf('?');
-  const h = urlStr.indexOf('#');
-  const end = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : urlStr.length;
-  const pathStart = findUrlPathStart(urlStr, end);
-  if (pathStart === -1) return false;
-  const epStart = pathStart + YTI_PREFIX_LEN;
-  return (
-    end - epStart === endpoint.length &&
-    urlStr.startsWith(YTI_PREFIX, pathStart) &&
-    urlStr.startsWith(endpoint, epStart)
-  );
+  return getApiEndpoint(urlStr) === endpoint;
 }
 
 export function extractQueryParamFast(searchStr, name) {
@@ -164,14 +234,11 @@ export function extractCurrentVideoId(href, baseOrigin) {
         const searchEnd = h !== -1 ? h : len;
         const fastV = extractQueryParamFast(href.slice(q, searchEnd), 'v');
         if (fastV !== undefined) return fastV;
-      } else if (pathLen > 8 && href.startsWith('/shorts/', pathStart)) {
-        const idStart = pathStart + 8;
-        const slash = href.indexOf('/', idStart);
-        const idEnd = slash !== -1 && slash < pathEnd ? slash : pathEnd;
-        const id = href.slice(idStart, idEnd);
-        if (!id.includes('%')) return id || null;
-      } else if (pathLen > 6 && href.startsWith('/live/', pathStart)) {
-        const idStart = pathStart + 6;
+      } else if (
+        (pathLen > 8 && href.startsWith('/shorts/', pathStart)) ||
+        (pathLen > 6 && href.startsWith('/live/', pathStart))
+      ) {
+        const idStart = pathStart + (href.charCodeAt(pathStart + 1) === 115 ? 8 : 6);
         const slash = href.indexOf('/', idStart);
         const idEnd = slash !== -1 && slash < pathEnd ? slash : pathEnd;
         const id = href.slice(idStart, idEnd);
@@ -564,22 +631,22 @@ export function setBounded(map, key, val, max) {
   map.set(key, val);
 }
 
-export function makeJsonResponse(win, rec) {
-  return new win.Response(rec.bodyText, {
-    status: rec.status,
+function makeResponseInit(rec) {
+  return {
+    status: rec.status || 200,
     statusText: rec.statusText || 'OK',
     headers: { 'Content-Type': rec.contentType || 'application/json' },
-  });
+  };
+}
+
+export function makeJsonResponse(win, rec) {
+  return new win.Response(rec.bodyText, makeResponseInit(rec));
 }
 
 export function makeBytesResponse(win, rec) {
   const bytes = rec.bytes;
-  if (typeof win.Response === 'function') {
-    return new win.Response(bytes, {
-      status: rec.status || 200,
-      statusText: rec.statusText || 'OK',
-      headers: { 'Content-Type': rec.contentType || 'application/json' },
-    });
+  if (isFn(win.Response)) {
+    return new win.Response(bytes, makeResponseInit(rec));
   }
   return {
     ok: true,
@@ -763,7 +830,7 @@ export function getPrimaryPlayer(doc, href) {
       const p = players[i];
       if (!p) continue;
       if (p.id === 'inline-preview-player' || p.id === 'shorts-player') continue;
-      if (p.closest?.('#inline-preview-player') || p.closest?.('#shorts-player')) continue;
+      if (p.closest?.('#inline-preview-player, #shorts-player')) continue;
       return p;
     }
   }
@@ -771,42 +838,33 @@ export function getPrimaryPlayer(doc, href) {
   return doc.querySelector?.('.html5-video-player') || null;
 }
 
+const isActiveVideo = (v) =>
+  Boolean(v && !v.paused && !v.ended && v.readyState >= 2 && (v.videoWidth === undefined || v.videoWidth > 0));
+
 export function findPlayingVideo(doc) {
   if (!doc) return null;
-  if (typeof doc.querySelector === 'function') {
+  if (isFn(doc.querySelector)) {
     const main = doc.querySelector('#movie_player video.html5-main-video');
-    if (main && !main.paused && !main.ended && main.readyState >= 2 && (main.videoWidth === undefined || main.videoWidth > 0)) {
-      return main;
-    }
+    if (isActiveVideo(main)) return main;
     const shorts = doc.querySelector('#shorts-player video');
-    if (shorts && !shorts.paused && !shorts.ended && shorts.readyState >= 2 && (shorts.videoWidth === undefined || shorts.videoWidth > 0)) {
-      return shorts;
-    }
+    if (isActiveVideo(shorts)) return shorts;
   }
-  const videos = typeof doc.querySelectorAll === 'function' ? doc.querySelectorAll('video') : null;
+  const videos = isFn(doc.querySelectorAll) ? doc.querySelectorAll('video') : null;
   if (!videos || videos.length === 0) {
     const single = doc.querySelector?.('video.html5-main-video');
-    if (single && !single.paused && !single.ended && single.readyState >= 2) return single;
-    return null;
+    return single && !single.paused && !single.ended && single.readyState >= 2 ? single : null;
   }
 
   let best = null;
   let previewFallback = null;
   for (let i = 0; i < videos.length; i++) {
     const v = videos[i];
-    if (!v || v.paused || v.ended || v.readyState < 2) continue;
-    if (v.videoWidth !== undefined && v.videoWidth <= 0) continue;
-
+    if (!isActiveVideo(v)) continue;
     if (v.closest?.('#inline-preview-player')) {
       if (!previewFallback) previewFallback = v;
       continue;
     }
-    if (
-      v.closest?.('#movie_player') ||
-      v.closest?.('#shorts-player') ||
-      v.closest?.('ytd-reel-video-renderer[is-active]') ||
-      v.closest?.('ytd-shorts')
-    ) {
+    if (v.closest?.('#movie_player, #shorts-player, ytd-reel-video-renderer[is-active], ytd-shorts')) {
       return v;
     }
     if (v.classList?.contains?.('html5-main-video')) return v;

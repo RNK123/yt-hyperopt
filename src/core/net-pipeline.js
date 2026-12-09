@@ -1,4 +1,4 @@
-import { getApiEndpoint, getRequestUrl, getUrlHostname, isGooglevideoHost } from './dom-helpers.js';
+import { callFetch, getApiEndpoint, getRequestUrl, getUrlHostname, isFn, isGooglevideoHost } from './dom-helpers.js';
 
 const PASSTHROUGH_HOSTS = new Set([
   'i.ytimg.com',
@@ -31,43 +31,31 @@ export function installNetPipeline(ctx, handlers) {
   if (!nativeFetch) return {};
 
   const { telemetry, pageLoad, watchTurbo, playerShield } = handlers;
-  const onTelemetry = typeof telemetry?.handleFetch === 'function' ? telemetry.handleFetch : null;
-  const onCapture = typeof watchTurbo?.captureFromFetch === 'function' ? watchTurbo.captureFromFetch : null;
-  const onPageLoad = typeof pageLoad?.handleFetch === 'function' ? pageLoad.handleFetch : null;
-  const onWatchTurbo = typeof watchTurbo?.handleFetch === 'function' ? watchTurbo.handleFetch : null;
-  const onShieldOut =
-    typeof playerShield?.handleOutboundFetch === 'function'
-      ? playerShield.handleOutboundFetch
-      : null;
-  const onShieldRes =
-    typeof playerShield?.handleFetchResponse === 'function'
-      ? playerShield.handleFetchResponse
-      : null;
+  const onTelemetry = isFn(telemetry?.handleFetch) ? telemetry.handleFetch : null;
+  const onCapture = isFn(watchTurbo?.captureFromFetch) ? watchTurbo.captureFromFetch : null;
+  const onPageLoad = isFn(pageLoad?.handleFetch) ? pageLoad.handleFetch : null;
+  const onWatchTurbo = isFn(watchTurbo?.handleFetch) ? watchTurbo.handleFetch : null;
+  const onShieldOut = isFn(playerShield?.handleOutboundFetch) ? playerShield.handleOutboundFetch : null;
+  const onShieldRes = isFn(playerShield?.handleFetchResponse) ? playerShield.handleFetchResponse : null;
 
   win.fetch = function hyperUnifiedFetch(input, init) {
     const urlStr = getRequestUrl(input);
 
     if (!isSameOriginYoutubeUrl(urlStr)) {
       const host = getUrlHostname(urlStr);
-      if (host && isPassthroughHost(host)) {
-        return init === undefined ? nativeFetch.call(this, input) : nativeFetch.call(this, input, init);
-      }
+      if (host && isPassthroughHost(host)) return callFetch(nativeFetch, this, input, init);
     }
 
     if (onTelemetry) {
       const silenced = onTelemetry(urlStr);
       if (silenced) {
-        if (onCapture && urlStr.includes('/youtubei/v1/')) {
-          onCapture(input, init);
-        }
+        if (onCapture && urlStr.includes('/youtubei/v1/')) onCapture(input, init);
         return silenced;
       }
     }
 
     const endpoint = getApiEndpoint(urlStr);
-    if (!endpoint) {
-      return init === undefined ? nativeFetch.call(this, input) : nativeFetch.call(this, input, init);
-    }
+    if (!endpoint) return callFetch(nativeFetch, this, input, init);
 
     const isPlayerEp = endpoint === 'player' || endpoint === 'get_watch';
     let effInput = input;
@@ -89,9 +77,7 @@ export function installNetPipeline(ctx, handlers) {
 
     const res = onWatchTurbo
       ? onWatchTurbo(effInput, effInit, urlStr, nativeFetch, this, null, endpoint)
-      : effInit === undefined
-        ? nativeFetch.call(this, effInput)
-        : nativeFetch.call(this, effInput, effInit);
+      : callFetch(nativeFetch, this, effInput, effInit);
     return onShieldRes && isPlayerEp ? onShieldRes(urlStr, res, endpoint) : res;
   };
 

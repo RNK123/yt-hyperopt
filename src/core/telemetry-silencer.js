@@ -1,4 +1,4 @@
-import { getRequestUrl, isGooglevideoHost } from './dom-helpers.js';
+import { getRequestUrl, isFn, isGooglevideoHost, isStr, SAFE_YTI_HEADERS } from './dom-helpers.js';
 
 const PRESERVE_PATH_RE =
   /\/(?:api\/(?:timedtext|stats\/(?:watchtime|playback)|jnn\/|drm\/)|youtubei\/v1\/(?:att\/|get_watch|reel\/|player|next|browse|search|feedback|comment|live_chat))/;
@@ -9,17 +9,6 @@ const EMPTY_204_PATH_RE =
   /\/(?:api\/stats\/(?:qoe|atr|delayplay|ads)|ptracking|pagead\/(?:interaction|adview|paralleladview|viewthroughconversion|conversion|gen_204|1p-user-list\/|lvz)|pcs\/activeview|(?:csi|error|generate)_204)/;
 
 const TELEMETRY_HINT_RE = /log_event|log_interaction|play\.google\.com\/log|stats\/|ptracking|activeview|pagead\/|_204/;
-
-const SAFE_XHR_HEADERS = new Set([
-  'authorization',
-  'x-goog-authuser',
-  'x-goog-pageid',
-  'x-youtube-client-name',
-  'x-youtube-client-version',
-  'x-youtube-bootstrap-logged-in',
-  'x-goog-visitor-id',
-  'x-origin',
-]);
 
 function isMediaCdnHost(hostname) {
   return isGooglevideoHost(hostname) || hostname.endsWith('.c.youtube.com');
@@ -261,7 +250,7 @@ export function installTelemetrySilencer(ctx) {
           const urlStr = st?.url;
           if (urlStr) {
             const lower = String(name).toLowerCase();
-            if (SAFE_XHR_HEADERS.has(lower)) {
+            if (SAFE_YTI_HEADERS.has(lower)) {
               const trimmed = String(value).trim();
               if (trimmed) {
                 try {

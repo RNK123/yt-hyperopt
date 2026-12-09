@@ -1,10 +1,13 @@
 import {
   attachFullscreenListeners,
+  clearTimer,
   hasAnyKey,
   isDocumentFullscreen,
+  isFn,
   onSharedEvent,
   PLAYER_EXCLUDE_SELECTOR,
   runWhenDomReady,
+  scheduleIdle,
   whenDocRootReady,
 } from './dom-helpers.js';
 
@@ -250,26 +253,27 @@ export function installMemoryReclaimer(ctx) {
   function scheduleScan() {
     if (scanScheduled) return;
     scanScheduled = true;
-    const run = () => {
+    scheduleIdle(natives, () => {
       scanScheduled = false;
       scanImages(doc);
-    };
-    if (typeof natives.requestIdleCallback === 'function') {
-      natives.requestIdleCallback(run, { timeout: 500 });
-    } else {
-      natives.setTimeout(run, 250);
-    }
+    }, 500, 250);
   }
 
   function isLiveChatFrame() {
     return Boolean(win.location?.pathname?.startsWith('/live_chat'));
   }
 
-  function detachStaleChatObserver() {
-    if (domObserver && (!observedChatItems || observedChatItems.isConnected === false)) {
+  function clearChatObserver() {
+    if (domObserver) {
       domObserver.disconnect();
       domObserver = null;
-      observedChatItems = null;
+    }
+    observedChatItems = null;
+  }
+
+  function detachStaleChatObserver() {
+    if (domObserver && (!observedChatItems || observedChatItems.isConnected === false)) {
+      clearChatObserver();
       cachedChatItems = null;
       cachedChatScroller = null;
       return true;
@@ -322,15 +326,26 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
+  function stopAndReleaseVideo(v, clearSrcObject = false) {
+    try {
+      if (isFn(v.pause)) v.pause();
+      v.removeAttribute?.('src');
+      if (clearSrcObject && 'srcObject' in v) v.srcObject = null;
+      if (isFn(v.load)) v.load();
+      stats.previewPlayersCleaned += 1;
+    } catch {}
+  }
+
   function cleanPreviewPlayers() {
     if (!config.enabled) return;
     if (Date.now() < seekPauseUntil) return;
-    if (typeof doc.getElementById === 'function' && !doc.getElementById('inline-preview-player')) return;
+    if (isFn(doc.getElementById) && !doc.getElementById('inline-preview-player')) return;
     const previews = doc.querySelectorAll('#inline-preview-player video');
     for (let i = 0; i < previews.length; i++) {
       const v = previews[i];
       if (v.paused && !v.getAttribute('src')) continue;
-      const host = typeof v.closest === 'function' ? v.closest('ytd-video-preview') : null;
+      const container = v.closest?.('#inline-preview-player');
+      const host = v.closest?.('ytd-video-preview');
       const isHidden =
         doc.hidden ||
         !container ||
@@ -339,22 +354,12 @@ export function installMemoryReclaimer(ctx) {
         container.getAttribute?.('hidden') !== null ||
         container.style?.display === 'none' ||
         (host && (host.hidden || !host.hasAttribute?.('active')));
-      if (isHidden) {
-        try {
-          if (typeof v.pause === 'function') v.pause();
-          v.removeAttribute('src');
-          if ('srcObject' in v) v.srcObject = null;
-          if (typeof v.load === 'function') v.load();
-          stats.previewPlayersCleaned += 1;
-        } catch {
-          // Ignore media element errors
-        }
-      }
+      if (isHidden) stopAndReleaseVideo(v, true);
     }
   }
 
-  function restoreVisibleOffloaded() {
-    if (!config.enabled || !config.offloadOffscreenImages || typeof doc.querySelectorAll !== 'function') return;
+  function restoreVisibleOffloaded(scanAfter = false) {
+    if (!config.enabled || !config.offloadOffscreenImages || !isFn(doc.querySelectorAll)) return;
     const visiblePages = doc.querySelectorAll('ytd-page-manager > :not([hidden])');
     for (let i = 0; i < visiblePages.length; i++) {
       purgedHiddenPages.delete(visiblePages[i]);
@@ -367,7 +372,9 @@ export function installMemoryReclaimer(ctx) {
           restoreImage(imgs[j]);
         }
       }
+      if (scanAfter) scanImages(visiblePages[i]);
     }
+    if (scanAfter && visiblePages.length === 0) scanImages(doc);
   }
 
   function purgeNow() {
@@ -401,40 +408,12 @@ export function installMemoryReclaimer(ctx) {
           for (let j = 0; j < videos.length; j++) {
             const v = videos[j];
             if (!v || (v.paused && !v.getAttribute?.('src'))) continue;
-            if (
-              typeof v.closest === 'function' &&
-              (v.closest('#movie_player') || v.closest('#shorts-player') || v.closest('ytd-miniplayer'))
-            ) {
-              continue;
-            }
-            try {
-              if (typeof v.pause === 'function') v.pause();
-              v.removeAttribute?.('src');
-              if (typeof v.load === 'function') v.load();
-              stats.previewPlayersCleaned += 1;
-            } catch {
-              // Ignore media element errors
-            }
+            if (isFn(v.closest) && (v.closest('#movie_player') || v.closest('#shorts-player') || v.closest('ytd-miniplayer'))) continue;
+            stopAndReleaseVideo(v, false);
           }
         }
       }
-      const visiblePages = doc.querySelectorAll('ytd-page-manager > :not([hidden])');
-      for (let i = 0; i < visiblePages.length; i++) {
-        purgedHiddenPages.delete(visiblePages[i]);
-        const imgs = visiblePages[i].querySelectorAll('img[data-ytho-offloaded="1"]');
-        for (let j = 0; j < imgs.length; j++) {
-          if (io) {
-            io.unobserve?.(imgs[j]);
-            io.observe(imgs[j]);
-          } else {
-            restoreImage(imgs[j]);
-          }
-        }
-        scanImages(visiblePages[i]);
-      }
-      if (visiblePages.length === 0) {
-        scanImages(doc);
-      }
+      restoreVisibleOffloaded(true);
     }
     if (isLiveChatFrame()) {
       pruneLiveChat();
@@ -462,10 +441,7 @@ export function installMemoryReclaimer(ctx) {
     pauseReclaim
   );
   function cancelScrollReclaim() {
-    if (scrollReclaimTimer !== null) {
-      natives.clearTimeout?.call(win, scrollReclaimTimer);
-      scrollReclaimTimer = null;
-    }
+    scrollReclaimTimer = clearTimer(natives, scrollReclaimTimer, win);
     if (scrollIdleHandle !== null) {
       natives.cancelIdleCallback?.call(win, scrollIdleHandle);
       scrollIdleHandle = null;
@@ -484,17 +460,12 @@ export function installMemoryReclaimer(ctx) {
 
   function scheduleScrollReclaim() {
     if (!config.enabled || doc.hidden) return;
-    if (scrollReclaimTimer !== null) {
-      natives.clearTimeout?.call(win, scrollReclaimTimer);
-      scrollReclaimTimer = null;
-    }
+    scrollReclaimTimer = clearTimer(natives, scrollReclaimTimer, win);
     scrollReclaimTimer = natives.setTimeout.call(win, () => {
       scrollReclaimTimer = null;
       if (!config.enabled || doc.hidden) return;
-      if (typeof natives.requestIdleCallback === 'function') {
-        if (scrollIdleHandle !== null) {
-          natives.cancelIdleCallback?.call(win, scrollIdleHandle);
-        }
+      if (isFn(natives.requestIdleCallback)) {
+        if (scrollIdleHandle !== null) natives.cancelIdleCallback?.call(win, scrollIdleHandle);
         scrollIdleHandle = natives.requestIdleCallback(runScrollReclaim, { timeout: 1000 });
       } else {
         runScrollReclaim();
@@ -522,10 +493,7 @@ export function installMemoryReclaimer(ctx) {
       }
     } else {
       root?.removeAttribute?.('data-ytho-hidden');
-      if (hiddenVisibleOffloadTimer !== null) {
-        natives.clearTimeout?.call(win, hiddenVisibleOffloadTimer);
-        hiddenVisibleOffloadTimer = null;
-      }
+      hiddenVisibleOffloadTimer = clearTimer(natives, hiddenVisibleOffloadTimer, win);
       if (config.enabled && config.offloadOffscreenImages) {
         restoreVisibleOffloaded();
       }
@@ -566,7 +534,6 @@ export function installMemoryReclaimer(ctx) {
   return {
     purgeNow,
     onNavigate,
-    observeImage,
     updateConfig(changedKeys) {
       if (hasAnyKey(changedKeys, STYLE_KEYS)) {
         syncCssAttributes();
@@ -577,19 +544,9 @@ export function installMemoryReclaimer(ctx) {
       }
       if (hasAnyKey(changedKeys, CHAT_KEYS)) {
         if (!config.enabled || !config.pruneLiveChat) {
-          if (domObserver) {
-            domObserver.disconnect();
-            domObserver = null;
-          }
-          observedChatItems = null;
-          if (chatPruneTimer !== null) {
-            natives.clearTimeout(chatPruneTimer);
-            chatPruneTimer = null;
-          }
-          if (chatRetryTimer !== null) {
-            natives.clearTimeout?.call(win, chatRetryTimer);
-            chatRetryTimer = null;
-          }
+          clearChatObserver();
+          chatPruneTimer = clearTimer(natives, chatPruneTimer);
+          chatRetryTimer = clearTimer(natives, chatRetryTimer, win);
         } else if (isLiveChatFrame()) {
           detachStaleChatObserver();
           if (!domObserver) setupChatObserver(0);

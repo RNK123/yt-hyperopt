@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { extractCurrentVideoId, hasAnyKey, whenDocRootReady } from './dom-helpers.js';
+import { extractCurrentVideoId, hasAnyKey, isFn, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
@@ -60,28 +60,14 @@ export function bootHyperOpt(win = globalThis) {
   const isSubFrame = win !== win.top;
   const isBlankSubFrame = isSubFrame && (win.location?.href === 'about:blank' || win.location?.href === 'about:srcdoc');
   const natives = {
-    fetch: typeof win.fetch === 'function' ? win.fetch.bind(win) : null,
     setTimeout: win.setTimeout.bind(win),
     clearTimeout: win.clearTimeout.bind(win),
     setInterval: win.setInterval.bind(win),
     clearInterval: win.clearInterval.bind(win),
-    requestAnimationFrame:
-      typeof win.requestAnimationFrame === 'function'
-        ? win.requestAnimationFrame.bind(win)
-        : null,
-    cancelAnimationFrame:
-      typeof win.cancelAnimationFrame === 'function'
-        ? win.cancelAnimationFrame.bind(win)
-        : null,
-    requestIdleCallback:
-      typeof win.requestIdleCallback === 'function'
-        ? win.requestIdleCallback.bind(win)
-        : null,
-    cancelIdleCallback:
-      typeof win.cancelIdleCallback === 'function'
-        ? win.cancelIdleCallback.bind(win)
-        : null,
   };
+  for (const k of ['fetch', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback']) {
+    natives[k] = isFn(win[k]) ? win[k].bind(win) : null;
+  }
 
   let storage = null;
   try {
@@ -248,16 +234,7 @@ export function bootHyperOpt(win = globalThis) {
       if (k === 'sponsorBlockCategories') {
         const a = next[k];
         const b = config[k];
-        let diff = a.length !== b.length;
-        if (!diff) {
-          for (let j = 0; j < a.length; j++) {
-            if (a[j] !== b[j]) {
-              diff = true;
-              break;
-            }
-          }
-        }
-        if (diff) {
+        if (a.length !== b.length || a.some((v, j) => v !== b[j])) {
           changedKeys.add(k);
           changedPartial[k] = [...a];
         }
@@ -336,30 +313,25 @@ export function bootHyperOpt(win = globalThis) {
     }
     if (!req || !req.id) return;
 
-    let result = null;
-    if (req.type === 'GET_SNAPSHOT') {
-      result = { stats: api.getStats(), config: api.getConfig() };
-    } else if (req.type === 'UPDATE_CONFIG') {
-      const updatedConfig = applyConfigUpdate(req.payload, { fromBridge: true });
-      result = { stats: api.getStats(), config: updatedConfig };
-    } else if (req.type === 'SYNC_STORED_CONFIG') {
-      const migrated = migrateConfig(req.payload);
-      applyConfigUpdate(migrated, { fromBridge: true });
-      result = { ok: true };
-    } else if (req.type === 'PURGE_NOW') {
-      result = { stats: api.purgeNow(), config: api.getConfig() };
-    } else if (req.type === 'HARD_RELOAD_KEEP_TIME') {
-      api.hardReloadPreservingTime();
-      result = { ok: true };
-    } else if (req.type === 'FLUSH_TELEMETRY') {
-      result = { flushed: Boolean(telemetryCollectorHandle?.flush?.()) };
-    }
-
-    win.dispatchEvent(
-      new win.CustomEvent('yt-hyperopt:res', {
-        detail: JSON.stringify({ id: req.id, result }),
-      })
-    );
+    const cmdHandlers = {
+      GET_SNAPSHOT: () => ({ stats: api.getStats(), config: api.getConfig() }),
+      UPDATE_CONFIG: () => {
+        const nextCfg = applyConfigUpdate(req.payload, { fromBridge: true });
+        return { stats: api.getStats(), config: nextCfg };
+      },
+      SYNC_STORED_CONFIG: () => {
+        applyConfigUpdate(migrateConfig(req.payload), { fromBridge: true });
+        return { ok: true };
+      },
+      PURGE_NOW: () => ({ stats: api.purgeNow(), config: api.getConfig() }),
+      HARD_RELOAD_KEEP_TIME: () => {
+        api.hardReloadPreservingTime();
+        return { ok: true };
+      },
+      FLUSH_TELEMETRY: () => ({ flushed: Boolean(telemetryCollectorHandle?.flush?.()) }),
+    };
+    const result = cmdHandlers[req.type] ? cmdHandlers[req.type]() : null;
+    dispatchCustomEvent('yt-hyperopt:res', JSON.stringify({ id: req.id, result }));
   });
 
   const markReady = () => {

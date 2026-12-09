@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, onSharedEvent } from './dom-helpers.js';
+import { attachFullscreenListeners, clearTimer, isFn, onSharedEvent } from './dom-helpers.js';
 
 export function installDomWriteDedup(ctx) {
   const { win, doc, config, stats, natives } = ctx;
@@ -14,7 +14,7 @@ export function installDomWriteDedup(ctx) {
   onSharedEvent(win, 'popstate', onNavBypass, { passive: true });
   attachFullscreenListeners(doc, config, setFullscreenBypass, setFullscreenBypass);
 
-  if (typeof win.ResizeObserver === 'function') {
+  if (isFn(win.ResizeObserver)) {
     const NativeRO = win.ResizeObserver;
 
     win.ResizeObserver = class HyperResizeObserver {
@@ -30,13 +30,8 @@ export function installDomWriteDedup(ctx) {
 
         this._native = new NativeRO((entries) => {
           if (this._disconnected) return;
-          if (!config.enabled || !config.resizeLoopGuard) {
-            this._clearDebounce();
-            return callback.call(this, entries, this);
-          }
-
           const now = Date.now();
-          if (now < fullscreenBypassUntil) {
+          if (!config.enabled || !config.resizeLoopGuard || now < fullscreenBypassUntil) {
             this._clearDebounce();
             return callback.call(this, entries, this);
           }
@@ -86,10 +81,7 @@ export function installDomWriteDedup(ctx) {
       }
 
       _clearDebounce() {
-        if (this._debounceTimer !== null) {
-          natives.clearTimeout(this._debounceTimer);
-          this._debounceTimer = null;
-        }
+        this._debounceTimer = clearTimer(natives, this._debounceTimer);
         this._pendingEntries = null;
         this._pendingFallback = null;
       }

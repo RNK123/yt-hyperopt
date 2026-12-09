@@ -1,4 +1,4 @@
-import { findActiveOrPrimaryVideo, onSharedEvent, parseNavigableSameOriginUrl } from './dom-helpers.js';
+import { clearTimer, findActiveOrPrimaryVideo, isFn, isStr, onSharedEvent, parseNavigableSameOriginUrl, scheduleIdle } from './dom-helpers.js';
 
 export function installSpaHeapGuard(ctx, reclaimer) {
   const { win, doc, config, stats, natives } = ctx;
@@ -27,22 +27,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       shortsSwipeNavs += 1;
     }
     lastNavPathname = curPath;
-    if (navCleanupTimer !== null) {
-      natives.clearTimeout?.call(win, navCleanupTimer);
-    }
+    cancelPendingNavCleanup();
     const runIdleCleanup = () => {
-      if (typeof reclaimer?.onNavigate === 'function') {
-        reclaimer.onNavigate();
-      }
+      if (isFn(reclaimer?.onNavigate)) reclaimer.onNavigate();
       sampleDomCount();
     };
-    const scheduleIdleCleanup = () => {
-      if (typeof natives.requestIdleCallback === 'function') {
-        natives.requestIdleCallback(runIdleCleanup, { timeout: 1000 });
-      } else {
-        runIdleCleanup();
-      }
-    };
+    const scheduleIdleCleanup = () => scheduleIdle(natives, runIdleCleanup, 1000, null);
     const runCleanup = () => {
       navCleanupTimer = null;
       if (win.location?.pathname === '/watch') {
@@ -61,10 +51,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   }
 
   function cancelPendingNavCleanup() {
-    if (navCleanupTimer !== null) {
-      natives.clearTimeout?.call(win, navCleanupTimer);
-      navCleanupTimer = null;
-    }
+    navCleanupTimer = clearTimer(natives, navCleanupTimer, win);
   }
 
   onSharedEvent(win, 'yt-navigate-start', cancelPendingNavCleanup, { passive: true });
@@ -85,7 +72,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     return false;
   }
 
-  if (typeof natives.requestIdleCallback === 'function') {
+  if (isFn(natives.requestIdleCallback)) {
     natives.requestIdleCallback(sampleDomCount, { timeout: 2000 });
   }
 
@@ -100,11 +87,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
         sampleDomCount();
       } else if (now - cachedDomAt > 30000) {
         cachedDomAt = now;
-        if (typeof natives.requestIdleCallback === 'function') {
-          natives.requestIdleCallback(sampleDomCount, { timeout: 1000 });
-        } else {
-          natives.setTimeout.call(win, sampleDomCount, 0);
-        }
+        scheduleIdle(natives, sampleDomCount, 1000, 0, win);
       }
       if (cachedDomCount >= config.domNodeResetThreshold) return true;
     }

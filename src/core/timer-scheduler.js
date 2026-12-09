@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, onSharedEvent, SEEK_KEY_CODES, SEEK_KEYS } from './dom-helpers.js';
+import { attachFullscreenListeners, clearTimer, isFn, monoNow, onSharedEvent, SEEK_KEY_CODES, SEEK_KEYS } from './dom-helpers.js';
 
 export function installTimerScheduler(ctx) {
   const { win, doc, config, stats, natives } = ctx;
@@ -19,17 +19,6 @@ export function installTimerScheduler(ctx) {
   let rafGen = 0;
   let rafHandle = null;
   let rafFallbackTimer = null;
-
-  function monoNow() {
-    try {
-      if (win?.performance && typeof win.performance.now === 'function') {
-        return win.performance.now();
-      }
-    } catch {
-      // Fall back to Date.now()
-    }
-    return Date.now();
-  }
 
   let burstWindowStart = 0;
   let burstCount = 0;
@@ -62,10 +51,7 @@ export function installTimerScheduler(ctx) {
       }
     }
     rafHandle = null;
-    if (rafFallbackTimer !== null) {
-      nativeClearTimeout(rafFallbackTimer);
-      rafFallbackTimer = null;
-    }
+    rafFallbackTimer = clearTimer(natives, rafFallbackTimer);
     if (rafQueue.length === 0) return;
 
     const batch = rafQueue.splice(0, rafQueue.length);
@@ -233,7 +219,7 @@ export function installTimerScheduler(ctx) {
   }
 
   function runMasterTick() {
-    const now = monoNow();
+    const now = monoNow(win);
     for (const entry of intervals.values()) {
       if (!entry.bucketed) continue;
       if (now + 4 >= entry.nextRun) {
@@ -281,7 +267,7 @@ export function installTimerScheduler(ctx) {
     if (isBucketEligible(entry)) {
       entry.bucketed = true;
       entry.nativeId = null;
-      entry.nextRun = monoNow() + effectiveIntervalDelay(entry);
+      entry.nextRun = monoNow(win) + effectiveIntervalDelay(entry);
       if (!deferTickerSync) {
         ensureMasterTicker();
         updateBucketedCount();
@@ -324,7 +310,7 @@ export function installTimerScheduler(ctx) {
   };
 
   function rebalanceIntervals() {
-    const now = monoNow();
+    const now = monoNow(win);
     let hasBucketed = false;
     for (const entry of intervals.values()) {
       const stillBucketEligible = isBucketEligible(entry);
@@ -366,7 +352,6 @@ export function installTimerScheduler(ctx) {
   }, { passive: true });
 
   return {
-    enterFastLane,
     updateConfig() {
       ensureTimeoutWrapper();
       rebalanceIntervals();

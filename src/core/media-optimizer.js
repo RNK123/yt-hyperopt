@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, onSharedEvent, runWhenDomReady } from './dom-helpers.js';
+import { attachFullscreenListeners, extractOriginFast, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, isFn, isStr, onSharedEvent, runWhenDomReady } from './dom-helpers.js';
 
 export function installMediaOptimizer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
@@ -79,28 +79,11 @@ export function installMediaOptimizer(ctx) {
   } catch {}
 
   function isCodecAllowed(mime) {
-    if (!config.enabled || typeof mime !== 'string') {
-      return true;
-    }
+    if (!config.enabled || !isStr(mime)) return true;
     const lower = mime.toLowerCase();
-    if (config.codecPolicy === 'auto') {
-      if (autoBlockAv1 && (lower.includes('av01') || lower.includes('av1'))) return false;
-      return true;
-    }
-    if (config.codecPolicy === 'blockAV1') {
-      return !lower.includes('av01') && !lower.includes('av1');
-    }
-    if (config.codecPolicy === 'forceH264') {
-      if (
-        lower.includes('av01') ||
-        lower.includes('av1') ||
-        lower.includes('vp9') ||
-        lower.includes('vp09') ||
-        lower.includes('vp8')
-      ) {
-        return false;
-      }
-    }
+    if (config.codecPolicy === 'auto') return !(autoBlockAv1 && /av0?1/.test(lower));
+    if (config.codecPolicy === 'blockAV1') return !/av0?1/.test(lower);
+    if (config.codecPolicy === 'forceH264') return !/av0?1|vp0?[89]/.test(lower);
     return true;
   }
 
@@ -298,17 +281,7 @@ export function installMediaOptimizer(ctx) {
       if (typeof name !== 'string' || !name.includes('googlevideo.com') || !name.includes('/videoplayback')) {
         continue;
       }
-      let origin = null;
-      if (name.startsWith('https://')) {
-        const slash = name.indexOf('/', 8);
-        origin = slash !== -1 ? name.slice(0, slash) : name;
-      } else {
-        try {
-          origin = new URL(name).origin;
-        } catch {
-          origin = null;
-        }
-      }
+      const origin = extractOriginFast(name);
       if (origin) {
         const last = prewarmedOrigins.get(origin) || 0;
         if (now - last >= 20000) {
