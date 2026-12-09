@@ -1,4 +1,4 @@
-import { whenDocRootReady } from '../dom-helpers.js';
+import { isChannelPath, isFn, isMediaPath, isObj, isStr, whenDocRootReady } from '../dom-helpers.js';
 
 const COLD_MBASE_PRELOAD_RE =
   /^https:\/\/www\.youtube\.com\/s\/_\/ytmainappweb\/_\/js\/[^"'\\\s<>]+\/d=1\/br=1\/rs=[^"'\\\s<>]+\/m=base$/;
@@ -6,18 +6,9 @@ const COLD_DESKTOP_JSBIN_RE =
   /^(https:\/\/www\.youtube\.com\/s\/desktop\/[A-Za-z0-9_-]+\/jsbin\/)(?:scheduler|webcomponents-sd|www-i18n)/;
 
 function isColdNonMediaFeedRoute(pathname) {
-  const p = typeof pathname === 'string' ? pathname : '';
-  if (p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/')) return false;
-  return (
-    p === '/' ||
-    p === '' ||
-    p === '/feed/subscriptions' ||
-    p === '/results' ||
-    p.startsWith('/@') ||
-    p.startsWith('/channel/') ||
-    p.startsWith('/c/') ||
-    p.startsWith('/user/')
-  );
+  const p = isStr(pathname) ? pathname : '';
+  if (isMediaPath(p)) return false;
+  return p === '/' || p === '' || p === '/feed/subscriptions' || p === '/results' || isChannelPath(p);
 }
 
 function pickBestColdThumbUrl(list, wantW) {
@@ -59,6 +50,15 @@ function collectHeroThumbLists(initialData, maxCount) {
     if (list) out.push(list);
   };
 
+  const pushFromSectionList = (slContents) => {
+    if (!Array.isArray(slContents)) return;
+    for (let i = 0; i < slContents.length && out.length < maxCount; i++) {
+      const items = slContents[i]?.itemSectionRenderer?.contents;
+      if (!Array.isArray(items)) continue;
+      for (let j = 0; j < items.length && out.length < maxCount; j++) pushFromItem(items[j]);
+    }
+  };
+
   const tabs =
     initialData.contents?.twoColumnBrowseResultsRenderer?.tabs ||
     initialData.contents?.singleColumnBrowseResultsRenderer?.tabs;
@@ -90,54 +90,88 @@ function collectHeroThumbLists(initialData, maxCount) {
         }
       }
     }
-    const slContents = targetContent?.sectionListRenderer?.contents;
-    if (Array.isArray(slContents) && out.length < maxCount) {
-      for (let i = 0; i < slContents.length && out.length < maxCount; i++) {
-        const items = slContents[i]?.itemSectionRenderer?.contents;
-        if (!Array.isArray(items)) continue;
-        for (let j = 0; j < items.length && out.length < maxCount; j++) {
-          pushFromItem(items[j]);
-        }
-      }
-    }
+    pushFromSectionList(targetContent?.sectionListRenderer?.contents);
     return out;
   }
 
-  const searchSl = initialData.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents;
-  if (Array.isArray(searchSl)) {
-    for (let i = 0; i < searchSl.length && out.length < maxCount; i++) {
-      const items = searchSl[i]?.itemSectionRenderer?.contents;
-      if (!Array.isArray(items)) continue;
-      for (let j = 0; j < items.length && out.length < maxCount; j++) {
-        pushFromItem(items[j]);
-      }
-    }
-  }
+  pushFromSectionList(initialData.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents);
   return out;
 }
 
-export function createColdLoadPreloader(ctx) {
-  const { win, doc, config } = ctx;
-  const preloadedUrls = new Set();
+export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } = {}) {
   let headObserver = null;
   let rootObserver = null;
   let stopped = false;
 
-  function disconnectObs(obs) {
-    if (!obs) return;
-    try {
-      obs.disconnect();
-    } catch {
-      // Ignore
-    }
-  }
+  const disconnectObs = (obs) => {
+    try { obs?.disconnect?.(); } catch {}
+  };
 
-  function stopHeadPreloads() {
+  function stop() {
     stopped = true;
     disconnectObs(rootObserver);
     rootObserver = null;
     disconnectObs(headObserver);
     headObserver = null;
+  }
+
+  function init() {
+    if (doc?.readyState && doc.readyState !== 'loading') return;
+    const scanHead = () => {
+      if (stopped) return;
+      if (!doc?.head) {
+        if (doc?.documentElement && !rootObserver && isFn(win.MutationObserver)) {
+          rootObserver = new win.MutationObserver(() => {
+            if (doc.head) {
+              disconnectObs(rootObserver);
+              rootObserver = null;
+              scanHead();
+            }
+          });
+          rootObserver.observe(doc.documentElement, { childList: true, subtree: false });
+          if (stopOnDcl) doc.addEventListener?.('DOMContentLoaded', stop, { once: true, passive: true });
+        }
+        return;
+      }
+      const children = doc.head.children || doc.head.childNodes || [];
+      for (let i = 0; i < children.length; i++) onNode(children[i]);
+      if (doc.readyState && doc.readyState !== 'loading') {
+        stop();
+        return;
+      }
+      if (!headObserver && isFn(win.MutationObserver)) {
+        headObserver = new win.MutationObserver((mutations) => {
+          for (let i = 0; i < mutations.length; i++) {
+            const added = mutations[i].addedNodes || [];
+            for (let j = 0; j < added.length; j++) onNode(added[j]);
+          }
+        });
+        headObserver.observe(doc.head, { childList: true, subtree: false });
+        if (stopOnDcl) doc.addEventListener?.('DOMContentLoaded', stop, { once: true, passive: true });
+      }
+    };
+    if (doc?.head) scanHead();
+    else if (doc) whenDocRootReady(doc, win, scanHead);
+  }
+
+  return { init, stop };
+}
+
+export function createColdLoadPreloader(ctx) {
+  const { win, doc, config } = ctx;
+  const preloadedUrls = new Set();
+  let stopped = false;
+  let extraNodeCb = null;
+
+  const obs = createHeadNodeObserver(win, doc, (node) => {
+    if (stopped || !config.enabled) return;
+    if (config.cdnPreconnect && win.navigator?.connection?.saveData !== true) inspectHeadNode(node);
+    if (isFn(extraNodeCb)) extraNodeCb(node);
+  });
+
+  function stopHeadPreloads() {
+    stopped = true;
+    obs.stop();
   }
 
   function injectPreloadLink(href, asType, priority, nonce) {
@@ -220,56 +254,8 @@ export function createColdLoadPreloader(ctx) {
   function initHeadPreloads(onExtraNode = null) {
     if (!config.enabled || (!config.cdnPreconnect && !onExtraNode)) return;
     if (!onExtraNode && win.navigator?.connection?.saveData === true) return;
-    if (doc?.readyState && doc.readyState !== 'loading') return;
-
-    const dispatchNode = (node) => {
-      if (config.enabled && config.cdnPreconnect && win.navigator?.connection?.saveData !== true) {
-        inspectHeadNode(node);
-      }
-      if (typeof onExtraNode === 'function') onExtraNode(node);
-    };
-
-    const scanHead = () => {
-      if (stopped || !config.enabled) return;
-      if (!doc?.head) {
-        if (doc?.documentElement && !rootObserver && typeof win.MutationObserver === 'function') {
-          rootObserver = new win.MutationObserver(() => {
-            if (doc.head) {
-              disconnectObs(rootObserver);
-              rootObserver = null;
-              scanHead();
-            }
-          });
-          rootObserver.observe(doc.documentElement, { childList: true, subtree: false });
-        }
-        return;
-      }
-      const children = doc.head.children || doc.head.childNodes || [];
-      for (let i = 0; i < children.length; i++) {
-        dispatchNode(children[i]);
-      }
-      if (doc.readyState && doc.readyState !== 'loading') {
-        stopHeadPreloads();
-        return;
-      }
-      if (!headObserver && typeof win.MutationObserver === 'function') {
-        headObserver = new win.MutationObserver((mutations) => {
-          for (let i = 0; i < mutations.length; i++) {
-            const added = mutations[i].addedNodes || [];
-            for (let j = 0; j < added.length; j++) {
-              dispatchNode(added[j]);
-            }
-          }
-        });
-        headObserver.observe(doc.head, { childList: true, subtree: false });
-      }
-    };
-
-    if (doc?.head) {
-      scanHead();
-    } else if (doc) {
-      whenDocRootReady(doc, win, scanHead);
-    }
+    extraNodeCb = onExtraNode;
+    obs.init();
   }
 
   function preloadHeroThumbnails(initialData) {

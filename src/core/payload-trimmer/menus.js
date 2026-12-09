@@ -1,4 +1,4 @@
-import { NATIVE_JSON_STRINGIFY } from '../dom-helpers.js';
+import { filterLazy, isObj, isStr, NATIVE_JSON_STRINGIFY } from '../dom-helpers.js';
 import { parseJsonSafe, stripServiceTrackingParams } from './feed-ads.js';
 
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
@@ -149,22 +149,26 @@ function getCommandBrowseId(cmd) {
   return typeof id === 'string' ? id : '';
 }
 
+function cmdMatchesUrl(cmd, pred) {
+  if (!isObj(cmd)) return false;
+  const u1 = cmd.urlEndpoint?.url;
+  if (isStr(u1) && pred(u1)) return true;
+  const u2 = cmd.commandMetadata?.webCommandMetadata?.url;
+  return Boolean(isStr(u2) && u2 !== u1 && pred(u2));
+}
+
 function isHiddenAccountMenuCommand(cmd) {
-  if (!cmd || typeof cmd !== 'object') return false;
+  if (!isObj(cmd)) return false;
   if (cmd.userFeedbackEndpoint || cmd.sendFeedbackEndpoint) return true;
   const sigActions =
     cmd.signalServiceEndpoint?.actions || cmd.signalNavigationEndpoint?.actions;
   if (Array.isArray(sigActions)) {
     for (let i = 0; i < sigActions.length; i++) {
       const act = sigActions[i];
-      if (!act || typeof act !== 'object') continue;
-      if (act.signalAction?.signal === 'HELP' || act.sendFeedbackAction) return true;
+      if (isObj(act) && (act.signalAction?.signal === 'HELP' || act.sendFeedbackAction)) return true;
     }
   }
-  const u1 = cmd.urlEndpoint?.url;
-  if (u1 && matchHiddenAccountUrl(u1)) return true;
-  const u2 = cmd.commandMetadata?.webCommandMetadata?.url;
-  return Boolean(u2 && u2 !== u1 && matchHiddenAccountUrl(u2));
+  return cmdMatchesUrl(cmd, matchHiddenAccountUrl);
 }
 
 function isHiddenAccountMenuItem(item) {
@@ -246,18 +250,9 @@ export function trimAccountMenuPayload(rawJsonText, config) {
         continue;
       }
       const items = mpmSec.items;
-      let kept = null;
-      let removed = 0;
-      for (let j = 0; j < items.length; j++) {
-        if (isHiddenAccountMenuItem(items[j])) {
-          if (!kept) kept = items.slice(0, j);
-          removed += 1;
-        } else if (kept) {
-          kept.push(items[j]);
-        }
-      }
-      if (removed > 0) {
-        trimmedItems += removed;
+      const kept = filterLazy(items, (it) => !isHiddenAccountMenuItem(it));
+      if (kept !== items) {
+        trimmedItems += items.length - kept.length;
         if (kept.length === 0) {
           if (!nextSections) nextSections = mpm.sections.slice(0, s);
           continue;
@@ -301,33 +296,19 @@ function hasGuideFormattedTitle(sec) {
 }
 
 function hasMoreYtHostUrl(cmd) {
-  if (!cmd || typeof cmd !== 'object') return false;
-  const u1 = cmd.urlEndpoint?.url;
-  if (typeof u1 === 'string' && u1.includes('youtube')) {
-    const u = parseEndpointUrl(u1);
-    if (u && GUIDE_MORE_YT_HOSTS.has(u.hostname.toLowerCase())) return true;
-  }
-  const u2 = cmd.commandMetadata?.webCommandMetadata?.url;
-  if (typeof u2 === 'string' && u2 !== u1 && u2.includes('youtube')) {
-    const u = parseEndpointUrl(u2);
-    if (u && GUIDE_MORE_YT_HOSTS.has(u.hostname.toLowerCase())) return true;
-  }
-  return false;
+  return cmdMatchesUrl(cmd, (raw) => {
+    if (!raw.includes('youtube')) return false;
+    const u = parseEndpointUrl(raw);
+    return Boolean(u && GUIDE_MORE_YT_HOSTS.has(u.hostname.toLowerCase()));
+  });
 }
 
 function hasReportHistoryUrl(cmd) {
-  if (!cmd || typeof cmd !== 'object') return false;
-  const u1 = cmd.urlEndpoint?.url;
-  if (typeof u1 === 'string' && u1.includes('/reporthistory')) {
-    const u = parseEndpointUrl(u1);
-    if (u && u.pathname === '/reporthistory') return true;
-  }
-  const u2 = cmd.commandMetadata?.webCommandMetadata?.url;
-  if (typeof u2 === 'string' && u2 !== u1 && u2.includes('/reporthistory')) {
-    const u = parseEndpointUrl(u2);
-    if (u && u.pathname === '/reporthistory') return true;
-  }
-  return false;
+  return cmdMatchesUrl(cmd, (raw) => {
+    if (!raw.includes('/reporthistory')) return false;
+    const u = parseEndpointUrl(raw);
+    return Boolean(u && u.pathname === '/reporthistory');
+  });
 }
 
 function isHiddenGuideSection(sec) {
@@ -419,19 +400,9 @@ export function trimGuidePayload(rawJsonText, config) {
       continue;
     }
     const items = sec.items;
-    let kept = null;
-    let removed = 0;
-    for (let j = 0; j < items.length; j++) {
-      const entry = items[j];
-      if (entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer)) {
-        if (!kept) kept = items.slice(0, j);
-        removed += 1;
-      } else if (kept) {
-        kept.push(entry);
-      }
-    }
-    if (removed > 0) {
-      trimmedItems += removed;
+    const kept = filterLazy(items, (entry) => !(entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer)));
+    if (kept !== items) {
+      trimmedItems += items.length - kept.length;
       if (kept.length === 0) {
         if (!nextItems) nextItems = data.items.slice(0, i);
         continue;

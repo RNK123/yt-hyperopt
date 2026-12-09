@@ -1,36 +1,18 @@
-import { whenDocRootReady } from '../dom-helpers.js';
+import { clearTimer, isStr, readJsonStorage, writeJsonStorage } from '../dom-helpers.js';
+import { createHeadNodeObserver } from './cold-preload.js';
 
 const FONTS_WARM_KEY = 'ytho:fonts_warm';
-
-function disconnectFontObserverSafe(obs) {
-  if (!obs) return;
-  try {
-    obs.disconnect();
-  } catch {
-    // Ignore
-  }
-}
 
 export function createGoogleFontDeferrer(ctx) {
   const { win, doc, config, natives } = ctx;
   const pendingFontRestores = new Set();
-  let fontHeadObserver = null;
-  let fontRootObserver = null;
-
-  function loadWarmFonts() {
-    try {
-      const raw = win.sessionStorage?.getItem?.(FONTS_WARM_KEY);
-      if (!raw) return new Set();
-      const arr = JSON.parse(raw);
-      return Array.isArray(arr) ? new Set(arr.filter((s) => typeof s === 'string').slice(-8)) : new Set();
-    } catch {
-      return new Set();
-    }
-  }
 
   let warmFonts = null;
   function getWarmFonts() {
-    if (!warmFonts) warmFonts = loadWarmFonts();
+    if (!warmFonts) {
+      const arr = readJsonStorage(win.sessionStorage, FONTS_WARM_KEY);
+      warmFonts = Array.isArray(arr) ? new Set(arr.filter(isStr).slice(-8)) : new Set();
+    }
     return warmFonts;
   }
 
@@ -38,19 +20,7 @@ export function createGoogleFontDeferrer(ctx) {
     if (!normUrl) return;
     const set = getWarmFonts();
     set.add(normUrl);
-    try {
-      const arr = [...set].slice(-8);
-      win.sessionStorage?.setItem?.(FONTS_WARM_KEY, JSON.stringify(arr));
-    } catch {
-      // Ignore quota/disabled storage
-    }
-  }
-
-  function stopFontObserver() {
-    disconnectFontObserverSafe(fontRootObserver);
-    fontRootObserver = null;
-    disconnectFontObserverSafe(fontHeadObserver);
-    fontHeadObserver = null;
+    writeJsonStorage(win.sessionStorage, FONTS_WARM_KEY, [...set].slice(-8));
   }
 
   function restoreAllPendingFonts() {
@@ -94,10 +64,7 @@ export function createGoogleFontDeferrer(ctx) {
       if (restored) return;
       restored = true;
       pendingFontRestores.delete(onFail);
-      if (timer !== null) {
-        natives.clearTimeout?.(timer);
-        timer = null;
-      }
+      timer = clearTimer(natives, timer);
       link.media = origMedia || 'all';
       if (fromLoad && link.sheet) {
         markFontWarm(normUrl);
@@ -111,57 +78,16 @@ export function createGoogleFontDeferrer(ctx) {
     if (link.sheet) restore(true);
   }
 
-  function initGoogleFontDeferral() {
-    if (!config.enabled || !config.instantWatchPaint) return;
-    if (doc?.readyState && doc.readyState !== 'loading') return;
-    const scanHead = () => {
-      if (!config.enabled || !config.instantWatchPaint) return;
-      if (!doc?.head) {
-        if (doc?.documentElement && !fontRootObserver && typeof win.MutationObserver === 'function') {
-          fontRootObserver = new win.MutationObserver(() => {
-            if (doc.head) {
-              disconnectFontObserverSafe(fontRootObserver);
-              fontRootObserver = null;
-              scanHead();
-            }
-          });
-          fontRootObserver.observe(doc.documentElement, { childList: true, subtree: false });
-          doc.addEventListener?.('DOMContentLoaded', stopFontObserver, { once: true, passive: true });
-        }
-        return;
-      }
-      const children = doc.head.children || doc.head.childNodes || [];
-      for (let i = 0; i < children.length; i++) {
-        deferGoogleFontLink(children[i]);
-      }
-      if (doc.readyState && doc.readyState !== 'loading') {
-        stopFontObserver();
-        return;
-      }
-      if (!fontHeadObserver && typeof win.MutationObserver === 'function') {
-        fontHeadObserver = new win.MutationObserver((mutations) => {
-          for (let i = 0; i < mutations.length; i++) {
-            const added = mutations[i].addedNodes || [];
-            for (let j = 0; j < added.length; j++) {
-              deferGoogleFontLink(added[j]);
-            }
-          }
-        });
-        fontHeadObserver.observe(doc.head, { childList: true, subtree: false });
-        doc.addEventListener?.('DOMContentLoaded', stopFontObserver, { once: true, passive: true });
-      }
-    };
-    if (doc?.head) {
-      scanHead();
-    } else if (doc) {
-      whenDocRootReady(doc, win, scanHead);
-    }
-  }
+  const obs = createHeadNodeObserver(win, doc, (node) => {
+    if (config.enabled && config.instantWatchPaint) deferGoogleFontLink(node);
+  }, { stopOnDcl: true });
 
   return {
-    init: initGoogleFontDeferral,
+    init() {
+      if (config.enabled && config.instantWatchPaint) obs.init();
+    },
     inspectNode: deferGoogleFontLink,
-    stop: stopFontObserver,
+    stop: obs.stop,
     restore: restoreAllPendingFonts,
   };
 }

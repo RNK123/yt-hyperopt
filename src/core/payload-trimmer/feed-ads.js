@@ -1,4 +1,4 @@
-import { NATIVE_JSON_PARSE } from '../dom-helpers.js';
+import { filterLazy, isObj, NATIVE_JSON_PARSE } from '../dom-helpers.js';
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 
@@ -8,30 +8,20 @@ export const FEED_AD_SUBSTRING_RE =
 const STAGED_GRID_THRESHOLD = 10;
 const STAGED_GRID_INITIAL_COUNT = 8;
 
+const FEED_AD_KEYS = [
+  'adSlotRenderer', 'promotedSparklesWebRenderer', 'displayAdRenderer', 'bannerPromoRenderer',
+  'statementBannerRenderer', 'brandVideoSingletonRenderer', 'primetimePromoRenderer', 'mealbarPromoRenderer',
+  'compactPromotedVideoRenderer', 'compactPromotedItemRenderer', 'inFeedAdLayoutRenderer', 'inlineSurveyRenderer',
+  'searchPyvRenderer', 'promotedVideoRenderer', 'promotedSparklesTextSearchRenderer', 'brandVideoShelfRenderer',
+  'merchandiseShelfRenderer', 'ticketShelfRenderer', 'actionCompanionAdRenderer', 'imageCompanionAdRenderer',
+];
+
 function hasFeedAdKey(obj) {
-  if (!obj || typeof obj !== 'object') return false;
-  return (
-    obj.adSlotRenderer !== undefined ||
-    obj.promotedSparklesWebRenderer !== undefined ||
-    obj.displayAdRenderer !== undefined ||
-    obj.bannerPromoRenderer !== undefined ||
-    obj.statementBannerRenderer !== undefined ||
-    obj.brandVideoSingletonRenderer !== undefined ||
-    obj.primetimePromoRenderer !== undefined ||
-    obj.mealbarPromoRenderer !== undefined ||
-    obj.compactPromotedVideoRenderer !== undefined ||
-    obj.compactPromotedItemRenderer !== undefined ||
-    obj.inFeedAdLayoutRenderer !== undefined ||
-    obj.inlineSurveyRenderer !== undefined ||
-    obj.searchPyvRenderer !== undefined ||
-    obj.promotedVideoRenderer !== undefined ||
-    obj.promotedSparklesTextSearchRenderer !== undefined ||
-    obj.brandVideoShelfRenderer !== undefined ||
-    obj.merchandiseShelfRenderer !== undefined ||
-    obj.ticketShelfRenderer !== undefined ||
-    obj.actionCompanionAdRenderer !== undefined ||
-    obj.imageCompanionAdRenderer !== undefined
-  );
+  if (!isObj(obj)) return false;
+  for (let i = 0; i < FEED_AD_KEYS.length; i++) {
+    if (obj[FEED_AD_KEYS[i]] !== undefined) return true;
+  }
+  return false;
 }
 
 function isFeedAdItem(item) {
@@ -50,18 +40,8 @@ function isFeedAdItem(item) {
 
 function stripAdsFromArray(arr) {
   if (!Array.isArray(arr) || arr.length === 0) return { list: arr, removed: 0 };
-  let kept = null;
-  let removed = 0;
-  for (let i = 0; i < arr.length; i++) {
-    const item = arr[i];
-    if (isFeedAdItem(item)) {
-      if (!kept) kept = arr.slice(0, i);
-      removed += 1;
-    } else if (kept) {
-      kept.push(item);
-    }
-  }
-  return { list: kept || arr, removed };
+  const list = filterLazy(arr, (item) => !isFeedAdItem(item));
+  return { list, removed: arr.length - list.length };
 }
 
 function stripAdsFromSectionList(sections) {
@@ -175,17 +155,8 @@ export function stripCinematicEffects(data, config) {
     ? data.pageVisualEffects
     : null;
   if (!fxList || fxList.length === 0) return 0;
-  let kept = null;
-  let removed = 0;
-  for (let i = 0; i < fxList.length; i++) {
-    const fx = fxList[i];
-    if (fx && typeof fx === 'object' && fx.cinematicContainerRenderer !== undefined) {
-      if (!kept) kept = fxList.slice(0, i);
-      removed += 1;
-    } else if (kept) {
-      kept.push(fx);
-    }
-  }
+  const kept = filterLazy(fxList, (fx) => !(isObj(fx) && fx.cinematicContainerRenderer !== undefined));
+  const removed = fxList.length - kept.length;
   if (removed > 0) {
     if (kept.length === 0) delete data.pageVisualEffects;
     else data.pageVisualEffects = kept;
@@ -255,20 +226,18 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
   trimmedItems += stripCinematicEffects(data, config);
   trimmedItems += stripServiceTrackingParams(data, config);
 
-  if (Array.isArray(data.onResponseReceivedActions)) {
-    const res = stripPromoActions(data.onResponseReceivedActions);
-    if (res.removed > 0) {
-      data.onResponseReceivedActions = res.list;
-      trimmedItems += res.removed;
+  const stripListProp = (owner, prop, fn) => {
+    if (owner && Array.isArray(owner[prop])) {
+      const r = fn(owner[prop]);
+      if (r.removed > 0) {
+        owner[prop] = r.list;
+        trimmedItems += r.removed;
+      }
     }
-  }
-  if (Array.isArray(data.onResponseReceivedEndpoints)) {
-    const res = stripPromoActions(data.onResponseReceivedEndpoints);
-    if (res.removed > 0) {
-      data.onResponseReceivedEndpoints = res.list;
-      trimmedItems += res.removed;
-    }
-  }
+  };
+
+  stripListProp(data, 'onResponseReceivedActions', stripPromoActions);
+  stripListProp(data, 'onResponseReceivedEndpoints', stripPromoActions);
 
   const browseTabs =
     data.contents?.twoColumnBrowseResultsRenderer?.tabs ||
@@ -279,24 +248,15 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
     for (let i = 0; i < browseTabs.length; i++) {
       const tab = browseTabs[i]?.tabRenderer;
       const content = tab?.content;
-      if (!content || typeof content !== 'object') continue;
+      if (!isObj(content)) continue;
       if (content.richGridRenderer) {
         trimmedItems += stripAdsFromRichGrid(content.richGridRenderer);
         if (stageGrid) {
-          if (tab.selected === true) {
-            selectedGrid = content.richGridRenderer;
-          } else if (!fallbackGrid) {
-            fallbackGrid = content.richGridRenderer;
-          }
+          if (tab.selected === true) selectedGrid = content.richGridRenderer;
+          else if (!fallbackGrid) fallbackGrid = content.richGridRenderer;
         }
       }
-      if (content.sectionListRenderer && Array.isArray(content.sectionListRenderer.contents)) {
-        const res = stripAdsFromSectionList(content.sectionListRenderer.contents);
-        if (res.removed > 0) {
-          content.sectionListRenderer.contents = res.list;
-          trimmedItems += res.removed;
-        }
-      }
+      stripListProp(content.sectionListRenderer, 'contents', stripAdsFromSectionList);
     }
     const stageTarget = selectedGrid || fallbackGrid;
     if (stageGrid && stageTarget) {
@@ -305,33 +265,12 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
   }
 
   const searchRes = data.contents?.twoColumnSearchResultsRenderer;
-  if (searchRes && typeof searchRes === 'object') {
-    const primarySl = searchRes.primaryContents?.sectionListRenderer;
-    if (primarySl && Array.isArray(primarySl.contents)) {
-      const res = stripAdsFromSectionList(primarySl.contents);
-      if (res.removed > 0) {
-        primarySl.contents = res.list;
-        trimmedItems += res.removed;
-      }
-    }
-    const secContainer = searchRes.secondaryContents?.secondarySearchContainerRenderer;
-    if (secContainer && Array.isArray(secContainer.contents)) {
-      const res = stripAdsFromArray(secContainer.contents);
-      if (res.removed > 0) {
-        secContainer.contents = res.list;
-        trimmedItems += res.removed;
-      }
-    }
+  if (isObj(searchRes)) {
+    stripListProp(searchRes.primaryContents?.sectionListRenderer, 'contents', stripAdsFromSectionList);
+    stripListProp(searchRes.secondaryContents?.secondarySearchContainerRenderer, 'contents', stripAdsFromArray);
   }
 
-  const topSl = data.contents?.sectionListRenderer;
-  if (topSl && Array.isArray(topSl.contents)) {
-    const res = stripAdsFromSectionList(topSl.contents);
-    if (res.removed > 0) {
-      topSl.contents = res.list;
-      trimmedItems += res.removed;
-    }
-  }
+  stripListProp(data.contents?.sectionListRenderer, 'contents', stripAdsFromSectionList);
 
   return { trimmedItems, stashedGrid };
 }

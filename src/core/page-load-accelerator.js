@@ -1,15 +1,25 @@
 import {
   callFetch,
+  clearTimer,
+  extractOriginFast,
   getApiEndpoint,
   getRequestUrl,
   getYtcfgValue,
+  hasAnyKey,
+  isFn,
   isGooglevideoHost,
   isJsonContentType,
+  isObj,
+  isStr,
   makeJsonResponse,
   onSharedEvent,
   parseNavigableSameOriginUrl,
+  readJsonStorage,
+  runWhenDomReady,
+  scheduleIdle,
   setBounded,
   whenDocRootReady,
+  writeJsonStorage,
 } from './dom-helpers.js';
 import { createMenuHeightManager } from './page-load-accelerator/menu-heights.js';
 import { createColdLoadPreloader } from './page-load-accelerator/cold-preload.js';
@@ -37,16 +47,9 @@ const CDN_ORIGINS = [
 const DYNAMIC_PRECONNECT_TTL_MS = 30_000;
 const MAX_PRECONNECT_ENTRIES = 10;
 
-function isEndpointTerminator(str, idx) {
-  if (idx >= str.length) return true;
-  const c = str.charCodeAt(idx);
-  return c === 63 || c === 35; // '?' or '#'
-}
-
 function getInvalidationGroupFromEndpoint(ep) {
   if (!ep) return null;
   const c0 = ep.charCodeAt(0);
-  // 's'(115)=subscription/, 'p'(112)=playlist/, 'b'(98)=browse/edit_playlist, 'a'(97)=account/set_setting, 'n'(110)=notification/...
   if (c0 === 115 && ep.startsWith('subscription/')) return 'guide';
   if (c0 === 112 && ep.startsWith('playlist/')) return 'guide';
   if (c0 === 98 && ep === 'browse/edit_playlist') return 'guide';
@@ -64,59 +67,12 @@ function getInvalidationGroupFromEndpoint(ep) {
 }
 
 export function getCachePolicy(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
-  const idx = rawUrl.indexOf('/youtubei/v1/');
-  if (idx === -1) return null;
-  const q = rawUrl.indexOf('?');
-  if (q !== -1 && idx > q) return null;
-  const h = rawUrl.indexOf('#');
-  if (h !== -1 && idx > h) return null;
-  const epStart = idx + 13;
-  const c0 = rawUrl.charCodeAt(epStart);
-  if (c0 === 103 && rawUrl.startsWith('guide', epStart) && isEndpointTerminator(rawUrl, epStart + 5)) {
-    return CACHE_POLICIES[0];
-  }
-  if (
-    c0 === 97 &&
-    rawUrl.startsWith('account/account_menu', epStart) &&
-    isEndpointTerminator(rawUrl, epStart + 20)
-  ) {
-    return CACHE_POLICIES[1];
-  }
-  if (
-    c0 === 110 &&
-    rawUrl.startsWith('notification/get_unseen_count', epStart) &&
-    isEndpointTerminator(rawUrl, epStart + 29)
-  ) {
-    return CACHE_POLICIES[2];
-  }
-  return null;
+  const ep = getApiEndpoint(rawUrl);
+  return ep ? CACHE_POLICY_BY_ENDPOINT.get(ep) || null : null;
 }
 
 export function getInvalidationGroup(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
-  const idx = rawUrl.indexOf('/youtubei/v1/');
-  if (idx === -1) return null;
-  const q = rawUrl.indexOf('?');
-  if (q !== -1 && idx > q) return null;
-  const h = rawUrl.indexOf('#');
-  if (h !== -1 && idx > h) return null;
-  const epStart = idx + 13;
-  const c0 = rawUrl.charCodeAt(epStart);
-  if (c0 === 115 && rawUrl.startsWith('subscription/', epStart)) return 'guide';
-  if (c0 === 112 && rawUrl.startsWith('playlist/', epStart)) return 'guide';
-  if (c0 === 98 && rawUrl.startsWith('browse/edit_playlist', epStart)) return 'guide';
-  if (c0 === 97 && rawUrl.startsWith('account/set_setting', epStart)) return 'account';
-  if (
-    c0 === 110 &&
-    (rawUrl.startsWith('notification/modify_', epStart) ||
-      rawUrl.startsWith('notification/record_', epStart) ||
-      rawUrl.startsWith('notification/get_notification_menu', epStart) ||
-      rawUrl.startsWith('notification/opt_out', epStart))
-  ) {
-    return 'notif';
-  }
-  return null;
+  return getInvalidationGroupFromEndpoint(getApiEndpoint(rawUrl));
 }
 
 export function installPageLoadAccelerator(ctx, getSpaGuard) {
@@ -231,22 +187,15 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   // Persist last 1-2 googlevideo origins in localStorage (30m TTL, max 1 write / 60s)
   const GV_CACHE_KEY = 'ytho:last_gv_origins_v1';
   let lastGvPersistAt = 0;
-  try {
-    const rawGv = win.localStorage?.getItem?.(GV_CACHE_KEY);
-    if (rawGv) {
-      const parsedGv = JSON.parse(rawGv);
-      if (parsedGv && typeof parsedGv.ts === 'number' && Date.now() - parsedGv.ts < 1800_000 && Array.isArray(parsedGv.origins)) {
-        for (let i = 0; i < parsedGv.origins.length && i < 2; i++) {
-          const o = parsedGv.origins[i];
-          if (typeof o === 'string' && o.startsWith('https://')) {
-            recentMediaOrigins.push(o);
-            attachPreconnect(o, true, true, i === 0);
-          }
-        }
+  const parsedGv = readJsonStorage(win.localStorage, GV_CACHE_KEY);
+  if (parsedGv && typeof parsedGv.ts === 'number' && Date.now() - parsedGv.ts < 1800_000 && Array.isArray(parsedGv.origins)) {
+    for (let i = 0; i < parsedGv.origins.length && i < 2; i++) {
+      const o = parsedGv.origins[i];
+      if (isStr(o) && o.startsWith('https://')) {
+        recentMediaOrigins.push(o);
+        attachPreconnect(o, true, true, i === 0);
       }
     }
-  } catch {
-    // Ignore storage errors
   }
 
   for (let i = 0; i < CDN_ORIGINS.length; i++) {
@@ -261,18 +210,15 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
           const name = entries[i] && entries[i].name;
           if (!name || !name.includes('googlevideo.com') || name.includes('/generate_204')) continue;
           if (!name.startsWith('https://')) continue;
-          const slash = name.indexOf('/', 8);
-          const origin = slash !== -1 ? name.slice(0, slash) : name;
-          if (recentMediaOrigins[0] === origin && preconnected.has(`${origin}|1`)) continue;
+          const origin = extractOriginFast(name);
+          if (!origin || (recentMediaOrigins[0] === origin && preconnected.has(`${origin}|1`))) continue;
           const host = origin.slice(8).split(':', 1)[0];
           if (!isGooglevideoHost(host)) continue;
           attachPreconnect(origin, true, true, false);
           const now = Date.now();
           if (now - lastGvPersistAt >= 60_000) {
             lastGvPersistAt = now;
-            try {
-              win.localStorage?.setItem?.(GV_CACHE_KEY, JSON.stringify({ ts: now, origins: recentMediaOrigins.slice(0, 2) }));
-            } catch {}
+            writeJsonStorage(win.localStorage, GV_CACHE_KEY, { ts: now, origins: recentMediaOrigins.slice(0, 2) });
           }
         }
       });
@@ -311,40 +257,18 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
 
   function readSwrCache(swrKey, policy = null) {
     if (!swrKey) return null;
-    if (win.sessionStorage) {
-      try {
-        const raw = win.sessionStorage.getItem(swrKey);
-        if (raw) {
-          const rec = JSON.parse(raw);
-          if (rec && typeof rec.bodyText === 'string' && rec.expiresAt) return rec;
-        }
-      } catch {
-        // Ignore sessionStorage read errors
-      }
-    }
+    const rec = readJsonStorage(win.sessionStorage, swrKey);
+    if (rec && isStr(rec.bodyText) && rec.expiresAt) return rec;
     const l2Key = getL2SwrKey(policy);
-    if (l2Key && win.localStorage) {
-      try {
-        const raw = win.localStorage.getItem(l2Key);
-        if (!raw) return null;
-        const wrap = JSON.parse(raw);
-        const rec = wrap?.rec;
-        if (wrap?.swrKey !== swrKey || !rec || typeof rec.bodyText !== 'string' || !rec.expiresAt) return null;
-        if (rec.expiresAt <= Date.now()) {
-          win.localStorage.removeItem(l2Key);
-          return null;
-        }
-        try {
-          win.sessionStorage?.setItem?.(swrKey, JSON.stringify(rec));
-        } catch {
-          // Ignore sessionStorage promotion errors
-        }
-        return rec;
-      } catch {
-        return null;
-      }
+    const wrap = l2Key ? readJsonStorage(win.localStorage, l2Key) : null;
+    const l2Rec = wrap?.rec;
+    if (wrap?.swrKey !== swrKey || !l2Rec || !isStr(l2Rec.bodyText) || !l2Rec.expiresAt) return null;
+    if (l2Rec.expiresAt <= Date.now()) {
+      try { win.localStorage?.removeItem?.(l2Key); } catch {}
+      return null;
     }
-    return null;
+    writeJsonStorage(win.sessionStorage, swrKey, l2Rec);
+    return l2Rec;
   }
 
   function writeSwrCache(swrKey, rec, startGen = null, policy = null) {
@@ -353,20 +277,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     const l2Key = getL2SwrKey(policy);
     const doWrite = () => {
       if (startGen !== null && (groupGen.get(rec.group) || 0) !== startGen) return;
-      if (win.sessionStorage) {
-        try {
-          win.sessionStorage.setItem(swrKey, JSON.stringify(rec));
-        } catch {
-          // Ignore quota / disabled sessionStorage
-        }
-      }
-      if (l2Key && win.localStorage) {
-        try {
-          win.localStorage.setItem(l2Key, JSON.stringify({ swrKey, rec }));
-        } catch {
-          // Ignore quota / disabled localStorage
-        }
-      }
+      writeJsonStorage(win.sessionStorage, swrKey, rec);
+      if (l2Key) writeJsonStorage(win.localStorage, l2Key, { swrKey, rec });
     };
     if (typeof win.requestIdleCallback === 'function') {
       try {
@@ -713,10 +625,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     doc.addEventListener(
       'pointerdown',
       (ev) => {
-        if (hoverTimer !== null) {
-          natives.clearTimeout(hoverTimer);
-          hoverTimer = null;
-        }
+        hoverTimer = clearTimer(natives, hoverTimer);
         triggerPrefetch(ev.target);
       },
       { passive: true, capture: true }
@@ -735,24 +644,13 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   warmups.hookPr();
   warmups.hookData();
 
-  if (win && typeof win.addEventListener === 'function') {
+  if (win && isFn(win.addEventListener)) {
     warmups.scheduleAssets();
-    if (doc?.readyState && doc.readyState !== 'loading') {
+    runWhenDomReady(ctx, () => {
+      stopSharedHeadObserver();
       warmups.warmMedia();
       menuHeights.restore();
-    } else if (typeof ctx.onDomReady === 'function') {
-      ctx.onDomReady(() => {
-        stopSharedHeadObserver();
-        warmups.warmMedia();
-        menuHeights.restore();
-      });
-    } else {
-      doc?.addEventListener?.('DOMContentLoaded', () => {
-        stopSharedHeadObserver();
-        warmups.warmMedia();
-        menuHeights.restore();
-      }, { once: true, passive: true });
-    }
+    });
     onSharedEvent(win, 'yt-navigate-start', warmups.resetGrid, { passive: true });
     onSharedEvent(
       win,
@@ -760,24 +658,15 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       (ev) => {
         const pd = ev?.detail?.pageData;
         const spaPr = pd?.playerResponse;
-        if (spaPr && typeof spaPr === 'object') {
-          warmups.warmMediaFromResp(spaPr, true);
-        } else {
-          warmups.warmMedia();
-        }
-        if (pd) {
-          warmups.stageSpaHome(pd);
-        }
+        if (isObj(spaPr)) warmups.warmMediaFromResp(spaPr, true);
+        else warmups.warmMedia();
+        if (pd) warmups.stageSpaHome(pd);
       },
       { passive: true }
     );
     onSharedEvent(win, 'yt-navigate-finish', () => {
       warmups.flushAfterNav();
-      if (typeof natives.requestIdleCallback === 'function') {
-        natives.requestIdleCallback(warmups.warmAssets, { timeout: 2000 });
-      } else if (typeof natives.setTimeout === 'function') {
-        natives.setTimeout(warmups.warmAssets, 500);
-      }
+      scheduleIdle(natives, warmups.warmAssets, 2000, 500);
       warmups.warmAvatar();
       menuHeights.restore();
     }, { passive: true });

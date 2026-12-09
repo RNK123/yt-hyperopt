@@ -1,4 +1,4 @@
-import { NATIVE_JSON_STRINGIFY } from './dom-helpers.js';
+import { filterLazy, isFn, isObj, isStr, NATIVE_JSON_STRINGIFY } from './dom-helpers.js';
 import {
   FEED_AD_SUBSTRING_RE,
   stripCinematicEffects,
@@ -13,15 +13,16 @@ export * from './payload-trimmer/menus.js';
 
 const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
 
-function isPromotedItem(item) {
-  if (!item || typeof item !== 'object') return false;
-  return (
-    item.adSlotRenderer !== undefined ||
-    item.promotedSparklesWebRenderer !== undefined ||
-    item.compactPromotedVideoRenderer !== undefined ||
-    item.compactPromotedItemRenderer !== undefined
-  );
+const PROMOTED_ITEM_KEYS = ['adSlotRenderer', 'promotedSparklesWebRenderer', 'compactPromotedVideoRenderer', 'compactPromotedItemRenderer'];
+const COMMERCIAL_SHELF_KEYS = ['merchandiseShelfRenderer', 'ticketShelfRenderer', 'brandVideoShelfRenderer', 'mealbarPromoRenderer'];
+
+function hasAnyProp(obj, keys) {
+  if (!isObj(obj)) return false;
+  for (let i = 0; i < keys.length; i++) if (obj[keys[i]] !== undefined) return true;
+  return false;
 }
+
+const isPromotedItem = (item) => hasAnyProp(item, PROMOTED_ITEM_KEYS);
 
 function trimList(arr, budget) {
   const len = arr.length;
@@ -135,24 +136,11 @@ export function trimWatchNextObject(data, config) {
   const primaryResults = data.contents?.twoColumnWatchNextResults?.results?.results;
   if (primaryResults && Array.isArray(primaryResults.contents)) {
     const pArr = primaryResults.contents;
-    let pKept = null;
-    for (let i = 0; i < pArr.length; i++) {
-      const item = pArr[i];
-      if (
-        item &&
-        typeof item === 'object' &&
-        (item.merchandiseShelfRenderer !== undefined ||
-          item.ticketShelfRenderer !== undefined ||
-          item.brandVideoShelfRenderer !== undefined ||
-          item.mealbarPromoRenderer !== undefined)
-      ) {
-        if (!pKept) pKept = pArr.slice(0, i);
-        trimmedItems += 1;
-      } else if (pKept) {
-        pKept.push(item);
-      }
+    const pKept = filterLazy(pArr, (item) => !hasAnyProp(item, COMMERCIAL_SHELF_KEYS));
+    if (pKept !== pArr) {
+      primaryResults.contents = pKept;
+      trimmedItems += pArr.length - pKept.length;
     }
-    if (pKept) primaryResults.contents = pKept;
   }
   const overlayRenderer = data.playerOverlays?.playerOverlayRenderer;
   if (overlayRenderer && overlayRenderer.productsInVideoOverlayRenderer !== undefined) {
@@ -163,19 +151,15 @@ export function trimWatchNextObject(data, config) {
   // 2. Commercial/shopping engagement panels (keep description, chapters, transcript, comments, chat)
   if (Array.isArray(data.engagementPanels)) {
     const panels = data.engagementPanels;
-    let kept = null;
-    for (let i = 0; i < panels.length; i++) {
-      const panel = panels[i];
-      const r = panel && panel.engagementPanelSectionListRenderer;
+    const kept = filterLazy(panels, (panel) => {
+      const r = panel?.engagementPanelSectionListRenderer;
       const id = r ? r.panelIdentifier || r.targetId || '' : '';
-      if (id && AD_PANEL_RE.test(id)) {
-        if (!kept) kept = panels.slice(0, i);
-        trimmedItems += 1;
-      } else if (kept) {
-        kept.push(panel);
-      }
+      return !(id && AD_PANEL_RE.test(id));
+    });
+    if (kept !== panels) {
+      data.engagementPanels = kept;
+      trimmedItems += panels.length - kept.length;
     }
-    if (kept) data.engagementPanels = kept;
   }
 
   // 3. Cap initial sidebar recommendations (nested itemSectionRenderer.contents and flat results)
@@ -337,13 +321,11 @@ export function restoreStagedGrid(stashedGrid, doc) {
   }
   stashedGrid.restored = true;
 
-  let insertIdx = contents.length;
-  for (let i = 0; i < contents.length; i++) {
-    if (contents[i]?.continuationItemRenderer) {
-      insertIdx = i;
-      break;
-    }
-  }
+  const findContIdx = (arr) => {
+    for (let i = 0; i < arr.length; i++) if (arr[i]?.continuationItemRenderer) return i;
+    return arr.length;
+  };
+  let insertIdx = findContIdx(contents);
 
   let gridEl = null;
   if (doc) {
@@ -368,13 +350,7 @@ export function restoreStagedGrid(stashedGrid, doc) {
 
   const gridContents = gridEl?.data?.contents;
   if (gridEl && Array.isArray(gridContents)) {
-    let gridInsertIdx = gridContents.length;
-    for (let i = 0; i < gridContents.length; i++) {
-      if (gridContents[i]?.continuationItemRenderer) {
-        gridInsertIdx = i;
-        break;
-      }
-    }
+    let gridInsertIdx = findContIdx(gridContents);
     const syncOriginal = () => {
       if (gridContents !== contents) {
         contents.splice(insertIdx, 0, ...stashedGrid.items);
@@ -434,5 +410,5 @@ export function trimBrowseOrSearchPayload(rawJsonText, config) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
 
-  return { text: JSON.stringify(data), trimmedItems };
+  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems };
 }

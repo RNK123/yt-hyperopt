@@ -1,4 +1,17 @@
-import { getYtcfgValue, hookWindowObjectProp, isGooglevideoHost } from '../dom-helpers.js';
+import {
+  clearTimer,
+  getYtcfgValue,
+  hookWindowObjectProp,
+  isChannelPath,
+  isFn,
+  isGooglevideoHost,
+  isMediaPath,
+  isObj,
+  isStr,
+  runWhenDomReady,
+  scheduleIdle,
+} from '../dom-helpers.js';
+import { extractPlayerAssetsFromWpcc } from '../ytcfg-patcher.js';
 import { restoreStagedGrid, trimInitialDataObject } from '../payload-trimmer.js';
 
 const PLAYER_BASE_JS_RE = /\/s\/player\/[^/]+\/.*base\.js/;
@@ -47,29 +60,12 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     }
   }
 
-  function isMediaPathname(p) {
-    return p === '/watch' || (typeof p === 'string' && (p.startsWith('/shorts/') || p.startsWith('/live/')));
-  }
-
   function resolvePlayerAssetUrls(hintJsUrl = null, hintCssUrl = null) {
-    const wpcc = getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS');
-    let watchCfg =
-      wpcc?.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH ||
-      wpcc?.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH ||
-      wpcc?.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_SHORTS;
-    if (!watchCfg && wpcc && typeof wpcc === 'object') {
-      const vals = Object.values(wpcc);
-      for (let i = 0; i < vals.length; i++) {
-        if (vals[i] && typeof vals[i].jsUrl === 'string') {
-          watchCfg = vals[i];
-          break;
-        }
-      }
-    }
-    const jsUrl = hintJsUrl || watchCfg?.jsUrl || getYtcfgValue(win, 'PLAYER_JS_URL') || discoveredJsUrl;
-    const cssUrl = hintCssUrl || watchCfg?.cssUrl || getYtcfgValue(win, 'PLAYER_CSS_URL') || discoveredCssUrl;
-    if (typeof jsUrl === 'string' && jsUrl) discoveredJsUrl = jsUrl;
-    if (typeof cssUrl === 'string' && cssUrl) discoveredCssUrl = cssUrl;
+    const wpccAssets = extractPlayerAssetsFromWpcc(getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS'));
+    const jsUrl = hintJsUrl || wpccAssets.jsUrl || getYtcfgValue(win, 'PLAYER_JS_URL') || discoveredJsUrl;
+    const cssUrl = hintCssUrl || wpccAssets.cssUrl || getYtcfgValue(win, 'PLAYER_CSS_URL') || discoveredCssUrl;
+    if (isStr(jsUrl) && jsUrl) discoveredJsUrl = jsUrl;
+    if (isStr(cssUrl) && cssUrl) discoveredCssUrl = cssUrl;
     return { jsUrl, cssUrl };
   }
 
@@ -85,71 +81,37 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     head.appendChild(link);
   }
 
-  function preloadPlayerScript(jsUrl, { highPriority = true } = {}) {
+  function preloadPlayerAsset(url, ext, asType, highPriority = true) {
     if (!config.enabled || !config.cdnPreconnect) return false;
     if (win.navigator?.connection?.saveData === true) return false;
     const head = doc.head || doc.documentElement;
-    if (!head || typeof doc.createElement !== 'function') return false;
-    if (!isSafePlayerAssetUrl(jsUrl, '.js') || preloadedAssets.has(jsUrl)) return false;
-    if (isAssetAlreadyLoaded(jsUrl, '.js')) {
-      preloadedAssets.add(jsUrl);
-      prefetchedAssets.add(jsUrl);
-      return false;
-    }
-    preloadedAssets.add(jsUrl);
-    prefetchedAssets.add(jsUrl);
-    injectAssetLink(head, 'preload', 'script', jsUrl, highPriority);
-    return true;
-  }
-
-  function preloadPlayerStylesheet(cssUrl, { highPriority = true } = {}) {
-    if (!config.enabled || !config.cdnPreconnect) return false;
-    if (win.navigator?.connection?.saveData === true) return false;
-    const head = doc.head || doc.documentElement;
-    if (!head || typeof doc.createElement !== 'function') return false;
-    if (!isSafePlayerAssetUrl(cssUrl, '.css') || preloadedAssets.has(cssUrl)) return false;
-    if (isAssetAlreadyLoaded(cssUrl, '.css')) {
-      preloadedAssets.add(cssUrl);
-      prefetchedAssets.add(cssUrl);
-      return false;
-    }
-    preloadedAssets.add(cssUrl);
-    prefetchedAssets.add(cssUrl);
-    injectAssetLink(head, 'preload', 'style', cssUrl, highPriority);
+    if (!head || !isFn(doc.createElement)) return false;
+    if (!isSafePlayerAssetUrl(url, ext) || preloadedAssets.has(url)) return false;
+    preloadedAssets.add(url);
+    prefetchedAssets.add(url);
+    if (isAssetAlreadyLoaded(url, ext)) return false;
+    injectAssetLink(head, 'preload', asType, url, highPriority);
     return true;
   }
 
   function onPlayerAssetsDiscovered(jsUrl, cssUrl) {
-    if (typeof jsUrl === 'string' && jsUrl) discoveredJsUrl = jsUrl;
-    if (typeof cssUrl === 'string' && cssUrl) discoveredCssUrl = cssUrl;
+    if (isStr(jsUrl) && jsUrl) discoveredJsUrl = jsUrl;
+    if (isStr(cssUrl) && cssUrl) discoveredCssUrl = cssUrl;
     if (!config.enabled || !config.cdnPreconnect) return;
     if (win.navigator?.connection?.saveData === true) return;
-    const p = win.location?.pathname;
-    if (isMediaPathname(p)) {
-      // Cold /watch, /shorts/, /live/: base.js & www-player.css URLs appear in <head> ytcfg
-      // ~700-1100ms BEFORE the tail of the streamed HTML. Preload immediately at high priority!
-      if (discoveredJsUrl) {
-        preloadPlayerScript(discoveredJsUrl, { highPriority: true });
-      }
-      if (discoveredCssUrl) {
-        preloadPlayerStylesheet(discoveredCssUrl, { highPriority: true });
-      }
+    if (isMediaPath(win.location?.pathname || '')) {
+      if (discoveredJsUrl) preloadPlayerAsset(discoveredJsUrl, '.js', 'script', true);
+      if (discoveredCssUrl) preloadPlayerAsset(discoveredCssUrl, '.css', 'style', true);
       return;
     }
-    // Non-media routes (Home, Search, Subscriptions, Channel): defer low-priority warmup
-    // while document is still loading to avoid contending with critical CSS/JS/thumbnails.
-    if (doc.readyState && doc.readyState !== 'loading') {
-      warmPlayerAssets();
-    }
+    if (doc.readyState && doc.readyState !== 'loading') warmPlayerAssets();
   }
 
   function warmPlayerAssetsForIntent() {
     if (!config.enabled || !config.cdnPreconnect) return;
     if (win.navigator?.connection?.saveData === true) return;
     const { jsUrl } = resolvePlayerAssetUrls();
-    if (jsUrl) {
-      preloadPlayerScript(jsUrl, { highPriority: true });
-    }
+    if (jsUrl) preloadPlayerAsset(jsUrl, '.js', 'script', true);
     warmPlayerAssets();
   }
 
@@ -285,23 +247,12 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   function schedulePlayerWarmup() {
     if (playerWarmupScheduled) return;
     playerWarmupScheduled = true;
-    const p = win.location?.pathname;
-    if (isMediaPathname(p)) {
-      const runEarly = () => {
+    const p = win.location?.pathname || '';
+    if (isMediaPath(p)) {
+      runWhenDomReady(ctx, () => {
         const { jsUrl } = resolvePlayerAssetUrls();
-        if (jsUrl) preloadPlayerScript(jsUrl, { highPriority: true });
-      };
-      if (doc?.readyState === 'complete' || doc?.readyState === 'interactive') {
-        runEarly();
-      } else if (typeof ctx.onDomReady === 'function') {
-        ctx.onDomReady(runEarly);
-      } else if (typeof doc?.addEventListener === 'function') {
-        doc.addEventListener('DOMContentLoaded', runEarly, { once: true, passive: true });
-      } else if (typeof win.addEventListener === 'function') {
-        win.addEventListener('load', runEarly, { once: true, passive: true });
-      } else {
-        runEarly();
-      }
+        if (jsUrl) preloadPlayerAsset(jsUrl, '.js', 'script', true);
+      });
       return;
     }
 
@@ -316,15 +267,9 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       fired = true;
       win.removeEventListener?.('yt-navigate-finish', scheduleIdleWarm, false);
       win.removeEventListener?.('load', scheduleIdleWarm, false);
-      if (typeof natives.requestIdleCallback === 'function') {
-        natives.requestIdleCallback(warmPlayerAssets, { timeout: 1500 });
-      } else if (typeof natives.setTimeout === 'function') {
-        natives.setTimeout(warmPlayerAssets, 350);
-      } else {
-        warmPlayerAssets();
-      }
+      scheduleIdle(natives, warmPlayerAssets, 1500, 350);
     };
-    if (typeof win.addEventListener === 'function') {
+    if (isFn(win.addEventListener)) {
       win.addEventListener('yt-navigate-finish', scheduleIdleWarm, { once: true, passive: true });
       win.addEventListener('load', scheduleIdleWarm, { once: true, passive: true });
     } else {
@@ -342,12 +287,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (playerResp === win.ytInitialPlayerResponse) {
       lastWarmedInitialPr = playerResp;
     }
-    if (!fromSpa) {
-      const p = win.location?.pathname;
-      if (p !== '/watch' && !(typeof p === 'string' && (p.startsWith('/shorts/') || p.startsWith('/live/')))) {
-        return;
-      }
-    }
+    if (!fromSpa && !isMediaPath(win.location?.pathname || '')) return;
     const sd = playerResp.streamingData;
     if (!sd || typeof sd !== 'object') return;
     const rawUrls = [];
@@ -398,8 +338,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   }
 
   function hookInitialPlayerResponseForWarmup() {
-    const p = win.location?.pathname || '';
-    if (p !== '/watch' && !p.startsWith('/shorts/') && !p.startsWith('/live/')) return;
+    if (!isMediaPath(win.location?.pathname || '')) return;
     if (win.ytInitialPlayerResponse !== undefined) return;
     hookWindowObjectProp(
       win,
@@ -424,10 +363,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       natives.cancelIdleCallback?.(stagedIdleId);
       stagedIdleId = null;
     }
-    if (stagedTimerId !== null) {
-      natives.clearTimeout?.(stagedTimerId);
-      stagedTimerId = null;
-    }
+    stagedTimerId = clearTimer(natives, stagedTimerId);
     if (stagedLoadHandler) {
       win.removeEventListener?.('yt-navigate-finish', stagedLoadHandler, false);
       win.removeEventListener?.('load', stagedLoadHandler, false);
@@ -449,19 +385,22 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     restoreStagedGrid(sg, doc);
   }
 
+  function attachStagedIntentListeners() {
+    if (!isFn(win.addEventListener)) return;
+    stagedListenersAttached = true;
+    for (let i = 0; i < STAGED_INTENT_EVENTS.length; i++) {
+      win.addEventListener(STAGED_INTENT_EVENTS[i], flushStagedGrid, {
+        once: true,
+        passive: true,
+        capture: true,
+      });
+    }
+  }
+
   function scheduleStagedGridRestore(stashedGrid) {
     clearStagedRestoreTriggers();
     activeStagedGrid = stashedGrid;
-    if (typeof win.addEventListener === 'function') {
-      stagedListenersAttached = true;
-      for (let i = 0; i < STAGED_INTENT_EVENTS.length; i++) {
-        win.addEventListener(STAGED_INTENT_EVENTS[i], flushStagedGrid, {
-          once: true,
-          passive: true,
-          capture: true,
-        });
-      }
-    }
+    attachStagedIntentListeners();
     const armIdle = () => {
       win.removeEventListener?.('yt-navigate-finish', armIdle, false);
       win.removeEventListener?.('load', armIdle, false);
@@ -491,10 +430,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
     const isGridRoute =
-      p === '/' ||
-      p === '/feed/subscriptions' ||
-      ((p.startsWith('/@') || p.startsWith('/channel/') || p.startsWith('/c/') || p.startsWith('/user/')) &&
-        !p.endsWith('/playlists'));
+      p === '/' || p === '/feed/subscriptions' || (isChannelPath(p) && !p.endsWith('/playlists'));
     const canScheduleRestore = Boolean(
       doc && (typeof natives.requestIdleCallback === 'function' || typeof natives.setTimeout === 'function')
     );
@@ -513,7 +449,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (res.commentsToken) {
       ctx.onInitialCommentsToken?.(res.commentsToken);
     }
-    if (!isMediaPathname(p)) {
+    if (!isMediaPath(p)) {
       preloadThumbs?.(val);
     }
   }
@@ -524,8 +460,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
 
   function warmChannelAvatarOrigin() {
     if (!config.enabled || !config.cdnPreconnect) return;
-    const p = win.location?.pathname || '';
-    if (p.startsWith('/@') || p.startsWith('/channel/') || p.startsWith('/c/') || p.startsWith('/user/')) {
+    if (isChannelPath(win.location?.pathname || '')) {
       attachPreconnect('https://yt3.googleusercontent.com', false, true);
     }
   }
@@ -549,16 +484,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (!res.stashedGrid) return false;
     clearStagedRestoreTriggers();
     activeStagedGrid = res.stashedGrid;
-    if (typeof win.addEventListener === 'function') {
-      stagedListenersAttached = true;
-      for (let i = 0; i < STAGED_INTENT_EVENTS.length; i++) {
-        win.addEventListener(STAGED_INTENT_EVENTS[i], flushStagedGrid, {
-          once: true,
-          passive: true,
-          capture: true,
-        });
-      }
-    }
+    attachStagedIntentListeners();
     if (typeof natives.setTimeout === 'function') {
       stagedTimerId = natives.setTimeout(flushStagedGrid, 2500);
     }

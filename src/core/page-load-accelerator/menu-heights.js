@@ -1,4 +1,4 @@
-import { getYtcfgValue, whenDocRootReady } from '../dom-helpers.js';
+import { clearTimer, getYtcfgValue, isFn, isObj, readJsonStorage, whenDocRootReady, writeJsonStorage } from '../dom-helpers.js';
 import { trimAccountMenuPayload, trimGuidePayload } from '../payload-trimmer.js';
 
 const MENU_HEIGHT_STORAGE_KEY = 'ytho_menu_h_v1';
@@ -98,15 +98,8 @@ export function createMenuHeightManager(ctx) {
   }
 
   function readLocalMenuHeightMap() {
-    if (!win.localStorage) return null;
-    try {
-      const raw = win.localStorage.getItem(MENU_HEIGHT_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
-    } catch {
-      return null;
-    }
+    const parsed = readJsonStorage(win.localStorage, MENU_HEIGHT_STORAGE_KEY);
+    return isObj(parsed) ? parsed : null;
   }
 
   function persistMenuHeight(styleKey, heightPx) {
@@ -114,21 +107,13 @@ export function createMenuHeightManager(ctx) {
     if (!h || !MENU_STYLE_VARS[styleKey]) return;
     const sKey = getMenuHeightSessionKey(styleKey);
     if (sKey && win.sessionStorage) {
-      try {
-        win.sessionStorage.setItem(sKey, String(h));
-      } catch {
-        // Ignore quota / disabled sessionStorage
-      }
+      try { win.sessionStorage.setItem(sKey, String(h)); } catch {}
     }
     if (win.localStorage) {
-      try {
-        const map = readLocalMenuHeightMap() || {};
-        if (map[styleKey] !== h) {
-          map[styleKey] = h;
-          win.localStorage.setItem(MENU_HEIGHT_STORAGE_KEY, JSON.stringify(map));
-        }
-      } catch {
-        // Ignore quota / disabled localStorage
+      const map = readLocalMenuHeightMap() || {};
+      if (map[styleKey] !== h) {
+        map[styleKey] = h;
+        writeJsonStorage(win.localStorage, MENU_HEIGHT_STORAGE_KEY, map);
       }
     }
   }
@@ -166,19 +151,20 @@ export function createMenuHeightManager(ctx) {
     if (!expectedAttr || typeof doc?.querySelector !== 'function') return;
     const menu = doc.querySelector(`ytd-multi-page-menu-renderer[menu-style="${expectedAttr}"]`);
     if (!menu) return;
-    if (menu.covered || menu.data?.showLoadingSpinner) {
-      if (attempt === 0 && typeof natives.setTimeout === 'function') {
-        menuMeasureTimer = natives.setTimeout(() => measureRenderedAccountMenu(styleKey, 1), 220);
-      }
-      return;
-    }
     const spinner = menu.querySelector?.('#spinner');
     const submenu = menu.querySelector?.('#submenu');
     const container = menu.querySelector?.('#container');
-    if ((spinner && !spinner.hidden) || (submenu && !submenu.hidden) || (container && container.hidden)) {
-      if (spinner && !spinner.hidden && attempt === 0 && typeof natives.setTimeout === 'function') {
+    const retryIfFirst = () => {
+      if (attempt === 0 && isFn(natives.setTimeout)) {
         menuMeasureTimer = natives.setTimeout(() => measureRenderedAccountMenu(styleKey, 1), 220);
       }
+    };
+    if (menu.covered || menu.data?.showLoadingSpinner) {
+      retryIfFirst();
+      return;
+    }
+    if ((spinner && !spinner.hidden) || (submenu && !submenu.hidden) || (container && container.hidden)) {
+      if (spinner && !spinner.hidden) retryIfFirst();
       return;
     }
     const header = menu.querySelector?.('#header');
@@ -196,11 +182,8 @@ export function createMenuHeightManager(ctx) {
 
   function scheduleMenuHeightMeasure(styleKey) {
     if (!config.enabled || !config.cleanMenus || !MENU_STYLE_ATTRS[styleKey]) return;
-    if (typeof doc?.querySelector !== 'function' || typeof natives.setTimeout !== 'function') return;
-    if (menuMeasureTimer !== null) {
-      natives.clearTimeout?.(menuMeasureTimer);
-      menuMeasureTimer = null;
-    }
+    if (!isFn(doc?.querySelector) || !isFn(natives.setTimeout)) return;
+    menuMeasureTimer = clearTimer(natives, menuMeasureTimer);
     menuMeasureTimer = natives.setTimeout(() => measureRenderedAccountMenu(styleKey, 0), 80);
   }
 
