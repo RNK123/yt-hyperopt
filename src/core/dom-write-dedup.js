@@ -41,7 +41,7 @@ export function installDomWriteDedup(ctx) {
           }
           callCount += 1;
 
-          if (callCount >= 20) {
+          if (callCount >= 12) {
             dampenedUntil = now + 1500;
           }
 

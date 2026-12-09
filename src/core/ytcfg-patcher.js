@@ -196,6 +196,20 @@ const SHARED_TELEMETRY_FLAGS = {
   web_disable_gel_stp_ecatcher_killswitch: true,
   report_client_error_with_app_crash_ks: true,
   html5_web_po_disable_remote_logging: true,
+  csi_on_gel: false,
+  enable_gel_log_commands: false,
+  enable_web_tiered_gel: false,
+  networkless_logging: false,
+  web_logging_max_batch: 500,
+  embeds_web_enable_fullscreen_conversion_ve_logging: false,
+  web_attention_logging_export_to_gel: false,
+  web_attention_logging_scroll_throttle: 60000,
+  web_enable_wiz_next_hover_logging: false,
+  web_tracing_export_to_csi: false,
+  web_tracing_max_spans_per_trace: 0,
+  web_max_tracing_events: 0,
+  ytcsi_debug_max_size: 0,
+  log_window_onerror_fraction: 0,
 };
 
 export function extractPlayerAssetsFromWpcc(wpcc) {
@@ -241,6 +255,12 @@ export function installYtcfgPatcher(ctx) {
       kevlar_passive_event_listeners: true,
       web_concurrent_inline_playback_max_players: config.maxInlinePreviewPlayers ?? 1,
       web_attributed_string_unmonitor_visibility_on_unmount: true,
+      kevlar_disable_background_prefetch: true,
+      web_cancel_hover_tracking_job_on_detach: true,
+      live_chat_fix_remove_items_by_author_leak: true,
+      live_chat_fix_remove_items_by_author_ticker_leak: true,
+      live_chat_prune_all_participants_char_map: true,
+      live_chat_web_use_emoji_manager_singleton: true,
     };
 
     if (config.instantWatchPaint || config.warpHydrationBoost) {
@@ -309,6 +329,8 @@ export function installYtcfgPatcher(ctx) {
         cinematic_watch_effect_letterbox_opacity: 0,
         cinematic_watch_fade_out_duration: 0,
         cinematic_watch_transition_frame_rate: 0,
+        web_watch_cinematics_preferred_reduced_motion_default_disabled: true,
+        mweb_fix_cinematic_fullscreen_leak: true,
       });
     }
 
@@ -324,6 +346,9 @@ export function installYtcfgPatcher(ctx) {
         web_subscribe_button_animation: false,
         web_enable_sparkle_like_animation: false,
         web_animated_like: false,
+        enable_web_ketchup_hero_animation: false,
+        disable_ask_youtube_button_animation: true,
+        web_enable_animated_like_icon_rive_runtime_variant: 'disabled',
       });
     }
 
@@ -340,7 +365,6 @@ export function installYtcfgPatcher(ctx) {
 
     if (config.silenceTelemetry) {
       Object.assign(flags, SHARED_TELEMETRY_FLAGS, {
-        web_logging_max_batch: 500,
         web_csi_gel_logging_enabled: false,
         kevlar_gel_error_routing: false,
         enable_sli_logging: false,
@@ -349,18 +373,13 @@ export function installYtcfgPatcher(ctx) {
         web_enable_tracing: false,
         embeds_tracing_ks: true,
         web_tracing_sample_rate: 0,
-        web_tracing_export_to_csi: false,
         web_tracing_session_replay: 0,
         web_session_replay_sample_rate: 0,
         session_replay_compute_metrics_killswitch: true,
         web_csi_disable_alt_time_performance_mark: true,
         web_log_browse_ticks_ks: true,
         web_log_search_ticks_ks: true,
-        web_enable_wiz_next_hover_logging: false,
-        web_attention_logging_scroll_throttle: 60000,
         gel_min_batch_size: 100,
-        embeds_web_enable_fullscreen_conversion_ve_logging: false,
-        web_attention_logging_export_to_gel: false,
         kevlar_network_sli_killswitch: true,
         kevlar_multi_page_menu_sub_page_loggin_killswitch: true,
         kevlar_log_offline_current_network_type_ks: true,
@@ -372,21 +391,23 @@ export function installYtcfgPatcher(ctx) {
         c3_enable_button_impression_logging: false,
         web_watch_metadata_visibility_logging: false,
         webfe_reporting_telemetry_module_enabled: false,
-        log_window_onerror_fraction: 0,
         polymer_report_client_url_requested_rate: 0,
         polymer_report_missing_web_navigation_endpoint_rate: 0,
         web_scroll_event_dropped_frames_logging: false,
         web_flexible_menu_logging_rate_limit: 0,
-        web_tracing_max_spans_per_trace: 0,
         web_tracing_max_spans_per_page: 0,
-        ytcsi_debug_max_size: 0,
         enable_network_request_logging_on_game_events: false,
         web_enable_ad_signals_in_it_context: false,
+        pdg_enable_flow_logging_for_super_chat: false,
+        pdg_enable_flow_logging_for_super_stickers: false,
+        mweb_fp_enable_shorts_swipe_logging: false,
+        enable_logging_first_user_action_after_game_ready: false,
       });
     }
 
     if (config.reduceBlurFilters) {
       flags.web_frosted_glass = false;
+      flags.web_frosted_glass_disable_watch = true;
     }
 
     cachedFlags = flags;
@@ -434,6 +455,10 @@ export function installYtcfgPatcher(ctx) {
     addStrFlags({
       html5_vod_stop_request_when_buffer_to_end: true,
       html5_shorts_stop_request_when_buffer_to_end: true,
+      html5_allow_software_decoded_sdr_av1_for_live: false,
+      html5_filter_software_decoded_av1_for_live: true,
+      html5_allow_multiview_tile_preload: false,
+      html5_allow_preloading_with_idle_only_network_for_sabr: false,
     });
     if (config.instantWatchPaint || config.warpHydrationBoost) {
       addStrFlags({
@@ -501,6 +526,18 @@ export function installYtcfgPatcher(ctx) {
         html5_log_rebuffer_events: 0,
         html5_log_audio_abr: false,
         web_player_gvi_wexit_adunit: false,
+        html5_transfer_processing_logs_interval: 600000,
+        html5_log_trigger_events_with_debug_data: false,
+        html5_enable_sps_rebuffer_logs: false,
+        html5_player_autonav_logging: false,
+        html5_send_serialized_one_time_qoe_context_data: false,
+        html5_ssdai_log_missing_ad_config_reason: false,
+        log_heartbeat_with_lifecycles: false,
+        log_ssdai_decoration_failure_if_missing_ad_break_status: false,
+        web_player_log_click_before_generating_ve_conversion_params: false,
+        html5_enable_dai_context_data_vss_logging_for_lifa_ll_ul: false,
+        html5_enable_dai_context_data_vss_logging_for_lifa_nl: false,
+        disable_pacf_logging_for_memory_limited_tv: true,
       });
     }
     cachedPlayerMap = map;

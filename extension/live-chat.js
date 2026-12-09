@@ -60,12 +60,23 @@
     }
   }
 
+  function syncHiddenAttr() {
+    const root = document.documentElement;
+    if (!root) return;
+    if (enabled && document.hidden) {
+      root.setAttribute?.('data-ytho-hidden', '1');
+    } else {
+      root.removeAttribute?.('data-ytho-hidden');
+    }
+  }
+
   function applyConfig(raw) {
     const cfg = raw && typeof raw === 'object' ? raw : {};
     enabled = cfg.enabled !== false;
     pruneEnabled = cfg.pruneLiveChat !== false;
     maxMessages = clampMax(cfg.maxLiveChatMessages);
     syncCssAttributes(cfg);
+    syncHiddenAttr();
 
     if (!enabled || !pruneEnabled) {
       stopWatching();
@@ -197,9 +208,23 @@
       if (Array.isArray(mutations)) {
         let added = false;
         for (let i = 0; i < mutations.length; i++) {
-          if (mutations[i]?.addedNodes?.length > 0) {
+          const addedNodes = mutations[i]?.addedNodes;
+          if (addedNodes?.length > 0) {
             added = true;
-            break;
+            for (let j = 0; j < addedNodes.length; j++) {
+              const node = addedNodes[j];
+              if (!node || node.nodeType !== 1) continue;
+              if (node.tagName === 'IMG') {
+                if (!node.decoding || node.decoding === 'auto') node.decoding = 'async';
+                if (!node.loading || node.loading === 'auto') node.loading = 'lazy';
+              } else if (typeof node.querySelectorAll === 'function') {
+                const imgs = node.querySelectorAll('img');
+                for (let k = 0; k < imgs.length; k++) {
+                  if (!imgs[k].decoding || imgs[k].decoding === 'auto') imgs[k].decoding = 'async';
+                  if (!imgs[k].loading || imgs[k].loading === 'auto') imgs[k].loading = 'lazy';
+                }
+              }
+            }
           }
         }
         if (!added) return;
@@ -266,6 +291,7 @@
   document.addEventListener(
     'visibilitychange',
     () => {
+      syncHiddenAttr();
       if (!enabled || !pruneEnabled) return;
       if (document.hidden) {
         stopPeriodicFallback();

@@ -13,7 +13,7 @@ import {
   tapResponseClone,
 } from './body-utils.js';
 
-const SHORTS_CACHE_MAX_ENTRIES = 12;
+const SHORTS_CACHE_MAX_ENTRIES = 6;
 const SHORTS_CACHE_TTL_MS = 90_000;
 const SHORTS_MAX_TRACKED_IDS = 128;
 const SHORTS_SEQ_QUEUE_CAP = 12;

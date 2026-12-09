@@ -14,6 +14,7 @@ const SHORTS_CINEMATIC_METHODS = [
 ];
 
 const THUMB_IMAGE_METHODS = [
+  'render',
   'connectedCallback',
   'attached',
   'onDataChanged',
@@ -157,27 +158,27 @@ export function installPolymerOptimizer(ctx) {
       img[prop] = val;
       img.setAttribute?.(attr, val);
     };
-    if (!img.complete && (!img.decoding || img.decoding === 'auto')) {
+    if (!img.decoding || img.decoding === 'auto') {
       setImgAttr('decoding', 'decoding', 'async');
     }
 
     if (ctxKind === 1) {
       const idx = secondaryThumbCount++;
+      if (idx >= 6 && (!img.loading || img.loading === 'auto')) {
+        setImgAttr('loading', 'loading', 'lazy');
+      }
       if (!img.complete) {
         setImgAttr('fetchPriority', 'fetchpriority', 'low');
-        if (idx >= 6 && (!img.loading || img.loading === 'auto')) {
-          setImgAttr('loading', 'loading', 'lazy');
-        }
       }
     } else {
       const idx = feedThumbCount++;
       const isMediaRoute = isMediaPath(win.location?.pathname || '');
+      if (idx >= 8 && (!img.loading || img.loading === 'auto')) {
+        setImgAttr('loading', 'loading', 'lazy');
+      }
       if (idx < 4 && !isMediaRoute) {
         setImgAttr('fetchPriority', 'fetchpriority', 'high');
       } else if (idx >= 8 && !img.complete) {
-        if (!img.loading || img.loading === 'auto') {
-          setImgAttr('loading', 'loading', 'lazy');
-        }
         setImgAttr('fetchPriority', 'fetchpriority', 'low');
       }
     }
@@ -272,7 +273,18 @@ export function installPolymerOptimizer(ctx) {
       return false;
     }
     while (el && el !== boundary) {
-      if (el.tagName === 'YTD-SHORTS-CAROUSEL') return false;
+      const tag = el.tagName;
+      if (tag === 'YTD-SHORTS-CAROUSEL') return false;
+      if (
+        tag === 'YTD-REEL-VIDEO-RENDERER' ||
+        tag === 'YTD-REEL-VIDEO-RENDERER-COW' ||
+        tag === 'YTD-SHORTS' ||
+        tag === 'YTD-APP' ||
+        tag === 'YTD-PAGE-MANAGER'
+      ) {
+        el = el.parentElement;
+        continue;
+      }
       if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {
         const oy = win.getComputedStyle?.(el)?.overflowY;
         if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true;
@@ -507,6 +519,7 @@ export function installPolymerOptimizer(ctx) {
   pendingTags['yt-image'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
   pendingTags['yt-thumbnail-view-model'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
   let pendingCount = 6;
+  const extraImageTags = new Set(['yt-img-shadow', 'yt-avatar-shape', 'yt-decorated-avatar-view-model']);
 
   const ce = win.customElements;
   if (isFn(ce.get)) {
@@ -518,6 +531,13 @@ export function installPolymerOptimizer(ctx) {
         pendingTags[tag](existing);
         delete pendingTags[tag];
         pendingCount -= 1;
+      }
+    }
+    for (const tag of extraImageTags) {
+      const existing = ce.get(tag);
+      if (existing) {
+        patchPolymerTarget(existing, applyImageMethods);
+        extraImageTags.delete(tag);
       }
     }
     if (doc?.readyState !== 'loading' && win.location?.pathname?.startsWith('/shorts/')) {
@@ -556,6 +576,9 @@ export function installPolymerOptimizer(ctx) {
             // Ignore read-only define property
           }
         }
+      } else if (extraImageTags.has(name)) {
+        patchPolymerTarget(ctor, applyImageMethods);
+        extraImageTags.delete(name);
       }
       return options !== undefined ? nativeDefine(name, ctor, options) : nativeDefine(name, ctor);
     }

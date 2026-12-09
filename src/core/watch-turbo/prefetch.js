@@ -104,7 +104,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
           commentsToken = extractCommentsContinuation(rawText);
         }
         const rec = makeTextRecord(res, bodyText, 90_000, { commentsToken });
-        setBounded(rt.nextC, key, rec, 6);
+        setBounded(rt.nextC, key, rec, 4);
         stats.watchNextPrefetched += 1;
         triggerEagerNext(rec);
         return rec;
@@ -745,7 +745,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         const bodyText = ctx.hasJsonParseHook ? rawText : trimBrowseOrSearchAndCount(rawText);
         const rec = makeTextRecord(res, bodyText, effectiveTtl);
         if (!entry.claimed) {
-          setBounded(rt.brC, key, rec, 4);
+          setBounded(rt.brC, key, rec, 3);
           if (key === 'FEwhat_to_watch') {
             rt.homeRec = rec;
             rt.homeWarmedAt = Date.now();
@@ -794,7 +794,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         }
         const bodyText = ctx.hasJsonParseHook ? rawText : trimBrowseOrSearchAndCount(rawText);
         const rec = makeTextRecord(res, bodyText, 8_000);
-        setBounded(rt.srC, sKey, rec, 4);
+        setBounded(rt.srC, sKey, rec, 2);
         stats.browsePrefetched += 1;
         return rec;
       })

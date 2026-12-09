@@ -316,6 +316,7 @@ export function installTimerScheduler(ctx) {
   };
 
   function rebalanceIntervals() {
+    if (intervals.size === 0 && masterTickerId === null) return;
     const now = monoNow(win);
     let hasBucketed = false;
     for (const entry of intervals.values()) {

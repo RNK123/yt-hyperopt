@@ -240,7 +240,7 @@ export function installTelemetryCollector(ctx) {
       if (Number.isFinite(cached) && cached > 0) {
         domNodes = cached;
       } else {
-        const list = doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*');
+        const list = doc.getElementsByTagName?.('*') || doc.querySelectorAll?.('*');
         if (list && Number.isFinite(list.length)) {
           domNodes = list.length;
         }

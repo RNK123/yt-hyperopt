@@ -72,11 +72,27 @@ export function installMediaOptimizer(ctx) {
   );
 
   let autoBlockAv1 = false;
+  let hwAv1Cached = false;
+  const uaSig = String(win.navigator?.userAgent || '').slice(0, 80);
   try {
-    if (win.sessionStorage?.getItem?.('ytho:hw_av1_v1') === 'sw_only') {
-      autoBlockAv1 = true;
+    const rawLs = win.localStorage?.getItem?.('ytho:hw_av1_v2');
+    if (rawLs) {
+      const parsed = JSON.parse(rawLs);
+      if (parsed && parsed.ua === uaSig && Date.now() - (parsed.ts || 0) < 7 * 86_400_000) {
+        hwAv1Cached = true;
+        if (parsed.status === 'sw_only') autoBlockAv1 = true;
+      }
     }
   } catch {}
+  if (!hwAv1Cached) {
+    try {
+      const rawSs = win.sessionStorage?.getItem?.('ytho:hw_av1_v1');
+      if (rawSs != null) {
+        hwAv1Cached = true;
+        if (rawSs === 'sw_only') autoBlockAv1 = true;
+      }
+    } catch {}
+  }
 
   function isCodecAllowed(mime) {
     if (!config.enabled || !isStr(mime)) return true;
@@ -101,26 +117,29 @@ export function installMediaOptimizer(ctx) {
     const mc = win.navigator?.mediaCapabilities;
     if (mc && isFn(mc.decodingInfo)) {
       const nativeDecodingInfo = mc.decodingInfo.bind(mc);
-      if (config.codecPolicy === 'auto' && !autoBlockAv1) {
+      if (config.codecPolicy === 'auto' && !autoBlockAv1 && !hwAv1Cached) {
         try {
-          if (win.sessionStorage?.getItem?.('ytho:hw_av1_v1') == null) {
-            Promise.all([
-              nativeDecodingInfo({
-                type: 'media-source',
-                video: { contentType: 'video/mp4; codecs="av01.0.08M.08"', width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
-              }).catch(() => null),
-              nativeDecodingInfo({
-                type: 'media-source',
-                video: { contentType: 'video/webm; codecs="vp09.00.41.08"', width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
-              }).catch(() => null),
-            ]).then(([av1, vp9]) => {
-              const swOnly = Boolean(av1 && av1.powerEfficient === false && vp9 && vp9.supported && vp9.powerEfficient);
-              if (swOnly) autoBlockAv1 = true;
-              try {
-                win.sessionStorage?.setItem?.('ytho:hw_av1_v1', swOnly ? 'sw_only' : 'hw');
-              } catch {}
-            });
-          }
+          Promise.all([
+            nativeDecodingInfo({
+              type: 'media-source',
+              video: { contentType: 'video/mp4; codecs="av01.0.08M.08"', width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
+            }).catch(() => null),
+            nativeDecodingInfo({
+              type: 'media-source',
+              video: { contentType: 'video/webm; codecs="vp09.00.41.08"', width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
+            }).catch(() => null),
+          ]).then(([av1, vp9]) => {
+            const swOnly = Boolean(av1 && av1.powerEfficient === false && vp9 && vp9.supported && vp9.powerEfficient);
+            if (swOnly) autoBlockAv1 = true;
+            hwAv1Cached = true;
+            const status = swOnly ? 'sw_only' : 'hw';
+            try {
+              win.localStorage?.setItem?.('ytho:hw_av1_v2', JSON.stringify({ status, ua: uaSig, ts: Date.now() }));
+            } catch {}
+            try {
+              win.sessionStorage?.setItem?.('ytho:hw_av1_v1', status);
+            } catch {}
+          });
         } catch {}
       }
       mc.decodingInfo = function hyperDecodingInfo(mediaCfg) {

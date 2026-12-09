@@ -31,7 +31,7 @@ export function createHistoryCache(ctx, rt) {
 
   function recordHistoryTextEntry(histKey, rec) {
     if (!histKey || !isStr(rec?.bodyText) || !config.enabled || !config.warpBrowsePrefetch) return;
-    if (rec.bodyText.length === 0 || rec.bodyText.length > 2_097_152) return;
+    if (rec.bodyText.length === 0 || rec.bodyText.length > 1_572_864) return;
     const ct = rec.contentType || 'application/json';
     if (!isJsonContentType(ct)) return;
     storeHistory(histKey, {
@@ -48,7 +48,7 @@ export function createHistoryCache(ctx, rt) {
     const ct = res.headers?.get?.('Content-Type') || 'application/json';
     if (!isJsonContentType(ct)) return;
     const cl = Number(res.headers?.get?.('Content-Length'));
-    if (Number.isFinite(cl) && cl > 2_097_152) return;
+    if (Number.isFinite(cl) && cl > 1_572_864) return;
     const startGen = rt.bGen;
     let cloned;
     try {
@@ -60,7 +60,7 @@ export function createHistoryCache(ctx, rt) {
       .arrayBuffer()
       .then((buf) => {
         if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) return;
-        if (!buf || buf.byteLength === 0 || buf.byteLength > 2_097_152) return;
+        if (!buf || buf.byteLength === 0 || buf.byteLength > 1_572_864) return;
         storeHistory(histKey, {
           bytes: new Uint8Array(buf),
           status: 200,

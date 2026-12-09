@@ -6,9 +6,9 @@ const PRESERVE_PATH_RE =
 const JSON_200_PATH_RE = /\/youtubei\/v1\/(?:log_event|log_interaction|pcs\/activeview|error_204)/;
 
 const EMPTY_204_PATH_RE =
-  /\/(?:api\/stats\/(?:qoe|atr|delayplay|ads)|ptracking|pagead\/(?:interaction|adview|paralleladview|viewthroughconversion|conversion|gen_204|1p-user-list\/|lvz)|pcs\/activeview|(?:csi|error|generate)_204)/;
+  /\/(?:api\/stats\/(?:qoe|atr|delayplay|ads)|ptracking|get_midroll_info|pagead\/(?:interaction|adview|paralleladview|viewthroughconversion|conversion|gen_204|1p-user-list\/|lvz|ad_status)|pcs\/activeview|(?:csi|error|generate)_204)/;
 
-const TELEMETRY_HINT_RE = /log_event|log_interaction|play\.google\.com\/log|stats\/|ptracking|activeview|pagead\/|_204/;
+const TELEMETRY_HINT_RE = /log_event|log_interaction|play\.google\.com\/log|stats\/|ptracking|get_midroll_info|activeview|pagead\/|_204/;
 
 function isMediaCdnHost(hostname) {
   return isGooglevideoHost(hostname) || hostname.endsWith('.c.youtube.com');

@@ -150,6 +150,7 @@ function splitWatchBuildStreamResponse(
     start(ctrl) {
       try {
         ctrl.enqueue(splitWatchBuildChunk1(encoder, playerText));
+        playerText = null;
       } catch (err) {
         detachAbort();
         ctrl.error(err);
@@ -406,9 +407,10 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
           const c2 = splitWatchBuildChunk2(encoder, nRes);
           const totalLen = c1.byteLength + c2.byteLength;
           if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
+            const c1Len = c1.byteLength;
             const bytes = new Uint8Array(totalLen);
             bytes.set(c1, 0);
-            bytes.set(c2, c1.byteLength);
+            bytes.set(c2, c1Len);
             const rec = makeGetWatchRecord(
               bytes,
               'OK',
@@ -417,8 +419,10 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
               splitState.gvOrigins,
               shieldPatched
             );
-            rec.chunk1Bytes = c1;
-            rec.chunk2Bytes = c2;
+            rec.chunk1Bytes = bytes.subarray(0, c1Len);
+            rec.chunk2Bytes = bytes.subarray(c1Len);
+            splitState.playerText = null;
+            splitState.nextText = null;
             splitState.rec = rec;
             splitState.done = true;
             storeBoundedGetWatch(rt.gwC, key, rec);
@@ -476,7 +480,11 @@ export function claimSplitWatch(
       gvOrigins: st.gvOrigins,
     });
   };
-  if (st.playerText) return Promise.resolve(serveSplit(st.playerText));
+  if (st.playerText) {
+    const pText = st.playerText;
+    st.playerText = null;
+    return Promise.resolve(serveSplit(pText));
+  }
   return st.playerPromise.then((pText) => {
     if (!pText || reqSignal?.aborted || st.failed || st.cancelled) {
       st.cancelled = true;

@@ -266,14 +266,31 @@ export function createShieldDomRecovery(ctx, env) {
     }
   }
 
-  function isToastRelevantMutation(m) {
-    if (m.addedNodes?.length > 0) return true;
-    const t = m.target;
-    if (!t) return false;
-    const tag = String(t.tagName || '').toLowerCase();
+  function isToastNode(n) {
+    if (!n) return false;
+    if (n.id === 'toast') return true;
+    const tag = isStr(n.tagName) ? n.tagName.toLowerCase() : '';
     if (tag.includes('snackbar') || tag.includes('toast') || tag.includes('notification')) return true;
-    const cls = isStr(t.className) ? t.className : '';
-    return cls.includes('Snackbar') || cls.includes('snackbar') || cls.includes('toast');
+    const cls = isStr(n.className) ? n.className : '';
+    return cls.includes('Snackbar') || cls.includes('snackbar') || cls.includes('toast') || cls.includes('notification');
+  }
+
+  function isToastRelevantMutation(m, host) {
+    if (isToastNode(m.target)) return true;
+    const added = m.addedNodes;
+    if (!added || added.length === 0) return false;
+    const isDirectHostInsert = m.target === host;
+    for (let i = 0; i < added.length; i++) {
+      const n = added[i];
+      if (isToastNode(n)) return true;
+      if (isDirectHostInsert) {
+        if (!n || (!isStr(n.tagName) && !isStr(n.className))) return true;
+        if (n.querySelector?.('.snackbarViewModelTitle, yt-formatted-string#text.yt-notification-action-renderer')) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
   function observeToastContainer(host, prevObs, setObs) {
@@ -281,7 +298,7 @@ export function createShieldDomRecovery(ctx, env) {
     let scanQueued = false;
     const obs = new win.MutationObserver((mutations) => {
       if (!env.isActive() || scanQueued) return;
-      if (Array.isArray(mutations) && mutations.length > 0 && !mutations.some(isToastRelevantMutation)) return;
+      if (Array.isArray(mutations) && mutations.length > 0 && !mutations.some((m) => isToastRelevantMutation(m, host))) return;
       scanQueued = true;
       const run = () => {
         scanQueued = false;

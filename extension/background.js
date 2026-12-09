@@ -392,18 +392,24 @@ try {
 
   if (ext?.tabs?.onRemoved?.addListener) {
     ext.tabs.onRemoved.addListener((tabId) => {
-      onAutoDiscardTabEvent(tabId, () => {
-        for (const [winKey, activeId] of activeTabByWindow.entries()) {
-          if (activeId === tabId) activeTabByWindow.delete(winKey);
-        }
-        return loadTabActivity().then((map) => {
+      if (typeof tabId !== 'number') return;
+      for (const [winKey, activeId] of activeTabByWindow.entries()) {
+        if (activeId === tabId) activeTabByWindow.delete(winKey);
+      }
+      let removedFromCache = false;
+      if (tabActivityCache && Object.hasOwn(tabActivityCache, String(tabId))) {
+        delete tabActivityCache[String(tabId)];
+        removedFromCache = true;
+      }
+      onAutoDiscardTabEvent(tabId, () =>
+        loadTabActivity().then((map) => {
           if (Object.hasOwn(map, String(tabId))) {
             delete map[String(tabId)];
             return persistTabActivity(map);
           }
-          return undefined;
-        });
-      });
+          return removedFromCache ? persistTabActivity(map) : undefined;
+        })
+      );
     });
   }
 

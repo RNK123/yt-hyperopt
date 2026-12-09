@@ -274,7 +274,7 @@ export function bootHyperOpt(win = globalThis) {
       const usedHeap = win.performance?.memory?.usedJSHeapSize;
       return {
         ...stats,
-        domNodes: doc ? (doc.querySelectorAll?.('*').length ?? doc.getElementsByTagName?.('*').length ?? 0) : 0,
+        domNodes: doc ? (doc.getElementsByTagName?.('*')?.length ?? doc.querySelectorAll?.('*')?.length ?? 0) : 0,
         jsHeapMB: usedHeap ? Math.round(usedHeap / 1048576) : null,
         isTopFrame: !isSubFrame,
         playerShieldMode: playerShieldHandle?.getMode?.() || null,
