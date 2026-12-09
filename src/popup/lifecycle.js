@@ -97,8 +97,45 @@ function handleToggleChange(key, checked) {
   updateConfig({ [key]: Boolean(checked) });
 }
 
+function cancelScheduledAdvancedBuild() {
+  if (advancedBuildHandle === null) return;
+  if (advancedBuildMode === 'idle' && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(advancedBuildHandle);
+  } else if (advancedBuildMode === 'raf' && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(advancedBuildHandle);
+  }
+  advancedBuildHandle = null;
+  advancedBuildMode = null;
+}
+
+function scheduleAdvancedGroupsBuild() {
+  if (advancedGroupsBuilt || advancedBuildHandle !== null) return;
+  if (typeof requestIdleCallback === 'function') {
+    advancedBuildMode = 'idle';
+    advancedBuildHandle = requestIdleCallback(() => {
+      advancedBuildHandle = null;
+      advancedBuildMode = null;
+      ensureAdvancedGroupsBuilt();
+    });
+  } else if (typeof requestAnimationFrame === 'function') {
+    advancedBuildMode = 'raf';
+    advancedBuildHandle = requestAnimationFrame(() => {
+      advancedBuildHandle = null;
+      advancedBuildMode = null;
+      ensureAdvancedGroupsBuilt();
+    });
+  } else {
+    ensureAdvancedGroupsBuilt();
+  }
+}
+
 function selectTab(targetTab, shouldFocus) {
   const isEssential = targetTab !== 'advanced';
+
+  if (!isEssential) {
+    cancelScheduledAdvancedBuild();
+    ensureAdvancedGroupsBuilt();
+  }
 
   setAttr(tabEssential, 'aria-selected', isEssential ? 'true' : 'false');
   setAttr(tabEssential, 'tabindex', isEssential ? '0' : '-1');
@@ -212,6 +249,7 @@ function handleStorageChanged(changes, areaName) {
 }
 
 function cleanupLifecycle() {
+  cancelScheduledAdvancedBuild();
   stopLiveStatsPolling();
   if (sbHintTimer !== null) {
     clearTimeout(sbHintTimer);
@@ -258,10 +296,9 @@ async function queryActiveTab() {
   }
 }
 
-// Build dynamic controls and bind interactions
+// Build dynamic controls and bind interactions (Advanced tab DOM is built lazily)
 buildEssentialList();
 buildSponsorBlockCategories();
-buildAdvancedGroups();
 bindTabs();
 
 if (toggleEnabled) {
@@ -395,6 +432,7 @@ async function init() {
     const stored = await storedPromise;
     applyConfigToControls(stored, true);
   }
+  scheduleAdvancedGroupsBuild();
 }
 
 init();

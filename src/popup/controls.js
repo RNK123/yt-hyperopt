@@ -40,6 +40,9 @@ let sbCatCountEl = null;
 let sbCategoriesOpen = false;
 let autoDiscardDelayRow = null;
 let autoDiscardMinSelect = null;
+let advancedGroupsBuilt = false;
+let advancedBuildHandle = null;
+let advancedBuildMode = null;
 
 let activeTabId = null;
 let hasLiveSnapshot = false;
@@ -362,6 +365,20 @@ function buildAdvancedGroups() {
     groupMeta.push(group);
     return details;
   });
+}
+
+function ensureAdvancedGroupsBuilt() {
+  if (advancedGroupsBuilt) return;
+  advancedGroupsBuilt = true;
+  buildAdvancedGroups();
+  for (const group of groupMeta) {
+    for (const key of group.keys) {
+      const cb = checkboxes.get(key);
+      if (cb) cb.checked = Boolean(currentConfig[key]);
+    }
+  }
+  updateGroupCounts();
+  updateAutoDiscardDelayUI();
 }
 
 function updateGroupCount(group) {
