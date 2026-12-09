@@ -219,10 +219,10 @@
                 if (!node.loading || node.loading === 'auto') node.loading = 'lazy';
               } else {
                 const imgs =
-                  typeof node.getElementsByTagName === 'function'
-                    ? node.getElementsByTagName('img')
-                    : typeof node.querySelectorAll === 'function'
-                      ? node.querySelectorAll('img')
+                  typeof node.querySelectorAll === 'function'
+                    ? node.querySelectorAll('img')
+                    : typeof node.getElementsByTagName === 'function'
+                      ? node.getElementsByTagName('img')
                       : null;
                 if (imgs) {
                   for (let k = 0; k < imgs.length; k++) {

@@ -33,6 +33,8 @@ const SHORTS_WHEEL_PIXEL_THRESHOLD = 40;
 const SHORTS_WHEEL_ACCUM_RESET_MS = 150;
 const SHORTS_SNAP_EPSILON_PX = 4;
 
+const SHORTS_SCROLLABLE_CACHE_MS = 200;
+
 export function installPolymerOptimizer(ctx) {
   const { win, doc, config, stats } = ctx;
 
@@ -44,6 +46,7 @@ export function installPolymerOptimizer(ctx) {
   let feedThumbCount = 0;
   let secondaryThumbCount = 0;
   let fsTransitionUntil = 0;
+  let shortsNavGen = 0;
 
   const markFsTransition = (ms) => {
     const until = Date.now() + ms;
@@ -54,6 +57,7 @@ export function installPolymerOptimizer(ctx) {
   onSharedEvent(win, 'yt-navigate-start', () => {
     feedThumbCount = 0;
     secondaryThumbCount = 0;
+    shortsNavGen += 1;
   }, { passive: true });
 
   // Single-pass ancestor classification: 0 = feed, 1 = secondary, 2 = excluded (player)
@@ -397,6 +401,10 @@ export function installPolymerOptimizer(ctx) {
     let lastJumpAt = 0;
     let wheelAccum = 0;
     let lastDeltaAt = 0;
+    let lastScrollableTarget = null;
+    let lastScrollableAt = 0;
+    let lastScrollableResult = false;
+    let lastScrollableNavGen = -1;
 
     scroller.addEventListener(
       'wheel',
@@ -411,9 +419,24 @@ export function installPolymerOptimizer(ctx) {
         if (rawTarget && isFn(rawTarget.closest) && rawTarget.closest(SHORTS_WHEEL_EXCLUDE_SELECTOR)) {
           return;
         }
-        if (rawTarget && hasScrollableAncestor(rawTarget, scroller)) return;
-
         const now = Date.now();
+        if (rawTarget) {
+          let scrollable;
+          if (
+            rawTarget === lastScrollableTarget &&
+            lastScrollableNavGen === shortsNavGen &&
+            now - lastScrollableAt < SHORTS_SCROLLABLE_CACHE_MS
+          ) {
+            scrollable = lastScrollableResult;
+          } else {
+            scrollable = hasScrollableAncestor(rawTarget, scroller);
+            lastScrollableTarget = rawTarget;
+            lastScrollableAt = now;
+            lastScrollableResult = scrollable;
+            lastScrollableNavGen = shortsNavGen;
+          }
+          if (scrollable) return;
+        }
         if (now - lastJumpAt < SHORTS_WHEEL_COOLDOWN_MS) {
           ev.preventDefault?.();
           return;

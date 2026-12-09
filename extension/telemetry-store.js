@@ -336,10 +336,14 @@
     return true;
   }
 
+  const PERSIST_DEBOUNCE_MS = 1500;
+
   function createTelemetryStore(ext) {
     let cachedState = null;
     let loadPromise = null;
     let writeChain = Promise.resolve();
+    let dirty = false;
+    let persistTimer = null;
 
     async function ensureLoaded() {
       if (cachedState) return cachedState;
@@ -372,6 +376,34 @@
       }
     }
 
+    function clearPersistTimer() {
+      if (persistTimer !== null && typeof globalThis.clearTimeout === 'function') {
+        globalThis.clearTimeout(persistTimer);
+        persistTimer = null;
+      }
+    }
+
+    async function flushDirty() {
+      clearPersistTimer();
+      if (!dirty || !cachedState) return;
+      dirty = false;
+      await persistState(cachedState);
+    }
+
+    function schedulePersist() {
+      dirty = true;
+      if (typeof globalThis.setTimeout !== 'function') {
+        return flushDirty();
+      }
+      if (persistTimer !== null) return Promise.resolve();
+      persistTimer = globalThis.setTimeout(() => {
+        persistTimer = null;
+        enqueue(() => flushDirty()).catch(() => {});
+      }, PERSIST_DEBOUNCE_MS);
+      persistTimer?.unref?.();
+      return Promise.resolve();
+    }
+
     function enqueue(task) {
       const next = writeChain.then(task, task);
       writeChain = next.catch(() => {});
@@ -385,18 +417,26 @@
           if (!mergeBatchIntoState(state, batch, ext)) {
             return { ok: false };
           }
-          await persistState(state);
+          await schedulePersist();
           return { ok: true };
+        });
+      },
+      flush() {
+        return enqueue(async () => {
+          await flushDirty();
         });
       },
       getReport() {
         return enqueue(async () => {
           const state = await ensureLoaded();
+          if (dirty) await flushDirty();
           return buildReport(state);
         });
       },
       reset() {
         return enqueue(async () => {
+          clearPersistTimer();
+          dirty = false;
           cachedState = createEmptyState(ext);
           await persistState(cachedState);
           return buildReport(cachedState);

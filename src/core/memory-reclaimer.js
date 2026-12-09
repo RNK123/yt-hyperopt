@@ -32,8 +32,8 @@ export function isOffloadableImage(img) {
 
 function getImgElements(root) {
   if (!root) return [];
-  if (isFn(root.getElementsByTagName)) return root.getElementsByTagName('img');
   if (isFn(root.querySelectorAll)) return root.querySelectorAll(IMG_SELECTOR);
+  if (isFn(root.getElementsByTagName)) return root.getElementsByTagName('img');
   return [];
 }
 
@@ -199,7 +199,7 @@ export function installMemoryReclaimer(ctx) {
     if (!io) return;
     if (!force && Date.now() < seekPauseUntil) return;
     if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
-    const usedTagName = Boolean(isFn(root?.getElementsByTagName));
+    const usedTagName = Boolean(!isFn(root?.querySelectorAll) && isFn(root?.getElementsByTagName));
     const imgs = getImgElements(root);
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];

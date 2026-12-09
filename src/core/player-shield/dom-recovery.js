@@ -290,6 +290,8 @@ export function createShieldDomRecovery(ctx, env) {
 
   const TOAST_HOST_SELECTOR =
     'snackbar-container, tp-yt-paper-toast, yt-notification-action-renderer, #toast';
+  const TOAST_SUBTREE_SELECTOR =
+    `${TOAST_HOST_SELECTOR}, .snackbarViewModelTitle, yt-formatted-string#text.yt-notification-action-renderer`;
 
   function isToastRelevantMutation(m, host) {
     if (isToastNode(m.target)) return true;
@@ -403,21 +405,32 @@ export function createShieldDomRecovery(ctx, env) {
           }
           const added = m?.addedNodes;
           if (added && added.length > 0) {
+            const isDirectHostInsert = m.target === popupHost;
             for (let j = 0; j < added.length; j++) {
               const n = added[j];
               if (isToastNode(n)) {
                 ensurePopupToastObserved(n);
                 relevant = true;
+              } else if (isDirectHostInsert && (!n || (!isStr(n.tagName) && !isStr(n.className)))) {
+                relevant = true;
               } else if (isFn(n?.querySelectorAll)) {
-                const nested = n.querySelectorAll(TOAST_HOST_SELECTOR);
+                const nested = n.querySelectorAll(TOAST_SUBTREE_SELECTOR);
                 if (nested.length > 0) {
-                  for (let k = 0; k < nested.length; k++) ensurePopupToastObserved(nested[k]);
+                  for (let k = 0; k < nested.length; k++) {
+                    const hit = nested[k];
+                    if (isToastNode(hit) || hit?.id === 'toast') ensurePopupToastObserved(hit);
+                  }
                   relevant = true;
                 }
+              } else if (
+                isDirectHostInsert &&
+                n?.querySelector?.('.snackbarViewModelTitle, yt-formatted-string#text.yt-notification-action-renderer')
+              ) {
+                relevant = true;
               }
             }
           }
-          if (!relevant && isToastRelevantMutation(m, popupHost)) {
+          if (!relevant && isToastNode(m?.target)) {
             relevant = true;
           }
         }

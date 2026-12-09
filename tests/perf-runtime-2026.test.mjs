@@ -171,7 +171,8 @@ test('RT-02 & RT-04: memory-reclaimer prunes before offload, handles Watch #cont
       }
       return null;
     },
-    querySelectorAll() {
+    querySelectorAll(sel) {
+      if (sel === 'img[src]') return watchItems.map((it) => it.img);
       return [];
     },
   };

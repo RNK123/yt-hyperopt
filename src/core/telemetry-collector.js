@@ -239,7 +239,7 @@ export function installTelemetryCollector(ctx) {
       if (Number.isFinite(cached) && cached > 0) {
         domNodes = cached;
       } else {
-        const list = doc.getElementsByTagName?.('*') || doc.querySelectorAll?.('*');
+        const list = doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*');
         if (list && Number.isFinite(list.length)) {
           domNodes = list.length;
         }
