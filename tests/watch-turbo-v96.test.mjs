@@ -990,13 +990,14 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
     assert.equal(nextCalls.length, 0); // token past 4 MiB was not scanned
   }
 
-  // 8. tapGetWatchClone cancels immediately without reading when TextDecoder is unavailable
+  // 8. tapGetWatchClone scans raw bytes without TextDecoder and cancels once origin cap is reached
   {
     const env = makeMockEnv('https://www.youtube.com/watch?v=curr');
     const origTD = globalThis.TextDecoder;
     let resolveFetch;
     let reads = 0;
     let cancelled = false;
+    const foundOrigins = [];
     const bf = () => new Promise((r) => { resolveFetch = r; });
     env.win.fetch = bf;
     env.win.TextDecoder = undefined;
@@ -1008,7 +1009,7 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
         config: { ...DEFAULT_CONFIG },
         stats: createStats(),
         natives: { setTimeout: (f) => { f(); return 1; }, clearTimeout() {} },
-        onPreconnectOrigin: () => {},
+        onPreconnectOrigin: (o) => foundOrigins.push(o),
       });
       env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidNoTD') } });
       const cp = h.handleFetch(
@@ -1019,13 +1020,19 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
         env.win,
         ['/youtubei/v1/get_watch', {}]
       );
+      const chunk = new TextEncoder().encode(
+        '{"u1":"https://rr1---sn-notd1.googlevideo.com/v","u2":"https://rr2---sn-notd2.googlevideo.com/v"}'
+      );
       resolveFetch({
         status: 200,
         clone() {
           return {
             body: {
               getReader: () => ({
-                read: () => { reads += 1; return new Promise(() => {}); },
+                read: () => {
+                  reads += 1;
+                  return Promise.resolve(reads === 1 ? { value: chunk, done: false } : { value: undefined, done: true });
+                },
                 cancel: () => { cancelled = true; return Promise.resolve(); },
               }),
             },
@@ -1034,8 +1041,12 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
       });
       await cp;
       await wait(15);
-      assert.equal(reads, 0);
+      assert.equal(reads, 1);
       assert.equal(cancelled, true);
+      assert.deepEqual(foundOrigins, [
+        'https://rr1---sn-notd1.googlevideo.com',
+        'https://rr2---sn-notd2.googlevideo.com',
+      ]);
     } finally {
       globalThis.TextDecoder = origTD;
     }

@@ -207,10 +207,55 @@ test('P2-3: createGetWatchScanner scans raw Uint8Array chunks without TextDecode
   ]);
   assert.deepEqual(extractGooglevideoOriginsFromBytes(allBytes, 2), found);
 
-  // Verify bytesIncludesAscii helper
+  // Verify bytesIncludesAscii helper (0-byte, 1-byte at start/middle/end/missing, 2-byte, multi-byte)
   const sample = enc.encode('{"playabilityStatus":{"status":"OK"},"streamingData":{}}');
+  assert.equal(bytesIncludesAscii(sample, []), true, '0-byte needle should match non-empty bytes');
+  assert.equal(bytesIncludesAscii(new Uint8Array(0), []), true, '0-byte needle should match empty bytes');
+  assert.equal(bytesIncludesAscii(sample, [123]), true, '1-byte needle at start ("{")');
+  assert.equal(bytesIncludesAscii(sample, [79]), true, '1-byte needle in middle ("O")');
+  assert.equal(bytesIncludesAscii(sample, [125]), true, '1-byte needle at end ("}")');
+  assert.equal(bytesIncludesAscii(sample, [90]), false, '1-byte needle not found ("Z")');
+  assert.equal(bytesIncludesAscii(new Uint8Array(0), [97]), false, '1-byte needle in empty bytes');
+  assert.equal(bytesIncludesAscii(sample, Array.from(enc.encode('OK'))), true, '2-byte needle found');
+  assert.equal(bytesIncludesAscii(sample, Array.from(enc.encode('NO'))), false, '2-byte needle not found');
   assert.equal(bytesIncludesAscii(sample, Array.from(enc.encode('"streamingData"'))), true);
   assert.equal(bytesIncludesAscii(sample, Array.from(enc.encode('"UNPLAYABLE"'))), false);
+  assert.equal(bytesIncludesAscii(enc.encode('ab'), [97, 98, 99]), false, 'needle longer than haystack');
+});
+
+test('P2-3b: tapGetWatchClone scans ReadableStream bytes without TextDecoder on win', async () => {
+  const preconnects = [];
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=abc', search: '' },
+    TextDecoder: undefined,
+  };
+  const scannerApi = createStreamScanner(
+    { win, config: { ...DEFAULT_CONFIG }, onPreconnectOrigin: (o) => preconnects.push(o) },
+    { wGen: 1, getPend: () => null }
+  );
+  const payload = enc.encode('{"url":"https://rr7---sn-notd.googlevideo.com/videoplayback"}');
+  const mockRes = {
+    clone() {
+      let readDone = false;
+      return {
+        body: {
+          getReader() {
+            return {
+              async read() {
+                if (readDone) return { value: undefined, done: true };
+                readDone = true;
+                return { value: payload, done: false };
+              },
+              cancel() { return Promise.resolve(); },
+            };
+          },
+        },
+      };
+    },
+  };
+  scannerApi.tapClone(mockRes);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.deepEqual(preconnects, ['https://rr7---sn-notd.googlevideo.com']);
 });
 
 test('P2-4: shorts-turbo stores raw Uint8Array bytes via arrayBuffer(), rejects UNPLAYABLE/LOGIN_REQUIRED, and serves zero-re-encode hits', async () => {

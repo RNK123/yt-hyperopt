@@ -96,16 +96,90 @@ function isMethodHead(top, prev, prev2, tok) {
   );
 }
 
+function findSingleStmtEnd(tokens, startIdx, matchEnd) {
+  const n = tokens.length;
+  if (startIdx >= n) return n - 1;
+  const first = tokens[startIdx];
+  const isP = (idx, val) => idx < n && tokens[idx].type === 'punct' && tokens[idx].value === val;
+  const isW = (idx, val) => idx < n && tokens[idx].type === 'ident' && tokens[idx].value === val;
+  const delimEnd = (idx, ch) => (isP(idx, ch) ? matchEnd[idx] : -1);
+
+  if (first.type === 'punct') {
+    if (first.value === ';') return startIdx;
+    if (first.value === '{') return matchEnd[startIdx] !== -1 ? matchEnd[startIdx] : n - 1;
+  } else if (first.type === 'ident') {
+    if (isP(startIdx + 1, ':')) return findSingleStmtEnd(tokens, startIdx + 2, matchEnd);
+    const kw = first.value;
+    if (kw === 'if') {
+      const closeP = delimEnd(startIdx + 1, '(');
+      if (closeP !== -1 && closeP + 1 < n) {
+        let end = findSingleStmtEnd(tokens, closeP + 1, matchEnd);
+        if (isW(end + 1, 'else')) end = findSingleStmtEnd(tokens, end + 2, matchEnd);
+        return end;
+      }
+    } else if (kw === 'for' || kw === 'while' || kw === 'with') {
+      const closeP = delimEnd(kw === 'for' && isW(startIdx + 1, 'await') ? startIdx + 2 : startIdx + 1, '(');
+      if (closeP !== -1 && closeP + 1 < n) return findSingleStmtEnd(tokens, closeP + 1, matchEnd);
+    } else if (kw === 'switch') {
+      const closeP = delimEnd(startIdx + 1, '(');
+      const closeB = closeP !== -1 ? delimEnd(closeP + 1, '{') : -1;
+      if (closeB !== -1) return closeB;
+    } else if (kw === 'do') {
+      const bodyEnd = findSingleStmtEnd(tokens, startIdx + 1, matchEnd);
+      if (isW(bodyEnd + 1, 'while')) {
+        const closeP = delimEnd(bodyEnd + 2, '(');
+        if (closeP !== -1) return isP(closeP + 1, ';') ? closeP + 1 : closeP;
+      }
+      return bodyEnd;
+    } else if (kw === 'try' && delimEnd(startIdx + 1, '{') !== -1) {
+      let end = matchEnd[startIdx + 1];
+      if (isW(end + 1, 'catch')) {
+        const b = delimEnd(end + 2, '(') !== -1 ? matchEnd[end + 2] + 1 : end + 2;
+        if (delimEnd(b, '{') !== -1) end = matchEnd[b];
+      }
+      if (isW(end + 1, 'finally') && delimEnd(end + 2, '{') !== -1) end = matchEnd[end + 2];
+      return end;
+    }
+  }
+
+  for (let i = startIdx; i < n; i++) {
+    const t = tokens[i];
+    if (t.type === 'punct' && t.value === '}') return i - 1;
+    if (i > startIdx) {
+      const prev = tokens[i - 1];
+      if (isAsiBoundary(t, prev) && !(prev.type === 'ident' && (DECL_KEYWORDS.has(prev.value) || NON_ASI_PREV_KEYWORDS.has(prev.value)))) {
+        return i - 1;
+      }
+    }
+    if (t.type === 'punct') {
+      if (t.value === ';') return i;
+      if ((t.value === '(' || t.value === '[' || t.value === '{') && matchEnd[i] !== -1) i = matchEnd[i];
+    } else if (t.type === 'tpl_head') {
+      for (let depth = 1; i + 1 < n && depth > 0; ) {
+        i += 1;
+        if (tokens[i].type === 'tpl_head') depth += 1;
+        else if (tokens[i].type === 'tpl_tail') depth -= 1;
+      }
+    }
+  }
+  return n - 1;
+}
+
 function mangleIifeTokens(tokens) {
   const n = tokens.length;
   const delimStack = [{ kind: 'block', ternaryDepth: 0, declActive: false, declInInit: false, declKind: '' }];
-  const matchParenEnd = new Int32Array(n).fill(-1);
+  const matchEnd = new Int32Array(n).fill(-1);
   {
-    const openParens = [];
+    const openP = [], openB = [], openK = [];
     for (let k = 0; k < n; k++) {
       const t = tokens[k];
-      if (t.type === 'punct' && t.value === '(') openParens.push(k);
-      else if (t.type === 'punct' && t.value === ')' && openParens.length > 0) matchParenEnd[openParens.pop()] = k;
+      if (t.type !== 'punct') continue;
+      if (t.value === '(') openP.push(k);
+      else if (t.value === ')' && openP.length) matchEnd[openP.pop()] = k;
+      else if (t.value === '{') openB.push(k);
+      else if (t.value === '}' && openB.length) matchEnd[openB.pop()] = k;
+      else if (t.value === '[') openK.push(k);
+      else if (t.value === ']' && openK.length) matchEnd[openK.pop()] = k;
     }
   }
 
@@ -114,6 +188,7 @@ function mangleIifeTokens(tokens) {
   const refs = [];
   const globalBlocked = new Set();
   const exprArrowStack = [];
+  const stmtScopeStack = [];
   let pendingFunc = null;
   let pendingBlockScope = null;
   let pendingArrowScope = null;
@@ -142,6 +217,9 @@ function mangleIifeTokens(tokens) {
     const top = delimStack[delimStack.length - 1];
 
     closeExprArrows(tok, prev, top);
+    while (stmtScopeStack.length > 0 && stmtScopeStack[stmtScopeStack.length - 1].endIdx < k) {
+      currentScope = stmtScopeStack.pop().scope.parent;
+    }
 
     if (
       top.declActive &&
@@ -179,6 +257,11 @@ function mangleIifeTokens(tokens) {
         let pKind = 'expr';
         let pScope = null;
         let isFuncDecl = false;
+        let bracelessEndIdx = -1;
+        const isForAwait =
+          prev && prev.type === 'ident' && prev.value === 'await' &&
+          prev2 && prev2.type === 'ident' && prev2.value === 'for' &&
+          !(k >= 3 && isMemberAccess(tokens[k - 3]));
 
         if (pendingFunc) {
           pKind = 'funcParams';
@@ -186,13 +269,20 @@ function mangleIifeTokens(tokens) {
           pScope = pendingFunc.scope || createScope(currentScope, 'fn');
           currentScope = pScope;
           pendingFunc = null;
-        } else if (prev && prev.type === 'ident' && !isMemberAccess(prev2) && CONTROL_PAREN_KEYWORDS.has(prev.value)) {
+        } else if (isForAwait || (prev && prev.type === 'ident' && !isMemberAccess(prev2) && CONTROL_PAREN_KEYWORDS.has(prev.value))) {
           pKind = 'control';
-          if (prev.value === 'for' || prev.value === 'catch') {
-            const closeIdx = matchParenEnd[k];
-            if (closeIdx !== -1 && closeIdx + 1 < n && tokens[closeIdx + 1].type === 'punct' && tokens[closeIdx + 1].value === '{') {
-              pScope = createScope(currentScope, 'block');
-              currentScope = pScope;
+          const isForLoop = isForAwait || prev.value === 'for';
+          if (isForLoop || prev.value === 'catch') {
+            const closeIdx = matchEnd[k];
+            if (closeIdx !== -1 && closeIdx + 1 < n) {
+              if (tokens[closeIdx + 1].type === 'punct' && tokens[closeIdx + 1].value === '{') {
+                pScope = createScope(currentScope, 'block');
+                currentScope = pScope;
+              } else if (isForLoop) {
+                pScope = createScope(currentScope, 'block');
+                currentScope = pScope;
+                bracelessEndIdx = findSingleStmtEnd(tokens, closeIdx + 1, matchEnd);
+              }
             }
           }
         } else if (prev && prev.type === 'ident' && isMethodHead(top, prev, prev2, prev)) {
@@ -200,7 +290,7 @@ function mangleIifeTokens(tokens) {
           pScope = createScope(currentScope, 'fn');
           currentScope = pScope;
         } else {
-          const closeIdx = matchParenEnd[k];
+          const closeIdx = matchEnd[k];
           if (closeIdx !== -1 && closeIdx + 1 < n && tokens[closeIdx + 1].type === 'punct' && tokens[closeIdx + 1].value === '=>') {
             pKind = 'arrowParams';
             pScope = createScope(currentScope, 'fn');
@@ -208,22 +298,21 @@ function mangleIifeTokens(tokens) {
           }
         }
         delimStack.push({
-          kind: 'paren',
-          pKind,
-          isFuncDecl,
-          scope: pScope,
-          ternaryDepth: 0,
-          inDefault: false,
-          declActive: false,
-          declInInit: false,
-          declKind: '',
+          kind: 'paren', pKind, isFuncDecl, scope: pScope, bracelessEndIdx,
+          ternaryDepth: 0, inDefault: false, declActive: false, declInInit: false, declKind: '',
         });
       } else if (v === ')') {
         const popped = delimStack.length > 1 ? delimStack.pop() : null;
         if (popped && popped.kind === 'paren') {
           if (popped.pKind === 'control') {
             tok.isControlClose = true;
-            if (popped.scope) pendingBlockScope = popped.scope;
+            if (popped.scope) {
+              if (popped.bracelessEndIdx !== -1) {
+                stmtScopeStack.push({ endIdx: popped.bracelessEndIdx, scope: popped.scope });
+              } else {
+                pendingBlockScope = popped.scope;
+              }
+            }
           } else if (popped.pKind === 'funcParams') {
             if (popped.isFuncDecl) tok.isFuncDeclClose = true;
             if (popped.scope) pendingBlockScope = popped.scope;
@@ -314,15 +403,8 @@ function mangleIifeTokens(tokens) {
           }
         }
         delimStack.push({
-          kind: bKind,
-          scope: bScope,
-          ternaryDepth: 0,
-          isStmtBlock,
-          isDeclPattern,
-          declKind,
-          inDefault: false,
-          declActive: false,
-          declInInit: false,
+          kind: bKind, scope: bScope, ternaryDepth: 0, isStmtBlock, isDeclPattern, declKind,
+          inDefault: false, declActive: false, declInInit: false,
         });
       } else if (v === '}') {
         const popped = delimStack.length > 1 ? delimStack.pop() : null;

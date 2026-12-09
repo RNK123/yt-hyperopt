@@ -430,3 +430,73 @@ test('P2-1: popup defers Advanced tab DOM until first selectTab("advanced") and 
   assert.equal(findAdvCb('autoDiscardBackgroundTabs').checked, false);
   assert.equal(discardSel.disabled, true);
 });
+
+test('P2-3d: js-minifier scopes braceless for/for-of/for-await and nested braceless loops without leaking bindings', async () => {
+  // (a) Exact verifier repro: braceless `for (let outer = ...)` must not shadow captured outer var
+  const reproSrc = `(function(){
+    const pad = 1;
+    const outer = 42;
+    function inner(){
+      for (let outer = 0; outer < 2; outer++) pad;
+      return outer + pad;
+    }
+    return inner();
+  })()`;
+  const reproMin = minifyJs(reproSrc);
+  assert.doesNotThrow(() => new vm.Script(reproMin));
+  assert.equal(vm.runInNewContext(reproMin), 43, `braceless for leaked binding: ${reproMin}`);
+
+  // (b) Braceless `for (const x of arr)` and `for await (const x of asyncIter)` shadowing outer captured var
+  const forOfAsyncSrc = `(async () => {
+    const outerVal = 100;
+    const padVal = 5;
+    let sum = 0;
+    function syncCheck(listItems) {
+      for (const outerVal of listItems) sum += outerVal;
+      return outerVal + padVal + sum;
+    }
+    async function asyncCheck(makeAsyncItems) {
+      let asyncSum = 0;
+      for await (const outerVal of makeAsyncItems()) asyncSum += outerVal;
+      for await (const outerVal of makeAsyncItems()) {
+        asyncSum += outerVal * 2;
+      }
+      return outerVal + asyncSum;
+    }
+    async function* makeGen() {
+      yield 2;
+      yield 3;
+    }
+    const syncRes = syncCheck([1, 2, 3]);
+    const asyncRes = await asyncCheck(makeGen);
+    return [syncRes, asyncRes];
+  })()`;
+  const forOfAsyncMin = minifyJs(forOfAsyncSrc);
+  assert.doesNotThrow(() => new vm.Script(forOfAsyncMin));
+  const [syncRes, asyncRes] = await vm.runInNewContext(forOfAsyncMin);
+  assert.equal(syncRes, 111, `braceless for-of leaked binding: ${forOfAsyncMin}`);
+  assert.equal(asyncRes, 115, `for-await leaked binding: ${forOfAsyncMin}`);
+
+  // (c) Nested braceless `for`/`for`, `for`/`if`/`else`, and ASI-terminated braceless `for`
+  const nestedSrc = `(function(){
+    const outerI = 50;
+    const outerJ = 7;
+    const outerX = 200;
+    function runNested() {
+      let acc = 0;
+      for (let outerI = 0; outerI < 3; outerI++)
+        for (let outerJ = 0; outerJ < 2; outerJ++)
+          acc += outerI + outerJ;
+      for (let outerX = 0; outerX < 4; outerX++)
+        if (outerX % 2 === 0) acc += outerX;
+        else acc += 1;
+      for (let outerX = 0; outerX < 2; outerX++)
+        acc += outerX
+      return [acc, outerI, outerJ, outerX];
+    }
+    return runNested();
+  })()`;
+  const nestedMin = minifyJs(nestedSrc);
+  assert.doesNotThrow(() => new vm.Script(nestedMin));
+  assert.deepEqual([...vm.runInNewContext(nestedMin)], [14, 50, 7, 200], `nested braceless for leaked: ${nestedMin}`);
+});

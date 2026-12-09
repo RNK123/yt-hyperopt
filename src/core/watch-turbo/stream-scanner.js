@@ -19,6 +19,7 @@ export function bytesIncludesAscii(bytes, needle) {
   if (nLen === 0) return true;
   if (bLen < nLen) return false;
   const first = needle[0];
+  if (nLen === 1) return bytes.indexOf(first) !== -1;
   const lastOff = nLen - 1;
   const last = needle[lastOff];
   const maxI = bLen - nLen;
@@ -26,7 +27,7 @@ export function bytesIncludesAscii(bytes, needle) {
     if (bytes[i] === first && bytes[i + lastOff] === last) {
       let j = 1;
       while (j < lastOff && bytes[i + j] === needle[j]) j += 1;
-      if (j === lastOff) return true;
+      if (j >= lastOff) return true;
     }
   }
   return false;
@@ -223,10 +224,6 @@ export function createStreamScanner(ctx, rt) {
     }
     if (cloned?.body && isFn(cloned.body.getReader)) {
       const reader = cloned.body.getReader();
-      if (typeof (win.TextDecoder || globalThis.TextDecoder) !== 'function') {
-        cancelReader(reader);
-        return;
-      }
       const scanner = createGetWatchScanner((origin) => {
         if (config.enabled && rt.wGen === startWatchGen) ctx.onPreconnectOrigin?.(origin);
       }, 131_072);

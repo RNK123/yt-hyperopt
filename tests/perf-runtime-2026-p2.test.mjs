@@ -274,6 +274,81 @@ test('P2-2: telemetry-store coalesces burst ingest() writes and flushes immediat
   assert.equal(setCalls, 2, 'reset() should persist immediately');
   assert.equal(cleared.sessions, 0);
   assert.equal(cleared.totals.spaNavCount || 0, 0);
+
+  // flush() when clean is a no-op
+  await store.flush();
+  assert.equal(setCalls, 2, 'clean flush() should not write');
+});
+
+test('P2-2b: background.js flushes debounced telemetryStore writes on runtime.onSuspend', async () => {
+  const bgSrc = fs.readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
+  const suspendListeners = [];
+  const messageListeners = [];
+  const backing = {};
+  let setCalls = 0;
+
+  const sandbox = {
+    URL,
+    Date,
+    Math,
+    Number,
+    Object,
+    Array,
+    Map,
+    Set,
+    Promise,
+    Uint8Array,
+    TextEncoder,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    browser: {
+      runtime: {
+        getManifest: () => ({ version: '9.9.1' }),
+        onInstalled: { addListener() {} },
+        onStartup: { addListener() {} },
+        onSuspend: { addListener: (fn) => suspendListeners.push(fn) },
+        onMessage: { addListener: (fn) => messageListeners.push(fn) },
+      },
+      storage: {
+        local: {
+          async get(key) { return { [key]: backing[key] }; },
+          async set(obj) {
+            setCalls += 1;
+            Object.assign(backing, obj);
+          },
+        },
+        session: {
+          async get() { return {}; },
+          async set() {},
+        },
+        onChanged: { addListener() {} },
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(TELEMETRY_STORE_JS, sandbox);
+  vm.runInNewContext(bgSrc, sandbox);
+
+  assert.equal(suspendListeners.length, 1, 'background.js must register runtime.onSuspend listener');
+
+  // Calling onSuspend when not dirty should be a clean no-op
+  suspendListeners[0]();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(setCalls, 0, 'onSuspend with clean store should not write');
+
+  // Ingest a telemetry batch via onMessage (debounced), then trigger onSuspend -> immediate flush
+  await new Promise((resolve) => {
+    messageListeners[0](
+      { type: 'TELEMETRY_INGEST', payload: { ts: Date.UTC(2026, 11, 9, 12, 0, 0), deltas: { spaNavCount: 3 } } },
+      {},
+      resolve
+    );
+  });
+  assert.equal(setCalls, 0, 'ingest should remain debounced before onSuspend');
+
+  suspendListeners[0]();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(setCalls, 1, 'onSuspend must flush dirty telemetryStore immediately');
 });
 
 test('P2-3: polymer-optimizer memoizes hasScrollableAncestor during Shorts wheel bursts and invalidates on target/nav change', () => {

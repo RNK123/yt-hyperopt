@@ -635,6 +635,12 @@ try {
     });
   }
 
+  if (ext?.runtime?.onSuspend?.addListener && typeof telemetryStore?.flush === 'function') {
+    ext.runtime.onSuspend.addListener(() => {
+      Promise.resolve(telemetryStore.flush()).catch(() => {});
+    });
+  }
+
   if (ext?.storage?.onChanged?.addListener) {
     ext.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local' || !changes?.[CONFIG_STORAGE_KEY]) return;
