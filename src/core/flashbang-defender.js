@@ -12,6 +12,27 @@ import {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const FB_KEYS = new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']);
 const FB_PREVIEW_KEYS = new Set(['flashbangDefender', 'flashbangBrightness', 'flashbangContrast']);
+const FB_BRIGHT_MIN = 20;
+const FB_BRIGHT_MAX = 95;
+const FB_WHEEL_STEP = 5;
+const SHORTS_ACTIONS_SELECTORS = [
+  'ytd-reel-video-renderer[is-active] reel-action-bar-view-model',
+  'ytd-reel-video-renderer[is-active] #actions.ytd-reel-player-overlay-renderer',
+  'ytd-reel-video-renderer[is-active] #actions',
+  'ytd-reel-video-renderer-cow[is-active] reel-action-bar-view-model',
+  'ytd-reel-video-renderer-cow[is-active] #actions',
+  'ytd-shorts reel-action-bar-view-model',
+  'ytd-shorts ytd-reel-player-overlay-renderer #actions',
+  'ytd-shorts #actions',
+];
+
+function clampBrightness(v) {
+  return Math.max(FB_BRIGHT_MIN, Math.min(FB_BRIGHT_MAX, Math.round(v)));
+}
+
+function isShortsPathname(pathname) {
+  return typeof pathname === 'string' && (pathname === '/shorts' || pathname.startsWith('/shorts/'));
+}
 
 // Native MV3 content.css applies the Flash Bang filter rules at document_start
 // keyed on html[data-ytho-fb="1"] and --ytho-fb-bright / --ytho-fb-contrast.
@@ -22,14 +43,24 @@ export function installFlashbangDefender(ctx) {
   let svgEl = null;
   let slashEl = null;
   let underlineEl = null;
+  let watchBadgeEl = null;
+  let shortsWrapEl = null;
+  let shortsBtnEl = null;
+  let shortsSvgEl = null;
+  let shortsSlashEl = null;
+  let shortsLabelEl = null;
+  let shortsBadgeEl = null;
   let popoverEl = null;
   let popoverControls = null;
   let retryTimer = null;
+  let shortsRelocateTimer = null;
   let sliderSaveTimer = null;
+  let wheelBadgeTimer = null;
   let fsRefreshTimer1 = null;
   let fsRefreshTimer2 = null;
   let previewState = null;
   let lastBtnStateKey = -1;
+  let lastShortsBtnStateKey = -1;
   let lastFilterKey = -1;
 
   function applyConfigChange(partial) {
@@ -123,38 +154,84 @@ export function installFlashbangDefender(ctx) {
     stats.fbBrightnessPct = isEnabled ? brightPct : 100;
   }
 
+  function clearWheelBadgeTimer() {
+    if (wheelBadgeTimer !== null) {
+      natives.clearTimeout?.(wheelBadgeTimer);
+      wheelBadgeTimer = null;
+    }
+  }
+
+  function hideWheelBadges() {
+    clearWheelBadgeTimer();
+    if (watchBadgeEl?.style) watchBadgeEl.style.opacity = '0';
+    if (shortsBadgeEl?.style) shortsBadgeEl.style.opacity = '0';
+  }
+
+  function showWheelBadge(badgeEl, brightPct) {
+    if (!badgeEl) return;
+    badgeEl.textContent = `${brightPct}%`;
+    if (badgeEl.style) badgeEl.style.opacity = '1';
+    clearWheelBadgeTimer();
+    wheelBadgeTimer = natives.setTimeout(() => {
+      wheelBadgeTimer = null;
+      if (badgeEl.style) badgeEl.style.opacity = '0';
+    }, 900);
+  }
+
   function updateButtonVisual() {
-    if (!btnEl) return;
     const { isEnabled, brightPct, contrastPct } = getEffectiveState();
     const stateKey = (isEnabled ? 1 : 0) | ((brightPct & 0xff) << 1) | ((contrastPct & 0xff) << 9);
-    if (stateKey === lastBtnStateKey) return;
-    lastBtnStateKey = stateKey;
+    const ariaPressed = isEnabled ? 'true' : 'false';
+    const ariaLabel = isEnabled ? `Flash Bang Defender (${brightPct}%)` : 'Flash Bang Defender (désactivé)';
+    const titleText = isEnabled
+      ? `Flash Bang Defender : Fixe ${brightPct}% (clic = désactiver, molette = luminosité, clic droit = réglages)`
+      : 'Flash Bang Defender : Désactivé (clic = activer, molette = luminosité, clic droit = réglages)';
 
-    btnEl.setAttribute('aria-pressed', isEnabled ? 'true' : 'false');
-    btnEl.setAttribute(
-      'aria-label',
-      isEnabled ? `Flash Bang Defender (${brightPct}%)` : 'Flash Bang Defender (désactivé)'
-    );
-    btnEl.title = isEnabled
-      ? `Flash Bang Defender : Fixe ${brightPct}% (clic = désactiver, clic droit = réglages)`
-      : 'Flash Bang Defender : Désactivé (clic = activer, clic droit = réglages)';
+    if (btnEl && stateKey !== lastBtnStateKey) {
+      lastBtnStateKey = stateKey;
+      btnEl.setAttribute('aria-pressed', ariaPressed);
+      btnEl.setAttribute('aria-label', ariaLabel);
+      btnEl.title = titleText;
 
-    if (svgEl && svgEl.style) {
-      svgEl.style.opacity = isEnabled ? '1' : '0.45';
+      if (svgEl && svgEl.style) {
+        svgEl.style.opacity = isEnabled ? '1' : '0.45';
+      }
+      if (slashEl && slashEl.style) {
+        slashEl.style.display = isEnabled ? 'none' : 'block';
+      }
+      if (underlineEl && underlineEl.style) {
+        underlineEl.style.opacity = isEnabled ? '1' : '0';
+        underlineEl.style.background = '#ffb300';
+      }
     }
-    if (slashEl && slashEl.style) {
-      slashEl.style.display = isEnabled ? 'none' : 'block';
-    }
-    if (underlineEl && underlineEl.style) {
-      underlineEl.style.opacity = isEnabled ? '1' : '0';
-      underlineEl.style.background = '#ffb300';
+
+    if (shortsBtnEl && stateKey !== lastShortsBtnStateKey) {
+      lastShortsBtnStateKey = stateKey;
+      shortsBtnEl.setAttribute('aria-pressed', ariaPressed);
+      shortsBtnEl.setAttribute('aria-label', ariaLabel);
+      shortsBtnEl.title = titleText;
+
+      if (shortsBtnEl.style) {
+        shortsBtnEl.style.boxShadow = isEnabled ? 'inset 0 0 0 1.5px rgba(255,179,0,0.65)' : 'none';
+      }
+      if (shortsSvgEl && shortsSvgEl.style) {
+        shortsSvgEl.style.opacity = isEnabled ? '1' : '0.45';
+      }
+      if (shortsSlashEl && shortsSlashEl.style) {
+        shortsSlashEl.style.display = isEnabled ? 'none' : 'block';
+      }
+      if (shortsLabelEl) {
+        shortsLabelEl.textContent = isEnabled ? `${brightPct}%` : 'Off';
+        if (shortsLabelEl.style) {
+          shortsLabelEl.style.color = isEnabled ? '#ffb300' : 'var(--yt-spec-text-secondary, #aaa)';
+        }
+      }
     }
   }
 
   function syncPopoverControls() {
     if (!popoverControls) return;
-    const bright = config.flashbangBrightness || 55;
-    const contrast = config.flashbangContrast || 100;
+    const { brightPct: bright, contrastPct: contrast } = getEffectiveState();
     popoverControls.brightCtrl.inp.value = String(bright);
     popoverControls.brightCtrl.lbl.textContent = `Luminosité fixe: ${bright}%`;
     popoverControls.contrastCtrl.inp.value = String(contrast);
@@ -165,7 +242,7 @@ export function installFlashbangDefender(ctx) {
   const onPopoverPointerDown = (e) => {
     if (!popoverEl) return;
     const t = e.target;
-    if (popoverEl.contains?.(t) || btnEl?.contains?.(t)) return;
+    if (popoverEl.contains?.(t) || btnEl?.contains?.(t) || shortsWrapEl?.contains?.(t)) return;
     closePopover();
   };
   const onPopoverKeyDown = (e) => {
@@ -302,10 +379,97 @@ export function installFlashbangDefender(ctx) {
     pop.addEventListener('dblclick', stopBubble);
     pop.addEventListener('mousedown', stopBubble);
     pop.addEventListener('pointerdown', stopBubble);
+    pop.addEventListener('wheel', stopBubble, { passive: true });
     player.appendChild(pop);
     popoverEl = pop;
     popoverControls = { brightCtrl, contrastCtrl };
     bindPopoverDismiss();
+  }
+
+  function createShieldIcon(width, height) {
+    if (typeof doc.createElementNS !== 'function') return { svg: null, slash: null };
+    const mkSvg = (tag, attrs) => {
+      const el = doc.createElementNS(SVG_NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      return el;
+    };
+    const svg = mkSvg('svg', { viewBox: '0 0 36 36', width, height, 'aria-hidden': 'true' });
+    const shield = mkSvg('path', {
+      d: 'M18 7l-9 3.6v6.9c0 5.4 3.8 10.4 9 11.8 5.2-1.4 9-6.4 9-11.8v-6.9L18 7z',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2',
+    });
+    const bolt = mkSvg('path', {
+      d: 'M19.5 12.5L14.8 19h3.2l-1.5 5.5 4.7-6.5H18l1.5-5.5z',
+      fill: 'currentColor',
+    });
+    const slash = mkSvg('line', {
+      x1: '9',
+      y1: '27',
+      x2: '27',
+      y2: '9',
+      stroke: 'currentColor',
+      'stroke-width': '2.2',
+    });
+
+    svg.appendChild(shield);
+    svg.appendChild(bolt);
+    svg.appendChild(slash);
+    return { svg, slash };
+  }
+
+  function createWheelBadge(positionCss) {
+    const badge = doc.createElement('span');
+    badge.style.cssText =
+      'position:absolute;z-index:2100;padding:2px 6px;border-radius:4px;' +
+      'background:rgba(20,20,24,0.92);color:#ffb300;font:700 11px/1.3 system-ui,sans-serif;' +
+      'white-space:nowrap;pointer-events:none;border:1px solid rgba(255,179,0,0.45);' +
+      'box-shadow:0 2px 8px rgba(0,0,0,0.5);opacity:0;transition:opacity 120ms ease;' +
+      positionCss;
+    return badge;
+  }
+
+  function handleButtonClick(e) {
+    e.stopPropagation();
+    clearSliderSaveTimer();
+    const pending = previewState;
+    previewState = null;
+    const nextEnabled = !(pending ? pending.enabled : config.flashbangDefender);
+    applyConfigChange(
+      pending
+        ? {
+            flashbangDefender: nextEnabled,
+            flashbangBrightness: pending.brightness,
+            flashbangContrast: pending.contrast,
+          }
+        : { flashbangDefender: nextEnabled }
+    );
+  }
+
+  function handleButtonContextMenu(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    openPopover();
+  }
+
+  function handleButtonWheel(e, badgeEl) {
+    const dy = typeof e?.deltaY === 'number' ? e.deltaY : 0;
+    if (dy === 0) return;
+    e.preventDefault?.();
+    e.stopPropagation?.();
+    const cur = getEffectiveState().brightPct;
+    const next = clampBrightness(cur + (dy < 0 ? FB_WHEEL_STEP : -FB_WHEEL_STEP));
+    previewState = {
+      enabled: true,
+      brightness: next,
+      contrast: previewState ? previewState.contrast : (config.flashbangContrast || 100),
+    };
+    syncFilterState();
+    updateButtonVisual();
+    syncPopoverControls();
+    showWheelBadge(badgeEl, next);
+    scheduleSliderSave();
   }
 
   function ensurePlayerButton() {
@@ -340,35 +504,8 @@ export function installFlashbangDefender(ctx) {
     btn.style.cssText =
       'position:relative;display:inline-flex;align-items:center;justify-content:center;vertical-align:top;';
 
-    if (typeof doc.createElementNS === 'function') {
-      const mkSvg = (tag, attrs) => {
-        const el = doc.createElementNS(SVG_NS, tag);
-        for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-        return el;
-      };
-      const svg = mkSvg('svg', { viewBox: '0 0 36 36', width: '100%', height: '100%', 'aria-hidden': 'true' });
-      const shield = mkSvg('path', {
-        d: 'M18 7l-9 3.6v6.9c0 5.4 3.8 10.4 9 11.8 5.2-1.4 9-6.4 9-11.8v-6.9L18 7z',
-        fill: 'none',
-        stroke: 'currentColor',
-        'stroke-width': '2',
-      });
-      const bolt = mkSvg('path', {
-        d: 'M19.5 12.5L14.8 19h3.2l-1.5 5.5 4.7-6.5H18l1.5-5.5z',
-        fill: 'currentColor',
-      });
-      const slash = mkSvg('line', {
-        x1: '9',
-        y1: '27',
-        x2: '27',
-        y2: '9',
-        stroke: 'currentColor',
-        'stroke-width': '2.2',
-      });
-
-      svg.appendChild(shield);
-      svg.appendChild(bolt);
-      svg.appendChild(slash);
+    const { svg, slash } = createShieldIcon('100%', '100%');
+    if (svg) {
       btn.appendChild(svg);
       svgEl = svg;
       slashEl = slash;
@@ -381,28 +518,13 @@ export function installFlashbangDefender(ctx) {
     btn.appendChild(underline);
     underlineEl = underline;
 
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      clearSliderSaveTimer();
-      const pending = previewState;
-      previewState = null;
-      const nextEnabled = !(pending ? pending.enabled : config.flashbangDefender);
-      applyConfigChange(
-        pending
-          ? {
-              flashbangDefender: nextEnabled,
-              flashbangBrightness: pending.brightness,
-              flashbangContrast: pending.contrast,
-            }
-          : { flashbangDefender: nextEnabled }
-      );
-    });
+    const badge = createWheelBadge('bottom:100%;left:50%;transform:translateX(-50%);margin-bottom:6px;');
+    btn.appendChild(badge);
+    watchBadgeEl = badge;
 
-    btn.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openPopover();
-    });
+    btn.addEventListener('click', handleButtonClick);
+    btn.addEventListener('contextmenu', handleButtonContextMenu);
+    btn.addEventListener('wheel', (e) => handleButtonWheel(e, badge), { passive: false });
 
     if (typeof controls.insertBefore === 'function') {
       controls.insertBefore(btn, controls.firstChild || null);
@@ -416,14 +538,101 @@ export function installFlashbangDefender(ctx) {
     return btn;
   }
 
+  function findShortsActionsContainer() {
+    if (typeof doc.querySelector !== 'function') return null;
+    for (let i = 0; i < SHORTS_ACTIONS_SELECTORS.length; i++) {
+      const el = doc.querySelector(SHORTS_ACTIONS_SELECTORS[i]);
+      if (el) return el;
+    }
+    return null;
+  }
+
+  function ensureShortsButton() {
+    if (win !== win.top) return null;
+    syncFilterState();
+    if (typeof doc.createElement !== 'function') return null;
+    const actions = findShortsActionsContainer();
+    if (!actions) return null;
+
+    const existingWrap = doc.getElementById?.('yt-hyperopt-fb-shorts-wrap');
+    if (existingWrap) {
+      if (existingWrap.parentNode !== actions) {
+        if (typeof actions.insertBefore === 'function') {
+          actions.insertBefore(existingWrap, actions.firstChild || null);
+        } else {
+          actions.appendChild(existingWrap);
+        }
+      }
+      shortsWrapEl = existingWrap;
+      shortsBtnEl = doc.getElementById?.('yt-hyperopt-fb-shorts-btn') || shortsBtnEl;
+      updateButtonVisual();
+      return shortsBtnEl || existingWrap;
+    }
+
+    const wrap = doc.createElement('div');
+    wrap.id = 'yt-hyperopt-fb-shorts-wrap';
+    wrap.style.cssText =
+      'display:flex;flex-direction:column;align-items:center;margin:0 0 12px 0;' +
+      'position:relative;pointer-events:auto;';
+
+    const btn = doc.createElement('button');
+    btn.id = 'yt-hyperopt-fb-shorts-btn';
+    btn.type = 'button';
+    btn.style.cssText =
+      'position:relative;width:48px;height:48px;border-radius:50%;border:none;cursor:pointer;' +
+      'display:flex;align-items:center;justify-content:center;padding:0;outline:none;' +
+      'background:var(--yt-spec-badge-chip-background,rgba(255,255,255,0.1));' +
+      'color:var(--yt-spec-text-primary,#fff);';
+
+    const { svg, slash } = createShieldIcon('26', '26');
+    if (svg) {
+      btn.appendChild(svg);
+      shortsSvgEl = svg;
+      shortsSlashEl = slash;
+    }
+
+    const badge = createWheelBadge('right:calc(100% + 8px);top:50%;transform:translateY(-50%);');
+    btn.appendChild(badge);
+    shortsBadgeEl = badge;
+
+    const label = doc.createElement('span');
+    label.id = 'yt-hyperopt-fb-shorts-label';
+    label.style.cssText =
+      'font:500 12px/1.3 Roboto,Arial,sans-serif;margin-top:4px;text-align:center;' +
+      'user-select:none;pointer-events:none;color:#ffb300;';
+    shortsLabelEl = label;
+
+    btn.addEventListener('click', handleButtonClick);
+    btn.addEventListener('contextmenu', handleButtonContextMenu);
+    btn.addEventListener('wheel', (e) => handleButtonWheel(e, badge), { passive: false });
+
+    wrap.appendChild(btn);
+    wrap.appendChild(label);
+
+    if (typeof actions.insertBefore === 'function') {
+      actions.insertBefore(wrap, actions.firstChild || null);
+    } else {
+      actions.appendChild(wrap);
+    }
+
+    shortsWrapEl = wrap;
+    shortsBtnEl = btn;
+    lastShortsBtnStateKey = -1;
+    updateButtonVisual();
+    return btn;
+  }
+
   function mountButtonWithRetry(attempt = 0) {
     if (retryTimer !== null) {
       natives.clearTimeout(retryTimer);
       retryTimer = null;
     }
+    if (typeof doc.createElement !== 'function') return;
     const pathname = win.location?.pathname;
-    if (pathname && pathname !== '/watch' && !pathname.startsWith('/live/')) return;
-    if (ensurePlayerButton() || attempt >= 12) return;
+    const onShorts = isShortsPathname(pathname);
+    if (!onShorts && pathname && pathname !== '/watch' && !pathname.startsWith('/live/')) return;
+    const mounted = onShorts ? ensureShortsButton() : ensurePlayerButton();
+    if (mounted || attempt >= 12) return;
     retryTimer = natives.setTimeout(() => {
       retryTimer = null;
       mountButtonWithRetry(attempt + 1);
@@ -433,6 +642,18 @@ export function installFlashbangDefender(ctx) {
   const syncAndMount = () => {
     syncFilterState();
     mountButtonWithRetry(0);
+    if (shortsRelocateTimer !== null) {
+      natives.clearTimeout?.(shortsRelocateTimer);
+      shortsRelocateTimer = null;
+    }
+    if (isShortsPathname(win.location?.pathname) && typeof doc.createElement === 'function') {
+      shortsRelocateTimer = natives.setTimeout(() => {
+        shortsRelocateTimer = null;
+        if (isShortsPathname(win.location?.pathname)) {
+          ensureShortsButton();
+        }
+      }, 250);
+    }
   };
 
   function clearFsRefreshTimers() {
@@ -497,13 +718,28 @@ export function installFlashbangDefender(ctx) {
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     clearFsRefreshTimers();
+    if (shortsRelocateTimer !== null) {
+      natives.clearTimeout?.(shortsRelocateTimer);
+      shortsRelocateTimer = null;
+    }
+    hideWheelBadges();
     closePopover();
     if (btnEl && btnEl.isConnected === false) {
       btnEl = null;
       svgEl = null;
       slashEl = null;
       underlineEl = null;
+      watchBadgeEl = null;
       lastBtnStateKey = -1;
+    }
+    if (shortsWrapEl && shortsWrapEl.isConnected === false) {
+      shortsWrapEl = null;
+      shortsBtnEl = null;
+      shortsSvgEl = null;
+      shortsSlashEl = null;
+      shortsLabelEl = null;
+      shortsBadgeEl = null;
+      lastShortsBtnStateKey = -1;
     }
   }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', syncAndMount, { passive: true });
@@ -520,6 +756,7 @@ export function installFlashbangDefender(ctx) {
 
   return {
     ensurePlayerButton,
+    ensureShortsButton,
     updateConfig(changedKeys) {
       if (!hasAnyKey(changedKeys, FB_KEYS)) return;
       if (hasAnyKey(changedKeys, FB_PREVIEW_KEYS)) {

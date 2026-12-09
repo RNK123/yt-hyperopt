@@ -39,6 +39,9 @@ html[data-ytho-fb="1"][dark] body,
 html[data-ytho-fb="1"][dark] ytd-app {
   background-color: #0f0f0f !important;
 }
+#yt-hyperopt-fb-shorts-btn:hover {
+  background: rgba(255, 255, 255, 0.2) !important;
+}
 
 /* 2. CSS Containment & content-visibility (cssContainment) */
 html[data-ytho-contain="1"] ytd-rich-grid-row:nth-of-type(n+3) {

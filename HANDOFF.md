@@ -11,10 +11,14 @@
   - Flash Bang Defender uses `opacity` over `#000` on `<video>` at 100% contrast (zero 60fps offscreen FBO filter pass), expanded `noblur`/`noambient`/`contain`/`data-ytho-hidden="1"` rules.
   - Added `navigator.mediaCapabilities.decodingInfo` smart HW-AV1 auto-selection, live-stream (`Infinity`) & disjoint forward MSE buffer trimming, Polymer-aware `gridEl.splice` hidden SPA pruning, 20s hidden-tab image offload, `exclude_matches` on non-app routes, and `querySelectorAll('*')` in place of live `getElementsByTagName('*')`.
 
+- **Flash Bang Defender UX (`flashbang-defender.js`, `content.css`)**:
+  - Added mouse-wheel brightness control on hover (5% steps, `[20%, 95%]`, `{ passive: false }` with `preventDefault`/`stopPropagation`, auto-enables if disabled, debounced 150ms save, transient `%` badge).
+  - Added dedicated Shorts button (`#yt-hyperopt-fb-shorts-btn`) in the active Shorts action bar (`reel-action-bar-view-model` / `#actions`) with live `%`/`Off` label, wheel control, right-click popover, and automatic relocation across Shorts navigations.
+
 ## Current state
 - **Lint (`node scripts/lint.mjs`)**: **0 errors, 0 warnings**.
 - **Build (`bg-build node scripts/build.mjs`)**: `dist/yt-hyperopt-firefox.xpi` & `dist/yt-hyperopt-chromium.zip`.
-- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **261/261 passing**.
+- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **263/263 passing**.
 - **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: **PASSED** (0 SW/popup/telemetry errors).
 
 ## Next

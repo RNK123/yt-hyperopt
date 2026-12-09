@@ -203,3 +203,292 @@ test('flashbang-defender refreshes playing Shorts video compositor on fullscreen
   assert.equal(shortsVideo.style.opacity, '');
   assert.equal(shortsVideo.style.transform, '');
 });
+
+test('flashbang-defender adjusts brightness via mouse wheel on hover without clicking', () => {
+  const controlsChildren = [];
+  const controls = {
+    firstChild: null,
+    insertBefore(el) { controlsChildren.unshift(el); this.firstChild = el; },
+    appendChild(el) { controlsChildren.push(el); },
+  };
+  const player = { appendChild: () => {} };
+  const byId = new Map();
+  const rootAttrs = new Map();
+  const rootStyleProps = new Map();
+  const pendingTimeouts = [];
+  let nextTimerId = 1;
+
+  function makeNode(tag) {
+    const listeners = new Map();
+    const listenerOpts = new Map();
+    const attrs = new Map();
+    return {
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      parentNode: null,
+      textContent: '',
+      set id(v) { this._id = v; byId.set(v, this); },
+      get id() { return this._id; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      appendChild(c) { c.parentNode = this; this.children.push(c); },
+      addEventListener(t, fn, opts) { listeners.set(t, fn); listenerOpts.set(t, opts); },
+      getListenerOpts(t) { return listenerOpts.get(t); },
+      dispatch(t, ev = {}) {
+        const eventObj = {
+          prevented: false,
+          stopped: false,
+          preventDefault() { this.prevented = true; },
+          stopPropagation() { this.stopped = true; },
+          ...ev,
+        };
+        listeners.get(t)?.(eventObj);
+        return eventObj;
+      },
+      remove() { byId.delete(this._id); },
+    };
+  }
+
+  const doc = {
+    head: makeNode('head'),
+    documentElement: {
+      style: { setProperty(k, v) { rootStyleProps.set(k, v); } },
+      setAttribute(k, v) { rootAttrs.set(k, String(v)); },
+      getAttribute(k) { return rootAttrs.get(k) ?? null; },
+      removeAttribute(k) { rootAttrs.delete(k); },
+    },
+    getElementById: (id) => byId.get(id) || null,
+    querySelector: (sel) => {
+      if (sel === '.ytp-right-controls') return controls;
+      if (sel === '.html5-video-player') return player;
+      return null;
+    },
+    createElement: makeNode,
+    createElementNS: (_ns, tag) => makeNode(tag),
+    addEventListener: () => {},
+  };
+
+  const config = { ...DEFAULT_CONFIG, flashbangDefender: false, flashbangBrightness: 55 };
+  const stats = createStats();
+  const win = { location: { href: 'https://www.youtube.com/watch?v=abc', pathname: '/watch' }, addEventListener: () => {} };
+  win.top = win;
+  const savedPartials = [];
+
+  const handle = installFlashbangDefender({
+    win,
+    doc,
+    config,
+    stats,
+    natives: {
+      setTimeout(fn, delay) {
+        const id = nextTimerId++;
+        pendingTimeouts.push({ id, fn, delay, cleared: false });
+        return id;
+      },
+      clearTimeout(id) {
+        const entry = pendingTimeouts.find((t) => t.id === id);
+        if (entry) entry.cleared = true;
+      },
+    },
+    onConfigChange(partial) {
+      savedPartials.push(partial);
+      Object.assign(config, partial);
+      handle.updateConfig();
+    },
+  });
+
+  const btn = byId.get('yt-hyperopt-fb-btn');
+  assert.ok(btn);
+  assert.deepEqual(btn.getListenerOpts('wheel'), { passive: false });
+  assert.equal(btn.getAttribute('aria-pressed'), 'false');
+
+  // Horizontal-only wheel (deltaY === 0) is ignored
+  const horizEv = btn.dispatch('wheel', { deltaY: 0, deltaX: 50 });
+  assert.equal(horizEv.prevented, false);
+  assert.equal(stats.fbEnabled, false);
+
+  // Wheel up while disabled auto-enables and increases brightness 55% -> 60%
+  const upEv = btn.dispatch('wheel', { deltaY: -100 });
+  assert.equal(upEv.prevented, true);
+  assert.equal(upEv.stopped, true);
+  assert.equal(rootAttrs.get('data-ytho-fb'), '1');
+  assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.60');
+  assert.equal(stats.fbEnabled, true);
+  assert.equal(stats.fbBrightnessPct, 60);
+  assert.equal(btn.getAttribute('aria-pressed'), 'true');
+  assert.equal(savedPartials.length, 0); // debounced 150ms
+
+  // Wheel down twice: 60% -> 55% -> 50%
+  btn.dispatch('wheel', { deltaY: 100 });
+  btn.dispatch('wheel', { deltaY: 100 });
+  assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.50');
+  assert.equal(stats.fbBrightnessPct, 50);
+
+  // Badge shows 50%
+  const badge = btn.children[btn.children.length - 1];
+  assert.equal(badge.textContent, '50%');
+  assert.equal(badge.style.opacity, '1');
+
+  // Clamps at lower bound (20%) and upper bound (95%)
+  for (let i = 0; i < 10; i++) btn.dispatch('wheel', { deltaY: 100 });
+  assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.20');
+  assert.equal(stats.fbBrightnessPct, 20);
+  for (let i = 0; i < 20; i++) btn.dispatch('wheel', { deltaY: -100 });
+  assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.95');
+  assert.equal(stats.fbBrightnessPct, 95);
+
+  // Fire debounced 150ms save timer -> commits once
+  const saveTimer = pendingTimeouts.find((t) => !t.cleared && t.delay === 150);
+  assert.ok(saveTimer);
+  saveTimer.fn();
+  assert.equal(savedPartials.length, 1);
+  assert.equal(config.flashbangDefender, true);
+  assert.equal(config.flashbangBrightness, 95);
+
+  // Fire 900ms badge hide timer -> fades out badge
+  const hideTimer = pendingTimeouts.find((t) => !t.cleared && t.delay === 900);
+  assert.ok(hideTimer);
+  hideTimer.fn();
+  assert.equal(badge.style.opacity, '0');
+});
+
+test('flashbang-defender mounts interactive Shorts button with wheel control and relocates on next Short', () => {
+  const byId = new Map();
+  const rootAttrs = new Map();
+  const rootStyleProps = new Map();
+  const winListeners = new Map();
+
+  function makeNode(tag) {
+    const listeners = new Map();
+    const attrs = new Map();
+    return {
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      parentNode: null,
+      textContent: '',
+      firstChild: null,
+      set id(v) { this._id = v; byId.set(v, this); },
+      get id() { return this._id; },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k) ?? null; },
+      insertBefore(c) {
+        if (c.parentNode && c.parentNode.children) {
+          c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
+        }
+        c.parentNode = this;
+        this.children.unshift(c);
+        this.firstChild = c;
+      },
+      appendChild(c) {
+        if (c.parentNode && c.parentNode.children) {
+          c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
+        }
+        c.parentNode = this;
+        this.children.push(c);
+        if (!this.firstChild) this.firstChild = c;
+      },
+      addEventListener(t, fn) { listeners.set(t, fn); },
+      dispatch(t, ev = {}) {
+        const eventObj = {
+          prevented: false,
+          stopped: false,
+          preventDefault() { this.prevented = true; },
+          stopPropagation() { this.stopped = true; },
+          ...ev,
+        };
+        listeners.get(t)?.(eventObj);
+        return eventObj;
+      },
+      remove() { byId.delete(this._id); },
+    };
+  }
+
+  const actions1 = makeNode('reel-action-bar-view-model');
+  const actions2 = makeNode('reel-action-bar-view-model');
+  const shortsPlayer = makeNode('div');
+  let activeActions = actions1;
+
+  const doc = {
+    head: makeNode('head'),
+    documentElement: {
+      style: { setProperty(k, v) { rootStyleProps.set(k, v); } },
+      setAttribute(k, v) { rootAttrs.set(k, String(v)); },
+      getAttribute(k) { return rootAttrs.get(k) ?? null; },
+      removeAttribute(k) { rootAttrs.delete(k); },
+    },
+    getElementById: (id) => byId.get(id) || null,
+    querySelector: (sel) => {
+      if (sel === 'ytd-reel-video-renderer[is-active] reel-action-bar-view-model') return activeActions;
+      if (sel === '#shorts-player') return shortsPlayer;
+      return null;
+    },
+    createElement: makeNode,
+    createElementNS: (_ns, tag) => makeNode(tag),
+    addEventListener: () => {},
+  };
+
+  const config = { ...DEFAULT_CONFIG, flashbangDefender: true, flashbangBrightness: 55 };
+  const stats = createStats();
+  const win = {
+    location: { href: 'https://www.youtube.com/shorts/short1', pathname: '/shorts/short1' },
+    addEventListener(t, fn) {
+      if (!winListeners.has(t)) winListeners.set(t, new Set());
+      winListeners.get(t).add(fn);
+    },
+  };
+  win.top = win;
+
+  const handle = installFlashbangDefender({
+    win,
+    doc,
+    config,
+    stats,
+    natives: {
+      setTimeout: () => 1,
+      clearTimeout() {},
+    },
+    onConfigChange(partial) {
+      Object.assign(config, partial);
+      handle.updateConfig();
+    },
+  });
+
+  const shortsWrap = byId.get('yt-hyperopt-fb-shorts-wrap');
+  const shortsBtn = byId.get('yt-hyperopt-fb-shorts-btn');
+  const shortsLabel = byId.get('yt-hyperopt-fb-shorts-label');
+  assert.ok(shortsWrap);
+  assert.ok(shortsBtn);
+  assert.equal(shortsWrap.parentNode, actions1);
+  assert.equal(shortsLabel.textContent, '55%');
+  assert.equal(shortsBtn.getAttribute('aria-pressed'), 'true');
+
+  // Wheel scroll on Shorts button changes brightness and prevents Shorts feed scrolling
+  const ev = shortsBtn.dispatch('wheel', { deltaY: -120 });
+  assert.equal(ev.prevented, true);
+  assert.equal(ev.stopped, true);
+  assert.equal(rootStyleProps.get('--ytho-fb-bright'), '0.60');
+  assert.equal(shortsLabel.textContent, '60%');
+
+  // Left-click toggles off and updates Shorts label to Off
+  shortsBtn.dispatch('click');
+  assert.equal(config.flashbangDefender, false);
+  assert.equal(shortsLabel.textContent, 'Off');
+  assert.equal(shortsBtn.getAttribute('aria-pressed'), 'false');
+
+  // Right-click opens settings popover inside #shorts-player
+  shortsBtn.dispatch('contextmenu');
+  const pop = byId.get('yt-hyperopt-fb-popover');
+  assert.ok(pop);
+  assert.equal(pop.parentNode, shortsPlayer);
+
+  // Navigating to next Short relocates the same wrapper to the new active action bar
+  activeActions = actions2;
+  win.location.href = 'https://www.youtube.com/shorts/short2';
+  win.location.pathname = '/shorts/short2';
+  for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
+  assert.equal(shortsWrap.parentNode, actions2);
+  assert.equal(actions1.children.length, 0);
+  assert.equal(actions2.children.length, 1);
+});
