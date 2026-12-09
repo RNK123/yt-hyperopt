@@ -27,7 +27,9 @@ test('content.css eliminates 2026 will-change layers, blur washes, FlashBang thu
   assert.ok(CONTENT_CSS.includes('.ytSpecTouchFeedbackShapeFill'));
   assert.ok(CONTENT_CSS.includes('.ytSpecTouchFeedbackShapeStroke'));
   assert.ok(CONTENT_CSS.includes('.ytSpecTouchFeedbackShapeHoverEffect'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] :is(.contribYtLightShapeStaticWashLight, .player-container-background-image) {\n  display: none !important;'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] .contribYtLightShapeStaticWashLight {\n  bottom: 0 !important;\n  filter: none !important;\n  -webkit-mask-image: radial-gradient('));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] .contribYtLightShapeDynamicWashLight {\n  filter: none !important;'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] .player-container-background-image {\n  display: none !important;'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] :is(.reel-video-in-sequence-thumbnail'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-hidden="1"] :is(ytd-ghost-grid-renderer .ghost-card'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-watch-flexy :is(#below, #secondary)'));
