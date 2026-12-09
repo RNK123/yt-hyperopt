@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, extractOriginFast, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, isFn, isStr, onSharedEvent, runWhenDomReady } from './dom-helpers.js';
+import { attachFullscreenListeners, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, isFn, isStr, onSharedEvent, readJsonStorage, runWhenDomReady, writeJsonStorage } from './dom-helpers.js';
 
 export function installMediaOptimizer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
@@ -62,28 +62,16 @@ export function installMediaOptimizer(ctx) {
     const until = Date.now() + ms;
     if (until > fullscreenPauseUntil) fullscreenPauseUntil = until;
   };
-  attachFullscreenListeners(
-    doc,
-    config,
-    (ms) => {
-      fullscreenPauseUntil = Date.now() + ms;
-    },
-    pauseForFullscreen
-  );
+  attachFullscreenListeners(doc, config, pauseForFullscreen, pauseForFullscreen);
 
   let autoBlockAv1 = false;
   let hwAv1Cached = false;
   const uaSig = String(win.navigator?.userAgent || '').slice(0, 80);
-  try {
-    const rawLs = win.localStorage?.getItem?.('ytho:hw_av1_v2');
-    if (rawLs) {
-      const parsed = JSON.parse(rawLs);
-      if (parsed && parsed.ua === uaSig && Date.now() - (parsed.ts || 0) < 7 * 86_400_000) {
-        hwAv1Cached = true;
-        if (parsed.status === 'sw_only') autoBlockAv1 = true;
-      }
-    }
-  } catch {}
+  const parsedAv1 = readJsonStorage(win.localStorage, 'ytho:hw_av1_v2');
+  if (parsedAv1 && parsedAv1.ua === uaSig && Date.now() - (parsedAv1.ts || 0) < 7 * 86_400_000) {
+    hwAv1Cached = true;
+    if (parsedAv1.status === 'sw_only') autoBlockAv1 = true;
+  }
   if (!hwAv1Cached) {
     try {
       const rawSs = win.sessionStorage?.getItem?.('ytho:hw_av1_v1');
@@ -133,9 +121,7 @@ export function installMediaOptimizer(ctx) {
             if (swOnly) autoBlockAv1 = true;
             hwAv1Cached = true;
             const status = swOnly ? 'sw_only' : 'hw';
-            try {
-              win.localStorage?.setItem?.('ytho:hw_av1_v2', JSON.stringify({ status, ua: uaSig, ts: Date.now() }));
-            } catch {}
+            writeJsonStorage(win.localStorage, 'ytho:hw_av1_v2', { status, ua: uaSig, ts: Date.now() });
             try {
               win.sessionStorage?.setItem?.('ytho:hw_av1_v1', status);
             } catch {}
@@ -188,7 +174,7 @@ export function installMediaOptimizer(ctx) {
     const msProto = win.MediaSource.prototype;
     const nativeAddSourceBuffer = msProto.addSourceBuffer;
     if (isFn(nativeAddSourceBuffer)) {
-      msProto.addSourceBuffer = function hyperAddSourceBuffer(mime) {
+      msProto.addSourceBuffer = function hyperAddSourceBuffer() {
         const sb = nativeAddSourceBuffer.apply(this, arguments);
         if (sb && config.enabled && config.trimMediaBuffer) {
           if (trackedBuffers.size > 8) {

@@ -148,17 +148,11 @@ export function createHistoryCache(ctx, rt) {
     return { response, rec, isPopstate: Date.now() < rt.popUntil };
   }
 
-  function revalidateHistoryCacheEntry() {
-    // Background SWR revalidation disabled: serving a cached back/forward response
-    // should not fire a duplicate network POST that is never rendered.
-  }
-
   return {
     invFeed: () => invalidateBrowseIds(['FEhistory']),
     invLikedOnly: () => invalidateBrowseIds(['VLLL', 'FEplaylist_aggregation']),
     tap: tapHistoryResponse,
     lookup: lookupHistoryCache,
-    reval: revalidateHistoryCacheEntry,
     recText: recordHistoryTextEntry,
   };
 }

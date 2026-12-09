@@ -20,7 +20,7 @@ import { classifyTelemetryUrl, installTelemetrySilencer } from '../src/core/tele
 import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
 import { installMemoryReclaimer, isOffloadableImage } from '../src/core/memory-reclaimer.js';
 import { trimWatchNextPayload } from '../src/core/payload-trimmer.js';
-import { getCachePolicy, getInvalidationGroup, installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
+import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
 import { installSponsorBlock } from '../src/core/sponsorblock.js';
 import { installMediaOptimizer } from '../src/core/media-optimizer.js';
 import { installTimerScheduler } from '../src/core/timer-scheduler.js';
@@ -236,15 +236,12 @@ test('watch-turbo isolates /browse/edit_playlist, keeps JSON content-type, consu
     const url = typeof input === 'string' ? input : input.url;
     const body = init?.body;
     calls.push({ url, headers: init?.headers || null, body });
-    if (typeof body === 'string' && body.includes('TOK_GZ_COMMENTS')) {
-      return Promise.resolve(new MockResponse(JSON.stringify({ comments: ['gz_hit'] })));
-    }
     return Promise.resolve(new MockResponse(gwPayload));
   };
   win.fetch = baseFetch;
 
   const stats = createStats();
-  const config = { ...DEFAULT_CONFIG, warpCommentsPrefetch: true };
+  const config = { ...DEFAULT_CONFIG };
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
@@ -324,11 +321,10 @@ test('watch-turbo isolates /browse/edit_playlist, keeps JSON content-type, consu
   assert.equal(syncRes, directNextPromise);
   await syncRes;
 
-  // 5. Gzipped /youtubei/v1/next Request hits prefetched comments continuation (0ms hit + one-shot eviction)
+  // 5. Gzipped /get_watch Uint8Array body matches prefetched watch entry without activeNavWatch
   const watchAnchor = { href: 'https://www.youtube.com/watch?v=gzComVid01', target: '', hasAttribute: () => false };
   docListeners.get('touchstart')({ touches: [{}], target: { closest: () => watchAnchor } });
   await wait(110);
-  // Hit /get_watch using gzipped Uint8Array in init.body (without activeNavWatch)
   const gwInitGz = new Uint8Array(gzipSync(Buffer.from(JSON.stringify({ playerRequest: { videoId: 'gzComVid01' } }))));
   const gwHit = await handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -340,35 +336,6 @@ test('watch-turbo isolates /browse/edit_playlist, keeps JSON content-type, consu
   );
   assert.equal(gwHit.status, 200);
   assert.equal(stats.getWatchHits, 1);
-  await wait(20); // allow prefetchComments('TOK_GZ_COMMENTS') to settle
-  assert.equal(stats.commentsPrefetched, 1);
-
-  const callsBeforeGzCom = calls.length;
-  const gzComReq = new Request('https://www.youtube.com/youtubei/v1/next', {
-    method: 'POST',
-    headers: { 'Content-Encoding': 'gzip' },
-    body: gzipSync(Buffer.from(JSON.stringify({ continuation: 'TOK_GZ_COMMENTS' }))),
-  });
-  const comHit = await handle.handleFetch(
-    gzComReq,
-    undefined,
-    '/youtubei/v1/next',
-    baseFetch,
-    win,
-    [gzComReq]
-  );
-  assert.equal(stats.commentsHits, 1);
-  assert.equal(calls.length, callsBeforeGzCom);
-  assert.equal(await comHit.text(), JSON.stringify({ comments: ['gz_hit'] }));
-
-  // Second request for same token misses (one-shot eviction)
-  const gzComReq2 = new Request('https://www.youtube.com/youtubei/v1/next', {
-    method: 'POST',
-    headers: { 'Content-Encoding': 'gzip' },
-    body: gzipSync(Buffer.from(JSON.stringify({ continuation: 'TOK_GZ_COMMENTS' }))),
-  });
-  await handle.handleFetch(gzComReq2, undefined, '/youtubei/v1/next', baseFetch, win, [gzComReq2]);
-  assert.equal(calls.length, callsBeforeGzCom + 1);
 
   // 6. Desktop Shorts prefetch sets disablePlayerResponse=true and bypasses when caller requires false
   const shortAnchor = { href: 'https://www.youtube.com/shorts/deskShort01', target: '', hasAttribute: () => false };
@@ -713,49 +680,6 @@ test('payload-trimmer removes cinematicContainerRenderer from pageVisualEffects 
 
   const resKept = trimWatchNextPayload(JSON.stringify(payload), { ...DEFAULT_CONFIG, disableAmbientMode: false });
   assert.equal(resKept.trimmedItems, 0);
-});
-
-test('page-load-accelerator avoids extra clone on single caller and invalidates account/notif endpoints', async () => {
-  assert.equal(getCachePolicy('https://www.youtube.com/youtubei/v1/guide/extra'), null);
-  assert.equal(getInvalidationGroup('https://www.youtube.com/youtubei/v1/account/set_setting'), 'account');
-  assert.equal(getInvalidationGroup('https://www.youtube.com/youtubei/v1/notification/opt_out'), 'notif');
-
-  let cloneCalls = 0;
-  let fetchCalls = 0;
-  class TrackedResponse {
-    constructor(body) {
-      this._body = body;
-      this.status = 200;
-      this.statusText = 'OK';
-      this.headers = { get: () => 'application/json' };
-    }
-    clone() { cloneCalls += 1; return new TrackedResponse(this._body); }
-    async text() { return this._body; }
-  }
-
-  const win = {
-    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/' },
-    Response: TrackedResponse,
-    fetch: async () => { fetchCalls += 1; return new TrackedResponse('{"ok":1}'); },
-  };
-  const doc = { head: { appendChild: () => {} }, createElement: () => ({}), addEventListener: () => {} };
-  installPageLoadAccelerator({
-    win,
-    doc,
-    config: { ...DEFAULT_CONFIG, apiResponseCache: true, cdnPreconnect: false, cleanMenus: false },
-    stats: createStats(),
-    natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
-  });
-
-  // Single caller: only 1 clone (for cache write), caller receives primary response directly
-  await win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' });
-  assert.equal(cloneCalls, 1);
-
-  await wait(10);
-  // set_setting invalidates account_menu cache
-  await win.fetch('https://www.youtube.com/youtubei/v1/account/set_setting', { method: 'POST', body: '{}' });
-  await win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' });
-  assert.equal(fetchCalls, 3);
 });
 
 test('sponsorblock precisionTimer skips seeking when mid-roll ad-showing activates before timer fires', async () => {
@@ -1285,80 +1209,27 @@ test('telemetry-silencer stops load/loadend on re-entrant XHR abort/re-open, cle
   assert.equal(await xBlob.response.text(), '{}');
 });
 
-test('page-load-accelerator isolates AbortSignal callers, handles 3-way real ReadableStream dedupe, validates PerformanceObserver host, and blocks mid-flight writes after disable', async () => {
-  let resolveSlow;
+test('page-load-accelerator does not register a PerformanceObserver resource scraper', () => {
   let poCallback = null;
-  const preconnected = [];
-
   const win = {
     location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/' },
     Response: globalThis.Response,
     PerformanceObserver: class {
       constructor(cb) { poCallback = cb; }
       observe() {}
-      disconnect() { this.disconnected = true; }
+      disconnect() {}
     },
-    fetch: (url, init) => {
-      if (init?.signal) {
-        return new Promise((_res, rej) => {
-          init.signal.addEventListener('abort', () => rej(new DOMException('Aborted', 'AbortError')));
-        });
-      }
-      if (String(url).includes('account_menu') && !resolveSlow) {
-        return new Promise((res) => {
-          resolveSlow = () => res(new Response('{"acct":1}', { status: 200 }));
-        });
-      }
-      const stream = new ReadableStream({
-        start(ctrl) {
-          ctrl.enqueue(new TextEncoder().encode('{"guide":[1,2,3]}'));
-          ctrl.close();
-        },
-      });
-      return Promise.resolve(new Response(stream, { status: 200 }));
-    },
+    fetch: () => Promise.resolve(new Response('{}', { status: 200 })),
   };
   const doc = {
-    head: { appendChild: (el) => preconnected.push(el.href) },
+    head: { appendChild: () => {} },
     createElement: () => ({}),
     addEventListener: () => {},
   };
-  const cfg = { ...DEFAULT_CONFIG, apiResponseCache: true };
-  const stats = createStats();
-  const handle = installPageLoadAccelerator({ win, doc, config: cfg, stats, natives: { setTimeout, clearTimeout } });
+  installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives: { setTimeout, clearTimeout } });
 
   // PerformanceObserver resource scraping removed (preconnects come from active playerResponse instead)
   assert.equal(poCallback, null);
-
-  // AbortSignal caller aborting does NOT abort concurrent un-signaled caller
-  const ac = new AbortController();
-  const pAborted = win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}', signal: ac.signal }).catch((e) => e.name);
-  const [g1, g2, g3] = await Promise.all([
-    win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' }),
-    win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' }),
-    win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' }),
-  ]);
-  ac.abort();
-  assert.equal(await pAborted, 'AbortError');
-  assert.deepEqual(await Promise.all([g1.text(), g2.text(), g3.text()]), [
-    '{"guide":[1,2,3]}',
-    '{"guide":[1,2,3]}',
-    '{"guide":[1,2,3]}',
-  ]);
-  assert.equal(stats.apiDeduplicated, 2);
-
-  // Disabling apiResponseCache mid-flight prevents late cache insertion even after re-enabling
-  const pSlow = win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' });
-  cfg.apiResponseCache = false;
-  handle.updateConfig(new Set(['apiResponseCache']));
-  resolveSlow();
-  await (await pSlow).text();
-  await wait(15);
-  cfg.apiResponseCache = true;
-  handle.updateConfig(new Set(['apiResponseCache']));
-  const hitsBefore = stats.apiCacheHits;
-  await win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' });
-  assert.equal(stats.apiCacheHits, hitsBefore);
 });
 
 test('flashbang-defender resets uncommitted preview on Reset/toggle and saves contrast change during brightness preview', () => {

@@ -5,15 +5,13 @@ import {
   extractWatchTarget,
   extractBrowseTarget,
   extractBrowseTargetFromInteractive,
-  extractGooglevideoOrigin,
-  extractCommentsContinuation,
-  extractPrewarmImageUrls,
+  extractGooglevideoOrigins,
   installWatchTurbo,
 } from '../src/core/watch-turbo.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 
-test('watch-turbo pure extractors parse watch targets, comments continuation, and prewarm images', () => {
+test('watch-turbo pure extractors parse watch targets safely', () => {
   assert.deepEqual(extractWatchTarget('https://www.youtube.com/watch?v=abc123&list=PL99&index=4'), {
     videoId: 'abc123',
     playlistId: 'PL99',
@@ -29,55 +27,6 @@ test('watch-turbo pure extractors parse watch targets, comments continuation, an
   assert.equal(extractWatchTarget('https://www.youtube.com/shorts/xyz'), null);
   assert.equal(extractWatchTarget('https://www.youtube.com/watch?v=abc123&lc=Ugz123'), null);
   assert.equal(extractWatchTarget('https://evil.com/watch?v=abc123'), null);
-
-  const sampleNext = JSON.stringify({
-    contents: {
-      twoColumnWatchNextResults: {
-        results: {
-          results: {
-            contents: [
-              {
-                itemSectionRenderer: {
-                  sectionIdentifier: 'comment-item-section',
-                  contents: [
-                    {
-                      continuationItemRenderer: {
-                        continuationEndpoint: {
-                          continuationCommand: { token: 'COM_TOKEN_XYZ' },
-                        },
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-        },
-      },
-    },
-    extra: [
-      'https://yt3.ggpht.com/avatar1=s88\u0026c=1',
-      'https://i.ytimg.com/vi/v1/hqdefault.jpg',
-      'https://i.ytimg.com/vi/v2/hqdefault.jpg',
-    ],
-  });
-
-  assert.equal(extractCommentsContinuation(sampleNext), 'COM_TOKEN_XYZ');
-  assert.deepEqual(extractPrewarmImageUrls(sampleNext, 6), [
-    'https://yt3.ggpht.com/avatar1=s88&c=1',
-    'https://i.ytimg.com/vi/v1/hqdefault.jpg',
-    'https://i.ytimg.com/vi/v2/hqdefault.jpg',
-  ]);
-
-  // Real YouTube 2026 JSON order: continuationCommand.token BEFORE sectionIdentifier + \u0026rs= signature
-  const realOrderJson =
-    '{"continuationCommand":{"token":"REAL_2026_TOK","request":"CONTINUATION_REQUEST_TYPE_WATCH_NEXT"}}' +
-    ',"sectionIdentifier":"comment-item-section","targetId":"comments-section"' +
-    ',"url":"https://i.ytimg.com/vi/abc/hqdefault.jpg?sqp=-oaymwEb\\u0026rs=AOn4CLDRDsSEKZn"';
-  assert.equal(extractCommentsContinuation(realOrderJson), 'REAL_2026_TOK');
-  assert.deepEqual(extractPrewarmImageUrls(realOrderJson, 6), [
-    'https://i.ytimg.com/vi/abc/hqdefault.jpg?sqp=-oaymwEb&rs=AOn4CLDRDsSEKZn',
-  ]);
 });
 
 function makeHarness({ streaming, config = {}, onPreconnectOrigin = null }) {
@@ -204,7 +153,7 @@ test('watch-turbo (streaming /get_watch mode) prefetches /get_watch on hover, se
 });
 
 test('watch-turbo (legacy /next mode) prefetches on touchstart, serves 0ms cache hit, and never blocks cache-miss', async () => {
-  const h = makeHarness({ streaming: false, config: { warpCommentsPrefetch: true } });
+  const h = makeHarness({ streaming: false });
 
   // Logged-in without auth captured -> no prefetch
   h.docListeners.get('pointerdown')({ target: { closest: () => anchorFor('nextVid') } });
@@ -220,10 +169,6 @@ test('watch-turbo (legacy /next mode) prefetches on touchstart, serves 0ms cache
   h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorFor('nextVid') } });
   await wait(120);
   assert.equal(h.stats.watchNextPrefetched, 1);
-
-  h.docListeners.get('pointerdown')({ target: { closest: () => anchorFor('nextVid') } });
-  await wait(20);
-  assert.equal(h.stats.commentsPrefetched, 1);
 
   const beforeCalls = h.networkCalls.length;
   const res = await h.win.fetch('https://www.youtube.com/youtubei/v1/next', {
@@ -287,31 +232,6 @@ test('watch-turbo leaves setPriorityThreshold native, keeps DEFERRED_DETACH at p
   assert.equal(stats.schedulerJobsPromoted, 1);
 });
 
-test('watch-turbo boosts requestIdleCallback only when boostIdleCallbacks is enabled', async () => {
-  let nativeIdleCalls = 0;
-  const win = {
-    location: { href: 'https://www.youtube.com/watch?v=curr', origin: 'https://www.youtube.com', pathname: '/watch' },
-    addEventListener: () => {},
-  };
-  const doc = { addEventListener: () => {} };
-  const natives = {
-    setTimeout: globalThis.setTimeout,
-    clearTimeout: globalThis.clearTimeout,
-    requestIdleCallback: () => { nativeIdleCalls += 1; return 1; },
-    cancelIdleCallback: () => {},
-  };
-  const stats = createStats();
-
-  installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpHydrationBoost: true, boostIdleCallbacks: true }, stats, natives });
-
-  let boostedRan = false;
-  win.requestIdleCallback(() => { boostedRan = true; });
-  await wait(20);
-  assert.equal(boostedRan, true);
-  assert.equal(nativeIdleCalls, 0);
-  assert.equal(stats.idleBoosted, 1);
-});
-
 test('watch-turbo v9 extractors parse browse targets and googlevideo origins', () => {
   assert.deepEqual(extractBrowseTarget('https://www.youtube.com/'), { browseId: 'FEwhat_to_watch' });
   assert.deepEqual(extractBrowseTarget('https://www.youtube.com/feed/subscriptions'), { browseId: 'FEsubscriptions' });
@@ -320,17 +240,16 @@ test('watch-turbo v9 extractors parse browse targets and googlevideo origins', (
   assert.equal(extractBrowseTarget('https://www.youtube.com/watch?v=abc123'), null);
   assert.equal(extractBrowseTarget('https://evil.com/feed/subscriptions'), null);
 
-  assert.equal(
-    extractGooglevideoOrigin('{"url":"https:\\/\\/rr2---sn-4g5e6nsz.googlevideo.com\\/videoplayback"}'),
-    'https://rr2---sn-4g5e6nsz.googlevideo.com'
+  assert.deepEqual(
+    extractGooglevideoOrigins('{"url":"https:\\/\\/rr2---sn-4g5e6nsz.googlevideo.com\\/videoplayback"}', 2),
+    ['https://rr2---sn-4g5e6nsz.googlevideo.com']
   );
-  assert.equal(extractGooglevideoOrigin('no origin here'), null);
+  assert.deepEqual(extractGooglevideoOrigins('no origin here', 2), []);
 });
 
 test('watch-turbo v9 /get_watch 0ms cache hit on opaque body + googlevideo preconnect + one-shot eviction', async () => {
   const h = makeHarness({
     streaming: true,
-    config: { warpCommentsPrefetch: true },
     onPreconnectOrigin: () => {},
   });
 
@@ -355,10 +274,10 @@ test('watch-turbo v9 /get_watch 0ms cache hit on opaque body + googlevideo preco
     ['/youtubei/v1/get_watch', { method: 'POST', body: new Uint8Array([31, 139, 8, 0]) }]
   );
   assert.equal(h.stats.getWatchHits, 1);
-  assert.equal(h.networkCalls.length, callsAfterAuth + 2);
+  assert.equal(h.networkCalls.length, callsAfterAuth + 1);
   assert.equal(hitRes.status, 200);
 
-  // One-shot eviction (note: TOK_99 comments prefetch also fired on hit, so +2 calls total)
+  // One-shot eviction
   const callsBeforeMiss = h.networkCalls.length;
   await h.handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -406,39 +325,6 @@ test('watch-turbo v9 /browse prefetch, 0ms hit, and continuation bypass', async 
   assert.equal(h.networkCalls.length, callsAfterAuth + 2);
 });
 
-test('watch-turbo v9 FastClick navigates on mouse pointerdown, suppresses duplicate click, and guards touch/buttons', () => {
-  const h = makeHarness({ streaming: true, config: { fastPointerNavigation: true } });
-  let clicks = 0;
-  const anchor = {
-    href: 'https://www.youtube.com/watch?v=fcVid01',
-    target: '',
-    hasAttribute: () => false,
-    click: () => { clicks += 1; },
-  };
-
-  const anchorTarget = { closest: (sel) => (sel === 'a[href]' ? anchor : null) };
-  h.docListeners.get('pointerdown')({ target: anchorTarget, pointerType: 'touch', button: 0 });
-  h.docListeners.get('pointerdown')({ target: anchorTarget, pointerType: 'mouse', button: 0, ctrlKey: true });
-  const insideBtn = { closest: (sel) => (sel.includes('button') ? insideBtn : sel === 'a[href]' ? anchor : null) };
-  h.docListeners.get('pointerdown')({ target: insideBtn, pointerType: 'mouse', button: 0 });
-  assert.equal(clicks, 0);
-
-  h.docListeners.get('pointerdown')({ target: anchorTarget, pointerType: 'mouse', button: 0 });
-  assert.equal(clicks, 1);
-  assert.equal(h.stats.fastNavClicks, 1);
-
-  let prevented = false;
-  let stopped = false;
-  h.docListeners.get('click')({
-    target: anchorTarget,
-    isTrusted: true,
-    preventDefault: () => { prevented = true; },
-    stopImmediatePropagation: () => { stopped = true; },
-  });
-  assert.equal(prevented, true);
-  assert.equal(stopped, true);
-});
-
 test('watch-turbo handles gzipped Request bodies for /get_watch and /browse when activeNav is absent', async () => {
   const h = makeHarness({ streaming: true });
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
@@ -465,27 +351,6 @@ test('watch-turbo handles gzipped Request bodies for /get_watch and /browse when
   assert.equal(h.stats.getWatchHits, 1);
   assert.equal(hitWatch.status, 200);
   assert.equal(h.networkCalls.filter((c) => c.url.includes('/get_watch')).length, 1);
-});
-
-test('watch-turbo FastClick ignores defaultPrevented and empty href', () => {
-  const h = makeHarness({ streaming: true });
-  let clicks = 0;
-  const emptyAnchor = { href: '', target: '', hasAttribute: () => false, click: () => { clicks += 1; } };
-  const validAnchor = { href: 'https://www.youtube.com/watch?v=fcVid02', target: '', hasAttribute: () => false, click: () => { clicks += 1; } };
-
-  h.docListeners.get('pointerdown')({
-    target: { closest: (sel) => (sel === 'a[href]' ? emptyAnchor : null) },
-    pointerType: 'mouse',
-    button: 0,
-  });
-  h.docListeners.get('pointerdown')({
-    target: { closest: (sel) => (sel === 'a[href]' ? validAnchor : null) },
-    pointerType: 'mouse',
-    button: 0,
-    defaultPrevented: true,
-  });
-  assert.equal(clicks, 0);
-  assert.equal(h.stats.fastNavClicks, 0);
 });
 
 test('watch-turbo prefetches /shorts/<id> via reel_item_watch, serves 0ms hit, and bypasses reel_watch_sequence', async () => {
@@ -834,7 +699,7 @@ test('watch-turbo Shorts fixes: skips FastClick on /shorts/ & Wiz links, matches
   const h = makeHarness({ streaming: true });
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
 
-  // 1. FastClick must NOT fire synthetic anchor.click() on /shorts/ links or Wiz attributed links
+  // 1. pointerdown on /shorts/ prefetches reel_item_watch without firing synthetic click()
   let shortClicks = 0;
   const shortsAnchor = {
     href: 'https://www.youtube.com/shorts/shortFix001',
@@ -848,29 +713,7 @@ test('watch-turbo Shorts fixes: skips FastClick on /shorts/ & Wiz links, matches
     pointerType: 'mouse',
     button: 0,
   });
-  assert.equal(shortClicks, 0, 'FastClick must never trigger synthetic click on /shorts/ links');
-  assert.equal(h.stats.fastNavClicks, 0);
-
-  let attrClicks = 0;
-  const attrWatchAnchor = {
-    href: 'https://www.youtube.com/watch?v=attrVid0001',
-    target: '',
-    hasAttribute: () => false,
-    click: () => { attrClicks += 1; },
-  };
-  h.docListeners.get('pointerdown')({
-    target: {
-      closest: (sel) =>
-        sel.includes('.yt-core-attributed-string__link')
-          ? attrWatchAnchor
-          : sel === 'a[href]'
-            ? attrWatchAnchor
-            : null,
-    },
-    pointerType: 'mouse',
-    button: 0,
-  });
-  assert.equal(attrClicks, 0, 'FastClick must skip .yt-core-attributed-string__link');
+  assert.equal(shortClicks, 0, 'pointerdown must never trigger synthetic click on /shorts/ links');
 
   await wait(30);
   const pfCall = h.networkCalls.find((c) => c.url.includes('reel_item_watch'));

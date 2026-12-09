@@ -5,6 +5,10 @@ const FB_KEYS = new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 
 const FB_PREVIEW_KEYS = new Set(['flashbangDefender', 'flashbangBrightness', 'flashbangContrast']);
 const FB_BRIGHT_MIN = 20;
 const FB_BRIGHT_MAX = 95;
+const FB_BRIGHT_DEFAULT = 55;
+const FB_CONTRAST_MIN = 80;
+const FB_CONTRAST_MAX = 130;
+const FB_CONTRAST_DEFAULT = 100;
 const FB_WHEEL_STEP = 5;
 const SHORTS_ACTIONS_SELECTORS = [
   'ytd-reel-video-renderer[is-active] reel-action-bar-view-model',
@@ -95,8 +99,8 @@ export function installFlashbangDefender(ctx) {
     const fbOn = previewState ? previewState.enabled : config.flashbangDefender;
     return {
       isEnabled: Boolean(config.enabled && fbOn),
-      brightPct: (previewState ? previewState.brightness : config.flashbangBrightness) || 55,
-      contrastPct: (previewState ? previewState.contrast : config.flashbangContrast) || 100,
+      brightPct: (previewState ? previewState.brightness : config.flashbangBrightness) || FB_BRIGHT_DEFAULT,
+      contrastPct: (previewState ? previewState.contrast : config.flashbangContrast) || FB_CONTRAST_DEFAULT,
     };
   }
 
@@ -278,14 +282,14 @@ export function installFlashbangDefender(ctx) {
 
     const brightCtrl = mkSlider(
       (v) => `Luminosité fixe: ${v}%`,
-      20,
-      95,
-      config.flashbangBrightness || 55,
+      FB_BRIGHT_MIN,
+      FB_BRIGHT_MAX,
+      config.flashbangBrightness || FB_BRIGHT_DEFAULT,
       (v) => {
         previewState = {
           enabled: true,
           brightness: v,
-          contrast: previewState ? previewState.contrast : (config.flashbangContrast || 100),
+          contrast: previewState ? previewState.contrast : (config.flashbangContrast || FB_CONTRAST_DEFAULT),
         };
       }
     );
@@ -293,13 +297,13 @@ export function installFlashbangDefender(ctx) {
 
     const contrastCtrl = mkSlider(
       (v) => `Contraste: ${v}%`,
-      80,
-      130,
-      config.flashbangContrast || 100,
+      FB_CONTRAST_MIN,
+      FB_CONTRAST_MAX,
+      config.flashbangContrast || FB_CONTRAST_DEFAULT,
       (v) => {
         previewState = {
           enabled: true,
-          brightness: previewState ? previewState.brightness : (config.flashbangBrightness || 55),
+          brightness: previewState ? previewState.brightness : (config.flashbangBrightness || FB_BRIGHT_DEFAULT),
           contrast: v,
         };
       }
@@ -308,18 +312,18 @@ export function installFlashbangDefender(ctx) {
 
     const resetBtn = doc.createElement('button');
     resetBtn.type = 'button';
-    resetBtn.textContent = 'Réinitialiser (55% / 100%)';
+    resetBtn.textContent = `Réinitialiser (${FB_BRIGHT_DEFAULT}% / ${FB_CONTRAST_DEFAULT}%)`;
     resetBtn.style.cssText =
       'padding:5px 8px;border-radius:5px;border:1px solid #444;background:#2a2a34;color:#fff;cursor:pointer;font-size:11px;';
     resetBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       clearSliderSaveTimer();
       previewState = null;
-      brightCtrl.inp.value = '55';
-      brightCtrl.lbl.textContent = 'Luminosité fixe: 55%';
-      contrastCtrl.inp.value = '100';
-      contrastCtrl.lbl.textContent = 'Contraste: 100%';
-      applyConfigChange({ flashbangBrightness: 55, flashbangContrast: 100 });
+      brightCtrl.inp.value = String(FB_BRIGHT_DEFAULT);
+      brightCtrl.lbl.textContent = `Luminosité fixe: ${FB_BRIGHT_DEFAULT}%`;
+      contrastCtrl.inp.value = String(FB_CONTRAST_DEFAULT);
+      contrastCtrl.lbl.textContent = `Contraste: ${FB_CONTRAST_DEFAULT}%`;
+      applyConfigChange({ flashbangBrightness: FB_BRIGHT_DEFAULT, flashbangContrast: FB_CONTRAST_DEFAULT });
     });
     pop.appendChild(resetBtn);
 
@@ -638,7 +642,7 @@ export function installFlashbangDefender(ctx) {
 
   syncFilterState();
 
-  attachFullscreenListeners(doc, config, scheduleFullscreenVideoRefresh, () => {});
+  attachFullscreenListeners(doc, config, scheduleFullscreenVideoRefresh);
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     clearFsRefreshTimers();
@@ -675,8 +679,6 @@ export function installFlashbangDefender(ctx) {
   runWhenDomReady(ctx, installDeferredUi);
 
   return {
-    ensurePlayerButton,
-    ensureShortsButton,
     updateConfig(changedKeys) {
       if (!hasAnyKey(changedKeys, FB_KEYS)) return;
       if (hasAnyKey(changedKeys, FB_PREVIEW_KEYS)) {

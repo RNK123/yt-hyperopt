@@ -5,7 +5,6 @@ import {
   SHIELD_MODES,
   patchPlaybackPayload,
   cleanPlayerResponseObject,
-  hasSabrBackoff,
   isInterruptionSnackbarText,
   isShieldExcludedHref,
   installPlayerShield,
@@ -281,30 +280,6 @@ test('cleanPlayerResponseObject strips muteOnStart/youThereRenderer, fixes locke
     }).preserve,
     true
   );
-});
-
-test('hasSabrBackoff detects nested backoffTimeMs safely including cycles and throwing getters', () => {
-  const cyc = { requestNumber: 1, snapshot: { nested: {} } };
-  cyc.snapshot.nested.self = cyc;
-  Object.defineProperty(cyc.snapshot, 'boom', {
-    enumerable: true,
-    get() {
-      throw new Error('denied');
-    },
-  });
-  assert.deepEqual(hasSabrBackoff(cyc), { found: false, hasBackoff: false });
-
-  cyc.snapshot.nested.backoffTimeMs = undefined;
-  assert.deepEqual(hasSabrBackoff(cyc), { found: true, hasBackoff: false });
-
-  cyc.snapshot.nested.backoffTimeMs = 0;
-  assert.deepEqual(hasSabrBackoff(cyc), { found: true, hasBackoff: false });
-
-  cyc.snapshot.nested.backoffTimeMs = 5000;
-  assert.deepEqual(hasSabrBackoff(cyc), { found: true, hasBackoff: true });
-
-  cyc.snapshot.nested.backoffTimeMs = '7500';
-  assert.deepEqual(hasSabrBackoff(cyc), { found: true, hasBackoff: true });
 });
 
 test('isInterruptionSnackbarText matches interruption notices and preserves normal toasts', () => {

@@ -197,14 +197,11 @@ test('split-watch uses zero-copy subarray views on a single Uint8Array and clear
     gwC,
     gwF,
     wGen: 1,
-    cGen: 1,
     authHdr: () => ({}),
     apiUrl: (ep) => `/youtubei/v1/${ep}`,
     enc: () => enc,
-    onPlayerReady() {},
-    onGwReady() {},
   };
-  const com = { emitGv() {}, isLcFor: () => false, canFor: () => false };
+  const com = { emitGv() {}, isLcFor: () => false };
   const entry = { claimed: false, abortController: new AbortController() };
 
   const rec = await startSplitWatchPrefetch(
@@ -220,8 +217,7 @@ test('split-watch uses zero-copy subarray views on a single Uint8Array and clear
   assert.ok(rec);
   assert.equal(rec.chunk1Bytes.buffer, rec.bytes.buffer);
   assert.equal(rec.chunk2Bytes.buffer, rec.bytes.buffer);
-  assert.equal(entry.splitState.playerText, null);
-  assert.equal(entry.splitState.nextText, null);
+  assert.equal(entry.splitState.playerRes, null);
 });
 
 test('media-optimizer persists HW AV1 probe in localStorage across tabs', async () => {

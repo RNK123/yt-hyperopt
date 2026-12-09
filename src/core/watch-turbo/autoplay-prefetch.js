@@ -64,13 +64,11 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
     const pairKey = `${curVid || ''}>${target.videoId}:${target.playlistId || ''}:${target.playlistIndex ?? ''}`;
     if (!urgent && pairKey === lastPrefetchedPair) return false;
     lastPrefetchedPair = pairKey;
-    ctx.onWarmMediaOrigin?.();
     ctx.onWatchTargetHint?.(target.videoId);
     if (rt.isStream()) {
       pf.getWatch(target, { urgent });
-      rt.onAutoplayTarget?.(target);
     } else {
-      pf.next(target, { eager: urgent, urgent });
+      pf.next(target, { urgent });
     }
     return true;
   }

@@ -432,26 +432,27 @@ test('memory-reclaimer yt-navigate-finish does not treat Event object as scanAft
   assert.equal(observedCount, 0);
 });
 
-test('config v12 -> v14 migration restores warpHydrationBoost and disables fastFullscreen without re-enabling speculative flags', () => {
+test('config v12 -> v14 migration restores warpHydrationBoost, disables fastFullscreen, and strips retired flags', () => {
   assert.equal(CURRENT_CONFIG_VERSION, 14);
   assert.equal(DEFAULT_CONFIG.warpHydrationBoost, true);
-  assert.equal(DEFAULT_CONFIG.boostIdleCallbacks, false);
+  assert.equal('boostIdleCallbacks' in DEFAULT_CONFIG, false);
   assert.equal(DEFAULT_CONFIG.fastFullscreen, false);
   const migrated = migrateConfig({
     configVersion: 12,
     warpHydrationBoost: false,
     fastFullscreen: true,
-    apiResponseCache: false,
-    fastPointerNavigation: false,
-    warpCommentsPrefetch: false,
+    apiResponseCache: true,
+    fastPointerNavigation: true,
+    warpCommentsPrefetch: true,
+    boostIdleCallbacks: true,
   });
   assert.equal(migrated.configVersion, 14);
   assert.equal(migrated.warpHydrationBoost, true);
   assert.equal(migrated.fastFullscreen, false);
-  assert.equal(migrated.apiResponseCache, false);
-  assert.equal(migrated.fastPointerNavigation, false);
-  assert.equal(migrated.warpCommentsPrefetch, false);
-  assert.equal(migrated.boostIdleCallbacks, false);
+  assert.equal('apiResponseCache' in migrated, false);
+  assert.equal('fastPointerNavigation' in migrated, false);
+  assert.equal('warpCommentsPrefetch' in migrated, false);
+  assert.equal('boostIdleCallbacks' in migrated, false);
 
   // v13 -> v14 disables legacy default fastFullscreen=true so fullscreen chapters/comments/chat work
   const migrated13 = migrateConfig({ configVersion: 13, fastFullscreen: true });

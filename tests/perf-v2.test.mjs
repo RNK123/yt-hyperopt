@@ -14,11 +14,9 @@ import {
 } from '../src/core/dom-helpers.js';
 import {
   extractBrowseTarget,
-  extractGooglevideoOrigin,
   extractGooglevideoOrigins,
   extractWatchTarget,
 } from '../src/core/watch-turbo.js';
-import { getCachePolicy, getInvalidationGroup } from '../src/core/page-load-accelerator.js';
 import { sanitizeConfig } from '../src/core/config.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -126,7 +124,6 @@ test('watch-turbo fast googlevideo origin scanner and zero-URL target extractors
     '"https:\\/\\/RR5---sn-4g5ednsd.googlevideo.com\\/videoplayback?b=2" ' +
     '"https:\\u002F\\u002Frr3---sn-4g5e6nze.googlevideo.com\\u002Fdup" ' +
     '"https://rr9---sn-abc.googlevideo.com/third"';
-  assert.equal(extractGooglevideoOrigin(mixed), 'https://rr3---sn-4g5e6nze.googlevideo.com');
   assert.deepEqual(extractGooglevideoOrigins(mixed, 2), [
     'https://rr3---sn-4g5e6nze.googlevideo.com',
     'https://rr5---sn-4g5ednsd.googlevideo.com',
@@ -135,7 +132,7 @@ test('watch-turbo fast googlevideo origin scanner and zero-URL target extractors
     extractGooglevideoOrigins('"https://RR5---sn-4g5ednsd.GOOGLEVIDEO.COM/videoplayback"', 2),
     ['https://rr5---sn-4g5ednsd.googlevideo.com']
   );
-  assert.equal(extractGooglevideoOrigin('no media urls here'), null);
+  assert.deepEqual(extractGooglevideoOrigins('no media urls here', 2), []);
 
   assert.deepEqual(extractWatchTarget('/watch?list=PL99&index=4&t=1h2m3s&v=dQw4w9WgXcQ'), {
     videoId: 'dQw4w9WgXcQ',
@@ -149,22 +146,6 @@ test('watch-turbo fast googlevideo origin scanner and zero-URL target extractors
   assert.deepEqual(extractBrowseTarget('/feed/subscriptions'), { browseId: 'FEsubscriptions' });
   assert.deepEqual(extractBrowseTarget('https://www.youtube.com/channel/UC12345_abc/'), { browseId: 'UC12345_abc' });
   assert.equal(extractBrowseTarget('https://evil.example/feed/subscriptions'), null);
-});
-
-test('page-load-accelerator zero-alloc getCachePolicy and getInvalidationGroup reject query/subpath spoofs', () => {
-  assert.equal(getCachePolicy('https://www.youtube.com/youtubei/v1/guide?prettyPrint=false')?.key, 'guide');
-  assert.equal(getCachePolicy('/youtubei/v1/account/account_menu#x')?.key, 'account_menu');
-  assert.equal(getCachePolicy('/youtubei/v1/notification/get_unseen_count')?.key, 'unseen_count');
-  assert.equal(getCachePolicy('/youtubei/v1/guide/extra'), null);
-  assert.equal(getCachePolicy('/watch?x=/youtubei/v1/guide'), null);
-
-  assert.equal(getInvalidationGroup('/youtubei/v1/subscription/subscribe?k=1'), 'guide');
-  assert.equal(getInvalidationGroup('/youtubei/v1/playlist/create'), 'guide');
-  assert.equal(getInvalidationGroup('/youtubei/v1/browse/edit_playlist'), 'guide');
-  assert.equal(getInvalidationGroup('/youtubei/v1/account/set_setting'), 'account');
-  assert.equal(getInvalidationGroup('/youtubei/v1/notification/modify_channel_preference'), 'notif');
-  assert.equal(getInvalidationGroup('/youtubei/v1/notification/opt_out'), 'notif');
-  assert.equal(getInvalidationGroup('/watch?ref=/youtubei/v1/subscription/subscribe'), null);
 });
 
 test('config sanitizeConfig fast-path matches full validation for sparse and malformed inputs', () => {

@@ -1,18 +1,10 @@
 import { isFn, isMediaPath } from '../dom-helpers.js';
 
 export function createIdleSchedulerBoost(ctx) {
-  const { win, config, stats, natives } = ctx;
+  const { win, config, stats } = ctx;
   const initPath = win.location?.pathname || '';
   let boostUntil = initPath === '/watch' || initPath.startsWith('/shorts/') ? Date.now() + 2500 : 0;
   const getActiveVideo = () => ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
-  const IDLE_SYNTH_BASE = 2_000_000_000;
-  let nextIdleId = IDLE_SYNTH_BASE;
-  const idleQueue = [];
-  let idleQueueHead = 0;
-  const idleMap = new Map();
-  let sliceScheduled = false;
-  let idleWrapped = false;
-  let flushTrigger = null;
   let navVideoReady = !isMediaPath(initPath);
   let navStartedAt = 0;
 
@@ -45,79 +37,6 @@ export function createIdleSchedulerBoost(ctx) {
       return false;
     }
     return Boolean(getActiveVideo());
-  }
-
-  function flushIdleSlice() {
-    sliceScheduled = true;
-    const sliceStart = Date.now();
-    while (idleQueueHead < idleQueue.length && Date.now() - sliceStart < 10) {
-      const id = idleQueue[idleQueueHead++];
-      const cb = idleMap.get(id);
-      if (!cb) continue;
-      idleMap.delete(id);
-      try {
-        cb({
-          didTimeout: false,
-          timeRemaining: () => Math.max(0, 10 - (Date.now() - sliceStart)),
-        });
-      } catch (err) {
-        if (isFn(win.reportError)) win.reportError(err);
-        else win.console?.error?.('[YT-HyperOpt idle]', err);
-      }
-    }
-    if (idleQueueHead < idleQueue.length) {
-      flushTrigger();
-    } else {
-      idleQueue.length = 0;
-      idleQueueHead = 0;
-      sliceScheduled = false;
-    }
-  }
-
-  function ensureIdleWrapper() {
-    if (idleWrapped || !config.boostIdleCallbacks || !isFn(natives.requestIdleCallback)) {
-      return;
-    }
-    idleWrapped = true;
-
-    if (isFn(win.MessageChannel)) {
-      const ch = new win.MessageChannel();
-      ch.port1.onmessage = flushIdleSlice;
-      flushTrigger = () => ch.port2.postMessage(null);
-    } else {
-      flushTrigger = () => natives.setTimeout.call(win, flushIdleSlice, 0);
-    }
-
-    win.requestIdleCallback = function hyperRequestIdleCallback(cb, opts) {
-      if (
-        config.enabled &&
-        config.boostIdleCallbacks &&
-        config.warpHydrationBoost &&
-        isFn(cb) &&
-        Date.now() < boostUntil
-      ) {
-        const id = nextIdleId++;
-        idleMap.set(id, cb);
-        idleQueue.push(id);
-        stats.idleBoosted += 1;
-        if (!sliceScheduled) {
-          sliceScheduled = true;
-          flushTrigger();
-        }
-        return id;
-      }
-      return natives.requestIdleCallback.call(win, cb, opts);
-    };
-
-    win.cancelIdleCallback = function hyperCancelIdleCallback(id) {
-      if (typeof id === 'number' && id >= IDLE_SYNTH_BASE) {
-        idleMap.delete(id);
-        return;
-      }
-      if (isFn(natives.cancelIdleCallback)) {
-        return natives.cancelIdleCallback.call(win, id);
-      }
-    };
   }
 
   function tryWrapYtScheduler() {
@@ -158,7 +77,6 @@ export function createIdleSchedulerBoost(ctx) {
 
   return {
     boost: activateBoost,
-    ensure: ensureIdleWrapper,
     wrapYt: tryWrapYtScheduler,
     markNavStart,
     markNavPlaying,

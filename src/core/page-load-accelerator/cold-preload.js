@@ -192,7 +192,7 @@ export function createColdLoadPreloader(ctx) {
     spaPreloadLinks.length = 0;
   }
 
-  function injectPreloadLink(href, asType, priority, nonce, trackSpa = false) {
+  function injectPreloadLink(href, trackSpa = false) {
     if (!config.enabled || !config.cdnPreconnect || !href || preloadedUrls.has(href)) return false;
     if (win.navigator?.connection?.saveData === true) return false;
     const head = doc?.head || doc?.documentElement;
@@ -200,16 +200,10 @@ export function createColdLoadPreloader(ctx) {
     preloadedUrls.add(href);
     const link = doc.createElement('link');
     link.rel = 'preload';
-    link.as = asType;
+    link.as = 'image';
     link.href = href;
-    if (priority) {
-      link.fetchPriority = priority;
-      link.setAttribute?.('fetchpriority', priority);
-    }
-    if (nonce) {
-      link.nonce = nonce;
-      link.setAttribute?.('nonce', nonce);
-    }
+    link.fetchPriority = 'high';
+    link.setAttribute?.('fetchpriority', 'high');
     head.appendChild(link);
     if (trackSpa) spaPreloadLinks.push(link);
     return true;
@@ -228,7 +222,7 @@ export function createColdLoadPreloader(ctx) {
     let count = 0;
     for (let i = 0; i < lists.length; i++) {
       const url = pickBestColdThumbUrl(lists[i], wantW);
-      if (url && injectPreloadLink(url, 'image', 'high', '', trackSpa)) {
+      if (url && injectPreloadLink(url, trackSpa)) {
         count += 1;
       }
     }

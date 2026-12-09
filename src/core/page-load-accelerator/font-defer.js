@@ -1,4 +1,4 @@
-import { clearTimer, isStr, readJsonStorage, writeJsonStorage } from '../dom-helpers.js';
+import { clearTimer, getSafeStorage, isStr, readJsonStorage, writeJsonStorage } from '../dom-helpers.js';
 import { createHeadNodeObserver } from './cold-preload.js';
 
 const FONTS_WARM_KEY = 'ytho:fonts_warm';
@@ -8,12 +8,9 @@ export function createGoogleFontDeferrer(ctx) {
   const pendingFontRestores = new Set();
 
   let warmFonts = null;
-  function getSafeSessionStorage() {
-    try { return win?.sessionStorage || null; } catch { return null; }
-  }
   function getWarmFonts() {
     if (!warmFonts) {
-      const ss = getSafeSessionStorage();
+      const ss = getSafeStorage(win, 'sessionStorage');
       const arr = ss ? readJsonStorage(ss, FONTS_WARM_KEY) : null;
       warmFonts = Array.isArray(arr) ? new Set(arr.filter(isStr).slice(-8)) : new Set();
     }
@@ -24,7 +21,7 @@ export function createGoogleFontDeferrer(ctx) {
     if (!normUrl) return;
     const set = getWarmFonts();
     set.add(normUrl);
-    const ss = getSafeSessionStorage();
+    const ss = getSafeStorage(win, 'sessionStorage');
     if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, [...set].slice(-8));
   }
 

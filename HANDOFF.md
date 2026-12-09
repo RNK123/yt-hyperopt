@@ -1,19 +1,22 @@
 # HANDOFF — yt-hyperopt
 
 ## Done
-- **Fixed inconsistent video launch latency (200ms vs 1–2s+) (`src/core/net-pipeline.js`, `src/core/player-shield.js`, `src/core/bootstrap.js`, `src/core/watch-turbo.js`, `src/core/watch-turbo/{body-utils,fetch-handlers,prefetch,split-watch,autoplay-prefetch}.js`, `tests/watch-consistency.test.mjs`)**:
-  - Kept `hyperUnifiedFetch` outermost via configurable `window.fetch` accessor with LIFO recursion-proof `downstreamWrappers` chaining, preventing post-boot wrappers (e.g. uBlock Origin `json-prune-fetch-response` in Firefox) from calling `response.text()`/`json()` on synthetic split `/get_watch` streams and blocking playback on `/next` (850–1600ms) while still executing downstream wrappers on non-intercepted requests.
-  - Wired zero-cost synchronous `poToken` capture from `JSON.stringify` (`hyperShieldStringify`) + aging (>5m) async fallback tap on the `freshNav` shortcut so `pointerdown` `/player` prefetches always carry a fresh `serviceIntegrityDimensions.poToken`.
-  - Sanitized captured Innertube API URLs in `getApiUrl()` (stripping per-request `t=`, `id=`, `cpn=` params from Shorts/preview `/player` URLs).
-  - Fixed `warmAuth()` `_u` SAPISIDHASH race when `USER_SESSION_ID` arrives late, prevented stale (180–300s) auth from stalling `pointerdown` prefetches, allowed expired (>300s) post-refresh retry on same-video `navPending`, added proactive background refresh on `visibilitychange`/`timeupdate`, and cleared `ytSpecGw` on speculative split `/next` failure.
-- **Fixed fullscreen chapters, comments & live chat panels (`src/core/config.js`, `extension/background.js`, `src/popup/schema.js`)**: Disabled `fastFullscreen` by default (`false`, `CURRENT_CONFIG_VERSION` 13 → 14), keeping YouTube's `externalFullscreen: true`.
-- **Popup & Flash Bang Defender UI polish (`src/popup/*`, `src/core/flashbang-defender.js`, `extension/{popup.html,content.css}`)**: Atomic SponsorBlock category reveal, removed brightness/contrast sliders from popup, unified permanent percentage label on watch player, removed native hover tooltips.
+- **Complete codebase cleanup & modularization (commit after `e3de27b`)**:
+  - Removed 7 permanently retired config options (`coalesceVisibleTimeouts`, `apiResponseCache`, `speculativePrefetch`, `fastPointerNavigation`, `warpCommentsPrefetch`, `warpImagePrewarm`, `boostIdleCallbacks` — `DEFAULT_CONFIG` 50 → 43 keys), 11 dead stat keys, and unused telemetry/popup/DOM code (`extension/popup.html`, `extension/telemetry-store.js`, `scripts/read-telemetry.mjs`).
+  - Deleted dead modules (`src/core/player-shield/sabr-probe.js`, `src/core/watch-turbo/comments-scanner.js`, `src/core/watch-turbo/sidebar-prefetch.js`) and stripped dead helpers (`stagedGrid`/`restoreStagedGrid`, `trimGetWatchTail`, `hasSabrBackoff`/`readBackoffResult`, `extractGooglevideoOrigin`, `warmLastMediaOrigin`, `warmPlayerAssets`, `reval`, FastClick & hover-guard timers).
+  - Modularized all 7 files previously > 800 lines into cohesive submodules (< 800 lines; max source file is now `src/core/memory-reclaimer.js` at 730 lines):
+    - `src/core/dom-helpers/{primitives,url,events,player}.js`
+    - `src/core/ytcfg-patcher/{serialized,flags}.js`
+    - `src/core/player-shield/{stall-watchdog,request-hooks}.js`
+    - `src/core/watch-turbo/{auth-context,stream-scanner,browse-prefetch,browse-search-handler}.js`
+    - `scripts/build/{js-tokenizer,js-minifier,css-minifier}.mjs`
+  - Pruned obsolete feature tests while preserving all live regression checks, and synced `README.md` and `GEMINI.md`.
 
 ## Current state
 - **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings.
-- **Build (`bg-build node scripts/build.mjs`)**: `dist/yt-hyperopt-firefox.xpi` & `dist/yt-hyperopt-chromium.zip` rebuilt cleanly.
-- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: 299/299 passing (including 5/5 in `tests/watch-consistency.test.mjs`).
+- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` shrunk to 278.7 KB; `dist/yt-hyperopt-firefox.xpi` (127.5 KB) & `dist/yt-hyperopt-chromium.zip` (127.4 KB) rebuilt cleanly.
+- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: 284/284 passing.
 - **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: PASSED (0 SW/popup/telemetry errors).
 
 ## Next
-- Reload/reinstall `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) in the browser to apply the changes.
+- Reload/reinstall `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) in the browser to apply the cleaned build.

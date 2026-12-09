@@ -33,7 +33,8 @@ export function installDomWriteDedup(ctx) {
           const now = Date.now();
           if (!config.enabled || !config.resizeLoopGuard || now < fullscreenBypassUntil) {
             this._clearDebounce();
-            return callback.call(this, entries, this);
+            callback.call(this, entries, this);
+            return;
           }
           if (now - windowStart > 500) {
             windowStart = now;
@@ -76,7 +77,7 @@ export function installDomWriteDedup(ctx) {
           }
 
           this._clearDebounce();
-          return callback.call(this, entries, this);
+          callback.call(this, entries, this);
         });
       }
 
@@ -105,6 +106,4 @@ export function installDomWriteDedup(ctx) {
       }
     };
   }
-
-  return {};
 }

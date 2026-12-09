@@ -1,11 +1,5 @@
 import { isStr } from '../dom-helpers.js';
 
-export const COMMENT_CMD_G_RE = /"continuationCommand"\s*:\s*\{[^{}]*"token"\s*:\s*"([^"]+)"/g;
-export const COMMENT_CMD_RE = /"continuationCommand"\s*:\s*\{[^{}]*"token"\s*:\s*"([^"]+)"/;
-export const TOKEN_FALLBACK_RE = /"token"\s*:\s*"([^"]+)"/;
-export const AVATAR_RE = /https:\/\/yt3\.ggpht\.com\/[^"]+/;
-export const THUMB_RE = /https:\/\/i\.ytimg\.com\/vi(?:_webp)?\/[^"]+/g;
-
 export const GOOGLEVIDEO_SUFFIX = '.googlevideo.com';
 export const GOOGLEVIDEO_SUFFIX_LEN = GOOGLEVIDEO_SUFFIX.length;
 export const GOOGLEVIDEO_CI_RE = /\.googlevideo\.com/gi;
@@ -14,8 +8,6 @@ export const MAX_GET_WATCH_TOTAL_CACHE_BYTES = 6 * 1024 * 1024;
 export const MAX_GET_WATCH_CACHE_ENTRIES = 6;
 export const GET_WATCH_CACHE_TTL_MS = 180_000;
 export const MAX_GET_WATCH_SCAN_BYTES = 4 * 1024 * 1024;
-export const STARTUP_CLONE_SCAN_BYTES = 65_536;
-export const STATIONARY_HOVER_GUARD_MS = 200;
 export const SHORTS_PATH_RE = /^\/shorts\/([A-Za-z0-9_-]{11})(?:\/|$)/;
 export const BROWSE_CHANNEL_RE = /^\/channel\/(UC[A-Za-z0-9_-]+)\/?$/;
 export const BROWSE_STATIC_MAP = new Map([
@@ -31,8 +23,6 @@ export const BROWSE_STATIC_MAP = new Map([
 ]);
 // FEdownloads / FEsmart_downloads are served 100% locally via xIx.shouldPreferLocalResponse (mainapp_app.js)
 export const LOCAL_ONLY_BROWSE_IDS = new Set(['FEdownloads', 'FEsmart_downloads']);
-export const FASTCLICK_BLOCK_SELECTOR =
-  'button, [role="button"], [role="menu"], [role="menuitem"], input, textarea, select, tp-yt-paper-dialog, ytd-popup-container, #menu, #action-menu, #reorder, .ytp-chrome-bottom, .ytp-popup, .ytp-videowall-still, .ytp-modern-videowall-still, .ytp-ce-element, .ytp-autonav-endscreen-link-container, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, .yt-core-attributed-string__link';
 export const SEARCH_FORM_SELECTOR = 'yt-searchbox form, ytd-searchbox form, form[action="/results"]';
 
 export function parseOriginUrl(rawHref, origin) {

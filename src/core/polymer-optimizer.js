@@ -37,7 +37,7 @@ export function installPolymerOptimizer(ctx) {
   const { win, doc, config, stats } = ctx;
 
   if (!win.customElements || !isFn(win.customElements.define)) {
-    return {};
+    return;
   }
 
   const boundShortsScrollers = new WeakSet();
@@ -280,7 +280,7 @@ export function installPolymerOptimizer(ctx) {
     if (el && isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper')) {
       return false;
     }
-    while (el && el !== boundary) {
+    for (; el && el !== boundary; el = el.parentElement) {
       const tag = el.tagName;
       if (tag === 'YTD-SHORTS-CAROUSEL') return false;
       if (
@@ -290,14 +290,12 @@ export function installPolymerOptimizer(ctx) {
         tag === 'YTD-APP' ||
         tag === 'YTD-PAGE-MANAGER'
       ) {
-        el = el.parentElement;
         continue;
       }
       if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {
         const oy = win.getComputedStyle?.(el)?.overflowY;
         if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true;
       }
-      el = el.parentElement;
     }
     return false;
   }
@@ -593,6 +591,4 @@ export function installPolymerOptimizer(ctx) {
 
     ce.define = hyperDefine;
   }
-
-  return {};
 }

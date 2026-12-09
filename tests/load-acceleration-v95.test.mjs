@@ -311,7 +311,7 @@ test('watch-turbo streams /get_watch incrementally: preconnects on Chunk 0, deli
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG, disableAmbientMode: true, warpCommentsPrefetch: true },
+    config: { ...DEFAULT_CONFIG, disableAmbientMode: true },
     stats,
     natives: { setTimeout, clearTimeout },
     onPreconnectOrigin: (o) => preconnects.push(o),
@@ -382,8 +382,6 @@ test('watch-turbo streams /get_watch incrementally: preconnects on Chunk 0, deli
     'https://rr7---sn-edge.googlevideo.com',
     'https://rr6---sn-edge.googlevideo.com',
   ]);
-  assert.equal(stats.commentsPrefetched, 1);
-  assert.ok(networkCalls.some((c) => c.url.includes('/next') && c.body.includes('SPLIT_TOK_98765')));
 });
 
 test('watch-turbo cancels unclaimed streaming /get_watch on pruneExpiredCaches(true) and falls back cleanly on stale startGen', async () => {
@@ -563,90 +561,6 @@ test('watch-turbo resolves /@handle and guide browseEndpoints with exact browseI
   );
   assert.equal(stats.browseHits, 1);
   assert.equal(calls.length, before);
-});
-
-test('watch-turbo prefetches cold /watch comments only after playing, waits for auth if logged in, and ignores stale ytInitialData after SPA nav', async () => {
-  const docListeners = new Map();
-  const winListeners = new Map();
-  const calls = [];
-  const makeInitialData = (token) => ({
-    contents: {
-      twoColumnWatchNextResults: {
-        results: {
-          results: {
-            contents: [
-              {
-                itemSectionRenderer: {
-                  sectionIdentifier: 'comment-item-section',
-                  contents: [
-                    { continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } },
-                  ],
-                },
-              },
-            ],
-          },
-        },
-      },
-    },
-  });
-
-  const win = {
-    location: { href: 'https://www.youtube.com/watch?v=coldVid1', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=coldVid1' },
-    ytcfg: { data_: { LOGGED_IN: true, INNERTUBE_CONTEXT: { client: { clientName: 'WEB' } }, EXPERIMENT_FLAGS: { web_streaming_watch: true } } },
-    ytInitialData: makeInitialData('COLD_TOK_1'),
-    Response: globalThis.Response,
-    addEventListener: (t, fn) => winListeners.set(t, fn),
-  };
-  const baseFetch = (url, init) => {
-    calls.push({ url: String(url), body: init?.body || '' });
-    return Promise.resolve(new Response('{"comments":["cold"]}', { status: 200 }));
-  };
-  win.fetch = baseFetch;
-
-  const stats = createStats();
-  const handle = installWatchTurbo({
-    win,
-    doc: {
-      addEventListener: (t, fn) => docListeners.set(t, fn),
-      querySelector: () => ({ readyState: 4 }),
-    },
-    config: { ...DEFAULT_CONFIG, warpCommentsPrefetch: true },
-    stats,
-    natives: { setTimeout, clearTimeout, requestIdleCallback: (fn) => setTimeout(fn, 5) },
-  });
-
-  // Not fired at boot
-  assert.equal(calls.length, 0);
-
-  // Inline preview player playing is ignored
-  docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: (s) => (s === '#inline-preview-player' ? {} : null) } });
-  await wait(20);
-  assert.equal(calls.length, 0);
-
-  // Primary video playing while logged-in without auth queues pending token
-  docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
-  await wait(20);
-  assert.equal(calls.length, 0);
-
-  // Auth capture flushes queued cold comments prefetch
-  handle.captureFromFetch('/youtubei/v1/guide', { headers: { Authorization: 'SAPISIDHASH ok' } });
-  await wait(30);
-  assert.equal(stats.commentsPrefetched, 1);
-  assert.ok(calls[0].body.includes('COLD_TOK_1'));
-
-  // SPA nav clears coldWatchVid so stale ytInitialData is NOT prefetched on next video's playing event
-  winListeners.get('yt-navigate-start')({ detail: { url: '/watch?v=spaVid2', endpoint: { watchEndpoint: { videoId: 'spaVid2' } } } });
-  win.location.href = 'https://www.youtube.com/watch?v=spaVid2';
-  win.location.search = '?v=spaVid2';
-  docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
-  await wait(25);
-  assert.equal(stats.commentsPrefetched, 1);
-
-  // yt-page-data-updated with video 2's fresh response prefetches video 2's token
-  winListeners.get('yt-page-data-updated')({ detail: { pageData: { response: makeInitialData('SPA_TOK_2') } } });
-  await wait(25);
-  assert.equal(stats.commentsPrefetched, 2);
-  assert.ok(calls[1].body.includes('SPA_TOK_2'));
 });
 
 test('ytcfg-patcher clears ZWIEBACK_PING_URLS, applies verified 2026 flags, and bootstrap toggles fastFullscreen cleanly', () => {
@@ -856,7 +770,7 @@ test('watch-turbo pre-headers claim taps clone incrementally and cancels early; 
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG, warpCommentsPrefetch: true },
+    config: { ...DEFAULT_CONFIG },
     stats,
     natives: { setTimeout, clearTimeout },
     onPreconnectOrigin: (o) => preconnects.push(o),
@@ -876,10 +790,9 @@ test('watch-turbo pre-headers claim taps clone incrementally and cancels early; 
   const rs1 = new ReadableStream({ start(c) { ctrl1 = c; } });
   resolveFetch(new Response(rs1, { status: 200 }));
   const res1 = await claimP;
-  ctrl1.enqueue(enc.encode('{"a":"https://rr1---sn-x.googlevideo.com/v","b":"https://rr2---sn-x.googlevideo.com/v","continuationCommand":{"token":"EARLY_TOK"},"sectionIdentifier":"comment-item-section"}'));
+  ctrl1.enqueue(enc.encode('{"a":"https://rr1---sn-x.googlevideo.com/v","b":"https://rr2---sn-x.googlevideo.com/v"}'));
   await wait(20);
   assert.deepEqual(preconnects, ['https://rr1---sn-x.googlevideo.com', 'https://rr2---sn-x.googlevideo.com']);
-  assert.equal(stats.commentsPrefetched, 1);
   // Primary response still receives trailing chunk after clone reader cancels early
   ctrl1.enqueue(enc.encode('TAIL_OK'));
   ctrl1.close();
@@ -916,161 +829,6 @@ test('watch-turbo pre-headers claim taps clone incrementally and cancels early; 
   );
   assert.equal(gwSeq, gwBefore);
   assert.ok((await res3.text()).includes('rr5---sn-z.googlevideo.com'));
-});
-
-test('regression: SPA cache-miss comments prefetch fires on live yt-page-data-fetched & yt-navigate-finish, defers when video missing/paused, and never duplicates consumed tokens', async () => {
-  const docListeners = new Map();
-  const winListeners = new Map();
-  const calls = [];
-  const makeResp = (token) => ({
-    contents: {
-      twoColumnWatchNextResults: {
-        results: {
-          results: {
-            contents: [
-              {
-                itemSectionRenderer: {
-                  sectionIdentifier: 'comment-item-section',
-                  contents: [
-                    { continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } },
-                  ],
-                },
-              },
-            ],
-          },
-        },
-      },
-    },
-  });
-
-  let mockVideo = null;
-  const win = {
-    location: { href: 'https://www.youtube.com/watch?v=vidA', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=vidA' },
-    ytcfg: { data_: { LOGGED_IN: true, INNERTUBE_CONTEXT: { client: { clientName: 'WEB' } }, EXPERIMENT_FLAGS: { web_streaming_watch: true } } },
-    Response: globalThis.Response,
-    addEventListener: (t, fn) => {
-      if (!winListeners.has(t)) winListeners.set(t, []);
-      winListeners.get(t).push(fn);
-    },
-  };
-  const emitWin = (t, ev) => { for (const fn of winListeners.get(t) || []) fn(ev); };
-  const baseFetch = (url, init) => {
-    calls.push({ url: String(url), headers: init?.headers || {}, body: init?.body || '' });
-    return Promise.resolve(new Response('{"comments":[]}', { status: 200 }));
-  };
-  win.fetch = baseFetch;
-
-  const stats = createStats();
-  const handle = installWatchTurbo({
-    win,
-    doc: {
-      addEventListener: (t, fn) => docListeners.set(t, fn),
-      querySelector: () => mockVideo,
-    },
-    config: { ...DEFAULT_CONFIG, warpCommentsPrefetch: true },
-    stats,
-    // Synchronous idle callback exposes captureHeaders ordering bugs
-    natives: { setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {}, requestIdleCallback: (fn) => { fn(); return 1; } },
-  });
-
-  // 1. yt-page-data-fetched before <video> exists must NOT fire early (even after auth arrives)
-  emitWin('yt-page-data-fetched', {
-    detail: { pageData: { url: '/watch?v=vidA', endpoint: { watchEndpoint: { videoId: 'vidA' } }, response: makeResp('TOK_A') } },
-  });
-  assert.equal(calls.length, 0);
-
-  // Auth arrives while video still hasn't started playing -> must NOT fire prematurely
-  handle.captureFromFetch('/youtubei/v1/guide', {
-    headers: { Authorization: 'SAPISIDHASH s1', 'X-Goog-AuthUser': '1', 'X-Origin': 'https://www.youtube.com' },
-  });
-  assert.equal(calls.length, 0);
-
-  // Video starts playing -> flushes pending token with ALL captured headers intact
-  mockVideo = { readyState: 4, paused: false };
-  docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
-  await wait(10);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].headers.authorization, 'SAPISIDHASH s1');
-  assert.equal(calls[0].headers['x-goog-authuser'], '1');
-  assert.equal(calls[0].headers['x-origin'], 'https://www.youtube.com');
-  assert.ok(calls[0].body.includes('TOK_A'));
-
-  // 2. Consume TOK_A from contCache, then replay yt-navigate-finish -> must NOT duplicate /next POST
-  await handle.handleFetch(
-    '/youtubei/v1/next',
-    { method: 'POST', body: JSON.stringify({ continuation: 'TOK_A' }) },
-    '/youtubei/v1/next',
-    baseFetch,
-    win,
-    ['/youtubei/v1/next', { method: 'POST', body: JSON.stringify({ continuation: 'TOK_A' }) }]
-  );
-  assert.equal(stats.commentsHits, 1);
-  emitWin('yt-navigate-finish', {
-    detail: { endpoint: { watchEndpoint: { videoId: 'vidA' } }, response: { url: '/watch?v=vidA', response: makeResp('TOK_A') } },
-  });
-  assert.equal(calls.length, 1);
-
-  // 3. SPA cache-miss to vidB via real yt-navigate-finish (yt-page-data-updated has only { pageType })
-  emitWin('yt-navigate-start', { detail: { url: '/watch?v=vidB', endpoint: { watchEndpoint: { videoId: 'vidB' } } } });
-  win.location.href = 'https://www.youtube.com/watch?v=vidB';
-  win.location.search = '?v=vidB';
-  mockVideo = { readyState: 1, paused: false };
-  emitWin('yt-page-data-updated', { detail: { pageType: 'watch' } });
-  emitWin('yt-navigate-finish', {
-    detail: { endpoint: { watchEndpoint: { videoId: 'vidB' } }, response: { url: '/watch?v=vidB', response: makeResp('TOK_B') } },
-  });
-  assert.equal(calls.length, 1); // still waiting for playing
-
-  // While seeking, playing defers; seeked flushes it
-  docListeners.get('seeking')({});
-  mockVideo = { readyState: 4, paused: false };
-  docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
-  assert.equal(calls.length, 1);
-  docListeners.get('seeked')({});
-  await wait(10);
-  assert.equal(calls.length, 2);
-  assert.ok(calls[1].body.includes('TOK_B'));
-
-  // 4. Linked comment (?lc=) is skipped cleanly
-  emitWin('yt-navigate-start', { detail: { url: '/watch?v=vidC&lc=Ugx123' } });
-  win.location.href = 'https://www.youtube.com/watch?v=vidC&lc=Ugx123';
-  win.location.search = '?v=vidC&lc=Ugx123';
-  emitWin('yt-page-data-fetched', {
-    detail: { pageData: { url: '/watch?v=vidC&lc=Ugx123', response: makeResp('TOK_C') } },
-  });
-  assert.equal(calls.length, 2);
-
-  // 5. Synchronous auth flush after playing already fired includes all headers after Authorization
-  const calls2 = [];
-  const docL2 = new Map();
-  const win2 = {
-    location: { href: 'https://www.youtube.com/watch?v=vidD', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=vidD' },
-    ytcfg: { data_: { LOGGED_IN: true, INNERTUBE_CONTEXT: { client: { clientName: 'WEB' } } } },
-    ytInitialData: makeResp('TOK_D'),
-    Response: globalThis.Response,
-    addEventListener() {},
-  };
-  const h2 = installWatchTurbo({
-    win: win2,
-    doc: { addEventListener: (t, fn) => docL2.set(t, fn) },
-    config: { ...DEFAULT_CONFIG, warpCommentsPrefetch: true },
-    stats: createStats(),
-    natives: {
-      fetch: (u, init) => { calls2.push(init?.headers || {}); return Promise.resolve(new Response('{}', { status: 200 })); },
-      setTimeout: (fn) => { fn(); return 1; },
-      clearTimeout() {},
-      requestIdleCallback: (fn) => { fn(); return 1; },
-    },
-  });
-  docL2.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
-  assert.equal(calls2.length, 0);
-  h2.captureFromFetch('/youtubei/v1/guide', {
-    headers: { Authorization: 'SAPISIDHASH sync', 'X-Goog-AuthUser': '2', 'X-Origin': 'https://www.youtube.com' },
-  });
-  assert.equal(calls2.length, 1);
-  assert.equal(calls2[0].authorization, 'SAPISIDHASH sync');
-  assert.equal(calls2[0]['x-goog-authuser'], '2');
-  assert.equal(calls2[0]['x-origin'], 'https://www.youtube.com');
 });
 
 test('regression: browse extractors block query-param collisions, verify commandMetadata url, and support Wiz a._data /@handle links', () => {
@@ -1193,7 +951,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
   };
   win.fetch = baseFetch;
 
-  const config = { ...DEFAULT_CONFIG, warpCommentsPrefetch: true };
+  const config = { ...DEFAULT_CONFIG };
   const stats = createStats();
   const preconnects = [];
   const handle = installWatchTurbo({
@@ -1294,9 +1052,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
   await wait(15);
   assert.equal(staleBodyCancelled, true);
 
-  // 6. When warpCommentsPrefetch is false, tapGetWatchClone skips comment scanning and stops after 2 origins
-  config.warpCommentsPrefetch = false;
-  handle.updateConfig();
+  // 6. tapResponseClone stops early after finding 2 googlevideo origins
   mode = 'nocom';
   docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=noCom06', target: '', hasAttribute: () => false }) } });
   await wait(80);
@@ -1313,18 +1069,17 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
   noComCtrl.enqueue(enc.encode('{"a":"https://rr8---sn-a.googlevideo.com/v","b":"https://rr9---sn-a.googlevideo.com/v"}'));
   await wait(15);
   assert.deepEqual(preconnects, ['https://rr8---sn-a.googlevideo.com', 'https://rr9---sn-a.googlevideo.com']);
-  noComCtrl.enqueue(enc.encode('{"continuationCommand":{"token":"SHOULD_NOT_FETCH"},"sectionIdentifier":"comment-item-section"}'));
+  noComCtrl.enqueue(enc.encode('{"tail":"ok"}'));
   noComCtrl.close();
-  assert.ok((await noComRes.text()).includes('SHOULD_NOT_FETCH'));
-  assert.equal(stats.commentsPrefetched, 0);
+  assert.ok((await noComRes.text()).includes('"tail":"ok"'));
   assert.ok(gwCalls >= 6);
 });
 
-test('regression: mid-stream /get_watch claim releases activePrefetches slot so Chunk 2 comments prefetch is not starved', async () => {
+test('regression: mid-stream /get_watch claim releases activePrefetches slot so subsequent prefetch is not starved', async () => {
   const docListeners = new Map();
   let vid1Ctrl = null;
   let resolveOtherBrowse = null;
-  const nextCalls = [];
+  const gwBodies = [];
   const win = {
     location: { href: 'https://www.youtube.com/watch?v=curr', origin: 'https://www.youtube.com', pathname: '/watch', search: '' },
     ytcfg: { data_: { LOGGED_IN: false, INNERTUBE_CONTEXT: { client: { clientName: 'WEB' } }, EXPERIMENT_FLAGS: { web_streaming_watch: true } } },
@@ -1339,16 +1094,17 @@ test('regression: mid-stream /get_watch claim releases activePrefetches slot so 
       return new Promise((r) => { resolveOtherBrowse = r; });
     }
     if (u.includes('/get_watch')) {
+      gwBodies.push(init?.body || '');
       return Promise.resolve(new Response(new ReadableStream({
         start(c) {
-          vid1Ctrl = c;
+          if (gwBodies.length === 1) vid1Ctrl = c;
           c.enqueue(enc.encode('[{"playerResponse":{"url":"https://rr1---sn-slot.googlevideo.com/v"}}'));
+          if (gwBodies.length > 1) {
+            c.enqueue(enc.encode(']'));
+            c.close();
+          }
         },
       }), { status: 200 }));
-    }
-    if (u.includes('/next')) {
-      nextCalls.push(init?.body || '');
-      return Promise.resolve(new Response('{"comments":["ok"]}', { status: 200 }));
     }
     return Promise.resolve(new Response('{}', { status: 200 }));
   };
@@ -1357,7 +1113,7 @@ test('regression: mid-stream /get_watch claim releases activePrefetches slot so 
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG, warpCommentsPrefetch: true },
+    config: { ...DEFAULT_CONFIG },
     stats,
     natives: { setTimeout, clearTimeout },
   });
@@ -1368,6 +1124,7 @@ test('regression: mid-stream /get_watch claim releases activePrefetches slot so 
   // Occupy slot 2 with a streaming /get_watch prefetch (activePrefetches === 2)
   docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=slotVid1', target: '', hasAttribute: () => false }) } });
   await wait(85);
+  assert.equal(gwBodies.length, 1);
 
   // Claim /get_watch mid-stream -> must release its speculative slot so activePrefetches drops to 1 (< maxActive=2)
   const claimed = await handle.handleFetch(
@@ -1378,14 +1135,14 @@ test('regression: mid-stream /get_watch claim releases activePrefetches slot so 
     win,
     ['/youtubei/v1/get_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'slotVid1' } }) }]
   );
-  // Emit Chunk 2 with comments token while /browse prefetch is STILL in flight
-  vid1Ctrl.enqueue(enc.encode(',{"continuationCommand":{"token":"SLOT_COM_TOK"},"sectionIdentifier":"comment-item-section"}]'));
+  // While /browse prefetch AND slotVid1's claimed stream are STILL open, another /watch prefetch must not be starved
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=slotVid2', target: '', hasAttribute: () => false }) } });
+  await wait(85);
+  assert.equal(gwBodies.length, 2);
+  assert.ok(gwBodies[1].includes('slotVid2'));
+  vid1Ctrl.enqueue(enc.encode(']'));
   vid1Ctrl.close();
-  assert.ok((await claimed.text()).includes('SLOT_COM_TOK'));
-  await wait(20);
-  assert.equal(nextCalls.length, 1);
-  assert.ok(nextCalls[0].includes('SLOT_COM_TOK'));
-  assert.equal(stats.commentsPrefetched, 1);
+  assert.ok((await claimed.text()).includes('rr1---sn-slot.googlevideo.com'));
   resolveOtherBrowse(new Response('{}', { status: 200 }));
 });
 

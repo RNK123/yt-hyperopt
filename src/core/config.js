@@ -8,7 +8,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   disableAmbientMode: true,
   disableLottieAnimations: true,
   timerScheduler: true,
-  coalesceVisibleTimeouts: false,
   backgroundIntervalFloorMs: 1000,
   resizeLoopGuard: true,
   cssContainment: true,
@@ -27,18 +26,12 @@ export const DEFAULT_CONFIG = Object.freeze({
   autoDiscardBackgroundTabs: false,
   autoDiscardMinutes: 20,
   cdnPreconnect: true,
-  apiResponseCache: false,
-  speculativePrefetch: false,
   disableRipples: true,
   disableHeavyTransitions: true,
   fastFullscreen: false,
   warpWatchPrefetch: true,
   warpBrowsePrefetch: true,
-  fastPointerNavigation: false,
-  warpCommentsPrefetch: false,
-  warpImagePrewarm: false,
   warpHydrationBoost: true,
-  boostIdleCallbacks: false,
   instantWatchPaint: true,
   trimWatchPayload: true,
   cleanMenus: true,
@@ -156,13 +149,6 @@ export function migrateConfig(raw) {
   if (poolCap > 0 && (poolCap <= 20 || (ver < 10 && poolCap === 75))) next.elementPoolCap = DEFAULT_CONFIG.elementPoolCap;
   if (ver < 10 && Number(next.keepPastBufferSeconds) === 60) next.keepPastBufferSeconds = DEFAULT_CONFIG.keepPastBufferSeconds;
   if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
-  if (next.speculativePrefetch === true) next.speculativePrefetch = false;
-  if (next.warpImagePrewarm === true) next.warpImagePrewarm = false;
-  if (ver < 12) {
-    next.apiResponseCache = false;
-    next.fastPointerNavigation = false;
-    next.warpCommentsPrefetch = false;
-  }
   if (ver === 12 && next.warpHydrationBoost === false) {
     next.warpHydrationBoost = true;
   }

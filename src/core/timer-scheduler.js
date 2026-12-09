@@ -1,29 +1,17 @@
-import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, isFn, isStr, monoNow, onSharedEvent } from './dom-helpers.js';
+import { isFn, isStr, monoNow, onSharedEvent } from './dom-helpers.js';
 
 export function installTimerScheduler(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
-  const nativeSetTimeout = natives.setTimeout;
   const nativeClearTimeout = natives.clearTimeout;
   const nativeSetInterval = natives.setInterval;
   const nativeClearInterval = natives.clearInterval;
-  const nativeRAF = natives.requestAnimationFrame;
-  const nativeCancelRAF = natives.cancelAnimationFrame;
 
   const SYNTH_BASE = 1_000_000_000;
   let nextSynthId = SYNTH_BASE;
+  const EMPTY_ARGS = [];
 
-  const pendingTimeouts = new Map(); // synthId -> { fn, args }
-  const rafQueue = []; // array of synthId
-  let rafScheduled = false;
-  let rafGen = 0;
-  let rafHandle = null;
-  let rafFallbackTimer = null;
-
-  let burstWindowStart = 0;
-  let burstCount = 0;
-
-  const intervals = new Map(); // synthId -> { fn, args, requestedDelay, nativeId, bucketed, nextRun, throttled }
+  const intervals = new Map(); // synthId -> { fn, args, requestedDelay, activeDelay, nativeId, bucketed, nextRun, throttled }
   let masterTickerId = null;
   let masterTickerIntervalMs = 250;
 
@@ -40,71 +28,6 @@ export function installTimerScheduler(ctx) {
     }
   }
 
-  function flushRafQueue() {
-    rafGen += 1;
-    rafScheduled = false;
-    if (rafHandle !== null && isFn(nativeCancelRAF)) {
-      try {
-        nativeCancelRAF.call(win, rafHandle);
-      } catch {
-        // Ignore cancelAnimationFrame errors
-      }
-    }
-    rafHandle = null;
-    rafFallbackTimer = clearTimer(natives, rafFallbackTimer);
-    if (rafQueue.length === 0) return;
-
-    const batch = rafQueue.splice(0, rafQueue.length);
-    for (let i = 0; i < batch.length; i++) {
-      const id = batch[i];
-      const entry = pendingTimeouts.get(id);
-      if (!entry) continue;
-      pendingTimeouts.delete(id);
-      safeInvoke(entry.fn, entry.args);
-    }
-  }
-
-  function scheduleRafFlush() {
-    if (rafScheduled) return;
-    rafScheduled = true;
-    const gen = rafGen;
-    if (isFn(nativeRAF)) {
-      rafHandle = nativeRAF(() => {
-        if (gen !== rafGen) return;
-        rafHandle = null;
-        flushRafQueue();
-      });
-    }
-    rafFallbackTimer = nativeSetTimeout(() => {
-      if (gen !== rafGen) return;
-      flushRafQueue();
-    }, 40);
-  }
-
-  let fastLaneUntil = Date.now() + 3000;
-  let timeoutWrapped = false;
-
-  function enterFastLane(durationMs = 1500) {
-    const until = Date.now() + durationMs;
-    if (until > fastLaneUntil) fastLaneUntil = until;
-  }
-
-  onSharedEvent(win, 'yt-navigate-start', () => enterFastLane(1500), { passive: true });
-  onSharedEvent(win, 'yt-navigate-finish', () => enterFastLane(1500), { passive: true });
-
-  onSharedEvent(doc, 'seeking', () => {
-    if (config.enabled) enterFastLane(1500);
-  }, { capture: true, passive: true });
-
-  onSharedEvent(doc, 'seeked', () => {
-    if (config.enabled) enterFastLane(250);
-  }, { capture: true, passive: true });
-
-  attachFullscreenListeners(doc, config, enterFastLane, enterFastLane, {
-    pointerSelector: '.ytp-progress-bar-container, .ytp-progress-bar',
-    keyMatch: (ev) => SEEK_KEY_CODES.has(ev.code) || SEEK_KEYS.has(ev.key),
-  });
-
   function clearAnySynth(id, nativeClear) {
     const numId =
       typeof id === 'number'
@@ -113,7 +36,6 @@ export function installTimerScheduler(ctx) {
           ? Number(id)
           : NaN;
     if (Number.isInteger(numId) && numId >= SYNTH_BASE) {
-      pendingTimeouts.delete(numId);
       const entry = intervals.get(numId);
       if (entry) {
         const wasBucketed = entry.bucketed;
@@ -134,61 +56,6 @@ export function installTimerScheduler(ctx) {
     }
     return clearAnySynth(id, nativeClearTimeout);
   };
-
-  const EMPTY_ARGS = [];
-
-  function ensureTimeoutWrapper() {
-    if (timeoutWrapped || !config.coalesceVisibleTimeouts) return;
-    timeoutWrapped = true;
-
-    win.setTimeout = function hyperSetTimeout(fn, delay = 0) {
-      if (
-        !config.enabled ||
-        !config.timerScheduler ||
-        !config.coalesceVisibleTimeouts ||
-        !isFn(fn) ||
-        doc.hidden ||
-        Date.now() < fastLaneUntil
-      ) {
-        return arguments.length <= 2
-          ? nativeSetTimeout.call(win, fn, delay)
-          : nativeSetTimeout.apply(win, arguments);
-      }
-
-      const ms = Number(delay) || 0;
-
-      let shouldCoalesce = false;
-      if (ms >= 4 && ms <= 32) {
-        shouldCoalesce = true;
-      } else if (ms >= 0 && ms < 4) {
-        const now = Date.now();
-        if (now - burstWindowStart > 4) {
-          burstWindowStart = now;
-          burstCount = 0;
-        }
-        burstCount += 1;
-        if (burstCount > 8) {
-          shouldCoalesce = true;
-        }
-      }
-
-      if (!shouldCoalesce) {
-        return arguments.length <= 2
-          ? nativeSetTimeout.call(win, fn, ms)
-          : nativeSetTimeout.apply(win, arguments);
-      }
-
-      const args = arguments.length > 2 ? Array.prototype.slice.call(arguments, 2) : EMPTY_ARGS;
-      const synthId = nextSynthId++;
-      pendingTimeouts.set(synthId, { fn, args });
-      rafQueue.push(synthId);
-      stats.timersCoalesced += 1;
-      scheduleRafFlush();
-      return synthId;
-    };
-  }
-
-  ensureTimeoutWrapper();
 
   function effectiveIntervalDelay(entry) {
     const hidden = Boolean(doc.hidden);
@@ -216,7 +83,8 @@ export function installTimerScheduler(ctx) {
     if (count === 0 && masterTickerId !== null) {
       nativeClearInterval.call(win, masterTickerId);
       masterTickerId = null;
-    } else if (count > 0 && masterTickerId !== null) {
+      masterTickerIntervalMs = 0;
+    } else if (count > 0) {
       ensureMasterTicker();
     }
   }
@@ -272,7 +140,6 @@ export function installTimerScheduler(ctx) {
       entry.nativeId = null;
       entry.nextRun = monoNow(win) + effectiveIntervalDelay(entry);
       if (!deferTickerSync) {
-        ensureMasterTicker();
         updateBucketedCount();
       }
       return;
@@ -318,13 +185,11 @@ export function installTimerScheduler(ctx) {
   function rebalanceIntervals() {
     if (intervals.size === 0 && masterTickerId === null) return;
     const now = monoNow(win);
-    let hasBucketed = false;
     for (const entry of intervals.values()) {
       const stillBucketEligible = isBucketEligible(entry);
 
       if (entry.bucketed && stillBucketEligible) {
         entry.nextRun = now + effectiveIntervalDelay(entry);
-        hasBucketed = true;
       } else if (!entry.bucketed && !stillBucketEligible && entry.nativeId !== null) {
         const desiredDelay = effectiveIntervalDelay(entry);
         if (entry.activeDelay !== desiredDelay) {
@@ -338,30 +203,14 @@ export function installTimerScheduler(ctx) {
         entry.bucketed = false;
         entry.activeDelay = null;
         startIntervalEntry(entry, true);
-        if (entry.bucketed) hasBucketed = true;
       }
     }
     updateBucketedCount();
-    if (hasBucketed) {
-      ensureMasterTicker();
-    } else if (masterTickerId !== null) {
-      nativeClearInterval.call(win, masterTickerId);
-      masterTickerId = null;
-      masterTickerIntervalMs = 0;
-    }
   }
 
-  onSharedEvent(doc, 'visibilitychange', () => {
-    if (!doc.hidden && rafQueue.length > 0) {
-      flushRafQueue();
-    }
-    rebalanceIntervals();
-  }, { passive: true });
+  onSharedEvent(doc, 'visibilitychange', rebalanceIntervals, { passive: true });
 
   return {
-    updateConfig() {
-      ensureTimeoutWrapper();
-      rebalanceIntervals();
-    },
+    updateConfig: rebalanceIntervals,
   };
 }

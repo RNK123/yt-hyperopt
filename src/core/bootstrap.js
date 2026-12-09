@@ -36,15 +36,12 @@ const YTCFG_KEYS = new Set([
 ]);
 const WATCH_TURBO_KEYS = new Set([
   'enabled',
-  'boostIdleCallbacks',
   'warpWatchPrefetch',
   'warpBrowsePrefetch',
-  'warpCommentsPrefetch',
 ]);
 const TIMER_KEYS = new Set([
   'enabled',
   'timerScheduler',
-  'coalesceVisibleTimeouts',
   'backgroundIntervalFloorMs',
 ]);
 const CONFIG_KEYS = Object.freeze(Object.keys(DEFAULT_CONFIG));
@@ -113,13 +110,9 @@ export function bootHyperOpt(win = globalThis) {
     natives,
     onDomReady,
     useUnifiedFetch: !isSubFrame,
-    useUnifiedPointer: !isSubFrame,
     onConfigChange: null,
-    onAnchorHover: null,
-    onAnchorDown: null,
     onWatchTargetHint: null,
     onPreconnectOrigin: null,
-    onWarmMediaOrigin: null,
     onPlayerAssetsDiscovered: null,
     onAuthConfigReady: null,
     onPoTokenCaptured: null,
@@ -170,7 +163,7 @@ export function bootHyperOpt(win = globalThis) {
     ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);
     ctx.isWatchNavActive = () => watchTurboHandle.isWatchNavActive();
     ctx.isShortsNavActive = (videoId) => watchTurboHandle.isShortsNavActive(videoId);
-    pageLoadHandle = installPageLoadAccelerator(ctx, () => spaHandle);
+    pageLoadHandle = installPageLoadAccelerator(ctx);
     installNetPipeline(ctx, {
       telemetry: telemetryHandle,
       pageLoad: pageLoadHandle,
@@ -192,11 +185,8 @@ export function bootHyperOpt(win = globalThis) {
       spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
     });
 
-    ctx.onAnchorHover = (anchor) => pageLoadHandle.triggerPrefetchForAnchor(anchor);
-    ctx.onAnchorDown = (anchor) => pageLoadHandle.triggerPrefetchForAnchor(anchor);
     ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
     ctx.onPreconnectOrigin = (origin) => pageLoadHandle.injectPreconnect(origin);
-    ctx.onWarmMediaOrigin = () => pageLoadHandle.warmLastMediaOrigin();
     ctx.onPlayerAssetsDiscovered = (jsUrl, cssUrl) =>
       pageLoadHandle.onPlayerAssetsDiscovered(jsUrl, cssUrl);
     ctx.onWarmPlayerAssets = () => pageLoadHandle.warmPlayerAssetsForIntent();
@@ -294,7 +284,6 @@ export function bootHyperOpt(win = globalThis) {
     purgeNow() {
       reclaimerHandle?.purgeNow();
       watchTurboHandle?.pruneExpiredCaches?.(true);
-      pageLoadHandle?.clearMemoryCache?.();
       return api.getStats();
     },
     hardReloadPreservingTime() {

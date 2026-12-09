@@ -447,7 +447,6 @@ function summarize(raw) {
     ['getWatch', 'getWatchHits', 'getWatchPrefetched'],
     ['watchNext', 'watchNextHits', 'watchNextPrefetched'],
     ['browse', 'browseHits', 'browsePrefetched'],
-    ['comments', 'commentsHits', 'commentsPrefetched'],
   ]) {
     out.prefetchHitPct[k] = pct(totals[h] || 0, totals[p] || 0);
   }
@@ -455,7 +454,6 @@ function summarize(raw) {
     cacheHits: totals.getWatchCacheHits || 0,
     splitFastPaths: totals.getWatchSplitFastPaths || 0,
     misses: totals.getWatchMisses || 0,
-    playerPreloads: totals.playerPreloads || 0,
   };
   out.resources = {
     peakJsHeapMB: resources.peakJsHeapMB ?? null,
@@ -523,12 +521,12 @@ function main() {
       `  Latencies (ms): coldFcp=${l.coldFcpP50 ?? '-'} | coldFinish=${l.coldFinishP50 ?? '-'} | coldLoad p50=${l.coldLoadP50 ?? '-'}/p95=${l.coldLoadP95 ?? '-'} | spaFinish p50=${l.spaFinishP50 ?? '-'}/p95=${l.spaFinishP95 ?? '-'} | watchPlay p50=${l.watchPlayP50 ?? '-'} | shortsPlay p50=${l.shortsPlayP50 ?? '-'}`
     );
     console.log(
-      `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}% | comments=${h.comments ?? '-'}%`
+      `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}%`
     );
     if (s.watchBreakdown) {
       const wb = s.watchBreakdown;
       console.log(
-        `  Watch breakdown: cacheHits=${wb.cacheHits} | splitFastPaths=${wb.splitFastPaths} | misses=${wb.misses} | playerPreloads=${wb.playerPreloads}`
+        `  Watch breakdown: cacheHits=${wb.cacheHits} | splitFastPaths=${wb.splitFastPaths} | misses=${wb.misses}`
       );
     }
     console.log(

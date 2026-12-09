@@ -1,4 +1,4 @@
-import { clearTimer, getYtcfgValue, isFn, isObj, readJsonStorage, whenDocRootReady, writeJsonStorage } from '../dom-helpers.js';
+import { clearTimer, getSafeStorage, getYtcfgValue, isFn, isObj, readJsonStorage, whenDocRootReady, writeJsonStorage } from '../dom-helpers.js';
 import { trimAccountMenuObject, trimAccountMenuPayload, trimGuideObject, trimGuidePayload } from '../payload-trimmer.js';
 
 const MENU_HEIGHT_STORAGE_KEY = 'ytho_menu_h_v1';
@@ -96,16 +96,8 @@ export function createMenuHeightManager(ctx) {
 
   const trimmedMenuObjs = new WeakSet();
 
-  function getSafeStorage(prop) {
-    try {
-      return win?.[prop] || null;
-    } catch {
-      return null;
-    }
-  }
-
   function readLocalMenuHeightMap() {
-    const ls = getSafeStorage('localStorage');
+    const ls = getSafeStorage(win, 'localStorage');
     const parsed = ls ? readJsonStorage(ls, MENU_HEIGHT_STORAGE_KEY) : null;
     return isObj(parsed) ? parsed : null;
   }
@@ -114,11 +106,11 @@ export function createMenuHeightManager(ctx) {
     const h = clampMenuHeight(heightPx);
     if (!h || !MENU_STYLE_VARS[styleKey]) return;
     const sKey = getMenuHeightSessionKey(styleKey);
-    const ss = getSafeStorage('sessionStorage');
+    const ss = getSafeStorage(win, 'sessionStorage');
     if (sKey && ss) {
       try { ss.setItem(sKey, String(h)); } catch {}
     }
-    const ls = getSafeStorage('localStorage');
+    const ls = getSafeStorage(win, 'localStorage');
     if (ls) {
       const map = readLocalMenuHeightMap() || {};
       if (map[styleKey] !== h) {
@@ -136,7 +128,7 @@ export function createMenuHeightManager(ctx) {
     if (sig === lastRestoredSessionSig && appliedMenuHeights.size > 0) return;
     lastRestoredSessionSig = sig;
     let storedMap = undefined;
-    const ss = getSafeStorage('sessionStorage');
+    const ss = getSafeStorage(win, 'sessionStorage');
     for (const styleKey of ['account', 'system']) {
       let h = null;
       const sKey = styleKey === 'account' ? acctSKey : sysSKey;
@@ -207,10 +199,8 @@ export function createMenuHeightManager(ctx) {
     scheduleMenuHeightMeasure(menuStyle);
   }
 
-  function trimMenuPayload(policyKey, bodyText, applyHeight = true) {
-    if (!config.enabled || !config.cleanMenus) {
-      return { bodyText, trimmed: false, menuStyle: null, estimatedHeight: null };
-    }
+  function trimMenuPayload(policyKey, bodyText) {
+    if (!config.enabled || !config.cleanMenus) return bodyText;
     const trimmed =
       policyKey === 'account_menu'
         ? trimAccountMenuPayload(bodyText, config)
@@ -219,19 +209,19 @@ export function createMenuHeightManager(ctx) {
           : null;
     const menuStyle = policyKey === 'account_menu' ? trimmed?.menuStyle || null : null;
     const estimatedHeight = policyKey === 'account_menu' ? trimmed?.estimatedHeight || null : null;
-    if (applyHeight && menuStyle) {
+    if (menuStyle) {
       applyMenuHeightMeta(policyKey, menuStyle, estimatedHeight);
     }
     if (trimmed && trimmed.trimmedItems > 0) {
       stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmed.trimmedItems;
-      return { bodyText: trimmed.text, trimmed: true, menuStyle, estimatedHeight };
+      return trimmed.text;
     }
-    return { bodyText, trimmed: true, menuStyle, estimatedHeight };
+    return bodyText;
   }
 
-  function trimMenuObject(data, policyKey = null, applyHeight = true) {
+  function trimMenuObject(data, policyKey = null) {
     if (!config.enabled || !config.cleanMenus || !isObj(data) || trimmedMenuObjs.has(data)) {
-      return false;
+      return;
     }
     let key = policyKey;
     if (!key) {
@@ -243,7 +233,7 @@ export function createMenuHeightManager(ctx) {
       } else if (Array.isArray(data.items) && data.items.length > 0 && data.items[0]?.guideSectionRenderer) {
         key = 'guide';
       } else {
-        return false;
+        return;
       }
     }
     trimmedMenuObjs.add(data);
@@ -253,20 +243,18 @@ export function createMenuHeightManager(ctx) {
         : key === 'guide'
           ? trimGuideObject(data, config)
           : null;
-    if (!res) return false;
-    if (applyHeight && key === 'account_menu' && res.menuStyle) {
+    if (!res) return;
+    if (key === 'account_menu' && res.menuStyle) {
       applyMenuHeightMeta(key, res.menuStyle, res.estimatedHeight);
     }
     if (res.trimmedItems > 0) {
       stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     }
-    return true;
   }
 
   return {
     restore: restoreMenuHeightVars,
     clear: clearMenuHeightVars,
-    applyMeta: applyMenuHeightMeta,
     trim: trimMenuPayload,
     trimObj: trimMenuObject,
   };

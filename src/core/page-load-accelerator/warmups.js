@@ -13,7 +13,7 @@ function isSafePlayerAssetUrl(rawUrl, expectedExt) {
 }
 
 export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null) {
-  const { win, doc, config, stats, natives } = ctx;
+  const { win, doc, config, stats } = ctx;
 
   // Safe Player Bundle Warmup (base.js + www-player.css)
   const preloadedAssets = new Set();
@@ -63,9 +63,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (isMediaPath(win.location?.pathname || '')) {
       if (discoveredJsUrl) preloadPlayerAsset(discoveredJsUrl, '.js', 'script', true);
       if (discoveredCssUrl) preloadPlayerAsset(discoveredCssUrl, '.css', 'style', true);
-      return;
     }
-    if (doc.readyState && doc.readyState !== 'loading') warmPlayerAssets();
   }
 
   function warmPlayerAssetsForIntent() {
@@ -73,7 +71,6 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (win.navigator?.connection?.saveData === true) return;
     const { jsUrl } = resolvePlayerAssetUrls();
     if (jsUrl) preloadPlayerAsset(jsUrl, '.js', 'script', true);
-    warmPlayerAssets();
   }
 
   function isAssetAlreadyLoaded(url, ext, sharedScan = null) {
@@ -162,10 +159,6 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       }
     }
     return false;
-  }
-
-  function warmPlayerAssets() {
-    // Removed speculative base.js/www-player.css prefetch + arrayBuffer() fetch on non-media pages.
   }
 
   function schedulePlayerWarmup() {
@@ -260,12 +253,9 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (!config.enabled || !isObj(val) || trimmedInitialData.has(val)) return;
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
-    const res = trimInitialDataObject(val, config, { stageGrid: false });
+    const res = trimInitialDataObject(val, config);
     if (res.trimmedItems > 0) {
       stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
-    }
-    if (res.commentsToken) {
-      ctx.onInitialCommentsToken?.(res.commentsToken);
     }
     if (!isMediaPath(p)) {
       preloadThumbs?.(val);
@@ -283,28 +273,22 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     }
   }
 
-  function stageSpaHomeData(pageData) {
-    if (!config.enabled || !isObj(pageData)) return false;
+  function trimSpaHomeData(pageData) {
+    if (!config.enabled || !isObj(pageData)) return;
     const resp = pageData.response;
-    if (!isObj(resp) || trimmedInitialData.has(resp)) return false;
+    if (!isObj(resp) || trimmedInitialData.has(resp)) return;
     const isHome =
       pageData.url === '/' ||
       pageData.endpoint?.browseEndpoint?.browseId === 'FEwhat_to_watch';
-    if (!isHome) return false;
+    if (!isHome) return;
     trimmedInitialData.add(resp);
-    const res = trimInitialDataObject(resp, config, { stageGrid: false });
+    const res = trimInitialDataObject(resp, config);
     if (res.trimmedItems > 0) {
       stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     }
-    return false;
   }
 
-  function flushGridAfterNav() {}
-
-  function resetStagedGrid() {}
-
   return {
-    warmAssets: warmPlayerAssets,
     warmAssetsForIntent: warmPlayerAssetsForIntent,
     onAssetsDiscovered: onPlayerAssetsDiscovered,
     scheduleAssets: schedulePlayerWarmup,
@@ -314,8 +298,6 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     hookPr: hookInitialPlayerResponseForWarmup,
     hookData: hookInitialDataForTrimming,
     warmAvatar: warmChannelAvatarOrigin,
-    stageSpaHome: stageSpaHomeData,
-    flushAfterNav: flushGridAfterNav,
-    resetGrid: resetStagedGrid,
+    trimSpaHome: trimSpaHomeData,
   };
 }

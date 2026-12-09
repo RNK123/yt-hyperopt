@@ -111,7 +111,7 @@ export function installSponsorBlock(ctx) {
 
   function showUndoToast(seg, video) {
     clearToast();
-    const player = getPrimaryPlayer(doc, win.location?.href);
+    const player = getOrRefreshPlayer();
     if (!player) return;
 
     const toast = doc.createElement('div');
@@ -157,7 +157,7 @@ export function installSponsorBlock(ctx) {
     if (activeSegments.length === 0) return;
 
     const href = win.location?.href;
-    const player = getPrimaryPlayer(doc, href);
+    const player = getOrRefreshPlayer();
     const progressList =
       player?.querySelector?.('.ytp-progress-list') ||
       (isShortsHref(href) ? null : doc.querySelector?.('.ytp-progress-list'));
@@ -193,11 +193,9 @@ export function installSponsorBlock(ctx) {
   function isVideoReadyForActiveId(video) {
     if (!video) return false;
     if (typeof video.readyState === 'number' && video.readyState < 1) return false;
-    if (!attachedPlayer || attachedPlayer.isConnected === false) {
-      attachedPlayer = getPrimaryPlayer(doc, win.location?.href);
-    }
+    const player = getOrRefreshPlayer();
     try {
-      const loadedId = attachedPlayer?.getVideoData?.()?.video_id;
+      const loadedId = player?.getVideoData?.()?.video_id;
       if (isStr(loadedId) && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) {
         return false;
       }

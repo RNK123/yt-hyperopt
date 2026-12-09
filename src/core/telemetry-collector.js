@@ -9,7 +9,6 @@ const NON_DELTA_STAT_KEYS = new Set([
   'startedAt',
   'bucketedIntervalsActive',
   'currentlyOffloadedImages',
-  'getWatchColdSplitPaths',
   'fbEnabled',
   'fbBrightnessPct',
 ]);
@@ -384,6 +383,7 @@ export function installTelemetryCollector(ctx) {
   paintObserver = attachPerfObserver('paint', { type: 'paint', buffered: true }, (entries, obs) => {
     if (coldLoadFcpCaptured || coldLoadInvalidated) {
       try { obs.disconnect(); } catch {}
+      paintObserver = null;
       return;
     }
     for (let i = 0; i < entries.length; i += 1) {

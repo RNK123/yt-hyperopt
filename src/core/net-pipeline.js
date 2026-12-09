@@ -28,7 +28,7 @@ function isSameOriginYoutubeUrl(urlStr) {
 export function installNetPipeline(ctx, handlers) {
   const { win, natives } = ctx;
   const nativeFetch = natives.fetch;
-  if (!nativeFetch) return {};
+  if (!nativeFetch) return;
 
   const { telemetry, pageLoad, watchTurbo, playerShield } = handlers;
   const onTelemetry = isFn(telemetry?.handleFetch) ? telemetry.handleFetch : null;
@@ -96,7 +96,7 @@ export function installNetPipeline(ctx, handlers) {
 
     if (!isSameOriginYoutubeUrl(urlStr)) {
       const host = getUrlHostname(urlStr);
-      if (host && isPassthroughHost(host)) return callFetch(nativeFetch, this, input, init);
+      if (host && isPassthroughHost(host)) return callFetch(nativeFetch, this, input, init, arguments);
     }
 
     if (onTelemetry) {
@@ -166,6 +166,4 @@ export function installNetPipeline(ctx, handlers) {
   if (!installedViaAccessor) {
     win.fetch = hyperUnifiedFetch;
   }
-
-  return {};
 }

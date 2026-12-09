@@ -148,7 +148,7 @@ export function installTelemetrySilencer(ctx) {
 
   if (!ctx.useUnifiedFetch && isFn(win.fetch)) {
     const nativeFetch = win.fetch;
-    win.fetch = function hyperFetch(input, init) {
+    win.fetch = function hyperFetch(input) {
       if (config.enabled && config.silenceTelemetry) {
         const urlStr = getRequestUrl(input);
         const silenced = handleFetch(urlStr);
@@ -160,7 +160,7 @@ export function installTelemetrySilencer(ctx) {
 
   if (win.navigator && isFn(win.navigator.sendBeacon)) {
     const nativeBeacon = win.navigator.sendBeacon;
-    win.navigator.sendBeacon = function hyperSendBeacon(url, data) {
+    win.navigator.sendBeacon = function hyperSendBeacon(url) {
       if (config.enabled && config.silenceTelemetry) {
         const mode = classifyActive(String(url));
         if (mode !== null) {
@@ -210,7 +210,7 @@ export function installTelemetrySilencer(ctx) {
       }
     }
 
-    xhrProto.open = function hyperXhrOpen(method, url) {
+    xhrProto.open = function hyperXhrOpen(_, url) {
       const urlStr = isStr(url) ? url : String(url);
       let st = xhrStates.get(this);
       if (!st && urlStr.includes('googlevideo.com') && !urlStr.includes('/youtubei/v1/')) {

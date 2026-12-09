@@ -10,7 +10,6 @@ import { DEFAULT_CONFIG, CURRENT_CONFIG_VERSION, sanitizeConfig, migrateConfig }
 import { createStats } from '../src/core/stats.js';
 import { extractCurrentVideoId, hookWindowObjectProp } from '../src/core/dom-helpers.js';
 import { installDomWriteDedup } from '../src/core/dom-write-dedup.js';
-import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
 import { installYtcfgPatcher, patchSerializedPlayerFlags } from '../src/core/ytcfg-patcher.js';
 import { installTimerScheduler } from '../src/core/timer-scheduler.js';
@@ -18,13 +17,10 @@ import { installTelemetrySilencer } from '../src/core/telemetry-silencer.js';
 import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
 import { installMediaOptimizer } from '../src/core/media-optimizer.js';
 import { installSponsorBlock } from '../src/core/sponsorblock.js';
-import { readBackoffResult } from '../src/core/player-shield/constants.js';
 import { cleanPlayerResponseObject } from '../src/core/player-shield/payload.js';
 import { installPlayerShield } from '../src/core/player-shield.js';
-import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
 import { extractWatchTarget } from '../src/core/watch-turbo/extractors.js';
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
-import { trimInitialDataObject, restoreStagedGrid } from '../src/core/payload-trimmer.js';
 import { readPopupCssSource, readPopupSource } from '../src/popup/files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -209,7 +205,7 @@ test('background.js handles waking tabs events before hydrateOnWakeup finishes a
   assert.ok(sessionWrites > writesBefore, 'Alarm must still persist tab activity when tabs.discard is absent');
 });
 
-test('popup updateConfig on fresh install persists configVersion so migrateConfig keeps speculativePrefetch=true', async () => {
+test('popup updateConfig on fresh install persists configVersion so migrateConfig keeps fastFullscreen=true', async () => {
   const popupSrc = readPopupSource(ROOT);
   const stored = {};
   const els = new Map();
@@ -273,61 +269,10 @@ test('popup updateConfig on fresh install persists configVersion so migrateConfi
   vm.runInContext(`${popupSrc}\nglobalThis.__testUpdateConfig = updateConfig;`, sandbox);
   await new Promise((r) => setTimeout(r, 15));
 
-  await sandbox.__testUpdateConfig({ speculativePrefetch: true });
+  await sandbox.__testUpdateConfig({ fastFullscreen: true });
   assert.equal(stored.ytHyperOptConfig.configVersion, CURRENT_CONFIG_VERSION);
-  assert.equal(stored.ytHyperOptConfig.speculativePrefetch, true);
-  assert.equal(migrateConfig(stored.ytHyperOptConfig).speculativePrefetch, true);
-});
-
-test('page-load-accelerator invalidateGroup deletes SWR-keyed inFlight entries', async () => {
-  let resolveFirst;
-  let callCount = 0;
-  const win = {
-    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/' },
-    ytcfg: { data_: { LOGGED_IN: true, SESSION_INDEX: '0', HL: 'en', GL: 'US' } },
-    sessionStorage: {
-      _m: new Map(),
-      get length() { return this._m.size; },
-      key(i) { return [...this._m.keys()][i] ?? null; },
-      getItem(k) { return this._m.get(k) ?? null; },
-      setItem(k, v) { this._m.set(k, String(v)); },
-      removeItem(k) { this._m.delete(k); },
-    },
-    Response,
-    Headers,
-    fetch(url) {
-      callCount += 1;
-      if (callCount === 1) {
-        return new Promise((r) => {
-          resolveFirst = () => r(new Response(JSON.stringify({ v: 1 }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-        });
-      }
-      return Promise.resolve(new Response(JSON.stringify({ v: callCount }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-    },
-    addEventListener() {},
-  };
-  const doc = {
-    head: { appendChild() {} },
-    readyState: 'complete',
-    createElement: () => ({ rel: '', href: '', crossOrigin: '', setAttribute() {} }),
-    querySelectorAll: () => [],
-    addEventListener() {},
-  };
-  const config = { ...DEFAULT_CONFIG, enabled: true, apiResponseCache: true, cleanMenus: false };
-  const stats = createStats();
-  const natives = { fetch: win.fetch.bind(win), setTimeout, clearTimeout, requestIdleCallback: (fn) => fn() };
-
-  installPageLoadAccelerator({ win, doc, config, stats, natives });
-
-  const p1 = win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' });
-  // Trigger mutation in 'guide' group while p1 is in-flight
-  await win.fetch('https://www.youtube.com/youtubei/v1/subscription/subscribe', { method: 'POST', body: '{}' });
-  // Next guide fetch must NOT deduplicate onto stale p1
-  const p2 = win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' });
-  const r2 = await p2;
-  assert.equal((await r2.json()).v, 3);
-  resolveFirst();
-  await p1;
+  assert.equal(stored.ytHyperOptConfig.fastFullscreen, true);
+  assert.equal(migrateConfig(stored.ytHyperOptConfig).fastFullscreen, true);
 });
 
 test('dom-write-dedup cancels pending debounce on immediate delivery, merges multi-target entries, and handles unobserve', async () => {
@@ -403,59 +348,30 @@ test('ytcfg-patcher patches duplicate serializedExperimentFlags keys, uses null-
   assert.deepEqual(capturedArg, ['ELEMENT_POOL_DEFAULT_CAP', 40]);
 });
 
-test('timer-scheduler cancels stale rAF and clears synthetic interval given stringified ID', () => {
-  const rafCbs = [];
+test('timer-scheduler clears synthetic bucketed interval given stringified ID', () => {
   const win = {
-    setTimeout: (fn) => { return 1; },
+    setTimeout: () => 1,
     clearTimeout: () => {},
     setInterval: () => 2,
     clearInterval: () => {},
     addEventListener() {},
   };
-  const doc = { hidden: false, addEventListener() {}, removeEventListener() {} };
-  const config = { ...DEFAULT_CONFIG, enabled: true, timerScheduler: true, coalesceVisibleTimeouts: true };
+  const doc = { hidden: true, addEventListener() {}, removeEventListener() {} };
+  const config = { ...DEFAULT_CONFIG, enabled: true, timerScheduler: true };
   const stats = createStats();
   const natives = {
     setTimeout: () => 10,
     clearTimeout: () => {},
     setInterval: () => 20,
     clearInterval: () => {},
-    requestAnimationFrame: (cb) => { rafCbs.push(cb); return rafCbs.length; },
-    cancelAnimationFrame: () => {},
   };
 
-  const origNow = Date.now;
-  let fakeNow = origNow();
-  Date.now = () => fakeNow;
-  try {
-    installTimerScheduler({ win, doc, config, stats, natives });
-    fakeNow += 5000; // advance past initial 3000ms fastLaneUntil
-    const calls = [];
-    win.setTimeout(() => calls.push('first'), 16);
-    assert.equal(rafCbs.length, 1);
-    // Simulate visibilitychange flushing before rAF #1 fires
-    doc.hidden = true;
-    // Schedule interval while hidden (bucketed)
-    const id = win.setInterval(() => calls.push('iv'), 500);
-    assert.equal(stats.bucketedIntervalsActive, 1);
-    // Clear using stringified ID!
-    win.clearInterval(String(id));
-    assert.equal(stats.bucketedIntervalsActive, 0);
-
-    // Flush via visibility becoming visible, then queue second timeout, then fire stale rAF #1
-    doc.hidden = false;
-    rafCbs[0](); // executes first
-    assert.deepEqual(calls, ['first']);
-    win.setTimeout(() => calls.push('second'), 16);
-    assert.equal(rafCbs.length, 2);
-    // Re-firing stale rAF #1 must be a no-op
-    rafCbs[0]();
-    assert.deepEqual(calls, ['first']);
-    rafCbs[1]();
-    assert.deepEqual(calls, ['first', 'second']);
-  } finally {
-    Date.now = origNow;
-  }
+  installTimerScheduler({ win, doc, config, stats, natives });
+  const id = win.setInterval(() => {}, 500);
+  assert.equal(stats.bucketedIntervalsActive, 1);
+  // Clear using stringified ID!
+  win.clearInterval(String(id));
+  assert.equal(stats.bucketedIntervalsActive, 0);
 });
 
 test('dom-helpers extractCurrentVideoId handles /shorts and /live with /watch in query; hookWindowObjectProp drains callbacks with prevSet', () => {
@@ -686,13 +602,7 @@ test('sponsorblock skips readyState=0, re-arms <1.5s intro on loop/ended, and cl
   handle.updateConfig(new Set(['sponsorBlock']));
 });
 
-test('player-shield constants, sabr-probe, frozen pr.messages, and exhaustion/#error-screen recovery', () => {
-  assert.equal(readBackoffResult({ backoffTimeMs: '-1' }).hasBackoff, false);
-  assert.equal(readBackoffResult({ backoffTimeMs: 'NaN' }).hasBackoff, false);
-  assert.equal(readBackoffResult({ backoffTimeMs: {} }).hasBackoff, false);
-  assert.equal(readBackoffResult({ backoffTimeMs: Symbol('x') }).hasBackoff, false);
-  assert.equal(readBackoffResult({ backoffTimeMs: '250' }).hasBackoff, true);
-
+test('player-shield frozen pr.messages and exhaustion/#error-screen recovery', () => {
   // Frozen pr.messages does not throw
   const frozenPr = Object.freeze({
     playabilityStatus: { status: 'OK' },
@@ -700,106 +610,61 @@ test('player-shield constants, sabr-probe, frozen pr.messages, and exhaustion/#e
   });
   assert.doesNotThrow(() => cleanPlayerResponseObject(frozenPr, 'param_first', true));
 
-  // Throwing getter on thisArg during Function.prototype.call SABR probe must not throw
-  const origCall = Function.prototype.call;
-  try {
-    const errScreenStyles = new Map();
-    const errScreen = {
-      style: {
-        setProperty(k, v) { errScreenStyles.set(k, v); },
-        removeProperty(k) { errScreenStyles.delete(k); },
-      },
-    };
-    const docListeners = new Map();
-    const win = {
-      location: { href: 'https://www.youtube.com/watch?v=testVid9999' },
-      Function,
-      Reflect,
-      JSON,
-      addEventListener() {},
-    };
-    const doc = {
-      readyState: 'loading',
-      visibilityState: 'visible',
-      querySelector: (sel) => (sel === 'yt-playability-error-supported-renderers#error-screen' ? errScreen : null),
-      querySelectorAll: () => [],
-      getElementById: (id) =>
-        id === 'movie_player'
-          ? {
-              getVideoData: () => ({ video_id: 'otherOldVid', errorCode: 1 }),
-              getCurrentTime: () => 500,
-              getPlayerResponse: () => ({ videoDetails: { videoId: 'testVid9999' }, playabilityStatus: { status: 'UNPLAYABLE' } }),
-              loadVideoById(vid, t) { win.__lastLoad = [vid, t]; },
-            }
-          : null,
-      addEventListener(t, fn) { docListeners.set(t, fn); },
-    };
-    const handle = installPlayerShield({
-      win,
-      doc,
-      config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true },
-      stats: createStats(),
-      natives: { setTimeout: () => 1, clearTimeout: () => {} },
-    });
-    const hostileProxy = new Proxy({}, { get() { throw new Error('SecurityError'); } });
-    assert.doesNotThrow(() => (function () { return 7; }).call(hostileProxy));
-
-    // Error reload must NOT adopt stale 500s currentTime from otherOldVid, and must hide #error-screen
-    handle.checkPlayerErrorState();
-    assert.deepEqual(win.__lastLoad, ['testVid9999', 0]);
-    assert.equal(errScreenStyles.get('display'), 'none');
-
-    // On playback resume, #error-screen display must be restored!
-    docListeners.get('playing')?.({ target: { tagName: 'VIDEO' } });
-    assert.equal(errScreenStyles.has('display'), false);
-    handle.stopSabrProbe();
-  } finally {
-    Function.prototype.call = origCall;
-  }
-});
-
-test('watch-turbo idle-scheduler no double-schedule, empty &index=, opaque browse no navB hijack, and payload-trimmer chip-feed guard', async () => {
-  // 1. idle-scheduler: over-budget callback re-scheduling itself must only trigger 1 continuation flush
-  let triggerCount = 0;
-  const queuedFlushes = [];
-  const idleWin = {
-    location: { pathname: '/watch' },
+  const errScreenStyles = new Map();
+  const errScreen = {
+    style: {
+      setProperty(k, v) { errScreenStyles.set(k, v); },
+      removeProperty(k) { errScreenStyles.delete(k); },
+    },
+  };
+  const docListeners = new Map();
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=testVid9999' },
+    Function,
+    Reflect,
+    JSON,
     addEventListener() {},
   };
-  const idleBoot = createIdleSchedulerBoost({
-    win: idleWin,
-    config: { ...DEFAULT_CONFIG, enabled: true, boostIdleCallbacks: true, warpHydrationBoost: true },
+  const doc = {
+    readyState: 'loading',
+    visibilityState: 'visible',
+    querySelector: (sel) => (sel === 'yt-playability-error-supported-renderers#error-screen' ? errScreen : null),
+    querySelectorAll: () => [],
+    getElementById: (id) =>
+      id === 'movie_player'
+        ? {
+            getVideoData: () => ({ video_id: 'otherOldVid', errorCode: 1 }),
+            getCurrentTime: () => 500,
+            getPlayerResponse: () => ({ videoDetails: { videoId: 'testVid9999' }, playabilityStatus: { status: 'UNPLAYABLE' } }),
+            loadVideoById(vid, t) { win.__lastLoad = [vid, t]; },
+          }
+        : null,
+    addEventListener(t, fn) { docListeners.set(t, fn); },
+  };
+  const handle = installPlayerShield({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true },
     stats: createStats(),
-    natives: {
-      requestIdleCallback: () => 1,
-      cancelIdleCallback: () => {},
-      setTimeout: (fn) => { triggerCount += 1; queuedFlushes.push(fn); return triggerCount; },
-    },
+    natives: { setTimeout: () => 1, clearTimeout: () => {} },
   });
-  idleBoot.ensure();
-  const origNow = Date.now;
-  let nowVal = origNow();
-  Date.now = () => nowVal;
-  try {
-    let runs = 0;
-    idleWin.requestIdleCallback(() => {
-      runs += 1;
-      nowVal += 15; // exceed 10ms slice budget
-      idleWin.requestIdleCallback(() => { runs += 1; });
-    });
-    assert.equal(triggerCount, 1);
-    queuedFlushes.shift()();
-    assert.equal(runs, 1);
-    assert.equal(triggerCount, 2, 'Over-budget re-scheduling callback must post exactly 1 continuation flush (not 2)');
-  } finally {
-    Date.now = origNow;
-  }
 
-  // 2. extractWatchTarget empty &index= -> null (not 0)
+  // Error reload must NOT adopt stale 500s currentTime from otherOldVid, and must hide #error-screen
+  handle.checkPlayerErrorState();
+  assert.deepEqual(win.__lastLoad, ['testVid9999', 0]);
+  assert.equal(errScreenStyles.get('display'), 'none');
+
+  // On playback resume, #error-screen display must be restored!
+  docListeners.get('playing')?.({ target: { tagName: 'VIDEO' } });
+  assert.equal(errScreenStyles.has('display'), false);
+});
+
+test('watch-turbo empty &index= and /browse payload trimming when warpBrowsePrefetch=false', async () => {
+  // 1. extractWatchTarget empty &index= -> null (not 0)
   assert.equal(extractWatchTarget('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=').playlistIndex, null);
   assert.equal(extractWatchTarget('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&index=%20').playlistIndex, null);
 
-  // 3. watch-turbo: opaque browse continuation does not consume navB / poison historyCache, and trimWatchPayload works with warpBrowsePrefetch=false
+  // 2. watch-turbo: trimWatchPayload works with warpBrowsePrefetch=false
   const netCalls = [];
   const docListeners = new Map();
   const win = {
@@ -840,25 +705,4 @@ test('watch-turbo idle-scheduler no double-schedule, empty &index=, opaque brows
   });
   const trimmedBody = await trimmedRes.json();
   assert.equal(trimmedBody.responseContext.serviceTrackingParams, undefined, 'trimWatchPayload must trim /browse even when warpBrowsePrefetch=false');
-
-  // 4. payload-trimmer: restoreStagedGrid must not inject stale "All" items into a chip-filtered replaced grid
-  const realVideos = Array.from({ length: 24 }, (_, i) => ({
-    richItemRenderer: { content: { videoRenderer: { videoId: `all_${i}` } } },
-  }));
-  const initialData = {
-    contents: {
-      twoColumnBrowseResultsRenderer: {
-        tabs: [{ tabRenderer: { selected: true, content: { richGridRenderer: { contents: [...realVideos] } } } }],
-      },
-    },
-  };
-  const trimRes = trimInitialDataObject(initialData, { enabled: true, trimWatchPayload: true }, { stageGrid: true });
-  assert.ok(trimRes.stashedGrid);
-  const chipVideos = [{ richItemRenderer: { content: { videoRenderer: { videoId: 'gaming_0' } } } }];
-  let chipSpliced = false;
-  const chipGridEl = { data: { contents: chipVideos }, splice() { chipSpliced = true; } };
-  const chipDoc = { querySelectorAll: () => [chipGridEl] };
-  restoreStagedGrid(trimRes.stashedGrid, chipDoc);
-  assert.equal(chipSpliced, false, 'Must not splice stashed All-feed items into replaced chip-filtered grid');
-  assert.equal(chipVideos.length, 1);
 });

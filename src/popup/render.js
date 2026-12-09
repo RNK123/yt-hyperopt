@@ -84,11 +84,7 @@ function renderKpis(stats, cfg) {
     setTextIfChanged(kpiSbSub, 'kpiSbSub', cfg.sponsorBlock === false ? 'SponsorBlock off' : 'SponsorBlock actif');
   }
 
-  const totalBoosts =
-    (stats.getWatchHits || 0) +
-    (stats.browseHits || 0) +
-    (stats.fastNavClicks || 0) +
-    (stats.commentsHits || 0);
+  const totalBoosts = (stats.getWatchHits || 0) + (stats.browseHits || 0);
   setTextIfChanged(kpiBoostVal, 'kpiBoostVal', `${totalBoosts} ${totalBoosts > 1 ? 'boosts' : 'boost'}`);
   const shielded = stats.playerShieldPatched || 0;
   if (shielded > 0) {

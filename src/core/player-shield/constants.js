@@ -1,4 +1,4 @@
-import { isFn, isStr } from '../dom-helpers.js';
+import { isStr } from '../dom-helpers.js';
 
 export const SHIELD_PARAM_FIRST = 'eAFgAQ';
 export const SHIELD_PARAM_SECOND = '8AUB';
@@ -9,12 +9,6 @@ export const SHIELD_UBO_UA_TAG_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/i;
 const SHIELD_UBO_UA_TAG_G_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/gi;
 export const SHIELD_MAX_TRACKED_VIDEOS = 32;
 export const SHIELD_RELOAD_COOLDOWN_MS = 250;
-export const SHIELD_COLD_PROBE_TIMEOUT_MS = 2500;
-export const SHIELD_MAX_SABR_CHECKS = 12;
-export const SHIELD_PLAYER_WAIT_TIMEOUT_MS = 10000;
-export const SHIELD_PLAYER_POLL_FAST_MS = 16;
-export const SHIELD_PLAYER_POLL_FAST_WINDOW_MS = 500;
-export const SHIELD_PLAYER_POLL_MS = 50;
 export const SHIELD_STALL_UNPATCHED_MS = 2000;
 export const SHIELD_STALL_PATCHED_MS = 1500;
 export const SHIELD_SEEK_STALL_MS = 2000;
@@ -36,29 +30,6 @@ export const SHIELD_DEFAULT_RATES = Object.freeze(
     ([label, value, priority]) => Object.freeze({ label, value, isPremiumUpsell: false, priority })
   )
 );
-
-export const hasOwn = isFn(Object.hasOwn) ? Object.hasOwn : (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
-
-export function readBackoffResult(obj) {
-  let hasKey = false;
-  try {
-    hasKey = hasOwn(obj, 'backoffTimeMs');
-  } catch {
-    return null;
-  }
-  if (!hasKey) return null;
-  let active = false;
-  try {
-    const val = obj.backoffTimeMs;
-    if (val !== undefined && val !== null && val !== false) {
-      const num = typeof val === 'number' ? val : Number(val);
-      active = Number.isFinite(num) && num > 0;
-    }
-  } catch {
-    return { found: true, hasBackoff: false };
-  }
-  return { found: true, hasBackoff: active };
-}
 
 export function stripUboUaTag(ua) {
   return isStr(ua) && SHIELD_UBO_UA_TAG_RE.test(ua) ? ua.replace(SHIELD_UBO_UA_TAG_G_RE, '') : ua;

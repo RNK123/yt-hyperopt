@@ -1,6 +1,5 @@
-import { NATIVE_JSON_PARSE, forEachHeader, isFn, isJsonContentType, isNonNavigableRawHref, isObj, isStr } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, forEachHeader, isFn, isJsonContentType, isObj, isStr } from '../dom-helpers.js';
 import {
-  FASTCLICK_BLOCK_SELECTOR,
   GET_WATCH_CACHE_TTL_MS,
   MAX_GET_WATCH_CACHE_ENTRIES,
   MAX_GET_WATCH_TOTAL_CACHE_BYTES,
@@ -163,7 +162,6 @@ export function makeGetWatchRecord(
   bytes,
   statusText,
   contentType,
-  commentsToken,
   googlevideoOrigins,
   shieldPatched = false
 ) {
@@ -173,8 +171,6 @@ export function makeGetWatchRecord(
     statusText,
     contentType,
     expiresAt: Date.now() + GET_WATCH_CACHE_TTL_MS,
-    commentsToken,
-    googlevideoOrigin: googlevideoOrigins[0] || null,
     googlevideoOrigins,
     shieldPatched: Boolean(shieldPatched),
   };
@@ -351,26 +347,6 @@ export function isSameOriginWatchUrl(win, rawHref) {
   return parseOriginUrl(rawHref, win.location?.origin || '')?.pathname === '/watch';
 }
 
-export function isFastClickEligible(win, config, ev, anchor) {
-  if (!config.fastPointerNavigation || ev.defaultPrevented || !anchor?.href) return false;
-  if (isNonNavigableRawHref(anchor.getAttribute?.('href'))) return false;
-  if (ev.pointerType !== 'mouse' || ev.isPrimary === false) return false;
-  if (anchor.target && anchor.target !== '_self') return false;
-  if (anchor.hasAttribute?.('download')) return false;
-  if (ev.target?.closest?.(FASTCLICK_BLOCK_SELECTOR)) return false;
-  const url = parseOriginUrl(anchor.href, win.location?.origin || '');
-  if (!url) return false;
-  const p = url.pathname;
-  return (
-    p === '/watch' ||
-    p === '/' ||
-    p.startsWith('/feed/') ||
-    p.startsWith('/channel/') ||
-    p.startsWith('/@') ||
-    (p === '/playlist' && url.searchParams.has('list'))
-  );
-}
-
 export function buildYtiContext(baseCtx, badScreen, nextScreen, badGraft, nextGraft) {
   if (!isObj(baseCtx) || !isObj(baseCtx.client)) return baseCtx;
   const hasStaleClick = Boolean(baseCtx.clickTracking);
@@ -384,18 +360,16 @@ export function buildYtiContext(baseCtx, badScreen, nextScreen, badGraft, nextGr
   return nextCtx;
 }
 
-export function emitRecordOrigins(ctx, com, rec) {
+export function emitRecordOrigins(scanner, rec) {
   if (Array.isArray(rec?.googlevideoOrigins) && rec.googlevideoOrigins.length > 0) {
-    com.emitGv(rec.googlevideoOrigins);
-  } else if (rec?.googlevideoOrigin) {
-    ctx.onPreconnectOrigin?.(rec.googlevideoOrigin);
+    scanner.emitGv(rec.googlevideoOrigins);
   }
 }
 
-export function tapResponseClone(ctx, com, promise, videoId, reqSignal, shouldTap = true) {
+export function tapResponseClone(ctx, scanner, promise, reqSignal, shouldTap = true) {
   if (!shouldTap || !ctx.onPreconnectOrigin || reqSignal?.aborted || !isFn(promise?.then)) return promise;
   return promise.then((res) => {
-    if (res && res.status === 200 && !reqSignal?.aborted) com.tapClone(res, videoId);
+    if (res && res.status === 200 && !reqSignal?.aborted) scanner.tapClone(res);
     return res;
   });
 }

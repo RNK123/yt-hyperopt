@@ -49,7 +49,7 @@ test('payload-trimmer removes ads/shopping panels and caps sidebar while preserv
   assert.ok(trimmedItems >= 14);
 });
 
-test('payload-trimmer trims 2026 nested itemSectionRenderer.contents and extracts commentsToken', () => {
+test('payload-trimmer trims 2026 nested itemSectionRenderer.contents while keeping continuation', () => {
   const nestedContents = [];
   for (let i = 0; i < 18; i++) {
     nestedContents.push({ lockupViewModel: { contentId: `v${i}` } });
@@ -59,21 +59,6 @@ test('payload-trimmer trims 2026 nested itemSectionRenderer.contents and extract
   const payload = {
     contents: {
       twoColumnWatchNextResults: {
-        results: {
-          results: {
-            contents: [
-              {
-                itemSectionRenderer: {
-                  contents: [
-                    { continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: 'REAL_COM_TOK' } } } },
-                  ],
-                  sectionIdentifier: 'comment-item-section',
-                  targetId: 'comments-section',
-                },
-              },
-            ],
-          },
-        },
         secondaryResults: {
           secondaryResults: {
             results: [{ itemSectionRenderer: { contents: nestedContents } }],
@@ -83,7 +68,7 @@ test('payload-trimmer trims 2026 nested itemSectionRenderer.contents and extract
     },
   };
 
-  const { text, trimmedItems, commentsToken } = trimWatchNextPayload(JSON.stringify(payload), {
+  const { text, trimmedItems } = trimWatchNextPayload(JSON.stringify(payload), {
     ...DEFAULT_CONFIG,
     maxInitialSidebarItems: 8,
   });
@@ -93,7 +78,6 @@ test('payload-trimmer trims 2026 nested itemSectionRenderer.contents and extract
   assert.equal(secContents.length, 9); // 8 lockupViewModel + 1 continuationItemRenderer
   assert.ok(secContents[8].continuationItemRenderer);
   assert.equal(trimmedItems, 10);
-  assert.equal(commentsToken, 'REAL_COM_TOK');
 });
 
 test('trimAccountMenuPayload removes Studio, Your data, Help, Feedback and empty section while preserving all other items', () => {
@@ -331,7 +315,7 @@ test('trimGuidePayload removes Explore, More from YouTube, and Report history wh
   assert.equal(items[4].guideSectionRenderer.items[0].guideEntryRenderer.formattedTitle.simpleText, 'Paramètres');
 });
 
-test('page-load-accelerator caches trimmed menu JSON keyed by cleanMenus, toggles cleanMenus cleanly, works without apiResponseCache, and skips protobuf', async () => {
+test('page-load-accelerator trims menu JSON live, toggles cleanMenus cleanly, handles binary request bodies, and skips protobuf', async () => {
   assert.equal(sanitizeConfig({ configVersion: 10 }).cleanMenus, true);
 
   const menuRaw = JSON.stringify({
@@ -372,7 +356,7 @@ test('page-load-accelerator caches trimmed menu JSON keyed by cleanMenus, toggle
     async text() { return this._body; }
   }
 
-  const cfg = { ...DEFAULT_CONFIG, cdnPreconnect: false, apiResponseCache: true, cleanMenus: true };
+  const cfg = { ...DEFAULT_CONFIG, cdnPreconnect: false, cleanMenus: true };
   const stats = createStats();
   const win = {
     location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/' },
@@ -391,28 +375,21 @@ test('page-load-accelerator caches trimmed menu JSON keyed by cleanMenus, toggle
     natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
   });
 
-  // 1. Network miss returns trimmed JSON and caches pre-trimmed JSON
+  // 1. Trims JSON menu response when cleanMenus is enabled
   const r1 = JSON.parse(await (await win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' })).text());
   assert.equal(r1.actions[0].openPopupAction.popup.multiPageMenuRenderer.sections[0].multiPageMenuSectionRenderer.items.length, 1);
   assert.equal(fetchCalls, 1);
 
-  // 1b. Repeat request with cleanMenus=true hits cache with pre-trimmed items (zero extra fetch)
-  const r1b = JSON.parse(await (await win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' })).text());
-  assert.equal(r1b.actions[0].openPopupAction.popup.multiPageMenuRenderer.sections[0].multiPageMenuSectionRenderer.items.length, 1);
-  assert.equal(fetchCalls, 1);
-  assert.equal(stats.apiCacheHits, 1);
-
-  // 2. Toggle cleanMenus off -> cache key separates trimmed vs raw, fetching original unfiltered items
+  // 2. Toggle cleanMenus off -> returns original unfiltered items
   cfg.cleanMenus = false;
   handle.updateConfig(new Set(['cleanMenus']));
   const r2 = JSON.parse(await (await win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' })).text());
   assert.equal(r2.actions[0].openPopupAction.popup.multiPageMenuRenderer.sections[0].multiPageMenuSectionRenderer.items.length, 2);
   assert.equal(fetchCalls, 2);
 
-  // 3. Disable apiResponseCache, enable cleanMenus, send Uint8Array body -> still trims without caching
-  cfg.apiResponseCache = false;
+  // 3. Re-enable cleanMenus and send Uint8Array body -> still trims
   cfg.cleanMenus = true;
-  handle.updateConfig(new Set(['apiResponseCache', 'cleanMenus']));
+  handle.updateConfig(new Set(['cleanMenus']));
   const r3 = JSON.parse(await (await win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: new Uint8Array([1, 2]) })).text());
   assert.equal(r3.actions[0].openPopupAction.popup.multiPageMenuRenderer.sections[0].multiPageMenuSectionRenderer.items.length, 1);
   assert.equal(fetchCalls, 3);

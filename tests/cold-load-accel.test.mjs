@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import { createColdLoadPreloader } from '../src/core/page-load-accelerator/cold-preload.js';
-import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
 import { createGoogleFontDeferrer } from '../src/core/page-load-accelerator/font-defer.js';
 import { installYtcfgPatcher } from '../src/core/ytcfg-patcher.js';
 import { installShieldIframeGuard } from '../src/core/player-shield/iframe-guard.js';
@@ -128,61 +127,6 @@ test('cold-preload: preloadHeroThumbnails preloads up to 4 on Home and 2 on /res
   const winSearch = { ...winHome, location: { pathname: '/results' } };
   const countSearch = createColdLoadPreloader({ win: winSearch, doc: searchDoc, config: { ...DEFAULT_CONFIG } }).preloadThumbs(searchData);
   assert.equal(countSearch, 2);
-});
-
-test('page-load-accelerator: L2 localStorage SWR cache hits across fresh tabs and purges on invalidation', async () => {
-  const localMap = new Map();
-  const makeStorage = (m) => ({
-    get length() { return m.size; },
-    key: (i) => [...m.keys()][i] ?? null,
-    getItem: (k) => m.get(k) ?? null,
-    setItem: (k, v) => m.set(k, String(v)),
-    removeItem: (k) => m.delete(k),
-  });
-  const localStorage = makeStorage(localMap);
-
-  const makeEnv = () => {
-    const sessMap = new Map();
-    const win = {
-      location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/' },
-      sessionStorage: makeStorage(sessMap),
-      localStorage,
-      ytcfg: { get: (k) => (k === 'LOGGED_IN' ? true : k === 'HL' ? 'fr' : '') },
-      Response: class {
-        constructor(body, init) {
-          this._body = body;
-          this.status = init?.status || 200;
-          this.statusText = init?.statusText || 'OK';
-          this.headers = { get: () => init?.headers?.['Content-Type'] || 'application/json' };
-        }
-        async text() { return this._body; }
-        clone() { return this; }
-      },
-      addEventListener() {},
-    };
-    const doc = { readyState: 'complete', head: { appendChild() {} }, createElement: () => ({ setAttribute() {} }), addEventListener() {}, querySelectorAll: () => [] };
-    const natives = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, fetch: async () => new win.Response('{"items":[]}', { status: 200 }) };
-    const pla = installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG, apiResponseCache: true, cleanMenus: false }, stats: createStats(), natives });
-    return { win, pla, natives };
-  };
-
-  // Tab 1 populates guide cache
-  const tab1 = makeEnv();
-  const res1 = await tab1.pla.handleFetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST' }, 'https://www.youtube.com/youtubei/v1/guide', tab1.natives.fetch, tab1.win, null, 'guide');
-  assert.equal(await res1.text(), '{"items":[]}');
-  await new Promise((r) => setTimeout(r, 10));
-  assert.ok(localMap.has('ytho_swr_l2_v1:guide:guide'));
-
-  // Tab 2 (empty sessionStorage) hits L2 localStorage
-  const tab2 = makeEnv();
-  let netCalls = 0;
-  const res2 = await tab2.pla.handleFetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST' }, 'https://www.youtube.com/youtubei/v1/guide', async () => { netCalls += 1; return null; }, tab2.win, null, 'guide');
-  assert.equal(await res2.text(), '{"items":[]}');
-  assert.equal(netCalls, 0);
-
-  // Invalidation purges both sessionStorage and localStorage
-  tab2.pla.handleFetch('https://www.youtube.com/youtubei/v1/subscription/subscribe', { method: 'POST' }, 'https://www.youtube.com/youtubei/v1/subscription/subscribe', tab2.natives.fetch, tab2.win, null, 'subscription/subscribe');
-  assert.equal(localMap.has('ytho_swr_l2_v1:guide:guide'), false);
 });
 
 test('font-defer: disconnects on DOMContentLoaded and defers dynamic Google Font links', () => {

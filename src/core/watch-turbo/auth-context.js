@@ -1,0 +1,314 @@
+import { SAFE_YTI_HEADERS, forEachHeader, getYtcfgValue, isFn, isObj, isStr } from '../dom-helpers.js';
+import { sanitizeCapturedApiUrl } from './body-utils.js';
+
+export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
+  const { win, doc, config } = ctx;
+
+  const captured = {
+    apiUrl: null,
+    playerUrl: null,
+    getWatchUrl: null,
+    browseUrl: null,
+    searchUrl: null,
+    reelItemWatchUrl: null,
+    shortsDisablePr: null,
+    shortsDefaultPlayerParams: null,
+    headers: null,
+    context: null,
+    hasAuth: false,
+    subsSettingsState: null,
+    poToken: null,
+    poTokenAt: 0,
+  };
+
+  let sharedDecoder = null;
+  let sharedEncoder = null;
+  const makeLazyCodec = (name, getCached, setCached) => () => {
+    const cached = getCached();
+    if (cached) return cached;
+    const Ctor = win[name] || globalThis[name];
+    if (!isFn(Ctor)) return null;
+    try {
+      const inst = new Ctor();
+      setCached(inst);
+      return inst;
+    } catch {
+      return null;
+    }
+  };
+  const getTextDecoder = makeLazyCodec('TextDecoder', () => sharedDecoder, (v) => { sharedDecoder = v; });
+  const getTextEncoder = makeLazyCodec('TextEncoder', () => sharedEncoder, (v) => { sharedEncoder = v; });
+
+  let lastHeaderCaptureAt = 0;
+  let authGeneratedAt = 0;
+  let authSource = '';
+  let authGeneratedWithUid = false;
+  let generatedAuthBackoffUntil = 0;
+  let lastHistoryAuthKey = '';
+  let sapisidRefreshPromise = null;
+
+  function isMobileYouTube() {
+    const clientName = getYtcfgValue(win, 'INNERTUBE_CLIENT_NAME');
+    if (clientName === 'MWEB') return true;
+    if (clientName === 'WEB') return false;
+    const hostOrOrigin = String(win.location?.hostname || win.location?.origin || '');
+    return hostOrOrigin.startsWith('m.') || hostOrOrigin.includes('://m.');
+  }
+
+  function getContext() {
+    return captured.context || getYtcfgValue(win, 'INNERTUBE_CONTEXT') || null;
+  }
+
+  function isLoggedIn() {
+    return Boolean(getYtcfgValue(win, 'LOGGED_IN'));
+  }
+
+  function getApiUrl(endpoint, capturedUrl) {
+    const cleanCaptured = sanitizeCapturedApiUrl(capturedUrl);
+    if (cleanCaptured) return cleanCaptured;
+    const key = getYtcfgValue(win, 'INNERTUBE_API_KEY');
+    return key
+      ? `/youtubei/v1/${endpoint}?key=${encodeURIComponent(key)}&prettyPrint=false`
+      : `/youtubei/v1/${endpoint}?prettyPrint=false`;
+  }
+
+  function buildAuthHeaders() {
+    const out = { ...(captured.headers || {}), 'content-type': 'application/json' };
+    if (!out['x-youtube-client-name']) {
+      const cn = getYtcfgValue(win, 'INNERTUBE_CONTEXT_CLIENT_NAME');
+      if (cn !== undefined && cn !== null) out['x-youtube-client-name'] = String(cn);
+    }
+    if (!out['x-youtube-client-version']) {
+      const cv = getYtcfgValue(win, 'INNERTUBE_CONTEXT_CLIENT_VERSION');
+      if (cv) out['x-youtube-client-version'] = String(cv);
+    }
+    if (!out['x-goog-eom-visitor-id']) {
+      const eomVid = getYtcfgValue(win, 'EOM_VISITOR_DATA');
+      if (eomVid) out['x-goog-eom-visitor-id'] = String(eomVid);
+    }
+    if (out['x-goog-eom-visitor-id']) {
+      delete out['x-goog-visitor-id'];
+    } else if (!out['x-goog-visitor-id']) {
+      const vid = getYtcfgValue(win, 'VISITOR_DATA');
+      if (vid) out['x-goog-visitor-id'] = String(vid);
+    }
+    if (!out['x-youtube-bootstrap-logged-in']) {
+      const li = getYtcfgValue(win, 'LOGGED_IN');
+      if (li !== undefined) out['x-youtube-bootstrap-logged-in'] = String(Boolean(li));
+    }
+    if (isLoggedIn()) {
+      if (!out['x-origin']) {
+        out['x-origin'] = win.location?.origin || 'https://www.youtube.com';
+      }
+      if (!out['x-goog-authuser']) {
+        const si = getYtcfgValue(win, 'SESSION_INDEX');
+        const siStr = si !== undefined && si !== null ? String(si).trim() : '';
+        out['x-goog-authuser'] = siStr || '0';
+      }
+      if (!out['x-goog-pageid']) {
+        const pid = getYtcfgValue(win, 'DELEGATED_SESSION_ID');
+        const pidStr = pid !== undefined && pid !== null ? String(pid).trim() : '';
+        if (pidStr) out['x-goog-pageid'] = pidStr;
+      }
+    }
+    return out;
+  }
+
+  function captureContext(parsed) {
+    const c = parsed?.context;
+    if (isObj(c) && !Array.isArray(c) && c.client?.clientScreen !== 'CHANNEL') {
+      const graft = c.client?.mainAppWebInfo?.graftUrl;
+      if (!(isStr(graft) && graft.includes('/shorts/') && captured.context)) captured.context = c;
+    }
+  }
+
+  function captureHeaders(source) {
+    if (!source) return;
+    const delegatedIdRaw = getYtcfgValue(win, 'DELEGATED_SESSION_ID');
+    const needsPageId = Boolean(
+      delegatedIdRaw !== undefined && delegatedIdRaw !== null && String(delegatedIdRaw).trim()
+    );
+    const hasCompleteAuth = Boolean(
+      captured.hasAuth &&
+      authSource === 'captured' &&
+      captured.headers &&
+      captured.headers['x-goog-authuser'] &&
+      (!needsPageId || captured.headers['x-goog-pageid'])
+    );
+    if (hasCompleteAuth && Date.now() - lastHeaderCaptureAt < 45_000) return;
+    const out = captured.headers || {};
+    const acceptHeader = (k, v) => {
+      if (v === undefined || v === null) return;
+      const lower = String(k).toLowerCase();
+      if (!SAFE_YTI_HEADERS.has(lower)) return;
+      const val = String(v).trim();
+      if (!val) return;
+      out[lower] = val;
+      if (lower === 'authorization') {
+        captured.hasAuth = true;
+        authSource = 'captured';
+        generatedAuthBackoffUntil = 0;
+        lastHeaderCaptureAt = Date.now();
+      }
+    };
+
+    if (isFn(source.next)) return;
+    forEachHeader(source, acceptHeader);
+    if (Object.keys(out).length > 0) {
+      captured.headers = out;
+    }
+  }
+
+  function captureFromFetch(input, init) {
+    const isStrInput = isStr(input);
+    if (init && init.headers) captureHeaders(init.headers);
+    else if (!isStrInput && input && input.headers) captureHeaders(input.headers);
+  }
+
+  function getAuthAgeMs() {
+    return Date.now() - Math.max(lastHeaderCaptureAt, authGeneratedAt);
+  }
+
+  function isAuthStale() {
+    return isLoggedIn() && (!captured.hasAuth || getAuthAgeMs() > 180_000);
+  }
+
+  function isAuthExpired() {
+    return isLoggedIn() && (!captured.hasAuth || getAuthAgeMs() > 300_000);
+  }
+
+  function handleAuthRejected(status) {
+    if (status !== 401 && status !== 403) return;
+    if (authSource === 'generated') {
+      captured.hasAuth = false;
+      authGeneratedAt = 0;
+      authSource = '';
+      authGeneratedWithUid = false;
+      if (captured.headers) delete captured.headers.authorization;
+      generatedAuthBackoffUntil = Date.now() + 60_000;
+    }
+  }
+
+  function refreshSapisidAuth({ force = false } = {}) {
+    if (!isLoggedIn()) return null;
+    if (Date.now() < generatedAuthBackoffUntil) return null;
+    if (!force && captured.hasAuth) return null;
+    if (sapisidRefreshPromise) return sapisidRefreshPromise;
+    const subtle = win.crypto?.subtle || globalThis.crypto?.subtle;
+    if (!subtle || !isFn(subtle.digest)) return null;
+    let cookieStr = '';
+    try { cookieStr = isStr(doc?.cookie) ? doc.cookie : ''; } catch { return null; }
+    if (!cookieStr) return null;
+    const entries = [];
+    for (const [scheme, cname] of [['SAPISIDHASH', 'SAPISID'], ['SAPISID1PHASH', '__Secure-1PAPISID'], ['SAPISID3PHASH', '__Secure-3PAPISID']]) {
+      const m = cookieStr.match(new RegExp(`(?:^|;\\s*)${cname}=([^;]+)`));
+      if (m?.[1]) entries.push([scheme, m[1]]);
+    }
+    if (entries.length === 0) return null;
+    const encoder = getTextEncoder();
+    if (!encoder) return null;
+    const origin = win.location?.origin || 'https://www.youtube.com';
+    const rawUid = getYtcfgValue(win, 'USER_SESSION_ID');
+    const uid = rawUid != null ? String(rawUid).trim() : '';
+    const sec = Math.floor(Date.now() / 1000);
+    const startCaptureAt = lastHeaderCaptureAt;
+    const p = Promise.all(
+      entries.map(([scheme, val]) => {
+        const hashInput = uid ? `${uid} ${sec} ${val} ${origin}` : `${sec} ${val} ${origin}`;
+        return Promise.resolve(subtle.digest('SHA-1', encoder.encode(hashInput))).then((buf) => {
+          if (!buf) return null;
+          const bytes = new Uint8Array(buf);
+          let hex = '';
+          for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+          return uid ? `${scheme} ${sec}_${hex}_u` : `${scheme} ${sec}_${hex}`;
+        });
+      })
+    )
+      .then((parts) => {
+        if (lastHeaderCaptureAt > startCaptureAt) return true;
+        const headerVal = parts.filter(Boolean).join(' ');
+        if (!headerVal) return false;
+        const out = captured.headers || {};
+        out.authorization = headerVal;
+        out['x-origin'] = origin;
+        captured.headers = out;
+        captured.hasAuth = true;
+        authSource = 'generated';
+        authGeneratedWithUid = Boolean(uid);
+        authGeneratedAt = Date.now();
+        return true;
+      })
+      .catch(() => false)
+      .finally(() => {
+        if (sapisidRefreshPromise === p) sapisidRefreshPromise = null;
+      });
+    sapisidRefreshPromise = p;
+    return p;
+  }
+
+  function capturePoToken(sid) {
+    if (isObj(sid) && isStr(sid.poToken) && sid.poToken) {
+      captured.poToken = sid;
+      captured.poTokenAt = Date.now();
+    }
+  }
+
+  function getFreshPoToken() {
+    if (!captured.poToken || Date.now() - captured.poTokenAt >= 600_000) return null;
+    return captured.poToken;
+  }
+
+  function getAuthKey() {
+    const loggedIn = getYtcfgValue(win, 'LOGGED_IN') ?? '';
+    const sessionIdx = getYtcfgValue(win, 'SESSION_INDEX') ?? '';
+    const delegatedId = getYtcfgValue(win, 'DELEGATED_SESSION_ID') ?? '';
+    const authUser = captured.headers?.['x-goog-authuser'] ?? '';
+    const pageId = captured.headers?.['x-goog-pageid'] ?? '';
+    const key = `${loggedIn}:${sessionIdx}:${delegatedId}:${authUser}:${pageId}`;
+    if (lastHistoryAuthKey && lastHistoryAuthKey !== key) {
+      captured.poToken = null;
+      captured.poTokenAt = 0;
+      onAuthKeyChanged();
+    }
+    lastHistoryAuthKey = key;
+    return key;
+  }
+
+  function warmAuth() {
+    if (!config.enabled || !isLoggedIn()) return;
+    const rawUid = getYtcfgValue(win, 'USER_SESSION_ID');
+    const hasUid = rawUid !== undefined && rawUid !== null && String(rawUid).trim().length > 0;
+    if (captured.hasAuth) {
+      if (hasUid && authSource === 'generated' && !authGeneratedWithUid) {
+        refreshSapisidAuth({ force: true });
+      }
+      return;
+    }
+    if (hasUid || (doc?.readyState !== 'loading' && getYtcfgValue(win, 'INNERTUBE_CONTEXT') !== undefined)) {
+      refreshSapisidAuth();
+    }
+  }
+
+  return {
+    captured,
+    getTextDecoder,
+    getTextEncoder,
+    isMobileYouTube,
+    getContext,
+    isLoggedIn,
+    getApiUrl,
+    buildAuthHeaders,
+    captureContext,
+    captureHeaders,
+    captureFromFetch,
+    getAuthAgeMs,
+    isAuthStale,
+    isAuthExpired,
+    handleAuthRejected,
+    refreshSapisidAuth,
+    capturePoToken,
+    getFreshPoToken,
+    getAuthKey,
+    warmAuth,
+  };
+}

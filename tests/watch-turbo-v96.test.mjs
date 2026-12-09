@@ -138,7 +138,7 @@ test('v9.6 item 1: SPA ?lc= guard uses pending navigation before pushState (both
   };
   env.win.fetch = baseFetch;
 
-  const config = { ...DEFAULT_CONFIG, warpCommentsPrefetch: true };
+  const config = { ...DEFAULT_CONFIG };
   const stats = createStats();
   const handle = installWatchTurbo({
     win: env.win,
@@ -218,131 +218,12 @@ test('v9.6 item 1: SPA ?lc= guard uses pending navigation before pushState (both
   );
   const leaveRes = await leaveClaimP;
   assert.equal(stats.getWatchHits, 1);
-  // Still BEFORE pushState (win.location.href still has ?lc=UgxOLD), yet comments SHOULD prefetch for vidLeaveLc!
-  leaveCtrl.enqueue(makeCommentChunk('TOK_LEAVE_LC'));
+  // Still BEFORE pushState (win.location.href still has ?lc=UgxOLD), leaving ?lc= hits prefetched vidLeaveLc
+  leaveCtrl.enqueue(enc.encode('{"ok":true}'));
   leaveCtrl.close();
-  await leaveRes.text();
-  await wait(20);
-  assert.equal(nextCalls.length, 1);
-  assert.ok(nextCalls[0].includes('TOK_LEAVE_LC'));
+  assert.equal(await leaveRes.text(), '{"ok":true}');
 
-  // (c) tapGetWatchClone mid-stream ?lc= nav arrival before Chunk 1 blocks comment prefetch
-  env.setUrl('https://www.youtube.com/watch?v=vidClean');
-  env.emitWin('yt-navigate-finish', {});
-  mode = 'deferred';
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidMidLc') } });
-  await wait(85);
-  const midClaimP = handle.handleFetch(
-    '/youtubei/v1/get_watch',
-    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidMidLc' } }) },
-    '/youtubei/v1/get_watch',
-    baseFetch,
-    env.win,
-    ['/youtubei/v1/get_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidMidLc' } }) }]
-  );
-  let midCtrl;
-  pendingResolve(new Response(new ReadableStream({ start(c) { midCtrl = c; } }), { status: 200 }));
-  const midRes = await midClaimP;
-  env.emitWin('yt-navigate-start', {
-    detail: { url: '/watch?v=vidMidLc&lc=UgxMID', endpoint: { watchEndpoint: { videoId: 'vidMidLc' } } },
-  });
-  midCtrl.enqueue(makeCommentChunk('TOK_MUST_SKIP_CLONE'));
-  midCtrl.close();
-  await midRes.text();
-  await wait(20);
-  assert.equal(nextCalls.length, 1);
-
-  // (d) tapGetWatchClone non-streaming .text() fallback respects pendingNav ?lc= before pushState
-  env.setUrl('https://www.youtube.com/watch?v=vidClean2');
-  env.emitWin('yt-navigate-finish', {});
-  mode = 'deferred';
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidTextFb') } });
-  await wait(85);
-  const fbClaimP = handle.handleFetch(
-    '/youtubei/v1/get_watch',
-    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidTextFb' } }) },
-    '/youtubei/v1/get_watch',
-    baseFetch,
-    env.win,
-    ['/youtubei/v1/get_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidTextFb' } }) }]
-  );
-  env.emitWin('yt-navigate-start', {
-    detail: { url: '/watch?v=vidTextFb&lc=UgxFB', endpoint: { watchEndpoint: { videoId: 'vidTextFb' } } },
-  });
-  pendingResolve({
-    status: 200,
-    clone: () => ({ text: () => Promise.resolve(dec.decode(makeCommentChunk('TOK_SKIP_TEXT_FB'))) }),
-  });
-  await fbClaimP;
-  await wait(20);
-  assert.equal(nextCalls.length, 1);
-
-  // (e) prefetchGetWatch onComments mid-stream re-checks warpCommentsPrefetch and ?lc=
-  env.setUrl('https://www.youtube.com/watch?v=vidClean3');
-  env.emitWin('yt-navigate-finish', {});
-  mode = 'stream';
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidStreamCfg') } });
-  await wait(85);
-  const sCfgRes = await handle.handleFetch(
-    '/youtubei/v1/get_watch',
-    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidStreamCfg' } }) },
-    '/youtubei/v1/get_watch',
-    baseFetch,
-    env.win,
-    ['/youtubei/v1/get_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidStreamCfg' } }) }]
-  );
-  // Flip warpCommentsPrefetch off mid-stream without updateConfig()
-  config.warpCommentsPrefetch = false;
-  streamCtrl.enqueue(enc.encode(`${dec.decode(makeCommentChunk('TOK_SKIP_CFG'))}]`));
-  streamCtrl.close();
-  await sCfgRes.text();
-  await wait(20);
-  assert.equal(nextCalls.length, 1);
-  config.warpCommentsPrefetch = true;
-
-  // Mid-stream ?lc= nav before Chunk 2 on claimed stream
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidStreamLc') } });
-  await wait(85);
-  const sLcRes = await handle.handleFetch(
-    '/youtubei/v1/get_watch',
-    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidStreamLc' } }) },
-    '/youtubei/v1/get_watch',
-    baseFetch,
-    env.win,
-    ['/youtubei/v1/get_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidStreamLc' } }) }]
-  );
-  env.emitWin('yt-navigate-start', {
-    detail: { url: '/watch?v=vidStreamLc&lc=UgxSL', endpoint: { watchEndpoint: { videoId: 'vidStreamLc' } } },
-  });
-  streamCtrl.enqueue(enc.encode(`${dec.decode(makeCommentChunk('TOK_SKIP_SL'))}]`));
-  streamCtrl.close();
-  await sLcRes.text();
-  await wait(20);
-  assert.equal(nextCalls.length, 1);
-
-  // (f) claimStreamState skips already-buffered commentsToken when warpCommentsPrefetch=false at claim time
-  env.setUrl('https://www.youtube.com/watch?v=vidClean4');
-  env.emitWin('yt-navigate-finish', {});
-  mode = 'stream-with-tok';
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidPreBufOff') } });
-  await wait(85);
-  config.warpCommentsPrefetch = false;
-  const preBufOffRes = await handle.handleFetch(
-    '/youtubei/v1/get_watch',
-    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidPreBufOff' } }) },
-    '/youtubei/v1/get_watch',
-    baseFetch,
-    env.win,
-    ['/youtubei/v1/get_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidPreBufOff' } }) }]
-  );
-  streamCtrl.enqueue(enc.encode('1]'));
-  streamCtrl.close();
-  await preBufOffRes.text();
-  await wait(20);
-  assert.equal(nextCalls.length, 1);
-  config.warpCommentsPrefetch = true;
-
-  // (g) pointerdown on ?lc= link preserved when yt-navigate-start lacks detail.url
+  // (c) pointerdown on ?lc= link preserved when yt-navigate-start lacks detail.url
   mode = 'cached';
   env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidPtrLc') } });
   await wait(85);
@@ -511,7 +392,7 @@ test('v9.6 item 2: captureHeaders captures late-arriving x-goog-authuser and Bra
   }
 });
 
-test('v9.6 item 3: tapGetWatchClone enforces 4 MiB max scan cap on disabled-comments streams, scans prefix of oversized single chunk, and reuses findFreshKey fallback', async () => {
+test('v9.6 item 3: tapGetWatchClone enforces 128 KiB max scan cap, scans prefix of oversized single chunk, and reuses findFreshKey fallback', async () => {
   const env = makeMockEnv('https://www.youtube.com/watch?v=vidA');
   const preconnects = [];
   const nextCalls = [];
@@ -536,13 +417,13 @@ test('v9.6 item 3: tapGetWatchClone enforces 4 MiB max scan cap on disabled-comm
   const handle = installWatchTurbo({
     win: env.win,
     doc: env.doc,
-    config: { ...DEFAULT_CONFIG, warpCommentsPrefetch: true },
+    config: { ...DEFAULT_CONFIG },
     stats,
     natives: { setTimeout, clearTimeout },
     onPreconnectOrigin: (o) => preconnects.push(o),
   });
 
-  // (a) Multi-chunk 6 MiB stream without comments cancels clone right at 4 MiB while primary receives all 6 MiB
+  // (a) Multi-chunk stream without origins cancels clone right at 128 KiB while primary receives full body
   env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=giantVid1') } });
   await wait(85);
   const claimP1 = handle.handleFetch(
@@ -554,22 +435,20 @@ test('v9.6 item 3: tapGetWatchClone enforces 4 MiB max scan cap on disabled-comm
     ['/youtubei/v1/get_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'giantVid1' } }) }]
   );
 
+  const KIB64 = 64 * 1024;
   const ONE_MIB = 1024 * 1024;
-  const zeroMiB = new Uint8Array(ONE_MIB);
-  zeroMiB.fill(0x20);
-  const firstMiB = new Uint8Array(ONE_MIB);
-  firstMiB.fill(0x20);
-  firstMiB.set(enc.encode('{"u":"https://rr1---sn-cap.googlevideo.com/v","v":"https://rr2---sn-cap.googlevideo.com/v"}'), 0);
-  const decoyMiB = new Uint8Array(ONE_MIB);
-  decoyMiB.fill(0x20);
-  decoyMiB.set(makeCommentChunk('TOK_PAST_4MIB'), 0);
-  const chunks = [firstMiB, zeroMiB, zeroMiB, zeroMiB, decoyMiB, zeroMiB];
+  const blank64 = new Uint8Array(KIB64);
+  blank64.fill(0x20);
+  const decoy64 = new Uint8Array(KIB64);
+  decoy64.fill(0x20);
+  decoy64.set(enc.encode('{"v":"https://rr2---sn-past128k.googlevideo.com/v"}'), 0);
+  const chunks = [blank64, blank64, decoy64, blank64];
 
   let cloneReads = 0;
   let cloneCancelled = false;
   const mockRes = {
     status: 200,
-    totalPrimaryBytes: 6 * ONE_MIB,
+    totalPrimaryBytes: 4 * KIB64,
     clone() {
       let idx = 0;
       return {
@@ -596,14 +475,11 @@ test('v9.6 item 3: tapGetWatchClone enforces 4 MiB max scan cap on disabled-comm
   await wait(30);
   assert.equal(res1, mockRes);
   assert.equal(cloneCancelled, true);
-  assert.equal(cloneReads, 4); // stopped right at 4 MiB, never read chunks 5 & 6
-  assert.deepEqual(preconnects, [
-    'https://rr1---sn-cap.googlevideo.com',
-    'https://rr2---sn-cap.googlevideo.com',
-  ]);
+  assert.equal(cloneReads, 2); // stopped right at 128 KiB, never read chunks 3 & 4
+  assert.deepEqual(preconnects, []);
   assert.equal(nextCalls.length, 0);
 
-  // (b) Single giant 6 MiB chunk: origin at offset 0 is STILL found, token at offset 5 MiB is ignored
+  // (b) Single giant 6 MiB chunk: origin at offset 0 is STILL found, origin at offset 200 KiB is ignored
   preconnects.length = 0;
   env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=giantSingle2') } });
   await wait(85);
@@ -618,7 +494,7 @@ test('v9.6 item 3: tapGetWatchClone enforces 4 MiB max scan cap on disabled-comm
   const big6 = new Uint8Array(6 * ONE_MIB);
   big6.fill(0x20);
   big6.set(enc.encode('https://rr3---sn-single.googlevideo.com/v'), 16);
-  big6.set(makeCommentChunk('TOK_IN_5MIB_TAIL'), 5 * ONE_MIB);
+  big6.set(enc.encode('https://rr4---sn-past200k.googlevideo.com/v'), 200 * 1024);
   resolveFetch(new Response(big6, { status: 200 }));
   const res2 = await claimP2;
   const fullBuf = await res2.arrayBuffer();
@@ -1059,36 +935,6 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
     await res.text();
     await wait(15);
     assert.equal(nextCalls.length, 0);
-  }
-
-  // 6. handleWatchPageData parses relative pageUrl pre-pushState even while previous ?lc= video is still playing
-  {
-    const env = makeMockEnv('https://www.youtube.com/watch?v=vidOld&lc=UgxOLD');
-    env.doc.querySelector = () => ({ readyState: 4, paused: false });
-    const nextCalls = [];
-    env.win.fetch = (u, i) => {
-      nextCalls.push(i?.body || '');
-      return Promise.resolve(new Response('{}', { status: 200 }));
-    };
-    installWatchTurbo({
-      win: env.win,
-      doc: env.doc,
-      config: { ...DEFAULT_CONFIG, warpCommentsPrefetch: true },
-      stats: createStats(),
-      natives: {
-        setTimeout: (f) => { f(); return 1; },
-        clearTimeout() {},
-        requestIdleCallback: (f) => { f(); return 1; },
-      },
-    });
-    env.emitWin('yt-page-data-fetched', {
-      detail: { pageData: { url: '/watch?v=vidNew', response: makeResp('TOK_REL_PD') } },
-    });
-    assert.equal(nextCalls.length, 0); // deferred while win.location is still vidOld
-    env.setUrl('https://www.youtube.com/watch?v=vidNew');
-    env.emitDoc('playing', { target: { tagName: 'VIDEO', closest: () => null } });
-    assert.equal(nextCalls.length, 1);
-    assert.ok(nextCalls[0].includes('TOK_REL_PD'));
   }
 
   // 7. Non-streaming prefetchGetWatch arrayBuffer fallback caps scan at 4 MiB and skips caching >8 MiB

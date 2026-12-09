@@ -6,9 +6,6 @@ const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PA
 export const FEED_AD_SUBSTRING_RE =
   /adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|searchPyvRenderer|promotedVideoRenderer|merchandiseShelfRenderer|ticketShelfRenderer|brandVideoShelfRenderer|actionCompanionAdRenderer|imageCompanionAdRenderer|cinematicContainerRenderer/;
 
-const STAGED_GRID_THRESHOLD = 10;
-const STAGED_GRID_INITIAL_COUNT = 8;
-
 const FEED_AD_KEYS = [
   'adSlotRenderer', 'promotedSparklesWebRenderer', 'displayAdRenderer', 'bannerPromoRenderer',
   'statementBannerRenderer', 'brandVideoSingletonRenderer', 'primetimePromoRenderer', 'mealbarPromoRenderer',
@@ -17,13 +14,15 @@ const FEED_AD_KEYS = [
   'merchandiseShelfRenderer', 'ticketShelfRenderer', 'actionCompanionAdRenderer', 'imageCompanionAdRenderer',
 ];
 
-function hasFeedAdKey(obj) {
+export function hasAnyProp(obj, keys) {
   if (!isObj(obj)) return false;
-  for (let i = 0; i < FEED_AD_KEYS.length; i++) {
-    if (obj[FEED_AD_KEYS[i]] !== undefined) return true;
+  for (let i = 0; i < keys.length; i++) {
+    if (obj[keys[i]] !== undefined) return true;
   }
   return false;
 }
+
+const hasFeedAdKey = (obj) => hasAnyProp(obj, FEED_AD_KEYS);
 
 function isFeedAdItem(item) {
   if (!isObj(item)) return false;
@@ -105,50 +104,6 @@ function stripAdsFromRichGrid(richGrid) {
     if (dropEmptyRows) richGrid.contents = dropEmptyRows;
   }
   return removed;
-}
-
-function countGridItemUnits(item) {
-  const rowContents = item?.richGridRow?.contents;
-  if (Array.isArray(rowContents) && rowContents.length > 0) {
-    return rowContents.length;
-  }
-  return 1;
-}
-
-function stageRichGridContents(richGrid, initialCount = STAGED_GRID_INITIAL_COUNT) {
-  const contents = richGrid?.contents;
-  if (!Array.isArray(contents) || contents.length === 0) return null;
-  const count = Math.max(STAGED_GRID_INITIAL_COUNT, Number(initialCount) || STAGED_GRID_INITIAL_COUNT);
-  const threshold = Math.max(STAGED_GRID_THRESHOLD, count + 2);
-  let totalRealItems = 0;
-  for (let i = 0; i < contents.length; i++) {
-    const item = contents[i];
-    if (!isObj(item) || item.continuationItemRenderer) continue;
-    totalRealItems += countGridItemUnits(item);
-  }
-  if (totalRealItems <= threshold) return null;
-
-  const initial = [];
-  const stashed = [];
-  const continuations = [];
-  let initialRealCount = 0;
-  for (let i = 0; i < contents.length; i++) {
-    const item = contents[i];
-    if (!isObj(item)) continue;
-    if (item.continuationItemRenderer) {
-      continuations.push(item);
-      continue;
-    }
-    if (initialRealCount < count) {
-      initial.push(item);
-      initialRealCount += countGridItemUnits(item);
-    } else {
-      stashed.push(item);
-    }
-  }
-  if (stashed.length === 0) return null;
-  richGrid.contents = [...initial, ...continuations];
-  return { grid: richGrid, items: stashed, restored: false };
 }
 
 export function stripCinematicEffects(data, config) {
@@ -234,9 +189,8 @@ function stripPromoActions(actions) {
   return { list: kept || actions, removed };
 }
 
-export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount) {
+export function stripAdsFromFeedData(data, config) {
   let uiTrimmed = 0;
-  let stashedGrid = null;
 
   uiTrimmed += stripTopLevelAds(data);
   uiTrimmed += stripCinematicEffects(data, config);
@@ -259,24 +213,13 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
     data.contents?.twoColumnBrowseResultsRenderer?.tabs ||
     data.contents?.singleColumnBrowseResultsRenderer?.tabs;
   if (Array.isArray(browseTabs)) {
-    let selectedGrid = null;
-    let fallbackGrid = null;
     for (let i = 0; i < browseTabs.length; i++) {
-      const tab = browseTabs[i]?.tabRenderer;
-      const content = tab?.content;
+      const content = browseTabs[i]?.tabRenderer?.content;
       if (!isObj(content)) continue;
       if (content.richGridRenderer) {
         uiTrimmed += stripAdsFromRichGrid(content.richGridRenderer);
-        if (stageGrid) {
-          if (tab.selected === true) selectedGrid = content.richGridRenderer;
-          else if (!fallbackGrid) fallbackGrid = content.richGridRenderer;
-        }
       }
       stripListProp(content.sectionListRenderer, 'contents', stripAdsFromSectionList);
-    }
-    const stageTarget = selectedGrid || fallbackGrid;
-    if (stageGrid && stageTarget) {
-      stashedGrid = stageRichGridContents(stageTarget, stageInitialCount);
     }
   }
 
@@ -289,7 +232,7 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
   stripListProp(data.contents?.sectionListRenderer, 'contents', stripAdsFromSectionList);
 
   const stpTrimmed = stripServiceTrackingParams(data, config);
-  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed, stashedGrid };
+  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed };
 }
 
 export function parseJsonSafe(rawText) {

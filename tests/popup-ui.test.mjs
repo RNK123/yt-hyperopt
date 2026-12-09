@@ -437,7 +437,7 @@ test('init on active YouTube tab renders KPIs (with and without jsHeapMB), stats
   assert.equal(h.els.get('kpi-mem-sub').textContent, '1850 nœuds');
   assert.equal(h.els.get('kpi-sb-val').textContent, '3 sauts');
   assert.equal(h.els.get('kpi-sb-sub').textContent, '2m 25s gagnées');
-  assert.equal(h.els.get('kpi-boost-val').textContent, '11 boosts'); // 3+2+5+1
+  assert.equal(h.els.get('kpi-boost-val').textContent, '5 boosts'); // 3+2
   assert.equal(h.els.get('kpi-boost-sub').textContent, '2 protégés');
   assert.ok(h.els.get('stats-box').textContent.includes('DOM: 1850 nœuds | Heap: 142 Mo'));
 
@@ -799,7 +799,7 @@ test('footer actions (#btn-purge feedback + snapshot refresh, #btn-reload closes
   assert.equal(h.getStorage().codecPolicy, 'auto');
   assert.equal(h.getStorage().flashbangBrightness, 55);
   assert.equal(h.getStorage().flashbangContrast, 100);
-  assert.equal(h.getStorage().speculativePrefetch, false);
+  assert.equal('speculativePrefetch' in h.getStorage(), false);
   assert.equal(h.getStorage().autoDiscardBackgroundTabs, false);
   assert.equal(btnReset.textContent, 'Réinitialisé ✓');
 
@@ -1000,7 +1000,7 @@ test('live 1500ms stats refresh updates KPIs + Shield mode and stops on pagehide
   assert.equal(h.timers.intervalCount(), 0);
 });
 
-test('full 50-key reset via config-shared.js replaces storage without residual keys, and autoDiscardMinutes + storage.onChanged work live', async () => {
+test('full 43-key reset via config-shared.js replaces storage without residual keys, and autoDiscardMinutes + storage.onChanged work live', async () => {
   const h = createPopupHarness({
     withSharedConfig: true,
     storedConfig: {
@@ -1080,9 +1080,9 @@ test('full 50-key reset via config-shared.js replaces storage without residual k
   );
   assert.equal(h.els.get('toggle-enabled').checked, false);
 
-  // Full 50-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 50 DEFAULT_CONFIG keys restored)
+  // Full 43-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 43 DEFAULT_CONFIG keys restored)
   const expectedKeys = Object.keys(DEFAULT_CONFIG).sort();
-  assert.equal(expectedKeys.length, 50);
+  assert.equal(expectedKeys.length, 43);
 
   h.els.get('btn-reset').dispatch('click');
   await flushMicrotasks();

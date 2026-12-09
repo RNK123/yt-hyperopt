@@ -1,7 +1,7 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError } from '../dom-helpers.js';
 import { MAX_GET_WATCH_CACHE_BYTES } from './constants.js';
-import { extractCommentsContinuation, extractGooglevideoOrigins } from './extractors.js';
+import { extractGooglevideoOrigins } from './extractors.js';
 import { makeGetWatchRecord, storeBoundedGetWatch } from './body-utils.js';
 
 const SPLIT_PLAYER_PREFIX = '[{"responseContext":{},"playerResponse":';
@@ -187,31 +187,26 @@ function splitWatchPreparePlayer(ctx, context, playerRequest, speculative, heade
   return { playerOpts, shieldPatched: patchedPlayerBody !== rawPlayerBody };
 }
 
-function splitWatchBuildChunk1(encoder, playerRes) {
-  const bodyBytes = playerRes instanceof Uint8Array ? playerRes : playerRes?.bodyBytes || null;
+function splitWatchFrameChunk(encoder, payload, getFramingBytes, prefixStr, suffixStr) {
+  const bodyBytes = payload instanceof Uint8Array ? payload : payload?.bodyBytes || null;
   if (bodyBytes) {
-    const { prefix, suffix } = getSplitPlayerFramingBytes(encoder);
+    const { prefix, suffix } = getFramingBytes(encoder);
     const out = new Uint8Array(prefix.byteLength + bodyBytes.byteLength + suffix.byteLength);
     out.set(prefix, 0);
     out.set(bodyBytes, prefix.byteLength);
     out.set(suffix, prefix.byteLength + bodyBytes.byteLength);
     return out;
   }
-  const text = isStr(playerRes) ? playerRes : playerRes?.bodyText || '';
-  return encoder.encode(`${SPLIT_PLAYER_PREFIX}${text}${SPLIT_PLAYER_SUFFIX}`);
+  const text = isStr(payload) ? payload : payload?.bodyText || '';
+  return encoder.encode(`${prefixStr}${text}${suffixStr}`);
+}
+
+function splitWatchBuildChunk1(encoder, playerRes) {
+  return splitWatchFrameChunk(encoder, playerRes, getSplitPlayerFramingBytes, SPLIT_PLAYER_PREFIX, SPLIT_PLAYER_SUFFIX);
 }
 
 function splitWatchBuildChunk2(encoder, nextRes) {
-  if (nextRes && nextRes.bodyBytes) {
-    const { prefix, suffix } = getSplitNextFramingBytes(encoder);
-    const out = new Uint8Array(prefix.byteLength + nextRes.bodyBytes.byteLength + suffix.byteLength);
-    out.set(prefix, 0);
-    out.set(nextRes.bodyBytes, prefix.byteLength);
-    out.set(suffix, prefix.byteLength + nextRes.bodyBytes.byteLength);
-    return out;
-  }
-  const text = isStr(nextRes) ? nextRes : nextRes?.bodyText || '';
-  return encoder.encode(`${SPLIT_NEXT_PREFIX}${text}${SPLIT_NEXT_SUFFIX}`);
+  return splitWatchFrameChunk(encoder, nextRes, getSplitNextFramingBytes, SPLIT_NEXT_PREFIX, SPLIT_NEXT_SUFFIX);
 }
 
 function splitWatchBuildStreamResponse(
@@ -235,8 +230,6 @@ function splitWatchBuildStreamResponse(
   }
   const reqSignal = opts.reqSignal || null;
   const abortController = opts.abortController || null;
-  const isLinkedComment = com.isLcFor(videoId);
-  const startComGen = rt.cGen;
 
   let cancelled = false;
   let detachAbort = () => {};
@@ -282,18 +275,6 @@ function splitWatchBuildStreamResponse(
               // Ignore already-errored stream
             }
             return;
-          }
-          if (
-            nextRes.commentsToken &&
-            !isLinkedComment &&
-            rt.cGen === startComGen &&
-            com.canFor(videoId)
-          ) {
-            if (rt.isVideoLoading?.()) {
-              com.defer(videoId, nextRes.commentsToken);
-            } else {
-              com.prefetch(nextRes.commentsToken, { priority: 'low' });
-            }
           }
           try {
             if (hasNextBytes) {
@@ -350,24 +331,20 @@ function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyS
         if (res && (res.status === 401 || res.status === 403)) {
           rt.onAuthRejected?.(res.status);
         }
-        if (res && (res.status === 429 || res.status === 403)) {
-          rt.onPrefetchBackoff?.(res.status);
-        }
         return null;
       }
       if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
         return null;
       }
       const needStringTrim = Boolean(config.trimWatchPayload && !(isClaimedFn() && ctx.hasJsonParseHook));
-      const needCommentsScan = Boolean(config.warpCommentsPrefetch);
-      if (!needStringTrim && !needCommentsScan && isFn(res.arrayBuffer)) {
+      if (!needStringTrim && isFn(res.arrayBuffer)) {
         const buf = await res.arrayBuffer();
         const bodyBytes = new Uint8Array(buf);
         if (!splitWatchIsJsonObjectBytes(bodyBytes)) return null;
         if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
           return null;
         }
-        return { bodyText: null, bodyBytes, commentsToken: null };
+        return { bodyText: null, bodyBytes };
       }
       const rawNextText = await res.text();
       if (!splitWatchIsJsonObjectText(rawNextText)) return null;
@@ -375,19 +352,14 @@ function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyS
         return null;
       }
       let bodyText = rawNextText;
-      let commentsToken = null;
       if (needStringTrim) {
         const trimRes = trimWatchNextPayload(rawNextText, config);
         bodyText = trimRes.text;
-        if (trimRes.commentsToken) commentsToken = trimRes.commentsToken;
         if (trimRes.trimmedItems > 0) {
           stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimRes.trimmedItems;
         }
       }
-      if (!commentsToken && needCommentsScan) {
-        commentsToken = extractCommentsContinuation(rawNextText);
-      }
-      return { bodyText, bodyBytes: null, commentsToken };
+      return { bodyText, bodyBytes: null };
     })
     .catch(() => null);
 }
@@ -416,10 +388,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
 
   const splitState = {
     videoId: target.videoId,
-    playerText: null,
     playerRes: null,
-    nextText: null,
-    commentsToken: null,
     gvOrigins: [],
     shieldPatched,
     done: false,
@@ -438,7 +407,6 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
     .then(async (res) => {
       if (!res || res.status !== 200) {
         if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
-        if (res && (res.status === 429 || res.status === 403)) rt.onPrefetchBackoff?.(res.status);
         splitState.failed = true;
         splitWatchSafeAbort(abortController);
         return null;
@@ -475,7 +443,6 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       splitState.gvOrigins = gvOrigins;
       com.emitGv(gvOrigins);
       splitState.playerRes = rawPlayerText;
-      rt.onPlayerReady?.(target.videoId, rawPlayerText);
       return rawPlayerText;
     })
     .catch(() => {
@@ -498,13 +465,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       () => entry.claimed
     );
 
-  const nextPromise = fetchNext(nextPriority).then((res) => {
-    if (res) {
-      splitState.nextText = res.bodyText;
-      splitState.commentsToken = res.commentsToken;
-    }
-    return res;
-  });
+  const nextPromise = fetchNext(nextPriority);
 
   splitState.playerPromise = playerPromise;
   splitState.nextPromise = nextPromise;
@@ -535,20 +496,16 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
               bytes,
               'OK',
               'application/json; charset=UTF-8',
-              splitState.commentsToken,
               splitState.gvOrigins,
               shieldPatched
             );
             rec.chunk1Bytes = bytes.subarray(0, c1Len);
             rec.chunk2Bytes = bytes.subarray(c1Len);
-            splitState.playerText = null;
             splitState.playerRes = null;
-            splitState.nextText = null;
             splitState.rec = rec;
             splitState.done = true;
             storeBoundedGetWatch(rt.gwC, key, rec);
             stats.getWatchPrefetched += 1;
-            rt.onGwReady?.(target.videoId, rec);
             return rec;
           }
         }
@@ -704,7 +661,6 @@ export function synthesizeColdSplitWatch(
       detachReqAbort();
       stats.getWatchSplitFastPaths = (stats.getWatchSplitFastPaths || 0) + 1;
       if (!isSpeculative) {
-        stats.getWatchColdSplitPaths = (stats.getWatchColdSplitPaths || 0) + 1;
         boost.boost(2500);
       }
       return splitWatchBuildStreamResponse(

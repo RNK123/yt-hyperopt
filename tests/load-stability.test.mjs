@@ -379,50 +379,8 @@ test('prefetchShorts adapts disablePlayerResponse after observing real YouTube r
   assert.equal(h.networkCalls.length, callsBefore);
 });
 
-test('warmLastMediaOrigin refreshes stale googlevideo preconnect after 30s and spa-heap-guard cancels pending nav cleanup on yt-navigate-start', async () => {
-  // 1. warmLastMediaOrigin refreshes after 30s idle gap
-  const appended = [];
-  const doc = {
-    readyState: 'complete',
-    hidden: false,
-    head: { appendChild: (el) => appended.push(el) },
-    createElement: (tag) => ({ tagName: tag.toUpperCase(), remove() {} }),
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const win = {
-    location: new URL('https://www.youtube.com/watch?v=abc'),
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const stats = createStats();
-  const origNow = Date.now;
-  let fakeNow = 200_000;
-  Date.now = () => fakeNow;
-  try {
-    const pageLoad = installPageLoadAccelerator({
-      win,
-      doc,
-      config: { ...DEFAULT_CONFIG },
-      stats,
-      natives: { setTimeout, clearTimeout },
-    });
-    pageLoad.injectPreconnect('https://rr3---sn-edge.googlevideo.com');
-    const countAfterFirst = stats.preconnectsInjected;
-
-    // Speculative warmLastMediaOrigin is a no-op (no 30s DOM churn or /generate_204 pings)
-    fakeNow += 10_000;
-    pageLoad.warmLastMediaOrigin();
-    assert.equal(stats.preconnectsInjected, countAfterFirst);
-
-    fakeNow += 21_000;
-    pageLoad.warmLastMediaOrigin();
-    assert.equal(stats.preconnectsInjected, countAfterFirst);
-  } finally {
-    Date.now = origNow;
-  }
-
-  // 2. spa-heap-guard cancels pending 1800ms navCleanupTimer when a new yt-navigate-start begins
+test('spa-heap-guard cancels pending nav cleanup on yt-navigate-start', async () => {
+  // spa-heap-guard cancels pending 1800ms navCleanupTimer when a new yt-navigate-start begins
   const spaWinListeners = new Map();
   let scheduledFn = null;
   let clearedId = null;

@@ -119,9 +119,6 @@ export function installShieldIframeGuard(win, config, winTeProto) {
     if (nt !== 11 && nt !== 1 && (nt !== undefined || node.tagName !== 'IFRAME')) {
       return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     }
-    if (!config.enabled || !config.proactiveAdShield) {
-      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-    }
     if (target && target.isConnected === false) {
       return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     }

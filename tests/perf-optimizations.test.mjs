@@ -17,7 +17,7 @@ import { installPlayerShield } from '../src/core/player-shield.js';
 import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
 import { installMemoryReclaimer, isOffloadableImage } from '../src/core/memory-reclaimer.js';
 import { installMediaOptimizer } from '../src/core/media-optimizer.js';
-import { trimInitialDataObject, restoreStagedGrid, trimGetWatchTail } from '../src/core/payload-trimmer.js';
+import { trimInitialDataObject } from '../src/core/payload-trimmer.js';
 import { readPopupSource } from '../src/popup/files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -109,8 +109,6 @@ test('watch-turbo: historyCache bytes & bodyText round-trip return non-empty cac
     ...DEFAULT_CONFIG,
     enabled: true,
     warpBrowsePrefetch: true,
-    warpImagePrewarm: false,
-    warpCommentsPrefetch: false,
   };
   const stats = createStats();
   const natives = {
@@ -166,7 +164,7 @@ test('watch-turbo: historyCache bytes & bodyText round-trip return non-empty cac
   assert.deepEqual(JSON.parse(cachedTextJson), { contents: { page: 'bodytext-roundtrip' } });
 });
 
-test('watch-turbo: /next cache-miss avoids res.clone() when !needComments && !warpImagePrewarm', async () => {
+test('watch-turbo: /next cache-miss avoids res.clone() completely', async () => {
   const win = {
     location: {
       href: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
@@ -198,8 +196,6 @@ test('watch-turbo: /next cache-miss avoids res.clone() when !needComments && !wa
     ...DEFAULT_CONFIG,
     enabled: true,
     trimWatchPayload: false,
-    warpCommentsPrefetch: false,
-    warpImagePrewarm: false,
   };
   const stats = createStats();
   const natives = {
@@ -214,13 +210,7 @@ test('watch-turbo: /next cache-miss avoids res.clone() when !needComments && !wa
   const nextInit = { method: 'POST', body: JSON.stringify({ videoId: 'dQw4w9WgXcQ' }) };
   await turbo.handleFetch(nextUrl, nextInit, nextUrl, nativeFetch, win, [nextUrl, nextInit]);
   await flushMicrotasks(4);
-  assert.equal(cloneCount, 0, 'res.clone() must not be called when neither comments prefetch nor image prewarm is needed');
-
-  // When warpImagePrewarm is enabled, res.clone() IS called
-  config.warpImagePrewarm = true;
-  await turbo.handleFetch(nextUrl, nextInit, nextUrl, nativeFetch, win, [nextUrl, nextInit]);
-  await flushMicrotasks(4);
-  assert.equal(cloneCount, 1, 'res.clone() should be called when warpImagePrewarm is enabled');
+  assert.equal(cloneCount, 0, 'res.clone() must not be called on /next cache-miss');
 });
 
 // 2. net-pipeline.js: silenced /youtubei/v1/log_event still calls onCapture to capture authorization
@@ -431,7 +421,6 @@ test('page-load-accelerator + player-shield: one-shot ytInitialPlayerResponse tr
     enabled: true,
     cdnPreconnect: true,
     antiAdblockShield: true,
-    apiResponseCache: true,
   };
   const stats = createStats();
   const natives = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
@@ -471,102 +460,6 @@ test('page-load-accelerator + player-shield: one-shot ytInitialPlayerResponse tr
   assert.equal(descAfter.configurable, true);
   assert.equal(descAfter.set, undefined);
   assert.equal(descAfter.get, undefined);
-});
-
-test('page-load-accelerator: apiCache serves trimmed guide without re-parsing on hit and invalidates when cleanMenus toggles', async () => {
-  const win = {
-    location: {
-      href: 'https://www.youtube.com/',
-      origin: 'https://www.youtube.com',
-      pathname: '/',
-    },
-    Response: globalThis.Response,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  };
-  const doc = {
-    head: { appendChild: () => {} },
-    documentElement: { appendChild: () => {}, style: { setProperty: () => {} } },
-    createElement: () => ({ remove: () => {} }),
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  };
-  const config = {
-    ...DEFAULT_CONFIG,
-    enabled: true,
-    cdnPreconnect: false,
-    apiResponseCache: true,
-    cleanMenus: true,
-  };
-  const stats = createStats();
-  const natives = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
-
-  const rawGuideObj = {
-    items: [
-      {
-        guideSectionRenderer: {
-          items: [
-            {
-              guideEntryRenderer: {
-                navigationEndpoint: { browseEndpoint: { browseId: 'FEwhat_to_watch' } },
-              },
-            },
-            {
-              guideEntryRenderer: {
-                icon: { iconType: 'FLAG' },
-                navigationEndpoint: { commandMetadata: { webCommandMetadata: { url: '/reporthistory' } } },
-              },
-            },
-          ],
-        },
-      },
-    ],
-  };
-  const rawGuideText = JSON.stringify(rawGuideObj);
-
-  let fetchCalls = 0;
-  const nativeFetch = async () => {
-    fetchCalls += 1;
-    return makeFakeResponse(rawGuideText);
-  };
-
-  const pageLoad = installPageLoadAccelerator({ win, doc, config, stats, natives }, () => null);
-  const guideUrl = 'https://www.youtube.com/youtubei/v1/guide?prettyPrint=false';
-  const init = { method: 'POST', body: '{}' };
-
-  // 1. Cache miss: trims and caches trimmed bodyText
-  const r1 = await pageLoad.handleFetch(guideUrl, init, guideUrl, nativeFetch, win, [guideUrl, init]);
-  const body1 = await r1.text();
-  assert.equal(fetchCalls, 1);
-  assert.equal(body1.includes('/reporthistory'), false, 'First response must be trimmed');
-
-  // 2. Cache hit: serves cached trimmed bodyText WITHOUT calling JSON.parse
-  const origParse = JSON.parse;
-  let parseCalls = 0;
-  JSON.parse = (...args) => {
-    parseCalls += 1;
-    return origParse(...args);
-  };
-  let body2;
-  try {
-    const r2 = await pageLoad.handleFetch(guideUrl, init, guideUrl, nativeFetch, win, [guideUrl, init]);
-    body2 = await r2.text();
-  } finally {
-    JSON.parse = origParse;
-  }
-  assert.equal(fetchCalls, 1, 'Second request must hit apiCache');
-  assert.equal(parseCalls, 0, 'Cache hit must serve pre-trimmed bodyText without re-parsing JSON');
-  assert.equal(body2, body1);
-
-  // 3. Toggling cleanMenus invalidates guide cache -> next fetch misses and returns untrimmed payload
-  config.cleanMenus = false;
-  pageLoad.updateConfig(new Set(['cleanMenus']));
-  const r3 = await pageLoad.handleFetch(guideUrl, init, guideUrl, nativeFetch, win, [guideUrl, init]);
-  const body3 = await r3.text();
-  assert.equal(fetchCalls, 2, 'Toggling cleanMenus must invalidate cached guide');
-  assert.equal(body3.includes('/reporthistory'), true, 'Untrimmed payload must be returned when cleanMenus is false');
 });
 
 // 6. memory-reclaimer.js: isOffloadableImage never reads .width/.height when naturalWidth === 0; pruneLiveChat skips scrollHeight under cap
@@ -1084,8 +977,8 @@ test('player-shield: same-realm SABR probe does not recurse on hasOwnProperty an
   }
 });
 
-// 13. payload-trimmer.js: trimInitialDataObject strips ads/promos, preserves real videos & continuation, restoreStagedGrid restores cleanly
-test('payload-trimmer: trimInitialDataObject strips ad/promo renderers, preserves videos & continuation, and restoreStagedGrid restores stashed items', () => {
+// 13. payload-trimmer.js: trimInitialDataObject strips ads/promos and preserves real videos & continuation
+test('payload-trimmer: trimInitialDataObject strips ad/promo renderers and preserves videos & continuation', () => {
   const realVideos = Array.from({ length: 20 }, (_, i) => ({
     richItemRenderer: { content: { videoRenderer: { videoId: `vid_${String(i).padStart(2, '0')}` } } },
   }));
@@ -1124,7 +1017,7 @@ test('payload-trimmer: trimInitialDataObject strips ad/promo renderers, preserve
   };
 
   const config = { ...DEFAULT_CONFIG, enabled: true, trimWatchPayload: true, disableAmbientMode: true };
-  const res = trimInitialDataObject(initialData, config, { stageGrid: true });
+  const res = trimInitialDataObject(initialData, config);
 
   assert.ok(res.trimmedItems >= 9, `Expected >= 9 trimmed ad/promo/cinematic items, got ${res.trimmedItems}`);
   assert.equal(initialData.playerAds, undefined);
@@ -1135,46 +1028,19 @@ test('payload-trimmer: trimInitialDataObject strips ad/promo renderers, preserve
 
   const grid = initialData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer;
   assert.equal(grid.masthead, undefined);
-  // Staged: 8 initial real videos + 1 trailing continuation = 9 items; 12 stashed
-  assert.equal(grid.contents.length, 9);
-  assert.equal(grid.contents[8], continuation);
-  assert.ok(res.stashedGrid);
-  assert.equal(res.stashedGrid.items.length, 12);
-
-  // Restore via Polymer grid.splice('data.contents', ...)
-  let spliceCalled = 0;
-  const mockGridEl = {
-    data: grid,
-    splice(prop, idx, delCount, ...items) {
-      spliceCalled += 1;
-      assert.equal(prop, 'data.contents');
-      this.data.contents.splice(idx, delCount, ...items);
-    },
-  };
-  const mockDoc = {
-    querySelectorAll: (sel) => (sel === 'ytd-rich-grid-renderer' ? [mockGridEl] : []),
-  };
-
-  assert.equal(restoreStagedGrid(res.stashedGrid, mockDoc), true);
-  assert.equal(spliceCalled, 1);
-  assert.equal(grid.contents.length, 21, 'All 20 real videos + 1 continuation must be present after restore');
+  assert.equal(grid.contents.length, 21, 'All 20 real videos + 1 continuation must be preserved');
   assert.equal(grid.contents[20], continuation, 'continuationItemRenderer must remain at the end');
-  const restoredIds = grid.contents
+  const keptIds = grid.contents
     .slice(0, 20)
     .map((it) => it.richItemRenderer.content.videoRenderer.videoId);
   assert.deepEqual(
-    restoredIds,
+    keptIds,
     realVideos.map((v) => v.richItemRenderer.content.videoRenderer.videoId)
   );
-
-  // Idempotent on second call
-  assert.equal(restoreStagedGrid(res.stashedGrid, mockDoc), false);
-  assert.equal(spliceCalled, 1);
 });
 
-// 14. page-load-accelerator.js: warmPlayerAssets skips already-loaded base.js / www-player.css (zero duplicate fetch)
-test('page-load-accelerator: warmPlayerAssets skips already-loaded base.js and www-player.css URLs', () => {
-  const prefetched = [];
+// 14. page-load-accelerator.js: warmPlayerAssetsForIntent skips already-loaded base.js (zero duplicate preload)
+test('page-load-accelerator: warmPlayerAssetsForIntent skips already-loaded base.js URLs', () => {
   const baseJsUrl = '/s/player/abcdef12/player_ias.vflset/en_US/base.js';
   const playerCssUrl = '/s/player/abcdef12/www-player.css';
 
@@ -1185,7 +1051,6 @@ test('page-load-accelerator: warmPlayerAssets skips already-loaded base.js and w
       head: {
         appendChild: (el) => {
           links.push(el);
-          if (el.rel === 'prefetch') prefetched.push(el.href);
         },
       },
       createElement: () => ({ rel: '', as: '', href: '', setAttribute() {}, addEventListener() {} }),
@@ -1216,39 +1081,39 @@ test('page-load-accelerator: warmPlayerAssets skips already-loaded base.js and w
     return { pla, links };
   };
 
-  // Case A: Already present in DOM (<script src> and <link href>) -> zero prefetch links injected
+  // Case A: Already present in DOM (<script src>) -> zero preload links injected
   const envDom = makeEnv({
     domNodes: [
       { getAttribute: (a) => (a === 'src' ? `https://www.youtube.com${baseJsUrl}` : null) },
       { getAttribute: (a) => (a === 'href' ? `https://www.youtube.com${playerCssUrl}` : null) },
     ],
   });
-  envDom.pla.warmPlayerAssets();
+  envDom.pla.warmPlayerAssetsForIntent();
   assert.equal(
-    envDom.links.filter((l) => l.rel === 'prefetch').length,
+    envDom.links.filter((l) => l.rel === 'preload').length,
     0,
-    'Must not inject prefetch when base.js & www-player.css are already in DOM'
+    'Must not inject preload when base.js is already in DOM'
   );
 
-  // Case B: Already present in performance.getEntriesByType('resource') -> zero prefetch links injected
+  // Case B: Already present in performance.getEntriesByType('resource') -> zero preload links injected
   const envPerf = makeEnv({
     perfResources: [
       { name: `https://www.youtube.com${baseJsUrl}?v=1` },
       { name: `https://www.youtube.com${playerCssUrl}?v=1` },
     ],
   });
-  envPerf.pla.warmPlayerAssets();
+  envPerf.pla.warmPlayerAssetsForIntent();
   assert.equal(
-    envPerf.links.filter((l) => l.rel === 'prefetch').length,
+    envPerf.links.filter((l) => l.rel === 'preload').length,
     0,
-    'Must not inject prefetch when base.js & www-player.css are already in PerformanceResourceTiming'
+    'Must not inject preload when base.js is already in PerformanceResourceTiming'
   );
 
-  // Case C: Speculative Home warmPlayerAssets injects zero prefetch links
+  // Case C: Fresh page injects confirmed-intent preload for base.js
   const envFresh = makeEnv({});
-  envFresh.pla.warmPlayerAssets();
-  const freshPrefetches = envFresh.links.filter((l) => l.rel === 'prefetch').map((l) => l.href);
-  assert.deepEqual(freshPrefetches, []);
+  envFresh.pla.warmPlayerAssetsForIntent();
+  const freshPreloads = envFresh.links.filter((l) => l.rel === 'preload').map((l) => l.href);
+  assert.deepEqual(freshPreloads, [baseJsUrl]);
 });
 
 // 15. watch-turbo.js: forward SPA click hits fresh historyCache with SWR revalidation & FEhistory invalidates on /watch nav
@@ -1306,7 +1171,7 @@ test('watch-turbo: forward SPA click hits historyCache with low-priority SWR rev
   const turbo = installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, enabled: true, warpBrowsePrefetch: true, warpImagePrewarm: false, warpCommentsPrefetch: false },
+    config: { ...DEFAULT_CONFIG, enabled: true, warpBrowsePrefetch: true },
     stats: createStats(),
     natives: { fetch: nativeFetch, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
   });
@@ -1403,104 +1268,6 @@ test('telemetry-silencer: XHR setRequestHeader forwards authorization on /youtub
   xhr2.open('GET', 'https://rr1---sn-abc.googlevideo.com/videoplayback?id=1');
   xhr2.setRequestHeader('Authorization', 'SAPISIDHASH should_not_capture');
   assert.equal(capturedHeaders.length, 2);
-});
-
-// 17. payload-trimmer.js: trimGetWatchTail trims ads/panels/sidebar on chunk 2 (watchNextResponse) while preserving continuation and leaving chunk 1 untouched
-test('payload-trimmer: trimGetWatchTail trims watchNextResponse chunk 2, preserves continuation, and leaves chunk 1 untouched', () => {
-  const chunk1Obj = {
-    playerResponse: {
-      videoDetails: { videoId: 'dQw4w9WgXcQ', title: 'Test Video' },
-      adPlacements: [{ id: 'chunk1-untouched' }],
-    },
-  };
-  const continuation = {
-    continuationItemRenderer: {
-      continuationEndpoint: { continuationCommand: { token: 'sidebar-next-token' } },
-    },
-  };
-  const sidebarVideos = Array.from({ length: 16 }, (_, i) => ({
-    compactVideoRenderer: { videoId: `vid_${String(i).padStart(7, '0')}` },
-  }));
-  const watchNextResponse = {
-    playerAds: [{ id: 'wn-ad1' }],
-    adSlots: [{ id: 'wn-ad2' }],
-    pageVisualEffects: [{ cinematicContainerRenderer: { id: 'cin' } }],
-    engagementPanels: [
-      { engagementPanelSectionListRenderer: { panelIdentifier: 'engagement-panel-shopping_panel' } },
-      { engagementPanelSectionListRenderer: { panelIdentifier: 'engagement-panel-structured-description' } },
-    ],
-    contents: {
-      twoColumnWatchNextResults: {
-        results: {
-          results: {
-            contents: [
-              {
-                itemSectionRenderer: {
-                  sectionIdentifier: 'comment-item-section',
-                  contents: [
-                    {
-                      continuationItemRenderer: {
-                        continuationEndpoint: { continuationCommand: { token: 'comments-tok-123' } },
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
-          },
-        },
-        secondaryResults: {
-          secondaryResults: {
-            results: [
-              { adSlotRenderer: { id: 'sidebar-ad' } },
-              ...sidebarVideos,
-              continuation,
-            ],
-          },
-        },
-      },
-    },
-  };
-
-  const config = {
-    ...DEFAULT_CONFIG,
-    enabled: true,
-    trimWatchPayload: true,
-    disableAmbientMode: true,
-    maxInitialSidebarItems: 8,
-  };
-
-  // Case A: Standard chunk-2 tail (chunk 1 passed through untouched as raw prefix)
-  const chunk1Json = JSON.stringify(chunk1Obj);
-  const tailText = `${JSON.stringify({ watchNextResponse })}]`;
-  const res = trimGetWatchTail(tailText, config);
-  assert.ok(res.trimmedItems >= 12, `Expected >= 12 trimmed items, got ${res.trimmedItems}`);
-  assert.equal(res.commentsToken, 'comments-tok-123');
-
-  const reassembled = JSON.parse(`[${chunk1Json},${res.text}`);
-  assert.deepEqual(reassembled[0], chunk1Obj, 'Chunk 1 (playerResponse) must remain untouched');
-  const wn = reassembled[1].watchNextResponse;
-  assert.equal(wn.playerAds, undefined);
-  assert.equal(wn.adSlots, undefined);
-  assert.equal(wn.pageVisualEffects, undefined);
-  assert.equal(wn.engagementPanels.length, 1);
-  assert.equal(
-    wn.engagementPanels[0].engagementPanelSectionListRenderer.panelIdentifier,
-    'engagement-panel-structured-description'
-  );
-  const sidebar = wn.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results;
-  assert.equal(sidebar.length, 9, '8 sidebar videos + 1 continuationItemRenderer');
-  assert.deepEqual(sidebar[8], continuation, 'continuationItemRenderer must be preserved at end');
-
-  // Case B: Tail containing both chunk 1 and chunk 2 still leaves chunk 1 untouched
-  const combinedTail = `${chunk1Json},${JSON.stringify({ watchNextResponse })}]`;
-  const resBoth = trimGetWatchTail(combinedTail, config);
-  const parsedBoth = JSON.parse(`[${resBoth.text}`);
-  assert.deepEqual(parsedBoth[0], chunk1Obj, 'Chunk 1 entry inside array must remain untouched');
-  assert.equal(
-    parsedBoth[1].watchNextResponse.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results.length,
-    9
-  );
 });
 
 // 18. dom-helpers.js: hookWindowObjectProp chains callbacks, self-destructs to plain data prop, and attachFullscreenListeners fast-rejects via combined pointer selector

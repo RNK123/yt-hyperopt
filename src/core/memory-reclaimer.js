@@ -101,7 +101,6 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function offloadImage(img) {
-    if (!img || img.getAttribute?.('data-ytho-offloaded') === '1') return;
     if (!isOffloadableImage(img)) return;
     const src = img.getAttribute('src');
     const srcset = img.getAttribute('srcset');
@@ -579,14 +578,7 @@ export function installMemoryReclaimer(ctx) {
     if (config.enabled) pauseReclaim(1500);
   }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', () => restoreVisibleOffloaded(false), { passive: true });
-  attachFullscreenListeners(
-    doc,
-    config,
-    (ms) => {
-      seekPauseUntil = Date.now() + ms;
-    },
-    pauseReclaim
-  );
+  attachFullscreenListeners(doc, config, pauseReclaim, pauseReclaim);
   function cancelScrollReclaim() {
     scrollReclaimTimer = clearTimer(natives, scrollReclaimTimer, win);
     scrollReclaimDueAt = 0;

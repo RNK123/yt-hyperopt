@@ -25,15 +25,14 @@ try {
     const CURRENT_CONFIG_VERSION = 14;
     const DEFAULT_CONFIG = Object.freeze({
       configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
-      disableLottieAnimations: true, timerScheduler: true, coalesceVisibleTimeouts: false,
+      disableLottieAnimations: true, timerScheduler: true,
       backgroundIntervalFloorMs: 1000, resizeLoopGuard: true, cssContainment: true, reduceBlurFilters: true,
       offloadOffscreenImages: true, imageOffloadMarginPx: 900, pruneLiveChat: true, maxLiveChatMessages: 120,
       silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 75, domNodeResetThreshold: 55000,
       trimMediaBuffer: true, keepPastBufferSeconds: 30, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
-      autoDiscardMinutes: 20, cdnPreconnect: true, apiResponseCache: false, speculativePrefetch: false,
+      autoDiscardMinutes: 20, cdnPreconnect: true,
       disableRipples: true, disableHeavyTransitions: true, fastFullscreen: false, warpWatchPrefetch: true,
-      warpBrowsePrefetch: true, fastPointerNavigation: false, warpCommentsPrefetch: false, warpImagePrewarm: false,
-      warpHydrationBoost: true, boostIdleCallbacks: false, instantWatchPaint: true, trimWatchPayload: true,
+      warpBrowsePrefetch: true, warpHydrationBoost: true, instantWatchPaint: true, trimWatchPayload: true,
       cleanMenus: true, maxInitialSidebarItems: 12, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
       flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 1200,
@@ -77,13 +76,6 @@ try {
       if (Number(next.elementPoolCap) > 0 && (Number(next.elementPoolCap) <= 20 || (ver < 10 && Number(next.elementPoolCap) === 75))) next.elementPoolCap = DEFAULT_CONFIG.elementPoolCap;
       if (ver < 10 && Number(next.keepPastBufferSeconds) === 60) next.keepPastBufferSeconds = DEFAULT_CONFIG.keepPastBufferSeconds;
       if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
-      if (next.speculativePrefetch === true) next.speculativePrefetch = false;
-      if (next.warpImagePrewarm === true) next.warpImagePrewarm = false;
-      if (ver < 12) {
-        next.apiResponseCache = false;
-        next.fastPointerNavigation = false;
-        next.warpCommentsPrefetch = false;
-      }
       if (ver === 12 && next.warpHydrationBoost === false) {
         next.warpHydrationBoost = true;
       }

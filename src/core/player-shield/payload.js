@@ -11,8 +11,6 @@ import {
   SHIELD_SKIP_PARAM_PREFIX,
   SHIELD_UBO_UA_TAG_RE,
   extractVideoIdFromPayload,
-  hasOwn,
-  readBackoffResult,
   stripUboUaTag,
 } from './constants.js';
 
@@ -49,63 +47,6 @@ export function isPlayerApiUrl(urlStr) {
 
 export function isInterruptionSnackbarText(text) {
   return isStr(text) && SHIELD_INTERRUPTION_RE.test(text.trim());
-}
-
-export function hasSabrBackoff(root, maxDepth = 4, maxNodes = 40) {
-  if (!isObj(root)) {
-    return { found: false, hasBackoff: false };
-  }
-  const direct = readBackoffResult(root);
-  if (direct) return direct;
-
-  let rootSnap = null;
-  try {
-    const s = root.snapshot;
-    if (isObj(s)) {
-      rootSnap = s;
-      const snapDirect = readBackoffResult(s);
-      if (snapDirect) return snapDirect;
-    }
-  } catch {
-    // Ignore throwing snapshot getter
-  }
-
-  const stack = [{ obj: root, depth: 0 }];
-  const seen = new WeakSet();
-  let visited = 0;
-
-  while (stack.length > 0 && visited < maxNodes) {
-    const { obj, depth } = stack.pop();
-    if (!isObj(obj) || depth > maxDepth || seen.has(obj)) continue;
-    seen.add(obj);
-    visited += 1;
-
-    if (obj !== root && obj !== rootSnap) {
-      const hit = readBackoffResult(obj);
-      if (hit) return hit;
-    }
-
-    if (depth === maxDepth) continue;
-    let keys;
-    try {
-      keys = Object.keys(obj);
-    } catch {
-      continue;
-    }
-    for (let i = 0; i < keys.length; i++) {
-      let child;
-      try {
-        child = obj[keys[i]];
-      } catch {
-        continue;
-      }
-      if (isObj(child) && !seen.has(child) && stack.length < maxNodes) {
-        stack.push({ obj: child, depth: depth + 1 });
-      }
-    }
-  }
-
-  return { found: false, hasBackoff: false };
 }
 
 function cloneClientStrippingInstallData(client, overrideClientScreen, hasInstallData, hasUboUaTag) {
@@ -257,7 +198,7 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
   const hasUboUaTag = isStr(client.userAgent) && SHIELD_UBO_UA_TAG_RE.test(client.userAgent);
   const forceRacy = Boolean(options.racyCheckOk);
   const hasLact = Boolean(sourcePb.contentPlaybackContext?.lactMilliseconds);
-  const hasInstallData = Boolean(client.configInfo && 'appInstallData' in client.configInfo);
+  const hasInstallData = Boolean(client.configInfo && Object.hasOwn(client.configInfo, 'appInstallData'));
   const racyOk =
     !forceRacy || (payload.racyCheckOk === true && (!hasPrPb || payload.playerRequest.racyCheckOk === true));
   const baseClean = hasLact && !hasInstallData && !hasUboUaTag && racyOk;
@@ -333,7 +274,7 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
   const nextClient = cloneClientStrippingInstallData(
     client,
     overrideScreen,
-    hasInstallData && hasOwn(client.configInfo, 'appInstallData'),
+    hasInstallData,
     hasUboUaTag
   );
   const next = {

@@ -20,21 +20,8 @@ function makeFontLink(href, opts = {}) {
   };
 }
 
-test('page-load-accelerator handles preconnects, non-blocking API cache+dedupe+invalidation, and prefetch without global DOM hooks', async () => {
+test('page-load-accelerator injects static CDN preconnects without global DOM hooks', () => {
   const appendedLinks = [];
-  const docListeners = new Map();
-  let fetchCalls = 0;
-
-  class MockResponse {
-    constructor(body, init = {}) {
-      this._body = body;
-      this.status = init.status ?? 200;
-      this.statusText = init.statusText ?? 'OK';
-      this.headers = { get: () => init.headers?.['Content-Type'] || 'application/json' };
-    }
-    clone() { return new MockResponse(this._body, { status: this.status }); }
-    async text() { return this._body; }
-  }
 
   class MockEventTarget {
     addEventListener() {}
@@ -44,76 +31,29 @@ test('page-load-accelerator handles preconnects, non-blocking API cache+dedupe+i
   const doc = {
     head: { appendChild: (el) => appendedLinks.push(el) },
     createElement: origCreateElement,
-    addEventListener: (type, fn) => docListeners.set(type, fn),
+    addEventListener: () => {},
   };
 
-  let armed = false;
   const win = {
     location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
-    Response: MockResponse,
     EventTarget: MockEventTarget,
-    fetch: async (url) => {
-      fetchCalls += 1;
-      return new MockResponse(JSON.stringify({ ok: true, url }));
-    },
+    fetch: async () => ({}),
   };
 
   const stats = createStats();
   const natives = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
 
-  assert.equal(DEFAULT_CONFIG.speculativePrefetch, false);
-  installPageLoadAccelerator(
-    { win, doc, config: { ...DEFAULT_CONFIG, apiResponseCache: true, speculativePrefetch: true }, stats, natives },
-    () => ({ isResetArmed: () => armed })
-  );
+  installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
 
   // Global DOM prototypes must NOT be patched
   assert.equal(doc.createElement, origCreateElement);
 
-  // 1. Preconnects (6 static CDN origins: i.ytimg, yt3.ggpht, yt3.googleusercontent, www.gstatic, fonts.gstatic, fonts.googleapis)
+  // Preconnects (6 static CDN origins: i.ytimg, yt3.ggpht, yt3.googleusercontent, www.gstatic, fonts.gstatic, fonts.googleapis)
   assert.equal(stats.preconnectsInjected, 6);
   assert.equal(appendedLinks.length, 6);
-
-  // 2. Non-blocking API cache + dedupe + invalidation (using real Response objects)
-  const [r1, r2] = await Promise.all([
-    win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' }),
-    win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' }),
-  ]);
-  assert.equal(fetchCalls, 1);
-  assert.equal(stats.apiDeduplicated, 1);
-  const t1 = await r1.text();
-  const t2 = await r2.text();
-  assert.equal(t1, t2);
-
-  // Allow async clone().text() to populate cache
-  await new Promise((r) => setTimeout(r, 10));
-
-  await win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' });
-  assert.equal(fetchCalls, 1);
-  assert.equal(stats.apiCacheHits, 1);
-
-  // Real Request object (with init === undefined, matching YouTube M$Z networkManager)
-  const reqObj = new Request('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' });
-  await win.fetch(reqObj);
-  assert.equal(fetchCalls, 1);
-  assert.equal(stats.apiCacheHits, 2);
-
-  await win.fetch('https://www.youtube.com/youtubei/v1/subscription/subscribe', { method: 'POST', body: '{}' });
-  await win.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' });
-  assert.equal(fetchCalls, 3);
-
-  // 3. Speculative prefetch only when armed
-  const pointerdown = docListeners.get('pointerdown');
-  const anchor = { href: 'https://www.youtube.com/watch?v=xyz', target: '', hasAttribute: () => false };
-  pointerdown({ target: { closest: () => anchor } });
-  assert.equal(stats.speculativePrefetches, 0);
-
-  armed = true;
-  pointerdown({ target: { closest: () => anchor } });
-  assert.equal(stats.speculativePrefetches, 1);
 });
 
-test('page-load-accelerator warmPlayerAssets does not speculatively prefetch /s/player/ assets on Home', () => {
+test('page-load-accelerator warmPlayerAssetsForIntent preloads safe /s/player/ URLs and rejects unsafe URLs', () => {
   function makeWarmHarness({ pathname = '/', saveData = false, jsUrl = '/s/player/abc123/base.js', cssUrl = '/s/player/abc123/www-player.css' } = {}) {
     const appended = [];
     const doc = {
@@ -136,19 +76,15 @@ test('page-load-accelerator warmPlayerAssets does not speculatively prefetch /s/
       },
       addEventListener: () => {},
     };
-    const config = { enabled: true, cdnPreconnect: true, apiResponseCache: false, speculativePrefetch: false };
-    const stats = { preconnectsInjected: 0, apiCacheHits: 0, apiDeduplicated: 0, speculativePrefetches: 0 };
+    const config = { enabled: true, cdnPreconnect: true };
+    const stats = { preconnectsInjected: 0 };
     const natives = { setTimeout, clearTimeout, fetch: async () => ({}) };
-    const acc = installPageLoadAccelerator({ win, doc, config, stats, natives, useUnifiedFetch: true, useUnifiedPointer: true });
+    const acc = installPageLoadAccelerator({ win, doc, config, stats, natives, useUnifiedFetch: true });
     return { acc, appended };
   }
 
-  // No speculative /s/player/ prefetch on Home
+  // Confirmed-intent preload works for safe /s/player/ URLs and rejects unsafe URLs
   const h1 = makeWarmHarness({ pathname: '/' });
-  h1.acc.warmPlayerAssets();
-  assert.equal(h1.appended.filter((el) => el.rel === 'prefetch').length, 0);
-
-  // Confirmed-intent preload still works for safe /s/player/ URLs and rejects unsafe URLs
   h1.acc.warmPlayerAssetsForIntent();
   const preloads = h1.appended.filter((el) => el.rel === 'preload');
   assert.equal(preloads.length, 1);
@@ -174,9 +110,9 @@ test('page-load-accelerator warmInitialMediaOrigin preconnects valid googlevideo
     },
     addEventListener: () => {},
   };
-  const config = { enabled: true, cdnPreconnect: true, apiResponseCache: false, speculativePrefetch: false };
-  const stats = { preconnectsInjected: 0, apiCacheHits: 0, apiDeduplicated: 0, speculativePrefetches: 0 };
-  const acc = installPageLoadAccelerator({ win, doc, config, stats, natives: { setTimeout, clearTimeout }, useUnifiedFetch: true, useUnifiedPointer: true });
+  const config = { enabled: true, cdnPreconnect: true };
+  const stats = { preconnectsInjected: 0 };
+  const acc = installPageLoadAccelerator({ win, doc, config, stats, natives: { setTimeout, clearTimeout }, useUnifiedFetch: true });
   assert.ok(appended.some((el) => el.rel === 'preconnect' && el.href === 'https://rr6---sn-test.googlevideo.com' && el.crossOrigin === 'anonymous'));
 
   // Rejects non-googlevideo host
@@ -184,54 +120,6 @@ test('page-load-accelerator warmInitialMediaOrigin preconnects valid googlevideo
   win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://evil.example/videoplayback' } };
   acc.warmInitialMediaOrigin();
   assert.equal(appended.length, before);
-});
-
-test('page-load-accelerator sessionStorage SWR cache isolates accounts, toggles cleanMenus, invalidates on mutation, and skips >256KB', async () => {
-  const store = new Map();
-  const sessionStorage = {
-    get length() { return store.size; },
-    key: (i) => Array.from(store.keys())[i] ?? null,
-    getItem: (k) => (store.has(k) ? store.get(k) : null),
-    setItem: (k, v) => store.set(k, String(v)),
-    removeItem: (k) => store.delete(k),
-  };
-  let netCalls = 0;
-  const win = {
-    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/' },
-    sessionStorage,
-    ytcfg: {
-      data_: { LOGGED_IN: true, SESSION_INDEX: '0', DELEGATED_SESSION_ID: 'page1', HL: 'en', GL: 'US' },
-      d() { return this.data_; },
-    },
-    Response: globalThis.Response,
-    addEventListener: () => {},
-  };
-  const doc = { readyState: 'loading', head: { appendChild: () => {} }, createElement: () => ({}), addEventListener: () => {} };
-  const config = { enabled: true, cdnPreconnect: false, apiResponseCache: true, cleanMenus: true, speculativePrefetch: false };
-  const stats = { preconnectsInjected: 0, apiCacheHits: 0, apiDeduplicated: 0, speculativePrefetches: 0 };
-  const guidePayload = JSON.stringify({
-    items: [{ guideSectionRenderer: { items: [{ guideEntryRenderer: { navigationEndpoint: { browseEndpoint: { browseId: 'FEwhat_to_watch' } } } }] } }],
-  });
-  const nativeFetch = async () => {
-    netCalls += 1;
-    return new Response(guidePayload, { status: 200, headers: { 'Content-Type': 'application/json' } });
-  };
-  const acc = installPageLoadAccelerator({ win, doc, config, stats, natives: { setTimeout, clearTimeout, fetch: nativeFetch }, useUnifiedFetch: true, useUnifiedPointer: true });
-
-  // Populate SWR cache
-  await acc.handleFetch('/youtubei/v1/guide', { method: 'POST', body: '{}' }, '/youtubei/v1/guide', nativeFetch, win, ['/youtubei/v1/guide', { method: 'POST', body: '{}' }]);
-  assert.equal(netCalls, 1);
-  assert.equal(store.size, 1);
-
-  // Account switch (SESSION_INDEX='1') must NOT hit account 0's SWR cache
-  win.ytcfg.data_.SESSION_INDEX = '1';
-  await acc.handleFetch('/youtubei/v1/guide', { method: 'POST', body: '{}' }, '/youtubei/v1/guide', nativeFetch, win, ['/youtubei/v1/guide', { method: 'POST', body: '{}' }]);
-  assert.equal(netCalls, 2);
-  assert.equal(store.size, 2);
-
-  // Mutation invalidates guide SWR group
-  await acc.handleFetch('/youtubei/v1/subscription/subscribe', { method: 'POST', body: '{}' }, '/youtubei/v1/subscription/subscribe', nativeFetch, win, []);
-  assert.equal(store.size, 0);
 });
 
 test('page-load-accelerator defers fonts.googleapis.com/css2 & /css to print, restores on load/error/timeout, and ignores kevlar_base.css', () => {

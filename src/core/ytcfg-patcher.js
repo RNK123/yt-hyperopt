@@ -1,239 +1,13 @@
 import { isFn, isObj, isStr, setBounded } from './dom-helpers.js';
+import { extractPlayerAssetsFromWpcc, patchSerializedPlayerFlags } from './ytcfg-patcher/serialized.js';
+import {
+  EMPTY_PING_URLS,
+  buildExperimentFlags,
+  buildPlayerFlagOverrideMap,
+  buildTopLevelOverrides,
+} from './ytcfg-patcher/flags.js';
 
-const cachedOverridePlans = new WeakMap();
-const charBit = (c) => (c >= 97 && c <= 122 ? 1 << (c - 97) : 1 << 26);
-
-function compileOverridePlan(source) {
-  const map = new Map();
-  let minLen = Infinity;
-  let maxLen = 0;
-
-  const addEntry = (k, rawVal) => {
-    map.set(k, String(rawVal));
-    const kl = k.length;
-    if (kl < minLen) minLen = kl;
-    if (kl > maxLen) maxLen = kl;
-  };
-
-  if (source instanceof Map) {
-    for (const [k, v] of source) addEntry(k, v);
-  } else if (Array.isArray(source)) {
-    for (let i = 0; i < source.length; i++) addEntry(source[i][0], source[i][1]);
-  } else {
-    const keys = Object.keys(source);
-    for (let i = 0; i < keys.length; i++) addEntry(keys[i], source[keys[i]]);
-  }
-
-  // Exact-length 3-position char bitmasks (first, mid, last): bit 0..25 = 'a'..'z', bit 26 = other
-  const lenMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
-  const lenLastMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
-  const lenMidMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
-  if (lenMask) {
-    for (const k of map.keys()) {
-      const kl = k.length;
-      if (kl === 0) {
-        lenMask[0] |= 1 << 26;
-        lenLastMask[0] |= 1 << 26;
-        lenMidMask[0] |= 1 << 26;
-      } else {
-        lenMask[kl] |= charBit(k.charCodeAt(0));
-        lenLastMask[kl] |= charBit(k.charCodeAt(kl - 1));
-        lenMidMask[kl] |= charBit(k.charCodeAt(kl >>> 1));
-      }
-    }
-  }
-
-  return { map, minLen, maxLen, lenMask, lenLastMask, lenMidMask };
-}
-
-export function patchSerializedPlayerFlags(serialized, overrides, precomputedOverrides = null) {
-  if (!serialized || !isStr(serialized) || (!overrides && !precomputedOverrides)) {
-    return { text: serialized, changed: 0 };
-  }
-
-  const planSrc =
-    isObj(precomputedOverrides)
-      ? precomputedOverrides
-      : isObj(overrides)
-        ? overrides
-        : null;
-  let plan;
-  if (planSrc) {
-    plan = cachedOverridePlans.get(planSrc);
-    if (!plan) {
-      plan = compileOverridePlan(planSrc);
-      cachedOverridePlans.set(planSrc, plan);
-    }
-  } else {
-    plan = compileOverridePlan(overrides);
-  }
-
-  const { map: overrideMap, minLen, maxLen, lenMask, lenLastMask, lenMidMask } = plan;
-  if (overrideMap.size === 0) {
-    return { text: serialized, changed: 0 };
-  }
-
-  const len = serialized.length;
-  const matched = new Set();
-  const changedKeys = new Set();
-  const replacements = [];
-  let pos = 0;
-
-  while (pos < len) {
-    let segEnd = serialized.indexOf('&', pos);
-    if (segEnd === -1) segEnd = len;
-
-    if (segEnd > pos) {
-      const eq = serialized.indexOf('=', pos);
-      const isValued = eq !== -1 && eq < segEnd;
-      const keyEnd = isValued ? eq : segEnd;
-      const kLen = keyEnd - pos;
-
-      if (kLen >= minLen && kLen <= maxLen) {
-        const mask = lenMask[kLen];
-        if (
-          mask !== 0 &&
-          (mask & charBit(serialized.charCodeAt(pos))) !== 0 &&
-          (lenLastMask[kLen] & charBit(serialized.charCodeAt(keyEnd - 1))) !== 0 &&
-          (lenMidMask[kLen] & charBit(serialized.charCodeAt(pos + (kLen >>> 1)))) !== 0
-        ) {
-          const k = serialized.slice(pos, keyEnd);
-          const targetVal = overrideMap.get(k);
-          if (targetVal !== undefined) {
-            matched.add(k);
-            if (isValued) {
-              const valStart = eq + 1;
-              if (segEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
-                replacements.push({ start: valStart, end: segEnd, val: targetVal });
-                changedKeys.add(k);
-              }
-            } else if (targetVal !== '') {
-              replacements.push({ start: pos, end: segEnd, val: `${k}=${targetVal}` });
-              changedKeys.add(k);
-            }
-          }
-        }
-      }
-    }
-
-    pos = segEnd + 1;
-  }
-
-  const appends = [];
-  if (matched.size < overrideMap.size) {
-    for (const [k, v] of overrideMap) {
-      if (!matched.has(k)) {
-        appends.push(`${k}=${v}`);
-        changedKeys.add(k);
-      }
-    }
-  }
-
-  const changed = changedKeys.size;
-  if (changed === 0) {
-    return { text: serialized, changed: 0 };
-  }
-
-  let out;
-  if (replacements.length > 0) {
-    let built = '';
-    let cursor = 0;
-    for (let i = 0; i < replacements.length; i++) {
-      const r = replacements[i];
-      built += serialized.slice(cursor, r.start) + r.val;
-      cursor = r.end;
-    }
-    out = built + serialized.slice(cursor);
-  } else {
-    out = serialized;
-  }
-
-  if (appends.length > 0) {
-    const joined = appends.join('&');
-    if (out.length === 0) {
-      out = joined;
-    } else if (out.charCodeAt(out.length - 1) === 38) {
-      out += joined;
-    } else {
-      out += `&${joined}`;
-    }
-  }
-
-  return { text: out, changed };
-}
-
-const EMPTY_PING_URLS = Object.freeze([]);
-
-const SHARED_AMBIENT_FLAGS = {
-  kevlar_watch_cinematics: false,
-  web_watch_cinematics_disabled_by_default: true,
-  web_shorts_cinematics_disabled_by_default: true,
-};
-
-const SHARED_TELEMETRY_FLAGS = {
-  logging_avoid_blocking_during_navigation: true,
-  compress_gel: false,
-  log_gel_compression_latency: false,
-  gel_compression_csi_killswitch: true,
-  nwl_csi_killswitch: true,
-  web_gel_sequence_info_killswitch: true,
-  web_gel_timeout_cap: false,
-  initial_gel_batch_timeout: 600000,
-  web_gel_debounce_ms: 600000,
-  web_gel_buffering_timeout_ms: 600000,
-  qoe_send_and_write: false,
-  web_csi_action_sampling_enabled: false,
-  web_csi_debug_sample_enabled: false,
-  web_log_memory_total_kbytes: false,
-  web_log_player_watch_next_ticks: false,
-  web_log_reels_ticks: false,
-  web_attention_logging_enabled: false,
-  enable_client_streamz_web: false,
-  enable_client_sli_logging: false,
-  enable_attention_logging_measure_on_shown: false,
-  web_enable_error_204: false,
-  suppress_error_204_logging: true,
-  web_disable_gel_stp_ecatcher_killswitch: true,
-  report_client_error_with_app_crash_ks: true,
-  html5_web_po_disable_remote_logging: true,
-  csi_on_gel: false,
-  enable_gel_log_commands: false,
-  enable_web_tiered_gel: false,
-  networkless_logging: false,
-  web_logging_max_batch: 500,
-  embeds_web_enable_fullscreen_conversion_ve_logging: false,
-  web_attention_logging_export_to_gel: false,
-  web_attention_logging_scroll_throttle: 60000,
-  web_enable_wiz_next_hover_logging: false,
-  web_tracing_export_to_csi: false,
-  web_tracing_max_spans_per_trace: 0,
-  web_max_tracing_events: 0,
-  ytcsi_debug_max_size: 0,
-  log_window_onerror_fraction: 0,
-};
-
-export function extractPlayerAssetsFromWpcc(wpcc) {
-  if (!isObj(wpcc)) return { jsUrl: null, cssUrl: null };
-  const watchCfg =
-    wpcc.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH ||
-    wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH ||
-    wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_SHORTS;
-  if (isObj(watchCfg)) {
-    return {
-      jsUrl: isStr(watchCfg.jsUrl) ? watchCfg.jsUrl : null,
-      cssUrl: isStr(watchCfg.cssUrl) ? watchCfg.cssUrl : null,
-    };
-  }
-  let jsUrl = null;
-  let cssUrl = null;
-  for (const cfg of Object.values(wpcc)) {
-    if (!isObj(cfg)) continue;
-    if (!jsUrl && isStr(cfg.jsUrl) && cfg.jsUrl) jsUrl = cfg.jsUrl;
-    if (!cssUrl && isStr(cfg.cssUrl) && cfg.cssUrl) cssUrl = cfg.cssUrl;
-    if (jsUrl && cssUrl) break;
-  }
-  return { jsUrl, cssUrl };
-}
+export * from './ytcfg-patcher/serialized.js';
 
 export function installYtcfgPatcher(ctx) {
   const { win, config, stats } = ctx;
@@ -248,300 +22,36 @@ export function installYtcfgPatcher(ctx) {
   const origExternalFullscreen = new WeakMap();
 
   function getFlagOverrides() {
-    if (cachedFlags) return cachedFlags;
-    if (!config.enabled || !config.patchYtcfg) return (cachedFlags = {});
-    const flags = {
-      kevlar_tuner_should_defer_detach: true,
-      kevlar_passive_event_listeners: true,
-      web_concurrent_inline_playback_max_players: config.maxInlinePreviewPlayers ?? 1,
-      web_attributed_string_unmonitor_visibility_on_unmount: true,
-      kevlar_disable_background_prefetch: true,
-      web_cancel_hover_tracking_job_on_detach: true,
-      live_chat_fix_remove_items_by_author_leak: true,
-      live_chat_fix_remove_items_by_author_ticker_leak: true,
-      live_chat_prune_all_participants_char_map: true,
-      live_chat_web_use_emoji_manager_singleton: true,
-    };
-
-    if (config.instantWatchPaint || config.warpHydrationBoost) {
-      Object.assign(flags, {
-        web_streaming_watch_delay_400: false,
-        swatcheroo_provide_all_data_delay_ms: 0,
-        web_page_transition_exit_ms: 0,
-        web_page_transition_wait_ms: 0,
-        web_page_transition_enter_ms: 0,
-        web_page_transition_enter_fast_ms: 0,
-        web_page_transition_watch_exit_ms: 0,
-        web_page_transition_watch_wait_ms: 0,
-        web_page_transition_watch_enter_ms: 0,
-        web_page_transition_watch_next_delay_ms: 0,
-        web_page_transition_watch_next_enter_ms: 0,
-        web_page_transition_watch_next_enter_fast_ms: 0,
-        web_page_transition_watch_next_exit_ms: 0,
-        web_page_transition_watch_next_wait_ms: 0,
-        web_browse_page_transition_delay_ms: 0,
-        web_page_transition_type: 'none',
-        web_thumbnail_to_watch_transition: false,
-        web_thumbnail_to_watch_transition_continuous: false,
-        web_delay_scroll_to_top_during_transition: false,
-        // Keep YouTube's native PrefetchCoordinator responsive while capping concurrency to avoid MSE contention
-        prefetch_coordinator_max_inflight_requests: config.warpWatchPrefetch ? 3 : 2,
-        web_imp_prefetch_hover_delay_ms: 30,
-        web_imp_prefetch_pointer_intent_settle_delay_ms: 30,
-        web_imp_prefetch_pointer_intent_scroll_cooldown_ms: 250,
-        web_prefetch_preload_video: false,
-        web_shorts_prefetch_service_enabled: true,
-        kevlar_enable_shorts_prefetch_in_sequence: true,
-        web_shorts_early_continuation: true,
-        web_shorts_early_continuation_number_prior_to_last_short: 4,
-        mweb_delay_response_received_actions: 0,
-        defer_menus: false,
-        defer_overlays: false,
-        wil_icon_render_when_idle: false,
-        web_watch_stop_scheduler_on_player_response: false,
-        web_shorts_stop_scheduler_on_player_response: false,
-        mweb_shorts_stop_scheduler_on_player_response: false,
-        web_shorts_overlay_render_priority: 'IMMEDIATE',
-        web_shorts_cow_defer_overlay_until_playback: false,
-        web_shorts_cow_overlay_defer_max_ms: 0,
-        web_seeded_shorts_idle_initial_data: false,
-        web_shorts_show_overlay_when_rendering_finished: false,
-        web_shorts_fade_overlay: false,
-        kevlar_home_skeleton: true,
-        kevlar_prevent_polymer_dynamic_font_load: true,
-        web_cold_open_animation_initial_delay: 0,
-        web_cold_open_animation_min_play_ms: 0,
-        service_worker_push_home_page_prompt: false,
-        service_worker_push_watch_page_prompt: false,
-      });
+    if (!cachedFlags) {
+      cachedFlags = buildExperimentFlags(config);
+      cachedFlagEntries = Object.entries(cachedFlags);
     }
-
-    if (config.disableAmbientMode) {
-      Object.assign(flags, SHARED_AMBIENT_FLAGS, {
-        kevlar_watch_cinematics_invisible: true,
-        kevlar_watch_cinematics_invisible_in_fullscreen: true,
-        kevlar_watch_cinematics_invisible_in_theater: true,
-        web_watch_elevated_watch_ambient: false,
-        mweb_cinematic_watch: false,
-        web_enable_immersive_cinematic_container_update: false,
-        cinematic_watch_css_filter_blur_strength: 0,
-        cinematic_watch_effect_opacity: 0,
-        cinematic_watch_effect_letterbox_opacity: 0,
-        cinematic_watch_fade_out_duration: 0,
-        cinematic_watch_transition_frame_rate: 0,
-        web_watch_cinematics_preferred_reduced_motion_default_disabled: true,
-        mweb_fix_cinematic_fullscreen_leak: true,
-      });
-    }
-
-    if (config.disableLottieAnimations) {
-      Object.assign(flags, {
-        web_animated_actions: false,
-        web_animated_actions_v2: false,
-        mweb_animated_actions: false,
-        web_enable_voting_animation: false,
-        enable_player_resize_transition: false,
-        web_chat_loading_animated_asset_killswitch: true,
-        web_animated_like_lazy_load: false,
-        web_subscribe_button_animation: false,
-        web_enable_sparkle_like_animation: false,
-        web_animated_like: false,
-        enable_web_ketchup_hero_animation: false,
-        disable_ask_youtube_button_animation: true,
-        web_enable_animated_like_icon_rive_runtime_variant: 'disabled',
-      });
-    }
-
-    if (config.trimWatchPayload) {
-      flags.web_enable_shopping_timely_shelf_client = false;
-      flags.enable_active_view_display_ad_renderer_web_home = false;
-      flags.web_watch_next_secondary_results_limit_results = true;
-      flags.web_watch_next_secondary_results_initial_items_count = Math.max(
-        6,
-        Math.min(Number(config.maxInitialSidebarItems) || 12, 12)
-      );
-      flags.web_player_enable_featured_product_banner_exclusives_on_desktop = false;
-    }
-
-    if (config.silenceTelemetry) {
-      Object.assign(flags, SHARED_TELEMETRY_FLAGS, {
-        web_csi_gel_logging_enabled: false,
-        kevlar_gel_error_routing: false,
-        enable_sli_logging: false,
-        web_log_connection_rtts: false,
-        web_enable_ab_rsp_cl: false,
-        web_enable_tracing: false,
-        embeds_tracing_ks: true,
-        web_tracing_sample_rate: 0,
-        web_tracing_session_replay: 0,
-        web_session_replay_sample_rate: 0,
-        session_replay_compute_metrics_killswitch: true,
-        web_csi_disable_alt_time_performance_mark: true,
-        web_log_browse_ticks_ks: true,
-        web_log_search_ticks_ks: true,
-        gel_min_batch_size: 100,
-        kevlar_network_sli_killswitch: true,
-        kevlar_multi_page_menu_sub_page_loggin_killswitch: true,
-        kevlar_log_offline_current_network_type_ks: true,
-        config_age_report_killswitch: true,
-        web_log_cfg_cee_ks: true,
-        kevlar_unified_player_logging_threshold: 0,
-        prefetch_coordinator_error_logging_sampling_rate: 0,
-        web_shorts_error_logging_threshold: 0,
-        c3_enable_button_impression_logging: false,
-        web_watch_metadata_visibility_logging: false,
-        webfe_reporting_telemetry_module_enabled: false,
-        polymer_report_client_url_requested_rate: 0,
-        polymer_report_missing_web_navigation_endpoint_rate: 0,
-        web_scroll_event_dropped_frames_logging: false,
-        web_flexible_menu_logging_rate_limit: 0,
-        web_tracing_max_spans_per_page: 0,
-        enable_network_request_logging_on_game_events: false,
-        web_enable_ad_signals_in_it_context: false,
-        pdg_enable_flow_logging_for_super_chat: false,
-        pdg_enable_flow_logging_for_super_stickers: false,
-        mweb_fp_enable_shorts_swipe_logging: false,
-        enable_logging_first_user_action_after_game_ready: false,
-      });
-    }
-
-    if (config.reduceBlurFilters) {
-      flags.web_frosted_glass = false;
-      flags.web_frosted_glass_disable_watch = true;
-    }
-
-    cachedFlags = flags;
-    cachedFlagEntries = Object.entries(flags);
     return cachedFlags;
   }
 
   function getFlagOverrideEntries() {
-    if (!cachedFlagEntries) {
-      cachedFlagEntries = Object.entries(getFlagOverrides());
-    }
+    if (!cachedFlagEntries) getFlagOverrides();
     return cachedFlagEntries;
   }
 
   function getTopLevelOverrides() {
-    if (cachedTop) return cachedTop;
-    const top = Object.create(null);
-    if (!config.enabled || !config.patchYtcfg) {
-      cachedTop = top;
-      cachedTopEntries = [];
-      return cachedTop;
+    if (!cachedTop) {
+      cachedTop = buildTopLevelOverrides(config);
+      cachedTopEntries = Object.entries(cachedTop);
     }
-    if (config.elementPoolCap > 0 && config.elementPoolCap < 75) {
-      top.ELEMENT_POOL_DEFAULT_CAP = config.elementPoolCap;
-    }
-    cachedTop = top;
-    cachedTopEntries = Object.entries(top);
     return cachedTop;
   }
 
   function getTopLevelOverrideEntries() {
-    if (!cachedTopEntries) {
-      cachedTopEntries = Object.entries(getTopLevelOverrides());
-    }
+    if (!cachedTopEntries) getTopLevelOverrides();
     return cachedTopEntries;
   }
 
   function getPlayerFlagOverrideMap() {
-    if (cachedPlayerMap) return cachedPlayerMap;
-    const map = new Map();
-    if (!config.enabled || !config.patchYtcfg) return (cachedPlayerMap = map);
-    const addStrFlags = (obj) => {
-      for (const [k, v] of Object.entries(obj)) map.set(k, String(v));
-    };
-    addStrFlags({
-      html5_vod_stop_request_when_buffer_to_end: true,
-      html5_shorts_stop_request_when_buffer_to_end: true,
-      html5_allow_software_decoded_sdr_av1_for_live: false,
-      html5_filter_software_decoded_av1_for_live: true,
-      html5_allow_multiview_tile_preload: false,
-      html5_allow_preloading_with_idle_only_network_for_sabr: false,
-    });
-    if (config.instantWatchPaint || config.warpHydrationBoost) {
-      addStrFlags({
-        html5_reset_backoff_on_user_seek: true,
-        html5_reset_rate_limiter_on_user_seek: true,
-        html5_min_readbehind_secs: 20,
-        html5_min_readbehind_cap_secs: 30,
-        html5_gapless_ended_transition_buffer_ms: 50,
-        html5_preload_wait_time_secs: '0.0',
-        html5_slow_start_no_media_source_delay_ms: 0,
-        html5_gapless_slow_start_delay_ms: 0,
-        html5_consume_all_buffered_bytes_one_poll: true,
-        html5_sabr_fetch_on_idle_network_preloaded_players: false,
-        web_prefetch_preload_video: false,
-        web_player_defer_modules: true,
-        html5_defer_modules_on_ads_only: false,
-        html5_preload_ads: false,
-        html5_preload_first_vod_video_ad: false,
-        html5_prebuffer_instream_media_vod: false,
-      });
+    if (!cachedPlayerMap) {
+      cachedPlayerMap = buildPlayerFlagOverrideMap(config);
     }
-    if (config.instantWatchPaint || config.disableHeavyTransitions) {
-      addStrFlags({
-        unified_seek_morph_transition_ms: 0,
-        unified_seek_scrubber_transition_duration_s: 0,
-        unified_seek_reveal_duration_ms: 0,
-        unified_seek_shrink_duration_ms: 0,
-        unified_seek_bounce_duration_ms: 0,
-        web_player_seek_overlay_linger_duration: 250,
-        web_player_hide_fine_scrubbing_edu: true,
-      });
-    }
-    if (config.reduceBlurFilters) {
-      addStrFlags({
-        delhi_modern_web_player_disable_frosted_glass: true,
-        web_player_frosted_glass_blur_radius_float: '0.0',
-      });
-    }
-    if (config.trimWatchPayload) {
-      addStrFlags({
-        web_enable_shopping_timely_shelf_client: false,
-        web_player_nitrate_promo_tooltip: false,
-      });
-    }
-    if (config.disableAmbientMode) addStrFlags(SHARED_AMBIENT_FLAGS);
-    if (config.silenceTelemetry) {
-      addStrFlags(SHARED_TELEMETRY_FLAGS);
-      addStrFlags({
-        web_player_enable_qoe_client_logging: false,
-        html5_qoe_report_cap_interval_secs: 1200,
-        enable_key_press_seek_logging: false,
-        html5_log_meminfo: false,
-        html5_log_media_perf_info: false,
-        html5_high_res_logging_percent: 0,
-        html5_high_res_seek_logging: false,
-        html5_enable_progress_bar_slide_seek_logging: false,
-        html5_enable_sabr_probe_bounce_logging: false,
-        html5_sabr_log_server_xtag_selection_onesie_mismatch: false,
-        html5_sabr_report_request_cancellation_info: false,
-        html5_report_slow_ads_as_error: false,
-        web_player_api_logging_fraction: 0,
-        html5_qoe_relaxed_reporting: true,
-        html5_qoe_relaxed_playing_heartbeat_secs: 1200,
-        html5_sabr_csdai_seek_log: false,
-        html5_log_rebuffer_events: 0,
-        html5_log_audio_abr: false,
-        web_player_gvi_wexit_adunit: false,
-        html5_transfer_processing_logs_interval: 600000,
-        html5_log_trigger_events_with_debug_data: false,
-        html5_enable_sps_rebuffer_logs: false,
-        html5_player_autonav_logging: false,
-        html5_send_serialized_one_time_qoe_context_data: false,
-        html5_ssdai_log_missing_ad_config_reason: false,
-        log_heartbeat_with_lifecycles: false,
-        log_ssdai_decoration_failure_if_missing_ad_break_status: false,
-        web_player_log_click_before_generating_ve_conversion_params: false,
-        html5_enable_dai_context_data_vss_logging_for_lifa_ll_ul: false,
-        html5_enable_dai_context_data_vss_logging_for_lifa_nl: false,
-        disable_pacf_logging_for_memory_limited_tv: true,
-      });
-    }
-    cachedPlayerMap = map;
-    return map;
+    return cachedPlayerMap;
   }
 
   function trySetFlag(target, key, val, delta = 1) {
@@ -607,7 +117,7 @@ export function installYtcfgPatcher(ctx) {
       if (isStr(raw) && patchedSerialized.get(cfg) !== raw) {
         let res = raw === lastRaw ? lastRes : serializedMemo.get(raw);
         if (!res) {
-          res = patchSerializedPlayerFlags(raw, playerMap, playerMap);
+          res = patchSerializedPlayerFlags(raw, playerMap);
           setBounded(serializedMemo, raw, res, 8);
         }
         lastRaw = raw;

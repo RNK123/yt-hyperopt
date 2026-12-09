@@ -104,7 +104,6 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         .then((res) => {
           if (!res || res.status !== 200) {
             if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
-            if (res && (res.status === 429 || res.status === 403)) rt.onPrefetchBackoff?.(res.status);
             return null;
           }
           return res.text().then((bodyText) => {
@@ -118,7 +117,6 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         .finally(() => {
           rt.actPf = Math.max(0, rt.actPf - 1);
           if (flightMap.get(videoId) === flightEntry) flightMap.delete(videoId);
-          rt.onSlotFreed?.();
           if (seqQueue.length > 0 && seqTimer === null && win.location?.pathname?.startsWith('/shorts/')) {
             scheduleSequencePrefetch(80);
           }
@@ -162,7 +160,6 @@ export function createShortsTurbo(ctx, rt, com, boost) {
             if (origins.length > 0) com.emitGv(origins);
             stats.getWatchPrefetched += 1;
             return makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, {
-              googlevideoOrigin: origins[0] || null,
               googlevideoOrigins: origins,
               disablePlayerResponse,
               params: cleanParams,
@@ -253,7 +250,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (clearNavS) rt.navS = null;
     stats.getWatchHits += 1;
     boost.boost(2500);
-    emitRecordOrigins(ctx, com, rec);
+    emitRecordOrigins(com, rec);
     return makeJsonResponse(win, rec);
   }
 
@@ -281,10 +278,10 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const cached = getFreshCache(rt.shC, videoId);
     if (cached) {
       if (requirePlayerResponse && cached.disablePlayerResponse) {
-        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, true);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, true);
       }
       if (paramsMismatch(cached)) {
-        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
       }
       return Promise.resolve(serveCachedShorts(rt.shC, videoId, cached, true));
     }
@@ -292,10 +289,10 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const flightEntry = rt.shF.get(videoId);
     if (flightEntry) {
       if (requirePlayerResponse && flightEntry.disablePlayerResponse) {
-        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, true);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, true);
       }
       if (paramsMismatch(flightEntry)) {
-        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
       }
       rt.shF.delete(videoId);
       return flightEntry.promise.then((rec) => {
@@ -303,11 +300,11 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         if (rec && !(requirePlayerResponse && rec.disablePlayerResponse) && !paramsMismatch(rec)) {
           return serveCachedShorts(rt.shC, videoId, rec, true);
         }
-        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
       });
     }
 
-    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
+    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
   }
 
   function handleReelFetch(input, init, urlStr, baseFetch, thisArg, args) {
@@ -410,11 +407,11 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         if (rec && (rec.playerParams || null) === normParams) {
           return serveCachedShorts(rt.shPC, videoId, rec, false);
         }
-        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, isShort);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, isShort);
       });
     }
 
-    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, isShort);
+    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, isShort);
   }
 
   function handlePlayerFetch(input, init, urlStr, baseFetch, thisArg, args) {
@@ -475,7 +472,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         });
     }
 
-    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), null, reqSignal, onShortsRoute);
+    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, onShortsRoute);
   }
 
   function clearSeqTimer() {
@@ -664,7 +661,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     seqTimer = natives.setTimeout.call(win, prefetchUpcomingSequence, delayMs);
   }
 
-  function handleSequenceFetch(input, init, urlStr, baseFetch, thisArg, args) {
+  function handleSequenceFetch(input, init, baseFetch, thisArg, args) {
     const canDecouple = Boolean(
       config.enabled &&
         (config.instantWatchPaint || config.warpHydrationBoost) &&

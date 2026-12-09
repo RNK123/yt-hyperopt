@@ -17,7 +17,7 @@ Architecture **100 % MV3 zéro-latence au boot** : aucun hook global sur `create
 
 - **Onglet Essentiel** (compact, sans scroll vertical) :
   - Interrupteur principal + indicateur d'état, KPIs en direct (Mémoire / DOM, Sponsors sautés, Accélérations / Bouclier).
-  - Contrôles rapides : Bouclier anti-blocage, SponsorBlock avec sous-panneau dépliable des **8 catégories** (*Sponsor*, *Auto-promo*, *Interaction*, *Intro*, *Outro*, *Hors-sujet*, *Aperçu*, *Remplissage*), Flash Bang Defender avec curseurs luminosité/contraste en direct, Menus épurés.
+  - Contrôles rapides : Bouclier anti-blocage, SponsorBlock avec sous-panneau dépliable des **8 catégories** (*Sponsor*, *Auto-promo*, *Interaction*, *Intro*, *Outro*, *Hors-sujet*, *Aperçu*, *Remplissage*), Flash Bang Defender (réglage luminosité/contraste directement via le clic droit sur le bouton lecteur), Menus épurés.
 - **Onglet Avancé** :
   - Politique codec (`auto` / `blockAV1` / `forceH264`), groupes repliables (*Vitesse & Navigation*, *Mémoire & Lecteur*, *Confidentialité & Onglets* avec délai `autoDiscardMinutes`), détails techniques rafraîchis en direct et **Réinitialisation complète** des réglages par défaut.
 - **Actions rapides (pied de popup)** : **Purger RAM** et **Recharger propre** (conservation du timecode).
@@ -29,11 +29,11 @@ Architecture **100 % MV3 zéro-latence au boot** : aucun hook global sur `create
 
 ## Fonctionnalités principales
 
-1. **Zero-RTT Prefetch (`/get_watch`, `/reel/reel_item_watch` & `/browse`) + FastClick** :
-   - Précharge `POST /youtubei/v1/get_watch` et `/youtubei/v1/reel/reel_item_watch` (Shorts) dès **65 ms** de survol (`touchstart`/`focusin` inclus, ou **0 ms** au `pointerdown`) avec `priority: 'high'`, streaming incrémental pull-based (préconnexion `googlevideo.com` dès le Chunk 0), recherche `0 ms` au submit et support des corps gzippés.
-   - Précharge `POST /youtubei/v1/browse` dès **75 ms** de survol, cache d'historique `popstate`, `sessionStorage` SWR pour `/guide` et `/account_menu`, et **FastClick** souris sur `pointerdown`.
-2. **Démarrage vidéo, Ultra-Fast Seek & Plein écran direct** :
-   - Désactive `externalFullscreen` dans `WEB_PLAYER_CONTEXT_CONFIGS` (`fastFullscreen: true`) pour passer directement `#movie_player` en `:fullscreen` sans reparenting DOM de `<video>`.
+1. **Zero-RTT Prefetch (`/get_watch`, `/reel/reel_item_watch`, `/browse` & `/search`)** :
+   - Précharge `POST /youtubei/v1/get_watch` (ou `/player` + `/next` en mode split Firefox) et `/youtubei/v1/reel/reel_item_watch` (Shorts) sur intention confirmée (`pointerdown`, `touchstart`, `:focus-visible`, `Shift+N` / fin de lecture) avec `priority: 'high'`, streaming incrémental pull-based (préconnexion `googlevideo.com` dès le Chunk 0), recherche `0 ms` au submit et support des corps gzippés.
+   - Précharge `POST /youtubei/v1/browse` sur intention confirmée (`pointerdown` / `touchstart` / `:focus-visible`) et sert un cache d'historique `popstate` isolé par compte.
+2. **Démarrage vidéo, Ultra-Fast Seek & Plein écran direct (optionnel)** :
+   - Option avancée `fastFullscreen` (désactivée par défaut afin de préserver les panneaux chapitres/commentaires/chat en plein écran) permettant de désactiver `externalFullscreen` dans `WEB_PLAYER_CONTEXT_CONFIGS` pour passer directement `#movie_player` en `:fullscreen`.
    - Reset immédiat du backoff/rate-limiter au seek, rétention du buffer arrière, transitions CSS `0s` sur scrubber/bezel et plein écran, et mise en pause du déchargement d'images pendant un seek ou en plein écran.
    - Feuilles Google Fonts non bloquantes, bypass `ResizeObserver` au boot/SPA et élagage JSON `/next`.
 3. **SponsorBlock natif** :
@@ -60,11 +60,17 @@ Génère d'abord les paquets dans `dist/` (voir [Développement & Tests](#dével
 ## Développement & Tests
 
 ```bash
-# Construire les extensions Firefox & Chromium + archives .xpi / .zip
-npm run build
+# Vérifier la syntaxe et les invariants MV3
+node scripts/lint.mjs
 
-# Lancer la suite de tests
-npm test
+# Construire les extensions Firefox & Chromium + archives .xpi / .zip
+node scripts/build.mjs
+
+# Lancer la suite de tests unitaires
+node --test tests/*.test.mjs
+
+# Vérifier les logs/SW/télémétrie en E2E Chromium
+node tests/e2e/chromium-logs.mjs
 ```
 
 Voir [docs/firefox-9060xt-tuning.md](docs/firefox-9060xt-tuning.md) pour les réglages Firefox Linux + AMD RX 9060 XT.

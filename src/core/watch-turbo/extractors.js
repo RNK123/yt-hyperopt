@@ -1,16 +1,11 @@
 import { extractQueryParamFast, isFn, isObj, isStr, parseTimeParamSeconds } from '../dom-helpers.js';
 import {
-  AVATAR_RE,
   BROWSE_CHANNEL_RE,
   BROWSE_STATIC_MAP,
-  COMMENT_CMD_G_RE,
-  COMMENT_CMD_RE,
   GOOGLEVIDEO_CI_RE,
   GOOGLEVIDEO_SUFFIX,
   GOOGLEVIDEO_SUFFIX_LEN,
   SHORTS_PATH_RE,
-  THUMB_RE,
-  TOKEN_FALLBACK_RE,
   isValidBrowseEndpoint,
   parseOriginUrl,
 } from './constants.js';
@@ -320,10 +315,6 @@ function scanGooglevideoOriginAt(rawText, suffixIdx) {
   return { host, hasUpper };
 }
 
-export function extractGooglevideoOrigin(rawText) {
-  return extractGooglevideoOrigins(rawText, 1)[0] || null;
-}
-
 export function extractGooglevideoOrigins(rawText, limit = 2) {
   if (!rawText || !isStr(rawText) || limit <= 0) return [];
   const out = [];
@@ -486,61 +477,4 @@ export function extractBrowseTargetFromAnchor(anchor, origin = 'https://www.yout
   }
 
   return extractBrowseTargetFromUrl(url);
-}
-
-export function extractCommentsContinuation(rawJsonText) {
-  if (!rawJsonText || !isStr(rawJsonText)) return null;
-  let idx = rawJsonText.indexOf('"comment-item-section"');
-  if (idx === -1) idx = rawJsonText.indexOf('"comments-section"');
-  if (idx === -1) return null;
-
-  // Real YouTube JSON serializes continuationCommand.token BEFORE sectionIdentifier
-  const beforeSlice = rawJsonText.slice(Math.max(0, idx - 2500), idx);
-  COMMENT_CMD_G_RE.lastIndex = 0;
-  let lastToken = null;
-  let m;
-  while ((m = COMMENT_CMD_G_RE.exec(beforeSlice)) !== null) {
-    lastToken = m[1];
-  }
-  if (lastToken) return lastToken;
-
-  const afterSlice = rawJsonText.slice(idx, idx + 2500);
-  const afterCmd = afterSlice.match(COMMENT_CMD_RE);
-  if (afterCmd) return afterCmd[1];
-  const fallback = afterSlice.match(TOKEN_FALLBACK_RE);
-  return fallback ? fallback[1] : null;
-}
-
-export function extractPrewarmImageUrls(rawJsonText, limit = 6) {
-  if (!rawJsonText || !isStr(rawJsonText) || limit <= 0) return [];
-  const urls = [];
-  const seen = new Set();
-
-  const normalize = (raw) => {
-    const clean = raw.replace(/\\u0026/g, '&').replace(/\\\//g, '/');
-    if (clean.includes('\\')) return null;
-    return clean;
-  };
-
-  const avatarMatch = rawJsonText.match(AVATAR_RE);
-  if (avatarMatch) {
-    const clean = normalize(avatarMatch[0]);
-    if (clean) {
-      seen.add(clean);
-      urls.push(clean);
-    }
-  }
-
-  THUMB_RE.lastIndex = 0;
-  let m;
-  while (urls.length < limit && (m = THUMB_RE.exec(rawJsonText)) !== null) {
-    const raw = m[0];
-    if (raw.includes('storyboard') || raw.includes('hq720_custom')) continue;
-    const clean = normalize(raw);
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    urls.push(clean);
-  }
-
-  return urls;
 }

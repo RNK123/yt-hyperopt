@@ -21,14 +21,10 @@
     'flushes',
     'longTasks',
     'ytcfgFlagsPatched',
-    'timersCoalesced',
     'backgroundTimersThrottled',
     'dampenedResizeLoops',
     'ripplesNeutralized',
     'preconnectsInjected',
-    'apiCacheHits',
-    'apiDeduplicated',
-    'speculativePrefetches',
     'imagesOffloaded',
     'imagesRestored',
     'liveChatPruned',
@@ -45,14 +41,8 @@
     'getWatchCacheHits',
     'getWatchSplitFastPaths',
     'getWatchMisses',
-    'playerPreloads',
     'browsePrefetched',
     'browseHits',
-    'fastNavClicks',
-    'commentsPrefetched',
-    'commentsHits',
-    'imagesPrewarmed',
-    'idleBoosted',
     'payloadItemsTrimmed',
     'sponsorsSkipped',
     'sponsorSecondsSaved',
@@ -99,7 +89,6 @@
     ['getWatchPct', 'getWatchHits', 'getWatchPrefetched'],
     ['watchNextPct', 'watchNextHits', 'watchNextPrefetched'],
     ['browsePct', 'browseHits', 'browsePrefetched'],
-    ['commentsPct', 'commentsHits', 'commentsPrefetched'],
   ];
 
   function createEmptyState(ext) {
@@ -280,7 +269,7 @@
         state.totals[key] = prev + rounded;
       }
       day.spaNavs += posInt('spaNavCount');
-      day.boostHits += posInt('getWatchHits') + posInt('browseHits') + posInt('commentsHits') + posInt('fastNavClicks');
+      day.boostHits += posInt('getWatchHits') + posInt('browseHits');
       day.sponsorsSkipped += posInt('sponsorsSkipped');
       day.recoveries += posInt('playerShieldRecoveries');
     }
