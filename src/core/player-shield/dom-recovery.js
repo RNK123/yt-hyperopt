@@ -1,3 +1,4 @@
+import { getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
 import {
   SHIELD_GENUINE_ERROR_LINK,
   SHIELD_RELOAD_COOLDOWN_MS,
@@ -87,10 +88,8 @@ export function createShieldDomRecovery(ctx, env) {
   function scrubStaleUboUaTag() {
     if (!env.isActive()) return;
     try {
-      const client =
-        win.ytcfg?.data_?.INNERTUBE_CONTEXT?.client ||
-        win.ytcfg?.d?.()?.INNERTUBE_CONTEXT?.client;
-      if (client && typeof client.userAgent === 'string' && SHIELD_UBO_UA_TAG_RE.test(client.userAgent)) {
+      const client = getYtcfgValue(win, 'INNERTUBE_CONTEXT')?.client;
+      if (isStr(client?.userAgent) && SHIELD_UBO_UA_TAG_RE.test(client.userAgent)) {
         client.userAgent = stripUboUaTag(client.userAgent);
       }
     } catch {
@@ -114,18 +113,9 @@ export function createShieldDomRecovery(ctx, env) {
     const now = Date.now();
     if (now - st.lastReloadTs < SHIELD_RELOAD_COOLDOWN_MS) return false;
 
-    if (advance) {
-      if (st.idx < SHIELD_MODES.length - 1) {
-        st.idx += 1;
-      } else {
-        st.exhausted = true;
-        env.setVis(false);
-        toggleErrorScreenVisibility(false);
-        return false;
-      }
-    }
-
-    if (st.retries >= SHIELD_MODES.length) {
+    if (advance && st.idx < SHIELD_MODES.length - 1) {
+      st.idx += 1;
+    } else if (advance || st.retries >= SHIELD_MODES.length) {
       st.exhausted = true;
       env.setVis(false);
       toggleErrorScreenVisibility(false);
@@ -207,14 +197,16 @@ export function createShieldDomRecovery(ctx, env) {
     }
   }
 
+  function unhideToastEl(el) {
+    el?.style?.removeProperty?.('display');
+    el?.removeAttribute?.('data-ytho-toast-hidden');
+  }
+
   function restoreHiddenSnackbars(root) {
-    if (!root || typeof root.querySelectorAll !== 'function') return;
+    if (!isFn(root?.querySelectorAll)) return;
     try {
       const hidden = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
-      for (let i = 0; i < hidden.length; i++) {
-        hidden[i]?.style?.removeProperty?.('display');
-        hidden[i]?.removeAttribute?.('data-ytho-toast-hidden');
-      }
+      for (let i = 0; i < hidden.length; i++) unhideToastEl(hidden[i]);
     } catch {
       // Ignore
     }
@@ -239,9 +231,8 @@ export function createShieldDomRecovery(ctx, env) {
           titleEl.closest?.('#toast') ||
           titleEl;
         if (!isInterruptionSnackbarText(text)) {
-          if (container && container.getAttribute?.('data-ytho-toast-hidden') === '1') {
-            container.style?.removeProperty?.('display');
-            container.removeAttribute?.('data-ytho-toast-hidden');
+          if (container?.getAttribute?.('data-ytho-toast-hidden') === '1') {
+            unhideToastEl(container);
             if (hiddenToastCount > 0) hiddenToastCount -= 1;
           }
           continue;
@@ -265,8 +256,7 @@ export function createShieldDomRecovery(ctx, env) {
         const tagged = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
         for (let i = 0; i < tagged.length; i++) {
           if (!activeHiddenContainers.has(tagged[i])) {
-            tagged[i]?.style?.removeProperty?.('display');
-            tagged[i]?.removeAttribute?.('data-ytho-toast-hidden');
+            unhideToastEl(tagged[i]);
             if (hiddenToastCount > 0) hiddenToastCount -= 1;
           }
         }
@@ -286,11 +276,8 @@ export function createShieldDomRecovery(ctx, env) {
         scanQueued = false;
         if (env.isOn()) scanSnackbars(host);
       };
-      if (typeof queueMicrotask === 'function') {
-        queueMicrotask(run);
-      } else {
-        run();
-      }
+      if (isFn(queueMicrotask)) queueMicrotask(run);
+      else run();
     });
     obs.observe(host, {
       childList: true,
@@ -349,20 +336,13 @@ export function createShieldDomRecovery(ctx, env) {
 
   function detachScopedObservers() {
     try {
-      snackbarObserver?.disconnect?.();
-      popupObserver?.disconnect?.();
-      flexyObserver?.disconnect?.();
+      for (const obs of [snackbarObserver, popupObserver, flexyObserver]) obs?.disconnect?.();
     } catch {
       // Ignore
     }
     restoreHiddenSnackbars(doc);
     toggleErrorScreenVisibility(false);
-    snackbarObserver = null;
-    observedSnackbarHost = null;
-    popupObserver = null;
-    observedPopupHost = null;
-    flexyObserver = null;
-    observedFlexy = null;
+    snackbarObserver = observedSnackbarHost = popupObserver = observedPopupHost = flexyObserver = observedFlexy = null;
   }
 
   return {

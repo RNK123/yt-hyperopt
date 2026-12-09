@@ -1,3 +1,5 @@
+import { isFn, isObj } from '../dom-helpers.js';
+
 export function installShieldIframeGuard(win, config, winTeProto) {
   const doc = win?.document;
   const patchedIframes = new WeakSet();
@@ -10,15 +12,12 @@ export function installShieldIframeGuard(win, config, winTeProto) {
   function patchWindowContext(cw) {
     if (!cw || cw === win || patchedWindows.has(cw)) return false;
     try {
-      if (typeof win.fetch === 'function') cw.fetch = win.fetch;
-      if (typeof win.XMLHttpRequest === 'function') cw.XMLHttpRequest = win.XMLHttpRequest;
-      if (typeof win.Request === 'function') cw.Request = win.Request;
+      for (const k of ['fetch', 'XMLHttpRequest', 'Request', 'TextEncoder']) {
+        if (isFn(win[k])) cw[k] = win[k];
+      }
       if (cw.JSON && win.JSON) {
         cw.JSON.stringify = win.JSON.stringify;
         cw.JSON.parse = win.JSON.parse;
-      }
-      if (typeof win.TextEncoder === 'function') {
-        cw.TextEncoder = win.TextEncoder;
       }
       if (cw.TextEncoder?.prototype && winTeProto?.encode) {
         cw.TextEncoder.prototype.encode = winTeProto.encode;
@@ -149,30 +148,32 @@ export function installShieldIframeGuard(win, config, winTeProto) {
     return res;
   }
 
+  function isPotentialIframeNode(node) {
+    if (!isObj(node)) return false;
+    const nt = node.nodeType;
+    if (nt === 3 || nt === 8) return false;
+    if (nt === 1) return node.tagName === 'IFRAME';
+    return nt === 11 || nt === undefined;
+  }
+
   function wrapSingleNodeInsert(proto, methodName) {
-    if (!proto || typeof proto[methodName] !== 'function') return;
+    if (!proto || !isFn(proto[methodName])) return;
     try {
       const desc = Object.getOwnPropertyDescriptor(proto, methodName);
       if (desc && !desc.writable) return;
       const rawFn = bindNativeMethod(proto[methodName]);
-      const isInsertBefore = methodName === 'insertBefore';
-      proto[methodName] = isInsertBefore
-        ? function hyperShieldInsertBefore(node, ref) {
-            if (!node) return rawFn(this, node, ref);
-            const nt = node.nodeType;
-            if (nt === 3 || nt === 8) return rawFn(this, node, ref);
-            if (nt === 1 && node.tagName !== 'IFRAME') return rawFn(this, node, ref);
-            if (nt !== 11 && nt !== 1 && nt !== undefined) return rawFn(this, node, ref);
-            return finishPotentialIframeInsert(node, nt, this, rawFn, true, ref);
-          }
-        : function hyperShieldAppendChild(node) {
-            if (!node) return rawFn(this, node);
-            const nt = node.nodeType;
-            if (nt === 3 || nt === 8) return rawFn(this, node);
-            if (nt === 1 && node.tagName !== 'IFRAME') return rawFn(this, node);
-            if (nt !== 11 && nt !== 1 && nt !== undefined) return rawFn(this, node);
-            return finishPotentialIframeInsert(node, nt, this, rawFn, false, undefined);
-          };
+      proto[methodName] =
+        methodName === 'insertBefore'
+          ? function hyperShieldInsertBefore(node, ref) {
+              return isPotentialIframeNode(node)
+                ? finishPotentialIframeInsert(node, node.nodeType, this, rawFn, true, ref)
+                : rawFn(this, node, ref);
+            }
+          : function hyperShieldAppendChild(node) {
+              return isPotentialIframeNode(node)
+                ? finishPotentialIframeInsert(node, node.nodeType, this, rawFn, false, undefined)
+                : rawFn(this, node);
+            };
     } catch {
       // Ignore non-writable DOM prototype method
     }

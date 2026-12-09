@@ -1,9 +1,13 @@
 import {
   attachFullscreenListeners,
+  clearTimer,
   findActiveOrPrimaryVideo,
   getPrimaryPlayer,
   hasAnyKey,
+  isFn,
+  isMediaPath,
   isShortsHref,
+  isStr,
   onSharedEvent,
   runWhenDomReady,
   whenDocRootReady,
@@ -85,10 +89,7 @@ export function installFlashbangDefender(ctx) {
   }
 
   function clearSliderSaveTimer() {
-    if (sliderSaveTimer !== null) {
-      natives.clearTimeout(sliderSaveTimer);
-      sliderSaveTimer = null;
-    }
+    sliderSaveTimer = clearTimer(natives, sliderSaveTimer);
   }
 
   function scheduleSliderSave() {
@@ -135,14 +136,16 @@ export function installFlashbangDefender(ctx) {
         } else {
           root.removeAttribute?.('data-ytho-fb-contrast');
         }
-        if (root.style && typeof root.style.setProperty === 'function') {
-          root.style.setProperty('--ytho-fb-bright', bright);
-          root.style.setProperty('--ytho-fb-contrast', contrast);
-          root.style.setProperty('--ytho-fb-filter', filterVal);
-        } else if (root.style) {
-          root.style['--ytho-fb-bright'] = bright;
-          root.style['--ytho-fb-contrast'] = contrast;
-          root.style['--ytho-fb-filter'] = filterVal;
+        const setVar = (k, v) =>
+          isFn(root.style?.setProperty) ? root.style.setProperty(k, v) : (root.style[k] = v);
+        if (root.style) {
+          for (const [k, v] of [
+            ['--ytho-fb-bright', bright],
+            ['--ytho-fb-contrast', contrast],
+            ['--ytho-fb-filter', filterVal],
+          ]) {
+            setVar(k, v);
+          }
         }
       } else {
         root.removeAttribute?.('data-ytho-fb');
@@ -155,10 +158,7 @@ export function installFlashbangDefender(ctx) {
   }
 
   function clearWheelBadgeTimer() {
-    if (wheelBadgeTimer !== null) {
-      natives.clearTimeout?.(wheelBadgeTimer);
-      wheelBadgeTimer = null;
-    }
+    wheelBadgeTimer = clearTimer(natives, wheelBadgeTimer);
   }
 
   function hideWheelBadges() {
@@ -187,19 +187,18 @@ export function installFlashbangDefender(ctx) {
       ? `Flash Bang Defender : Fixe ${brightPct}% (clic = désactiver, molette = luminosité, clic droit = réglages)`
       : 'Flash Bang Defender : Désactivé (clic = activer, molette = luminosité, clic droit = réglages)';
 
+    const applyBtnCommonVisual = (btn, svg, slash) => {
+      btn.setAttribute('aria-pressed', ariaPressed);
+      btn.setAttribute('aria-label', ariaLabel);
+      btn.title = titleText;
+      if (svg?.style) svg.style.opacity = isEnabled ? '1' : '0.45';
+      if (slash?.style) slash.style.display = isEnabled ? 'none' : 'block';
+    };
+
     if (btnEl && stateKey !== lastBtnStateKey) {
       lastBtnStateKey = stateKey;
-      btnEl.setAttribute('aria-pressed', ariaPressed);
-      btnEl.setAttribute('aria-label', ariaLabel);
-      btnEl.title = titleText;
-
-      if (svgEl && svgEl.style) {
-        svgEl.style.opacity = isEnabled ? '1' : '0.45';
-      }
-      if (slashEl && slashEl.style) {
-        slashEl.style.display = isEnabled ? 'none' : 'block';
-      }
-      if (underlineEl && underlineEl.style) {
+      applyBtnCommonVisual(btnEl, svgEl, slashEl);
+      if (underlineEl?.style) {
         underlineEl.style.opacity = isEnabled ? '1' : '0';
         underlineEl.style.background = '#ffb300';
       }
@@ -207,18 +206,9 @@ export function installFlashbangDefender(ctx) {
 
     if (shortsBtnEl && stateKey !== lastShortsBtnStateKey) {
       lastShortsBtnStateKey = stateKey;
-      shortsBtnEl.setAttribute('aria-pressed', ariaPressed);
-      shortsBtnEl.setAttribute('aria-label', ariaLabel);
-      shortsBtnEl.title = titleText;
-
+      applyBtnCommonVisual(shortsBtnEl, shortsSvgEl, shortsSlashEl);
       if (shortsBtnEl.style) {
         shortsBtnEl.style.boxShadow = isEnabled ? 'inset 0 0 0 1.5px rgba(255,179,0,0.65)' : 'none';
-      }
-      if (shortsSvgEl && shortsSvgEl.style) {
-        shortsSvgEl.style.opacity = isEnabled ? '1' : '0.45';
-      }
-      if (shortsSlashEl && shortsSlashEl.style) {
-        shortsSlashEl.style.display = isEnabled ? 'none' : 'block';
       }
       if (shortsLabelEl) {
         shortsLabelEl.textContent = isEnabled ? `${brightPct}%` : 'Off';
@@ -375,10 +365,7 @@ export function installFlashbangDefender(ctx) {
     pop.appendChild(resetBtn);
 
     const stopBubble = (e) => e.stopPropagation();
-    pop.addEventListener('click', stopBubble);
-    pop.addEventListener('dblclick', stopBubble);
-    pop.addEventListener('mousedown', stopBubble);
-    pop.addEventListener('pointerdown', stopBubble);
+    for (const ev of ['click', 'dblclick', 'mousedown', 'pointerdown']) pop.addEventListener(ev, stopBubble);
     pop.addEventListener('wheel', stopBubble, { passive: true });
     player.appendChild(pop);
     popoverEl = pop;
@@ -453,6 +440,17 @@ export function installFlashbangDefender(ctx) {
     openPopover();
   }
 
+  function insertFirst(parent, child) {
+    if (isFn(parent.insertBefore)) parent.insertBefore(child, parent.firstChild || null);
+    else parent.appendChild(child);
+  }
+
+  function bindButtonEvents(btn, badge) {
+    btn.addEventListener('click', handleButtonClick);
+    btn.addEventListener('contextmenu', handleButtonContextMenu);
+    btn.addEventListener('wheel', (e) => handleButtonWheel(e, badge), { passive: false });
+  }
+
   function handleButtonWheel(e, badgeEl) {
     const dy = typeof e?.deltaY === 'number' ? e.deltaY : 0;
     if (dy === 0) return;
@@ -522,15 +520,8 @@ export function installFlashbangDefender(ctx) {
     btn.appendChild(badge);
     watchBadgeEl = badge;
 
-    btn.addEventListener('click', handleButtonClick);
-    btn.addEventListener('contextmenu', handleButtonContextMenu);
-    btn.addEventListener('wheel', (e) => handleButtonWheel(e, badge), { passive: false });
-
-    if (typeof controls.insertBefore === 'function') {
-      controls.insertBefore(btn, controls.firstChild || null);
-    } else {
-      controls.appendChild(btn);
-    }
+    bindButtonEvents(btn, badge);
+    insertFirst(controls, btn);
 
     btnEl = btn;
     lastBtnStateKey = -1;
@@ -556,13 +547,7 @@ export function installFlashbangDefender(ctx) {
 
     const existingWrap = doc.getElementById?.('yt-hyperopt-fb-shorts-wrap');
     if (existingWrap) {
-      if (existingWrap.parentNode !== actions) {
-        if (typeof actions.insertBefore === 'function') {
-          actions.insertBefore(existingWrap, actions.firstChild || null);
-        } else {
-          actions.appendChild(existingWrap);
-        }
-      }
+      if (existingWrap.parentNode !== actions) insertFirst(actions, existingWrap);
       shortsWrapEl = existingWrap;
       shortsBtnEl = doc.getElementById?.('yt-hyperopt-fb-shorts-btn') || shortsBtnEl;
       updateButtonVisual();
@@ -602,18 +587,10 @@ export function installFlashbangDefender(ctx) {
       'user-select:none;pointer-events:none;color:#ffb300;';
     shortsLabelEl = label;
 
-    btn.addEventListener('click', handleButtonClick);
-    btn.addEventListener('contextmenu', handleButtonContextMenu);
-    btn.addEventListener('wheel', (e) => handleButtonWheel(e, badge), { passive: false });
-
+    bindButtonEvents(btn, badge);
     wrap.appendChild(btn);
     wrap.appendChild(label);
-
-    if (typeof actions.insertBefore === 'function') {
-      actions.insertBefore(wrap, actions.firstChild || null);
-    } else {
-      actions.appendChild(wrap);
-    }
+    insertFirst(actions, wrap);
 
     shortsWrapEl = wrap;
     shortsBtnEl = btn;
@@ -623,14 +600,11 @@ export function installFlashbangDefender(ctx) {
   }
 
   function mountButtonWithRetry(attempt = 0) {
-    if (retryTimer !== null) {
-      natives.clearTimeout(retryTimer);
-      retryTimer = null;
-    }
-    if (typeof doc.createElement !== 'function') return;
+    retryTimer = clearTimer(natives, retryTimer);
+    if (!isFn(doc.createElement)) return;
     const pathname = win.location?.pathname;
     const onShorts = isShortsPathname(pathname);
-    if (!onShorts && pathname && pathname !== '/watch' && !pathname.startsWith('/live/')) return;
+    if (!onShorts && pathname && !isMediaPath(pathname)) return;
     const mounted = onShorts ? ensureShortsButton() : ensurePlayerButton();
     if (mounted || attempt >= 12) return;
     retryTimer = natives.setTimeout(() => {
@@ -642,11 +616,8 @@ export function installFlashbangDefender(ctx) {
   const syncAndMount = () => {
     syncFilterState();
     mountButtonWithRetry(0);
-    if (shortsRelocateTimer !== null) {
-      natives.clearTimeout?.(shortsRelocateTimer);
-      shortsRelocateTimer = null;
-    }
-    if (isShortsPathname(win.location?.pathname) && typeof doc.createElement === 'function') {
+    shortsRelocateTimer = clearTimer(natives, shortsRelocateTimer);
+    if (isShortsPathname(win.location?.pathname) && isFn(doc.createElement)) {
       shortsRelocateTimer = natives.setTimeout(() => {
         shortsRelocateTimer = null;
         if (isShortsPathname(win.location?.pathname)) {
@@ -657,14 +628,8 @@ export function installFlashbangDefender(ctx) {
   };
 
   function clearFsRefreshTimers() {
-    if (fsRefreshTimer1 !== null) {
-      natives.clearTimeout?.(fsRefreshTimer1);
-      fsRefreshTimer1 = null;
-    }
-    if (fsRefreshTimer2 !== null) {
-      natives.clearTimeout?.(fsRefreshTimer2);
-      fsRefreshTimer2 = null;
-    }
+    fsRefreshTimer1 = clearTimer(natives, fsRefreshTimer1);
+    fsRefreshTimer2 = clearTimer(natives, fsRefreshTimer2);
   }
 
   function nudgeVideoCompositor() {

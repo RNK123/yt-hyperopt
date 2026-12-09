@@ -1,4 +1,4 @@
-import { getUrlHostname, hasApiEndpoint } from '../dom-helpers.js';
+import { getUrlHostname, hasApiEndpoint, isObj, isStr } from '../dom-helpers.js';
 import {
   SHIELD_AD_KEYS,
   SHIELD_CHANNEL_SCREEN,
@@ -25,14 +25,18 @@ export const SHIELD_MODES = Object.freeze([
   'none',
 ]);
 
+const SHIELD_EXCLUDED_RE = /\/shorts\/|\/embed\/|youtube\.com\/tv|\/live_chat/;
+const PT_TRACKING_KEYS = [
+  'qoeUrl',
+  'atrUrl',
+  'ptrackingUrl',
+  'videostatsDelayplayUrl',
+  'youtubeRemarketingUrl',
+  'googleRemarketingUrl',
+];
+
 export function isShieldExcludedHref(href) {
-  if (!href || typeof href !== 'string') return false;
-  return (
-    href.includes('/shorts/') ||
-    href.includes('/embed/') ||
-    href.includes('youtube.com/tv') ||
-    href.includes('/live_chat')
-  );
+  return isStr(href) && SHIELD_EXCLUDED_RE.test(href);
 }
 
 export function isMobileYoutubeHost(href) {
@@ -44,8 +48,7 @@ export function isPlayerApiUrl(urlStr) {
 }
 
 export function isInterruptionSnackbarText(text) {
-  if (!text || typeof text !== 'string') return false;
-  return SHIELD_INTERRUPTION_RE.test(text.trim());
+  return isStr(text) && SHIELD_INTERRUPTION_RE.test(text.trim());
 }
 
 export function hasSabrBackoff(root, maxDepth = 4, maxNodes = 40) {
@@ -408,14 +411,9 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
     }
   }
   const pt = pr.playbackTracking;
-  if (pt && typeof pt === 'object') {
+  if (isObj(pt)) {
     try {
-      delete pt.qoeUrl;
-      delete pt.atrUrl;
-      delete pt.ptrackingUrl;
-      delete pt.videostatsDelayplayUrl;
-      delete pt.youtubeRemarketingUrl;
-      delete pt.googleRemarketingUrl;
+      for (const k of PT_TRACKING_KEYS) delete pt[k];
     } catch {}
   }
   try {

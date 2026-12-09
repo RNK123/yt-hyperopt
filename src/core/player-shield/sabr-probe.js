@@ -1,3 +1,4 @@
+import { clearTimer, isFn, isObj } from '../dom-helpers.js';
 import {
   SHIELD_COLD_PROBE_TIMEOUT_MS,
   SHIELD_MAX_SABR_CHECKS,
@@ -30,26 +31,17 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
   let detachColdMediaListeners = null;
 
   function clearStallTimer() {
-    if (stallTimer !== null) {
-      natives.clearTimeout(stallTimer);
-      stallTimer = null;
-    }
+    stallTimer = clearTimer(natives, stallTimer);
   }
 
   function cancelColdReload() {
     coldReloadScheduled = false;
-    if (coldPollTimer !== null) {
-      natives.clearTimeout(coldPollTimer);
-      coldPollTimer = null;
-    }
+    coldPollTimer = clearTimer(natives, coldPollTimer);
   }
 
   function stopSabrProbe() {
     sabrProbeActive = false;
-    if (pendingColdTimer !== null) {
-      natives.clearTimeout(pendingColdTimer);
-      pendingColdTimer = null;
-    }
+    pendingColdTimer = clearTimer(natives, pendingColdTimer);
     if (detachColdMediaListeners) {
       const detach = detachColdMediaListeners;
       detachColdMediaListeners = null;
@@ -211,19 +203,16 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
         };
         fnProto.call = hyperShieldFnCall;
         pendingColdTimer = natives.setTimeout(stopSabrProbe, SHIELD_COLD_PROBE_TIMEOUT_MS);
-        if (doc && typeof doc.addEventListener === 'function' && typeof doc.removeEventListener === 'function') {
+        if (isFn(doc?.addEventListener) && isFn(doc?.removeEventListener)) {
+          const COLD_MEDIA_EVENTS = ['loadedmetadata', 'loadeddata', 'playing'];
           const onEarlyMediaReady = (ev) => {
             const t = ev?.target;
             if (!t || t.tagName !== 'VIDEO' || t.closest?.('#inline-preview-player')) return;
             stopSabrProbe();
           };
-          doc.addEventListener('loadedmetadata', onEarlyMediaReady, true);
-          doc.addEventListener('loadeddata', onEarlyMediaReady, true);
-          doc.addEventListener('playing', onEarlyMediaReady, true);
+          for (const ev of COLD_MEDIA_EVENTS) doc.addEventListener(ev, onEarlyMediaReady, true);
           detachColdMediaListeners = () => {
-            doc.removeEventListener('loadedmetadata', onEarlyMediaReady, true);
-            doc.removeEventListener('loadeddata', onEarlyMediaReady, true);
-            doc.removeEventListener('playing', onEarlyMediaReady, true);
+            for (const ev of COLD_MEDIA_EVENTS) doc.removeEventListener(ev, onEarlyMediaReady, true);
           };
         }
       }
@@ -297,9 +286,7 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
 
   function onPlayerUpdated() {
     if (coldReloadScheduled && coldPollTimer !== null) {
-      natives.clearTimeout(coldPollTimer);
-      coldPollTimer = null;
-      coldReloadScheduled = false;
+      cancelColdReload();
       scheduleColdReload('cold_backoff');
       return;
     }
@@ -323,9 +310,6 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
 
   return {
     stop: stopSabrProbe,
-    stopIfActive: () => {
-      if (sabrProbeActive) stopSabrProbe();
-    },
     cancelCold: cancelColdReload,
     clearStall: clearStallTimer,
     armCold: armColdProbe,

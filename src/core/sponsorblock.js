@@ -1,36 +1,30 @@
 import {
+  clearTimer,
   extractCurrentVideoId,
   findActiveOrPrimaryVideo,
   getPrimaryPlayer,
   hasAnyKey,
+  isFn,
+  isObj,
   isShortsHref,
+  isStr,
   onSharedEvent,
+  runWhenDomReady,
   setBounded,
 } from './dom-helpers.js';
 
 const SB_CONFIG_KEYS = new Set(['enabled', 'sponsorBlock', 'sponsorBlockCategories']);
 const SB_CACHE_TTL_MS = 600_000;
 
-const CATEGORY_COLORS = {
-  sponsor: '#00d400',
-  selfpromo: '#ffff00',
-  interaction: '#cc00ff',
-  intro: '#00ffff',
-  outro: '#0202ed',
-  music_offtopic: '#ff9900',
-  preview: '#008fd6',
-  filler: '#7300ff',
-};
-
-const CATEGORY_LABELS = {
-  sponsor: 'Sponsor',
-  selfpromo: 'Auto-promo',
-  interaction: 'Rappel abo/like',
-  intro: 'Intro',
-  outro: 'Outro',
-  music_offtopic: 'Hors-sujet',
-  preview: 'Aperçu',
-  filler: 'Remplissage',
+const CATEGORY_META = {
+  sponsor: ['#00d400', 'Sponsor'],
+  selfpromo: ['#ffff00', 'Auto-promo'],
+  interaction: ['#cc00ff', 'Rappel abo/like'],
+  intro: ['#00ffff', 'Intro'],
+  outro: ['#0202ed', 'Outro'],
+  music_offtopic: ['#ff9900', 'Hors-sujet'],
+  preview: ['#008fd6', 'Aperçu'],
+  filler: ['#7300ff', 'Remplissage'],
 };
 
 const TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
@@ -47,12 +41,12 @@ export async function computeHashPrefix(videoId, subtle) {
   return hex;
 }
 
-export function findActiveSegment(segments, currentTime, skippedSet) {
+export function findActiveSegment(segments, currentTime, skippedSet, extraSkipped = null) {
   if (!Array.isArray(segments) || !Number.isFinite(currentTime)) return null;
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i];
     if (!seg || !Array.isArray(seg.segment)) continue;
-    if (skippedSet && seg.UUID && skippedSet.has(seg.UUID)) continue;
+    if (seg.UUID && (skippedSet?.has(seg.UUID) || extraSkipped?.has(seg.UUID))) continue;
     const start = seg.segment[0];
     const end = seg.segment[1];
     if (currentTime >= start && currentTime < end - 0.15) {
@@ -103,18 +97,12 @@ export function installSponsorBlock(ctx) {
   }
 
   function clearPrecisionTimer() {
-    if (precisionTimer !== null) {
-      natives.clearTimeout(precisionTimer);
-      precisionTimer = null;
-    }
+    precisionTimer = clearTimer(natives, precisionTimer);
     scheduledSegUUID = null;
   }
 
   function clearRetryTimer() {
-    if (retryTimer !== null) {
-      natives.clearTimeout(retryTimer);
-      retryTimer = null;
-    }
+    retryTimer = clearTimer(natives, retryTimer);
   }
 
   function clearMarkers() {
@@ -123,12 +111,8 @@ export function installSponsorBlock(ctx) {
   }
 
   function clearToast() {
-    if (toastTimer !== null) {
-      natives.clearTimeout(toastTimer);
-      toastTimer = null;
-    }
-    const toast = doc.getElementById?.('yt-hyperopt-sb-toast');
-    if (toast) toast.remove();
+    toastTimer = clearTimer(natives, toastTimer);
+    doc.getElementById?.('yt-hyperopt-sb-toast')?.remove();
   }
 
   function clearActiveUiAndTimers() {
@@ -151,7 +135,7 @@ export function installSponsorBlock(ctx) {
       'border:1px solid rgba(255,255,255,0.16);font:12px/1.3 system-ui,sans-serif;';
 
     const dur = Math.max(1, Math.round(seg.segment[1] - seg.segment[0]));
-    const label = CATEGORY_LABELS[seg.category] || 'Segment';
+    const label = CATEGORY_META[seg.category]?.[1] || 'Segment';
     const span = doc.createElement('span');
     span.textContent = `${label} sauté (${dur}s)`;
 
@@ -207,7 +191,7 @@ export function installSponsorBlock(ctx) {
       const mark = doc.createElement('div');
       mark.style.cssText =
         `position:absolute;top:0;bottom:0;left:${startPct.toFixed(3)}%;width:${widthPct.toFixed(3)}%;` +
-        `background:${CATEGORY_COLORS[seg.category] || '#00d400'};opacity:0.85;`;
+        `background:${CATEGORY_META[seg.category]?.[0] || '#00d400'};opacity:0.85;`;
       bar.appendChild(mark);
     }
 
@@ -236,24 +220,15 @@ export function installSponsorBlock(ctx) {
     return true;
   }
 
-  function isAdShowing() {
+  function getOrRefreshPlayer() {
     if (!attachedPlayer || attachedPlayer.isConnected === false) {
       attachedPlayer = getPrimaryPlayer(doc, win.location?.href);
     }
-    return Boolean(attachedPlayer?.classList?.contains?.('ad-showing'));
+    return attachedPlayer;
   }
 
-  function findNextActive(currentTime) {
-    if (!Array.isArray(activeSegments) || !Number.isFinite(currentTime)) return null;
-    for (let i = 0; i < activeSegments.length; i++) {
-      const seg = activeSegments[i];
-      if (!seg || !Array.isArray(seg.segment)) continue;
-      if (isSkipped(seg)) continue;
-      if (currentTime >= seg.segment[0] && currentTime < seg.segment[1] - 0.15) {
-        return seg;
-      }
-    }
-    return null;
+  function isAdShowing() {
+    return Boolean(getOrRefreshPlayer()?.classList?.contains?.('ad-showing'));
   }
 
   function skipSegment(seg, video) {
@@ -349,7 +324,7 @@ export function installSponsorBlock(ctx) {
       }
     }
 
-    const active = findNextActive(t);
+    const active = findActiveSegment(activeSegments, t, userUnskipped, autoSkippedUUIDs);
     if (active) {
       skipSegment(active, attachedVideo);
     }
@@ -449,16 +424,11 @@ export function installSponsorBlock(ctx) {
       return;
     }
     if (attempt === 0 && doc?.readyState === 'loading') {
-      const retryOnReady = () => {
+      runWhenDomReady(ctx, () => {
         if (activeVideoId === expectedVid && !attachedVideo) {
           ensureVideoAttached(expectedVid, 1);
         }
-      };
-      if (typeof ctx.onDomReady === 'function') {
-        ctx.onDomReady(retryOnReady);
-      } else if (typeof doc.addEventListener === 'function') {
-        doc.addEventListener('DOMContentLoaded', retryOnReady, { once: true });
-      }
+      });
       return;
     }
     if (attempt < 20) {
@@ -524,11 +494,13 @@ export function installSponsorBlock(ctx) {
     const id = `sb_${++sbReqSeq}`;
     let acked = false;
 
+    const parseEventDetail = (detail) => (isStr(detail) ? JSON.parse(detail) : detail);
+
     const onAck = (ev) => {
-      if (ev && ev.detail !== undefined && ev.detail !== null) {
+      if (ev?.detail != null) {
         try {
-          const msg = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
-          if (msg && msg.id && msg.id !== id) return;
+          const msg = parseEventDetail(ev.detail);
+          if (msg?.id && msg.id !== id) return;
         } catch {
           return;
         }
@@ -544,10 +516,7 @@ export function installSponsorBlock(ctx) {
     const finish = (payload) => {
       if (settled) return;
       settled = true;
-      if (timer !== null) {
-        natives.clearTimeout(timer);
-        timer = null;
-      }
+      timer = clearTimer(natives, timer);
       if (onRes) {
         win.removeEventListener('yt-hyperopt:sb-res', onRes);
         onRes = null;
@@ -562,12 +531,12 @@ export function installSponsorBlock(ctx) {
     onRes = (ev) => {
       let msg;
       try {
-        msg = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+        msg = parseEventDetail(ev.detail);
       } catch {
         return;
       }
       if (!msg || msg.id !== id) return;
-      const payload = msg.result && typeof msg.result === 'object' ? msg.result : msg;
+      const payload = isObj(msg.result) ? msg.result : msg;
       finish({
         ok: Boolean(payload.ok),
         segments: Array.isArray(payload.segments) ? payload.segments : [],
@@ -673,15 +642,19 @@ export function installSponsorBlock(ctx) {
     return p;
   }
 
+  function resetActivePlayback() {
+    clearActiveUiAndTimers();
+    activeVideoId = null;
+    activeSegments = [];
+    resetTimeTracking();
+    detachVideo();
+  }
+
   async function onNavigate() {
     const href = win.location?.href;
     const vid = extractCurrentVideoId(href);
     if (!vid || !config.enabled || !config.sponsorBlock) {
-      clearActiveUiAndTimers();
-      activeVideoId = null;
-      activeSegments = [];
-      resetTimeTracking();
-      detachVideo();
+      resetActivePlayback();
       return;
     }
 
@@ -747,11 +720,7 @@ export function installSponsorBlock(ctx) {
     updateConfig(changedKeys) {
       if (!hasAnyKey(changedKeys, SB_CONFIG_KEYS)) return;
       if (!config.enabled || !config.sponsorBlock) {
-        clearActiveUiAndTimers();
-        activeVideoId = null;
-        activeSegments = [];
-        resetTimeTracking();
-        detachVideo();
+        resetActivePlayback();
       } else {
         activeVideoId = null;
         onNavigate();

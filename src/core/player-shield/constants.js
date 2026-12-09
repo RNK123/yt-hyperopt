@@ -1,3 +1,5 @@
+import { isFn, isStr } from '../dom-helpers.js';
+
 export const SHIELD_PARAM_FIRST = 'eAFgAQ';
 export const SHIELD_PARAM_SECOND = '8AUB';
 export const SHIELD_SKIP_PARAM_PREFIX = 'YAHI';
@@ -29,18 +31,13 @@ export const SHIELD_PRESERVE_STATUSES = new Set([
 export const SHIELD_INTERRUPTION_RE =
   /^(?:votre lecteur se bloque|des interruptions|experiencing interruptions|experiencing playback issues|having trouble playing|возникли неполадки|film nie odtwarza si[eę] p[łl]ynnie|wiedergabe unterbrochen|st[öo]rungen bei der wiedergabe|¿tienes interrupciones|interrupciones en la reproducci[oó]n|kesintiler mi ya[sş][ıi]yorsun|interruzioni nella riproduzione|está sofrendo interrupções|재생이 중단)/i;
 
-export const SHIELD_DEFAULT_RATES = Object.freeze([
-  Object.freeze({ label: '1.0', value: 100, isPremiumUpsell: false, priority: 5 }),
-  Object.freeze({ label: '1.25', value: 125, isPremiumUpsell: false, priority: 2 }),
-  Object.freeze({ label: '1.5', value: 150, isPremiumUpsell: false, priority: 3 }),
-  Object.freeze({ label: '1.75', value: 175, isPremiumUpsell: false, priority: 0 }),
-  Object.freeze({ label: '2.0', value: 200, isPremiumUpsell: false, priority: 4 }),
-]);
+export const SHIELD_DEFAULT_RATES = Object.freeze(
+  [['1.0', 100, 5], ['1.25', 125, 2], ['1.5', 150, 3], ['1.75', 175, 0], ['2.0', 200, 4]].map(
+    ([label, value, priority]) => Object.freeze({ label, value, isPremiumUpsell: false, priority })
+  )
+);
 
-export const hasOwn =
-  typeof Object.hasOwn === 'function'
-    ? Object.hasOwn
-    : (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+export const hasOwn = isFn(Object.hasOwn) ? Object.hasOwn : (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
 export function readBackoffResult(obj) {
   let hasKey = false;
@@ -64,16 +61,12 @@ export function readBackoffResult(obj) {
 }
 
 export function stripUboUaTag(ua) {
-  if (typeof ua !== 'string' || !SHIELD_UBO_UA_TAG_RE.test(ua)) return ua;
-  return ua.replace(SHIELD_UBO_UA_TAG_G_RE, '');
+  return isStr(ua) && SHIELD_UBO_UA_TAG_RE.test(ua) ? ua.replace(SHIELD_UBO_UA_TAG_G_RE, '') : ua;
 }
 
 export function extractVideoIdFromPayload(payload) {
-  const direct = payload?.videoId;
-  if (typeof direct === 'string' && direct) return direct;
-  const nested = payload?.playerRequest?.videoId;
-  if (typeof nested === 'string' && nested) return nested;
-  return null;
+  const id = payload?.videoId || payload?.playerRequest?.videoId;
+  return isStr(id) && id ? id : null;
 }
 
 export function isPreservedPlayerResponse(pr) {
