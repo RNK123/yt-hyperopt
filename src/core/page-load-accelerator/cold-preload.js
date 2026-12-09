@@ -50,7 +50,21 @@ function collectHeroThumbLists(initialData, maxCount) {
     for (let i = 0; i < slContents.length && out.length < maxCount; i++) {
       const items = slContents[i]?.itemSectionRenderer?.contents;
       if (!Array.isArray(items)) continue;
-      for (let j = 0; j < items.length && out.length < maxCount; j++) pushFromItem(items[j]);
+      for (let j = 0; j < items.length && out.length < maxCount; j++) {
+        const entry = items[j];
+        const shelfContent = entry?.shelfRenderer?.content;
+        const shelfItems =
+          shelfContent?.expandedShelfContentsRenderer?.items ||
+          shelfContent?.gridRenderer?.items ||
+          null;
+        if (Array.isArray(shelfItems)) {
+          for (let k = 0; k < shelfItems.length && out.length < maxCount; k++) {
+            pushFromItem(shelfItems[k]);
+          }
+        } else {
+          pushFromItem(entry);
+        }
+      }
     }
   };
 
@@ -155,6 +169,7 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } =
 export function createColdLoadPreloader(ctx) {
   const { win, doc, config } = ctx;
   const preloadedUrls = new Set();
+  const spaPreloadLinks = [];
   let stopped = false;
   let extraNodeCb = null;
 
@@ -168,7 +183,16 @@ export function createColdLoadPreloader(ctx) {
     obs.stop();
   }
 
-  function injectPreloadLink(href, asType, priority, nonce) {
+  function clearSpaPreloads() {
+    for (let i = 0; i < spaPreloadLinks.length; i++) {
+      const el = spaPreloadLinks[i];
+      if (el?.href) preloadedUrls.delete(el.href);
+      try { el?.remove?.(); } catch {}
+    }
+    spaPreloadLinks.length = 0;
+  }
+
+  function injectPreloadLink(href, asType, priority, nonce, trackSpa = false) {
     if (!config.enabled || !config.cdnPreconnect || !href || preloadedUrls.has(href)) return false;
     if (win.navigator?.connection?.saveData === true) return false;
     const head = doc?.head || doc?.documentElement;
@@ -187,6 +211,7 @@ export function createColdLoadPreloader(ctx) {
       link.setAttribute?.('nonce', nonce);
     }
     head.appendChild(link);
+    if (trackSpa) spaPreloadLinks.push(link);
     return true;
   }
 
@@ -196,29 +221,46 @@ export function createColdLoadPreloader(ctx) {
     obs.init();
   }
 
-  function preloadHeroThumbnails(initialData) {
-    if (!config.enabled || !config.cdnPreconnect) return 0;
-    if (win.navigator?.connection?.saveData === true) return 0;
-    const p = win.location?.pathname || '';
-    if (!isColdNonMediaFeedRoute(p)) return 0;
-
-    const isSearch = p === '/results';
+  function preloadThumbsFromData(feedData, isSearch, trackSpa) {
     const maxCount = isSearch ? 2 : 4;
     const wantW = Math.round((isSearch ? 500 : 380) * Math.max(1, Number(win.devicePixelRatio) || 1));
-    const lists = collectHeroThumbLists(initialData, maxCount);
+    const lists = collectHeroThumbLists(feedData, maxCount);
     let count = 0;
     for (let i = 0; i < lists.length; i++) {
       const url = pickBestColdThumbUrl(lists[i], wantW);
-      if (url && injectPreloadLink(url, 'image', 'high', '')) {
+      if (url && injectPreloadLink(url, 'image', 'high', '', trackSpa)) {
         count += 1;
       }
     }
     return count;
   }
 
+  function preloadHeroThumbnails(initialData) {
+    if (!config.enabled || !config.cdnPreconnect) return 0;
+    if (win.navigator?.connection?.saveData === true) return 0;
+    const p = win.location?.pathname || '';
+    if (!isColdNonMediaFeedRoute(p)) return 0;
+    return preloadThumbsFromData(initialData, p === '/results', false);
+  }
+
+  function preloadSpaFeedThumbnails(feedData) {
+    if (!config.enabled || !config.cdnPreconnect || !isObj(feedData)) return 0;
+    if (win.navigator?.connection?.saveData === true) return 0;
+    const c = feedData.contents;
+    if (!isObj(c)) return 0;
+    const isSearch = Boolean(c.twoColumnSearchResultsRenderer);
+    if (!isSearch && !c.twoColumnBrowseResultsRenderer && !c.singleColumnBrowseResultsRenderer) {
+      return 0;
+    }
+    clearSpaPreloads();
+    return preloadThumbsFromData(feedData, isSearch, true);
+  }
+
   return {
     initHead: initHeadPreloads,
     stop: stopHeadPreloads,
     preloadThumbs: preloadHeroThumbnails,
+    preloadSpaThumbs: preloadSpaFeedThumbnails,
+    clearSpaPreloads,
   };
 }

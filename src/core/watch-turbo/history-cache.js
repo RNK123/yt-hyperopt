@@ -30,10 +30,19 @@ export function createHistoryCache(ctx, rt) {
   }
 
   function recordHistoryTextEntry(histKey, rec) {
-    if (!histKey || !isStr(rec?.bodyText) || !config.enabled || !config.warpBrowsePrefetch) return;
-    if (rec.bodyText.length === 0 || rec.bodyText.length > 1_572_864) return;
+    if (!histKey || !rec || !config.enabled || !config.warpBrowsePrefetch) return;
     const ct = rec.contentType || 'application/json';
     if (!isJsonContentType(ct)) return;
+    if (rec.bytes && rec.bytes.byteLength > 0 && rec.bytes.byteLength <= 1_572_864) {
+      storeHistory(histKey, {
+        bytes: rec.bytes,
+        status: rec.status || 200,
+        statusText: rec.statusText || 'OK',
+        contentType: ct,
+      });
+      return;
+    }
+    if (!isStr(rec.bodyText) || rec.bodyText.length === 0 || rec.bodyText.length > 1_572_864) return;
     storeHistory(histKey, {
       bodyText: rec.bodyText,
       status: rec.status || 200,

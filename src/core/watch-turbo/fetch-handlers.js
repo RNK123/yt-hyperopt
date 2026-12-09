@@ -215,6 +215,12 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     const isSpeculative = Boolean(opts?.isSpeculative);
     if (isSpeculative && target.videoId && rt.ytSpecGw) {
       setBounded(rt.ytSpecGw, target.videoId, Date.now() + 30_000, 12);
+      if (reqSignal && isFn(reqSignal.addEventListener)) {
+        const specVid = target.videoId;
+        reqSignal.addEventListener('abort', () => {
+          rt.ytSpecGw?.delete(specVid);
+        }, { once: true });
+      }
     }
 
     const hitKey = findMatchingWatchKey(rt.gwC, target, hintT, true);
@@ -297,7 +303,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       });
     }
 
-    if (!isSpeculative && opts?.parsedBody && shouldUseSplitWatch(win, rt)) {
+    if (opts?.parsedBody && shouldUseSplitWatch(win, rt)) {
       return synthesizeColdSplitWatch(
         ctx,
         rt,
@@ -309,7 +315,8 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
         reqSignal,
         baseFetch,
         thisArg,
-        args
+        args,
+        isSpeculative
       );
     }
 
@@ -348,6 +355,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     }
 
     const authKey = rt.authKey();
+    const toBrowseResp = (rec) => (rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec));
     if (browseId === 'FEwhat_to_watch' && hasFreshHomeRec(authKey)) {
       const homeRec = rt.homeRec;
       rt.homeRec = null;
@@ -355,7 +363,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       rt.navB = null;
       stats.browseHits += 1;
       if (histKey) hist.recText(histKey, homeRec);
-      return Promise.resolve(makeJsonResponse(win, homeRec));
+      return Promise.resolve(toBrowseResp(homeRec));
     }
 
     const cached = getFreshCache(rt.brC, browseId);
@@ -365,7 +373,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       rt.navB = null;
       stats.browseHits += 1;
       if (histKey) hist.recText(histKey, cached);
-      return Promise.resolve(makeJsonResponse(win, cached));
+      return Promise.resolve(toBrowseResp(cached));
     }
 
     if (rt.brF.has(browseId)) {
@@ -420,7 +428,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
             return hist.tap(rec.rawRes, histKey);
           }
           if (histKey) hist.recText(histKey, rec);
-          return makeJsonResponse(win, rec);
+          return toBrowseResp(rec);
         }
         if (histKey) {
           return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));

@@ -652,6 +652,12 @@ export function installYtcfgPatcher(ctx) {
     const jsUrl = wpccAssets?.jsUrl || (isStr(obj.PLAYER_JS_URL) ? obj.PLAYER_JS_URL : null);
     const cssUrl = wpccAssets?.cssUrl || (isStr(obj.PLAYER_CSS_URL) ? obj.PLAYER_CSS_URL : null);
     if (jsUrl || cssUrl) notifyPlayerAssets(jsUrl, cssUrl);
+    if (
+      ctx.onAuthConfigReady &&
+      ('LOGGED_IN' in obj || 'USER_SESSION_ID' in obj || 'INNERTUBE_CONTEXT' in obj)
+    ) {
+      try { ctx.onAuthConfigReady(); } catch {}
+    }
   }
 
   function getStore(ytcfg) {
@@ -718,6 +724,14 @@ export function installYtcfgPatcher(ctx) {
           ) {
             arguments[1] = EMPTY_PING_URLS;
             stats.ytcfgFlagsPatched += 1;
+          }
+          if (
+            ctx.onAuthConfigReady &&
+            (arg1 === 'LOGGED_IN' || arg1 === 'USER_SESSION_ID' || arg1 === 'INNERTUBE_CONTEXT')
+          ) {
+            const res = origSet.apply(this, arguments);
+            try { ctx.onAuthConfigReady(); } catch {}
+            return res;
           }
           const top = getTopLevelOverrides();
           if (arg1 in top && arg2 !== top[arg1]) {

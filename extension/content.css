@@ -70,6 +70,10 @@ html[data-ytho-contain="1"] :is(ytd-video-renderer:nth-child(n+6), ytd-grid-vide
   content-visibility: auto;
   contain-intrinsic-block-size: auto 240px;
 }
+html[data-ytho-contain="1"] ytd-browse[page-subtype="subscriptions"] ytd-item-section-renderer:nth-child(n+6) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 240px;
+}
 html[data-ytho-contain="1"] ytd-channel-renderer:nth-child(n+5),
 html[data-ytho-contain="1"] ytd-playlist-renderer:nth-child(n+6) {
   content-visibility: auto;

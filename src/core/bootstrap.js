@@ -121,6 +121,7 @@ export function bootHyperOpt(win = globalThis) {
     onPreconnectOrigin: null,
     onWarmMediaOrigin: null,
     onPlayerAssetsDiscovered: null,
+    onAuthConfigReady: null,
     onWarmPlayerAssets: null,
     onWatchNextParsed: null,
     patchPlaybackPayload: null,
@@ -162,6 +163,8 @@ export function bootHyperOpt(win = globalThis) {
     ctx.onXhrSend = (urlStr, body) => playerShieldHandle.handleXhrSend(urlStr, body);
     installPolymerOptimizer(ctx);
     watchTurboHandle = installWatchTurbo(ctx);
+    ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
+    watchTurboHandle.warmAuth?.();
     ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);
     ctx.isWatchNavActive = () => watchTurboHandle.isWatchNavActive();
     ctx.isShortsNavActive = (videoId) => watchTurboHandle.isShortsNavActive(videoId);
@@ -206,6 +209,7 @@ export function bootHyperOpt(win = globalThis) {
       if (res.trimmedItems > 0) {
         stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
       }
+      pageLoadHandle.preloadSpaThumbs?.(feedObj);
     };
     ctx.onMenuParsed = (menuObj) => pageLoadHandle.trimMenuObject(menuObj);
     pageLoadHandle.onPlayerAssetsDiscovered(

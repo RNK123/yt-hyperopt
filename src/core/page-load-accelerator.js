@@ -560,7 +560,10 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       warmups.warmMedia();
       menuHeights.restore();
     });
-    onSharedEvent(win, 'yt-navigate-start', warmups.resetGrid, { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', () => {
+      warmups.resetGrid();
+      coldPreload.clearSpaPreloads();
+    }, { passive: true });
     onSharedEvent(
       win,
       'yt-page-data-fetched',
@@ -598,6 +601,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     warmPlayerAssetsForIntent: warmups.warmAssetsForIntent,
     onPlayerAssetsDiscovered: warmups.onAssetsDiscovered,
     warmInitialMediaOrigin: warmups.warmMedia,
+    preloadSpaThumbs: coldPreload.preloadSpaThumbs,
     trimMenuObject: menuHeights.trimObj,
     clearMemoryCache,
     updateConfig(changedKeys) {

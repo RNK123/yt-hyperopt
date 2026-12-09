@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { DEFAULT_CONFIG, CURRENT_CONFIG_VERSION, migrateConfig } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
-import { installWatchTurbo } from '../src/core/watch-turbo.js';
+import { installWatchTurbo, extractBrowseTargetFromAnchor } from '../src/core/watch-turbo.js';
+import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
 import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
 
@@ -317,7 +318,8 @@ test('native PrefetchCoordinator dedup + Firefox split-watch zero-copy /next Uin
     },
   });
 
-  // 1. Simulate YouTube's native PrefetchCoordinator speculative /get_watch for vidNative111
+  // 1. Simulate YouTube's native PrefetchCoordinator speculative /get_watch for vidNative111 on Firefox:
+  //    must split into parallel /player + /next (never buffered /get_watch) while deduplicating pointerdown
   const specReq = new Request('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
     method: 'POST',
     body: JSON.stringify({
@@ -327,7 +329,9 @@ test('native PrefetchCoordinator dedup + Firefox split-watch zero-copy /next Uin
     }),
   });
   await env.win.fetch(specReq);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2, 'Firefox speculative PrefetchCoordinator /get_watch splits into /player + /next');
+  assert.ok(calls.some((c) => c.url.includes('/youtubei/v1/player')));
+  assert.ok(calls.some((c) => c.url.includes('/youtubei/v1/next')));
 
   // Pointerdown on vidNative111 must NOT fire a duplicate /player + /next
   const nativeAnchor = {
@@ -349,9 +353,10 @@ test('native PrefetchCoordinator dedup + Firefox split-watch zero-copy /next Uin
     clientY: 100,
   });
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(calls.length, 1, 'Pointerdown must skip duplicate split-watch when native PrefetchCoordinator just fetched the video');
+  assert.equal(calls.length, 2, 'Pointerdown must skip duplicate split-watch when native PrefetchCoordinator just fetched the video');
 
   // 2. Cold split-watch on vidSplit1234 uses zero-copy arrayBuffer() for /next when hasJsonParseHook=true
+  const abBeforeCold = nextArrayBufCalled;
   const coldRes = await env.win.fetch('/youtubei/v1/get_watch?prettyPrint=false', {
     method: 'POST',
     body: JSON.stringify({
@@ -364,7 +369,7 @@ test('native PrefetchCoordinator dedup + Firefox split-watch zero-copy /next Uin
   assert.equal(Array.isArray(parsed), true);
   assert.equal(parsed[0].playerResponse.videoDetails.videoId, 'vidSplit1234');
   assert.ok(parsed[1].watchNextResponse.contents.twoColumnWatchNextResults);
-  assert.equal(nextArrayBufCalled, 1, 'splitWatchFetchNext should use zero-copy arrayBuffer()');
+  assert.equal(nextArrayBufCalled, abBeforeCold + 1, 'splitWatchFetchNext should use zero-copy arrayBuffer()');
   assert.equal(nextTextCalled, 0, 'splitWatchFetchNext must not call res.text() when hasJsonParseHook=true');
 });
 
@@ -679,4 +684,230 @@ test('polymer-optimizer: channel avatars do not consume feedThumbCount or downgr
     assert.equal(img.fetchPriority, 'high', `Video thumb #${i} must keep fetchpriority=high`);
     assert.equal(img.loading, undefined, `Video thumb #${i} must not be lazy`);
   }
+});
+
+test('aborted speculative PrefetchCoordinator clears ytSpecGw and split-watch /player uses zero-copy arrayBuffer with byte-level googlevideo scan', async () => {
+  const calls = [];
+  const preconnects = [];
+  let playerTextCalled = 0;
+  let playerAbCalled = 0;
+  let resolvePlayer;
+  const env = createBaseEnv({
+    href: 'https://www.youtube.com/',
+    loggedIn: false,
+    fetchHandler: (url, init) => {
+      const u = String(url);
+      calls.push({ url: u, signal: init?.signal || null });
+      if (u.includes('/youtubei/v1/player')) {
+        return new Promise((resolve) => {
+          const buildRes = () => {
+            const res = new Response(
+              JSON.stringify({
+                videoDetails: { videoId: 'vidAbort001' },
+                streamingData: {
+                  serverAbrStreamingUrl: 'https://rr4---sn-fast.googlevideo.com/videoplayback?id=1',
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+            const origText = res.text.bind(res);
+            const origAb = res.arrayBuffer.bind(res);
+            res.text = () => { playerTextCalled += 1; return origText(); };
+            res.arrayBuffer = () => { playerAbCalled += 1; return origAb(); };
+            return res;
+          };
+          if (calls.filter((c) => c.url.includes('/player')).length === 1) {
+            resolvePlayer = () => resolve(buildRes());
+          } else {
+            resolve(buildRes());
+          }
+        });
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ contents: { twoColumnWatchNextResults: {} } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    },
+  });
+  env.ctx.onPreconnectOrigin = (o) => preconnects.push(o);
+
+  // 1. Speculative PrefetchCoordinator request gets aborted before completion -> must clear ytSpecGw
+  const ac = new AbortController();
+  const specReq = new Request('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
+    method: 'POST',
+    signal: ac.signal,
+    body: JSON.stringify({
+      context: { client: { clientName: 'WEB' } },
+      playerRequest: { videoId: 'vidAbort001' },
+      watchNextRequest: { videoId: 'vidAbort001' },
+    }),
+  });
+  const specPromise = env.win.fetch(specReq).catch(() => null);
+  await new Promise((r) => setTimeout(r, 10));
+  ac.abort();
+  resolvePlayer?.();
+  await specPromise;
+
+  const callsBeforeClick = calls.length;
+  // 2. Subsequent pointerdown on vidAbort001 must NOT be blocked by aborted ytSpecGw, and must use zero-copy /player arrayBuffer + emit googlevideo origin
+  const anchor = {
+    href: 'https://www.youtube.com/watch?v=vidAbort001',
+    tagName: 'A',
+    target: '',
+    hasAttribute: () => false,
+    getAttribute: (k) => (k === 'href' ? '/watch?v=vidAbort001' : null),
+    closest: (sel) => (sel.includes('a[href]') ? anchor : null),
+  };
+  env.emitDoc('pointerdown', {
+    target: anchor,
+    button: 0,
+    isTrusted: true,
+    pointerType: 'mouse',
+    clientX: 40,
+    clientY: 40,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(calls.length > callsBeforeClick, 'Aborted speculative hover must not poison urgent pointerdown split-watch');
+  assert.ok(playerAbCalled >= 1, 'Split-watch /player must use zero-copy arrayBuffer()');
+  assert.equal(playerTextCalled, 0, 'Split-watch /player must not decode full text() when arrayBuffer() is available');
+  assert.ok(preconnects.includes('https://rr4---sn-fast.googlevideo.com'), 'Byte-level scanner must emit googlevideo origin');
+});
+
+test('preloadSpaThumbs preloads top 4 Subscriptions List/Grid thumbnails and cleans up on yt-navigate-start', () => {
+  const headChildren = [];
+  const winListeners = new Map();
+  const doc = {
+    readyState: 'complete',
+    head: {
+      appendChild(el) {
+        el.remove = () => {
+          const idx = headChildren.indexOf(el);
+          if (idx !== -1) headChildren.splice(idx, 1);
+        };
+        headChildren.push(el);
+        return el;
+      },
+    },
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), setAttribute(k, v) { this[k] = v; } }),
+    addEventListener() {},
+  };
+  const win = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/' },
+    devicePixelRatio: 1,
+    navigator: { connection: { saveData: false } },
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, new Set());
+      winListeners.get(t).add(fn);
+    },
+  };
+  const acc = installPageLoadAccelerator(
+    {
+      win,
+      doc,
+      config: { ...DEFAULT_CONFIG },
+      stats: createStats(),
+      natives: { setTimeout, clearTimeout, fetch: async () => ({}) },
+      useUnifiedFetch: true,
+      useUnifiedPointer: true,
+    },
+    () => null
+  );
+
+  const mkThumb = (id) => ({
+    videoRenderer: {
+      thumbnail: {
+        thumbnails: [
+          { url: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`, width: 360 },
+          { url: `https://i.ytimg.com/vi/${id}/hq720.jpg`, width: 720 },
+        ],
+      },
+    },
+  });
+  // Subscriptions List view structure: sectionListRenderer -> itemSectionRenderer -> shelfRenderer -> expandedShelfContentsRenderer
+  const subsListData = {
+    contents: {
+      twoColumnBrowseResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              selected: true,
+              content: {
+                sectionListRenderer: {
+                  contents: [
+                    {
+                      itemSectionRenderer: {
+                        contents: [
+                          {
+                            shelfRenderer: {
+                              content: {
+                                expandedShelfContentsRenderer: {
+                                  items: [mkThumb('s1'), mkThumb('s2'), mkThumb('s3'), mkThumb('s4'), mkThumb('s5')],
+                                },
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+
+  const count = acc.preloadSpaThumbs(subsListData);
+  assert.equal(count, 4);
+  const preloads = headChildren.filter((el) => el.rel === 'preload' && el.as === 'image');
+  assert.equal(preloads.length, 4);
+  assert.ok(preloads.every((el) => el.fetchPriority === 'high' && el.href.includes('hq720.jpg')));
+
+  for (const fn of winListeners.get('yt-navigate-start') || []) fn();
+  assert.equal(headChildren.filter((el) => el.rel === 'preload').length, 0, 'SPA preload links must be removed on yt-navigate-start');
+});
+
+test('extractBrowseTargetFromAnchor extracts /@handle channel browseId from ytd-channel-name runs and __data guide host', () => {
+  const chanHost = {
+    data: {
+      channelName: {
+        runs: [
+          {
+            navigationEndpoint: {
+              browseEndpoint: { browseId: 'UCAuUUnT6oDeKwE6v1NGQxug', canonicalBaseUrl: '/@TED' },
+            },
+          },
+        ],
+      },
+    },
+  };
+  const chanAnchor = {
+    href: 'https://www.youtube.com/@TED',
+    closest: (sel) => (sel.includes('ytd-channel-name') ? chanHost : null),
+  };
+  assert.deepEqual(extractBrowseTargetFromAnchor(chanAnchor, 'https://www.youtube.com'), {
+    browseId: 'UCAuUUnT6oDeKwE6v1NGQxug',
+  });
+
+  const guideHost = {
+    __data: {
+      data: {
+        navigationEndpoint: {
+          browseEndpoint: { browseId: 'FEsubscriptions', params: 'MAE%3D' },
+        },
+      },
+    },
+  };
+  const guideAnchor = {
+    href: 'https://www.youtube.com/feed/subscriptions',
+    closest: (sel) => (sel.includes('ytd-guide-entry-renderer') ? guideHost : null),
+  };
+  assert.deepEqual(extractBrowseTargetFromAnchor(guideAnchor, 'https://www.youtube.com'), {
+    browseId: 'FEsubscriptions',
+    params: 'MAE%3D',
+  });
 });

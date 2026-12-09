@@ -3,7 +3,7 @@ import {
   trimGetWatchPayload,
   trimWatchNextPayload,
 } from '../payload-trimmer.js';
-import { NATIVE_JSON_PARSE, extractCurrentVideoId, getYtcfgValue, isObj, isStr, setBounded } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, setBounded } from '../dom-helpers.js';
 import {
   MAX_GET_WATCH_CACHE_BYTES,
   MAX_GET_WATCH_SCAN_BYTES,
@@ -752,12 +752,27 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
           stats.browsePrefetched += 1;
           return { rawRes: res };
         }
-        const rawText = await res.text();
-        if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
-          return null;
+        let rec;
+        if (ctx.hasJsonParseHook && isFn(res.arrayBuffer)) {
+          const buf = await res.arrayBuffer();
+          if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
+            return null;
+          }
+          rec = {
+            bytes: new Uint8Array(buf),
+            status: res.status,
+            statusText: res.statusText || 'OK',
+            contentType: res.headers?.get?.('Content-Type') || 'application/json',
+            expiresAt: Date.now() + effectiveTtl,
+          };
+        } else {
+          const rawText = await res.text();
+          if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
+            return null;
+          }
+          const bodyText = ctx.hasJsonParseHook ? rawText : trimBrowseOrSearchAndCount(rawText);
+          rec = makeTextRecord(res, bodyText, effectiveTtl);
         }
-        const bodyText = ctx.hasJsonParseHook ? rawText : trimBrowseOrSearchAndCount(rawText);
-        const rec = makeTextRecord(res, bodyText, effectiveTtl);
         if (!entry.claimed) {
           setBounded(rt.brC, key, rec, 3);
           if (key === 'FEwhat_to_watch') {

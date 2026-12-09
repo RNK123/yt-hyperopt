@@ -138,14 +138,10 @@ export function installWatchTurbo(ctx) {
 
   function captureContext(parsed) {
     const c = parsed?.context;
-    if (!isObj(c) || Array.isArray(c) || c.client?.clientScreen === 'CHANNEL') {
-      return;
+    if (isObj(c) && !Array.isArray(c) && c.client?.clientScreen !== 'CHANNEL') {
+      const graft = c.client?.mainAppWebInfo?.graftUrl;
+      if (!(isStr(graft) && graft.includes('/shorts/') && captured.context)) captured.context = c;
     }
-    const graft = c.client?.mainAppWebInfo?.graftUrl;
-    if (isStr(graft) && graft.includes('/shorts/') && captured.context) {
-      return;
-    }
-    captured.context = c;
   }
 
   // When YouTube streams /get_watch, it never calls /next on click, so prefetching /next is pure waste.
@@ -883,13 +879,11 @@ export function installWatchTurbo(ctx) {
     );
   }
 
-  return {
-    handleFetch,
-    captureFromFetch,
-    captureHeaders,
-    isWatchNavActive,
-    isShortsNavActive,
-    updateConfig,
-    pruneExpiredCaches,
-  };
+  function warmAuth() {
+    if (!config.enabled || captured.hasAuth || !isLoggedIn()) return;
+    if (getYtcfgValue(win, 'USER_SESSION_ID') !== undefined || getYtcfgValue(win, 'INNERTUBE_CONTEXT') !== undefined) {
+      refreshSapisidAuth();
+    }
+  }
+  return { handleFetch, captureFromFetch, captureHeaders, warmAuth, isWatchNavActive, isShortsNavActive, updateConfig, pruneExpiredCaches };
 }

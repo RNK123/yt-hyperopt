@@ -469,12 +469,18 @@ export function extractBrowseTargetFromAnchor(anchor, origin = 'https://www.yout
 
   if (isFn(anchor.closest)) {
     const guideHost = anchor.closest('ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer');
-    const guideNav = guideHost?.data?.navigationEndpoint;
+    const guideNav = guideHost?.data?.navigationEndpoint || guideHost?.__data?.data?.navigationEndpoint;
     const guideTarget = acceptEp(guideNav?.browseEndpoint, false, guideNav);
     if (guideTarget) return guideTarget;
 
     const chanHost = anchor.closest('ytd-video-owner-renderer, ytd-channel-name, ytd-channel-renderer');
-    const chanNav = chanHost?.data?.navigationEndpoint;
+    const chanData = chanHost?.data || chanHost?.__data?.data || null;
+    const chanNav =
+      chanData?.navigationEndpoint ||
+      chanData?.channelName?.runs?.[0]?.navigationEndpoint ||
+      chanData?.title?.runs?.[0]?.navigationEndpoint ||
+      anchor.__dataHost?.data?.navigationEndpoint ||
+      null;
     const chanTarget = acceptEp(chanNav?.browseEndpoint, true, chanNav);
     if (chanTarget) return chanTarget;
   }
