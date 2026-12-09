@@ -129,6 +129,9 @@ export function installTimerScheduler(ctx) {
   }
 
   win.clearTimeout = function hyperClearTimeout(id) {
+    if (typeof id === 'number' && id < SYNTH_BASE) {
+      return nativeClearTimeout.call(win, id);
+    }
     return clearAnySynth(id, nativeClearTimeout);
   };
 
@@ -306,6 +309,9 @@ export function installTimerScheduler(ctx) {
   };
 
   win.clearInterval = function hyperClearInterval(id) {
+    if (typeof id === 'number' && id < SYNTH_BASE) {
+      return nativeClearInterval.call(win, id);
+    }
     return clearAnySynth(id, nativeClearInterval);
   };
 

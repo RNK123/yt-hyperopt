@@ -116,6 +116,14 @@ test('memory-reclaimer sets data-ytho-notrans for 0s seek scrubber CSS and pause
       disconnect() {}
     },
   };
+  let hiddenOffloadQueries = 0;
+  const mockHiddenPage = {
+    tagName: 'YTD-BROWSE',
+    querySelectorAll(sel) {
+      if (sel === 'img[src]' || sel.includes('ytd-thumbnail')) hiddenOffloadQueries += 1;
+      return [];
+    },
+  };
   const doc = {
     readyState: 'loading',
     hidden: false,
@@ -126,7 +134,8 @@ test('memory-reclaimer sets data-ytho-notrans for 0s seek scrubber CSS and pause
       docListeners.get(type).push(fn);
     },
     querySelectorAll(sel) {
-      if (sel.includes('ytd-thumbnail')) imgQueries += 1;
+      if (sel === 'ytd-page-manager > [hidden]') return doc.hidden ? [mockHiddenPage] : [];
+      if (sel === 'img[src]' || sel.includes('ytd-thumbnail')) imgQueries += 1;
       return [];
     },
   };
@@ -151,10 +160,11 @@ test('memory-reclaimer sets data-ytho-notrans for 0s seek scrubber CSS and pause
   handle.purgeNow();
   assert.equal(imgQueries, 1);
 
-  // Backgrounding the tab triggers an immediate memory reclaim pass
+  // Backgrounding the tab triggers hidden-page reclaim without re-scanning/restoring visible pages
   doc.hidden = true;
   for (const fn of docListeners.get('visibilitychange') || []) fn();
-  assert.equal(imgQueries, 2);
+  assert.equal(hiddenOffloadQueries, 1);
+  assert.equal(imgQueries, 1);
 });
 
 test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.css and pauses reclaim on fullscreenchange', () => {
@@ -181,7 +191,7 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
       docListeners.get(type).push(fn);
     },
     querySelectorAll(sel) {
-      if (sel.includes('ytd-thumbnail')) imgQueries += 1;
+      if (sel === 'img[src]' || sel.includes('ytd-thumbnail')) imgQueries += 1;
       return [];
     },
   };
@@ -207,7 +217,7 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #below'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] yt-thumbnail-view-model img'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] yt-core-image'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+7)'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+5)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-channel-renderer:nth-child(n+5)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-item-section-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noambient="1"] #shorts-cinematic-container'));

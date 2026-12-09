@@ -217,23 +217,16 @@ function estimateAccountMenuHeight(mpm) {
   return Math.max(200, Math.min(900, Math.round(height)));
 }
 
-export function trimAccountMenuPayload(rawJsonText, config) {
-  if (
-    !config ||
-    !config.enabled ||
-    !config.cleanMenus ||
-    !rawJsonText ||
-    !isStr(rawJsonText) ||
-    !rawJsonText.includes('multiPageMenuRenderer')
-  ) {
-    return { text: rawJsonText, trimmedItems: 0, menuStyle: null, estimatedHeight: null };
+export function trimAccountMenuObject(data, config) {
+  if (!config || !config.enabled || !config.cleanMenus || !isObj(data)) {
+    return { trimmedItems: 0, uiTrimmed: 0, menuStyle: null, estimatedHeight: null };
+  }
+  const actions = Array.isArray(data.actions) ? data.actions : null;
+  if (!actions) {
+    return { trimmedItems: 0, uiTrimmed: 0, menuStyle: null, estimatedHeight: null };
   }
 
-  const data = parseJsonSafe(rawJsonText);
-  const actions = Array.isArray(data?.actions) ? data.actions : null;
-  if (!actions) return { text: rawJsonText, trimmedItems: 0, menuStyle: null, estimatedHeight: null };
-
-  let trimmedItems = 0;
+  let uiTrimmed = 0;
   let menuStyle = null;
   let estimatedHeight = null;
   for (let i = 0; i < actions.length; i++) {
@@ -252,7 +245,7 @@ export function trimAccountMenuPayload(rawJsonText, config) {
       const items = mpmSec.items;
       const kept = filterLazy(items, (it) => !isHiddenAccountMenuItem(it));
       if (kept !== items) {
-        trimmedItems += items.length - kept.length;
+        uiTrimmed += items.length - kept.length;
         if (kept.length === 0) {
           if (!nextSections) nextSections = mpm.sections.slice(0, s);
           continue;
@@ -276,13 +269,34 @@ export function trimAccountMenuPayload(rawJsonText, config) {
     }
   }
 
-  if (stripServiceTrackingParams(data)) trimmedItems += 1;
+  const stpTrimmed = stripServiceTrackingParams(data, config);
+  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed, menuStyle, estimatedHeight };
+}
 
-  if (trimmedItems === 0) {
-    return { text: rawJsonText, trimmedItems: 0, menuStyle, estimatedHeight };
+export function trimAccountMenuPayload(rawJsonText, config) {
+  if (
+    !config ||
+    !config.enabled ||
+    !config.cleanMenus ||
+    !rawJsonText ||
+    !isStr(rawJsonText) ||
+    !rawJsonText.includes('multiPageMenuRenderer')
+  ) {
+    return { text: rawJsonText, trimmedItems: 0, menuStyle: null, estimatedHeight: null };
   }
 
-  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems, menuStyle, estimatedHeight };
+  const data = parseJsonSafe(rawJsonText);
+  const res = trimAccountMenuObject(data, config);
+  if (res.uiTrimmed === 0) {
+    return { text: rawJsonText, trimmedItems: 0, menuStyle: res.menuStyle, estimatedHeight: res.estimatedHeight };
+  }
+
+  return {
+    text: NATIVE_JSON_STRINGIFY(data),
+    trimmedItems: res.trimmedItems,
+    menuStyle: res.menuStyle,
+    estimatedHeight: res.estimatedHeight,
+  };
 }
 
 function hasGuideFormattedTitle(sec) {
@@ -368,6 +382,43 @@ function isReportHistoryEntry(entry) {
   return hasReportHistoryUrl(nav);
 }
 
+export function trimGuideObject(data, config) {
+  if (!config || !config.enabled || !config.cleanMenus || !Array.isArray(data?.items)) {
+    return { trimmedItems: 0, uiTrimmed: 0 };
+  }
+
+  let uiTrimmed = 0;
+  let nextItems = null;
+  for (let i = 0; i < data.items.length; i++) {
+    const item = data.items[i];
+    const sec = item?.guideSectionRenderer;
+    if (!sec || !Array.isArray(sec.items)) {
+      if (nextItems) nextItems.push(item);
+      continue;
+    }
+    if (isHiddenGuideSection(sec)) {
+      uiTrimmed += sec.items.length;
+      if (!nextItems) nextItems = data.items.slice(0, i);
+      continue;
+    }
+    const items = sec.items;
+    const kept = filterLazy(items, (entry) => !(entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer)));
+    if (kept !== items) {
+      uiTrimmed += items.length - kept.length;
+      if (kept.length === 0) {
+        if (!nextItems) nextItems = data.items.slice(0, i);
+        continue;
+      }
+      sec.items = kept;
+    }
+    if (nextItems) nextItems.push(item);
+  }
+
+  if (nextItems) data.items = nextItems;
+  const stpTrimmed = stripServiceTrackingParams(data, config);
+  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed };
+}
+
 export function trimGuidePayload(rawJsonText, config) {
   if (
     !config ||
@@ -381,43 +432,10 @@ export function trimGuidePayload(rawJsonText, config) {
   }
 
   const data = parseJsonSafe(rawJsonText);
-  if (!Array.isArray(data?.items)) {
+  const res = trimGuideObject(data, config);
+  if (res.uiTrimmed === 0) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
 
-  let trimmedItems = 0;
-  let nextItems = null;
-  for (let i = 0; i < data.items.length; i++) {
-    const item = data.items[i];
-    const sec = item?.guideSectionRenderer;
-    if (!sec || !Array.isArray(sec.items)) {
-      if (nextItems) nextItems.push(item);
-      continue;
-    }
-    if (isHiddenGuideSection(sec)) {
-      trimmedItems += sec.items.length;
-      if (!nextItems) nextItems = data.items.slice(0, i);
-      continue;
-    }
-    const items = sec.items;
-    const kept = filterLazy(items, (entry) => !(entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer)));
-    if (kept !== items) {
-      trimmedItems += items.length - kept.length;
-      if (kept.length === 0) {
-        if (!nextItems) nextItems = data.items.slice(0, i);
-        continue;
-      }
-      sec.items = kept;
-    }
-    if (nextItems) nextItems.push(item);
-  }
-
-  if (stripServiceTrackingParams(data)) trimmedItems += 1;
-
-  if (trimmedItems === 0) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  if (nextItems) data.items = nextItems;
-  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems };
+  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems: res.trimmedItems };
 }

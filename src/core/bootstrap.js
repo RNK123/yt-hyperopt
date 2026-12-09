@@ -16,7 +16,7 @@ import { installSponsorBlock } from './sponsorblock.js';
 import { installFlashbangDefender } from './flashbang-defender.js';
 import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
-import { stripAdsFromFeedData, stripServiceTrackingParams, trimWatchNextObject } from './payload-trimmer.js';
+import { stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
 
 const YTCFG_KEYS = new Set([
   'enabled',
@@ -131,7 +131,10 @@ export function bootHyperOpt(win = globalThis) {
     isShortsNavActive: null,
     recordDiagEvent: null,
     hasJsonParseHook: false,
+    trimmedFeedObjs: new WeakSet(),
     onFeedParsed: null,
+    onMenuParsed: null,
+    getCachedDomCount: null,
   };
 
   const timerHandle = installTimerScheduler(ctx);
@@ -200,12 +203,11 @@ export function bootHyperOpt(win = globalThis) {
     };
     ctx.onFeedParsed = (feedObj) => {
       const res = stripAdsFromFeedData(feedObj, config);
-      const stp = stripServiceTrackingParams(feedObj) ? 1 : 0;
-      const total = (res.trimmedItems || 0) + stp;
-      if (total > 0) {
-        stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + total;
+      if (res.trimmedItems > 0) {
+        stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
       }
     };
+    ctx.onMenuParsed = (menuObj) => pageLoadHandle.trimMenuObject(menuObj);
     pageLoadHandle.onPlayerAssetsDiscovered(
       win.ytcfg?.get?.('PLAYER_JS_URL') || null,
       win.ytcfg?.get?.('PLAYER_CSS_URL') || null

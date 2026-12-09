@@ -27,6 +27,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   let seqNavToken = 0;
   let pendingSeqDelivery = null;
   let seqDeliverTimer = null;
+  let poTokenProbeMisses = 0;
 
   function markShortId(videoId) {
     if (isStr(videoId) && videoId) addBoundedSet(rt.shIds, videoId, SHORTS_MAX_TRACKED_IDS);
@@ -458,15 +459,19 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       });
     }
 
+    const needPoTokenProbe = !rt.getPoToken?.() && (onShortsRoute || poTokenProbeMisses < 2);
     if (
-      (!rt.getPoToken?.() || (onShortsRoute && !rt.cap.shortsDefaultPlayerParams)) &&
+      (needPoTokenProbe || (onShortsRoute && !rt.cap.shortsDefaultPlayerParams)) &&
       canInspectOpaqueBody(input, init)
     ) {
       readRequestBodyJson(win, rt.dec, input, init)
         .then((parsed) => {
           if (parsed) processParsedPlayer(parsed);
+          if (!rt.getPoToken?.() && !onShortsRoute) poTokenProbeMisses += 1;
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!onShortsRoute) poTokenProbeMisses += 1;
+        });
     }
 
     return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), null, reqSignal, onShortsRoute);

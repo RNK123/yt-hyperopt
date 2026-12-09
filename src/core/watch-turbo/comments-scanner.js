@@ -304,7 +304,7 @@ export function createCommentsAndScanner(ctx, rt) {
     let comTail = '';
     let totalBytes = 0;
 
-    const originsComplete = () => !onOrigin || gvOrigins.size >= 2 || (gvOrigins.size >= 1 && totalBytes > 262_144);
+    const originsComplete = () => !onOrigin || gvOrigins.size >= 2 || (gvOrigins.size >= 1 && totalBytes > 65_536);
     const allComplete = () =>
       !decoder ||
       totalBytes >= maxScanBytes ||
@@ -394,7 +394,8 @@ export function createCommentsAndScanner(ctx, rt) {
     const canComment = () =>
       rt.cGen === startComGen && canPrefetchCommentsForNav(targetVideoId);
     const wantComments = !startupLoading && canComment();
-    if (!ctx.onPreconnectOrigin && !wantComments) return;
+    const wantPreconnect = Boolean(config.cdnPreconnect && ctx.onPreconnectOrigin);
+    if (!wantPreconnect && !wantComments) return;
     if (
       res.body &&
       isFn(res.body.getReader) &&
@@ -410,9 +411,13 @@ export function createCommentsAndScanner(ctx, rt) {
     }
     if (cloned?.body && isFn(cloned.body.getReader)) {
       const reader = cloned.body.getReader();
-      const maxScan = startupLoading ? STARTUP_CLONE_SCAN_BYTES : MAX_GET_WATCH_SCAN_BYTES;
+      const maxScan = !wantComments
+        ? 131_072
+        : startupLoading
+          ? STARTUP_CLONE_SCAN_BYTES
+          : MAX_GET_WATCH_SCAN_BYTES;
       const scanner = createGetWatchScanner(
-        ctx.onPreconnectOrigin
+        wantPreconnect
           ? (origin) => {
               if (config.enabled && rt.wGen === startWatchGen) ctx.onPreconnectOrigin?.(origin);
             }

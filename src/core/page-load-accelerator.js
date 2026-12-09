@@ -214,9 +214,11 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     coldPreload.stop();
     fonts.stop();
   };
-  coldPreload.initHead((node) => {
-    if (config.enabled && config.instantWatchPaint) fonts.inspectNode(node);
-  });
+  if (config.enabled && config.instantWatchPaint) {
+    coldPreload.initHead((node) => {
+      if (config.enabled && config.instantWatchPaint) fonts.inspectNode(node);
+    });
+  }
 
   const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs);
 
@@ -398,6 +400,26 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
         const contentType = res.headers?.get?.('Content-Type') || 'application/json';
         if (
           shouldTrimMenu &&
+          !canCache &&
+          ctx.hasJsonParseHook &&
+          isFn(res.json) &&
+          isJsonContentType(contentType)
+        ) {
+          const origJson = res.json.bind(res);
+          try {
+            res.json = function hyperTrimmedMenuJson() {
+              return origJson().then((obj) => {
+                if (isObj(obj)) menuHeights.trimObj(obj, policy.key, true);
+                return obj;
+              });
+            };
+            return res;
+          } catch {
+            // Fall through to text rewrite if Response.json is non-writable
+          }
+        }
+        if (
+          shouldTrimMenu &&
           isFn(res.text) &&
           isFn(win.Response) &&
           isJsonContentType(contentType)
@@ -576,6 +598,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     warmPlayerAssetsForIntent: warmups.warmAssetsForIntent,
     onPlayerAssetsDiscovered: warmups.onAssetsDiscovered,
     warmInitialMediaOrigin: warmups.warmMedia,
+    trimMenuObject: menuHeights.trimObj,
     clearMemoryCache,
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {

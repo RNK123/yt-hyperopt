@@ -142,6 +142,9 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     win.location.replace(url.href);
   }
 
+  ctx.getCachedDomCount = () =>
+    cachedDomAt > 0 && Date.now() - cachedDomAt < 45_000 ? cachedDomCount : null;
+
   return {
     hardReloadPreservingTime,
     isResetArmed() {

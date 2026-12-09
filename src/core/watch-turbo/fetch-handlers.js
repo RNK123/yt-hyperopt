@@ -423,13 +423,12 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
         return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
       });
     }
-    const histHit = hist.lookup(histKey);
-    if (histHit) {
-      stats.browseHits += 1;
-      if (!histHit.isPopstate) {
-        hist.reval(histKey, input, init, baseFetch, thisArg);
+    if (Date.now() < rt.popUntil) {
+      const histHit = hist.lookup(histKey);
+      if (histHit) {
+        stats.browseHits += 1;
+        return Promise.resolve(histHit.response);
       }
-      return Promise.resolve(histHit.response);
     }
     return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
   }
@@ -476,7 +475,8 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     if (hasEmptyBody(input, init)) {
       return baseFetch.apply(thisArg, args);
     }
-    if ((rt.brC.size > 0 || rt.brF.size > 0 || rt.hiC.size > 0 || rt.homeRec || rt.navB) && canInspectOpaqueBody(input, init)) {
+    const canUseHist = rt.hiC.size > 0 && Date.now() < rt.popUntil;
+    if ((rt.brC.size > 0 || rt.brF.size > 0 || canUseHist || rt.homeRec || rt.navB) && canInspectOpaqueBody(input, init)) {
       const freshNavB = rt.navB && Date.now() - rt.navB.ts < 1500 ? rt.navB : null;
       if (
         freshNavB &&
@@ -484,7 +484,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
         (getFreshCache(rt.brC, freshNavB.key) ||
           rt.brF.has(freshNavB.key) ||
           (freshNavB.key === 'FEwhat_to_watch' && hasFreshHomeRec(rt.authKey())) ||
-          getFreshCache(rt.hiC, `browse:${freshNavB.key}::${rt.authKey()}`))
+          (canUseHist && getFreshCache(rt.hiC, `browse:${freshNavB.key}::${rt.authKey()}`)))
       ) {
         rt.navB = null;
         return serveOrLookupBrowse(freshNavB.key, input, init, baseFetch, thisArg, args);

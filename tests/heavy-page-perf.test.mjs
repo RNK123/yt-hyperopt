@@ -9,7 +9,11 @@ import { createStats } from '../src/core/stats.js';
 import {
   trimBrowseOrSearchPayload,
   trimWatchNextPayload,
+  trimAccountMenuPayload,
+  trimGuidePayload,
 } from '../src/core/payload-trimmer.js';
+import { isEditableTarget } from '../src/core/dom-helpers.js';
+import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { classifyTelemetryUrl } from '../src/core/telemetry-silencer.js';
 import { installYtcfgPatcher } from '../src/core/ytcfg-patcher.js';
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
@@ -438,4 +442,156 @@ test('Shorts comments containment & #shorts-player video preservation regression
   });
   reclaimer.purgeNow();
   assert.equal(shortsVideoCleared, false, '#shorts-player video must remain intact in hidden SPA pages');
+});
+
+test('real-perf: clean payloads skip JSON.stringify, mobile singleColumnWatchNextResults trims ads, and isEditableTarget avoids closest()', () => {
+  const cleanBrowse = JSON.stringify({
+    responseContext: { serviceTrackingParams: [{ service: 'CSI', params: [] }] },
+    contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { content: { richGridRenderer: { contents: [{ richItemRenderer: { content: { videoRenderer: { videoId: 'v1' } } } }] } } } }] } },
+  });
+  const browseOut = trimBrowseOrSearchPayload(cleanBrowse, DEFAULT_CONFIG);
+  assert.equal(browseOut.text, cleanBrowse, 'Clean /browse must skip JSON.stringify');
+  assert.equal(browseOut.trimmedItems, 0);
+
+  const cleanGuide = JSON.stringify({
+    responseContext: { serviceTrackingParams: [{ service: 'CSI', params: [] }] },
+    items: [{ guideSectionRenderer: { items: [{ guideEntryRenderer: { icon: { iconType: 'HOME' } } }] } }],
+  });
+  assert.equal(trimGuidePayload(cleanGuide, DEFAULT_CONFIG).text, cleanGuide, 'Clean /guide must skip JSON.stringify');
+
+  const cleanAccount = JSON.stringify({
+    responseContext: { serviceTrackingParams: [{ service: 'CSI', params: [] }] },
+    actions: [{ openPopupAction: { popup: { multiPageMenuRenderer: { sections: [{ multiPageMenuSectionRenderer: { items: [{ compactLinkRenderer: { icon: { iconType: 'SETTINGS' } } }] } }] } } } }],
+  });
+  assert.equal(trimAccountMenuPayload(cleanAccount, DEFAULT_CONFIG).text, cleanAccount, 'Clean /account_menu must skip JSON.stringify');
+
+  // Mobile singleColumnWatchNextResults trimming
+  const mobileWatch = JSON.stringify({
+    contents: {
+      singleColumnWatchNextResults: {
+        results: {
+          results: {
+            contents: [{ videoPrimaryInfoRenderer: {} }, { merchandiseShelfRenderer: {} }, { ticketShelfRenderer: {} }],
+          },
+        },
+      },
+    },
+  });
+  const mobileRes = trimWatchNextPayload(mobileWatch, DEFAULT_CONFIG);
+  assert.equal(mobileRes.trimmedItems, 2);
+  assert.equal(JSON.parse(mobileRes.text).contents.singleColumnWatchNextResults.results.results.contents.length, 1);
+
+  // O(1) isEditableTarget skips closest() whenever isContentEditable boolean is present
+  let closestCalled = 0;
+  const target = { tagName: 'SPAN', isContentEditable: false, closest() { closestCalled += 1; return null; } };
+  assert.equal(isEditableTarget(target), false);
+  assert.equal(closestCalled, 0, 'isEditableTarget must use O(1) isContentEditable without DOM ancestor walk');
+  assert.equal(isEditableTarget({ tagName: 'DIV', isContentEditable: true, closest() { closestCalled += 1; return null; } }), true);
+  assert.equal(closestCalled, 0);
+});
+
+test('real-perf: memory-reclaimer prunes hidden ytd-watch-flexy comments and sidebar while preserving continuation', () => {
+  const commentNodes = Array.from({ length: 30 }, (_, i) => ({
+    tagName: 'YTD-COMMENT-THREAD-RENDERER',
+    id: i,
+    removed: false,
+    remove() { this.removed = true; },
+  }));
+  const contNode = { tagName: 'YTD-CONTINUATION-ITEM-RENDERER', removed: false, remove() { this.removed = true; } };
+  const commentsContainer = { children: [...commentNodes, contNode] };
+
+  const sidebarNodes = Array.from({ length: 24 }, (_, i) => ({
+    tagName: 'YTD-COMPACT-VIDEO-RENDERER',
+    id: i,
+    removed: false,
+    remove() { this.removed = true; },
+  }));
+  const sidebarCont = { tagName: 'YTD-CONTINUATION-ITEM-RENDERER', removed: false, remove() { this.removed = true; } };
+  const sidebarContainer = { children: [...sidebarNodes, sidebarCont] };
+
+  const hiddenWatch = {
+    tagName: 'YTD-WATCH-FLEXY',
+    querySelectorAll: () => [],
+    querySelector(sel) {
+      if (sel === 'ytd-comments #contents') return commentsContainer;
+      if (sel === '#secondary ytd-watch-next-secondary-results-renderer') {
+        return { querySelector: (s) => (s === '#items' ? sidebarContainer : null) };
+      }
+      return null;
+    },
+  };
+
+  const reclaimer = installMemoryReclaimer({
+    win: {
+      location: { pathname: '/' },
+      IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+      addEventListener() {},
+    },
+    doc: {
+      readyState: 'complete',
+      hidden: false,
+      documentElement: { setAttribute() {}, removeAttribute() {} },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelectorAll: (sel) => (sel === 'ytd-page-manager > [hidden]' ? [hiddenWatch] : []),
+      getElementById: () => null,
+    },
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: { setTimeout: () => 1, clearTimeout() {} },
+  });
+
+  reclaimer.purgeNow();
+  assert.equal(commentNodes.filter((n) => !n.removed).length, 10, 'Top 10 hidden comments preserved');
+  assert.equal(commentNodes.filter((n) => n.removed).length, 20, '20 excess hidden comments pruned');
+  assert.equal(contNode.removed, false, 'Comments continuation renderer preserved');
+  assert.equal(sidebarNodes.filter((n) => !n.removed).length, 12, 'Top 12 hidden sidebar items preserved');
+  assert.equal(sidebarNodes.filter((n) => n.removed).length, 12, '12 excess hidden sidebar items pruned');
+  assert.equal(sidebarCont.removed, false, 'Sidebar continuation renderer preserved');
+});
+
+test('real-perf: handleBrowseFetch skips Request.clone() on infinite-scroll continuations when not popstate', async () => {
+  const win = {
+    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
+    ytcfg: { data_: { LOGGED_IN: true, SESSION_INDEX: '0' }, d() { return this.data_; } },
+    Response: globalThis.Response,
+    Request: globalThis.Request,
+    TextDecoder: globalThis.TextDecoder,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const doc = { hidden: false, addEventListener() {}, removeEventListener() {} };
+  const baseFetch = async () =>
+    new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  const handle = installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: { setTimeout, clearTimeout, fetch: baseFetch },
+    useUnifiedFetch: true,
+    useUnifiedPointer: true,
+  });
+
+  // Prime historyCache with an initial browse
+  const initBody = JSON.stringify({ browseId: 'FEwhat_to_watch' });
+  await handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: initBody }, '/youtubei/v1/browse', baseFetch, win, [
+    '/youtubei/v1/browse',
+    { method: 'POST', body: initBody },
+  ]);
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Opaque Request continuation must NOT clone request body
+  let clones = 0;
+  const req = new Request('https://www.youtube.com/youtubei/v1/browse', {
+    method: 'POST',
+    body: JSON.stringify({ continuation: '4qmFsgKIAhI...' }),
+  });
+  const origClone = req.clone.bind(req);
+  req.clone = () => {
+    clones += 1;
+    return origClone();
+  };
+  await handle.handleFetch(req, undefined, req.url, baseFetch, win, [req]);
+  assert.equal(clones, 0, 'Infinite-scroll /browse continuation must not clone Request body when not in popstate');
 });

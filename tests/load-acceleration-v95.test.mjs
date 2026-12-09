@@ -257,7 +257,7 @@ test('memory-reclaimer sets decoding=async on incomplete newly-observed thumbnai
     hidden: false,
     head: { appendChild(el) { el.parentNode = this; } },
     createElement: () => ({ id: '', textContent: '', parentNode: null }),
-    querySelectorAll: (sel) => (sel.includes('ytd-thumbnail') ? [imgPending, imgDone, imgSync] : []),
+    querySelectorAll: (sel) => (sel === 'img[src]' || sel.includes('ytd-thumbnail') ? [imgPending, imgDone, imgSync] : []),
     querySelector: () => null,
     addEventListener() {},
   };

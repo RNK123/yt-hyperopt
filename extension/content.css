@@ -19,7 +19,6 @@ html[data-ytho-fb="1"] .ytdShortsCarouselThumbnail,
 html[data-ytho-fb="1"] #shorts-player .ytp-cued-thumbnail-overlay-image,
 html[data-ytho-fb="1"] .html5-video-player .ytp-cued-thumbnail-overlay-image,
 html[data-ytho-fb="1"] #movie_player .ytp-cued-thumbnail-overlay-image {
-  filter: brightness(var(--ytho-fb-bright, 0.55)) contrast(var(--ytho-fb-contrast, 1)) !important;
   filter: var(--ytho-fb-filter, brightness(var(--ytho-fb-bright, 0.55))) !important;
 }
 html[data-ytho-fb="1"][dark],
@@ -30,115 +29,95 @@ html[data-ytho-fb="1"][dark] :is(body, ytd-app) {
   background: rgba(255, 255, 255, 0.2) !important;
 }
 
-/* 2. CSS Containment & content-visibility (cssContainment) */
-html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7),
-html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer #items > :is(ytd-compact-video-renderer, yt-lockup-view-model, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer):nth-child(n+5),
+/* 2. CSS Containment & content-visibility (cssContainment) — merged single-pass rules */
 html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #below,
 html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #secondary,
-html[data-ytho-contain="1"] ytd-watch-grid[fullscreen] :is(#below, #secondary),
-html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid) ytd-comments#comments,
-html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+7),
-html[data-ytho-contain="1"] :is(
-  ytd-rich-grid-row:nth-of-type(n+3),
-  ytd-rich-item-renderer:nth-child(n+5),
-  ytd-rich-section-renderer:nth-of-type(n+2),
-  yt-lockup-view-model:nth-child(n+9),
-  ytd-horizontal-card-list-renderer:nth-child(n+3),
-  ytm-rich-item-renderer:nth-child(n+6),
-  ytm-video-with-context-renderer:nth-child(n+6),
-  ytd-video-renderer:nth-child(n+6),
-  ytd-grid-video-renderer:nth-child(n+13),
-  ytd-channel-renderer:nth-child(n+5),
-  ytd-playlist-renderer:nth-child(n+6),
-  ytd-shelf-renderer:nth-child(n+3),
-  ytd-reel-shelf-renderer,
-  grid-shelf-view-model,
-  ytd-compact-video-renderer:nth-child(n+7),
-  ytd-playlist-video-renderer:nth-child(n+13),
-  ytd-comment-replies-renderer,
-  ytd-playlist-panel-video-renderer:nth-child(n+13),
-  ytd-comment-thread-renderer:nth-child(n+3),
-  ytm-compact-video-renderer:nth-child(n+8),
-  ytm-comment-thread-renderer:nth-child(n+6),
-  ytd-transcript-segment-renderer:nth-child(n+25),
-  ytd-macro-markers-list-item-renderer:nth-child(n+15),
-  ytd-backstage-post-thread-renderer:nth-child(n+4),
-  ytd-reel-item-renderer:nth-child(n+7),
-  ytm-shorts-lockup-view-model:nth-child(n+7),
-  ytm-shorts-lockup-view-model-v2:nth-child(n+7),
-  ytd-comment-replies-renderer :is(ytd-comment-view-model, ytd-comment-renderer):nth-child(n+5),
-  yt-live-chat-text-message-renderer,
-  yt-live-chat-paid-message-renderer,
-  yt-live-chat-membership-item-renderer,
-  yt-live-chat-paid-sticker-renderer,
-  yt-live-chat-viewer-engagement-message-renderer,
-  ytd-guide-entry-renderer:nth-child(n+15),
-  ytd-notification-renderer:nth-child(n+10),
-  ytd-rich-grid-slim-media:nth-child(n+7)
-) {
+html[data-ytho-contain="1"] ytd-watch-grid[fullscreen] :is(#below, #secondary) {
   content-visibility: auto;
 }
-html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+7),
+html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid) ytd-comments#comments {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 800px;
+}
 html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+5) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 300px;
 }
 html[data-ytho-contain="1"] ytd-reel-item-renderer:nth-child(n+7),
 html[data-ytho-contain="1"] :is(ytd-rich-grid-row:nth-of-type(n+3), ytd-shelf-renderer:nth-child(n+3), ytm-shorts-lockup-view-model:nth-child(n+7), ytm-shorts-lockup-view-model-v2:nth-child(n+7)) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 340px;
 }
 html[data-ytho-contain="1"] ytd-rich-section-renderer:nth-of-type(n+2) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 500px;
 }
 html[data-ytho-contain="1"] ytm-rich-item-renderer:nth-child(n+6),
 html[data-ytho-contain="1"] :is(yt-lockup-view-model:nth-child(n+9), ytd-horizontal-card-list-renderer:nth-child(n+3), ytm-video-with-context-renderer:nth-child(n+6)) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 280px;
 }
 html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 120px;
 }
 html[data-ytho-contain="1"] :is(ytd-video-renderer:nth-child(n+6), ytd-grid-video-renderer:nth-child(n+13)) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 240px;
 }
 html[data-ytho-contain="1"] ytd-channel-renderer:nth-child(n+5),
 html[data-ytho-contain="1"] ytd-playlist-renderer:nth-child(n+6) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 160px;
 }
 html[data-ytho-contain="1"] :is(ytd-reel-shelf-renderer, grid-shelf-view-model) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 360px;
 }
 html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer #items > :is(ytd-compact-video-renderer, yt-lockup-view-model, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer):nth-child(n+5) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 104px;
 }
 html[data-ytho-contain="1"] ytd-compact-video-renderer:nth-child(n+7) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 98px;
 }
 html[data-ytho-contain="1"] :is(ytd-playlist-video-renderer:nth-child(n+13), ytd-comment-replies-renderer) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 80px;
 }
 html[data-ytho-contain="1"] ytd-playlist-panel-video-renderer:nth-child(n+13) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 70px;
 }
 html[data-ytho-contain="1"] ytd-comment-thread-renderer:nth-child(n+3) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 130px;
 }
 html[data-ytho-contain="1"] ytm-compact-video-renderer:nth-child(n+8) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 90px;
 }
 html[data-ytho-contain="1"] ytm-comment-thread-renderer:nth-child(n+6) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 110px;
 }
 html[data-ytho-contain="1"] ytd-transcript-segment-renderer:nth-child(n+25) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 44px;
 }
 html[data-ytho-contain="1"] ytd-macro-markers-list-item-renderer:nth-child(n+15),
 html[data-ytho-contain="1"] ytd-notification-renderer:nth-child(n+10) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 72px;
 }
 html[data-ytho-contain="1"] ytd-backstage-post-thread-renderer:nth-child(n+4) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 260px;
 }
 html[data-ytho-contain="1"] ytd-comment-replies-renderer ytd-comment-view-model:nth-child(n+5),
 html[data-ytho-contain="1"] ytd-comment-replies-renderer ytd-comment-renderer:nth-child(n+5) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 96px;
 }
 html[data-ytho-contain="1"] ytd-item-section-renderer,
@@ -149,13 +128,16 @@ html[data-ytho-contain="1"] yt-live-chat-text-message-renderer,
 html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer,
 html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer,
 html[data-ytho-contain="1"] :is(yt-live-chat-paid-sticker-renderer, yt-live-chat-viewer-engagement-message-renderer) {
+  content-visibility: auto;
   contain: layout style paint;
   contain-intrinsic-block-size: auto 40px;
 }
 html[data-ytho-contain="1"] ytd-guide-entry-renderer:nth-child(n+15) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 40px;
 }
 html[data-ytho-contain="1"] ytd-rich-grid-slim-media:nth-child(n+7) {
+  content-visibility: auto;
   contain-intrinsic-block-size: auto 320px;
 }
 html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-thumbnail) {
@@ -164,11 +146,8 @@ html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-
 html[data-ytho-hidden="1"] :is(ytd-ghost-grid-renderer .ghost-card, tp-yt-paper-spinner, .ytp-spinner) {
   animation-play-state: paused !important;
 }
-html[data-ytho-contain="1"] :is(tp-yt-app-drawer:not([opened]), ytd-mini-guide-renderer[hidden], ytd-page-manager > [hidden], :is(ytd-watch-flexy, ytd-watch-grid, ytd-shorts) ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]:not([target-id="engagement-panel-comments-section"])) {
+html[data-ytho-contain="1"] :is(tp-yt-app-drawer:not([opened]), ytd-mini-guide-renderer[hidden], ytd-page-manager > :is(ytd-browse, ytd-watch-flexy, ytd-watch-grid, ytd-search, ytd-shorts, ytd-channel-page)[hidden], :is(ytd-watch-flexy, ytd-watch-grid, ytd-shorts) ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]:not([target-id="engagement-panel-comments-section"])) {
   content-visibility: hidden !important;
-}
-html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid) ytd-comments#comments {
-  contain-intrinsic-block-size: auto 800px;
 }
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3),
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] :is(ytd-comments#comments, ytd-comment-replies-renderer) {
@@ -218,7 +197,7 @@ html[data-ytho-notrans="1"] :is(.ytp-fullscreen-quick-actions, .ytp-fullscreen-g
 html[data-ytho-noblur="1"] ytd-masthead #background,
 html[data-ytho-noblur="1"] yt-live-chat-header-renderer,
 html[data-ytho-noblur="1"] .ytp-fullscreen-grid-expand-button,
-html[data-ytho-noblur="1"] :is(#masthead-container, #frosted-glass, ytd-feed-filter-chip-bar-renderer #chips-wrapper, tp-yt-iron-dropdown, ytd-multi-page-menu-renderer, yt-sheet-view-model, yt-dialog-view-model, tp-yt-iron-overlay-backdrop, ytd-engagement-panel-title-header-renderer, ytd-popup-container tp-yt-paper-dialog, .ytp-popup, .ytp-tooltip, .ytp-settings-menu, .ytp-suggested-action-badge, reel-action-bar-view-model, ytd-reel-player-overlay-renderer :is(.button-container, .yt-spec-button-shape-next--overlay-dark), ytd-reel-player-overlay-renderer-cow :is(.button-container, .yt-spec-button-shape-next--overlay-dark), ytd-shorts .yt-spec-button-shape-next--overlay, ytd-shorts .navigation-button, ytd-shorts-player-controls :is(button, .yt-spec-button-shape-next), desktop-shorts-player-controls :is(button, .yt-spec-button-shape-next), ytd-reel-video-renderer #actions, .ytp-fullscreen-grid-peeking .ytp-skip-ad-button, badge-shape, .yt-badge-shape--thumbnail-default, yt-thumbnail-badge-view-model, ytd-thumbnail-overlay-time-status-renderer, ytd-thumbnail-overlay-toggle-button-renderer, ytd-miniplayer, yt-live-chat-banner-renderer, yt-live-chat-ticker-renderer, .ytp-chrome-bottom .ytp-button, .ytp-time-wrapper, .ytp-pill-button, .ytp-chapter-title, .ytp-cards-teaser, .ytp-ce-element) {
+html[data-ytho-noblur="1"] :is(#masthead-container, #frosted-glass, ytd-feed-filter-chip-bar-renderer #chips-wrapper, tp-yt-iron-dropdown, ytd-multi-page-menu-renderer, yt-sheet-view-model, yt-dialog-view-model, tp-yt-iron-overlay-backdrop, ytd-engagement-panel-title-header-renderer, ytd-popup-container tp-yt-paper-dialog, .ytp-popup, .ytp-tooltip, .ytp-settings-menu, .ytp-suggested-action-badge, reel-action-bar-view-model, ytd-reel-player-overlay-renderer :is(.button-container, .yt-spec-button-shape-next--overlay-dark), ytd-reel-player-overlay-renderer-cow :is(.button-container, .yt-spec-button-shape-next--overlay-dark), ytd-shorts .yt-spec-button-shape-next--overlay, ytd-shorts .navigation-button, ytd-shorts-player-controls .yt-spec-button-shape-next, desktop-shorts-player-controls .yt-spec-button-shape-next, ytd-reel-video-renderer #actions, .ytp-fullscreen-grid-peeking .ytp-skip-ad-button, badge-shape, .yt-badge-shape--thumbnail-default, yt-thumbnail-badge-view-model, ytd-thumbnail-overlay-time-status-renderer, ytd-thumbnail-overlay-toggle-button-renderer, ytd-miniplayer, yt-live-chat-banner-renderer, yt-live-chat-ticker-renderer, .ytp-chrome-bottom .ytp-button, .ytp-time-wrapper, .ytp-pill-button, .ytp-chapter-title, .ytp-cards-teaser, .ytp-ce-element) {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }

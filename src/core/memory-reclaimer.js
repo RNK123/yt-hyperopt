@@ -3,8 +3,8 @@ import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, clearTimer, hasAnyK
 export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
-const IMG_SELECTOR =
-  'ytd-thumbnail img, yt-thumbnail-view-model img, yt-collection-thumbnail-view-model img, yt-image img, yt-img-shadow img, yt-avatar-shape img, yt-decorated-avatar-view-model img, ytm-shorts-lockup-view-model img, ytm-shorts-lockup-view-model-v2 img, #avatar img, img.yt-core-image, img.ytCoreImageHost, yt-core-image img, ytd-playlist-thumbnail img, ytd-moving-thumbnail-renderer img, yt-image-banner-view-model img, ytd-backstage-image-renderer img';
+const IMG_SELECTOR = 'img[src]';
+const IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
 
 export function isOffloadableImage(img) {
   if (!img || img.tagName !== 'IMG') return false;
@@ -18,7 +18,7 @@ export function isOffloadableImage(img) {
   if (w > 0 && w <= 24 && h > 0 && h <= 24) {
     return false;
   }
-  if (isFn(img.closest) && img.closest(PLAYER_EXCLUDE_SELECTOR)) {
+  if (isFn(img.closest) && img.closest(IMG_EXCLUDE_SELECTOR)) {
     return false;
   }
   return true;
@@ -60,6 +60,7 @@ export function installMemoryReclaimer(ctx) {
   let chatPruneTimer = null;
   let chatRetryTimer = null;
   let scrollReclaimTimer = null;
+  let scrollReclaimDueAt = 0;
   let scrollIdleHandle = null;
   let seekPauseUntil = 0;
   let cachedChatItems = null;
@@ -220,6 +221,20 @@ export function installMemoryReclaimer(ctx) {
       }
     }
 
+    const excessCount = itemsContainer.children.length - max;
+    if (excessCount <= 0) return;
+    if (isFn(doc.createRange) && itemsContainer.children[excessCount - 1]) {
+      try {
+        const range = doc.createRange();
+        range.setStartBefore(itemsContainer.children[0]);
+        range.setEndAfter(itemsContainer.children[excessCount - 1]);
+        range.deleteContents();
+        stats.liveChatPruned += excessCount;
+        return;
+      } catch {
+        // Fall back to iterative removal in mock DOMs
+      }
+    }
     while (itemsContainer.children.length > max) {
       const first = itemsContainer.firstElementChild || itemsContainer.children[0];
       if (!first) break;
@@ -363,6 +378,85 @@ export function installMemoryReclaimer(ctx) {
     if (scanAfter && visiblePages.length === 0) scanImages(doc);
   }
 
+  function splicePolymerContents(el, keepCount, minThreshold) {
+    const contents = el?.data?.contents;
+    if (!Array.isArray(contents) || contents.length <= minThreshold || !isFn(el.splice)) return 0;
+    const hasCont = Boolean(contents[contents.length - 1]?.continuationItemRenderer);
+    const removeCount = contents.length - keepCount - (hasCont ? 1 : 0);
+    if (removeCount <= 0) return 0;
+    try {
+      el.splice('data.contents', keepCount, removeCount);
+      return removeCount;
+    } catch {
+      return 0;
+    }
+  }
+
+  function pruneHiddenContainerChildren(container, keepCount, minThreshold) {
+    if (!container || !container.children) return 0;
+    const kids = container.children;
+    if (kids.length <= minThreshold) return 0;
+    // Preserve trailing continuationItemRenderer so scrolling reloads if user navigates back
+    let endIdx = kids.length;
+    while (endIdx > keepCount && kids[endIdx - 1]?.tagName === 'YTD-CONTINUATION-ITEM-RENDERER') {
+      endIdx -= 1;
+    }
+    if (endIdx <= keepCount) return 0;
+    const removeCount = endIdx - keepCount;
+    if (isFn(doc.createRange) && kids[keepCount] && kids[endIdx - 1]) {
+      try {
+        const range = doc.createRange();
+        range.setStartBefore(kids[keepCount]);
+        range.setEndAfter(kids[endIdx - 1]);
+        range.deleteContents();
+        return removeCount;
+      } catch {
+        // Fall through to iterative removal
+      }
+    }
+    for (let k = endIdx - 1; k >= keepCount; k--) {
+      kids[k]?.remove?.();
+    }
+    return removeCount;
+  }
+
+  function pruneHiddenPageDom(page) {
+    if (!page || !isFn(page.querySelector)) return;
+    const tag = page.tagName;
+    if (tag === 'YTD-BROWSE') {
+      const gridEl = page.querySelector('ytd-rich-grid-renderer');
+      if (gridEl) {
+        splicePolymerContents(gridEl, 16, 20);
+      } else {
+        const secList = page.querySelector('ytd-section-list-renderer');
+        if (secList) splicePolymerContents(secList, 16, 20);
+        const itemSec = page.querySelector('ytd-item-section-renderer');
+        if (itemSec) splicePolymerContents(itemSec, 16, 20);
+      }
+      return;
+    }
+    if (tag === 'YTD-SEARCH') {
+      const secList = page.querySelector('ytd-section-list-renderer');
+      if (secList) splicePolymerContents(secList, 16, 20);
+      const itemSec = page.querySelector('ytd-item-section-renderer');
+      if (itemSec) splicePolymerContents(itemSec, 16, 20);
+      return;
+    }
+    if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') {
+      const commentsSection = page.querySelector('ytd-comments ytd-item-section-renderer');
+      if (!commentsSection || splicePolymerContents(commentsSection, 10, 16) === 0) {
+        const commentsList = page.querySelector('ytd-comments #contents');
+        if (commentsList) pruneHiddenContainerChildren(commentsList, 10, 16);
+      }
+      const secResults = page.querySelector('#secondary ytd-watch-next-secondary-results-renderer');
+      const secItemSection = secResults?.querySelector?.('ytd-item-section-renderer');
+      if (!secItemSection || splicePolymerContents(secItemSection, 12, 18) === 0) {
+        const secItems = secResults?.querySelector?.('#items');
+        if (secItems) pruneHiddenContainerChildren(secItems, 12, 18);
+      }
+    }
+  }
+
   function purgeNow() {
     syncCssAttributes();
     if (config.enabled && config.offloadOffscreenImages) {
@@ -375,20 +469,7 @@ export function installMemoryReclaimer(ctx) {
         for (let j = 0; j < imgs.length; j++) {
           offloadImage(imgs[j]);
         }
-        // Safe Polymer-aware trimming of hidden browse grids (preserves continuationItemRenderer)
-        if (page.tagName === 'YTD-BROWSE') {
-          const gridEl = page.querySelector?.('ytd-rich-grid-renderer');
-          const contents = gridEl?.data?.contents;
-          if (Array.isArray(contents) && contents.length > 20 && isFn(gridEl.splice)) {
-            const hasCont = Boolean(contents[contents.length - 1]?.continuationItemRenderer);
-            const removeCount = contents.length - 16 - (hasCont ? 1 : 0);
-            if (removeCount > 0) {
-              try {
-                gridEl.splice('data.contents', 16, removeCount);
-              } catch {}
-            }
-          }
-        }
+        pruneHiddenPageDom(page);
         if (isFn(page.querySelectorAll)) {
           const videos = page.querySelectorAll('video');
           for (let j = 0; j < videos.length; j++) {
@@ -399,7 +480,9 @@ export function installMemoryReclaimer(ctx) {
           }
         }
       }
-      restoreVisibleOffloaded(true);
+      if (!doc.hidden) {
+        restoreVisibleOffloaded(true);
+      }
     }
     if (isLiveChatFrame()) {
       pruneLiveChat();
@@ -428,6 +511,7 @@ export function installMemoryReclaimer(ctx) {
   );
   function cancelScrollReclaim() {
     scrollReclaimTimer = clearTimer(natives, scrollReclaimTimer, win);
+    scrollReclaimDueAt = 0;
     if (scrollIdleHandle !== null) {
       natives.cancelIdleCallback?.call(win, scrollIdleHandle);
       scrollIdleHandle = null;
@@ -444,19 +528,28 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
+  function onScrollReclaimTimer() {
+    scrollReclaimTimer = null;
+    if (!config.enabled || doc.hidden) return;
+    const remaining = scrollReclaimDueAt - Date.now();
+    if (remaining > 50) {
+      scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, remaining);
+      return;
+    }
+    if (isFn(natives.requestIdleCallback)) {
+      if (scrollIdleHandle !== null) natives.cancelIdleCallback?.call(win, scrollIdleHandle);
+      scrollIdleHandle = natives.requestIdleCallback(runScrollReclaim, { timeout: 1000 });
+    } else {
+      runScrollReclaim();
+    }
+  }
+
   function scheduleScrollReclaim() {
     if (!config.enabled || doc.hidden) return;
-    scrollReclaimTimer = clearTimer(natives, scrollReclaimTimer, win);
-    scrollReclaimTimer = natives.setTimeout.call(win, () => {
-      scrollReclaimTimer = null;
-      if (!config.enabled || doc.hidden) return;
-      if (isFn(natives.requestIdleCallback)) {
-        if (scrollIdleHandle !== null) natives.cancelIdleCallback?.call(win, scrollIdleHandle);
-        scrollIdleHandle = natives.requestIdleCallback(runScrollReclaim, { timeout: 1000 });
-      } else {
-        runScrollReclaim();
-      }
-    }, 1500);
+    scrollReclaimDueAt = Date.now() + 1500;
+    if (scrollReclaimTimer === null) {
+      scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, 1500);
+    }
   }
 
   let hiddenVisibleOffloadTimer = null;
@@ -495,7 +588,7 @@ export function installMemoryReclaimer(ctx) {
 
   function scheduleDeferredInitialWork() {
     natives.setTimeout.call(win, () => {
-      setupChatObserver();
+      if (isLiveChatFrame()) setupChatObserver();
       scheduleScan();
     }, 1500);
   }

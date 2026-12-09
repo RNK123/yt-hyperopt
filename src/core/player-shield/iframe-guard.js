@@ -148,14 +148,6 @@ export function installShieldIframeGuard(win, config, winTeProto) {
     return res;
   }
 
-  function isPotentialIframeNode(node) {
-    if (!isObj(node)) return false;
-    const nt = node.nodeType;
-    if (nt === 3 || nt === 8) return false;
-    if (nt === 1) return node.tagName === 'IFRAME';
-    return nt === 11 || nt === undefined;
-  }
-
   function wrapSingleNodeInsert(proto, methodName) {
     if (!proto || !isFn(proto[methodName])) return;
     try {
@@ -165,13 +157,23 @@ export function installShieldIframeGuard(win, config, winTeProto) {
       proto[methodName] =
         methodName === 'insertBefore'
           ? function hyperShieldInsertBefore(node, ref) {
-              return isPotentialIframeNode(node)
-                ? finishPotentialIframeInsert(node, node.nodeType, this, rawFn, true, ref)
+              if (!node || typeof node !== 'object') return rawFn(this, node, ref);
+              const nt = node.nodeType;
+              if (nt === 3 || nt === 8 || (nt === 1 && node.tagName !== 'IFRAME')) {
+                return rawFn(this, node, ref);
+              }
+              return config.enabled && config.proactiveAdShield
+                ? finishPotentialIframeInsert(node, nt, this, rawFn, true, ref)
                 : rawFn(this, node, ref);
             }
           : function hyperShieldAppendChild(node) {
-              return isPotentialIframeNode(node)
-                ? finishPotentialIframeInsert(node, node.nodeType, this, rawFn, false, undefined)
+              if (!node || typeof node !== 'object') return rawFn(this, node);
+              const nt = node.nodeType;
+              if (nt === 3 || nt === 8 || (nt === 1 && node.tagName !== 'IFRAME')) {
+                return rawFn(this, node);
+              }
+              return config.enabled && config.proactiveAdShield
+                ? finishPotentialIframeInsert(node, nt, this, rawFn, false, undefined)
                 : rawFn(this, node);
             };
     } catch {
@@ -191,12 +193,13 @@ export function installShieldIframeGuard(win, config, winTeProto) {
         if (len === 0) return rawFn(this);
         if (len === 1) {
           const arg = arguments[0];
-          if (!isObj(arg)) return rawFn(this, arg);
+          if (!arg || typeof arg !== 'object') return rawFn(this, arg);
           const nt = arg.nodeType;
-          if (nt === 3 || nt === 8) return rawFn(this, arg);
-          if (nt === 1 && arg.tagName !== 'IFRAME') return rawFn(this, arg);
+          if (nt === 3 || nt === 8 || (nt === 1 && arg.tagName !== 'IFRAME')) return rawFn(this, arg);
           if (nt !== 11 && nt !== 1 && nt !== undefined) return rawFn(this, arg);
-          return finishPotentialIframeInsert(arg, nt, this, rawFn, false, undefined);
+          return config.enabled && config.proactiveAdShield
+            ? finishPotentialIframeInsert(arg, nt, this, rawFn, false, undefined)
+            : rawFn(this, arg);
         }
         if (hasNativeFrames && config.enabled && config.proactiveAdShield) {
           if (this?.isConnected === false) {

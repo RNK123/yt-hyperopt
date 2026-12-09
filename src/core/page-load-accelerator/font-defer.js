@@ -8,9 +8,13 @@ export function createGoogleFontDeferrer(ctx) {
   const pendingFontRestores = new Set();
 
   let warmFonts = null;
+  function getSafeSessionStorage() {
+    try { return win?.sessionStorage || null; } catch { return null; }
+  }
   function getWarmFonts() {
     if (!warmFonts) {
-      const arr = readJsonStorage(win.sessionStorage, FONTS_WARM_KEY);
+      const ss = getSafeSessionStorage();
+      const arr = ss ? readJsonStorage(ss, FONTS_WARM_KEY) : null;
       warmFonts = Array.isArray(arr) ? new Set(arr.filter(isStr).slice(-8)) : new Set();
     }
     return warmFonts;
@@ -20,7 +24,8 @@ export function createGoogleFontDeferrer(ctx) {
     if (!normUrl) return;
     const set = getWarmFonts();
     set.add(normUrl);
-    writeJsonStorage(win.sessionStorage, FONTS_WARM_KEY, [...set].slice(-8));
+    const ss = getSafeSessionStorage();
+    if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, [...set].slice(-8));
   }
 
   function restoreAllPendingFonts() {
@@ -38,7 +43,7 @@ export function createGoogleFontDeferrer(ctx) {
     const origMedia = link.media || '';
     if (origMedia && origMedia !== 'all' && origMedia !== 'screen') return;
     const href = link.getAttribute?.('href');
-    if (!href) return;
+    if (!href || !href.includes('fonts.googleapis.com')) return;
     let url;
     try {
       url = new URL(href, win.location?.href || 'https://www.youtube.com/');

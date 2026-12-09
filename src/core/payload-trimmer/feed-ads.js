@@ -4,7 +4,7 @@ const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
 
 export const FEED_AD_SUBSTRING_RE =
-  /adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|cinematicContainerRenderer|serviceTrackingParams/;
+  /adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|searchPyvRenderer|promotedVideoRenderer|merchandiseShelfRenderer|ticketShelfRenderer|brandVideoShelfRenderer|actionCompanionAdRenderer|imageCompanionAdRenderer|cinematicContainerRenderer/;
 
 const STAGED_GRID_THRESHOLD = 10;
 const STAGED_GRID_INITIAL_COUNT = 8;
@@ -235,20 +235,19 @@ function stripPromoActions(actions) {
 }
 
 export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount) {
-  let trimmedItems = 0;
+  let uiTrimmed = 0;
   let stashedGrid = null;
 
-  trimmedItems += stripTopLevelAds(data);
-  trimmedItems += stripCinematicEffects(data, config);
-  trimmedItems += stripServiceTrackingParams(data, config);
-  trimmedItems += stripAdEngagementPanels(data);
+  uiTrimmed += stripTopLevelAds(data);
+  uiTrimmed += stripCinematicEffects(data, config);
+  uiTrimmed += stripAdEngagementPanels(data);
 
   const stripListProp = (owner, prop, fn) => {
     if (owner && Array.isArray(owner[prop])) {
       const r = fn(owner[prop]);
       if (r.removed > 0) {
         owner[prop] = r.list;
-        trimmedItems += r.removed;
+        uiTrimmed += r.removed;
       }
     }
   };
@@ -267,7 +266,7 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
       const content = tab?.content;
       if (!isObj(content)) continue;
       if (content.richGridRenderer) {
-        trimmedItems += stripAdsFromRichGrid(content.richGridRenderer);
+        uiTrimmed += stripAdsFromRichGrid(content.richGridRenderer);
         if (stageGrid) {
           if (tab.selected === true) selectedGrid = content.richGridRenderer;
           else if (!fallbackGrid) fallbackGrid = content.richGridRenderer;
@@ -289,7 +288,8 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
 
   stripListProp(data.contents?.sectionListRenderer, 'contents', stripAdsFromSectionList);
 
-  return { trimmedItems, stashedGrid };
+  const stpTrimmed = stripServiceTrackingParams(data, config);
+  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed, stashedGrid };
 }
 
 export function parseJsonSafe(rawText) {

@@ -236,9 +236,14 @@ export function installTelemetryCollector(ctx) {
 
     let domNodes = null;
     try {
-      const list = doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*');
-      if (list && Number.isFinite(list.length)) {
-        domNodes = list.length;
+      const cached = ctx.getCachedDomCount?.();
+      if (Number.isFinite(cached) && cached > 0) {
+        domNodes = cached;
+      } else {
+        const list = doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*');
+        if (list && Number.isFinite(list.length)) {
+          domNodes = list.length;
+        }
       }
     } catch {
       domNodes = null;

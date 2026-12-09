@@ -1,10 +1,5 @@
 import { isChannelPath, isFn, isMediaPath, isObj, isStr, whenDocRootReady } from '../dom-helpers.js';
 
-const COLD_MBASE_PRELOAD_RE =
-  /^https:\/\/www\.youtube\.com\/s\/_\/ytmainappweb\/_\/js\/[^"'\\\s<>]+\/d=1\/br=1\/rs=[^"'\\\s<>]+\/m=base$/;
-const COLD_DESKTOP_JSBIN_RE =
-  /^(https:\/\/www\.youtube\.com\/s\/desktop\/[A-Za-z0-9_-]+\/jsbin\/)(?:scheduler|webcomponents-sd|www-i18n)/;
-
 function isColdNonMediaFeedRoute(pathname) {
   const p = isStr(pathname) ? pathname : '';
   if (isMediaPath(p)) return false;
@@ -165,7 +160,6 @@ export function createColdLoadPreloader(ctx) {
 
   const obs = createHeadNodeObserver(win, doc, (node) => {
     if (stopped || !config.enabled) return;
-    if (config.cdnPreconnect && win.navigator?.connection?.saveData !== true) inspectHeadNode(node);
     if (isFn(extraNodeCb)) extraNodeCb(node);
   });
 
@@ -196,25 +190,8 @@ export function createColdLoadPreloader(ctx) {
     return true;
   }
 
-  function headHasUrlSubstring(needle) {
-    const children = doc?.head?.children || doc?.head?.childNodes || [];
-    for (let i = 0; i < children.length; i++) {
-      const el = children[i];
-      if (!el) continue;
-      const u = el.getAttribute?.('href') || el.getAttribute?.('src') || el.href || el.src || '';
-      if (isStr(u) && u.includes(needle)) return true;
-    }
-    return false;
-  }
-
-  function inspectHeadNode() {
-    // Speculative URL-rewriting preloads (/m=late,app, spf.js, network.js) removed:
-    // fragile against YouTube bundle hash changes and risks wasted/404 fetches.
-  }
-
   function initHeadPreloads(onExtraNode = null) {
-    if (!config.enabled || (!config.cdnPreconnect && !onExtraNode)) return;
-    if (!onExtraNode && win.navigator?.connection?.saveData === true) return;
+    if (!config.enabled || !isFn(onExtraNode)) return;
     extraNodeCb = onExtraNode;
     obs.init();
   }
@@ -241,7 +218,6 @@ export function createColdLoadPreloader(ctx) {
 
   return {
     initHead: initHeadPreloads,
-    inspectNode: inspectHeadNode,
     stop: stopHeadPreloads,
     preloadThumbs: preloadHeroThumbnails,
   };

@@ -63,7 +63,7 @@ test('cold-preload: derives m=late,app and spf.js/network.js on /watch, skips du
     getAttribute(k) { return k === 'src' ? this.src : k === 'nonce' ? this.nonce : null; },
   };
   headChildren.push(mBaseLink, schedScript);
-  headObsCbs[0]([{ addedNodes: [mBaseLink, schedScript] }]);
+  assert.equal(headObsCbs.length, 0, 'initHead() without callback must not attach an idle head MutationObserver');
 
   await Promise.resolve();
 
@@ -357,7 +357,7 @@ test('cold-preload: on /shorts/ preloads spf.js, network.js, and m=late,app with
     getAttribute(k) { return k === 'src' ? this.src : null; },
   };
   headChildren.push(mBaseLink, schedScript);
-  headObsCbs[0]([{ addedNodes: [mBaseLink, schedScript] }]);
+  assert.equal(headObsCbs.length, 0, 'initHead() without callback must not attach an idle head MutationObserver on /shorts/');
   await Promise.resolve();
 
   assert.equal(appended.length, 0, 'Speculative URL-guessed preloads must not be injected on /shorts/');

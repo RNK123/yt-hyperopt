@@ -88,8 +88,14 @@ function findContinuationTokenInContents(contents) {
   return null;
 }
 
+function getWatchNextContainer(data) {
+  const c = data?.contents;
+  if (!isObj(c)) return null;
+  return c.twoColumnWatchNextResults || c.singleColumnWatchNextResults || null;
+}
+
 export function extractCommentsTokenFromData(data) {
-  const primary = data?.contents?.twoColumnWatchNextResults?.results?.results?.contents;
+  const primary = getWatchNextContainer(data)?.results?.results?.contents;
   if (Array.isArray(primary)) {
     for (let i = 0; i < primary.length; i++) {
       const sec = primary[i]?.itemSectionRenderer;
@@ -120,38 +126,36 @@ export function extractCommentsTokenFromData(data) {
 
 export function trimWatchNextObject(data, config) {
   const commentsToken = extractCommentsTokenFromData(data);
-  let trimmedItems = 0;
+  let uiTrimmed = 0;
 
   // 1. Top-level ad containers
-  trimmedItems += stripTopLevelAds(data);
+  uiTrimmed += stripTopLevelAds(data);
 
   // 1b. Strip cinematic ambient mode data when disableAmbientMode is active
-  trimmedItems += stripCinematicEffects(data, config);
+  uiTrimmed += stripCinematicEffects(data, config);
 
-  // 1c. Strip CSI/GFEEDBACK/ECATCHER serviceTrackingParams telemetry bloat
-  trimmedItems += stripServiceTrackingParams(data, config);
-
-  // 1d. Strip commercial/promo shelves from primary watch results & product overlays
-  const primaryResults = data.contents?.twoColumnWatchNextResults?.results?.results;
+  // 1d. Strip commercial/promo shelves from primary watch results (desktop & mobile) & product overlays
+  const wnContainer = getWatchNextContainer(data);
+  const primaryResults = wnContainer?.results?.results;
   if (primaryResults && Array.isArray(primaryResults.contents)) {
     const pArr = primaryResults.contents;
     const pKept = filterLazy(pArr, (item) => !hasAnyProp(item, COMMERCIAL_SHELF_KEYS));
     if (pKept !== pArr) {
       primaryResults.contents = pKept;
-      trimmedItems += pArr.length - pKept.length;
+      uiTrimmed += pArr.length - pKept.length;
     }
   }
   const overlayRenderer = data.playerOverlays?.playerOverlayRenderer;
   if (overlayRenderer && overlayRenderer.productsInVideoOverlayRenderer !== undefined) {
     delete overlayRenderer.productsInVideoOverlayRenderer;
-    trimmedItems += 1;
+    uiTrimmed += 1;
   }
 
   // 2. Commercial/shopping engagement panels (keep description, chapters, transcript, comments, chat)
-  trimmedItems += stripAdEngagementPanels(data);
+  uiTrimmed += stripAdEngagementPanels(data);
 
   // 3. Cap initial sidebar recommendations (nested itemSectionRenderer.contents and flat results)
-  const secObj = data?.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults;
+  const secObj = wnContainer?.secondaryResults?.secondaryResults;
   if (secObj && Array.isArray(secObj.results)) {
     const results = secObj.results;
     const maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
@@ -174,14 +178,14 @@ export function trimWatchNextObject(data, config) {
         }
         if (isPromotedItem(item)) {
           if (!nextResults) nextResults = results.slice(0, i);
-          trimmedItems += 1;
+          uiTrimmed += 1;
           continue;
         }
         if (Array.isArray(item.itemSectionRenderer?.contents)) {
           const res = trimList(item.itemSectionRenderer.contents, remainingBudget);
           if (res.dropped > 0) {
             item.itemSectionRenderer.contents = res.list;
-            trimmedItems += res.dropped;
+            uiTrimmed += res.dropped;
           }
           remainingBudget = Math.max(0, remainingBudget - res.used);
         }
@@ -192,12 +196,14 @@ export function trimWatchNextObject(data, config) {
       const res = trimList(results, maxItems);
       if (res.dropped > 0) {
         secObj.results = res.list;
-        trimmedItems += res.dropped;
+        uiTrimmed += res.dropped;
       }
     }
   }
 
-  return { trimmedItems, commentsToken };
+  // 1c. Strip CSI/GFEEDBACK/ECATCHER serviceTrackingParams telemetry bloat
+  const stpTrimmed = stripServiceTrackingParams(data, config);
+  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed, commentsToken };
 }
 
 export function trimWatchNextPayload(rawJsonText, config) {
@@ -207,7 +213,7 @@ export function trimWatchNextPayload(rawJsonText, config) {
     !config.trimWatchPayload ||
     !rawJsonText ||
     !isStr(rawJsonText) ||
-    !rawJsonText.includes('twoColumnWatchNextResults')
+    (!rawJsonText.includes('twoColumnWatchNextResults') && !rawJsonText.includes('singleColumnWatchNextResults'))
   ) {
     return { text: rawJsonText, trimmedItems: 0, commentsToken: null };
   }
@@ -217,8 +223,8 @@ export function trimWatchNextPayload(rawJsonText, config) {
     return { text: rawJsonText, trimmedItems: 0, commentsToken: null };
   }
 
-  const { trimmedItems, commentsToken } = trimWatchNextObject(data, config);
-  if (trimmedItems === 0) {
+  const { trimmedItems, uiTrimmed, commentsToken } = trimWatchNextObject(data, config);
+  if (uiTrimmed === 0) {
     return { text: rawJsonText, trimmedItems: 0, commentsToken };
   }
 
@@ -232,7 +238,7 @@ function trimGetWatchArray(rawText, isTail, config) {
     !config.trimWatchPayload ||
     !rawText ||
     !isStr(rawText) ||
-    !rawText.includes('twoColumnWatchNextResults')
+    (!rawText.includes('twoColumnWatchNextResults') && !rawText.includes('singleColumnWatchNextResults'))
   ) {
     return { text: rawText, trimmedItems: 0, commentsToken: null };
   }
@@ -243,17 +249,19 @@ function trimGetWatchArray(rawText, isTail, config) {
   }
 
   let totalTrimmed = 0;
+  let totalUiTrimmed = 0;
   let commentsToken = null;
   for (let i = 0; i < parsed.length; i++) {
     const wn = parsed[i]?.watchNextResponse;
-    if (isObj(wn) && wn.contents?.twoColumnWatchNextResults) {
+    if (isObj(wn) && getWatchNextContainer(wn)) {
       const res = trimWatchNextObject(wn, config);
       totalTrimmed += res.trimmedItems;
+      totalUiTrimmed += res.uiTrimmed;
       if (!commentsToken && res.commentsToken) commentsToken = res.commentsToken;
     }
   }
 
-  if (totalTrimmed === 0) {
+  if (totalUiTrimmed === 0) {
     return { text: rawText, trimmedItems: 0, commentsToken };
   }
 
@@ -274,7 +282,7 @@ export function trimInitialDataObject(data, config, options = null) {
     return { trimmedItems: 0, commentsToken: null, stashedGrid: null };
   }
 
-  if (data.contents?.twoColumnWatchNextResults) {
+  if (getWatchNextContainer(data)) {
     if (config.trimWatchPayload === false) {
       const commentsToken = extractCommentsTokenFromData(data);
       const trimmedItems = stripCinematicEffects(data, config);
@@ -393,8 +401,8 @@ export function trimBrowseOrSearchPayload(rawJsonText, config) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
 
-  const { trimmedItems } = stripAdsFromFeedData(data, config, false);
-  if (trimmedItems === 0) {
+  const { trimmedItems, uiTrimmed } = stripAdsFromFeedData(data, config, false);
+  if (uiTrimmed === 0) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
 

@@ -319,7 +319,10 @@ export function isDocumentFullscreen(doc) {
 
 export function isEditableTarget(target) {
   const tag = target?.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable || target?.closest?.('[contenteditable="true"]'));
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  const ice = target?.isContentEditable;
+  if (ice !== undefined) return Boolean(ice);
+  return Boolean(target?.closest?.('[contenteditable="true"]'));
 }
 
 const sharedEventHubs = new WeakMap();
@@ -553,8 +556,9 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent, extra
     };
 
     const handleKeyDown = (ev) => {
-      if (!ev || ev.ctrlKey || ev.altKey || ev.metaKey || isEditableTarget(ev.target)) return;
+      if (!ev || ev.ctrlKey || ev.altKey || ev.metaKey) return;
       let isBaseFsKey;
+      let editable;
       for (const s of subscribers) {
         if (!s.config.enabled) continue;
         if (isBaseFsKey === undefined) {
@@ -565,6 +569,8 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent, extra
             ((ev.code === 'Escape' || ev.key === 'Escape') && isDocumentFullscreen(doc));
         }
         if (isBaseFsKey || s.extraKeyMatch?.(ev)) {
+          if (editable === undefined) editable = isEditableTarget(ev.target);
+          if (editable) return;
           s.onIntent(1500);
         }
       }

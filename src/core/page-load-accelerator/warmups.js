@@ -1,10 +1,9 @@
-import { clearTimer, getYtcfgValue, hookWindowObjectProp, isChannelPath, isFn, isGooglevideoHost, isMediaPath, isObj, isStr, runWhenDomReady, scheduleIdle } from '../dom-helpers.js';
+import { getYtcfgValue, hookWindowObjectProp, isChannelPath, isFn, isGooglevideoHost, isMediaPath, isObj, isStr, runWhenDomReady } from '../dom-helpers.js';
 import { extractPlayerAssetsFromWpcc } from '../ytcfg-patcher.js';
-import { restoreStagedGrid, trimInitialDataObject } from '../payload-trimmer.js';
+import { trimInitialDataObject } from '../payload-trimmer.js';
 
 const PLAYER_BASE_JS_RE = /\/s\/player\/[^/]+\/.*base\.js/;
 const PLAYER_CSS_RE = /www-player\.css/;
-const STAGED_INTENT_EVENTS = ['scroll', 'wheel', 'touchstart', 'keydown'];
 
 function isSafePlayerAssetUrl(rawUrl, expectedExt) {
   if (!isStr(rawUrl)) return false;
@@ -17,36 +16,11 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   const { win, doc, config, stats, natives } = ctx;
 
   // Safe Player Bundle Warmup (base.js + www-player.css)
-  const prefetchedAssets = new Set();
   const preloadedAssets = new Set();
-  const cacheWarmedAssets = new Set();
   const loadedAssetCache = new Set();
   let playerWarmupScheduled = false;
   let discoveredJsUrl = null;
   let discoveredCssUrl = null;
-
-  function warmAssetIntoHttpCache(url) {
-    if (!natives?.fetch || !url || cacheWarmedAssets.has(url)) return;
-    if (!config.enabled || !config.cdnPreconnect) return;
-    if (win.navigator?.connection?.saveData === true) return;
-    if (doc?.hidden === true) return;
-    if (!win.location?.origin || !win.location.origin.startsWith('http')) return;
-    cacheWarmedAssets.add(url);
-    try {
-      Promise.resolve(
-        natives.fetch(url, {
-          method: 'GET',
-          credentials: 'same-origin',
-          cache: 'force-cache',
-          priority: 'low',
-        })
-      )
-        .then((res) => (res && res.ok && isFn(res.arrayBuffer) ? res.arrayBuffer() : null))
-        .catch(() => {});
-    } catch {
-      // Ignore fetch warmup failure in sandbox/test environments
-    }
-  }
 
   function resolvePlayerAssetUrls(hintJsUrl = null, hintCssUrl = null) {
     const wpccAssets = extractPlayerAssetsFromWpcc(getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS'));
@@ -76,7 +50,6 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (!head || !isFn(doc.createElement)) return false;
     if (!isSafePlayerAssetUrl(url, ext) || preloadedAssets.has(url)) return false;
     preloadedAssets.add(url);
-    prefetchedAssets.add(url);
     if (isAssetAlreadyLoaded(url, ext)) return false;
     injectAssetLink(head, 'preload', asType, url, highPriority);
     return true;
@@ -280,8 +253,8 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     );
   }
 
-  // One-Shot window.ytInitialData SSR Trimmer (in-place ad/bloat removal; staged grid hiding removed)
-  const trimmedInitialData = new WeakSet();
+  // One-Shot window.ytInitialData SSR Trimmer (shares ctx.trimmedFeedObjs to prevent double-trimming SPA feeds)
+  const trimmedInitialData = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
 
   function processInitialData(val) {
     if (!config.enabled || !isObj(val) || trimmedInitialData.has(val)) return;

@@ -340,8 +340,11 @@ export function installPlayerShield(ctx) {
     recovery.showErr();
   }
 
+  const cleanedPlayerObjs = new WeakSet();
+
   function handleParsedResponse(obj) {
-    if (!isObj(obj) || !isActiveForCurrentPage()) return obj;
+    if (!isObj(obj) || cleanedPlayerObjs.has(obj) || !isActiveForCurrentPage()) return obj;
+    cleanedPlayerObjs.add(obj);
     const isWatchPage = getHrefState().watch || Boolean(ctx.isWatchNavActive?.());
     const vid = extractVideoIdFromParsedResponse(obj) || getCurrentWatchParams().videoId;
     if (vid && ctx.isShortsNavActive?.(vid)) return obj;
@@ -483,12 +486,13 @@ export function installPlayerShield(ctx) {
   }
 
   const trimmedWatchNextObjs = new WeakSet();
-  const trimmedFeedObjs = new WeakSet();
+  const trimmedFeedObjs = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
 
   function maybeTrimFeedInPlace(res) {
     if (!isObj(res)) return;
     if (
       res.contents?.twoColumnBrowseResultsRenderer !== undefined ||
+      res.contents?.singleColumnBrowseResultsRenderer !== undefined ||
       res.contents?.twoColumnSearchResultsRenderer !== undefined ||
       res.onResponseReceivedActions !== undefined ||
       res.overlay?.reelPlayerOverlayRenderer !== undefined
@@ -500,7 +504,12 @@ export function installPlayerShield(ctx) {
   }
 
   function trimWnOnce(wn) {
-    if (!wn?.contents?.twoColumnWatchNextResults || trimmedWatchNextObjs.has(wn)) return false;
+    if (
+      (!wn?.contents?.twoColumnWatchNextResults && !wn?.contents?.singleColumnWatchNextResults) ||
+      trimmedWatchNextObjs.has(wn)
+    ) {
+      return false;
+    }
     trimmedWatchNextObjs.add(wn);
     ctx.onWatchNextParsed(wn);
     return true;
@@ -547,6 +556,7 @@ export function installPlayerShield(ctx) {
               ctx.onWatchNextParsed &&
               (res.watchNextResponse !== undefined ||
                 res.contents?.twoColumnWatchNextResults !== undefined ||
+                res.contents?.singleColumnWatchNextResults !== undefined ||
                 (Array.isArray(res) &&
                   res.length > 0 &&
                   (res[0]?.watchNextResponse !== undefined || res[1]?.watchNextResponse !== undefined)))
@@ -555,6 +565,13 @@ export function installPlayerShield(ctx) {
             } else if (ctx.onFeedParsed) {
               maybeTrimFeedInPlace(res);
             }
+          }
+          if (
+            config.cleanMenus &&
+            ctx.onMenuParsed &&
+            (Array.isArray(res.actions) || Array.isArray(res.items))
+          ) {
+            ctx.onMenuParsed(res);
           }
         }
         return res;

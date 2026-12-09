@@ -1,10 +1,10 @@
-import { stripAdsFromFeedData, stripServiceTrackingParams, trimBrowseOrSearchPayload } from '../payload-trimmer.js';
+import { stripAdsFromFeedData, trimBrowseOrSearchPayload } from '../payload-trimmer.js';
 import { isFn, isJsonContentType, isObj, isStr, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { getFreshCache, isJsonResponse, makeTextRecord } from './body-utils.js';
 
 export function createHistoryCache(ctx, rt) {
   const { win, config, stats } = ctx;
-  const historyRevalidating = new Set();
+  const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
 
   function getHistoryTtl(histKey) {
     if (isStr(histKey)) {
@@ -87,35 +87,40 @@ export function createHistoryCache(ctx, rt) {
     return res;
   }
 
+  function trimFeedObjOnce(obj) {
+    if (!isObj(obj) || trimmedFeeds.has(obj)) return;
+    trimmedFeeds.add(obj);
+    if (isFn(ctx.onFeedParsed)) {
+      ctx.onFeedParsed(obj);
+      return;
+    }
+    const r = stripAdsFromFeedData(obj, config);
+    if (r.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + r.trimmedItems;
+  }
+
   function trimAndCount(rawText) {
-    const { text, trimmedItems } = trimBrowseOrSearchPayload(rawText, config);
-    if (trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
-    return text;
+    const res = trimBrowseOrSearchPayload(rawText, config);
+    if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+    return res;
   }
 
   function tapHistoryResponse(res, histKey) {
     if (!res || res.status !== 200) return res;
     if (config.enabled && config.trimWatchPayload && isJsonResponse(res)) {
       if (ctx.hasJsonParseHook) {
-        const trimFn = isFn(ctx.onFeedParsed)
-          ? ctx.onFeedParsed
-          : (obj) => {
-              const r = stripAdsFromFeedData(obj, config);
-              const total = (r.trimmedItems || 0) + (stripServiceTrackingParams(obj) ? 1 : 0);
-              if (total > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + total;
-            };
-        wrapResponseJsonTrim(res, trimFn);
+        wrapResponseJsonTrim(res, trimFeedObjOnce);
         if (histKey) recordHistoryEntry(histKey, res);
         return res;
       }
       if (isFn(res.text) && isFn(win.Response)) {
         const startGen = rt.bGen;
         return res.text().then((rawText) => {
-          const bodyText = trimAndCount(rawText);
+          const { text: bodyText, trimmedItems } = trimAndCount(rawText);
           if (histKey && rt.bGen === startGen) {
             recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, getHistoryTtl(histKey)));
           }
-          return makeJsonResponse(win, makeTextRecord(res, bodyText, 0));
+          const outRes = makeJsonResponse(win, makeTextRecord(res, bodyText, 0));
+          return trimmedItems === 0 ? wrapResponseJsonTrim(outRes, trimFeedObjOnce) : outRes;
         });
       }
     }

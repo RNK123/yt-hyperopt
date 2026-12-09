@@ -520,10 +520,12 @@ export function installPolymerOptimizer(ctx) {
         pendingCount -= 1;
       }
     }
-    const mountedShorts = doc?.querySelector?.('ytd-shorts');
-    if (mountedShorts) {
-      wrapShortsScrollThrottle(mountedShorts);
-      attachShortsWheelSnap(mountedShorts);
+    if (doc?.readyState !== 'loading' && win.location?.pathname?.startsWith('/shorts/')) {
+      const mountedShorts = doc?.querySelector?.('ytd-shorts');
+      if (mountedShorts) {
+        wrapShortsScrollThrottle(mountedShorts);
+        attachShortsWheelSnap(mountedShorts);
+      }
     }
   }
 

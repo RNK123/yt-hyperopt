@@ -1,5 +1,5 @@
 import { clearTimer, getYtcfgValue, isFn, isObj, readJsonStorage, whenDocRootReady, writeJsonStorage } from '../dom-helpers.js';
-import { trimAccountMenuPayload, trimGuidePayload } from '../payload-trimmer.js';
+import { trimAccountMenuObject, trimAccountMenuPayload, trimGuideObject, trimGuidePayload } from '../payload-trimmer.js';
 
 const MENU_HEIGHT_STORAGE_KEY = 'ytho_menu_h_v1';
 const MENU_HEIGHT_SWR_PREFIX = 'ytho_menu_h_v1:';
@@ -94,8 +94,19 @@ export function createMenuHeightManager(ctx) {
     }
   }
 
+  const trimmedMenuObjs = new WeakSet();
+
+  function getSafeStorage(prop) {
+    try {
+      return win?.[prop] || null;
+    } catch {
+      return null;
+    }
+  }
+
   function readLocalMenuHeightMap() {
-    const parsed = readJsonStorage(win.localStorage, MENU_HEIGHT_STORAGE_KEY);
+    const ls = getSafeStorage('localStorage');
+    const parsed = ls ? readJsonStorage(ls, MENU_HEIGHT_STORAGE_KEY) : null;
     return isObj(parsed) ? parsed : null;
   }
 
@@ -103,14 +114,16 @@ export function createMenuHeightManager(ctx) {
     const h = clampMenuHeight(heightPx);
     if (!h || !MENU_STYLE_VARS[styleKey]) return;
     const sKey = getMenuHeightSessionKey(styleKey);
-    if (sKey && win.sessionStorage) {
-      try { win.sessionStorage.setItem(sKey, String(h)); } catch {}
+    const ss = getSafeStorage('sessionStorage');
+    if (sKey && ss) {
+      try { ss.setItem(sKey, String(h)); } catch {}
     }
-    if (win.localStorage) {
+    const ls = getSafeStorage('localStorage');
+    if (ls) {
       const map = readLocalMenuHeightMap() || {};
       if (map[styleKey] !== h) {
         map[styleKey] = h;
-        writeJsonStorage(win.localStorage, MENU_HEIGHT_STORAGE_KEY, map);
+        writeJsonStorage(ls, MENU_HEIGHT_STORAGE_KEY, map);
       }
     }
   }
@@ -123,12 +136,13 @@ export function createMenuHeightManager(ctx) {
     if (sig === lastRestoredSessionSig && appliedMenuHeights.size > 0) return;
     lastRestoredSessionSig = sig;
     let storedMap = undefined;
+    const ss = getSafeStorage('sessionStorage');
     for (const styleKey of ['account', 'system']) {
       let h = null;
       const sKey = styleKey === 'account' ? acctSKey : sysSKey;
-      if (sKey && win.sessionStorage) {
+      if (sKey && ss) {
         try {
-          h = clampMenuHeight(win.sessionStorage.getItem(sKey));
+          h = clampMenuHeight(ss.getItem(sKey));
         } catch {
           // Ignore
         }
@@ -215,10 +229,45 @@ export function createMenuHeightManager(ctx) {
     return { bodyText, trimmed: true, menuStyle, estimatedHeight };
   }
 
+  function trimMenuObject(data, policyKey = null, applyHeight = true) {
+    if (!config.enabled || !config.cleanMenus || !isObj(data) || trimmedMenuObjs.has(data)) {
+      return false;
+    }
+    let key = policyKey;
+    if (!key) {
+      if (Array.isArray(data.actions) && data.actions.length > 0 && (
+        data.actions[0]?.openPopupAction?.popup?.multiPageMenuRenderer ||
+        data.actions[0]?.updateMultiPageMenuAction?.menu?.multiPageMenuRenderer
+      )) {
+        key = 'account_menu';
+      } else if (Array.isArray(data.items) && data.items.length > 0 && data.items[0]?.guideSectionRenderer) {
+        key = 'guide';
+      } else {
+        return false;
+      }
+    }
+    trimmedMenuObjs.add(data);
+    const res =
+      key === 'account_menu'
+        ? trimAccountMenuObject(data, config)
+        : key === 'guide'
+          ? trimGuideObject(data, config)
+          : null;
+    if (!res) return false;
+    if (applyHeight && key === 'account_menu' && res.menuStyle) {
+      applyMenuHeightMeta(key, res.menuStyle, res.estimatedHeight);
+    }
+    if (res.trimmedItems > 0) {
+      stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+    }
+    return true;
+  }
+
   return {
     restore: restoreMenuHeightVars,
     clear: clearMenuHeightVars,
     applyMeta: applyMenuHeightMeta,
     trim: trimMenuPayload,
+    trimObj: trimMenuObject,
   };
 }
