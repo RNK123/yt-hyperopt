@@ -55,9 +55,9 @@ export function installShieldRequestHooks(ctx, env) {
     return sharedDecoder.decode(bytes);
   }
 
-  function patchJsonStringBody(rawBody) {
+  function patchJsonStringBody(rawBody, skipRecentCheck = false) {
     if (!isStr(rawBody) || rawBody.length < 20) return rawBody;
-    if (recentPatchedJsons.includes(rawBody)) {
+    if (!skipRecentCheck && recentPatchedJsons.includes(rawBody)) {
       return rawBody;
     }
     if (!rawBody.includes('"playbackContext"') && !rawBody.includes('"playerRequest"')) {
@@ -152,12 +152,12 @@ export function installShieldRequestHooks(ctx, env) {
   const trimmedWatchNextObjs = new WeakSet();
   const trimmedFeedObjs = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
 
-  function maybeTrimFeedInPlace(res) {
-    if (!isObj(res)) return;
+  function maybeTrimFeedInPlace(res, contents) {
     if (
-      res.contents?.twoColumnBrowseResultsRenderer !== undefined ||
-      res.contents?.singleColumnBrowseResultsRenderer !== undefined ||
-      res.contents?.twoColumnSearchResultsRenderer !== undefined ||
+      (isObj(contents) &&
+        (contents.twoColumnBrowseResultsRenderer !== undefined ||
+          contents.singleColumnBrowseResultsRenderer !== undefined ||
+          contents.twoColumnSearchResultsRenderer !== undefined)) ||
       res.onResponseReceivedActions !== undefined ||
       res.overlay?.reelPlayerOverlayRenderer !== undefined
     ) {
@@ -168,8 +168,9 @@ export function installShieldRequestHooks(ctx, env) {
   }
 
   function trimWnOnce(wn) {
+    const wnContents = wn?.contents;
     if (
-      (!wn?.contents?.twoColumnWatchNextResults && !wn?.contents?.singleColumnWatchNextResults) ||
+      (!wnContents?.twoColumnWatchNextResults && !wnContents?.singleColumnWatchNextResults) ||
       trimmedWatchNextObjs.has(wn)
     ) {
       return false;
@@ -177,14 +178,6 @@ export function installShieldRequestHooks(ctx, env) {
     trimmedWatchNextObjs.add(wn);
     ctx.onWatchNextParsed(wn);
     return true;
-  }
-
-  function maybeTrimWatchNextInPlace(res) {
-    if (trimWnOnce(res) || trimWnOnce(res.watchNextResponse)) return;
-    if (Array.isArray(res) && res.length > 0) {
-      const lim = res.length < 8 ? res.length : 8;
-      for (let i = 0; i < lim; i++) trimWnOnce(res[i]?.watchNextResponse);
-    }
   }
 
   // 1b. JSON.parse wrapper (response cleaning + zero-copy payload/feed/menu trimming)
@@ -200,43 +193,54 @@ export function installShieldRequestHooks(ctx, env) {
           (!isStr(text) || text.length >= 20) &&
           config.enabled
         ) {
-          if (config.proactiveAdShield) {
-            let hasPlayer = res.playabilityStatus !== undefined || res.playerResponse !== undefined;
-            if (!hasPlayer && Array.isArray(res) && res.length > 0) {
-              const lim = res.length < 8 ? res.length : 8;
+          if (Array.isArray(res)) {
+            const len = res.length;
+            if (len > 0) {
+              const lim = len < 8 ? len : 8;
+              let hasPlayer = false;
+              let hasWatchNext = false;
               for (let i = 0; i < lim; i++) {
                 const item = res[i];
-                if (isObj(item) && item.playerResponse !== undefined) {
-                  hasPlayer = true;
-                  break;
+                if (item !== null && typeof item === 'object') {
+                  if (item.playerResponse !== undefined) hasPlayer = true;
+                  if (item.watchNextResponse !== undefined) hasWatchNext = true;
                 }
               }
+              if (hasPlayer && config.proactiveAdShield) {
+                handleParsedResponse(res);
+              }
+              if (hasWatchNext && config.trimWatchPayload && ctx.onWatchNextParsed) {
+                for (let i = 0; i < lim; i++) trimWnOnce(res[i]?.watchNextResponse);
+              }
             }
-            if (hasPlayer) {
+          } else {
+            if (
+              config.proactiveAdShield &&
+              (res.playabilityStatus !== undefined || res.playerResponse !== undefined)
+            ) {
               handleParsedResponse(res);
             }
-          }
-          if (config.trimWatchPayload) {
-            if (
-              ctx.onWatchNextParsed &&
-              (res.watchNextResponse !== undefined ||
-                res.contents?.twoColumnWatchNextResults !== undefined ||
-                res.contents?.singleColumnWatchNextResults !== undefined ||
-                (Array.isArray(res) &&
-                  res.length > 0 &&
-                  (res[0]?.watchNextResponse !== undefined || res[1]?.watchNextResponse !== undefined)))
-            ) {
-              maybeTrimWatchNextInPlace(res);
-            } else if (ctx.onFeedParsed) {
-              maybeTrimFeedInPlace(res);
+            if (config.trimWatchPayload) {
+              const contents = res.contents;
+              if (
+                ctx.onWatchNextParsed &&
+                (res.watchNextResponse !== undefined ||
+                  (isObj(contents) &&
+                    (contents.twoColumnWatchNextResults !== undefined ||
+                      contents.singleColumnWatchNextResults !== undefined)))
+              ) {
+                if (!trimWnOnce(res)) trimWnOnce(res.watchNextResponse);
+              } else if (ctx.onFeedParsed) {
+                maybeTrimFeedInPlace(res, contents);
+              }
             }
-          }
-          if (
-            config.cleanMenus &&
-            ctx.onMenuParsed &&
-            (Array.isArray(res.actions) || Array.isArray(res.items))
-          ) {
-            ctx.onMenuParsed(res);
+            if (
+              config.cleanMenus &&
+              ctx.onMenuParsed &&
+              (Array.isArray(res.actions) || Array.isArray(res.items))
+            ) {
+              ctx.onMenuParsed(res);
+            }
           }
         }
         return res;
@@ -263,10 +267,10 @@ export function installShieldRequestHooks(ctx, env) {
                 return rememberPatchedU8(nativeWinTextEncode.call(this, input));
               }
               if (
-                (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"')) &&
-                isActiveForCurrentPage()
+                isActiveForCurrentPage() &&
+                (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))
               ) {
-                const next = patchJsonStringBody(input);
+                const next = patchJsonStringBody(input, true);
                 if (next !== input) {
                   return rememberPatchedU8(nativeWinTextEncode.call(this, next));
                 }

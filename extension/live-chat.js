@@ -217,11 +217,18 @@
               if (node.tagName === 'IMG') {
                 if (!node.decoding || node.decoding === 'auto') node.decoding = 'async';
                 if (!node.loading || node.loading === 'auto') node.loading = 'lazy';
-              } else if (typeof node.querySelectorAll === 'function') {
-                const imgs = node.querySelectorAll('img');
-                for (let k = 0; k < imgs.length; k++) {
-                  if (!imgs[k].decoding || imgs[k].decoding === 'auto') imgs[k].decoding = 'async';
-                  if (!imgs[k].loading || imgs[k].loading === 'auto') imgs[k].loading = 'lazy';
+              } else {
+                const imgs =
+                  typeof node.getElementsByTagName === 'function'
+                    ? node.getElementsByTagName('img')
+                    : typeof node.querySelectorAll === 'function'
+                      ? node.querySelectorAll('img')
+                      : null;
+                if (imgs) {
+                  for (let k = 0; k < imgs.length; k++) {
+                    if (!imgs[k].decoding || imgs[k].decoding === 'auto') imgs[k].decoding = 'async';
+                    if (!imgs[k].loading || imgs[k].loading === 'auto') imgs[k].loading = 'lazy';
+                  }
                 }
               }
             }

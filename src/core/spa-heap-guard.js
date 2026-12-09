@@ -11,7 +11,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   let shortsSwipeNavs = 0;
 
   function sampleDomCount() {
-    const list = doc?.querySelectorAll?.('*') || doc?.getElementsByTagName?.('*');
+    const list = doc?.getElementsByTagName?.('*') || doc?.querySelectorAll?.('*');
     if (list && Number.isFinite(list.length)) {
       cachedDomCount = list.length;
       cachedDomAt = Date.now();
@@ -44,7 +44,10 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     const runCleanup = () => {
       navCleanupTimer = null;
       if (win.location?.pathname === '/watch') {
-        const activeVideo = doc?.querySelector?.('#movie_player video');
+        const moviePlayer = doc?.getElementById?.('movie_player');
+        const activeVideo = moviePlayer
+          ? moviePlayer.querySelector?.('video')
+          : doc?.querySelector?.('#movie_player video');
         if (activeVideo && activeVideo.readyState < 2 && !activeVideo.paused) {
           navCleanupTimer = natives.setTimeout.call(win, () => {
             navCleanupTimer = null;

@@ -234,15 +234,17 @@ export function installMediaOptimizer(ctx) {
       if (sb.updating || (errorCounts.get(sb) || 0) >= 3) continue;
       if (ms && ms.readyState && ms.readyState !== 'open') continue;
       try {
-        if (!sb.buffered || sb.buffered.length === 0) continue;
-        const start = sb.buffered.start(0);
-        const end = sb.buffered.end(sb.buffered.length - 1);
+        const buffered = sb.buffered;
+        const bLen = buffered ? buffered.length : 0;
+        if (bLen === 0) continue;
+        const start = buffered.start(0);
+        const end = buffered.end(bLen - 1);
         if (start > currentTime || end < currentTime - 5 || safeCutoff >= end - 5) continue;
         let freedSec = 0;
-        for (let r = 0; r < sb.buffered.length; r++) {
-          const rStart = sb.buffered.start(r);
+        for (let r = 0; r < bLen; r++) {
+          const rStart = buffered.start(r);
           if (rStart >= safeCutoff) break;
-          const rEnd = Math.min(sb.buffered.end(r), safeCutoff);
+          const rEnd = Math.min(buffered.end(r), safeCutoff);
           if (rEnd > rStart) freedSec += rEnd - rStart;
         }
         if (freedSec >= 10) {
@@ -250,12 +252,12 @@ export function installMediaOptimizer(ctx) {
           errorCounts.delete(sb);
           stats.mseTrimsPerformed += 1;
           stats.mseSecondsFreed += Math.round(freedSec);
-        } else if (sb.buffered.length > 1) {
-          for (let r = 1; r < sb.buffered.length; r++) {
-            const rStart = sb.buffered.start(r);
-            const prevEnd = sb.buffered.end(r - 1);
+        } else if (bLen > 1) {
+          for (let r = 1; r < bLen; r++) {
+            const rStart = buffered.start(r);
+            const prevEnd = buffered.end(r - 1);
             if (rStart > currentTime + 120 && rStart - prevEnd > 30) {
-              sb.remove(rStart, sb.buffered.end(r));
+              sb.remove(rStart, buffered.end(r));
               errorCounts.delete(sb);
               stats.mseTrimsPerformed += 1;
               break;
@@ -279,6 +281,7 @@ export function installMediaOptimizer(ctx) {
     onSharedEvent(doc, 'playing', ensureTrimTimer, { capture: true, passive: true });
 
     const onPlaybackStopped = () => {
+      if (trimTimer === null) return;
       if (!findPlayingVideo(doc)) {
         stopTrimTimer();
       }

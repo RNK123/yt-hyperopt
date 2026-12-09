@@ -14,6 +14,8 @@ const FEED_AD_KEYS = [
   'merchandiseShelfRenderer', 'ticketShelfRenderer', 'actionCompanionAdRenderer', 'imageCompanionAdRenderer',
 ];
 
+const FEED_AD_KEY_SET = new Set(FEED_AD_KEYS);
+
 export function hasAnyProp(obj, keys) {
   if (!isObj(obj)) return false;
   for (let i = 0; i < keys.length; i++) {
@@ -22,15 +24,21 @@ export function hasAnyProp(obj, keys) {
   return false;
 }
 
-const hasFeedAdKey = (obj) => hasAnyProp(obj, FEED_AD_KEYS);
+function hasFeedAdKey(obj) {
+  if (!isObj(obj)) return false;
+  for (const k in obj) {
+    if (FEED_AD_KEY_SET.has(k) && obj[k] !== undefined) return true;
+  }
+  return false;
+}
 
 function isFeedAdItem(item) {
   if (!isObj(item)) return false;
   if (hasFeedAdKey(item)) return true;
-  const richContent = item.richItemRenderer?.content;
-  if (richContent && hasFeedAdKey(richContent)) return true;
-  const secContent = item.richSectionRenderer?.content;
-  if (secContent && hasFeedAdKey(secContent)) return true;
+  const rich = item.richItemRenderer;
+  if (rich !== undefined) return Boolean(rich?.content && hasFeedAdKey(rich.content));
+  const sec = item.richSectionRenderer;
+  if (sec !== undefined) return Boolean(sec?.content && hasFeedAdKey(sec.content));
   const itemSecContents = item.itemSectionRenderer?.contents;
   if (Array.isArray(itemSecContents) && itemSecContents.length === 1 && hasFeedAdKey(itemSecContents[0])) {
     return true;

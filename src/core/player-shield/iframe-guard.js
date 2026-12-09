@@ -45,7 +45,6 @@ export function installShieldIframeGuard(win, config, winTeProto) {
   }
 
   function patchNewFrames() {
-    let patchedCount = 0;
     if (hasNativeFrames) {
       const frames = win.frames;
       for (let i = frames.length - 1; i >= 0; i--) {
@@ -54,12 +53,12 @@ export function installShieldIframeGuard(win, config, winTeProto) {
           if (!cw || cw === win || patchedWindows.has(cw)) continue;
           const href = cw.location?.href;
           if (href && href !== 'about:blank' && href !== 'about:srcdoc') continue;
-          if (patchWindowContext(cw)) patchedCount += 1;
+          patchWindowContext(cw);
         } catch {
           // Cross-origin frame
         }
       }
-      if (patchedCount > 0) return;
+      return;
     }
     if (doc && isFn(doc.querySelectorAll)) {
       try {

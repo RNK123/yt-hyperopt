@@ -6,22 +6,35 @@ export const TRANSPARENT_1X1_GIF =
 const IMG_SELECTOR = 'img[src]';
 const IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
 
-export function isOffloadableImage(img) {
-  if (!img || img.tagName !== 'IMG') return false;
-  if (img.getAttribute?.('data-ytho-offloaded') === '1') return false;
+// 0 = offloadable, 1 = temporarily not offloadable, 2 = permanently excluded
+function classifyOffloadableImage(img) {
+  if (!img || img.tagName !== 'IMG') return 1;
+  if (img.getAttribute?.('data-ytho-offloaded') === '1') return 1;
   const src = img.getAttribute('src');
   if (!src || src.startsWith('data:') || src.startsWith('blob:')) {
-    return false;
+    return 1;
   }
   const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
   const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
   if (w > 0 && w <= 24 && h > 0 && h <= 24) {
-    return false;
+    return 2;
   }
-  if (isFn(img.closest) && img.closest(IMG_EXCLUDE_SELECTOR)) {
-    return false;
+  if (isFn(img.closest)) {
+    const sel = img.__ythoNonPlayer ? 'ytd-masthead' : IMG_EXCLUDE_SELECTOR;
+    if (img.closest(sel)) return 2;
   }
-  return true;
+  return 0;
+}
+
+export function isOffloadableImage(img) {
+  return classifyOffloadableImage(img) === 0;
+}
+
+function getImgElements(root) {
+  if (!root) return [];
+  if (isFn(root.getElementsByTagName)) return root.getElementsByTagName('img');
+  if (isFn(root.querySelectorAll)) return root.querySelectorAll(IMG_SELECTOR);
+  return [];
 }
 
 const STYLE_KEYS = new Set([
@@ -101,7 +114,11 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function offloadImage(img) {
-    if (!isOffloadableImage(img)) return;
+    const kind = classifyOffloadableImage(img);
+    if (kind !== 0) {
+      if (kind === 2 && io) io.unobserve?.(img);
+      return;
+    }
     const src = img.getAttribute('src');
     const srcset = img.getAttribute('srcset');
     savedImages.set(img, { src, srcset });
@@ -181,11 +198,12 @@ export function installMemoryReclaimer(ctx) {
     if (!io) setupIntersectionObserver();
     if (!io) return;
     if (!force && Date.now() < seekPauseUntil) return;
-    if (!root || !isFn(root.querySelectorAll)) return;
-    const imgs = root.querySelectorAll(IMG_SELECTOR);
+    if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
+    const imgs = getImgElements(root);
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
-      if (observedImages.has(img)) continue;
+      if (!img || observedImages.has(img)) continue;
+      if (isFn(img.hasAttribute) ? !img.hasAttribute('src') : !img.getAttribute?.('src')) continue;
       if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto') && !img.closest?.(PLAYER_EXCLUDE_SELECTOR)) {
         img.decoding = 'async';
       }
@@ -398,10 +416,12 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function restoreVisibleOffloaded(scanAfter = false) {
-    if (!config.enabled || !config.offloadOffscreenImages || !isFn(doc.querySelectorAll)) return;
+    if (!config.enabled || !isFn(doc.querySelectorAll)) return;
     const visiblePages = doc.querySelectorAll('ytd-page-manager > :not([hidden])');
+    const shouldOffload = Boolean(config.offloadOffscreenImages);
     for (let i = 0; i < visiblePages.length; i++) {
       purgedHiddenPages.delete(visiblePages[i]);
+      if (!shouldOffload) continue;
       const imgs = visiblePages[i].querySelectorAll('img[data-ytho-offloaded="1"]');
       for (let j = 0; j < imgs.length; j++) {
         if (io) {
@@ -413,7 +433,7 @@ export function installMemoryReclaimer(ctx) {
       }
       if (scanAfter) scanImages(visiblePages[i]);
     }
-    if (scanAfter && visiblePages.length === 0) scanImages(doc);
+    if (shouldOffload && scanAfter && visiblePages.length === 0) scanImages(doc);
   }
 
   function splicePolymerContents(el, keepCount, minThreshold) {
@@ -511,10 +531,15 @@ export function installMemoryReclaimer(ctx) {
       return;
     }
     if (tag === 'YTD-SEARCH') {
-      const secList = page.querySelector?.('ytd-section-list-renderer');
-      if (secList) splicePolymerContents(secList, 12, 16);
-      const itemSec = page.querySelector?.('ytd-item-section-renderer');
-      if (itemSec) splicePolymerContents(itemSec, 12, 16);
+      const secLists = queryAllOrOne(page, 'ytd-section-list-renderer');
+      for (let i = 0; i < secLists.length; i++) splicePolymerContents(secLists[i], 12, 16);
+      const itemSecs = queryAllOrOne(page, 'ytd-item-section-renderer');
+      for (let i = 0; i < itemSecs.length; i++) {
+        if (splicePolymerContents(itemSecs[i], 12, 16) === 0) {
+          const contentsEl = itemSecs[i].querySelector?.('#contents');
+          if (contentsEl) pruneHiddenContainerChildren(contentsEl, 12, 16);
+        }
+      }
       return;
     }
     if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') {
@@ -526,7 +551,7 @@ export function installMemoryReclaimer(ctx) {
       const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
       const secItemSection = secResults?.querySelector?.('ytd-item-section-renderer');
       if (!secItemSection || splicePolymerContents(secItemSection, 12, 18) === 0) {
-        const secItems = secResults?.querySelector?.('#items');
+        const secItems = secItemSection?.querySelector?.('#contents') || secResults?.querySelector?.('#items');
         if (secItems) pruneHiddenContainerChildren(secItems, 12, 18);
       }
     }
@@ -540,13 +565,13 @@ export function installMemoryReclaimer(ctx) {
         const page = hiddenPages[i];
         if (purgedHiddenPages.has(page)) continue;
         purgedHiddenPages.add(page);
+        pruneHiddenPageDom(page);
         if (config.offloadOffscreenImages) {
-          const imgs = page.querySelectorAll(IMG_SELECTOR);
+          const imgs = getImgElements(page);
           for (let j = 0; j < imgs.length; j++) {
             offloadImage(imgs[j]);
           }
         }
-        pruneHiddenPageDom(page);
         if (isFn(page.querySelectorAll)) {
           const videos = page.querySelectorAll('video');
           for (let j = 0; j < videos.length; j++) {
@@ -557,8 +582,8 @@ export function installMemoryReclaimer(ctx) {
           }
         }
       }
-      if (config.offloadOffscreenImages && !doc.hidden) {
-        restoreVisibleOffloaded(true);
+      if (!doc.hidden) {
+        restoreVisibleOffloaded(Boolean(config.offloadOffscreenImages));
       }
     }
     if (isLiveChatFrame()) {
@@ -635,7 +660,7 @@ export function installMemoryReclaimer(ctx) {
           if (!doc.hidden || !config.enabled || !config.offloadOffscreenImages) return;
           const visiblePages = doc.querySelectorAll?.('ytd-page-manager > :not([hidden])') || [];
           for (let i = 0; i < visiblePages.length; i++) {
-            const imgs = visiblePages[i].querySelectorAll(IMG_SELECTOR);
+            const imgs = getImgElements(visiblePages[i]);
             for (let j = 0; j < imgs.length; j++) offloadImage(imgs[j]);
           }
         }, 5_000);

@@ -200,6 +200,7 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
           parts.push(s.extraPointerSelector);
         }
       }
+      hub.hasExtraPointerSelector = parts.length > 1;
       hub.combinedPointerSelector = parts.join(', ');
     };
 
@@ -221,7 +222,7 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
       }
       if (!hasPointerSub) return;
       if (!target.closest(hub.combinedPointerSelector)) return;
-      let fsMatch;
+      let fsMatch = hub.hasExtraPointerSelector ? undefined : true;
       let lastExtraSel = null;
       let lastExtraMatch = false;
       for (const s of subscribers) {
@@ -293,6 +294,7 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
     hub = {
       subscribers,
       disposers,
+      hasExtraPointerSelector: false,
       combinedPointerSelector: BASE_FS_POINTER_SELECTOR,
       rebuildPointerSelector,
     };

@@ -426,7 +426,7 @@ export function installFlashbangDefender(ctx) {
   function ensurePlayerButton() {
     if (win !== win.top) return null;
     syncFilterState();
-    const moviePlayer = doc.querySelector?.('#movie_player');
+    const moviePlayer = doc.getElementById?.('movie_player') || doc.querySelector?.('#movie_player');
     const controls =
       moviePlayer?.querySelector?.('.ytp-right-controls') ||
       doc.querySelector?.('.ytp-right-controls');
@@ -495,7 +495,7 @@ export function installFlashbangDefender(ctx) {
         const bar = activeReel.querySelector('reel-action-bar-view-model, #actions.ytd-reel-player-overlay-renderer, #actions');
         if (bar) return bar;
       }
-      return shortsRoot.querySelector('reel-action-bar-view-model, #actions.ytd-reel-player-overlay-renderer, #actions');
+      return shortsRoot.querySelector('reel-action-bar-view-model, #actions.ytd-reel-player-overlay-renderer, #actions') || null;
     }
     for (let i = 1; i < SHORTS_ACTIONS_SELECTORS.length; i++) {
       const el = doc.querySelector(SHORTS_ACTIONS_SELECTORS[i]);

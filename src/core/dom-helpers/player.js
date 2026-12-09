@@ -40,7 +40,7 @@ export function getPrimaryPlayer(doc, href) {
     return queryFirstSelector(doc, SHORTS_PLAYER_SELECTORS);
   }
 
-  const moviePlayer = doc.querySelector?.('#movie_player');
+  const moviePlayer = doc.getElementById?.('movie_player') || doc.querySelector?.('#movie_player');
   if (moviePlayer) return moviePlayer;
 
   if (isFn(doc.querySelectorAll)) {
@@ -62,10 +62,12 @@ const isActiveVideo = (v) =>
 
 export function findPlayingVideo(doc) {
   if (!doc) return null;
-  if (isFn(doc.querySelector)) {
-    const main = doc.querySelector('#movie_player video.html5-main-video');
+  if (isFn(doc.querySelector) || isFn(doc.getElementById)) {
+    const mp = doc.getElementById?.('movie_player');
+    const main = mp ? mp.querySelector?.('video.html5-main-video') : doc.querySelector?.('#movie_player video.html5-main-video');
     if (isActiveVideo(main)) return main;
-    const shorts = doc.querySelector('#shorts-player video');
+    const sp = doc.getElementById?.('shorts-player');
+    const shorts = sp ? sp.querySelector?.('video') : doc.querySelector?.('#shorts-player video');
     if (isActiveVideo(shorts)) return shorts;
   }
   const videos = isFn(doc.querySelectorAll) ? doc.querySelectorAll('video') : null;
@@ -99,7 +101,10 @@ export function findActiveOrPrimaryVideo(doc, href) {
     const shortsVideo = queryFirstSelector(doc, SHORTS_VIDEO_SELECTORS);
     if (shortsVideo) return shortsVideo;
   } else {
-    const movieVideo = doc?.querySelector?.('#movie_player video.html5-main-video');
+    const mp = doc?.getElementById?.('movie_player');
+    const movieVideo = mp
+      ? mp.querySelector?.('video.html5-main-video')
+      : doc?.querySelector?.('#movie_player video.html5-main-video');
     if (movieVideo) return movieVideo;
   }
   return (

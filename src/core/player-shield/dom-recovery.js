@@ -37,6 +37,7 @@ export function createShieldDomRecovery(ctx, env) {
   let observedSnackbarHost = null;
   let popupObserver = null;
   let observedPopupHost = null;
+  const popupToastObservers = new Map(); // toastHost -> MutationObserver
   let flexyObserver = null;
   let observedFlexy = null;
   let errorScreenHidden = false;
@@ -221,7 +222,9 @@ export function createShieldDomRecovery(ctx, env) {
               '.snackbarViewModelTitle, yt-formatted-string#text.yt-notification-action-renderer'
             )
           : [];
-      const activeHiddenContainers = new Set();
+      const hadHiddenBefore = hiddenToastCount > 0;
+      if (titles.length === 0 && !hadHiddenBefore) return;
+      const activeHiddenContainers = hadHiddenBefore ? new Set() : null;
       for (let i = 0; i < titles.length; i++) {
         const titleEl = titles[i];
         const text = titleEl?.textContent || '';
@@ -237,7 +240,7 @@ export function createShieldDomRecovery(ctx, env) {
           }
           continue;
         }
-        if (container) activeHiddenContainers.add(container);
+        if (container && activeHiddenContainers) activeHiddenContainers.add(container);
         if (container && container.style?.display !== 'none') {
           container.style?.setProperty?.('display', 'none', 'important');
           container.setAttribute?.('data-ytho-toast-hidden', '1');
@@ -252,7 +255,7 @@ export function createShieldDomRecovery(ctx, env) {
           triggerPlayerReload(videoId, st.patchedOnce && st.idx === st.lastPatchedIdx, 'snackbar');
         }
       }
-      if (hiddenToastCount > 0 && isFn(root.querySelectorAll)) {
+      if (hadHiddenBefore && hiddenToastCount > 0 && isFn(root.querySelectorAll)) {
         const tagged = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
         for (let i = 0; i < tagged.length; i++) {
           if (!activeHiddenContainers.has(tagged[i])) {
@@ -269,11 +272,24 @@ export function createShieldDomRecovery(ctx, env) {
   function isToastNode(n) {
     if (!n) return false;
     if (n.id === 'toast') return true;
-    const tag = isStr(n.tagName) ? n.tagName.toLowerCase() : '';
-    if (tag.includes('snackbar') || tag.includes('toast') || tag.includes('notification')) return true;
+    const tag = isStr(n.tagName) ? n.tagName : '';
+    if (
+      tag &&
+      (tag.includes('SNACKBAR') ||
+        tag.includes('TOAST') ||
+        tag.includes('NOTIFICATION') ||
+        tag.includes('snackbar') ||
+        tag.includes('toast') ||
+        tag.includes('notification'))
+    ) {
+      return true;
+    }
     const cls = isStr(n.className) ? n.className : '';
     return cls.includes('Snackbar') || cls.includes('snackbar') || cls.includes('toast') || cls.includes('notification');
   }
+
+  const TOAST_HOST_SELECTOR =
+    'snackbar-container, tp-yt-paper-toast, yt-notification-action-renderer, #toast';
 
   function isToastRelevantMutation(m, host) {
     if (isToastNode(m.target)) return true;
@@ -317,6 +333,103 @@ export function createShieldDomRecovery(ctx, env) {
     scanSnackbars(host);
   }
 
+  function clearPopupToastObservers() {
+    for (const obs of popupToastObservers.values()) {
+      try {
+        obs?.disconnect?.();
+      } catch {
+        // Ignore
+      }
+    }
+    popupToastObservers.clear();
+  }
+
+  function ensurePopupToastObserved(toastHost) {
+    if (!toastHost || popupToastObservers.has(toastHost)) return;
+    observeToastContainer(toastHost, null, (o) => {
+      popupToastObservers.set(toastHost, o);
+    });
+  }
+
+  function attachExistingPopupToastHosts(popupHost) {
+    if (!isFn(popupHost?.querySelectorAll)) return;
+    const hosts = popupHost.querySelectorAll(TOAST_HOST_SELECTOR);
+    for (let i = 0; i < hosts.length; i++) {
+      ensurePopupToastObserved(hosts[i]);
+    }
+  }
+
+  function observePopupContainer(popupHost) {
+    popupObserver?.disconnect?.();
+    clearPopupToastObservers();
+    let scanQueued = false;
+    const queuePopupScan = () => {
+      if (scanQueued) return;
+      scanQueued = true;
+      const run = () => {
+        scanQueued = false;
+        if (env.isActive()) scanSnackbars(popupHost);
+      };
+      if (isFn(queueMicrotask)) queueMicrotask(run);
+      else run();
+    };
+    const obs = new win.MutationObserver((mutations) => {
+      if (!env.isActive()) return;
+      let relevant = false;
+      if (!Array.isArray(mutations) || mutations.length === 0) {
+        relevant = true;
+      } else {
+        for (let i = 0; i < mutations.length; i++) {
+          const m = mutations[i];
+          const removed = m?.removedNodes;
+          if (removed && removed.length > 0 && popupToastObservers.size > 0) {
+            for (let j = 0; j < removed.length; j++) {
+              const r = removed[j];
+              const directObs = popupToastObservers.get(r);
+              if (directObs) {
+                directObs.disconnect?.();
+                popupToastObservers.delete(r);
+                continue;
+              }
+              if (isFn(r?.contains)) {
+                for (const [toastHost, childObs] of popupToastObservers) {
+                  if (toastHost === r || toastHost.isConnected === false || r.contains(toastHost)) {
+                    childObs.disconnect?.();
+                    popupToastObservers.delete(toastHost);
+                  }
+                }
+              }
+            }
+          }
+          const added = m?.addedNodes;
+          if (added && added.length > 0) {
+            for (let j = 0; j < added.length; j++) {
+              const n = added[j];
+              if (isToastNode(n)) {
+                ensurePopupToastObserved(n);
+                relevant = true;
+              } else if (isFn(n?.querySelectorAll)) {
+                const nested = n.querySelectorAll(TOAST_HOST_SELECTOR);
+                if (nested.length > 0) {
+                  for (let k = 0; k < nested.length; k++) ensurePopupToastObserved(nested[k]);
+                  relevant = true;
+                }
+              }
+            }
+          }
+          if (!relevant && isToastRelevantMutation(m, popupHost)) {
+            relevant = true;
+          }
+        }
+      }
+      if (relevant) queuePopupScan();
+    });
+    obs.observe(popupHost, { childList: true });
+    popupObserver = obs;
+    attachExistingPopupToastHosts(popupHost);
+    scanSnackbars(popupHost);
+  }
+
   function attachScopedObservers() {
     if (!doc || !isFn(win.MutationObserver)) return;
     if (!env.isOn()) return;
@@ -324,9 +437,7 @@ export function createShieldDomRecovery(ctx, env) {
     try {
       const popupHost = doc.querySelector?.('ytd-popup-container') || null;
       if (popupHost && popupHost !== observedPopupHost) {
-        observeToastContainer(popupHost, popupObserver, (o) => {
-          popupObserver = o;
-        });
+        observePopupContainer(popupHost);
         observedPopupHost = popupHost;
       }
 
@@ -341,6 +452,9 @@ export function createShieldDomRecovery(ctx, env) {
         snackbarObserver.disconnect?.();
         snackbarObserver = null;
         observedSnackbarHost = null;
+      }
+      if (snackHost && insidePopup) {
+        ensurePopupToastObserved(snackHost);
       }
 
       const flexy = doc.querySelector?.('ytd-watch-flexy') || null;
@@ -365,6 +479,7 @@ export function createShieldDomRecovery(ctx, env) {
   function detachScopedObservers() {
     try {
       for (const obs of [snackbarObserver, popupObserver, flexyObserver]) obs?.disconnect?.();
+      clearPopupToastObservers();
     } catch {
       // Ignore
     }

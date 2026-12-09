@@ -72,6 +72,12 @@ export function installPolymerOptimizer(ctx) {
         }
         const tag = el.tagName;
         if (tag === 'YTD-APP' || tag === 'BODY' || tag === 'HTML') break;
+        if (
+          !isSecondary &&
+          (tag === 'YTD-RICH-ITEM-RENDERER' || tag === 'YTD-RICH-GRID-ROW' || tag === 'YTD-RICH-GRID-RENDERER')
+        ) {
+          return 0;
+        }
         if (tag === 'YTD-WATCH-NEXT-SECONDARY-RESULTS-RENDERER' || tag === 'YTD-COMMENTS') {
           isSecondary = true;
         } else if (
@@ -153,10 +159,15 @@ export function installPolymerOptimizer(ctx) {
     img.__ythoImgHinted = true;
     hostEl.__ythoImgHinted = true;
     if (ctxKind === 2) return true;
+    img.__ythoNonPlayer = true;
 
     const setImgAttr = (prop, attr, val) => {
       img[prop] = val;
-      img.setAttribute?.(attr, val);
+      if (isFn(img.getAttribute)) {
+        if (img.getAttribute(attr) !== val) img.setAttribute?.(attr, val);
+      } else {
+        img.setAttribute?.(attr, val);
+      }
     };
     if (!img.decoding || img.decoding === 'auto') {
       setImgAttr('decoding', 'decoding', 'async');

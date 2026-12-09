@@ -75,18 +75,31 @@ export function installTimerScheduler(ctx) {
   }
 
   function updateBucketedCount() {
+    const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
     let count = 0;
+    let minDelay = Infinity;
     for (const entry of intervals.values()) {
-      if (entry.bucketed) count += 1;
+      if (!entry.bucketed) continue;
+      count += 1;
+      const d = Math.max(entry.requestedDelay, floor);
+      if (d < minDelay) minDelay = d;
     }
     stats.bucketedIntervalsActive = count;
-    if (count === 0 && masterTickerId !== null) {
-      nativeClearInterval.call(win, masterTickerId);
-      masterTickerId = null;
-      masterTickerIntervalMs = 0;
-    } else if (count > 0) {
-      ensureMasterTicker();
+    if (count === 0) {
+      if (masterTickerId !== null) {
+        nativeClearInterval.call(win, masterTickerId);
+        masterTickerId = null;
+        masterTickerIntervalMs = 0;
+      }
+      return;
     }
+    const desired = Math.max(floor, minDelay);
+    if (masterTickerId !== null && masterTickerIntervalMs === desired) return;
+    if (masterTickerId !== null) {
+      nativeClearInterval.call(win, masterTickerId);
+    }
+    masterTickerIntervalMs = desired;
+    masterTickerId = nativeSetInterval.call(win, runMasterTick, desired);
   }
 
   function runMasterTick() {
@@ -99,30 +112,6 @@ export function installTimerScheduler(ctx) {
         safeInvoke(entry.fn, entry.args);
       }
     }
-  }
-
-  function getDesiredTickerMs() {
-    const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
-    let minDelay = Infinity;
-    for (const entry of intervals.values()) {
-      if (!entry.bucketed) continue;
-      const d = Math.max(entry.requestedDelay, floor);
-      if (d < minDelay) minDelay = d;
-    }
-    if (minDelay === Infinity) {
-      return doc.hidden && config.enabled && config.timerScheduler ? floor : 250;
-    }
-    return Math.max(floor, minDelay);
-  }
-
-  function ensureMasterTicker() {
-    const desired = getDesiredTickerMs();
-    if (masterTickerId !== null && masterTickerIntervalMs === desired) return;
-    if (masterTickerId !== null) {
-      nativeClearInterval.call(win, masterTickerId);
-    }
-    masterTickerIntervalMs = desired;
-    masterTickerId = nativeSetInterval.call(win, runMasterTick, desired);
   }
 
   function isBucketEligible(entry) {
