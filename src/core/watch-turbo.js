@@ -46,6 +46,7 @@ export function installWatchTurbo(ctx) {
     headers: null,
     context: null,
     hasAuth: false,
+    subsSettingsState: null,
     poToken: null,
     poTokenAt: 0,
   };
@@ -103,7 +104,13 @@ export function installWatchTurbo(ctx) {
       const cv = getYtcfgValue(win, 'INNERTUBE_CONTEXT_CLIENT_VERSION');
       if (cv) out['x-youtube-client-version'] = String(cv);
     }
-    if (!out['x-goog-visitor-id']) {
+    if (!out['x-goog-eom-visitor-id']) {
+      const eomVid = getYtcfgValue(win, 'EOM_VISITOR_DATA');
+      if (eomVid) out['x-goog-eom-visitor-id'] = String(eomVid);
+    }
+    if (out['x-goog-eom-visitor-id']) {
+      delete out['x-goog-visitor-id'];
+    } else if (!out['x-goog-visitor-id']) {
       const vid = getYtcfgValue(win, 'VISITOR_DATA');
       if (vid) out['x-goog-visitor-id'] = String(vid);
     }
@@ -118,7 +125,7 @@ export function installWatchTurbo(ctx) {
       if (!out['x-goog-authuser']) {
         const si = getYtcfgValue(win, 'SESSION_INDEX');
         const siStr = si !== undefined && si !== null ? String(si).trim() : '';
-        if (siStr) out['x-goog-authuser'] = siStr;
+        out['x-goog-authuser'] = siStr || '0';
       }
       if (!out['x-goog-pageid']) {
         const pid = getYtcfgValue(win, 'DELEGATED_SESSION_ID');
@@ -194,6 +201,8 @@ export function installWatchTurbo(ctx) {
 
   let lastHeaderCaptureAt = 0;
   let authGeneratedAt = 0;
+  let authSource = '';
+  let generatedAuthBackoffUntil = 0;
   let lastHistoryAuthKey = '';
   let com = null;
   let shorts = null;
@@ -251,6 +260,7 @@ export function installWatchTurbo(ctx) {
     canPf: canPrefetch,
     canStart: canStartPrefetch,
     refreshAuth: refreshSapisidAuth,
+    onAuthRejected: handleAuthRejected,
     isAuthExpired,
     isAuthStale,
     isLoggedIn,
@@ -396,6 +406,7 @@ export function installWatchTurbo(ctx) {
     );
     const hasCompleteAuth = Boolean(
       captured.hasAuth &&
+      authSource === 'captured' &&
       captured.headers &&
       captured.headers['x-goog-authuser'] &&
       (!needsPageId || captured.headers['x-goog-pageid'])
@@ -413,6 +424,8 @@ export function installWatchTurbo(ctx) {
       if (lower === 'authorization') {
         if (!captured.hasAuth) gotFirstAuth = true;
         captured.hasAuth = true;
+        authSource = 'captured';
+        generatedAuthBackoffUntil = 0;
         lastHeaderCaptureAt = Date.now();
       }
     };
@@ -474,9 +487,21 @@ export function installWatchTurbo(ctx) {
     return true;
   }
 
+  function handleAuthRejected(status) {
+    if (status !== 401 && status !== 403) return;
+    if (authSource === 'generated') {
+      captured.hasAuth = false;
+      authGeneratedAt = 0;
+      authSource = '';
+      if (captured.headers) delete captured.headers.authorization;
+      generatedAuthBackoffUntil = Date.now() + 60_000;
+    }
+  }
+
   let sapisidRefreshPromise = null;
   function refreshSapisidAuth({ force = false } = {}) {
     if (!isLoggedIn()) return null;
+    if (Date.now() < generatedAuthBackoffUntil) return null;
     if (!force && captured.hasAuth) return null;
     if (sapisidRefreshPromise) return sapisidRefreshPromise;
     const subtle = win.crypto?.subtle || globalThis.crypto?.subtle;
@@ -505,20 +530,21 @@ export function installWatchTurbo(ctx) {
     const encoder = getTextEncoder();
     if (!encoder) return null;
     const origin = win.location?.origin || 'https://www.youtube.com';
+    const rawUid = getYtcfgValue(win, 'USER_SESSION_ID');
+    const uid = rawUid != null ? String(rawUid).trim() : '';
     const sec = Math.floor(Date.now() / 1000);
     const startCaptureAt = lastHeaderCaptureAt;
     const p = Promise.all(
-      entries.map(([scheme, val]) =>
-        Promise.resolve(subtle.digest('SHA-1', encoder.encode(`${sec} ${val} ${origin}`))).then((buf) => {
+      entries.map(([scheme, val]) => {
+        const hashInput = uid ? `${uid} ${sec} ${val} ${origin}` : `${sec} ${val} ${origin}`;
+        return Promise.resolve(subtle.digest('SHA-1', encoder.encode(hashInput))).then((buf) => {
           if (!buf) return null;
           const bytes = new Uint8Array(buf);
           let hex = '';
-          for (let i = 0; i < bytes.length; i++) {
-            hex += bytes[i].toString(16).padStart(2, '0');
-          }
-          return `${scheme} ${sec}_${hex}`;
-        })
-      )
+          for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+          return uid ? `${scheme} ${sec}_${hex}_u` : `${scheme} ${sec}_${hex}`;
+        });
+      })
     )
       .then((parts) => {
         if (lastHeaderCaptureAt > startCaptureAt) return true;
@@ -529,6 +555,7 @@ export function installWatchTurbo(ctx) {
         out['x-origin'] = origin;
         captured.headers = out;
         captured.hasAuth = true;
+        authSource = 'generated';
         authGeneratedAt = Date.now();
         com?.flushIfReady?.();
         return true;
@@ -611,6 +638,11 @@ export function installWatchTurbo(ctx) {
   function clearBrowseCaches() {
     rt.bGen += 1;
     rt.homeRec = null; rt.homeWarmedAt = 0; rt.homeWarmedAuth = '';
+    for (const entry of browseInFlight.values()) {
+      if (entry && !entry.claimed) {
+        try { entry.abortController?.abort?.(); } catch {}
+      }
+    }
     for (const m of [browseCache, browseInFlight, historyCache, searchPrefetchCache, searchInFlight]) m.clear();
   }
 

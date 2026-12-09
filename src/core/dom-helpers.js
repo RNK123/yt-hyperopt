@@ -15,6 +15,7 @@ export const SAFE_YTI_HEADERS = new Set([
   'x-youtube-client-version',
   'x-youtube-bootstrap-logged-in',
   'x-goog-visitor-id',
+  'x-goog-eom-visitor-id',
   'x-origin',
 ]);
 

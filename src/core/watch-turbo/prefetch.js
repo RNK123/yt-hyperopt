@@ -346,6 +346,9 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     const p = rt.nf(rt.apiUrl('get_watch', rt.cap.getWatchUrl), fetchOpts)
       .then((res) => {
         if (!res || res.status !== 200) {
+          if (res && (res.status === 401 || res.status === 403)) {
+            rt.onAuthRejected?.(res.status);
+          }
           if (res && (res.status === 429 || res.status === 403)) {
             rt.onPrefetchBackoff?.(res.status);
           }
@@ -708,17 +711,25 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     const bodyObj = target.params
       ? { context, browseId: target.browseId, params: target.params }
       : { context, browseId: target.browseId };
+    if (target.browseId === 'FEsubscriptions' && rt.cap.subsSettingsState) {
+      bodyObj.subscriptionSettingsState = rt.cap.subsSettingsState;
+    }
     const effectiveTtl = ttlMs || (key === 'FEwhat_to_watch' ? 300_000 : 30_000);
-    const entry = { promise: null, claimed: false };
+    const AC = win.AbortController || globalThis.AbortController;
+    const abortController = typeof AC === 'function' ? new AC() : null;
+    const entry = { promise: null, claimed: false, abortController };
     rt.actPf += 1;
-    const fireBrowse = () =>
-      rt.nf(rt.apiUrl('browse', rt.cap.browseUrl), {
+    const fireBrowse = () => {
+      const fetchOpts = {
         method: 'POST',
         credentials: 'include',
         priority: lowPriority ? 'low' : 'high',
         headers: rt.authHdr(),
         body: JSON.stringify(bodyObj),
-      });
+      };
+      if (abortController) fetchOpts.signal = abortController.signal;
+      return rt.nf(rt.apiUrl('browse', rt.cap.browseUrl), fetchOpts);
+    };
     const fetchPromise = pendingAuth
       ? pendingAuth.then((ok) => {
           if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) return null;
@@ -729,6 +740,9 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     const p = fetchPromise
       .then(async (res) => {
         if (!res || res.status !== 200) {
+          if (res && (res.status === 401 || res.status === 403)) {
+            rt.onAuthRejected?.(res.status);
+          }
           if (res && (res.status === 429 || res.status === 403)) {
             rt.onPrefetchBackoff?.(res.status);
           }

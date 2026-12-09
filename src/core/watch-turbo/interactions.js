@@ -40,6 +40,10 @@ function closestAnchor(target) {
   if (logoHost && isFn(logoHost.querySelector)) {
     return logoHost.querySelector('a#logo[href], a[href="/"]');
   }
+  const guideHost = el.closest('ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer');
+  if (guideHost && isFn(guideHost.querySelector)) {
+    return guideHost.querySelector('a#endpoint[href], a[href]');
+  }
   return null;
 }
 

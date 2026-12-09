@@ -103,6 +103,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         })
         .then((res) => {
           if (!res || res.status !== 200) {
+            if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
             if (res && (res.status === 429 || res.status === 403)) rt.onPrefetchBackoff?.(res.status);
             return null;
           }

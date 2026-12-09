@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, CURRENT_CONFIG_VERSION, migrateConfig } from '../src/co
 import { createStats } from '../src/core/stats.js';
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
+import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
 
 function createBaseEnv({
   href = 'https://www.youtube.com/watch?v=liveStream1',
@@ -13,6 +14,7 @@ function createBaseEnv({
   userAgent = 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0',
   withSubtle = true,
   hasJsonParseHook = true,
+  extraYtcfg = null,
   fetchHandler,
 } = {}) {
   const urlObj = new URL(href);
@@ -41,6 +43,7 @@ function createBaseEnv({
       },
     },
     EXPERIMENT_FLAGS: { web_streaming_watch: true },
+    ...(extraYtcfg || {}),
   };
 
   const doc = {
@@ -441,4 +444,239 @@ test('config v12 -> v13 migration restores warpHydrationBoost without re-enablin
   assert.equal(migrated.fastPointerNavigation, false);
   assert.equal(migrated.warpCommentsPrefetch, false);
   assert.equal(migrated.boostIdleCallbacks, false);
+});
+
+test('FEsubscriptions click with USER_SESSION_ID + EOM_VISITOR_DATA computes _u SAPISIDHASH and serves single-RTT hit', async () => {
+  const calls = [];
+  const uid = 'session_uid_987654';
+  const cookieVal = 'sapisid_cookie_xyz';
+  const env = createBaseEnv({
+    href: 'https://www.youtube.com/',
+    cookie: `SAPISID=${cookieVal}; __Secure-3PAPISID=${cookieVal}`,
+    extraYtcfg: {
+      USER_SESSION_ID: uid,
+      EOM_VISITOR_DATA: 'eom_vis_123',
+      VISITOR_DATA: 'legacy_vis_456',
+      SESSION_INDEX: undefined,
+    },
+    fetchHandler: (url, init) => {
+      calls.push({ url: String(url), headers: init?.headers || {}, body: init?.body || null, signal: init?.signal });
+      return Promise.resolve(
+        new Response('{"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[]}}}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Click outer ytd-guide-entry-renderer padding (closestAnchor falls back to a#endpoint[href])
+  const subsAnchor = {
+    href: 'https://www.youtube.com/feed/subscriptions',
+    tagName: 'A',
+    target: '',
+    hasAttribute: () => false,
+    getAttribute: (k) => (k === 'href' ? '/feed/subscriptions' : null),
+    closest: (sel) => (sel.includes('a[href]') ? subsAnchor : null),
+  };
+  const guideWrapper = {
+    tagName: 'YTD-GUIDE-ENTRY-RENDERER',
+    querySelector: (sel) => (sel.includes('a#endpoint') ? subsAnchor : null),
+    closest: (sel) => (sel.includes('ytd-guide-entry-renderer') ? guideWrapper : null),
+  };
+
+  env.emitDoc('pointerdown', {
+    target: guideWrapper,
+    button: 0,
+    isTrusted: true,
+    pointerType: 'mouse',
+    clientX: 60,
+    clientY: 220,
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 1, 'Expected single urgent FEsubscriptions prefetch');
+  const auth = calls[0].headers.authorization || '';
+  const m = auth.match(/SAPISIDHASH (\d+)_([0-9a-f]{40})_u/);
+  assert.ok(m, `Expected _u SAPISIDHASH token, got: ${auth}`);
+  const expectedHash = createHash('sha1')
+    .update(`${uid} ${m[1]} ${cookieVal} https://www.youtube.com`)
+    .digest('hex');
+  assert.equal(m[2], expectedHash, 'SHA-1 digest must match YouTube xsL(USER_SESSION_ID) format');
+  assert.ok(auth.includes(`SAPISID3PHASH ${m[1]}_${expectedHash}_u`), 'SAPISID3PHASH must also include _u');
+  assert.equal(calls[0].headers['x-goog-eom-visitor-id'], 'eom_vis_123');
+  assert.equal(calls[0].headers['x-goog-visitor-id'], undefined, 'Must omit x-goog-visitor-id when EOM header is set');
+  assert.equal(calls[0].headers['x-goog-authuser'], '0', 'Logged-in requests must default x-goog-authuser to 0');
+
+  // Real YouTube /browse call consumes prefetched response with 0 extra network calls
+  const res = await env.win.fetch('/youtubei/v1/browse?prettyPrint=false', {
+    method: 'POST',
+    body: JSON.stringify({ browseId: 'FEsubscriptions', context: {} }),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(calls.length, 1);
+  assert.equal(env.stats.browseHits, 1);
+});
+
+test('generated auth 401/403 triggers immediate backoff so next FEsubscriptions click never double-RTTs, and real capture restores prefetch', async () => {
+  const calls = [];
+  let mode = 'reject_generated';
+  const env = createBaseEnv({
+    href: 'https://www.youtube.com/',
+    cookie: 'SAPISID=bad_cookie',
+    extraYtcfg: { USER_SESSION_ID: 'uid_1' },
+    fetchHandler: (url, init) => {
+      calls.push({ url: String(url), headers: init?.headers || {}, body: init?.body || null });
+      const auth = init?.headers?.authorization || '';
+      if (mode === 'reject_generated' && !auth.includes('REAL_YT_AUTH')) {
+        return Promise.resolve(new Response('Unauthorized', { status: 401 }));
+      }
+      return Promise.resolve(
+        new Response('{"contents":{}}', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 20));
+  const subsAnchor = makeLogoAnchor('https://www.youtube.com/feed/subscriptions');
+
+  // 1st click: generated auth fails with 401 -> backoff engages
+  env.emitDoc('pointerdown', {
+    target: subsAnchor,
+    button: 0,
+    isTrusted: true,
+    pointerType: 'mouse',
+    clientX: 40,
+    clientY: 200,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 1);
+
+  // 2nd click while backed off: must NOT fire a doomed generated-auth prefetch
+  env.emitDoc('pointerdown', {
+    target: subsAnchor,
+    button: 0,
+    isTrusted: true,
+    pointerType: 'mouse',
+    clientX: 40,
+    clientY: 200,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 1, 'Must not fire prefetch during generated-auth rejection backoff');
+
+  // Real YouTube request carries valid Authorization -> captured immediately and clears backoff
+  const realRes = await env.win.fetch('/youtubei/v1/browse?prettyPrint=false', {
+    method: 'POST',
+    headers: { authorization: 'SAPISIDHASH 9999_REAL_YT_AUTH_u', 'x-goog-authuser': '0' },
+    body: JSON.stringify({ browseId: 'FEsubscriptions', context: {} }),
+  });
+  assert.equal(realRes.status, 200);
+  assert.equal(calls.length, 2);
+
+  // Subsequent click uses the captured real YouTube auth header and hits in 1 RTT
+  const histAnchor = makeLogoAnchor('https://www.youtube.com/feed/history');
+  env.emitDoc('pointerdown', {
+    target: histAnchor,
+    button: 0,
+    isTrusted: true,
+    pointerType: 'mouse',
+    clientX: 40,
+    clientY: 260,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].headers.authorization, 'SAPISIDHASH 9999_REAL_YT_AUTH_u');
+});
+
+test('in-flight FEsubscriptions prefetch aborts immediately when YouTube request signal aborts', async () => {
+  let prefetchedSignal = null;
+  let callCount = 0;
+  const env = createBaseEnv({
+    href: 'https://www.youtube.com/',
+    loggedIn: false,
+    fetchHandler: (_url, init) => {
+      callCount += 1;
+      if (callCount === 1) {
+        prefetchedSignal = init?.signal || null;
+        return new Promise(() => {}); // Simulate slow/hanging network
+      }
+      return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    },
+  });
+
+  const subsAnchor = makeLogoAnchor('https://www.youtube.com/feed/subscriptions');
+  env.emitDoc('pointerdown', {
+    target: subsAnchor,
+    button: 0,
+    isTrusted: true,
+    pointerType: 'mouse',
+    clientX: 40,
+    clientY: 200,
+  });
+  assert.equal(callCount, 1);
+  assert.ok(prefetchedSignal, 'prefetchBrowse must attach an AbortSignal');
+
+  const ytAc = new AbortController();
+  const ytFetchPromise = env.win.fetch('/youtubei/v1/browse?prettyPrint=false', {
+    method: 'POST',
+    signal: ytAc.signal,
+    body: JSON.stringify({ browseId: 'FEsubscriptions', context: {} }),
+  });
+  ytAc.abort();
+
+  await assert.rejects(ytFetchPromise, /Abort/);
+  assert.equal(prefetchedSignal.aborted, true, 'Aborting YouTube browse fetch must abort the underlying prefetch');
+});
+
+test('polymer-optimizer: channel avatars do not consume feedThumbCount or downgrade above-the-fold video thumbnails', () => {
+  const registry = new Map();
+  const win = {
+    location: { pathname: '/feed/subscriptions' },
+    customElements: {
+      get: (n) => registry.get(n),
+      define(name, ctor) {
+        registry.set(name, ctor);
+      },
+    },
+    addEventListener() {},
+  };
+  const doc = { readyState: 'loading', addEventListener() {} };
+  installPolymerOptimizer({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+  });
+
+  class FakeAvatar {
+    render() {}
+  }
+  class FakeThumb {
+    render() {}
+  }
+  win.customElements.define('yt-img-shadow', FakeAvatar);
+  win.customElements.define('yt-thumbnail-view-model', FakeThumb);
+
+  // Render 12 sidebar/channel avatars first
+  for (let i = 0; i < 12; i++) {
+    const img = { tagName: 'IMG', complete: false, setAttribute(k, v) { this[k] = v; } };
+    const host = Object.assign(new FakeAvatar(), { isConnected: true, firstElementChild: img });
+    host.render();
+    assert.equal(img.decoding, 'async');
+    assert.notEqual(img.fetchPriority, 'high', 'Avatars must not steal fetchpriority=high');
+  }
+
+  // First 4 video thumbnails must still get fetchpriority=high and NOT loading=lazy
+  for (let i = 0; i < 4; i++) {
+    const img = { tagName: 'IMG', complete: false, setAttribute(k, v) { this[k] = v; } };
+    const host = Object.assign(new FakeThumb(), { isConnected: true, firstElementChild: img });
+    host.render();
+    assert.equal(img.fetchPriority, 'high', `Video thumb #${i} must keep fetchpriority=high`);
+    assert.equal(img.loading, undefined, `Video thumb #${i} must not be lazy`);
+  }
 });

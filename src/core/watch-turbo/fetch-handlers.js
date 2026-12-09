@@ -51,6 +51,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
   function extractBrowseIdFromBody(parsed) {
     if (!isObj(parsed)) return null;
     rt.capCtx(parsed);
+    if (parsed.browseId === 'FEsubscriptions') {
+      rt.cap.subsSettingsState = isStr(parsed.subscriptionSettingsState)
+        ? parsed.subscriptionSettingsState
+        : null;
+    }
     if (parsed.continuation) return null;
     return getBrowseCacheKey(parsed.browseId, parsed.params);
   }
@@ -373,8 +378,36 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
           ? baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey))
           : baseFetch.apply(thisArg, args);
       }
-      return p.then((rec) => {
-        if (reqSignal?.aborted) {
+      let onReqAbort = null;
+      const detachAbort = () => {
+        if (onReqAbort && reqSignal && isFn(reqSignal.removeEventListener)) {
+          reqSignal.removeEventListener('abort', onReqAbort);
+        }
+        onReqAbort = null;
+      };
+      const waitFlight =
+        reqSignal && isFn(reqSignal.addEventListener)
+          ? new Promise((resolve) => {
+              let settled = false;
+              const finish = (val) => {
+                if (settled) return;
+                settled = true;
+                detachAbort();
+                resolve(val);
+              };
+              onReqAbort = () => {
+                try { flight?.abortController?.abort?.(); } catch {}
+                finish({ aborted: true });
+              };
+              reqSignal.addEventListener('abort', onReqAbort, { once: true });
+              p.then(
+                (rec) => finish({ aborted: false, rec }),
+                () => finish({ aborted: false, rec: null })
+              );
+            })
+          : p.then((rec) => ({ aborted: false, rec }));
+      return waitFlight.then(({ aborted, rec }) => {
+        if (aborted || reqSignal?.aborted) {
           rec?.rawRes?.body?.cancel?.().catch?.(() => {});
           return baseFetch.apply(thisArg, args);
         }

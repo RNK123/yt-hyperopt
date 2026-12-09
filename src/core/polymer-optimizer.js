@@ -119,7 +119,7 @@ export function installPolymerOptimizer(ctx) {
     return 0;
   }
 
-  function applyThumbnailHints(hostEl) {
+  function applyThumbnailHints(hostEl, isAvatarHost = false) {
     if (!config.enabled || !hostEl) return false;
     if (hostEl.__ythoImgHinted) return true;
     if (hostEl.isConnected === false) return false;
@@ -162,7 +162,11 @@ export function installPolymerOptimizer(ctx) {
       setImgAttr('decoding', 'decoding', 'async');
     }
 
-    if (ctxKind === 1) {
+    if (isAvatarHost) {
+      if (ctxKind === 1 && !img.complete) {
+        setImgAttr('fetchPriority', 'fetchpriority', 'low');
+      }
+    } else if (ctxKind === 1) {
       const idx = secondaryThumbCount++;
       if (idx >= 6 && (!img.loading || img.loading === 'auto')) {
         setImgAttr('loading', 'loading', 'lazy');
@@ -186,17 +190,21 @@ export function installPolymerOptimizer(ctx) {
     return true;
   }
 
-  function applyImageMethods(target) {
-    for (let i = 0; i < THUMB_IMAGE_METHODS.length; i++) {
-      wrapMethod(target, THUMB_IMAGE_METHODS[i], (orig) => function hyperThumbHint() {
-        if (this && this.__ythoImgHinted) return orig.apply(this, arguments);
-        const hinted = applyThumbnailHints(this);
-        const res = orig.apply(this, arguments);
-        if (!hinted) applyThumbnailHints(this);
-        return res;
-      });
-    }
+  function buildImageMethodApplier(isAvatarHost) {
+    return (target) => {
+      for (let i = 0; i < THUMB_IMAGE_METHODS.length; i++) {
+        wrapMethod(target, THUMB_IMAGE_METHODS[i], (orig) => function hyperThumbHint() {
+          if (this && this.__ythoImgHinted) return orig.apply(this, arguments);
+          const hinted = applyThumbnailHints(this, isAvatarHost);
+          const res = orig.apply(this, arguments);
+          if (!hinted) applyThumbnailHints(this, isAvatarHost);
+          return res;
+        });
+      }
+    };
   }
+  const applyImageMethods = buildImageMethodApplier(false);
+  const applyAvatarImageMethods = buildImageMethodApplier(true);
 
   function markPatched(proto) {
     if (!proto || proto.__ytHyperOptPatched) return false;
@@ -536,7 +544,7 @@ export function installPolymerOptimizer(ctx) {
     for (const tag of extraImageTags) {
       const existing = ce.get(tag);
       if (existing) {
-        patchPolymerTarget(existing, applyImageMethods);
+        patchPolymerTarget(existing, applyAvatarImageMethods);
         extraImageTags.delete(tag);
       }
     }
@@ -577,7 +585,7 @@ export function installPolymerOptimizer(ctx) {
           }
         }
       } else if (extraImageTags.has(name)) {
-        patchPolymerTarget(ctor, applyImageMethods);
+        patchPolymerTarget(ctor, applyAvatarImageMethods);
         extraImageTags.delete(name);
       }
       return options !== undefined ? nativeDefine(name, ctor, options) : nativeDefine(name, ctor);
