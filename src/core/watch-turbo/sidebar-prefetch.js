@@ -1,4 +1,4 @@
-import { extractCurrentVideoId, NATIVE_JSON_PARSE } from '../dom-helpers.js';
+import { addBoundedSet, clearTimer, extractCurrentVideoId, isChannelPath, isFn, isMediaPath, isObj, isStr, NATIVE_JSON_PARSE } from '../dom-helpers.js';
 import { findMatchingWatchKey, getFreshCache } from './body-utils.js';
 import { extractShortsTargetFromAnchor, extractWatchTargetFromAnchor } from './extractors.js';
 
@@ -83,22 +83,10 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   const attemptedVids = new Set();
 
   function clearTimers() {
-    if (idleTimer !== null) {
-      natives.clearTimeout?.call(win, idleTimer);
-      idleTimer = null;
-    }
-    if (stepTimer !== null) {
-      natives.clearTimeout?.call(win, stepTimer);
-      stepTimer = null;
-    }
-    if (fallbackTimer !== null) {
-      natives.clearTimeout?.call(win, fallbackTimer);
-      fallbackTimer = null;
-    }
-    if (homeWarmTimer !== null) {
-      natives.clearTimeout?.call(win, homeWarmTimer);
-      homeWarmTimer = null;
-    }
+    idleTimer = clearTimer(natives, idleTimer, win);
+    stepTimer = clearTimer(natives, stepTimer, win);
+    fallbackTimer = clearTimer(natives, fallbackTimer, win);
+    homeWarmTimer = clearTimer(natives, homeWarmTimer, win);
   }
 
   function isWatchRoute() {
@@ -107,22 +95,11 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
 
   function isFeedPrefetchRoute() {
     const p = win.location?.pathname || '';
-    return (
-      p === '/' ||
-      p === '' ||
-      p === '/results' ||
-      p.startsWith('/feed/') ||
-      p.startsWith('/@') ||
-      p.startsWith('/channel/') ||
-      p.startsWith('/c/') ||
-      p.startsWith('/user/') ||
-      p === '/playlist'
-    );
+    return p === '/' || p === '' || p === '/results' || p === '/playlist' || p.startsWith('/feed/') || isChannelPath(p);
   }
 
   function isMediaRoute() {
-    const p = win.location?.pathname || '';
-    return p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/');
+    return isMediaPath(win.location?.pathname || '');
   }
 
   function hasHomeLogoAnchor() {
@@ -131,9 +108,16 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   }
 
   function scheduleHomePrewarm(delayMs) {
-    if (!config.enabled || !config.warpBrowsePrefetch || !isMediaRoute() || !hasHomeLogoAnchor()) return;
-    if (doc?.hidden === true || win.navigator?.connection?.saveData === true) return;
-    if (Date.now() < backoffUntil || rt.navPending || rt.isVideoLoading?.()) return;
+    const canRunHomePrewarm = () =>
+      config.enabled &&
+      config.warpBrowsePrefetch &&
+      isMediaRoute() &&
+      doc?.hidden !== true &&
+      win.navigator?.connection?.saveData !== true &&
+      Date.now() >= backoffUntil &&
+      !rt.navPending &&
+      !rt.isVideoLoading?.();
+    if (!canRunHomePrewarm() || !hasHomeLogoAnchor()) return;
     const authKey = rt.authKey();
     if (
       (rt.homeRec && rt.homeRec.expiresAt > Date.now() && rt.homeWarmedAuth === authKey) ||
@@ -149,9 +133,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     const gen = queueGen;
     homeWarmTimer = natives.setTimeout.call(win, () => {
       homeWarmTimer = null;
-      if (gen !== queueGen || !config.enabled || !config.warpBrowsePrefetch || !isMediaRoute()) return;
-      if (doc?.hidden === true || win.navigator?.connection?.saveData === true) return;
-      if (Date.now() < backoffUntil || rt.navPending || rt.isVideoLoading?.()) return;
+      if (gen !== queueGen || !canRunHomePrewarm()) return;
       const origin = win.location?.origin || 'https://www.youtube.com';
       pf.browse({ browseId: 'FEwhat_to_watch' }, `${origin}/`, {
         urgent: false,
@@ -241,6 +223,16 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
       out.push(target);
     };
 
+    const scanSortedCards = (selector, cap, skipHiddenHost) => {
+      let cards;
+      try {
+        cards = doc.querySelectorAll(selector);
+      } catch {
+        return [];
+      }
+      return sortAndFilterViewportCards(cards, Math.min(cards.length, cap), skipHiddenHost);
+    };
+
     if (isWatchRoute()) {
       // 1. Highest priority: next 2 items in an active playlist panel
       if (win.location?.search && win.location.search.includes('list=')) {
@@ -261,61 +253,29 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
       }
 
       // 2. Visible recommendations in #secondary sidebar first
-      const scanSidebar = (selector) => {
-        if (out.length >= limit) return;
-        let cards;
-        try {
-          cards = doc.querySelectorAll(selector);
-        } catch {
-          cards = [];
-        }
-        const sorted = sortAndFilterViewportCards(cards, Math.min(cards.length, SIDEBAR_DOM_SCAN_CAP), '[hidden]');
+      for (const sel of [PRIMARY_SIDEBAR_CARD_SELECTOR, FALLBACK_SIDEBAR_CARD_SELECTOR]) {
+        if (out.length >= limit) break;
+        const sorted = scanSortedCards(sel, SIDEBAR_DOM_SCAN_CAP, '[hidden]');
         for (let i = 0; i < sorted.length && out.length < limit; i++) {
-          const a = sorted[i].card.querySelector?.('a[href*="/watch?v="]');
-          if (a) tryAddAnchor(a);
+          tryAddAnchor(sorted[i].card.querySelector?.('a[href*="/watch?v="]'));
         }
-      };
-      scanSidebar(PRIMARY_SIDEBAR_CARD_SELECTOR);
-      if (out.length < limit) {
-        scanSidebar(FALLBACK_SIDEBAR_CARD_SELECTOR);
       }
       return out;
     }
 
     // Feed routes (Home, Subscriptions, Search, Channel, Playlist)
     const isShortsTab = (win.location?.pathname || '').endsWith('/shorts');
-    let feedCards;
     if (!isShortsTab) {
-      try {
-        feedCards = doc.querySelectorAll(FEED_CARD_SELECTOR);
-      } catch {
-        feedCards = [];
-      }
-      const sorted = sortAndFilterViewportCards(
-        feedCards,
-        Math.min(feedCards.length, FEED_DOM_SCAN_CAP),
-        '[hidden], #secondary, ytd-miniplayer'
-      );
+      const sorted = scanSortedCards(FEED_CARD_SELECTOR, FEED_DOM_SCAN_CAP, '[hidden], #secondary, ytd-miniplayer');
       for (let i = 0; i < sorted.length && out.length < limit; i++) {
-        const a = sorted[i].card.querySelector?.('a[href*="/watch?v="]');
-        if (a) tryAddAnchor(a);
+        tryAddAnchor(sorted[i].card.querySelector?.('a[href*="/watch?v="]'));
       }
     }
 
     // Visible Shorts cards on Home, Subscriptions, Search, Channel /shorts tab
-    let shortsCards;
-    try {
-      shortsCards = doc.querySelectorAll(SHORTS_CARD_SELECTOR);
-    } catch {
-      shortsCards = [];
-    }
-    if (shortsCards && shortsCards.length > 0) {
+    const sortedShorts = scanSortedCards(SHORTS_CARD_SELECTOR, FEED_DOM_SCAN_CAP, '[hidden], #secondary, ytd-miniplayer');
+    if (sortedShorts.length > 0) {
       const shortsCap = isShortsTab ? SHORTS_TAB_MAX_PREFETCH : FEED_MAX_SHORTS_PREFETCH;
-      const sortedShorts = sortAndFilterViewportCards(
-        shortsCards,
-        Math.min(shortsCards.length, FEED_DOM_SCAN_CAP),
-        '[hidden], #secondary, ytd-miniplayer'
-      );
       let addedShorts = 0;
       for (let i = 0; i < sortedShorts.length && addedShorts < shortsCap && out.length < limit; i++) {
         if (!isShortsTab && !sortedShorts[i].inView) continue;
@@ -333,8 +293,19 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   }
 
   function recordAttempted(videoId) {
-    if (attemptedVids.size >= 64) attemptedVids.clear();
-    attemptedVids.add(videoId);
+    addBoundedSet(attemptedVids, videoId, 64);
+  }
+
+  function scheduleStep(delayMs = SIDEBAR_STEP_GAP_MS) {
+    const gen = queueGen;
+    stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), delayMs);
+  }
+
+  function resumeSuspended() {
+    if (!suspended || queue.length === 0 || !isEnvironmentReadyForIdle()) return false;
+    suspended = false;
+    scheduleStep();
+    return true;
   }
 
   function runNextStep(gen) {
@@ -383,31 +354,25 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
       }
     }
     if (queue.length > 0 && lowInFlight < 2) {
-      stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), SIDEBAR_STEP_GAP_MS);
+      scheduleStep();
     }
   }
 
   function startIdleQueue(gen, allowPausedWatch = false) {
     idleTimer = null;
     if (gen !== queueGen || !isEnvironmentReadyForIdle()) return;
-    if (isWatchRoute() && !isActiveVideoHealthy(allowPausedWatch)) {
+    const retryIdle = () => {
       if (retryCount < 4) {
         retryCount += 1;
         idleTimer = natives.setTimeout.call(win, () => startIdleQueue(gen, allowPausedWatch), 700);
       }
-      return;
-    }
+    };
+    if (isWatchRoute() && !isActiveVideoHealthy(allowPausedWatch)) return retryIdle();
     const viewKey = getCurrentViewKey();
     if (!viewKey || viewKey === warmedViewKey) return;
     const limit = isWatchRoute() ? WATCH_MAX_PREFETCH : FEED_MAX_PREFETCH;
     const targets = collectVisibleWatchTargets(limit, false);
-    if (targets.length === 0) {
-      if (retryCount < 4) {
-        retryCount += 1;
-        idleTimer = natives.setTimeout.call(win, () => startIdleQueue(gen, allowPausedWatch), 700);
-      }
-      return;
-    }
+    if (targets.length === 0) return retryIdle();
     warmedViewKey = viewKey;
     topPreloadVideoId = targets[0]?.videoId || null;
     queue = targets;
@@ -426,16 +391,8 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
 
   function onVideoPlaying() {
     scheduleHomePrewarm(HOME_PREWARM_WATCH_DELAY_MS);
-    if (suspended && queue.length > 0 && isEnvironmentReadyForIdle()) {
-      suspended = false;
-      const gen = queueGen;
-      stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), SIDEBAR_STEP_GAP_MS);
-      return;
-    }
-    if (fallbackTimer !== null) {
-      natives.clearTimeout?.call(win, fallbackTimer);
-      fallbackTimer = null;
-    }
+    if (resumeSuspended()) return;
+    fallbackTimer = clearTimer(natives, fallbackTimer, win);
     scheduleIdleStart(WATCH_IDLE_SETTLE_MS, false);
   }
 
@@ -464,29 +421,19 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   }
 
   function onNavFinish() {
-    if (suspended && queue.length > 0 && isEnvironmentReadyForIdle()) {
-      suspended = false;
-      const gen = queueGen;
-      stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), SIDEBAR_STEP_GAP_MS);
-    }
+    resumeSuspended();
     onRouteReady();
   }
 
   function onVisible() {
-    if (suspended && queue.length > 0 && isEnvironmentReadyForIdle()) {
-      suspended = false;
-      const gen = queueGen;
-      stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), SIDEBAR_STEP_GAP_MS);
-      return;
-    }
+    if (resumeSuspended()) return;
     if (!warmedViewKey) onRouteReady();
   }
 
   function onSlotFreed() {
     if (queue.length > 0 && stepTimer === null && idleTimer === null && isEnvironmentReadyForIdle()) {
       suspended = false;
-      const gen = queueGen;
-      stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), SIDEBAR_STEP_GAP_MS);
+      scheduleStep();
     }
   }
 
@@ -497,17 +444,10 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     const freshTargets = collectVisibleWatchTargets(limit, true);
     if (freshTargets.length === 0) return;
     const existingVids = new Set(queue.map((t) => t.videoId));
-    const additions = [];
-    for (let i = 0; i < freshTargets.length; i++) {
-      const t = freshTargets[i];
-      if (!existingVids.has(t.videoId)) additions.push(t);
-    }
+    const additions = freshTargets.filter((t) => !existingVids.has(t.videoId));
     if (additions.length === 0) return;
     queue = additions.concat(queue).slice(0, limit);
-    if (stepTimer === null && idleTimer === null) {
-      const gen = queueGen;
-      stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), SIDEBAR_STEP_GAP_MS);
-    }
+    if (stepTimer === null && idleTimer === null) scheduleStep();
   }
 
   function tryPreloadPlayerBuffer(videoId, recOrPr) {
@@ -574,34 +514,17 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     pendingPreloadTarget = { videoId: target.videoId, ts: Date.now() };
   }
 
-  function onPlayerReady(videoId, playerText) {
-    if (!videoId || !playerText) return;
+  function onPreloadReady(videoId, data) {
+    if (!videoId || !data) return;
     if (pendingPreloadTarget && pendingPreloadTarget.videoId === videoId) {
       const age = Date.now() - pendingPreloadTarget.ts;
       pendingPreloadTarget = null;
-      if (age <= 2500) {
-        tryPreloadPlayerBuffer(videoId, playerText);
-      }
+      if (age <= 2500) tryPreloadPlayerBuffer(videoId, data);
       return;
     }
     if (topPreloadVideoId && topPreloadVideoId === videoId && !lastPreloadedVideoId) {
       topPreloadVideoId = null;
-      tryPreloadPlayerBuffer(videoId, playerText);
-    }
-  }
-
-  function onGetWatchReady(videoId, rec) {
-    if (pendingPreloadTarget && pendingPreloadTarget.videoId === videoId) {
-      const age = Date.now() - pendingPreloadTarget.ts;
-      pendingPreloadTarget = null;
-      if (age <= 2500) {
-        tryPreloadPlayerBuffer(videoId, rec);
-      }
-      return;
-    }
-    if (topPreloadVideoId && topPreloadVideoId === videoId && !lastPreloadedVideoId) {
-      topPreloadVideoId = null;
-      tryPreloadPlayerBuffer(videoId, rec);
+      tryPreloadPlayerBuffer(videoId, data);
     }
   }
 
@@ -617,8 +540,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     clearTimers();
     if (doc?.hidden === true) return;
     if (queue.length > 0) {
-      const gen = queueGen;
-      stepTimer = natives.setTimeout.call(win, () => runNextStep(gen), SIDEBAR_RESUME_GAP_MS);
+      scheduleStep(SIDEBAR_RESUME_GAP_MS);
     } else if (!warmedViewKey && (isWatchRoute() || isFeedPrefetchRoute())) {
       retryCount = 0;
       const gen = queueGen;
@@ -649,8 +571,8 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
     onScrollSettled,
     onIntentionalHover: requestPlayerPreload,
     onAutoplayTarget: requestPlayerPreload,
-    onPlayerReady,
-    onGetWatchReady,
+    onPlayerReady: onPreloadReady,
+    onGetWatchReady: onPreloadReady,
     onBackoff,
     pause,
     reset,

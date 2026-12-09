@@ -1,13 +1,13 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { callFetch, extractCurrentVideoId, getApiEndpoint, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
+import { callFetch, extractCurrentVideoId, getApiEndpoint, isFn, isObj, isStr, makeAbortError, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
 import { getBrowseCacheKey } from './constants.js';
 import { extractCommentsContinuation } from './extractors.js';
 import {
   canInspectOpaqueBody,
   cancelStreamState,
-  findFreshKey,
+  emitRecordOrigins,
+  findMatchingKey,
   findMatchingWatchKey,
-  findPresentKey,
   getFreshCache,
   getNextCacheKey,
   getRequestSignal,
@@ -19,6 +19,7 @@ import {
   makeTextRecord,
   parseInitJsonBody,
   readRequestBodyJson,
+  tapResponseClone,
   wakeStreamPull,
 } from './body-utils.js';
 import {
@@ -74,11 +75,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     if (rec.shieldPatched && targetVideoId) {
       ctx.onShieldPrefetchClaimed?.(targetVideoId);
     }
-    if (Array.isArray(rec.googlevideoOrigins) && rec.googlevideoOrigins.length > 0) {
-      com.emitGv(rec.googlevideoOrigins);
-    } else if (rec.googlevideoOrigin) {
-      ctx.onPreconnectOrigin?.(rec.googlevideoOrigin);
-    }
+    emitRecordOrigins(ctx, com, rec);
     if (rec.commentsToken && com.canFor(targetVideoId)) {
       if (rt.isVideoLoading?.()) {
         com.defer(targetVideoId, rec.commentsToken);
@@ -169,12 +166,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
                 const activeCtrl = st.controller;
                 cancelStreamState(st);
                 if (activeCtrl) {
-                  const reason =
-                    reqSignal.reason !== undefined
-                      ? reqSignal.reason
-                      : typeof win.DOMException === 'function'
-                        ? new win.DOMException('The operation was aborted.', 'AbortError')
-                        : new Error('AbortError');
+                  const reason = reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win);
                   try {
                     activeCtrl.error(reason);
                   } catch {
@@ -275,35 +267,21 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
           }
           return baseFetch.apply(thisArg, args);
         });
-      if (entry.splitState) {
-        return claimSplitWatch(
-          ctx,
-          rt,
-          com,
-          entry,
-          inFlightKey,
-          reqSignal,
-          baseFetch,
-          thisArg,
-          args,
-          target.videoId,
-          serveGetWatchRecord
-        );
-      }
-      if (entry.streamState) {
-        return claimStreamState(
-          entry.streamState,
-          inFlightKey,
-          reqSignal,
-          baseFetch,
-          thisArg,
-          args,
-          target.videoId
-        );
-      }
-      if (entry.bodyPromise) {
-        return claimBody();
-      }
+      const claimActiveEntry = () => {
+        if (entry.splitState) {
+          return claimSplitWatch(
+            ctx, rt, com, entry, inFlightKey, reqSignal, baseFetch, thisArg, args, target.videoId, serveGetWatchRecord
+          );
+        }
+        if (entry.streamState) {
+          return claimStreamState(
+            entry.streamState, inFlightKey, reqSignal, baseFetch, thisArg, args, target.videoId
+          );
+        }
+        return entry.bodyPromise ? claimBody() : null;
+      };
+      const immediateClaim = claimActiveEntry();
+      if (immediateClaim) return immediateClaim;
       return entry.promise.then((res) => {
         if (reqSignal?.aborted) {
           res?.body?.cancel?.().catch(() => {});
@@ -320,36 +298,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
           com.tapClone(res, target.videoId);
           return res;
         }
-        if (entry.splitState) {
-        return claimSplitWatch(
-          ctx,
-          rt,
-          com,
-          entry,
-          inFlightKey,
-          reqSignal,
-          baseFetch,
-          thisArg,
-          args,
-          target.videoId,
-          serveGetWatchRecord
-        );
-      }
-      if (entry.streamState) {
-          return claimStreamState(
-            entry.streamState,
-            inFlightKey,
-            reqSignal,
-            baseFetch,
-            thisArg,
-            args,
-            target.videoId
-          );
-        }
-        if (entry.bodyPromise) {
-          return claimBody();
-        }
-        return baseFetch.apply(thisArg, args);
+        return claimActiveEntry() || baseFetch.apply(thisArg, args);
       });
     }
 
@@ -370,7 +319,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     }
 
     stats.getWatchMisses = (stats.getWatchMisses || 0) + 1;
-    return fetchAndTapGetWatch(baseFetch, thisArg, args, target.videoId, reqSignal);
+    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), target.videoId, reqSignal, true);
   }
 
   function resolveBrowseId(input, init) {
@@ -604,12 +553,12 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
           ? getNextCacheKey(parsed.videoId, parsed.playlistId, null)
           : null;
       if (canUseCache) {
-        const hitKey = findFreshKey(rt.nextC, exactKey, fallbackKey);
+        const hitKey = findMatchingKey(rt.nextC, [exactKey, fallbackKey], true);
         if (hitKey) {
           return Promise.resolve(serveWatchNextRecord(hitKey, rt.nextC.get(hitKey), parsed.videoId));
         }
 
-        const inFlightKey = findPresentKey(rt.nextF, exactKey, fallbackKey);
+        const inFlightKey = findMatchingKey(rt.nextF, [exactKey, fallbackKey], false);
         if (inFlightKey) {
           const inFlightPromise = rt.nextF.get(inFlightKey);
           rt.nextF.delete(inFlightKey);
@@ -768,7 +717,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
           !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)
         ) {
           rt.navW = null;
-          return fetchAndTapGetWatch(baseFetch, thisArg, args, freshNav.target.videoId, reqSignal);
+          return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), freshNav.target.videoId, reqSignal, true);
         }
       }
       const fallbackNav = rt.navW;
@@ -782,7 +731,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
               parsedBody: parsed,
             });
           }
-          return fetchAndTapGetWatch(baseFetch, thisArg, args, target?.videoId || null, reqSignal);
+          return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), target?.videoId || null, reqSignal, true);
         }
         if (fallbackNav && rt.navW === fallbackNav) {
           rt.navW = null;
@@ -790,13 +739,13 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
             return lookupGetWatchCacheOrInFlight(fallbackNav.target, reqSignal, baseFetch, thisArg, args);
           }
         }
-        return fetchAndTapGetWatch(baseFetch, thisArg, args, null, reqSignal);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), null, reqSignal, true);
       });
     }
     const target = resolveGetWatchTarget(input, init);
     return target && target.videoId
       ? lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, { hintStartTimeSecs })
-      : fetchAndTapGetWatch(baseFetch, thisArg, args, null, reqSignal);
+      : tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), null, reqSignal, true);
   }
 
   function handleFetch(input, init, urlStr, baseFetch, thisArg, args, precomputedEndpoint = null) {
@@ -823,51 +772,39 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       return callFetch(baseFetch, thisArg, input, init, args);
     }
 
+    const getArgs = () => args || (init === undefined ? [input] : [input, init]);
     const c0 = ep.charCodeAt(0);
     if (c0 === 112 && ep === 'player') {
-      return shorts.handlePlayer(
-        input,
-        init,
-        urlStr,
-        baseFetch,
-        thisArg,
-        args || (init === undefined ? [input] : [input, init])
-      );
+      return shorts.handlePlayer(input, init, urlStr, baseFetch, thisArg, getArgs());
     }
-
     if (c0 === 103 && ep === 'get_watch') {
       return config.warpWatchPrefetch
-        ? handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        ? handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, getArgs())
         : callFetch(baseFetch, thisArg, input, init, args);
     }
-
     if (c0 === 114 && ep === 'reel/reel_item_watch') {
       return config.warpWatchPrefetch
-        ? shorts.handleReel(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        ? shorts.handleReel(input, init, urlStr, baseFetch, thisArg, getArgs())
         : callFetch(baseFetch, thisArg, input, init, args);
     }
-
     if (c0 === 114 && ep === 'reel/reel_watch_sequence') {
       return config.warpWatchPrefetch
-        ? shorts.handleSequence(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        ? shorts.handleSequence(input, init, urlStr, baseFetch, thisArg, getArgs())
         : callFetch(baseFetch, thisArg, input, init, args);
     }
-
     if (c0 === 98 && ep === 'browse') {
       return config.warpBrowsePrefetch || config.trimWatchPayload
-        ? handleBrowseFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        ? handleBrowseFetch(input, init, urlStr, baseFetch, thisArg, getArgs())
         : callFetch(baseFetch, thisArg, input, init, args);
     }
-
     if (c0 === 115 && ep === 'search') {
       return config.warpBrowsePrefetch || config.trimWatchPayload
-        ? handleSearchFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        ? handleSearchFetch(input, init, urlStr, baseFetch, thisArg, getArgs())
         : callFetch(baseFetch, thisArg, input, init, args);
     }
-
     if (c0 === 110 && ep === 'next') {
       return config.warpWatchPrefetch || config.warpCommentsPrefetch || config.trimWatchPayload
-        ? handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, args || (init === undefined ? [input] : [input, init]))
+        ? handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, getArgs())
         : callFetch(baseFetch, thisArg, input, init, args);
     }
 

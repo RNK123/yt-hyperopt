@@ -1,12 +1,18 @@
 import {
+  clearTimer,
   extractCurrentVideoId,
+  forEachHeader,
   getRequestUrl,
   getYtcfgValue,
+  isFn,
+  isObj,
+  isStr,
   onSharedEvent,
+  runWhenDomReady,
+  SAFE_YTI_HEADERS,
 } from './dom-helpers.js';
 import {
   LOCAL_ONLY_BROWSE_IDS,
-  SAFE_HEADERS,
   getBrowseCacheKey,
   parseOriginUrl,
 } from './watch-turbo/constants.js';
@@ -58,30 +64,22 @@ export function installWatchTurbo(ctx) {
   const nativeFetch = natives.fetch || (typeof win.fetch === 'function' ? win.fetch.bind(win) : null);
 
   let sharedDecoder = null;
-  function getTextDecoder() {
-    if (sharedDecoder) return sharedDecoder;
-    const TD = win.TextDecoder || globalThis.TextDecoder;
-    if (typeof TD !== 'function') return null;
-    try {
-      sharedDecoder = new TD();
-    } catch {
-      return null;
-    }
-    return sharedDecoder;
-  }
-
   let sharedEncoder = null;
-  function getTextEncoder() {
-    if (sharedEncoder) return sharedEncoder;
-    const TE = win.TextEncoder || globalThis.TextEncoder;
-    if (typeof TE !== 'function') return null;
+  const makeLazyCodec = (name, getCached, setCached) => () => {
+    const cached = getCached();
+    if (cached) return cached;
+    const Ctor = win[name] || globalThis[name];
+    if (!isFn(Ctor)) return null;
     try {
-      sharedEncoder = new TE();
+      const inst = new Ctor();
+      setCached(inst);
+      return inst;
     } catch {
       return null;
     }
-    return sharedEncoder;
-  }
+  };
+  const getTextDecoder = makeLazyCodec('TextDecoder', () => sharedDecoder, (v) => { sharedDecoder = v; });
+  const getTextEncoder = makeLazyCodec('TextEncoder', () => sharedEncoder, (v) => { sharedEncoder = v; });
 
   function isMobileYouTube() {
     const clientName = getYtcfgValue(win, 'INNERTUBE_CLIENT_NAME');
@@ -414,7 +412,7 @@ export function installWatchTurbo(ctx) {
     const acceptHeader = (k, v) => {
       if (v === undefined || v === null) return;
       const lower = String(k).toLowerCase();
-      if (!SAFE_HEADERS.has(lower)) return;
+      if (!SAFE_YTI_HEADERS.has(lower)) return;
       const val = String(v).trim();
       if (!val) return;
       out[lower] = val;
@@ -425,21 +423,8 @@ export function installWatchTurbo(ctx) {
       }
     };
 
-    if (Array.isArray(source)) {
-      for (let i = 0; i < source.length; i++) {
-        const entry = source[i];
-        if (Array.isArray(entry) && entry.length >= 2) acceptHeader(entry[0], entry[1]);
-      }
-    } else if (typeof source.next === 'function') {
-      // Never drain single-use HeadersInit iterators via ES2025 Iterator.prototype.forEach before nativeFetch
-      return;
-    } else if (typeof source.forEach === 'function') {
-      source.forEach((v, k) => acceptHeader(k, v));
-    } else if (typeof source === 'object') {
-      for (const [k, v] of Object.entries(source)) {
-        acceptHeader(k, v);
-      }
-    }
+    if (isFn(source.next)) return;
+    forEachHeader(source, acceptHeader);
     if (Object.keys(out).length > 0) {
       captured.headers = out;
     }
@@ -501,12 +486,14 @@ export function installWatchTurbo(ctx) {
       return m ? m[1] : null;
     };
     const entries = [];
-    const sapisid = readCookie('SAPISID');
-    const sapisid1p = readCookie('__Secure-1PAPISID');
-    const sapisid3p = readCookie('__Secure-3PAPISID');
-    if (sapisid) entries.push(['SAPISIDHASH', sapisid]);
-    if (sapisid1p) entries.push(['SAPISID1PHASH', sapisid1p]);
-    if (sapisid3p) entries.push(['SAPISID3PHASH', sapisid3p]);
+    for (const [scheme, cname] of [
+      ['SAPISIDHASH', 'SAPISID'],
+      ['SAPISID1PHASH', '__Secure-1PAPISID'],
+      ['SAPISID3PHASH', '__Secure-3PAPISID'],
+    ]) {
+      const val = readCookie(cname);
+      if (val) entries.push([scheme, val]);
+    }
     if (entries.length === 0) return;
     const encoder = getTextEncoder();
     if (!encoder) return;
@@ -602,42 +589,42 @@ export function installWatchTurbo(ctx) {
     abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
   }
 
+  function clearWatchCaches() {
+    rt.wGen += 1;
+    cancelUnclaimedGetWatchStreams();
+    for (const m of [
+      getWatchCache, nextCache, nextInFlight, shortsCache, shortsInFlight,
+      shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
+    ]) m.clear();
+    shorts?.resetSequence?.();
+  }
+
+  function clearBrowseCaches() {
+    rt.bGen += 1;
+    rt.homeRec = null; rt.homeWarmedAt = 0; rt.homeWarmedAuth = '';
+    for (const m of [browseCache, browseInFlight, historyCache, searchPrefetchCache, searchInFlight]) m.clear();
+  }
+
+  function clearCommentCaches() {
+    rt.cGen += 1;
+    contCache.clear();
+    contInFlight.clear();
+  }
+
   function pruneExpiredCaches(clearAll = false) {
-    const caches = [
-      nextCache,
-      getWatchCache,
-      shortsCache,
-      shortsPlayerCache,
-      browseCache,
-      contCache,
-      historyCache,
-      searchPrefetchCache,
-    ];
     if (clearAll) {
-      rt.wGen += 1;
-      rt.bGen += 1;
-      rt.cGen += 1;
-      cancelUnclaimedGetWatchStreams();
-      nextInFlight.clear();
-      shortsInFlight.clear();
-      shortsPlayerInFlight.clear();
-      seenShortsMeta.clear();
-      seenShortsPlayer.clear();
-      shorts?.resetSequence?.();
-      rt.homeRec = null;
-      rt.homeWarmedAt = 0;
-      rt.homeWarmedAuth = '';
-      browseInFlight.clear();
-      contInFlight.clear();
-      searchInFlight.clear();
-      for (let i = 0; i < caches.length; i++) caches[i].clear();
+      clearWatchCaches();
+      clearBrowseCaches();
+      clearCommentCaches();
       prewarmedUrls.clear();
       com.clearPrewarm();
       return;
     }
     const now = Date.now();
-    for (let i = 0; i < caches.length; i++) {
-      const m = caches[i];
+    for (const m of [
+      nextCache, getWatchCache, shortsCache, shortsPlayerCache,
+      browseCache, contCache, historyCache, searchPrefetchCache,
+    ]) {
       for (const [k, rec] of m.entries()) {
         if (!rec || rec.expiresAt <= now) m.delete(k);
       }
@@ -648,11 +635,7 @@ export function installWatchTurbo(ctx) {
   // 3. Submodule wiring & exact lifecycle event ordering
   boost.wrapYt();
   win.addEventListener?.('script-load-dpj', boost.wrapYt);
-  if (typeof ctx.onDomReady === 'function') {
-    ctx.onDomReady(boost.wrapYt);
-  } else {
-    doc?.addEventListener?.('DOMContentLoaded', boost.wrapYt);
-  }
+  runWhenDomReady(ctx, boost.wrapYt);
   onSharedEvent(win, 'load', boost.wrapYt, { passive: true });
 
   com = createCommentsAndScanner(ctx, rt);
@@ -713,20 +696,17 @@ export function installWatchTurbo(ctx) {
       destUrl.includes('/shorts/') || destUrl === '/shorts' || Boolean(rt.navS);
     if (isWatchDest) {
       abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
-      boost.markNavStart();
-      boost.boost(2500);
       hist.invFeed();
-      ctx.onWarmPlayerAssets?.();
-      ctx.onWarmMediaOrigin?.();
-    } else if (isShortsDest) {
+    } else {
       abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
-      if (rt.navS?.videoId) shorts.markId(rt.navS.videoId);
+      if (isShortsDest && rt.navS?.videoId) shorts.markId(rt.navS.videoId);
+    }
+    if (isWatchDest || isShortsDest) {
       boost.markNavStart();
       boost.boost(2500);
       ctx.onWarmPlayerAssets?.();
       ctx.onWarmMediaOrigin?.();
     } else {
-      abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
       boost.markNavPlaying?.();
     }
     boost.wrapYt();
@@ -801,40 +781,15 @@ export function installWatchTurbo(ctx) {
 
   function updateConfig() {
     boost.ensure();
-    if (!config.enabled) {
-      interactions.resetHover();
-    }
+    if (!config.enabled) interactions.resetHover();
     if (!config.enabled || !config.warpWatchPrefetch) {
-      rt.wGen += 1;
       sidebarPrefetch.reset();
-      cancelUnclaimedGetWatchStreams();
-      getWatchCache.clear();
-      nextCache.clear();
-      nextInFlight.clear();
-      shortsCache.clear();
-      shortsInFlight.clear();
-      shortsPlayerCache.clear();
-      shortsPlayerInFlight.clear();
-      seenShortsMeta.clear();
-      seenShortsPlayer.clear();
-      shorts.resetSequence();
+      clearWatchCaches();
     }
-    if (!config.enabled || !config.warpBrowsePrefetch) {
-      rt.bGen += 1;
-      rt.homeRec = null;
-      rt.homeWarmedAt = 0;
-      rt.homeWarmedAuth = '';
-      browseCache.clear();
-      browseInFlight.clear();
-      historyCache.clear();
-      searchPrefetchCache.clear();
-      searchInFlight.clear();
-    }
+    if (!config.enabled || !config.warpBrowsePrefetch) clearBrowseCaches();
     if (!config.enabled || !config.warpCommentsPrefetch) {
-      rt.cGen += 1;
       com.clearPending();
-      contCache.clear();
-      contInFlight.clear();
+      clearCommentCaches();
     }
   }
 
@@ -844,17 +799,14 @@ export function installWatchTurbo(ctx) {
       sidebarPrefetch.pause();
       cancelUnclaimedGetWatchStreams();
       pruneExpiredCaches(false);
-      if (hiddenPurgeTimer === null && typeof natives.setTimeout === 'function') {
+      if (hiddenPurgeTimer === null && isFn(natives.setTimeout)) {
         hiddenPurgeTimer = natives.setTimeout(() => {
           hiddenPurgeTimer = null;
           if (doc.hidden) pruneExpiredCaches(true);
         }, 60_000);
       }
     } else {
-      if (hiddenPurgeTimer !== null) {
-        natives.clearTimeout?.(hiddenPurgeTimer);
-        hiddenPurgeTimer = null;
-      }
+      hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer);
       sidebarPrefetch.onVisible?.();
     }
   }, { passive: true });
@@ -884,8 +836,6 @@ export function installWatchTurbo(ctx) {
   }
 
   return {
-    activateBoost: boost.boost,
-    tryWrapYtScheduler: boost.wrapYt,
     handleFetch,
     captureFromFetch,
     captureHeaders,

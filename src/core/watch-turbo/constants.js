@@ -35,17 +35,6 @@ export const FASTCLICK_BLOCK_SELECTOR =
   'button, [role="button"], [role="menu"], [role="menuitem"], input, textarea, select, tp-yt-paper-dialog, ytd-popup-container, #menu, #action-menu, #reorder, .ytp-chrome-bottom, .ytp-popup, .ytp-videowall-still, .ytp-modern-videowall-still, .ytp-ce-element, .ytp-autonav-endscreen-link-container, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, .yt-core-attributed-string__link';
 export const SEARCH_FORM_SELECTOR = 'yt-searchbox form, ytd-searchbox form, form[action="/results"]';
 
-export const SAFE_HEADERS = new Set([
-  'authorization',
-  'x-goog-authuser',
-  'x-goog-pageid',
-  'x-goog-visitor-id',
-  'x-youtube-client-name',
-  'x-youtube-client-version',
-  'x-youtube-bootstrap-logged-in',
-  'x-origin',
-]);
-
 export function parseOriginUrl(rawHref, origin) {
   if (!isStr(rawHref) || !rawHref) return null;
   try {

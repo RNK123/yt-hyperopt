@@ -1,4 +1,4 @@
-import { forEachHeader, isFn, isJsonContentType, isNonNavigableRawHref, isStr } from '../dom-helpers.js';
+import { forEachHeader, isFn, isJsonContentType, isNonNavigableRawHref, isObj, isStr } from '../dom-helpers.js';
 import {
   FASTCLICK_BLOCK_SELECTOR,
   GET_WATCH_CACHE_TTL_MS,
@@ -32,10 +32,6 @@ export function getFreshCache(map, key, now = Date.now()) {
   if (rec.expiresAt > now) return rec;
   map.delete(key);
   return null;
-}
-
-export function findFreshKey(map, exactKey, fallbackKey, now = Date.now()) {
-  return findMatchingKey(map, [exactKey, fallbackKey], true, now);
 }
 
 export function findMatchingKey(map, keys, freshOnly = false, now = Date.now()) {
@@ -135,10 +131,6 @@ export function hasAnyKeyForVideoId(map, videoId) {
     if (typeof k === 'string' && k.startsWith(prefix)) return true;
   }
   return false;
-}
-
-export function findPresentKey(map, exactKey, fallbackKey) {
-  return findMatchingKey(map, [exactKey, fallbackKey], false);
 }
 
 export function wakeStreamPull(st) {
@@ -377,4 +369,33 @@ export function isFastClickEligible(win, config, ev, anchor) {
     p.startsWith('/@') ||
     (p === '/playlist' && url.searchParams.has('list'))
   );
+}
+
+export function buildYtiContext(baseCtx, badScreen, nextScreen, badGraft, nextGraft) {
+  if (!isObj(baseCtx) || !isObj(baseCtx.client)) return baseCtx;
+  const hasStaleClick = Boolean(baseCtx.clickTracking);
+  if (!badGraft && !badScreen && !hasStaleClick) return baseCtx;
+  const client = baseCtx.client;
+  const nextClient = badGraft || badScreen ? { ...client } : client;
+  if (badScreen) nextClient.clientScreen = nextScreen;
+  if (badGraft) nextClient.mainAppWebInfo = { ...(client.mainAppWebInfo || {}), graftUrl: nextGraft };
+  const nextCtx = { ...baseCtx, client: nextClient };
+  if (hasStaleClick) delete nextCtx.clickTracking;
+  return nextCtx;
+}
+
+export function emitRecordOrigins(ctx, com, rec) {
+  if (Array.isArray(rec?.googlevideoOrigins) && rec.googlevideoOrigins.length > 0) {
+    com.emitGv(rec.googlevideoOrigins);
+  } else if (rec?.googlevideoOrigin) {
+    ctx.onPreconnectOrigin?.(rec.googlevideoOrigin);
+  }
+}
+
+export function tapResponseClone(ctx, com, promise, videoId, reqSignal, shouldTap = true) {
+  if (!shouldTap || !ctx.onPreconnectOrigin || reqSignal?.aborted || !isFn(promise?.then)) return promise;
+  return promise.then((res) => {
+    if (res && res.status === 200 && !reqSignal?.aborted) com.tapClone(res, videoId);
+    return res;
+  });
 }

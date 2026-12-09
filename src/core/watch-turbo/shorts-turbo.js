@@ -1,13 +1,16 @@
-import { extractCurrentVideoId, getYtcfgValue, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import {
+  buildYtiContext,
   canInspectOpaqueBody,
+  emitRecordOrigins,
   getFreshCache,
   getRequestSignal,
   hasEmptyBody,
   makeTextRecord,
   parseInitJsonBody,
   readRequestBodyJson,
+  tapResponseClone,
 } from './body-utils.js';
 
 const SHORTS_CACHE_MAX_ENTRIES = 12;
@@ -23,41 +26,24 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   let seqTimer = null;
 
   function markShortId(videoId) {
-    if (!videoId || typeof videoId !== 'string') return;
-    if (rt.shIds.has(videoId)) return;
-    if (rt.shIds.size >= SHORTS_MAX_TRACKED_IDS) {
-      rt.shIds.clear();
-    }
-    rt.shIds.add(videoId);
+    if (isStr(videoId) && videoId) addBoundedSet(rt.shIds, videoId, SHORTS_MAX_TRACKED_IDS);
   }
 
   function recordSeen(set, videoId) {
-    if (!videoId) return;
-    if (set.size >= SHORTS_MAX_TRACKED_IDS) set.clear();
-    set.add(videoId);
+    if (videoId) addBoundedSet(set, videoId, SHORTS_MAX_TRACKED_IDS);
   }
 
   function buildShortsContext(baseCtx, videoId) {
-    if (!baseCtx || typeof baseCtx !== 'object') return baseCtx;
-    const client = baseCtx.client;
-    if (!client || typeof client !== 'object') return baseCtx;
+    const client = baseCtx?.client;
     const targetGraft = videoId ? `/shorts/${videoId}` : '/shorts/';
-    const rawGraft = client.mainAppWebInfo?.graftUrl;
-    const badGraft = typeof rawGraft !== 'string' || !rawGraft.includes(targetGraft);
-    const badScreen = client.clientScreen === 'CHANNEL';
-    const hasStaleClick = Boolean(baseCtx.clickTracking);
-    if (!badGraft && !badScreen && !hasStaleClick) return baseCtx;
-    const nextClient = badGraft || badScreen ? { ...client } : client;
-    if (badScreen) nextClient.clientScreen = 'BROWSE';
-    if (badGraft) {
-      nextClient.mainAppWebInfo = {
-        ...(client.mainAppWebInfo || {}),
-        graftUrl: targetGraft,
-      };
-    }
-    const nextCtx = { ...baseCtx, client: nextClient };
-    if (hasStaleClick) delete nextCtx.clickTracking;
-    return nextCtx;
+    const rawGraft = client?.mainAppWebInfo?.graftUrl;
+    return buildYtiContext(
+      baseCtx,
+      client?.clientScreen === 'CHANNEL',
+      'BROWSE',
+      !isStr(rawGraft) || !rawGraft.includes(targetGraft),
+      targetGraft
+    );
   }
 
   function prefetchShorts(targetOrVideoId, paramsArg = null, opts = {}) {
@@ -100,6 +86,37 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const effectivePlayerParams = cleanPlayerParams || rt.cap.shortsDefaultPlayerParams || null;
 
     let launched = false;
+    const launchChannel = (url, bodyObj, cacheMap, flightMap, flightEntry, handleBody) => {
+      rt.actPf += 1;
+      launched = true;
+      flightEntry.promise = rt.nf
+        .call(win, url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(bodyObj),
+          credentials: 'include',
+          priority: lowPriority ? 'low' : 'high',
+        })
+        .then((res) => {
+          if (!res || res.status !== 200) {
+            if (res && (res.status === 429 || res.status === 403)) rt.onPrefetchBackoff?.(res.status);
+            return null;
+          }
+          return res.text().then((bodyText) => {
+            if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return null;
+            const rec = handleBody(res, bodyText);
+            if (rec) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
+            return rec;
+          });
+        })
+        .catch(() => null)
+        .finally(() => {
+          rt.actPf = Math.max(0, rt.actPf - 1);
+          if (flightMap.get(videoId) === flightEntry) flightMap.delete(videoId);
+          rt.onSlotFreed?.();
+        });
+      flightMap.set(videoId, flightEntry);
+    };
 
     // Channel 1: reel/reel_item_watch
     const cachedMeta = getFreshCache(rt.shC, videoId);
@@ -120,67 +137,31 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (!(lowPriority && rt.shSeenMeta.has(videoId)) && !metaCacheHit && !metaFlightHit) {
       const reelUrl = rt.cap.reelItemWatchUrl || rt.apiUrl('reel/reel_item_watch');
       if (reelUrl) {
-        const playerRequest = effectivePlayerParams
-          ? { videoId, params: effectivePlayerParams }
-          : { videoId };
         const payload = {
           context,
-          playerRequest,
+          playerRequest: effectivePlayerParams ? { videoId, params: effectivePlayerParams } : { videoId },
           disablePlayerResponse,
         };
         if (cleanParams) payload.params = cleanParams;
-
-        rt.actPf += 1;
-        launched = true;
-        const entry = {
-          promise: null,
-          disablePlayerResponse,
-          params: cleanParams,
-          playerParams: effectivePlayerParams,
-        };
-        const p = rt.nf
-          .call(win, reelUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(payload),
-            credentials: 'include',
-            priority: lowPriority ? 'low' : 'high',
-          })
-          .then((res) => {
-            if (!res || res.status !== 200) {
-              if (res && (res.status === 429 || res.status === 403)) {
-                rt.onPrefetchBackoff?.(res.status);
-              }
-              return null;
-            }
-            return res.text().then((bodyText) => {
-              if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
-                return null;
-              }
-              const origins = extractGooglevideoOrigins(bodyText, 2);
-              if (origins.length > 0) com.emitGv(origins);
-              const rec = makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, {
-                googlevideoOrigin: origins[0] || null,
-                googlevideoOrigins: origins,
-                disablePlayerResponse,
-                params: cleanParams,
-                playerParams: effectivePlayerParams,
-              });
-              setBounded(rt.shC, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
-              stats.getWatchPrefetched += 1;
-              return rec;
+        launchChannel(
+          reelUrl,
+          payload,
+          rt.shC,
+          rt.shF,
+          { promise: null, disablePlayerResponse, params: cleanParams, playerParams: effectivePlayerParams },
+          (res, bodyText) => {
+            const origins = extractGooglevideoOrigins(bodyText, 2);
+            if (origins.length > 0) com.emitGv(origins);
+            stats.getWatchPrefetched += 1;
+            return makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, {
+              googlevideoOrigin: origins[0] || null,
+              googlevideoOrigins: origins,
+              disablePlayerResponse,
+              params: cleanParams,
+              playerParams: effectivePlayerParams,
             });
-          })
-          .catch(() => null)
-          .finally(() => {
-            rt.actPf = Math.max(0, rt.actPf - 1);
-            if (rt.shF.get(videoId) === entry) {
-              rt.shF.delete(videoId);
-            }
-            rt.onSlotFreed?.();
-          });
-        entry.promise = p;
-        rt.shF.set(videoId, entry);
+          }
+        );
       }
     }
 
@@ -214,59 +195,24 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         const poToken = rt.getPoToken?.();
         if (poToken) playerBody.serviceIntegrityDimensions = poToken;
 
-        rt.actPf += 1;
-        launched = true;
-        const prEntry = {
-          promise: null,
-          playerParams: effectivePlayerParams,
-        };
-        const pp = rt.nf
-          .call(win, playerUrl, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(playerBody),
-            credentials: 'include',
-            priority: lowPriority ? 'low' : 'high',
-          })
-          .then((res) => {
-            if (!res || res.status !== 200) {
-              if (res && (res.status === 429 || res.status === 403)) {
-                rt.onPrefetchBackoff?.(res.status);
-              }
+        launchChannel(
+          playerUrl,
+          playerBody,
+          rt.shPC,
+          rt.shPF,
+          { promise: null, playerParams: effectivePlayerParams },
+          (res, bodyText) => {
+            if (!bodyText || !bodyText.includes('"streamingData"') || bodyText.includes('"UNPLAYABLE"') || bodyText.includes('"LOGIN_REQUIRED"')) {
               return null;
             }
-            return res.text().then((bodyText) => {
-              if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
-                return null;
-              }
-              if (
-                !bodyText ||
-                !bodyText.includes('"streamingData"') ||
-                bodyText.includes('"UNPLAYABLE"') ||
-                bodyText.includes('"LOGIN_REQUIRED"')
-              ) {
-                return null;
-              }
-              const origins = extractGooglevideoOrigins(bodyText, 2);
-              if (origins.length > 0) com.emitGv(origins);
-              const rec = makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, {
-                googlevideoOrigins: origins,
-                playerParams: effectivePlayerParams,
-              });
-              setBounded(rt.shPC, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
-              return rec;
+            const origins = extractGooglevideoOrigins(bodyText, 2);
+            if (origins.length > 0) com.emitGv(origins);
+            return makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, {
+              googlevideoOrigins: origins,
+              playerParams: effectivePlayerParams,
             });
-          })
-          .catch(() => null)
-          .finally(() => {
-            rt.actPf = Math.max(0, rt.actPf - 1);
-            if (rt.shPF.get(videoId) === prEntry) {
-              rt.shPF.delete(videoId);
-            }
-            rt.onSlotFreed?.();
-          });
-        prEntry.promise = pp;
-        rt.shPF.set(videoId, prEntry);
+          }
+        );
       }
     }
 
@@ -294,29 +240,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     };
   }
 
-  function serveShortsRecord(videoId, rec) {
-    rt.shC.delete(videoId);
-    rt.navS = null;
+  function serveCachedShorts(cacheMap, videoId, rec, clearNavS = false) {
+    cacheMap.delete(videoId);
+    if (clearNavS) rt.navS = null;
     stats.getWatchHits += 1;
     boost.boost(2500);
-    if (Array.isArray(rec.googlevideoOrigins) && rec.googlevideoOrigins.length > 0) {
-      com.emitGv(rec.googlevideoOrigins);
-    } else if (rec.googlevideoOrigin) {
-      ctx.onPreconnectOrigin?.(rec.googlevideoOrigin);
-    }
+    emitRecordOrigins(ctx, com, rec);
     return makeJsonResponse(win, rec);
-  }
-
-  function tapShortsResponseIfNeeded(promise, videoId, reqSignal, shouldTap) {
-    if (!shouldTap || !ctx.onPreconnectOrigin || reqSignal?.aborted || !promise || typeof promise.then !== 'function') {
-      return promise;
-    }
-    return promise.then((res) => {
-      if (res && res.status === 200 && !reqSignal?.aborted) {
-        com.tapClone(res, videoId);
-      }
-      return res;
-    });
   }
 
   function lookupShortsCacheOrInFlight(
@@ -342,95 +272,73 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const cached = getFreshCache(rt.shC, videoId);
     if (cached) {
       if (requirePlayerResponse && cached.disablePlayerResponse) {
-        return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), videoId, reqSignal, true);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, true);
       }
       if (paramsMismatch(cached)) {
-        return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
       }
-      return Promise.resolve(serveShortsRecord(videoId, cached));
+      return Promise.resolve(serveCachedShorts(rt.shC, videoId, cached, true));
     }
 
     const flightEntry = rt.shF.get(videoId);
     if (flightEntry) {
       if (requirePlayerResponse && flightEntry.disablePlayerResponse) {
-        return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), videoId, reqSignal, true);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, true);
       }
       if (paramsMismatch(flightEntry)) {
-        return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
       }
       rt.shF.delete(videoId);
       return flightEntry.promise.then((rec) => {
         if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
         if (rec && !(requirePlayerResponse && rec.disablePlayerResponse) && !paramsMismatch(rec)) {
-          return serveShortsRecord(videoId, rec);
+          return serveCachedShorts(rt.shC, videoId, rec, true);
         }
-        return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
       });
     }
 
-    return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
+    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, requirePlayerResponse);
   }
 
   function handleReelFetch(input, init, urlStr, baseFetch, thisArg, args) {
     rt.cap.reelItemWatchUrl = urlStr;
-    if (init && typeof init.body === 'string') {
+    const recordReelMeta = (meta) => {
+      if (!meta.videoId) return;
+      rt.cap.shortsDisablePr = !meta.requirePlayerResponse;
+      markShortId(meta.videoId);
+      recordSeen(rt.shSeenMeta, meta.videoId);
+    };
+    const tryNavSFallback = (nav) => {
+      if (Date.now() - nav.ts >= 2000 || !nav.videoId) return null;
+      markShortId(nav.videoId);
+      return lookupShortsCacheOrInFlight(nav.videoId, baseFetch, thisArg, args, false, null, null, false);
+    };
+    if (init && isStr(init.body)) {
       const meta = extractShortsRequestMeta(parseInitJsonBody(init));
       if (meta.videoId) {
-        rt.cap.shortsDisablePr = !meta.requirePlayerResponse;
-        markShortId(meta.videoId);
-        recordSeen(rt.shSeenMeta, meta.videoId);
+        recordReelMeta(meta);
         return lookupShortsCacheOrInFlight(
-          meta.videoId,
-          baseFetch,
-          thisArg,
-          args,
-          meta.requirePlayerResponse,
-          meta.params,
-          meta.playerParams,
-          true
+          meta.videoId, baseFetch, thisArg, args, meta.requirePlayerResponse, meta.params, meta.playerParams, true
         );
       }
       return baseFetch.apply(thisArg, args);
     }
-    if (hasEmptyBody(input, init)) {
-      return baseFetch.apply(thisArg, args);
-    }
+    if (hasEmptyBody(input, init)) return baseFetch.apply(thisArg, args);
     if ((rt.shC.size > 0 || rt.shF.size > 0) && canInspectOpaqueBody(input, init)) {
       const fallbackNav = rt.navS;
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
         if (parsed) {
           const meta = extractShortsRequestMeta(parsed);
-          if (meta.videoId) {
-            rt.cap.shortsDisablePr = !meta.requirePlayerResponse;
-            markShortId(meta.videoId);
-            recordSeen(rt.shSeenMeta, meta.videoId);
-          }
+          recordReelMeta(meta);
           return lookupShortsCacheOrInFlight(
-            meta.videoId,
-            baseFetch,
-            thisArg,
-            args,
-            meta.requirePlayerResponse,
-            meta.params,
-            meta.playerParams,
-            true
+            meta.videoId, baseFetch, thisArg, args, meta.requirePlayerResponse, meta.params, meta.playerParams, true
           );
         }
         if (fallbackNav && rt.navS === fallbackNav) {
           rt.navS = null;
-          if (Date.now() - fallbackNav.ts < 2000 && fallbackNav.videoId) {
-            markShortId(fallbackNav.videoId);
-            return lookupShortsCacheOrInFlight(
-              fallbackNav.videoId,
-              baseFetch,
-              thisArg,
-              args,
-              false,
-              null,
-              null,
-              false
-            );
-          }
+          const hit = tryNavSFallback(fallbackNav);
+          if (hit) return hit;
         }
         return baseFetch.apply(thisArg, args);
       });
@@ -438,23 +346,15 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (rt.cap.shortsDisablePr === null && canInspectOpaqueBody(input, init)) {
       readRequestBodyJson(win, rt.dec, input, init)
         .then((parsed) => {
-          if (!parsed) return;
-          const meta = extractShortsRequestMeta(parsed);
-          if (meta.videoId) {
-            rt.cap.shortsDisablePr = !meta.requirePlayerResponse;
-            markShortId(meta.videoId);
-            recordSeen(rt.shSeenMeta, meta.videoId);
-          }
+          if (parsed) recordReelMeta(extractShortsRequestMeta(parsed));
         })
         .catch(() => {});
     }
     if (rt.navS) {
       const nav = rt.navS;
       rt.navS = null;
-      if (Date.now() - nav.ts < 2000 && nav.videoId) {
-        markShortId(nav.videoId);
-        return lookupShortsCacheOrInFlight(nav.videoId, baseFetch, thisArg, args, false, null, null, false);
-      }
+      const hit = tryNavSFallback(nav);
+      if (hit) return hit;
     }
     return baseFetch.apply(thisArg, args);
   }
@@ -490,13 +390,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const normParams = playerParams || null;
     const cached = getFreshCache(rt.shPC, videoId);
     if (cached && (cached.playerParams || null) === normParams) {
-      rt.shPC.delete(videoId);
-      stats.getWatchHits += 1;
-      boost.boost(2500);
-      if (Array.isArray(cached.googlevideoOrigins) && cached.googlevideoOrigins.length > 0) {
-        com.emitGv(cached.googlevideoOrigins);
-      }
-      return Promise.resolve(makeJsonResponse(win, cached));
+      return Promise.resolve(serveCachedShorts(rt.shPC, videoId, cached, false));
     }
 
     const flight = rt.shPF.get(videoId);
@@ -505,19 +399,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       return flight.promise.then((rec) => {
         if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
         if (rec && (rec.playerParams || null) === normParams) {
-          rt.shPC.delete(videoId);
-          stats.getWatchHits += 1;
-          boost.boost(2500);
-          if (Array.isArray(rec.googlevideoOrigins) && rec.googlevideoOrigins.length > 0) {
-            com.emitGv(rec.googlevideoOrigins);
-          }
-          return makeJsonResponse(win, rec);
+          return serveCachedShorts(rt.shPC, videoId, rec, false);
         }
-        return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), videoId, reqSignal, isShort);
+        return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, isShort);
       });
     }
 
-    return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), videoId, reqSignal, isShort);
+    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), videoId, reqSignal, isShort);
   }
 
   function handlePlayerFetch(input, init, urlStr, baseFetch, thisArg, args) {
@@ -574,14 +462,11 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         .catch(() => {});
     }
 
-    return tapShortsResponseIfNeeded(baseFetch.apply(thisArg, args), null, reqSignal, onShortsRoute);
+    return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), null, reqSignal, onShortsRoute);
   }
 
   function clearSeqTimer() {
-    if (seqTimer !== null) {
-      natives.clearTimeout?.call(win, seqTimer);
-      seqTimer = null;
-    }
+    seqTimer = clearTimer(natives, seqTimer, win);
   }
 
   function prefetchUpcomingSequence() {

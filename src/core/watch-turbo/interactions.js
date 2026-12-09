@@ -2,6 +2,9 @@ import {
   SEEK_KEY_CODES,
   SEEK_KEYS,
   attachFullscreenListeners,
+  clearTimer,
+  isFn,
+  isStr,
   onSharedEvent,
   runWhenDomReady,
 } from '../dom-helpers.js';
@@ -9,6 +12,7 @@ import {
   SEARCH_FORM_SELECTOR,
   STATIONARY_HOVER_GUARD_MS,
   getBrowseCacheKey,
+  parseOriginUrl,
 } from './constants.js';
 import {
   extractBrowseTargetFromAnchor,
@@ -28,13 +32,8 @@ const HOVER_ACTION_BLOCK_SELECTOR =
   'button, yt-icon-button, ytd-menu-renderer, ytd-thumbnail-overlay-toggle-button-renderer, [role="button"]';
 
 function isSeedlessShortsHref(href, origin) {
-  if (!href || typeof href !== 'string') return false;
-  try {
-    const u = new URL(href, origin || 'https://www.youtube.com');
-    return (!origin || u.origin === origin) && (u.pathname === '/shorts' || u.pathname === '/shorts/');
-  } catch {
-    return false;
-  }
+  const u = parseOriginUrl(href, origin || 'https://www.youtube.com');
+  return Boolean(u && (u.pathname === '/shorts' || u.pathname === '/shorts/'));
 }
 
 function closestAnchor(target) {
@@ -94,18 +93,9 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
   let stationaryGuardUntil = 0;
 
   function clearHoverTimers() {
-    if (hoverTimer !== null) {
-      natives.clearTimeout(hoverTimer);
-      hoverTimer = null;
-    }
-    if (hoverSecondaryTimer !== null) {
-      natives.clearTimeout(hoverSecondaryTimer);
-      hoverSecondaryTimer = null;
-    }
-    if (scrollSettleTimer !== null) {
-      natives.clearTimeout(scrollSettleTimer);
-      scrollSettleTimer = null;
-    }
+    hoverTimer = clearTimer(natives, hoverTimer);
+    hoverSecondaryTimer = clearTimer(natives, hoverSecondaryTimer);
+    scrollSettleTimer = clearTimer(natives, scrollSettleTimer);
   }
 
   function armStationaryHoverGuard() {
@@ -174,6 +164,21 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         return true;
       }
       return false;
+    };
+
+    const beginMediaNav = (href, vid, { clearPending = false, withBoost = false } = {}) => {
+      rt.clrNav(clearPending);
+      if (clearPending && vid) rt.markShortId?.(vid);
+      rt.setPend(href, vid, 2500);
+      if (withBoost) clearHoverTimers();
+      rt.pauseSidebar?.();
+      boost.markNavStart?.();
+      if (withBoost) {
+        boost.boost(2500);
+        boost.wrapYt();
+      }
+      ctx.onWarmPlayerAssets?.();
+      ctx.onWarmMediaOrigin?.();
     };
 
     const activateBrowseNav = (browseTarget, anchorHref = null) => {
@@ -248,12 +253,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
       );
       doc.addEventListener(
         'focusout',
-        () => {
-          if (focusTimer !== null) {
-            natives.clearTimeout(focusTimer);
-            focusTimer = null;
-          }
-        },
+        () => { focusTimer = clearTimer(natives, focusTimer); },
         { passive: true, capture: true }
       );
 
@@ -292,13 +292,8 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
           if (anchor && anchor.href) {
             const watchTarget = extractWatchTargetFromAnchor(anchor, win.location?.origin);
             if (watchTarget && config.warpWatchPrefetch) {
-              rt.clrNav();
+              beginMediaNav(anchor.href, watchTarget.videoId);
               rt.navW = { target: watchTarget, ts: Date.now(), confirmed: true };
-              rt.setPend(anchor.href, watchTarget.videoId, 2500);
-              rt.pauseSidebar?.();
-              boost.markNavStart?.();
-              ctx.onWarmPlayerAssets?.();
-              ctx.onWarmMediaOrigin?.();
               ctx.onWatchTargetHint?.(watchTarget.videoId);
               if (rt.isStream()) pf.getWatch(watchTarget, { urgent: true });
               else pf.next(watchTarget, { eager: true, urgent: true });
@@ -306,14 +301,8 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
             }
             const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
             if (shortsTarget && config.warpWatchPrefetch) {
-              rt.clrNav(true);
-              rt.markShortId?.(shortsTarget.videoId);
+              beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true });
               rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
-              rt.setPend(anchor.href, shortsTarget.videoId, 2500);
-              rt.pauseSidebar?.();
-              boost.markNavStart?.();
-              ctx.onWarmPlayerAssets?.();
-              ctx.onWarmMediaOrigin?.();
               ctx.onWatchTargetHint?.(shortsTarget.videoId);
               pf.shorts(shortsTarget, null, { urgent: true });
             }
@@ -345,9 +334,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
               }
             }, 120);
           }
-          if (viewportScrollTimer !== null) {
-            natives.clearTimeout(viewportScrollTimer);
-          }
+          viewportScrollTimer = clearTimer(natives, viewportScrollTimer);
           viewportScrollTimer = natives.setTimeout(() => {
             viewportScrollTimer = null;
             if (!config.enabled || doc.hidden === true) return;
@@ -357,6 +344,13 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         { passive: true, capture: true }
       );
 
+      const enterHover = (key) => {
+        if (key !== null && key === lastHoverHref) return false;
+        clearHoverTimers();
+        lastHoverHref = key;
+        return true;
+      };
+
       const scheduleHoverForTarget = (targetEl) => {
         const anchor = closestHoverAnchor(targetEl);
         if (!anchor || !anchor.href) {
@@ -364,10 +358,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
             const interactiveTarget = extractBrowseTargetFromInteractive(targetEl);
             if (interactiveTarget) {
               const key = getBrowseCacheKey(interactiveTarget.browseId, interactiveTarget.params);
-              const hoverKey = key ? `interactive:${key}` : null;
-              if (hoverKey && hoverKey === lastHoverHref) return;
-              clearHoverTimers();
-              lastHoverHref = hoverKey;
+              if (!enterHover(key ? `interactive:${key}` : null)) return;
               hoverTimer = natives.setTimeout(() => {
                 hoverTimer = null;
                 pf.browse(interactiveTarget);
@@ -375,16 +366,13 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
               return;
             }
           }
-          clearHoverTimers();
-          lastHoverHref = null;
+          enterHover(null);
           return;
         }
         const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
         if (target && config.warpWatchPrefetch) {
           const watchHoverKey = `w:${target.videoId}:${target.playlistId || ''}:${target.playlistIndex ?? ''}`;
-          if (watchHoverKey === lastHoverHref) return;
-          clearHoverTimers();
-          lastHoverHref = watchHoverKey;
+          if (!enterHover(watchHoverKey)) return;
           rt.pauseSidebar?.();
           ctx.onWarmPlayerAssets?.();
           ctx.onWarmMediaOrigin?.();
@@ -418,10 +406,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
 
         const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
         if (shortsTarget && config.warpWatchPrefetch) {
-          const shortsHoverKey = `s:${shortsTarget.videoId}`;
-          if (shortsHoverKey === lastHoverHref) return;
-          clearHoverTimers();
-          lastHoverHref = shortsHoverKey;
+          if (!enterHover(`s:${shortsTarget.videoId}`)) return;
           rt.pauseSidebar?.();
           rt.markShortId?.(shortsTarget.videoId);
           ctx.onWarmPlayerAssets?.();
@@ -433,18 +418,14 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
           return;
         }
         if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
-          if (anchor.href === lastHoverHref) return;
-          clearHoverTimers();
-          lastHoverHref = anchor.href;
+          if (!enterHover(anchor.href)) return;
           rt.pauseSidebar?.();
           ctx.onWarmPlayerAssets?.();
           ctx.onWarmMediaOrigin?.();
           return;
         }
 
-        if (anchor.href === lastHoverHref) return;
-        clearHoverTimers();
-        lastHoverHref = anchor.href;
+        if (!enterHover(anchor.href)) return;
 
         const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
         if (browseTarget && config.warpBrowsePrefetch) {
@@ -578,22 +559,11 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
           const sbVid = target?.videoId || rt.navVid(anchor.href);
           lastPointerDownVid = target?.videoId || sbVid || null;
           if (target) {
-            rt.clrNav();
+            beginMediaNav(anchor.href, target.videoId, { withBoost: true });
             rt.navW = { target, ts: Date.now(), confirmed: false };
-            rt.setPend(anchor.href, target.videoId, 2500);
-            clearHoverTimers();
-            rt.pauseSidebar?.();
-            boost.markNavStart?.();
-            boost.boost(2500);
-            boost.wrapYt();
-            ctx.onWarmPlayerAssets?.();
-            ctx.onWarmMediaOrigin?.();
             if (config.warpWatchPrefetch) {
-              if (rt.isStream()) {
-                pf.getWatch(target, { urgent: true });
-              } else {
-                pf.next(target, { eager: true, urgent: true });
-              }
+              if (rt.isStream()) pf.getWatch(target, { urgent: true });
+              else pf.next(target, { eager: true, urgent: true });
             }
           } else if (isSameOriginWatchUrl(win, anchor.href) && hasLinkedCommentParam(win, anchor.href)) {
             rt.clrNav();
@@ -602,36 +572,15 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
           } else {
             const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
             if (shortsTarget) {
-              rt.clrNav(true);
-              rt.markShortId?.(shortsTarget.videoId);
+              beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true });
               rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
-              rt.setPend(anchor.href, shortsTarget.videoId, 2500);
-              clearHoverTimers();
-              rt.pauseSidebar?.();
-              boost.markNavStart?.();
-              boost.boost(2500);
-              boost.wrapYt();
-              ctx.onWarmPlayerAssets?.();
-              ctx.onWarmMediaOrigin?.();
-              if (config.warpWatchPrefetch) {
-                pf.shorts(shortsTarget, null, { urgent: true });
-              }
+              if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
             } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
-              rt.clrNav(true);
-              rt.setPend(anchor.href, null, 2500);
-              clearHoverTimers();
-              rt.pauseSidebar?.();
+              beginMediaNav(anchor.href, null, { clearPending: true, withBoost: true });
               rt.abortHover?.(null, { includeUrgent: true });
-              boost.markNavStart?.();
-              boost.boost(2500);
-              boost.wrapYt();
-              ctx.onWarmPlayerAssets?.();
-              ctx.onWarmMediaOrigin?.();
             } else {
               const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
-              if (browseTarget) {
-                activateBrowseNav(browseTarget, anchor.href);
-              }
+              if (browseTarget) activateBrowseNav(browseTarget, anchor.href);
             }
           }
           if (sbVid) ctx.onWatchTargetHint?.(sbVid);
