@@ -15,6 +15,8 @@ const SAFE_NEWLINE_AFTER_TOK = new Set([
 ]);
 const SAFE_NEWLINE_BEFORE_TOK = new Set(['}', ')', ']', '.', '?.', '&&', '||', '??', ':', ',']);
 const NO_NEWLINE_BEFORE_WORDS = new Set(['else', 'catch', 'finally']);
+const STMT_BLOCK_KEYWORDS = new Set(['else', 'try', 'finally', 'do', 'catch']);
+const DECL_KEYWORDS = new Set(['const', 'let', 'var']);
 
 const MANGLE_HEAD = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$';
 const MANGLE_TAIL = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$';
@@ -41,7 +43,7 @@ function createNameGenerator(reserved) {
 
 function mangleIifeTokens(tokens) {
   const n = tokens.length;
-  const delimStack = [{ kind: 'block', ternaryDepth: 0 }];
+  const delimStack = [{ kind: 'block', ternaryDepth: 0, declActive: false, declInInit: false }];
   const matchParenEnd = new Int32Array(n).fill(-1);
   {
     const openParens = [];
@@ -62,6 +64,8 @@ function mangleIifeTokens(tokens) {
   const usedVarIdents = new Set();
   let classHeaderDepth = -1;
   let lastColonWasExpr = false;
+  let undefinedShadowed = false;
+  const undefinedFoldTokens = [];
 
   function currentBraceDepth() {
     let d = 0;
@@ -78,6 +82,18 @@ function mangleIifeTokens(tokens) {
     const prev2 = k > 1 ? tokens[k - 2] : null;
     const next = k + 1 < n ? tokens[k + 1] : null;
     const top = delimStack[delimStack.length - 1];
+
+    if (
+      top.declActive &&
+      tok.nlBefore &&
+      prev &&
+      !(prev.type === 'punct' && SAFE_NEWLINE_AFTER_TOK.has(prev.value)) &&
+      !(prev.type === 'ident' && DECL_KEYWORDS.has(prev.value)) &&
+      !(tok.type === 'punct' && SAFE_NEWLINE_BEFORE_TOK.has(tok.value))
+    ) {
+      top.declActive = false;
+      top.declInInit = false;
+    }
 
     if (tok.type === 'tpl_head') {
       delimStack.push({ kind: 'tpl', ternaryDepth: 0 });
@@ -130,14 +146,26 @@ function mangleIifeTokens(tokens) {
           tok.isControlClose = true;
         }
       } else if (v === '[') {
-        delimStack.push({ kind: 'bracket', ternaryDepth: 0 });
+        const isDeclPattern = Boolean(
+          (top.declActive && !top.declInInit) ||
+          (top.isDeclPattern && !top.inDefault && (top.kind !== 'obj' || (prev && prev.type === 'punct' && prev.value === ':')))
+        );
+        delimStack.push({ kind: 'bracket', ternaryDepth: 0, isDeclPattern, inDefault: false });
       } else if (v === ']') {
         if (delimStack.length > 1) delimStack.pop();
       } else if (v === '{') {
         let bKind = 'block';
+        let isStmtBlock = false;
+        let isDeclPattern = false;
         if (classHeaderDepth === delimStack.length) {
           bKind = 'class';
           classHeaderDepth = -1;
+        } else if (top.declActive && !top.declInInit && prev && (DECL_KEYWORDS.has(prev.value) || prev.value === ',')) {
+          bKind = 'obj';
+          isDeclPattern = true;
+        } else if (top.isDeclPattern && !top.inDefault && prev && (prev.value === '[' || prev.value === ',' || prev.value === ':')) {
+          bKind = 'obj';
+          isDeclPattern = true;
         } else if (prev) {
           if (prev.type === 'punct') {
             if (prev.value === ':') {
@@ -151,18 +179,25 @@ function mangleIifeTokens(tokens) {
               OBJ_PREFIX_PUNCTS.has(prev.value)
             ) {
               bKind = 'obj';
+            } else if (prev.value === ')' && prev.isControlClose) {
+              isStmtBlock = true;
             }
           } else if (prev.type === 'ident') {
             if (OBJ_PREFIX_KEYWORDS.has(prev.value)) {
               bKind = 'obj';
+            } else if (STMT_BLOCK_KEYWORDS.has(prev.value)) {
+              isStmtBlock = true;
             }
           } else if (prev.type === 'tpl_head' || prev.type === 'tpl_mid') {
             bKind = 'obj';
           }
         }
-        delimStack.push({ kind: bKind, ternaryDepth: 0 });
+        delimStack.push({ kind: bKind, ternaryDepth: 0, isStmtBlock, isDeclPattern, inDefault: false, declActive: false, declInInit: false });
       } else if (v === '}') {
-        if (delimStack.length > 1) delimStack.pop();
+        const popped = delimStack.length > 1 ? delimStack.pop() : null;
+        if (popped && popped.isStmtBlock) {
+          tok.isStmtBlockClose = true;
+        }
       } else if (v === '?') {
         top.ternaryDepth += 1;
       } else if (v === ':') {
@@ -176,7 +211,17 @@ function mangleIifeTokens(tokens) {
         if (v === ';' && classHeaderDepth === delimStack.length) {
           classHeaderDepth = -1;
         }
-        if (top.kind === 'paren' && (top.pKind === 'funcParams' || top.pKind === 'arrowParams')) {
+        if (top.declActive) {
+          if (v === ';') {
+            top.declActive = false;
+            top.declInInit = false;
+          } else if (v === '=') {
+            top.declInInit = true;
+          } else if (v === ',') {
+            top.declInInit = false;
+          }
+        }
+        if ((top.kind === 'paren' && (top.pKind === 'funcParams' || top.pKind === 'arrowParams')) || top.isDeclPattern) {
           if (v === '=') top.inDefault = true;
           else if (v === ',') top.inDefault = false;
         }
@@ -205,6 +250,60 @@ function mangleIifeTokens(tokens) {
 
     if (name === 'class') {
       classHeaderDepth = delimStack.length;
+      continue;
+    }
+    if (DECL_KEYWORDS.has(name) && currentBraceDepth() >= 1) {
+      top.declActive = true;
+      top.declInInit = false;
+      continue;
+    }
+    if ((name === 'in' || name === 'of') && top.declActive) {
+      top.declActive = false;
+      top.declInInit = false;
+      continue;
+    }
+    if (name === 'undefined') {
+      const isParamOrDecl =
+        (top.kind === 'paren' && (top.pKind === 'funcParams' || top.pKind === 'arrowParams') && !top.inDefault) ||
+        (top.isDeclPattern && !top.inDefault) ||
+        (top.declActive && !top.declInInit) ||
+        (prev &&
+          prev.type === 'ident' &&
+          (prev.value === 'function' ||
+            prev.value === 'const' ||
+            prev.value === 'let' ||
+            prev.value === 'var' ||
+            prev.value === 'class')) ||
+        (next && next.type === 'punct' && next.value === '=>');
+      if (isParamOrDecl) {
+        undefinedShadowed = true;
+        continue;
+      }
+      const isShorthandProp =
+        top.kind === 'obj' &&
+        prev &&
+        prev.type === 'punct' &&
+        (prev.value === '{' || prev.value === ',') &&
+        next &&
+        next.type === 'punct' &&
+        (next.value === ',' || next.value === '}' || next.value === '=');
+      if (
+        !isShorthandProp &&
+        top.kind !== 'class' &&
+        !(
+          next &&
+          next.type === 'punct' &&
+          (next.value === '=' ||
+            next.value === ':' ||
+            next.value === '.' ||
+            next.value === '?.' ||
+            next.value === '[' ||
+            next.value === '**' ||
+            next.value === '(')
+        )
+      ) {
+        undefinedFoldTokens.push(tok);
+      }
       continue;
     }
     if (JS_KEYWORDS.has(name)) continue;
@@ -297,6 +396,26 @@ function mangleIifeTokens(tokens) {
         declared.add(name);
       } else if (next && next.type === 'punct' && next.value === '=>') {
         declared.add(name);
+      } else if (top.declActive && !top.declInInit && prev && prev.type === 'punct' && prev.value === ',') {
+        declared.add(name);
+      } else if (
+        top.kind === 'bracket' &&
+        top.isDeclPattern &&
+        !top.inDefault &&
+        prev &&
+        prev.type === 'punct' &&
+        (prev.value === '[' || prev.value === ',' || prev.value === '...')
+      ) {
+        declared.add(name);
+      } else if (
+        top.kind === 'obj' &&
+        top.isDeclPattern &&
+        !top.inDefault &&
+        prev &&
+        prev.type === 'punct' &&
+        (prev.value === ':' || prev.value === '...')
+      ) {
+        declared.add(name);
       }
     }
   }
@@ -332,6 +451,11 @@ function mangleIifeTokens(tokens) {
     } else if (pos === 2) {
       const mapped = renameMap.get(tokens[k].value);
       if (mapped) tokens[k].value = `${tokens[k].value}:${mapped}`;
+    }
+  }
+  if (!undefinedShadowed) {
+    for (let u = 0; u < undefinedFoldTokens.length; u++) {
+      undefinedFoldTokens[u].canFoldUndefined = true;
     }
   }
   return tokens;
@@ -391,6 +515,8 @@ function emitMinifiedTokens(tokens) {
       )
     ) {
       val = val === 'true' ? '!0' : '!1';
+    } else if (tok.canFoldUndefined) {
+      val = 'void 0';
     }
     const firstChar = val[0];
 
@@ -399,7 +525,8 @@ function emitMinifiedTokens(tokens) {
         const dropNl =
           (lastTok.type === 'punct' && SAFE_NEWLINE_AFTER_TOK.has(lastTok.value)) ||
           (tok.type === 'punct' && SAFE_NEWLINE_BEFORE_TOK.has(tok.value)) ||
-          (lastTok.type === 'punct' && lastTok.value === '}' && tok.type === 'ident' && NO_NEWLINE_BEFORE_WORDS.has(val));
+          (lastTok.type === 'punct' && lastTok.value === '}' && tok.type === 'ident' && NO_NEWLINE_BEFORE_WORDS.has(val)) ||
+          Boolean(lastTok.isStmtBlockClose);
         if (dropNl) {
           if (needsSpaceBetween(lastChar, firstChar)) {
             out.push(' ');

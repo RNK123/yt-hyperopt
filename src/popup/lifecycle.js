@@ -378,19 +378,22 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 async function init() {
   selectTab('essential', false);
+  const storedPromise = storageGetConfig();
   const tab = await queryActiveTab();
   if (tab && typeof tab.id === 'number' && isSupportedYouTubeUrl(tab.url)) {
     activeTabId = tab.id;
     const snap = await sendToTab('GET_SNAPSHOT');
     renderSnapshot(snap);
     if (!snap || !snap.config) {
-      await hydrateFromStorage();
+      const stored = await storedPromise;
+      applyConfigToControls(stored, true);
     }
     startLiveStatsPolling();
   } else {
     activeTabId = null;
     renderSnapshot(null);
-    await hydrateFromStorage();
+    const stored = await storedPromise;
+    applyConfigToControls(stored, true);
   }
 }
 
