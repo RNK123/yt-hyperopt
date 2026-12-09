@@ -327,14 +327,29 @@ try {
     return tabActivityLoadPromise;
   }
 
-  function persistTabActivity(map) {
+  let tabActTimer = null;
+  let lastTabActWriteAt = 0;
+  let pendingTabActMap = null;
+
+  function flushTabActivityPersist() {
+    if (tabActTimer !== null && typeof globalThis.clearTimeout === 'function') {
+      globalThis.clearTimeout(tabActTimer);
+      tabActTimer = null;
+    }
+    const map = pendingTabActMap;
+    pendingTabActMap = null;
+    if (!map) return Promise.resolve();
+    lastTabActWriteAt = Date.now();
     return enqueueTabActivity(async () => {
-      try {
-        if (ext?.storage?.session?.set) {
-          await ext.storage.session.set({ [TAB_ACTIVITY_KEY]: { ...map } });
-        }
-      } catch {}
+      try { if (ext?.storage?.session?.set) await ext.storage.session.set({ [TAB_ACTIVITY_KEY]: { ...map } }); } catch {}
     });
+  }
+
+  function persistTabActivity(map) {
+    pendingTabActMap = map;
+    if (typeof globalThis.setTimeout !== 'function' || Date.now() - lastTabActWriteAt >= 1500) return flushTabActivityPersist();
+    if (tabActTimer === null) tabActTimer = globalThis.setTimeout(() => { tabActTimer = null; flushTabActivityPersist().catch(() => {}); }, 1500);
+    return Promise.resolve();
   }
 
   async function markTabActivity(tabId, ts = Date.now()) {
@@ -635,9 +650,10 @@ try {
     });
   }
 
-  if (ext?.runtime?.onSuspend?.addListener && typeof telemetryStore?.flush === 'function') {
+  if (ext?.runtime?.onSuspend?.addListener) {
     ext.runtime.onSuspend.addListener(() => {
-      Promise.resolve(telemetryStore.flush()).catch(() => {});
+      if (typeof telemetryStore?.flush === 'function') Promise.resolve(telemetryStore.flush()).catch(() => {});
+      flushTabActivityPersist().catch(() => {});
     });
   }
 

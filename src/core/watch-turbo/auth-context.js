@@ -37,7 +37,22 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     }
   };
   const getTextDecoder = makeLazyCodec('TextDecoder', () => sharedDecoder, (v) => { sharedDecoder = v; });
-  const getTextEncoder = makeLazyCodec('TextEncoder', () => sharedEncoder, (v) => { sharedEncoder = v; });
+  const getTextEncoder = () => {
+    if (sharedEncoder) return sharedEncoder;
+    const Ctor = win.TextEncoder || globalThis.TextEncoder;
+    if (!isFn(Ctor)) return null;
+    try {
+      const inst = new Ctor();
+      sharedEncoder = {
+        encode(str) {
+          return isFn(ctx.nativeTextEncode) ? ctx.nativeTextEncode.call(inst, str) : inst.encode(str);
+        },
+      };
+      return sharedEncoder;
+    } catch {
+      return null;
+    }
+  };
 
   let lastHeaderCaptureAt = 0;
   let authGeneratedAt = 0;
@@ -124,17 +139,24 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
 
   function captureHeaders(source) {
     if (!source) return;
-    const delegatedIdRaw = getYtcfgValue(win, 'DELEGATED_SESSION_ID');
+    const loggedIn = isLoggedIn();
+    const delegatedIdRaw = loggedIn ? getYtcfgValue(win, 'DELEGATED_SESSION_ID') : null;
     const needsPageId = Boolean(
       delegatedIdRaw !== undefined && delegatedIdRaw !== null && String(delegatedIdRaw).trim()
     );
-    const hasCompleteAuth = Boolean(
-      captured.hasAuth &&
-      authSource === 'captured' &&
-      captured.headers &&
-      captured.headers['x-goog-authuser'] &&
-      (!needsPageId || captured.headers['x-goog-pageid'])
-    );
+    const hasCompleteAuth = loggedIn
+      ? Boolean(
+          captured.hasAuth &&
+          authSource === 'captured' &&
+          captured.headers &&
+          captured.headers['x-goog-authuser'] &&
+          (!needsPageId || captured.headers['x-goog-pageid'])
+        )
+      : Boolean(
+          captured.headers &&
+          captured.headers['x-youtube-client-name'] &&
+          captured.headers['x-youtube-client-version']
+        );
     if (hasCompleteAuth && Date.now() - lastHeaderCaptureAt < 45_000) return;
     const out = captured.headers || {};
     const acceptHeader = (k, v) => {
@@ -156,6 +178,9 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     forEachHeader(source, acceptHeader);
     if (Object.keys(out).length > 0) {
       captured.headers = out;
+      if (!loggedIn && out['x-youtube-client-name'] && out['x-youtube-client-version']) {
+        lastHeaderCaptureAt = Date.now();
+      }
     }
   }
 

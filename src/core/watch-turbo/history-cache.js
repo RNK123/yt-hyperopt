@@ -52,9 +52,22 @@ export function createHistoryCache(ctx, rt) {
     });
   }
 
+  function shouldCloneForHistory(histKey) {
+    if (!isStr(histKey)) return false;
+    if (histKey.startsWith('browse:FEwhat_to_watch::')) {
+      const hr = rt.homeRec;
+      if (hr && hr.expiresAt > Date.now() && histKey === `browse:FEwhat_to_watch::${rt.homeWarmedAuth || ''}`) {
+        return false;
+      }
+      return true;
+    }
+    return histKey.startsWith('browse:FEsubscriptions::') || histKey.startsWith('search:');
+  }
+
   function recordHistoryEntry(histKey, res) {
     if (!histKey || res?.status !== 200 || !isFn(res.clone)) return;
     if (!config.enabled || !config.warpBrowsePrefetch) return;
+    if (!shouldCloneForHistory(histKey)) return;
     if (doc?.hidden === true || rt.isVideoLoading?.()) return;
     const existing = rt.hiC.get(histKey);
     const now = Date.now();

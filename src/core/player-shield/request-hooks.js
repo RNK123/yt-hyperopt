@@ -10,10 +10,19 @@ export function installShieldRequestHooks(ctx, env) {
   let recentPatchedU8_0 = null;
   let recentPatchedU8_1 = null;
 
+  function hasRecentPatchedJson(str) {
+    const len = str.length;
+    for (let i = 0; i < recentPatchedJsons.length; i += 1) {
+      const entry = recentPatchedJsons[i];
+      if (entry && entry.len === len && entry.str === str) return true;
+    }
+    return false;
+  }
+
   function rememberPatchedJson(str) {
     if (!isStr(str)) return str;
-    if (!recentPatchedJsons.includes(str)) {
-      recentPatchedJsons[recentPatchedJsonPos] = str;
+    if (!hasRecentPatchedJson(str)) {
+      recentPatchedJsons[recentPatchedJsonPos] = { len: str.length, str };
       recentPatchedJsonPos = (recentPatchedJsonPos + 1) % 6;
     }
     return str;
@@ -40,6 +49,9 @@ export function installShieldRequestHooks(ctx, env) {
       ? TextEncoderCtor.prototype.encode
       : null;
   const nativeWinTextEncode = isFn(winTeProto?.encode) ? winTeProto.encode : null;
+  if (!isFn(ctx.nativeTextEncode) && (nativeWinTextEncode || nativeTextEncode)) {
+    ctx.nativeTextEncode = nativeWinTextEncode || nativeTextEncode;
+  }
   let sharedEncoder = null;
   let sharedDecoder = null;
 
@@ -57,7 +69,7 @@ export function installShieldRequestHooks(ctx, env) {
 
   function patchJsonStringBody(rawBody, skipRecentCheck = false) {
     if (!isStr(rawBody) || rawBody.length < 20) return rawBody;
-    if (!skipRecentCheck && recentPatchedJsons.includes(rawBody)) {
+    if (!skipRecentCheck && hasRecentPatchedJson(rawBody)) {
       return rawBody;
     }
     if (!rawBody.includes('"playbackContext"') && !rawBody.includes('"playerRequest"')) {
@@ -261,9 +273,10 @@ export function installShieldRequestHooks(ctx, env) {
               config.enabled &&
               config.proactiveAdShield &&
               input.length >= 20 &&
+              input.length <= 131_072 &&
               input.charCodeAt(0) === 123
             ) {
-              if (recentPatchedJsons.includes(input)) {
+              if (hasRecentPatchedJson(input)) {
                 return rememberPatchedU8(nativeWinTextEncode.call(this, input));
               }
               if (

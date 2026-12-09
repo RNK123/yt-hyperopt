@@ -1,7 +1,7 @@
 import { trimGetWatchPayload, trimWatchNextPayload } from '../payload-trimmer.js';
 import { NATIVE_JSON_PARSE, extractCurrentVideoId, getYtcfgValue, isObj, isStr, setBounded } from '../dom-helpers.js';
 import { MAX_GET_WATCH_CACHE_BYTES, MAX_GET_WATCH_SCAN_BYTES } from './constants.js';
-import { extractGooglevideoOrigins } from './extractors.js';
+import { extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
 import {
   buildYtiContext,
   canStreamResponse,
@@ -530,18 +530,11 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
               bytes.byteLength > MAX_GET_WATCH_SCAN_BYTES
                 ? bytes.subarray(0, MAX_GET_WATCH_SCAN_BYTES)
                 : bytes;
-            let text = '';
-            const decoder = rt.dec();
-            if (decoder) {
-              try {
-                text = decoder.decode(scanBytes);
-              } catch {
-                text = '';
-              }
-            }
-            const googlevideoOrigins = extractGooglevideoOrigins(text, 2);
+            const googlevideoOrigins = extractGooglevideoOriginsFromBytes(scanBytes, 2);
             scannerApi.emitGv(googlevideoOrigins);
-            if (text) bytes = trimGetWatchBytes(bytes, isJsonResponse(res), text);
+            if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
+              bytes = trimGetWatchBytes(bytes, isJsonResponse(res), '');
+            }
             const rec = makeGetWatchRecord(
               bytes,
               res.statusText || 'OK',

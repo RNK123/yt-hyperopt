@@ -179,9 +179,11 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     if (hasEmptyBody(input, init)) {
       return baseFetch.apply(thisArg, args);
     }
-    const canUseHist = rt.hiC.size > 0 && Date.now() < rt.popUntil;
-    if ((rt.brC.size > 0 || rt.brF.size > 0 || canUseHist || rt.homeRec || rt.navB) && canInspectOpaqueBody(input, init)) {
-      const freshNavB = rt.navB && Date.now() - rt.navB.ts < 1500 ? rt.navB : null;
+    const now = Date.now();
+    const canUseHist = rt.hiC.size > 0 && now < rt.popUntil;
+    const freshNavB = rt.navB && now - rt.navB.ts < 1500 ? rt.navB : null;
+    const canUseHomeRec = Boolean(rt.homeRec && (freshNavB || now < rt.popUntil));
+    if ((rt.brC.size > 0 || rt.brF.size > 0 || canUseHist || canUseHomeRec || freshNavB) && canInspectOpaqueBody(input, init)) {
       if (
         freshNavB &&
         freshNavB.key &&
@@ -193,7 +195,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
         rt.navB = null;
         return serveOrLookupBrowse(freshNavB.key, baseFetch, thisArg, args);
       }
-      const fallbackNav = rt.navB;
+      const fallbackNav = freshNavB;
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
         if (parsed) {
           return serveOrLookupBrowse(extractBrowseIdFromBody(parsed), baseFetch, thisArg, args);
