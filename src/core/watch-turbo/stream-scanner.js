@@ -23,12 +23,25 @@ export function bytesIncludesAscii(bytes, needle) {
   const lastOff = nLen - 1;
   const last = needle[lastOff];
   const maxI = bLen - nLen;
-  for (let i = 0; i <= maxI; i++) {
-    if (bytes[i] === first && bytes[i + lastOff] === last) {
+  let anchorOff = first === 34 ? 1 : 0;
+  for (let k = 0; k < nLen; k++) {
+    const c = needle[k];
+    if (c >= 65 && c <= 90) {
+      anchorOff = k;
+      break;
+    }
+  }
+  const anchorByte = needle[anchorOff];
+  const maxPos = maxI + anchorOff;
+  let pos = bytes.indexOf(anchorByte, anchorOff);
+  while (pos !== -1 && pos <= maxPos) {
+    const start = pos - anchorOff;
+    if (bytes[start] === first && bytes[start + lastOff] === last) {
       let j = 1;
-      while (j < lastOff && bytes[i + j] === needle[j]) j += 1;
+      while (j < lastOff && bytes[start + j] === needle[j]) j += 1;
       if (j >= lastOff) return true;
     }
+    pos = bytes.indexOf(anchorByte, pos + 1);
   }
   return false;
 }
@@ -38,12 +51,11 @@ export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
   const len = bytes.byteLength;
   const out = [];
   let first = null;
-  let i = 8;
   const maxI = len - GV_BYTES_LEN;
-  while (i <= maxI && out.length < limit) {
+  let i = bytes.indexOf(46, 8);
+  while (i !== -1 && i <= maxI && out.length < limit) {
     // Fast check: '.' followed by 'g'/'G' and trailing 'm'/'M'
     if (
-      bytes[i] === 46 &&
       (bytes[i + 1] | 32) === 103 &&
       (bytes[i + GV_BYTES_LEN - 1] | 32) === 109
     ) {
@@ -94,11 +106,11 @@ export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
             }
           }
         }
-        i += GV_BYTES_LEN;
+        i = bytes.indexOf(46, i + GV_BYTES_LEN);
         continue;
       }
     }
-    i += 1;
+    i = bytes.indexOf(46, i + 1);
   }
   return out;
 }
