@@ -112,6 +112,7 @@ export function bootHyperOpt(win = globalThis) {
     useUnifiedFetch: !isSubFrame,
     onConfigChange: null,
     onWatchTargetHint: null,
+    onWatchCommentsHint: null,
     onPreconnectOrigin: null,
     onPlayerAssetsDiscovered: null,
     onAuthConfigReady: null,
@@ -163,6 +164,7 @@ export function bootHyperOpt(win = globalThis) {
     installPolymerOptimizer(ctx);
     watchTurboHandle = installWatchTurbo(ctx);
     ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
+    ctx.onWatchCommentsHint = (wnObj) => watchTurboHandle?.prefetchWatchComments?.(wnObj);
     ctx.onPoTokenCaptured = (sid) => watchTurboHandle?.capturePoToken?.(sid);
     watchTurboHandle.warmAuth?.();
     ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);

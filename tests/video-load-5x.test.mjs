@@ -467,7 +467,7 @@ test('in-place JSON.parse watchNextResponse trimming, low-priority all sidebar t
   assert.equal(parsed[0].watchNextResponse.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results.length, 6);
   assert.equal(stats.payloadItemsTrimmed, 8);
 
-  // 2. polymer-optimizer sets fetchpriority="low" on ALL /watch sidebar thumbnails (including idx 0)
+  // 2. polymer-optimizer keeps top-6 visible /watch sidebar thumbnails at normal priority and marks below-the-fold (idx >= 6) lazy + low
   const polyWin = {
     location: { pathname: '/watch' },
     customElements: {
@@ -485,23 +485,33 @@ test('in-place JSON.parse watchNextResponse trimming, low-priority all sidebar t
   });
   class FakeYtImage { connectedCallback() {} }
   polyWin.customElements.define('yt-image', FakeYtImage);
-  const imgAttrs = {};
-  const fakeImg = {
-    tagName: 'IMG',
-    complete: false,
-    decoding: 'auto',
-    loading: 'auto',
-    isConnected: true,
-    setAttribute(k, v) { imgAttrs[k] = v; },
-    closest(sel) { return sel.includes('#secondary') ? {} : null; },
+  const makeSecondaryHost = () => {
+    const attrs = {};
+    const img = {
+      tagName: 'IMG',
+      complete: false,
+      decoding: 'auto',
+      loading: 'auto',
+      isConnected: true,
+      setAttribute(k, v) { attrs[k] = v; },
+      closest(sel) { return sel.includes('#secondary') ? {} : null; },
+    };
+    const h = new FakeYtImage();
+    h.isConnected = true;
+    h.img = img;
+    h.closest = (sel) => (sel.includes('#secondary') ? {} : null);
+    h.connectedCallback();
+    return { img, attrs };
   };
-  const host = new FakeYtImage();
-  host.isConnected = true;
-  host.img = fakeImg;
-  host.closest = (sel) => (sel.includes('#secondary') ? {} : null);
-  host.connectedCallback();
-  assert.equal(fakeImg.fetchPriority, 'low');
-  assert.equal(imgAttrs.fetchpriority, 'low');
+  for (let i = 0; i < 6; i++) {
+    const { img, attrs } = makeSecondaryHost();
+    assert.notEqual(img.fetchPriority, 'low', `Above-the-fold sidebar thumb #${i} must not be starved at low`);
+    assert.notEqual(attrs.loading, 'lazy', `Above-the-fold sidebar thumb #${i} must not be lazy`);
+  }
+  const belowFold = makeSecondaryHost();
+  assert.equal(belowFold.img.fetchPriority, 'low');
+  assert.equal(belowFold.attrs.fetchpriority, 'low');
+  assert.equal(belowFold.attrs.loading, 'lazy');
 
   // 3. spa-heap-guard defers reclaimer.onNavigate while active video has readyState < 2
   const spaWinListeners = new Map();

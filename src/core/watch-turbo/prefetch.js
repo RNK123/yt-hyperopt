@@ -91,6 +91,49 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     rt.nextF.set(key, p);
   }
 
+  function prefetchCommentsContinuation(token) {
+    if (!config.enabled || !config.warpWatchPrefetch || !isStr(token) || token.length <= 8) return false;
+    if (scannerApi.isLcFor()) return false;
+    if (getFreshCache(rt.ctC, token) || rt.ctF.has(token)) return true;
+    if (!rt.canStart(3, false)) return false;
+
+    const context = rt.ctx();
+    if (!context) return false;
+    const apiUrl = rt.apiUrl('next', rt.cap.apiUrl);
+    const startGen = rt.wGen;
+    rt.actPf += 1;
+    const p = rt.nf(apiUrl, {
+      method: 'POST',
+      credentials: 'include',
+      priority: 'auto',
+      headers: rt.authHdr(),
+      body: JSON.stringify({ context, continuation: token }),
+    })
+      .then(async (res) => {
+        if (!res || res.status !== 200) {
+          if (res && (res.status === 401 || res.status === 403)) {
+            rt.onAuthRejected?.(res.status);
+          }
+          return null;
+        }
+        const rawText = await res.text();
+        if (!rawText || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
+          return null;
+        }
+        const rec = makeTextRecord(res, rawText, 30_000);
+        setBounded(rt.ctC, token, rec, 2);
+        return rec;
+      })
+      .catch(() => null)
+      .finally(() => {
+        rt.actPf = Math.max(0, rt.actPf - 1);
+        if (rt.ctF.get(token) === p) rt.ctF.delete(token);
+      });
+
+    rt.ctF.set(token, p);
+    return true;
+  }
+
   let cachedCaptionRaw = null;
   let cachedCaptionExp = 0;
   let cachedCaptionLangs = null;
@@ -570,6 +613,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
   return {
     next: prefetchWatchNext,
+    comments: prefetchCommentsContinuation,
     getWatch: prefetchGetWatch,
     browse: browsePf.browse,
     search: browsePf.search,

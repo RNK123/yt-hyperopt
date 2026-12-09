@@ -353,7 +353,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
   const playerUrl = rt.apiUrl('player', rt.cap.playerUrl);
   const nextUrl = rt.apiUrl('next', rt.cap.apiUrl);
   const nextBodyStr = JSON.stringify({ context, ...watchNextRequest });
-  const nextPriority = 'low';
+  const nextPriority = lowPriority ? 'low' : urgent ? 'auto' : 'low';
   const signal = abortController?.signal || null;
   const { playerOpts, shieldPatched } = splitWatchPreparePlayer(
     ctx,
@@ -630,7 +630,6 @@ export function synthesizeColdSplitWatch(
   const nextPriority = isSpeculative ? 'low' : 'auto';
   const fetchNext = (prio = nextPriority) =>
     splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyStr, prio, signal, startGen, () => true);
-  const nextPromise = fetchNext(nextPriority);
 
   const fallbackMiss = () => {
     detachReqAbort();
@@ -640,8 +639,10 @@ export function synthesizeColdSplitWatch(
     return baseFetch.apply(thisArg, args);
   };
 
-  return rt
-    .nf(playerUrl, playerOpts)
+  const playerPromise = rt.nf(playerUrl, playerOpts);
+  const nextPromise = fetchNext(nextPriority);
+
+  return playerPromise
     .then(async (pRes) => {
       if (!pRes || pRes.status !== 200 || reqSignal?.aborted) return fallbackMiss();
       let playerRes;

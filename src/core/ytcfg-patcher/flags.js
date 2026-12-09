@@ -98,6 +98,7 @@ export function buildExperimentFlags(config) {
       defer_overlays: false,
       wil_icon_render_when_idle: false,
       web_watch_stop_scheduler_on_player_response: false,
+      mweb_watch_stop_scheduler_on_player_response: false,
       web_shorts_stop_scheduler_on_player_response: false,
       mweb_shorts_stop_scheduler_on_player_response: false,
       web_shorts_overlay_render_priority: 'IMMEDIATE',

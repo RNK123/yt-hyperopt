@@ -6,6 +6,7 @@ import {
   emitRecordOrigins,
   findMatchingKey,
   findMatchingWatchKey,
+  getFreshCache,
   getNextCacheKey,
   getRequestSignal,
   hasAnyKeyForVideoId,
@@ -306,6 +307,30 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     }
 
     const reqSignal = getRequestSignal(args[0], args[1]);
+    if (
+      parsed &&
+      isStr(parsed.continuation) &&
+      parsed.continuation &&
+      config.warpWatchPrefetch &&
+      !scannerApi.isLcFor()
+    ) {
+      const tok = parsed.continuation;
+      const hitRec = rt.ctC ? getFreshCache(rt.ctC, tok) : null;
+      if (hitRec) {
+        rt.ctC.delete(tok);
+        return Promise.resolve(makeJsonResponse(win, hitRec));
+      }
+      const inFlight = rt.ctF?.get(tok);
+      if (inFlight) {
+        rt.ctF.delete(tok);
+        return inFlight.then((rec) => {
+          if (reqSignal?.aborted || !rec) return baseFetch.apply(thisArg, args);
+          rt.ctC?.delete(tok);
+          return makeJsonResponse(win, rec);
+        });
+      }
+    }
+
     if (parsed && isStr(parsed.videoId) && parsed.videoId && !parsed.continuation) {
       hist.invFeed();
       const canUseCache = config.warpWatchPrefetch && !scannerApi.isLcFor(parsed.videoId);
@@ -359,7 +384,10 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
     }
 
-    if ((rt.nextC.size > 0 || rt.nextF.size > 0) && canInspectOpaqueBody(input, init)) {
+    if (
+      (rt.nextC.size > 0 || rt.nextF.size > 0 || (rt.ctC && rt.ctC.size > 0) || (rt.ctF && rt.ctF.size > 0)) &&
+      canInspectOpaqueBody(input, init)
+    ) {
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
         processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args)
       );

@@ -65,10 +65,9 @@ export function createIdleSchedulerBoost(ctx) {
           const activeVideo = getActiveVideo();
           const videoReady =
             !isVideoLoading() && (!activeVideo || activeVideo.readyState >= 2 || activeVideo.paused);
-          if (videoReady) {
-            stats.schedulerJobsPromoted += 1;
-            return origAddJob.call(this, fn, 3, 30);
-          }
+          stats.schedulerJobsPromoted += 1;
+          // Player holds priority < 4 via setPriorityThreshold(4) during startup, so priority 3 never stalls playback.
+          return origAddJob.call(this, fn, 3, videoReady ? 30 : 180);
         }
         return origAddJob.apply(this, arguments);
       };

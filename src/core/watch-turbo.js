@@ -1,4 +1,5 @@
 import { clearTimer, extractCurrentVideoId, getRequestUrl, getYtcfgValue, isFn, isObj, isStr, onSharedEvent, runWhenDomReady } from './dom-helpers.js';
+import { extractCommentsTokenFromWatchNext } from './payload-trimmer.js';
 import {
   LOCAL_ONLY_BROWSE_IDS,
   getBrowseCacheKey,
@@ -37,6 +38,8 @@ export function installWatchTurbo(ctx) {
 
   const nextCache = new Map();
   const nextInFlight = new Map();
+  const commentsCache = new Map();
+  const commentsInFlight = new Map();
   const getWatchCache = new Map();
   const getWatchInFlight = new Map();
   const ytSpecGetWatch = new Map();
@@ -124,6 +127,8 @@ export function installWatchTurbo(ctx) {
     nf: nativeFetch,
     nextC: nextCache,
     nextF: nextInFlight,
+    ctC: commentsCache,
+    ctF: commentsInFlight,
     gwC: getWatchCache,
     gwF: getWatchInFlight,
     ytSpecGw: ytSpecGetWatch,
@@ -324,8 +329,8 @@ export function installWatchTurbo(ctx) {
     cancelUnclaimedGetWatchStreams();
     shorts?.abortInFlight?.();
     for (const m of [
-      getWatchCache, ytSpecGetWatch, nextCache, nextInFlight, shortsCache, shortsInFlight,
-      shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
+      getWatchCache, ytSpecGetWatch, nextCache, nextInFlight, commentsCache, commentsInFlight,
+      shortsCache, shortsInFlight, shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
     ]) m.clear();
     shorts?.resetSequence?.();
   }
@@ -352,7 +357,7 @@ export function installWatchTurbo(ctx) {
     }
     const now = Date.now();
     for (const m of [
-      nextCache, getWatchCache, shortsCache, shortsPlayerCache,
+      nextCache, commentsCache, getWatchCache, shortsCache, shortsPlayerCache,
       browseCache, historyCache, searchPrefetchCache,
     ]) {
       for (const [k, rec] of m.entries()) {
@@ -382,6 +387,8 @@ export function installWatchTurbo(ctx) {
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     autoplay.reset();
+    commentsCache.clear();
+    commentsInFlight.clear();
     rt.lastNavStartAt = Date.now();
     rt.navPending = true;
     const prevNavW = rt.navW;
@@ -437,6 +444,23 @@ export function installWatchTurbo(ctx) {
       boost.markNavPlaying?.();
     }
     boost.wrapYt();
+  }, { passive: true });
+
+  function prefetchWatchComments(wnData) {
+    if (!config.enabled || !config.warpWatchPrefetch || !isObj(wnData)) return false;
+    const tok = extractCommentsTokenFromWatchNext(wnData);
+    return tok ? pf.comments(tok) : false;
+  }
+
+  onSharedEvent(win, 'yt-page-data-fetched', (ev) => {
+    const pd = ev?.detail?.pageData;
+    const curPath = win.location?.pathname || '';
+    const isWatchPage = curPath === '/watch' || (isStr(pd?.url) && pd.url.includes('/watch'));
+    if (!isWatchPage) return;
+    boost.boost(2500);
+    if (isObj(pd?.response)) {
+      prefetchWatchComments(pd.response);
+    }
   }, { passive: true });
 
   onSharedEvent(win, 'yt-navigate-finish', () => {
@@ -536,6 +560,7 @@ export function installWatchTurbo(ctx) {
     captureHeaders: auth.captureHeaders,
     capturePoToken: auth.capturePoToken,
     warmAuth: auth.warmAuth,
+    prefetchWatchComments,
     isWatchNavActive,
     isShortsNavActive,
     updateConfig,

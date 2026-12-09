@@ -234,7 +234,7 @@ test('L2/L4/L11: split-watch deprioritizes /next, skips string-trim with hasJson
 
   const { win, stats, emitDoc } = makeWatchTurboEnv({ fetchImpl, hasJsonParseHook: true });
 
-  // 1. Urgent pointerdown -> /player high, /next low; claim mid-flight while /next retries with auto; hasJsonParseHook skips res.text()
+  // 1. Urgent pointerdown -> /player high, /next auto; claim mid-flight while /next retries with auto; hasJsonParseHook skips res.text()
   const a1 = { href: 'https://www.youtube.com/watch?v=splitL20001' };
   a1.closest = (sel) => (sel === 'a[href]' ? a1 : null);
   emitDoc('pointerdown', { button: 0, target: a1 });
@@ -255,7 +255,7 @@ test('L2/L4/L11: split-watch deprioritizes /next, skips string-trim with hasJson
   const playerCall = fetchCalls.find((c) => c.url.includes('/player'));
   const nextCalls = fetchCalls.filter((c) => c.url.includes('/next'));
   assert.equal(playerCall.priority, 'high');
-  assert.equal(nextCalls[0].priority, 'low');
+  assert.equal(nextCalls[0].priority, 'auto', 'Urgent pointerdown /next must use auto priority (not starved at low)');
   assert.equal(nextCalls[1].priority, 'auto', 'Retry /next must use auto priority');
   assert.equal(textCalledOnNext, false, 'Must use arrayBuffer() instead of text()+string-trim when hasJsonParseHook is true');
   assert.equal(stats.getWatchSplitFastPaths, 1);

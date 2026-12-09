@@ -183,11 +183,13 @@ export function installPolymerOptimizer(ctx) {
       }
     } else if (ctxKind === 1) {
       const idx = secondaryThumbCount++;
-      if (idx >= 6 && (!img.loading || img.loading === 'auto')) {
-        setImgAttr('loading', 'loading', 'lazy');
-      }
-      if (!img.complete) {
-        setImgAttr('fetchPriority', 'fetchpriority', 'low');
+      if (idx >= 6) {
+        if (!img.loading || img.loading === 'auto') {
+          setImgAttr('loading', 'loading', 'lazy');
+        }
+        if (!img.complete) {
+          setImgAttr('fetchPriority', 'fetchpriority', 'low');
+        }
       }
     } else {
       const idx = feedThumbCount++;

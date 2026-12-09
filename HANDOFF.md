@@ -9,11 +9,16 @@
   - **Startup, `ytcfg` & Popup (`c270413`, `0b57c34`)**: Cached DOM count in `bootstrap.js` `api.getStats()`; skipped redundant full-doc `querySelector` in `warmups.js` `isAssetAlreadyLoaded` during `ytcfg.set`; removed `cold-preload` head MO indirection & disconnected head MO on `doc.body`; cached/lazy `sessionStorage` in `font-defer.js`; optimistic popup hydration in `src/popup/lifecycle.js` guarded against in-flight toggle races.
   - All modified `src/`, `extension/`, `scripts/` files `< 800` lines (max: `background.js` 796L, `js-minifier.mjs` 793L, `shorts-turbo.js` 792L, `memory-reclaimer.js` 784L).
 
+- **Watch UI load acceleration**:
+  - Fixed `startSplitWatchPrefetch` urgent `/next` priority (`low` → `auto`) and `synthesizeColdSplitWatch` dispatch order (`/player` before `/next`), eliminating Firefox `/next` starvation (-404 ms `/next`, -418 ms metadata, -453 ms sidebar on live split-watch).
+  - Added O(1) comments continuation `/next` prefetch on cold `ytInitialData` and SPA `yt-page-data-fetched` (0 ms hit on opaque `/next`, skipped on `?lc=`, cleared on `yt-navigate-start`).
+  - Added watch hero image preload (`auto` priority: channel avatar + top 4 sidebar thumbs), restored normal priority for above-the-fold sidebar thumbs (`idx < 6`) in `polymer-optimizer.js`, moved `#secondary` `content-visibility: auto` to `:nth-child(n+9)`, promoted `/watch` 1000 ms comments job to `(3, 180)` during video swap (guarded by player `setPriorityThreshold(4)`), and added `mweb_watch_stop_scheduler_on_player_response: false`.
+
 ## Current state
-- **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings (112 JS/MJS, 4 JSON).
-- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **273.8 KiB** (`280,331 B`); `dist/yt-hyperopt-firefox.xpi` **122.4 KiB**; `dist/yt-hyperopt-chromium.zip` **122.3 KiB**.
-- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **345/345 passing**, 0 failed (18 new Phase 3 regression tests).
+- **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings (113 JS/MJS, 4 JSON).
+- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **277.7 KB**; `dist/yt-hyperopt-firefox.xpi` **123.4 KB**; `dist/yt-hyperopt-chromium.zip` **123.2 KB**.
+- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **349/349 passing**, 0 failed (4 new `tests/watch-ui-load.test.mjs` tests).
 - **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: **PASSED** (0 SW/popup/telemetry errors).
 
 ## Next
-- Reload/reinstall `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) and verify live `coldFcpP50`, `coldLoadP50`, `spaFinishP95`, `watchPlayP50`, and `peakDOM` via `node scripts/read-telemetry.mjs`.
+- Reload/reinstall `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) in Firefox and verify live watch UI responsiveness & telemetry via `node scripts/read-telemetry.mjs`.

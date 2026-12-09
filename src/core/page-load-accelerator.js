@@ -88,7 +88,7 @@ export function installPageLoadAccelerator(ctx) {
     fonts.init();
   }
 
-  const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs);
+  const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs, coldPreload.preloadWatch);
 
   // 2. Menu Payload Trimming (/guide & /account/account_menu)
   function handleFetch(input, init, urlStr, nativeFetch, thisArg, args, precomputedEndpoint = null) {
@@ -178,7 +178,12 @@ export function installPageLoadAccelerator(ctx) {
         const spaPr = pd?.playerResponse;
         if (isObj(spaPr)) warmups.warmMediaFromResp(spaPr, true);
         else warmups.warmMedia();
-        if (pd) warmups.trimSpaHome(pd);
+        if (pd) {
+          warmups.trimSpaHome(pd);
+          if (isObj(pd.response) && (pd.response.contents?.twoColumnWatchNextResults || pd.response.contents?.singleColumnWatchNextResults)) {
+            coldPreload.preloadWatch(pd.response, true);
+          }
+        }
       },
       { passive: true }
     );
@@ -197,6 +202,7 @@ export function installPageLoadAccelerator(ctx) {
     onPlayerAssetsDiscovered: warmups.onAssetsDiscovered,
     warmInitialMediaOrigin: warmups.warmMedia,
     preloadSpaThumbs: coldPreload.preloadSpaThumbs,
+    preloadWatchHero: coldPreload.preloadWatch,
     trimMenuObject: menuHeights.trimObj,
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {

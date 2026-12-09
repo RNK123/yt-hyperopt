@@ -12,7 +12,7 @@ function isSafePlayerAssetUrl(rawUrl, expectedExt) {
   return pathOnly.endsWith(expectedExt);
 }
 
-export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null) {
+export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null, preloadWatch = null) {
   const { win, doc, config, stats } = ctx;
 
   // Safe Player Bundle Warmup (base.js + www-player.css)
@@ -291,6 +291,9 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     }
     if (!isMediaPath(p)) {
       preloadThumbs?.(val);
+    } else if (p === '/watch' || p.startsWith('/live/')) {
+      preloadWatch?.(val, false);
+      ctx.onWatchCommentsHint?.(val);
     }
   }
 

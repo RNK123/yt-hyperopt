@@ -142,7 +142,7 @@ html[data-ytho-contain="1"] :is(ytd-reel-shelf-renderer, grid-shelf-view-model) 
   content-visibility: auto;
   contain-intrinsic-block-size: auto 360px;
 }
-html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer :is(#items, #contents) > :is(ytd-compact-video-renderer, yt-lockup-view-model, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer):nth-child(n+5) {
+html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer :is(#items, #contents) > :is(ytd-compact-video-renderer, yt-lockup-view-model, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer):nth-child(n+9) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 104px;
 }

@@ -377,15 +377,15 @@ test('watch-switch contention guards: idle-scheduler defers comments job during 
   installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpHydrationBoost: true }, stats, natives });
   installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
 
-  // 1. On yt-navigate-start to /watch?v=vidB, videoEl still holds vidA's readyState=4 -> comments job MUST NOT promote!
+  // 1. On yt-navigate-start to /watch?v=vidB, videoEl still holds vidA's readyState=4 -> comments job uses conservative 180ms delay (held by player setPriorityThreshold(4)), not immediate 30ms!
   for (const fn of winListeners.get('yt-navigate-start') || []) {
     fn({ detail: { url: '/watch?v=vidB', endpoint: { watchEndpoint: { videoId: 'vidB' } } } });
   }
   win.yt.scheduler.instance.addJob(() => {}, 0, 1000);
-  assert.equal(jobCalls[0].prio, 0, 'Must NOT promote 1000ms comments job while new video is still loading');
-  assert.equal(jobCalls[0].delay, 1000);
+  assert.equal(jobCalls[0].prio, 3);
+  assert.equal(jobCalls[0].delay, 180, 'Comments job during video swap uses conservative 180ms delay (not immediate 30ms)');
 
-  // Once playing fires for vidB, comments job promotes normally!
+  // Once playing fires for vidB, comments job promotes immediately to 30ms!
   for (const fn of docListeners.get('playing') || []) fn({ target: videoEl });
   win.yt.scheduler.instance.addJob(() => {}, 0, 1000);
   assert.equal(jobCalls[1].prio, 3);

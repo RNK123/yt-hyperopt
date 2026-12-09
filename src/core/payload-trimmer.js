@@ -79,6 +79,26 @@ function getWatchNextContainer(data) {
   return c.twoColumnWatchNextResults || c.singleColumnWatchNextResults || null;
 }
 
+export function extractCommentsTokenFromWatchNext(data) {
+  const wn = getWatchNextContainer(data);
+  const contents = wn?.results?.results?.contents;
+  if (!Array.isArray(contents)) return null;
+  for (let i = contents.length - 1; i >= 0; i--) {
+    const isr = contents[i]?.itemSectionRenderer;
+    if (!isr) continue;
+    if (isr.targetId === 'comments-section' || isr.sectionIdentifier === 'comment-item-section') {
+      const items = isr.contents;
+      if (!Array.isArray(items)) return null;
+      for (let j = 0; j < items.length; j++) {
+        const tok = items[j]?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+        if (isStr(tok) && tok.length > 8) return tok;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
 export function trimWatchNextObject(data, config) {
   let uiTrimmed = 0;
 
