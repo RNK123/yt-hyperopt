@@ -27,14 +27,15 @@
   background: #2a2a38;
 }
 
-.select-input:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .select-input-sm {
   padding: 4px 24px 4px 8px;
   font-size: 11px;
+}
+
+.select-chevron,
+.adv-chevron {
+  border-right: 1.7px solid var(--text-muted);
+  border-bottom: 1.7px solid var(--text-muted);
 }
 
 .select-chevron {
@@ -43,16 +44,12 @@
   right: 9px;
   width: 6px;
   height: 6px;
-  border-right: 1.7px solid var(--text-muted);
-  border-bottom: 1.7px solid var(--text-muted);
   transform: translateY(-65%) rotate(45deg);
   pointer-events: none;
 }
 
 /* Advanced Groups (Accordion) */
 .adv-groups {
-  display: flex;
-  flex-direction: column;
   gap: 7px;
 }
 
@@ -105,12 +102,6 @@
   flex-shrink: 0;
 }
 
-.adv-count {
-  color: var(--text-muted);
-  flex-shrink: 0;
-  transition: opacity 0.15s ease;
-}
-
 .adv-count.is-zero {
   opacity: 0.55;
 }
@@ -118,8 +109,6 @@
 .adv-chevron {
   width: 6.5px;
   height: 6.5px;
-  border-right: 1.7px solid var(--text-muted);
-  border-bottom: 1.7px solid var(--text-muted);
   transform: rotate(45deg) translateY(-1px);
   transition: transform 0.18s ease, border-color 0.15s ease;
   flex-shrink: 0;
@@ -131,8 +120,6 @@
 }
 
 .adv-body {
-  display: flex;
-  flex-direction: column;
   border-top: 1px solid var(--border);
   padding: 3px 11px 5px;
 }
@@ -169,10 +156,6 @@
   animation: subcard-reveal 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.sub-control-row.is-collapsed {
-  display: none;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .subcard,
   .sub-control-row {
@@ -193,7 +176,7 @@
   border-top: 1px solid var(--border);
   background: #121218;
   color: #b7b7cc;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 10.5px;
   line-height: 1.5;
   white-space: pre-wrap;
@@ -268,15 +251,8 @@
   background: rgba(255, 59, 78, 0.16);
 }
 
-.btn-reset:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
 /* Keyboard Shortcuts Note */
 .shortcuts-note {
-  display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 3px;
   margin: 2px 0 0;
@@ -305,7 +281,7 @@
   border: 1px solid var(--border-hover);
   background: var(--surface-elevated);
   color: var(--text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: 9.5px;
   font-weight: 600;
 }
@@ -346,8 +322,6 @@
 }
 
 .btn:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
   box-shadow: none;
 }
 

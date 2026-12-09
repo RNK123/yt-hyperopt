@@ -1,5 +1,4 @@
 import { isFn, isObj, isStr, setBounded } from './dom-helpers.js';
-import { extractPlayerAssetsFromWpcc, patchSerializedPlayerFlags } from './ytcfg-patcher/serialized.js';
 import {
   EMPTY_PING_URLS,
   buildExperimentFlags,
@@ -7,52 +6,187 @@ import {
   buildTopLevelOverrides,
 } from './ytcfg-patcher/flags.js';
 
-export * from './ytcfg-patcher/serialized.js';
+const ytcfgOverridePlans = new WeakMap();
+const ytcfgCharBit = (c) => (c >= 97 && c <= 122 ? 1 << (c - 97) : 1 << 26);
+
+function ytcfgCompileOverridePlan(source) {
+  const map = new Map();
+  let minLen = Infinity;
+  let maxLen = 0;
+
+  const addEntry = (k, rawVal) => {
+    map.set(k, String(rawVal));
+    const kl = k.length;
+    if (kl < minLen) minLen = kl;
+    if (kl > maxLen) maxLen = kl;
+  };
+
+  if (source instanceof Map) {
+    for (const [k, v] of source) addEntry(k, v);
+  } else if (Array.isArray(source)) {
+    for (let i = 0; i < source.length; i++) addEntry(source[i][0], source[i][1]);
+  } else {
+    const keys = Object.keys(source);
+    for (let i = 0; i < keys.length; i++) addEntry(keys[i], source[keys[i]]);
+  }
+
+  // Exact-length 3-position char bitmasks (first, mid, last): bit 0..25 = 'a'..'z', bit 26 = other
+  const lenMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
+  const lenLastMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
+  const lenMidMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
+  if (lenMask) {
+    for (const k of map.keys()) {
+      const kl = k.length;
+      if (kl === 0) {
+        lenMask[0] |= 1 << 26;
+        lenLastMask[0] |= 1 << 26;
+        lenMidMask[0] |= 1 << 26;
+      } else {
+        lenMask[kl] |= ytcfgCharBit(k.charCodeAt(0));
+        lenLastMask[kl] |= ytcfgCharBit(k.charCodeAt(kl - 1));
+        lenMidMask[kl] |= ytcfgCharBit(k.charCodeAt(kl >>> 1));
+      }
+    }
+  }
+
+  return { map, minLen, maxLen, lenMask, lenLastMask, lenMidMask };
+}
+
+export function patchSerializedPlayerFlags(serialized, overrides) {
+  if (!serialized || !isStr(serialized) || !overrides) {
+    return { text: serialized, changed: 0 };
+  }
+
+  let plan;
+  if (isObj(overrides)) {
+    plan = ytcfgOverridePlans.get(overrides);
+    if (!plan) {
+      plan = ytcfgCompileOverridePlan(overrides);
+      ytcfgOverridePlans.set(overrides, plan);
+    }
+  } else {
+    plan = ytcfgCompileOverridePlan(overrides);
+  }
+
+  const { map: overrideMap, minLen, maxLen, lenMask, lenLastMask, lenMidMask } = plan;
+  if (overrideMap.size === 0) return { text: serialized, changed: 0 };
+
+  const len = serialized.length;
+  const matched = new Set();
+  const changedKeys = new Set();
+  const replacements = [];
+  let pos = 0;
+
+  while (pos < len) {
+    let segEnd = serialized.indexOf('&', pos);
+    if (segEnd === -1) segEnd = len;
+
+    if (segEnd > pos) {
+      const eq = serialized.indexOf('=', pos);
+      const isValued = eq !== -1 && eq < segEnd;
+      const keyEnd = isValued ? eq : segEnd;
+      const kLen = keyEnd - pos;
+
+      if (kLen >= minLen && kLen <= maxLen) {
+        const mask = lenMask[kLen];
+        if (
+          mask !== 0 &&
+          (mask & ytcfgCharBit(serialized.charCodeAt(pos))) !== 0 &&
+          (lenLastMask[kLen] & ytcfgCharBit(serialized.charCodeAt(keyEnd - 1))) !== 0 &&
+          (lenMidMask[kLen] & ytcfgCharBit(serialized.charCodeAt(pos + (kLen >>> 1)))) !== 0
+        ) {
+          const k = serialized.slice(pos, keyEnd);
+          const targetVal = overrideMap.get(k);
+          if (targetVal !== undefined) {
+            matched.add(k);
+            if (isValued) {
+              const valStart = eq + 1;
+              if (segEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
+                replacements.push({ start: valStart, end: segEnd, val: targetVal });
+                changedKeys.add(k);
+              }
+            } else if (targetVal !== '') {
+              replacements.push({ start: pos, end: segEnd, val: `${k}=${targetVal}` });
+              changedKeys.add(k);
+            }
+          }
+        }
+      }
+    }
+    pos = segEnd + 1;
+  }
+
+  const appends = [];
+  if (matched.size < overrideMap.size) {
+    for (const [k, v] of overrideMap) {
+      if (!matched.has(k)) {
+        appends.push(`${k}=${v}`);
+        changedKeys.add(k);
+      }
+    }
+  }
+
+  const changed = changedKeys.size;
+  if (changed === 0) return { text: serialized, changed: 0 };
+
+  let out;
+  if (replacements.length > 0) {
+    let built = '';
+    let cursor = 0;
+    for (let i = 0; i < replacements.length; i++) {
+      const r = replacements[i];
+      built += serialized.slice(cursor, r.start) + r.val;
+      cursor = r.end;
+    }
+    out = built + serialized.slice(cursor);
+  } else {
+    out = serialized;
+  }
+
+  if (appends.length > 0) {
+    const joined = appends.join('&');
+    out = out.length === 0 ? joined : out.charCodeAt(out.length - 1) === 38 ? out + joined : `${out}&${joined}`;
+  }
+
+  return { text: out, changed };
+}
+
+export function extractPlayerAssetsFromWpcc(wpcc) {
+  if (!isObj(wpcc)) return { jsUrl: null, cssUrl: null };
+  const watchCfg =
+    wpcc.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH ||
+    wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH ||
+    wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_SHORTS;
+  if (isObj(watchCfg)) {
+    return {
+      jsUrl: isStr(watchCfg.jsUrl) ? watchCfg.jsUrl : null,
+      cssUrl: isStr(watchCfg.cssUrl) ? watchCfg.cssUrl : null,
+    };
+  }
+  let jsUrl = null;
+  let cssUrl = null;
+  for (const cfg of Object.values(wpcc)) {
+    if (!isObj(cfg)) continue;
+    if (!jsUrl && isStr(cfg.jsUrl) && cfg.jsUrl) jsUrl = cfg.jsUrl;
+    if (!cssUrl && isStr(cfg.cssUrl) && cfg.cssUrl) cssUrl = cfg.cssUrl;
+    if (jsUrl && cssUrl) break;
+  }
+  return { jsUrl, cssUrl };
+}
 
 export function installYtcfgPatcher(ctx) {
   const { win, config, stats } = ctx;
 
-  let cachedFlags = null;
-  let cachedFlagEntries = null;
-  let cachedTop = null;
-  let cachedTopEntries = null;
-  let cachedPlayerMap = null;
+  let cache = {};
   const serializedMemo = new Map();
   let patchedSerialized = new WeakMap();
   const origExternalFullscreen = new WeakMap();
 
-  function getFlagOverrides() {
-    if (!cachedFlags) {
-      cachedFlags = buildExperimentFlags(config);
-      cachedFlagEntries = Object.entries(cachedFlags);
-    }
-    return cachedFlags;
-  }
-
-  function getFlagOverrideEntries() {
-    if (!cachedFlagEntries) getFlagOverrides();
-    return cachedFlagEntries;
-  }
-
-  function getTopLevelOverrides() {
-    if (!cachedTop) {
-      cachedTop = buildTopLevelOverrides(config);
-      cachedTopEntries = Object.entries(cachedTop);
-    }
-    return cachedTop;
-  }
-
-  function getTopLevelOverrideEntries() {
-    if (!cachedTopEntries) getTopLevelOverrides();
-    return cachedTopEntries;
-  }
-
-  function getPlayerFlagOverrideMap() {
-    if (!cachedPlayerMap) {
-      cachedPlayerMap = buildPlayerFlagOverrideMap(config);
-    }
-    return cachedPlayerMap;
-  }
+  const getFlagEntries = () =>
+    cache.flagEntries || (cache.flagEntries = Object.entries(buildExperimentFlags(config)));
+  const getTop = () => cache.top || (cache.top = buildTopLevelOverrides(config));
+  const getTopEntries = () => cache.topEntries || (cache.topEntries = Object.entries(getTop()));
+  const getPlayerMap = () => cache.playerMap || (cache.playerMap = buildPlayerFlagOverrideMap(config));
 
   function trySetFlag(target, key, val, delta = 1) {
     try {
@@ -67,11 +201,8 @@ export function installYtcfgPatcher(ctx) {
   function applyOverrideEntriesToObject(target, entries) {
     if (!isObj(target) || !entries || entries.length === 0) return;
     for (let i = 0; i < entries.length; i++) {
-      const k = entries[i][0];
-      const v = entries[i][1];
-      if (target[k] !== v) {
-        trySetFlag(target, k, v);
-      }
+      const [k, v] = entries[i];
+      if (target[k] !== v) trySetFlag(target, k, v);
     }
   }
 
@@ -80,9 +211,7 @@ export function installYtcfgPatcher(ctx) {
       try {
         cfg.externalFullscreen = true;
         origExternalFullscreen.delete(cfg);
-      } catch {
-        // Ignore
-      }
+      } catch {}
     }
   }
 
@@ -94,22 +223,16 @@ export function installYtcfgPatcher(ctx) {
       }
       return;
     }
-    const playerMap = getPlayerFlagOverrideMap();
+    const playerMap = getPlayerMap();
     let lastRaw = null;
     let lastRes = null;
     for (const key in wpcc) {
       const cfg = wpcc[key];
       if (!isObj(cfg)) continue;
-      if (config.silenceTelemetry && cfg.enableCsiLogging !== false) {
-        trySetFlag(cfg, 'enableCsiLogging', false);
-      }
-      if (config.disableAmbientMode && cfg.cinematicSettingsAvailable) {
-        trySetFlag(cfg, 'cinematicSettingsAvailable', false);
-      }
+      if (config.silenceTelemetry && cfg.enableCsiLogging !== false) trySetFlag(cfg, 'enableCsiLogging', false);
+      if (config.disableAmbientMode && cfg.cinematicSettingsAvailable) trySetFlag(cfg, 'cinematicSettingsAvailable', false);
       if (config.fastFullscreen && cfg.externalFullscreen === true) {
-        if (trySetFlag(cfg, 'externalFullscreen', false)) {
-          origExternalFullscreen.set(cfg, true);
-        }
+        if (trySetFlag(cfg, 'externalFullscreen', false)) origExternalFullscreen.set(cfg, true);
       } else if (!config.fastFullscreen) {
         restoreExternalFullscreen(cfg);
       }
@@ -122,48 +245,25 @@ export function installYtcfgPatcher(ctx) {
         }
         lastRaw = raw;
         lastRes = res;
-        if (res.changed > 0) {
-          trySetFlag(cfg, 'serializedExperimentFlags', res.text, res.changed);
-        }
+        if (res.changed > 0) trySetFlag(cfg, 'serializedExperimentFlags', res.text, res.changed);
         patchedSerialized.set(cfg, cfg.serializedExperimentFlags);
       }
     }
   }
 
   function clearZwiebackPings(obj) {
-    if (!config.enabled || !config.patchYtcfg || !config.silenceTelemetry) return;
-    if (!isObj(obj)) return;
+    if (!config.enabled || !config.patchYtcfg || !config.silenceTelemetry || !isObj(obj)) return;
     const urls = obj.ZWIEBACK_PING_URLS;
-    if (Array.isArray(urls) && urls.length > 0) {
-      trySetFlag(obj, 'ZWIEBACK_PING_URLS', EMPTY_PING_URLS);
-    }
+    if (Array.isArray(urls) && urls.length > 0) trySetFlag(obj, 'ZWIEBACK_PING_URLS', EMPTY_PING_URLS);
   }
 
   function notifyPlayerAssets(jsUrl, cssUrl) {
     if (!ctx.onPlayerAssetsDiscovered || (!jsUrl && !cssUrl)) return;
-    try {
-      ctx.onPlayerAssetsDiscovered(jsUrl || null, cssUrl || null);
-    } catch {
-      // Never break ytcfg.set on preload callback error
-    }
+    try { ctx.onPlayerAssetsDiscovered(jsUrl || null, cssUrl || null); } catch {}
   }
 
-  function patchConfigObject(obj, onlyExistingTop, notifyAuth = true) {
-    if (!isObj(obj)) return;
-    const topEntries = getTopLevelOverrideEntries();
-    for (let i = 0; i < topEntries.length; i++) {
-      const [k, v] = topEntries[i];
-      if ((!onlyExistingTop || k in obj) && obj[k] !== v) trySetFlag(obj, k, v);
-    }
-    if (!onlyExistingTop || 'ZWIEBACK_PING_URLS' in obj) clearZwiebackPings(obj);
-    if (obj.EXPERIMENT_FLAGS) applyOverrideEntriesToObject(obj.EXPERIMENT_FLAGS, getFlagOverrideEntries());
-    if (obj.WEB_PLAYER_CONTEXT_CONFIGS) applyPlayerContextOverrides(obj.WEB_PLAYER_CONTEXT_CONFIGS);
-    const wpccAssets = obj.WEB_PLAYER_CONTEXT_CONFIGS ? extractPlayerAssetsFromWpcc(obj.WEB_PLAYER_CONTEXT_CONFIGS) : null;
-    const jsUrl = wpccAssets?.jsUrl || (isStr(obj.PLAYER_JS_URL) ? obj.PLAYER_JS_URL : null);
-    const cssUrl = wpccAssets?.cssUrl || (isStr(obj.PLAYER_CSS_URL) ? obj.PLAYER_CSS_URL : null);
-    if (jsUrl || cssUrl) notifyPlayerAssets(jsUrl, cssUrl);
+  function notifyAuthIfPresent(obj) {
     if (
-      notifyAuth &&
       ctx.onAuthConfigReady &&
       ('LOGGED_IN' in obj || 'USER_SESSION_ID' in obj || 'INNERTUBE_CONTEXT' in obj)
     ) {
@@ -171,67 +271,64 @@ export function installYtcfgPatcher(ctx) {
     }
   }
 
+  function patchConfigObject(obj, onlyExistingTop, notifyAuth = true) {
+    if (!isObj(obj)) return;
+    const topEntries = getTopEntries();
+    for (let i = 0; i < topEntries.length; i++) {
+      const [k, v] = topEntries[i];
+      if ((!onlyExistingTop || k in obj) && obj[k] !== v) trySetFlag(obj, k, v);
+    }
+    if (!onlyExistingTop || 'ZWIEBACK_PING_URLS' in obj) clearZwiebackPings(obj);
+    if (obj.EXPERIMENT_FLAGS) applyOverrideEntriesToObject(obj.EXPERIMENT_FLAGS, getFlagEntries());
+    if (obj.WEB_PLAYER_CONTEXT_CONFIGS) applyPlayerContextOverrides(obj.WEB_PLAYER_CONTEXT_CONFIGS);
+    const wpccAssets = obj.WEB_PLAYER_CONTEXT_CONFIGS ? extractPlayerAssetsFromWpcc(obj.WEB_PLAYER_CONTEXT_CONFIGS) : null;
+    const jsUrl = wpccAssets?.jsUrl || (isStr(obj.PLAYER_JS_URL) ? obj.PLAYER_JS_URL : null);
+    const cssUrl = wpccAssets?.cssUrl || (isStr(obj.PLAYER_CSS_URL) ? obj.PLAYER_CSS_URL : null);
+    if (jsUrl || cssUrl) notifyPlayerAssets(jsUrl, cssUrl);
+    if (notifyAuth) notifyAuthIfPresent(obj);
+  }
+
   function getStore(ytcfg) {
     if (!isObj(ytcfg)) return null;
     if (isFn(ytcfg.d)) {
-      try {
-        return ytcfg.d();
-      } catch {
-        return ytcfg.data_;
-      }
+      try { return ytcfg.d(); } catch { return ytcfg.data_; }
     }
     return ytcfg.data_;
   }
 
   function wrapYtcfg(ytcfg) {
-    if (!isObj(ytcfg) || ytcfg.__ytHyperOptWrapped) {
-      return ytcfg;
-    }
+    if (!isObj(ytcfg) || ytcfg.__ytHyperOptWrapped) return ytcfg;
 
     patchConfigObject(getStore(ytcfg), false);
 
     if (isFn(ytcfg.set)) {
-      try {
-        Object.defineProperty(ytcfg, '__ytHyperOptWrapped', { value: true, configurable: true });
-      } catch {}
+      try { Object.defineProperty(ytcfg, '__ytHyperOptWrapped', { value: true, configurable: true }); } catch {}
       const origSet = ytcfg.set;
       ytcfg.set = function patchedSet(arg1, arg2) {
         if (isObj(arg1)) {
           patchConfigObject(arg1, true, false);
           const res = origSet.apply(this, arguments);
-          if (
-            ctx.onAuthConfigReady &&
-            ('LOGGED_IN' in arg1 || 'USER_SESSION_ID' in arg1 || 'INNERTUBE_CONTEXT' in arg1)
-          ) {
-            try { ctx.onAuthConfigReady(); } catch {}
-          }
+          notifyAuthIfPresent(arg1);
           return res;
         }
 
         if (isStr(arg1)) {
           if (arg1 === 'EXPERIMENT_FLAGS' && isObj(arg2)) {
-            const flagEntries = getFlagOverrideEntries();
+            const flagEntries = getFlagEntries();
             applyOverrideEntriesToObject(arg2, flagEntries);
             const res = origSet.apply(this, arguments);
             const storeFlags = getStore(this)?.EXPERIMENT_FLAGS;
-            if (storeFlags && storeFlags !== arg2) {
-              applyOverrideEntriesToObject(storeFlags, flagEntries);
-            }
+            if (storeFlags && storeFlags !== arg2) applyOverrideEntriesToObject(storeFlags, flagEntries);
             return res;
           }
           if (arg1 === 'WEB_PLAYER_CONTEXT_CONFIGS' && isObj(arg2)) {
             applyPlayerContextOverrides(arg2);
             const wpccAssets = extractPlayerAssetsFromWpcc(arg2);
-            if (wpccAssets.jsUrl || wpccAssets.cssUrl) {
-              notifyPlayerAssets(wpccAssets.jsUrl, wpccAssets.cssUrl);
-            }
+            if (wpccAssets.jsUrl || wpccAssets.cssUrl) notifyPlayerAssets(wpccAssets.jsUrl, wpccAssets.cssUrl);
             return origSet.apply(this, arguments);
           }
-          if (arg1 === 'PLAYER_JS_URL' && isStr(arg2) && arg2) {
-            notifyPlayerAssets(arg2, null);
-          } else if (arg1 === 'PLAYER_CSS_URL' && isStr(arg2) && arg2) {
-            notifyPlayerAssets(null, arg2);
-          }
+          if (arg1 === 'PLAYER_JS_URL' && isStr(arg2) && arg2) notifyPlayerAssets(arg2, null);
+          else if (arg1 === 'PLAYER_CSS_URL' && isStr(arg2) && arg2) notifyPlayerAssets(null, arg2);
           if (
             arg1 === 'ZWIEBACK_PING_URLS' &&
             config.enabled &&
@@ -251,7 +348,7 @@ export function installYtcfgPatcher(ctx) {
             try { ctx.onAuthConfigReady(); } catch {}
             return res;
           }
-          const top = getTopLevelOverrides();
+          const top = getTop();
           if (arg1 in top && arg2 !== top[arg1]) {
             arguments[1] = top[arg1];
             stats.ytcfgFlagsPatched += 1;
@@ -267,25 +364,14 @@ export function installYtcfgPatcher(ctx) {
           Object.defineProperty(ytcfg, 'set', {
             configurable: true,
             enumerable: true,
-            get() {
-              return pendingSet;
-            },
+            get() { return pendingSet; },
             set(fn) {
-              Object.defineProperty(ytcfg, 'set', {
-                value: fn,
-                writable: true,
-                configurable: true,
-                enumerable: true,
-              });
-              if (isFn(fn)) {
-                wrapYtcfg(ytcfg);
-              }
+              Object.defineProperty(ytcfg, 'set', { value: fn, writable: true, configurable: true, enumerable: true });
+              if (isFn(fn)) wrapYtcfg(ytcfg);
             },
           });
         }
-      } catch {
-        // Ignore non-configurable stub
-      }
+      } catch {}
     }
 
     return ytcfg;
@@ -299,25 +385,15 @@ export function installYtcfgPatcher(ctx) {
       Object.defineProperty(win, 'ytcfg', {
         configurable: true,
         enumerable: true,
-        get() {
-          return currentYtcfg;
-        },
-        set(val) {
-          currentYtcfg = wrapYtcfg(val);
-        },
+        get() { return currentYtcfg; },
+        set(val) { currentYtcfg = wrapYtcfg(val); },
       });
-    } catch {
-      // Fallback if window.ytcfg is non-configurable
-    }
+    } catch {}
   }
 
   return {
     updateConfig() {
-      cachedFlags = null;
-      cachedFlagEntries = null;
-      cachedTop = null;
-      cachedTopEntries = null;
-      cachedPlayerMap = null;
+      cache = {};
       serializedMemo.clear();
       patchedSerialized = new WeakMap();
       if (win.ytcfg) {

@@ -1,13 +1,10 @@
-import { attachFullscreenListeners, clearTimer, isFn, onSharedEvent } from './dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, clearTimer, isFn, onSharedEvent } from './dom-helpers.js';
 
 export function installDomWriteDedup(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
   let fullscreenBypassUntil = Date.now() + 3000;
-  const setFullscreenBypass = (ms) => {
-    const until = Date.now() + ms;
-    if (until > fullscreenBypassUntil) fullscreenBypassUntil = until;
-  };
+  const setFullscreenBypass = (ms) => { fullscreenBypassUntil = bumpDeadline(fullscreenBypassUntil, ms); };
   const onNavBypass = () => setFullscreenBypass(1500);
   onSharedEvent(win, 'yt-navigate-start', onNavBypass, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavBypass, { passive: true });

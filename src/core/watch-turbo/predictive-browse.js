@@ -1,19 +1,29 @@
-import { clearTimer, isFn, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+import { trimBrowseOrSearchPayload } from '../payload-trimmer.js';
+import { clearTimer, isFn, isStr, setBounded } from '../dom-helpers.js';
 import {
   LOCAL_ONLY_BROWSE_IDS,
   getBrowseCacheKey,
   parseOriginUrl,
+  wtIsWatchOrLivePath,
 } from './constants.js';
 import {
   extractBrowseTarget,
   extractBrowseTargetFromAnchor,
   extractBrowseTargetFromInteractive,
 } from './extractors.js';
-import { getFreshCache } from './body-utils.js';
-import { hasFreshHomeRec } from './browse-prefetch.js';
+import {
+  buildYtiContext,
+  getFreshCache,
+  makeTextRecord,
+  wtClosestAnchor,
+  wtCreateAbortController,
+  wtCreateHoverDwell,
+  wtHasFreshExplicitBrowseHist,
+  wtMakeBytesRecord,
+  wtSafeAbort,
+  wtTrimPayloadAndCount,
+} from './body-utils.js';
 
-const PRED_BROWSE_EXPLICIT_HOME_TTL_MS = 150_000;
-const PRED_BROWSE_EXPLICIT_SUBS_TTL_MS = 75_000;
 const PRED_BROWSE_HOVER_DWELL_MS = 135;
 const PRED_BROWSE_SCROLL_COOLDOWN_MS = 250;
 const PRED_BROWSE_HOME_SETTLE_MS = 2500;
@@ -21,79 +31,219 @@ const PRED_BROWSE_HOME_RETRY_MS = 1500;
 const PRED_BROWSE_HOME_COOLDOWN_MS = 240_000;
 const PRED_BROWSE_HOME_TTL_MS = 180_000;
 
-function predBrowseClosestAnchor(target) {
-  const el = target && target.nodeType === 3 ? target.parentElement : target;
-  if (!el || !isFn(el.closest)) return null;
-  const direct = el.closest('a[href]');
-  if (direct) return direct;
-  const logoHost = el.closest('ytd-topbar-logo-renderer');
-  if (logoHost && isFn(logoHost.querySelector)) {
-    return logoHost.querySelector('a#logo[href], a[href="/"]');
+export function hasFreshHomeRec(rt, authKey) {
+  return Boolean(
+    rt.homeRec &&
+      rt.homeRec.expiresAt > Date.now() &&
+      rt.homeWarmedAuth === authKey
+  );
+}
+
+function wtIsSameCurrentBrowseRoute(win, target, anchorHref) {
+  if (anchorHref && win.location?.href) {
+    const dest = parseOriginUrl(anchorHref, win.location.origin);
+    const cur = parseOriginUrl(win.location.href, win.location.origin);
+    if (dest && cur && dest.pathname === cur.pathname && dest.search === cur.search) {
+      return true;
+    }
   }
-  const guideHost = el.closest('ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer');
-  if (guideHost && isFn(guideHost.querySelector)) {
-    return guideHost.querySelector('a#endpoint[href], a[href]');
+  if (!target.params) {
+    const curBrowse = extractBrowseTarget(win.location?.href, win.location?.origin);
+    if (curBrowse && curBrowse.browseId === target.browseId) return true;
   }
-  return null;
+  return false;
+}
+
+export function createBrowsePrefetcher(ctx, rt) {
+  const { win, config, stats } = ctx;
+
+  function buildBrowseContext(baseCtx, browseId) {
+    const client = baseCtx?.client;
+    const cs = client?.clientScreen;
+    const rawGraft = client?.mainAppWebInfo?.graftUrl;
+    return buildYtiContext(
+      baseCtx,
+      cs === 'WATCH' || cs === 'SHORTS' || cs === 'CHANNEL',
+      'BROWSE',
+      browseId === 'FEwhat_to_watch' &&
+        isStr(rawGraft) &&
+        (rawGraft.startsWith('/watch') || rawGraft.startsWith('/shorts/') || rawGraft.startsWith('/live/')),
+      '/'
+    );
+  }
+
+  function runJsonPrefetch({
+    url,
+    bodyObj,
+    priority,
+    ttlMs,
+    cacheMap,
+    flightMap,
+    key,
+    maxEntries,
+    pendingAuth = null,
+    handleAuthReject = false,
+    onStore = null,
+  }) {
+    const startGen = rt.bGen;
+    const abortController = wtCreateAbortController(win);
+    const entry = { promise: null, claimed: false, abortController };
+    rt.actPf += 1;
+    const fire = () => {
+      const fetchOpts = {
+        method: 'POST',
+        credentials: 'include',
+        priority,
+        headers: rt.authHdr(),
+        body: JSON.stringify(bodyObj),
+      };
+      if (abortController) fetchOpts.signal = abortController.signal;
+      return rt.nf(url, fetchOpts);
+    };
+    const fetchPromise = pendingAuth
+      ? pendingAuth.then((ok) => {
+          if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) return null;
+          if (!ok && rt.isAuthExpired?.()) return null;
+          return fire();
+        })
+      : fire();
+    const p = fetchPromise
+      .then(async (res) => {
+        if (!res || res.status !== 200) {
+          if (handleAuthReject && res && (res.status === 401 || res.status === 403)) {
+            rt.onAuthRejected?.(res.status);
+          }
+          return null;
+        }
+        if (entry.claimed && ctx.hasJsonParseHook) {
+          stats.browsePrefetched += 1;
+          return { rawRes: res };
+        }
+        let rec;
+        if (ctx.hasJsonParseHook && isFn(res.arrayBuffer)) {
+          const buf = await res.arrayBuffer();
+          if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
+            return null;
+          }
+          rec = wtMakeBytesRecord(res, new Uint8Array(buf), ttlMs);
+        } else {
+          const rawText = await res.text();
+          if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
+            return null;
+          }
+          const bodyText = ctx.hasJsonParseHook
+            ? rawText
+            : wtTrimPayloadAndCount(trimBrowseOrSearchPayload, rawText, config, stats).text;
+          rec = makeTextRecord(res, bodyText, ttlMs);
+        }
+        if (!entry.claimed) {
+          setBounded(cacheMap, key, rec, maxEntries);
+          onStore?.(rec);
+        }
+        stats.browsePrefetched += 1;
+        return rec;
+      })
+      .catch(() => null)
+      .finally(() => {
+        rt.actPf = Math.max(0, rt.actPf - 1);
+        if (flightMap.get(key) === entry) flightMap.delete(key);
+      });
+
+    entry.promise = p;
+    flightMap.set(key, entry);
+  }
+
+  function prefetchBrowse(target, anchorHref = null, { urgent = false, lowPriority = false, ttlMs = null } = {}) {
+    if (!config.enabled || !config.warpBrowsePrefetch || !target?.browseId) return;
+    if (urgent) rt.abortHover(null, { includeUrgent: true });
+    else if (!lowPriority && rt.actPf >= 3) {
+      rt.abortHover(null, { includeUrgent: false, lowPriorityOnly: true });
+    }
+    let pendingAuth = null;
+    if (urgent && rt.isAuthStale?.()) {
+      if (!rt.nf || !rt.ctx() || win.navigator?.connection?.saveData) return;
+      pendingAuth = rt.refreshAuth?.({ force: true }) || null;
+      if (!pendingAuth && rt.isAuthExpired?.()) return;
+    } else if (!rt.canStart(lowPriority ? 2 : 3, urgent)) {
+      return;
+    }
+
+    const key = getBrowseCacheKey(target.browseId, target.params);
+    if (!key || wtIsSameCurrentBrowseRoute(win, target, anchorHref)) return;
+
+    const authKey = rt.authKey();
+    if (key === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) return;
+    if (getFreshCache(rt.brC, key) || rt.brF.has(key)) return;
+
+    const context = buildBrowseContext(rt.ctx(), target.browseId);
+    const bodyObj = target.params
+      ? { context, browseId: target.browseId, params: target.params }
+      : { context, browseId: target.browseId };
+    if (target.browseId === 'FEsubscriptions' && rt.cap.subsSettingsState) {
+      bodyObj.subscriptionSettingsState = rt.cap.subsSettingsState;
+    }
+    runJsonPrefetch({
+      url: rt.apiUrl('browse', rt.cap.browseUrl),
+      bodyObj,
+      priority: lowPriority ? 'low' : 'high',
+      ttlMs: ttlMs || (key === 'FEwhat_to_watch' ? 300_000 : 30_000),
+      cacheMap: rt.brC,
+      flightMap: rt.brF,
+      key,
+      maxEntries: 3,
+      pendingAuth,
+      handleAuthReject: true,
+      onStore:
+        key === 'FEwhat_to_watch'
+          ? (rec) => {
+              rt.homeRec = rec;
+              rt.homeWarmedAuth = authKey;
+            }
+          : null,
+    });
+  }
+
+  function prefetchSearch(query) {
+    const q = isStr(query) ? query.trim() : '';
+    if (!q || q.length > 256 || !config.enabled || !config.warpBrowsePrefetch) return;
+    if (!rt.canStart(3)) return;
+    const sKey = `${q}::${rt.authKey()}`;
+    if (getFreshCache(rt.srC, sKey) || rt.srF.has(sKey)) return;
+
+    runJsonPrefetch({
+      url: rt.apiUrl('search', rt.cap.searchUrl),
+      bodyObj: { context: rt.ctx(), query: q },
+      priority: 'high',
+      ttlMs: 8_000,
+      cacheMap: rt.srC,
+      flightMap: rt.srF,
+      key: sKey,
+      maxEntries: 2,
+    });
+  }
+
+  return {
+    browse: prefetchBrowse,
+    search: prefetchSearch,
+  };
 }
 
 export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
   const { win, doc, config, natives } = ctx;
   const schedTimeout = natives?.setTimeout || setTimeout;
 
-  let hoverTimer = null;
-  let hoveredKey = null;
-  let hoveredEl = null;
-  let scrollCooldownUntil = 0;
-
   let activeSpecKey = null;
-
   let homeWarmTimer = null;
   let homeWarmGen = 0;
   let lastHomeWarmAt = 0;
   let videoPlayedForPage = false;
-  let pageDataUpdatedForPage = isWatchOrLivePath();
-
-  function isWatchOrLivePath() {
-    const p = win.location?.pathname || '';
-    return p === '/watch' || p.startsWith('/live/');
-  }
+  let pageDataUpdatedForPage = wtIsWatchOrLivePath(win);
 
   function hasFreshExplicitCache(browseKey) {
-    if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi) return false;
-    if (!browseKey) return false;
+    if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi || !browseKey) return false;
     const authKey = rt.authKey();
     if (browseKey === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) return true;
-    const explicitTtl =
-      browseKey === 'FEwhat_to_watch'
-        ? PRED_BROWSE_EXPLICIT_HOME_TTL_MS
-        : browseKey === 'FEsubscriptions'
-          ? PRED_BROWSE_EXPLICIT_SUBS_TTL_MS
-          : 0;
-    if (!explicitTtl) return false;
-    const rec = rt.hiC.get(`browse:${browseKey}::${authKey}`);
-    const now = Date.now();
-    return Boolean(
-      rec &&
-        rec.expiresAt > now &&
-        typeof rec.storedAt === 'number' &&
-        now - rec.storedAt < explicitTtl
-    );
-  }
-
-  function isSameCurrentRoute(target, anchorHref) {
-    if (anchorHref && win.location?.href) {
-      const dest = parseOriginUrl(anchorHref, win.location.origin);
-      const cur = parseOriginUrl(win.location.href, win.location.origin);
-      if (dest && cur && dest.pathname === cur.pathname && dest.search === cur.search) {
-        return true;
-      }
-    }
-    if (!target.params) {
-      const curBrowse = extractBrowseTarget(win.location?.href, win.location?.origin);
-      if (curBrowse && curBrowse.browseId === target.browseId) return true;
-    }
-    return false;
+    return wtHasFreshExplicitBrowseHist(config, rt, browseKey, `browse:${browseKey}::${authKey}`);
   }
 
   function canRunSpeculative() {
@@ -103,41 +253,29 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
     return true;
   }
 
-  function clearHoverState() {
-    hoverTimer = clearTimer(natives, hoverTimer);
-    hoveredKey = null;
-    hoveredEl = null;
-  }
-
   function cancelHomeWarmTimer() {
     homeWarmTimer = clearTimer(natives, homeWarmTimer);
     homeWarmGen += 1;
   }
 
   function abortUnclaimedSpec(keepKey = null) {
-    if (!activeSpecKey) return;
-    if (keepKey && activeSpecKey === keepKey) return;
+    if (!activeSpecKey || (keepKey && activeSpecKey === keepKey)) return;
     const key = activeSpecKey;
     activeSpecKey = null;
     const entry = rt.brF.get(key);
     if (entry && !entry.claimed) {
-      try {
-        entry.abortController?.abort?.();
-      } catch {}
+      wtSafeAbort(entry.abortController);
       rt.brF.delete(key);
     }
   }
 
+  function hasBrowseCacheOrFlight(key) {
+    return hasFreshExplicitCache(key) || Boolean(getFreshCache(rt.brC, key)) || rt.brF.has(key);
+  }
+
   function tryLaunchHomeWarmup(gen, allowRetry) {
     if (gen !== homeWarmGen) return;
-    if (!isWatchOrLivePath() || !canRunSpeculative()) return;
-    if (
-      hasFreshExplicitCache('FEwhat_to_watch') ||
-      getFreshCache(rt.brC, 'FEwhat_to_watch') ||
-      rt.brF.has('FEwhat_to_watch')
-    ) {
-      return;
-    }
+    if (!wtIsWatchOrLivePath(win) || !canRunSpeculative() || hasBrowseCacheOrFlight('FEwhat_to_watch')) return;
     const now = Date.now();
     if (lastHomeWarmAt > 0 && now - lastHomeWarmAt < PRED_BROWSE_HOME_COOLDOWN_MS) return;
 
@@ -166,16 +304,10 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
 
   function maybeScheduleHomeWarmup() {
     if (!videoPlayedForPage || (!pageDataUpdatedForPage && rt.navPending)) return;
-    if (!isWatchOrLivePath()) return;
+    if (!wtIsWatchOrLivePath(win)) return;
     if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi) return;
     if (doc?.hidden === true || win.navigator?.connection?.saveData === true) return;
-    if (
-      hasFreshExplicitCache('FEwhat_to_watch') ||
-      getFreshCache(rt.brC, 'FEwhat_to_watch') ||
-      rt.brF.has('FEwhat_to_watch')
-    ) {
-      return;
-    }
+    if (hasBrowseCacheOrFlight('FEwhat_to_watch')) return;
     if (lastHomeWarmAt > 0 && Date.now() - lastHomeWarmAt < PRED_BROWSE_HOME_COOLDOWN_MS) return;
 
     cancelHomeWarmTimer();
@@ -186,109 +318,64 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
     }, PRED_BROWSE_HOME_SETTLE_MS);
   }
 
-  let hoverListenersAttached = false;
-  function attachHoverListeners() {
-    if (hoverListenersAttached || !doc || !isFn(doc.addEventListener)) return;
-    hoverListenersAttached = true;
+  const hover = wtCreateHoverDwell(ctx, {
+    dwellMs: PRED_BROWSE_HOVER_DWELL_MS,
+    cooldownMs: PRED_BROWSE_SCROLL_COOLDOWN_MS,
+    isEnabled: () => Boolean(config.enabled && config.warpBrowsePrefetch && config.predictiveWatchUi),
+    allowPointer: (ev) => ev.pointerType !== 'touch',
+    resolve(ev) {
+      let target = null;
+      let anchorHref = null;
+      let host = null;
 
-    const onScrollOrWheel = () => {
-      scrollCooldownUntil = Date.now() + PRED_BROWSE_SCROLL_COOLDOWN_MS;
-      clearHoverState();
-    };
-    onSharedEvent(doc, 'scroll', onScrollOrWheel, { passive: true, capture: true });
-    onSharedEvent(doc, 'wheel', onScrollOrWheel, { passive: true, capture: true });
+      const anchor = wtClosestAnchor(ev.target, false);
+      if (anchor) {
+        if (!anchor.href) return null;
+        if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
+        target = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
+        anchorHref = anchor.href;
+        host = isFn(anchor.closest)
+          ? anchor.closest('ytd-topbar-logo-renderer, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer') || anchor
+          : anchor;
+      } else {
+        const el = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
+        target = extractBrowseTargetFromInteractive(el);
+        host = isFn(el?.closest)
+          ? el.closest('yt-tab-shape, yt-chip-cloud-chip-renderer') || el
+          : el;
+      }
 
-    doc.addEventListener(
-      'pointerover',
-      (ev) => {
-        if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi) return;
-        if (ev.pointerType === 'touch') return;
-        if (Date.now() < scrollCooldownUntil || doc.hidden === true) return;
-
-        let target = null;
-        let anchorHref = null;
-        let hoverHost = null;
-
-        const anchor = predBrowseClosestAnchor(ev.target);
-        if (anchor) {
-          if (!anchor.href) return;
-          if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return;
-          target = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
-          anchorHref = anchor.href;
-          hoverHost = isFn(anchor.closest)
-            ? anchor.closest('ytd-topbar-logo-renderer, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer') || anchor
-            : anchor;
-        } else {
-          const el = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
-          target = extractBrowseTargetFromInteractive(el);
-          hoverHost = isFn(el?.closest)
-            ? el.closest('yt-tab-shape, yt-chip-cloud-chip-renderer') || el
-            : el;
-        }
-
-        if (!target || !target.browseId || LOCAL_ONLY_BROWSE_IDS.has(target.browseId)) return;
-        const key = getBrowseCacheKey(target.browseId, target.params);
-        if (!key) return;
-        if (isSameCurrentRoute(target, anchorHref)) return;
-        if (hasFreshExplicitCache(key) || getFreshCache(rt.brC, key) || rt.brF.has(key)) return;
-        if (key === hoveredKey && hoverTimer !== null) return;
-
-        clearHoverState();
-        hoveredKey = key;
-        hoveredEl = hoverHost;
-        const dwellTarget = target;
-        const dwellHref = anchorHref;
-        hoverTimer = schedTimeout(() => {
-          hoverTimer = null;
-          if (hoveredKey !== key || Date.now() < scrollCooldownUntil) return;
-          if (!canRunSpeculative() || !rt.canStart(2, false)) return;
-          if (isSameCurrentRoute(dwellTarget, dwellHref)) return;
-          if (hasFreshExplicitCache(key) || getFreshCache(rt.brC, key) || rt.brF.has(key)) return;
-          abortUnclaimedSpec(key);
-          pf.browse(dwellTarget, dwellHref, { urgent: false, lowPriority: true });
-          if (rt.brF.has(key)) {
-            activeSpecKey = key;
-          }
-        }, PRED_BROWSE_HOVER_DWELL_MS);
-      },
-      { passive: true, capture: true }
-    );
-
-    doc.addEventListener(
-      'pointerout',
-      (ev) => {
-        if (hoveredKey === null && hoverTimer === null) return;
-        const rel = ev.relatedTarget;
-        if (rel && hoveredEl && isFn(hoveredEl.contains) && hoveredEl.contains(rel)) {
-          return;
-        }
-        clearHoverState();
-      },
-      { passive: true, capture: true }
-    );
-  }
-
-  runWhenDomReady(ctx, attachHoverListeners);
+      if (!target || !target.browseId || LOCAL_ONLY_BROWSE_IDS.has(target.browseId)) return null;
+      const key = getBrowseCacheKey(target.browseId, target.params);
+      if (!key || wtIsSameCurrentBrowseRoute(win, target, anchorHref) || hasBrowseCacheOrFlight(key)) return null;
+      return { key, host, target, anchorHref };
+    },
+    onDwell({ key, target, anchorHref }) {
+      if (!canRunSpeculative() || !rt.canStart(2, false)) return;
+      if (wtIsSameCurrentBrowseRoute(win, target, anchorHref) || hasBrowseCacheOrFlight(key)) return;
+      abortUnclaimedSpec(key);
+      pf.browse(target, anchorHref, { urgent: false, lowPriority: true });
+      if (rt.brF.has(key)) activeSpecKey = key;
+    },
+  });
 
   return {
     hasFreshExplicitCache,
     onPointerDown(browseKey = null) {
-      clearHoverState();
+      hover.clear();
       cancelHomeWarmTimer();
       abortUnclaimedSpec(browseKey);
     },
     onNavStart(destBrowseKey = null) {
-      scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + PRED_BROWSE_SCROLL_COOLDOWN_MS);
-      clearHoverState();
+      hover.bumpCooldown();
       cancelHomeWarmTimer();
       videoPlayedForPage = false;
       pageDataUpdatedForPage = false;
       abortUnclaimedSpec(destBrowseKey);
     },
     onPageDataUpdated() {
-      scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + PRED_BROWSE_SCROLL_COOLDOWN_MS);
-      clearHoverState();
-      if (!isWatchOrLivePath()) {
+      hover.bumpCooldown();
+      if (!wtIsWatchOrLivePath(win)) {
         videoPlayedForPage = false;
         pageDataUpdatedForPage = false;
         return;
@@ -296,24 +383,20 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
       pageDataUpdatedForPage = true;
       const v = doc?.querySelector?.('#movie_player video');
       videoPlayedForPage = Boolean(v && v.readyState >= 2 && !v.paused);
-      if (videoPlayedForPage) {
-        maybeScheduleHomeWarmup();
-      }
+      if (videoPlayedForPage) maybeScheduleHomeWarmup();
     },
     onVideoPlaying() {
-      if (!isWatchOrLivePath()) return;
+      if (!wtIsWatchOrLivePath(win)) return;
       videoPlayedForPage = true;
-      if (pageDataUpdatedForPage || !rt.navPending) {
-        maybeScheduleHomeWarmup();
-      }
+      if (pageDataUpdatedForPage || !rt.navPending) maybeScheduleHomeWarmup();
     },
     onHidden() {
-      clearHoverState();
+      hover.clear();
       cancelHomeWarmTimer();
       abortUnclaimedSpec(null);
     },
     clearAll() {
-      clearHoverState();
+      hover.clear();
       cancelHomeWarmTimer();
       abortUnclaimedSpec(null);
       lastHomeWarmAt = 0;

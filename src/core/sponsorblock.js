@@ -1,4 +1,4 @@
-import { clearTimer, extractCurrentVideoId, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isObj, isShortsHref, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
+import { clearTimer, dispatchJsonEvent, extractCurrentVideoId, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isObj, isShortsHref, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
 
 const SB_CONFIG_KEYS = new Set(['enabled', 'sponsorBlock', 'sponsorBlockCategories']);
 const SB_CACHE_TTL_MS = 600_000;
@@ -88,15 +88,6 @@ export function installSponsorBlock(ctx) {
     scheduledSegUUID = null;
   }
 
-  function clearRetryTimer() {
-    retryTimer = clearTimer(natives, retryTimer);
-  }
-
-  function clearMarkers() {
-    const bar = doc.getElementById?.('yt-hyperopt-sb-bar');
-    if (bar) bar.remove();
-  }
-
   function clearToast() {
     toastTimer = clearTimer(natives, toastTimer);
     doc.getElementById?.('yt-hyperopt-sb-toast')?.remove();
@@ -104,8 +95,8 @@ export function installSponsorBlock(ctx) {
 
   function clearActiveUiAndTimers() {
     clearPrecisionTimer();
-    clearRetryTimer();
-    clearMarkers();
+    retryTimer = clearTimer(natives, retryTimer);
+    doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
     clearToast();
   }
 
@@ -150,7 +141,7 @@ export function installSponsorBlock(ctx) {
   }
 
   function renderMarkers(video) {
-    clearMarkers();
+    doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
     if (!config.enabled || !config.sponsorBlock || !video || !Number.isFinite(video.duration) || video.duration <= 0) {
       return;
     }
@@ -340,11 +331,13 @@ export function installSponsorBlock(ctx) {
     if (attachedVideo && !isAdShowing()) scheduleNextPrecisionSkip(attachedVideo, true);
   }
 
+  function syncMarkersAndCheck(video, force = false) {
+    renderMarkers(video);
+    onTimeCheck(force);
+  }
+
   function onMetadataOrDuration() {
-    if (attachedVideo) {
-      renderMarkers(attachedVideo);
-      onTimeCheck(true);
-    }
+    if (attachedVideo) syncMarkersAndCheck(attachedVideo, true);
   }
 
   const videoEvents = [
@@ -399,13 +392,12 @@ export function installSponsorBlock(ctx) {
   }
 
   function ensureVideoAttached(expectedVid, attempt = 0) {
-    clearRetryTimer();
+    retryTimer = clearTimer(natives, retryTimer);
     if (activeVideoId !== expectedVid) return;
     const v = findActiveOrPrimaryVideo(doc, win.location?.href);
     if (v) {
       attachVideo(v);
-      renderMarkers(v);
-      onTimeCheck();
+      syncMarkersAndCheck(v);
       return;
     }
     if (attempt === 0 && doc?.readyState === 'loading') {
@@ -429,16 +421,13 @@ export function installSponsorBlock(ctx) {
   }
 
   function waitForDomContentLoaded() {
-    if (!doc || doc.readyState !== 'loading' || !isFn(doc.addEventListener)) {
-      return Promise.resolve();
-    }
+    if (!doc || doc.readyState !== 'loading' || !isFn(doc.addEventListener)) return Promise.resolve();
     return new Promise((resolve) => {
-      let settled = false;
       let timer = null;
       const done = () => {
-        if (settled) return;
-        settled = true;
-        timer = clearTimer(natives, timer);
+        if (timer === false) return;
+        clearTimer(natives, timer);
+        timer = false;
         doc.removeEventListener?.('DOMContentLoaded', done);
         resolve();
       };
@@ -464,24 +453,21 @@ export function installSponsorBlock(ctx) {
   }
 
   function requestSegmentsViaBridge(videoId, categories) {
-    if (
-      !isFn(win.CustomEvent) ||
-      !isFn(win.dispatchEvent) ||
-      !isFn(win.addEventListener) ||
-      !isFn(win.removeEventListener)
-    ) {
+    if (!isFn(win.CustomEvent) || !isFn(win.dispatchEvent) || !isFn(win.addEventListener) || !isFn(win.removeEventListener)) {
       return null;
     }
 
     const id = `sb_${++sbReqSeq}`;
+    const parseDetail = (d) => (isStr(d) ? JSON.parse(d) : d);
     let acked = false;
-
-    const parseEventDetail = (detail) => (isStr(detail) ? JSON.parse(detail) : detail);
+    let timer = null;
+    let settled = false;
+    let resolvePromise = null;
 
     const onAck = (ev) => {
       if (ev?.detail != null) {
         try {
-          const msg = parseEventDetail(ev.detail);
+          const msg = parseDetail(ev.detail);
           if (msg?.id && msg.id !== id) return;
         } catch {
           return;
@@ -490,69 +476,33 @@ export function installSponsorBlock(ctx) {
       acked = true;
     };
 
-    let onRes = null;
-    let timer = null;
-    let resolvePromise = null;
-    let settled = false;
-
     const finish = (payload) => {
       if (settled) return;
       settled = true;
       timer = clearTimer(natives, timer);
-      if (onRes) {
-        win.removeEventListener('yt-hyperopt:sb-res', onRes);
-        onRes = null;
-      }
+      win.removeEventListener('yt-hyperopt:sb-res', onRes);
       resolvePromise?.(payload);
     };
 
-    const promise = new Promise((resolve) => {
-      resolvePromise = resolve;
-    });
-
-    onRes = (ev) => {
+    const onRes = (ev) => {
       let msg;
-      try {
-        msg = parseEventDetail(ev.detail);
-      } catch {
-        return;
-      }
+      try { msg = parseDetail(ev.detail); } catch { return; }
       if (!msg || msg.id !== id) return;
       const payload = isObj(msg.result) ? msg.result : msg;
-      finish({
-        ok: Boolean(payload.ok),
-        segments: Array.isArray(payload.segments) ? payload.segments : [],
-      });
+      finish({ ok: Boolean(payload.ok), segments: Array.isArray(payload.segments) ? payload.segments : [] });
     };
 
+    const promise = new Promise((resolve) => { resolvePromise = resolve; });
     win.addEventListener('yt-hyperopt:sb-ack', onAck);
     win.addEventListener('yt-hyperopt:sb-res', onRes);
-    try {
-      win.dispatchEvent(
-        new win.CustomEvent('yt-hyperopt:sb-req', {
-          detail: JSON.stringify({ id, videoId, categories }),
-        })
-      );
-    } catch {
-      acked = false;
-    } finally {
-      win.removeEventListener('yt-hyperopt:sb-ack', onAck);
-    }
+    if (!dispatchJsonEvent(win, 'yt-hyperopt:sb-req', { id, videoId, categories })) acked = false;
+    win.removeEventListener('yt-hyperopt:sb-ack', onAck);
 
     if (!acked) {
-      if (onRes) {
-        win.removeEventListener('yt-hyperopt:sb-res', onRes);
-        onRes = null;
-      }
+      win.removeEventListener('yt-hyperopt:sb-res', onRes);
       return null;
     }
-
-    if (!settled) {
-      timer = natives.setTimeout(() => {
-        finish({ ok: false, segments: [] });
-      }, 4000);
-    }
-
+    if (!settled) timer = natives.setTimeout(() => finish({ ok: false, segments: [] }), 4000);
     return promise;
   }
 
@@ -645,8 +595,7 @@ export function installSponsorBlock(ctx) {
         const activeShortVideo = findActiveOrPrimaryVideo(doc, href);
         if (activeShortVideo && activeShortVideo !== attachedVideo) {
           attachVideo(activeShortVideo);
-          renderMarkers(activeShortVideo);
-          onTimeCheck(true);
+          syncMarkersAndCheck(activeShortVideo, true);
           return;
         }
       }
@@ -677,11 +626,8 @@ export function installSponsorBlock(ctx) {
     activeSegments = segments;
     resetTimeTracking();
     syncTimeUpdateListener();
-    if (attachedVideo) {
-      if (isVideoReadyForActiveId(attachedVideo)) {
-        renderMarkers(attachedVideo);
-        onTimeCheck();
-      }
+    if (attachedVideo && isVideoReadyForActiveId(attachedVideo)) {
+      syncMarkersAndCheck(attachedVideo);
     }
   }
 

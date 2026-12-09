@@ -1,5 +1,5 @@
 import { isFn, isStr } from '../dom-helpers.js';
-import { MAX_GET_WATCH_SCAN_BYTES } from './constants.js';
+import { MAX_GET_WATCH_SCAN_BYTES, wtIsAsciiHostByte } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { cancelReader, hasLinkedCommentParam, toUint8Array } from './body-utils.js';
 
@@ -7,10 +7,6 @@ import { cancelReader, hasLinkedCommentParam, toUint8Array } from './body-utils.
 const GV_BYTES = [46, 103, 111, 111, 103, 108, 101, 118, 105, 100, 101, 111, 46, 99, 111, 109];
 const GV_BYTES_LEN = GV_BYTES.length;
 const GV_TAIL_BYTES = 96;
-
-function isAsciiHostByte(b) {
-  return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b === 45 || b === 46;
-}
 
 export function bytesIncludesAscii(bytes, needle) {
   if (!bytes || !needle) return false;
@@ -71,7 +67,7 @@ export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
       if (match) {
         let start = i;
         const minStart = i > 80 ? i - 80 : 0;
-        while (start > minStart && isAsciiHostByte(bytes[start - 1])) start -= 1;
+        while (start > minStart && wtIsAsciiHostByte(bytes[start - 1])) start -= 1;
         if (i - start >= 3 && (bytes[start] | 32) === 114 && (bytes[start + 1] | 32) === 114) {
           let p = start;
           if (p >= 8 && bytes[p - 1] === 47) {

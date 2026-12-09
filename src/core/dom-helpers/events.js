@@ -43,11 +43,7 @@ export function onSharedEvent(target, type, fn, opts) {
     const listeners = new Set();
     const dispatcher = (ev) => {
       for (const listener of listeners) {
-        try {
-          listener(ev);
-        } catch {
-          // Isolate listener failures across multiplexed subscribers
-        }
+        try { listener(ev); } catch {}
       }
     };
     const nativeOpts = typeof opts === 'boolean' ? opts : { capture, passive };
@@ -88,19 +84,11 @@ export function hookWindowObjectProp(win, prop, callback, options = {}) {
   } = options || {};
 
   let existing;
-  try {
-    existing = win[prop];
-  } catch {
-    return;
-  }
+  try { existing = win[prop]; } catch { return; }
 
   if (isReady(existing)) {
     if (onExisting) {
-      try {
-        callback(existing);
-      } catch {
-        // Isolate callback errors
-      }
+      try { callback(existing); } catch {}
     }
     return;
   }
@@ -128,49 +116,27 @@ export function hookWindowObjectProp(win, prop, callback, options = {}) {
         prevSet.call(win, val);
         try {
           if (Object.getOwnPropertyDescriptor(win, prop)?.set === setter) {
-            Object.defineProperty(win, prop, {
-              get: prevGet,
-              set: prevSet,
-              configurable: true,
-              enumerable: desc.enumerable,
-            });
+            Object.defineProperty(win, prop, { get: prevGet, set: prevSet, configurable: true, enumerable: desc.enumerable });
           }
-        } catch {
-          // Ignore if non-configurable
-        }
+        } catch {}
       } else {
         try {
-          Object.defineProperty(win, prop, {
-            value: val,
-            writable: true,
-            configurable: true,
-            enumerable: true,
-          });
-        } catch {
-          // Ignore if non-configurable
-        }
+          Object.defineProperty(win, prop, { value: val, writable: true, configurable: true, enumerable: true });
+        } catch {}
       }
       const list = callbacks.splice(0, callbacks.length);
       for (let i = 0; i < list.length; i++) {
-        try {
-          list[i](val);
-        } catch {
-          // Isolate callback errors
-        }
+        try { list[i](val); } catch {}
       }
     };
     setter.__ythoCallbacks = callbacks;
     Object.defineProperty(win, prop, {
       configurable: true,
       enumerable: true,
-      get() {
-        return prevGet ? prevGet.call(win) : currentVal;
-      },
+      get() { return prevGet ? prevGet.call(win) : currentVal; },
       set: setter,
     });
-  } catch {
-    // Fallback if window property is non-configurable
-  }
+  } catch {}
 }
 
 const fullscreenHubs = new WeakMap();
@@ -340,11 +306,7 @@ export function whenDocRootReady(doc, win, cb) {
     state.flushed = true;
     docRootWaiters.delete(doc);
     if (state.observer) {
-      try {
-        state.observer.disconnect();
-      } catch {
-        // Ignore
-      }
+      try { state.observer.disconnect(); } catch {}
       state.observer = null;
     }
     doc.removeEventListener?.('readystatechange', flush);
@@ -356,22 +318,14 @@ export function whenDocRootReady(doc, win, cb) {
     cleanup();
     const list = state.callbacks.splice(0, state.callbacks.length);
     for (let i = 0; i < list.length; i++) {
-      try {
-        list[i]();
-      } catch {
-        // Isolate callback failures
-      }
+      try { list[i](); } catch {}
     }
   };
 
   const onDomContentLoaded = () => {
     if (state.flushed) return;
-    if (doc.head || doc.documentElement) {
-      flush();
-    } else {
-      state.callbacks.length = 0;
-      cleanup();
-    }
+    if (doc.head || doc.documentElement) flush();
+    else { state.callbacks.length = 0; cleanup(); }
   };
 
   if (isFn(win?.MutationObserver)) {
@@ -379,9 +333,7 @@ export function whenDocRootReady(doc, win, cb) {
       const obs = new win.MutationObserver(flush);
       obs.observe(doc, { childList: true });
       state.observer = obs;
-    } catch {
-      // Fall back to DOM lifecycle events
-    }
+    } catch {}
   }
   doc.addEventListener?.('readystatechange', flush, { passive: true });
   doc.addEventListener?.('DOMContentLoaded', onDomContentLoaded, { passive: true, once: true });

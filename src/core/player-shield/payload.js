@@ -1,18 +1,35 @@
-import { getUrlHostname, hasApiEndpoint, isObj, isStr } from '../dom-helpers.js';
-import {
-  SHIELD_AD_KEYS,
-  SHIELD_CHANNEL_SCREEN,
-  SHIELD_DEFAULT_RATES,
-  SHIELD_GENUINE_ERROR_LINK,
-  SHIELD_INTERRUPTION_RE,
-  SHIELD_PARAM_FIRST,
-  SHIELD_PARAM_SECOND,
-  SHIELD_PRESERVE_STATUSES,
-  SHIELD_SKIP_PARAM_PREFIX,
-  SHIELD_UBO_UA_TAG_RE,
-  extractVideoIdFromPayload,
-  stripUboUaTag,
-} from './constants.js';
+import { getRequestUrl, getUrlHostname, hasApiEndpoint, isFn, isObj, isStr } from '../dom-helpers.js';
+
+export const SHIELD_PARAM_FIRST = 'eAFgAQ';
+export const SHIELD_PARAM_SECOND = '8AUB';
+export const SHIELD_SKIP_PARAM_PREFIX = 'YAHI';
+export const SHIELD_CHANNEL_SCREEN = 'CHANNEL';
+export const SHIELD_GENUINE_ERROR_LINK = '//support.google.com/youtube/answer/2802245';
+export const SHIELD_UBO_UA_TAG_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/i;
+const SHIELD_UBO_UA_TAG_G_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/gi;
+export const SHIELD_MAX_TRACKED_VIDEOS = 32;
+export const SHIELD_RELOAD_COOLDOWN_MS = 250;
+export const SHIELD_STALL_UNPATCHED_MS = 2000;
+export const SHIELD_STALL_PATCHED_MS = 1500;
+export const SHIELD_SEEK_STALL_MS = 2000;
+export const SHIELD_POST_PATCH_SEEK_STALL_MS = 4000;
+
+export const SHIELD_AD_KEYS = ['adPlacements', 'adSlots', 'playerAds'];
+
+export const SHIELD_PRESERVE_STATUSES = new Set([
+  'LOGIN_REQUIRED',
+  'CONTENT_CHECK_REQUIRED',
+  'LIVE_STREAM_OFFLINE',
+]);
+
+export const SHIELD_INTERRUPTION_RE =
+  /^(?:votre lecteur se bloque|des interruptions|experiencing interruptions|experiencing playback issues|having trouble playing|возникли неполадки|film nie odtwarza si[eę] p[łl]ynnie|wiedergabe unterbrochen|st[öo]rungen bei der wiedergabe|¿tienes interrupciones|interrupciones en la reproducci[oó]n|kesintiler mi ya[sş][ıi]yorsun|interruzioni nella riproduzione|está sofrendo interrupções|재생이 중단)/i;
+
+export const SHIELD_DEFAULT_RATES = Object.freeze(
+  [['1.0', 100, 5], ['1.25', 125, 2], ['1.5', 150, 3], ['1.75', 175, 0], ['2.0', 200, 4]].map(
+    ([label, value, priority]) => Object.freeze({ label, value, isPremiumUpsell: false, priority })
+  )
+);
 
 export const SHIELD_MODES = Object.freeze([
   'param_first',
@@ -33,20 +50,115 @@ const PT_TRACKING_KEYS = [
   'googleRemarketingUrl',
 ];
 
-export function isShieldExcludedHref(href) {
-  return isStr(href) && SHIELD_EXCLUDED_RE.test(href);
+export function stripUboUaTag(ua) {
+  return isStr(ua) && SHIELD_UBO_UA_TAG_RE.test(ua) ? ua.replace(SHIELD_UBO_UA_TAG_G_RE, '') : ua;
 }
 
-export function isMobileYoutubeHost(href) {
-  return getUrlHostname(href) === 'm.youtube.com';
+export function extractVideoIdFromPayload(payload) {
+  const id = payload?.videoId || payload?.playerRequest?.videoId;
+  return isStr(id) && id ? id : null;
 }
 
-export function isPlayerApiUrl(urlStr) {
-  return hasApiEndpoint(urlStr, 'player') || hasApiEndpoint(urlStr, 'get_watch');
+export function isPreservedPlayerResponse(pr) {
+  const ps = pr?.playabilityStatus;
+  return Boolean(ps && (SHIELD_PRESERVE_STATUSES.has(ps.status) || ps.errorScreen?.playerCaptchaViewModel));
 }
 
-export function isInterruptionSnackbarText(text) {
-  return isStr(text) && SHIELD_INTERRUPTION_RE.test(text.trim());
+export const isShieldExcludedHref = (href) => isStr(href) && SHIELD_EXCLUDED_RE.test(href);
+export const isMobileYoutubeHost = (href) => getUrlHostname(href) === 'm.youtube.com';
+export const isPlayerApiUrl = (urlStr) => hasApiEndpoint(urlStr, 'player') || hasApiEndpoint(urlStr, 'get_watch');
+export const isInterruptionSnackbarText = (text) => isStr(text) && SHIELD_INTERRUPTION_RE.test(text.trim());
+
+// Shared per-realm hook helpers (used by both request-hooks.js and iframe-guard.js; never cross-taint realms)
+export function psTryWrapProp(obj, prop, makeWrapped, allowConfigurable = false) {
+  if (!obj || !isFn(obj[prop])) return false;
+  try {
+    const desc = Object.getOwnPropertyDescriptor(obj, prop);
+    if (desc && !desc.writable && !(allowConfigurable && desc.configurable)) return false;
+    const wrapped = makeWrapped(obj[prop]);
+    if (wrapped) obj[prop] = wrapped;
+    return Boolean(wrapped);
+  } catch {
+    return false;
+  }
+}
+
+export function psWrapRequestCtor(targetWin, isActive, patchRequestBody) {
+  return psTryWrapProp(
+    targetWin,
+    'Request',
+    (NativeReq) =>
+      class HyperShieldRequest extends NativeReq {
+        constructor(input, init) {
+          if (arguments.length <= 1) { super(input); return; }
+          if (init && init.body != null && isActive() && isPlayerApiUrl(getRequestUrl(input))) {
+            const nextBody = patchRequestBody(init.body);
+            if (nextBody !== init.body) { super(input, { ...init, body: nextBody }); return; }
+          }
+          super(input, init);
+        }
+      },
+    true
+  );
+}
+
+export function psWrapJsonStringify(jsonObj, config, { onPoToken, patchedObjects, maybePatchObject, onPatchedStr }) {
+  return psTryWrapProp(jsonObj, 'stringify', (nativeStringify) =>
+    function hyperShieldStringify(value, replacer, space) {
+      if (
+        config.enabled &&
+        isObj(value) &&
+        !Array.isArray(value) &&
+        value.context !== undefined &&
+        (value.playbackContext !== undefined || value.playerRequest !== undefined)
+      ) {
+        if (onPoToken) {
+          const sid = value.serviceIntegrityDimensions || value.playerRequest?.serviceIntegrityDimensions;
+          if (sid) onPoToken(sid);
+        }
+        if (
+          config.proactiveAdShield &&
+          value.context?.client !== undefined &&
+          (!patchedObjects || !patchedObjects.has(value))
+        ) {
+          const patched = maybePatchObject(value);
+          if (patched !== value) {
+            const out = nativeStringify.call(this, patched, replacer, space);
+            return onPatchedStr ? onPatchedStr(out) : out;
+          }
+        }
+      }
+      return nativeStringify.apply(this, arguments);
+    }
+  );
+}
+
+export function psWrapTextEncode(teProto, config, { isActive, patchJsonStringBody, hasRecentJson, onEncoded }) {
+  return psTryWrapProp(teProto, 'encode', (nativeEncode) =>
+    function hyperShieldTextEncode(input) {
+      if (
+        config.enabled &&
+        config.proactiveAdShield &&
+        isStr(input) &&
+        input.length >= 20 &&
+        input.length <= 131_072 &&
+        input.charCodeAt(0) === 123
+      ) {
+        if (hasRecentJson?.(input)) {
+          const out = nativeEncode.call(this, input);
+          return onEncoded ? onEncoded(out) : out;
+        }
+        if (isActive() && (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))) {
+          const next = patchJsonStringBody(input, true);
+          if (next !== input) {
+            const out = nativeEncode.call(this, next);
+            return onEncoded ? onEncoded(out) : out;
+          }
+        }
+      }
+      return nativeEncode.apply(this, arguments);
+    }
+  );
 }
 
 function cloneClientStrippingInstallData(client, overrideClientScreen, hasInstallData, hasUboUaTag) {
@@ -59,23 +171,17 @@ function cloneClientStrippingInstallData(client, overrideClientScreen, hasInstal
     delete nextCfgInfo.appInstallData;
     nextClient.configInfo = nextCfgInfo;
   }
-  if (needsScreen) {
-    nextClient.clientScreen = overrideClientScreen;
-  }
-  if (hasUboUaTag) {
-    nextClient.userAgent = stripUboUaTag(client.userAgent);
-  }
+  if (needsScreen) nextClient.clientScreen = overrideClientScreen;
+  if (hasUboUaTag) nextClient.userAgent = stripUboUaTag(client.userAgent);
   return nextClient;
 }
 
 function isOwnAdPlaybackContext(adCtx) {
   if (!isObj(adCtx)) return false;
   const keys = Object.keys(adCtx);
-  if (keys.length === 0) return true;
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
-    if (k === 'pyv' && adCtx.pyv === true) continue;
-    if (k === 'adType' && adCtx.adType === 'AD_TYPE_INSTREAM') continue;
+    if ((k === 'pyv' && adCtx.pyv === true) || (k === 'adType' && adCtx.adType === 'AD_TYPE_INSTREAM')) continue;
     return false;
   }
   return true;
@@ -95,45 +201,25 @@ function errorRunsContainUrl(runs, needle) {
   return false;
 }
 
-function isOwnShieldParam(val) {
-  return val === SHIELD_PARAM_FIRST || val === SHIELD_PARAM_SECOND;
-}
-
-function makeNoChange(payload, videoId, usedMode) {
-  return { payload, modified: false, videoId, usedMode };
-}
+const isOwnShieldParam = (val) => val === SHIELD_PARAM_FIRST || val === SHIELD_PARAM_SECOND;
+const makeNoChange = (payload, videoId, usedMode) => ({ payload, modified: false, videoId, usedMode });
+const hasOnlyAdField = (pb, key, val) => pb.adPlaybackContext?.[key] === val && Object.keys(pb.adPlaybackContext).length === 1;
 
 function applyLact(pb, nowStr) {
   const cpc = pb.contentPlaybackContext;
-  return {
-    ...pb,
-    contentPlaybackContext:
-      isObj(cpc)
-        ? { ...cpc, lactMilliseconds: nowStr }
-        : { lactMilliseconds: nowStr },
-  };
-}
-
-function hasOnlyAdField(pb, key, val) {
-  return pb.adPlaybackContext?.[key] === val && Object.keys(pb.adPlaybackContext).length === 1;
+  return { ...pb, contentPlaybackContext: isObj(cpc) ? { ...cpc, lactMilliseconds: nowStr } : { lactMilliseconds: nowStr } };
 }
 
 function applyShieldParams(target, setParams) {
-  if (setParams !== null) {
-    target.params = setParams;
-  } else if (isOwnShieldParam(target.params)) {
-    delete target.params;
-  }
+  if (setParams !== null) target.params = setParams;
+  else if (isOwnShieldParam(target.params)) delete target.params;
 }
 
 function updatePlaybackContext(pb, nowStr, setParams, setAdPlayback) {
   const out = applyLact(pb, nowStr);
   applyShieldParams(out, setParams);
-  if (setAdPlayback !== null) {
-    out.adPlaybackContext = { ...setAdPlayback };
-  } else if (out.adPlaybackContext && isOwnAdPlaybackContext(out.adPlaybackContext)) {
-    delete out.adPlaybackContext;
-  }
+  if (setAdPlayback !== null) out.adPlaybackContext = { ...setAdPlayback };
+  else if (out.adPlaybackContext && isOwnAdPlaybackContext(out.adPlaybackContext)) delete out.adPlaybackContext;
   return out;
 }
 
@@ -155,44 +241,29 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
     return makeNoChange(payload, null, mode);
   }
 
-  const hasTopPb = Boolean(isObj(payload.playbackContext));
-  const hasPrPb = Boolean(
-    payload.playerRequest &&
-      typeof payload.playerRequest === 'object' &&
-      payload.playerRequest.playbackContext &&
-      typeof payload.playerRequest.playbackContext === 'object'
-  );
+  const hasTopPb = isObj(payload.playbackContext);
+  const hasPrPb = isObj(payload.playerRequest) && isObj(payload.playerRequest.playbackContext);
   if (!hasTopPb && !hasPrPb) return makeNoChange(payload, null, mode);
 
   const videoId = extractVideoIdFromPayload(payload);
   const nowStr = String(typeof options.now === 'number' ? options.now : Date.now());
   const sourcePb = hasTopPb ? payload.playbackContext : payload.playerRequest.playbackContext;
-  if ('vis' in sourcePb || 'lactMilliseconds' in sourcePb) {
+  if ('vis' in sourcePb || 'lactMilliseconds' in sourcePb) return makeNoChange(payload, videoId, mode);
+  if (sourcePb.adPlaybackContext !== undefined && (mode === 'param_first' || !isOwnAdPlaybackContext(sourcePb.adPlaybackContext))) {
     return makeNoChange(payload, videoId, mode);
-  }
-  if (sourcePb.adPlaybackContext !== undefined) {
-    if (mode === 'param_first' || !isOwnAdPlaybackContext(sourcePb.adPlaybackContext)) {
-      return makeNoChange(payload, videoId, mode);
-    }
   }
 
   if (options.isMobile) {
     const next = { ...payload };
     if (hasTopPb) next.playbackContext = applyLact(payload.playbackContext, nowStr);
-    if (hasPrPb) {
-      next.playerRequest = {
-        ...payload.playerRequest,
-        playbackContext: applyLact(payload.playerRequest.playbackContext, nowStr),
-      };
-    }
+    if (hasPrPb) next.playerRequest = { ...payload.playerRequest, playbackContext: applyLact(payload.playerRequest.playbackContext, nowStr) };
     return { payload: next, modified: true, videoId, usedMode: 'mobile_lact' };
   }
 
   if (mode === 'none') return makeNoChange(payload, videoId, 'none');
 
   const existingParams = payload.params ?? payload.playerRequest?.params ?? sourcePb.params;
-  const hasSkipPrefix =
-    isStr(existingParams) && existingParams.startsWith(SHIELD_SKIP_PARAM_PREFIX);
+  const hasSkipPrefix = isStr(existingParams) && existingParams.startsWith(SHIELD_SKIP_PARAM_PREFIX);
   const clientScreen = client.clientScreen;
   const clientName = client.clientName;
   const hasPlaylist = Boolean(payload.playlistId || payload.playerRequest?.playlistId);
@@ -200,8 +271,7 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
   const forceRacy = Boolean(options.racyCheckOk);
   const hasLact = Boolean(sourcePb.contentPlaybackContext?.lactMilliseconds);
   const hasInstallData = Boolean(client.configInfo && Object.hasOwn(client.configInfo, 'appInstallData'));
-  const racyOk =
-    !forceRacy || (payload.racyCheckOk === true && (!hasPrPb || payload.playerRequest.racyCheckOk === true));
+  const racyOk = !forceRacy || (payload.racyCheckOk === true && (!hasPrPb || payload.playerRequest.racyCheckOk === true));
   const baseClean = hasLact && !hasInstallData && !hasUboUaTag && racyOk;
   const hasNoOwnParams =
     !isOwnShieldParam(payload.params) &&
@@ -209,45 +279,26 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
     !isOwnShieldParam(sourcePb.params);
   const prPb = hasPrPb ? payload.playerRequest.playbackContext : null;
 
+  const matchesParam = (p) => baseClean && payload.params === p && (!hasPrPb || payload.playerRequest.params === p);
+  const matchesAdField = (k, v) => baseClean && hasNoOwnParams && hasOnlyAdField(sourcePb, k, v) && (!prPb || hasOnlyAdField(prPb, k, v));
+
   let setParams = null;
   let setAdPlayback = null;
   let overrideScreen = null;
 
   if (mode === 'param_first') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN || hasSkipPrefix) return makeNoChange(payload, videoId, mode);
-    // Idempotent if already patched (e.g. AdGuard or pre-patched prefetch)
-    if (
-      payload.params === SHIELD_PARAM_FIRST &&
-      (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_FIRST) &&
-      baseClean
-    ) {
+    if (clientScreen === SHIELD_CHANNEL_SCREEN || hasSkipPrefix || matchesParam(SHIELD_PARAM_FIRST)) {
       return makeNoChange(payload, videoId, mode);
     }
     setParams = SHIELD_PARAM_FIRST;
   } else if (mode === 'param_second') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN || hasSkipPrefix) return makeNoChange(payload, videoId, mode);
-    if (
-      payload.params === SHIELD_PARAM_SECOND &&
-      (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_SECOND) &&
-      (hasPlaylist || clientName !== 'WEB') &&
-      baseClean
-    ) {
+    if (clientScreen === SHIELD_CHANNEL_SCREEN || hasSkipPrefix || (matchesParam(SHIELD_PARAM_SECOND) && (hasPlaylist || clientName !== 'WEB'))) {
       return makeNoChange(payload, videoId, mode);
     }
     setParams = SHIELD_PARAM_SECOND;
-    if (!hasPlaylist && clientName === 'WEB') {
-      overrideScreen = SHIELD_CHANNEL_SCREEN;
-    }
+    if (!hasPlaylist && clientName === 'WEB') overrideScreen = SHIELD_CHANNEL_SCREEN;
   } else if (mode === 'pyv') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN) return makeNoChange(payload, videoId, mode);
-    if (
-      hasOnlyAdField(sourcePb, 'pyv', true) &&
-      (!prPb || hasOnlyAdField(prPb, 'pyv', true)) &&
-      baseClean &&
-      hasNoOwnParams
-    ) {
-      return makeNoChange(payload, videoId, mode);
-    }
+    if (clientScreen === SHIELD_CHANNEL_SCREEN || matchesAdField('pyv', true)) return makeNoChange(payload, videoId, mode);
     setAdPlayback = { pyv: true };
   } else if (mode === 'client_screen') {
     if (clientName !== 'WEB') return makeNoChange(payload, videoId, mode);
@@ -259,38 +310,21 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
     }
     overrideScreen = SHIELD_CHANNEL_SCREEN;
   } else if (mode === 'ad_type') {
-    if (
-      hasOnlyAdField(sourcePb, 'adType', 'AD_TYPE_INSTREAM') &&
-      (!prPb || hasOnlyAdField(prPb, 'adType', 'AD_TYPE_INSTREAM')) &&
-      baseClean &&
-      hasNoOwnParams
-    ) {
-      return makeNoChange(payload, videoId, mode);
-    }
+    if (matchesAdField('adType', 'AD_TYPE_INSTREAM')) return makeNoChange(payload, videoId, mode);
     setAdPlayback = { adType: 'AD_TYPE_INSTREAM' };
   } else {
     return makeNoChange(payload, videoId, mode);
   }
 
-  const nextClient = cloneClientStrippingInstallData(
-    client,
-    overrideScreen,
-    hasInstallData,
-    hasUboUaTag
-  );
+  const nextClient = cloneClientStrippingInstallData(client, overrideScreen, hasInstallData, hasUboUaTag);
   const next = {
     ...payload,
     context: nextClient === client ? payload.context : { ...payload.context, client: nextClient },
   };
-
-  if (forceRacy) {
-    next.racyCheckOk = true;
-  }
+  if (forceRacy) next.racyCheckOk = true;
   applyShieldParams(next, setParams);
 
-  if (hasTopPb) {
-    next.playbackContext = updatePlaybackContext(payload.playbackContext, nowStr, setParams, setAdPlayback);
-  }
+  if (hasTopPb) next.playbackContext = updatePlaybackContext(payload.playbackContext, nowStr, setParams, setAdPlayback);
   if (hasPrPb) {
     const nextPr = {
       ...payload.playerRequest,
@@ -305,34 +339,23 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
 }
 
 function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
-  if (!isObj(pr)) {
-    return { unplayable: false, preserve: false, cleaned: false, videoId: null };
-  }
+  if (!isObj(pr)) return { unplayable: false, preserve: false, cleaned: false, videoId: null };
 
   const ps = pr.playabilityStatus;
   const videoId = isStr(pr.videoDetails?.videoId) ? pr.videoDetails.videoId : null;
 
   if (isObj(ps)) {
     const status = ps.status;
-    if (SHIELD_PRESERVE_STATUSES.has(status)) {
-      return { unplayable: false, preserve: true, cleaned: false, videoId };
-    }
+    if (SHIELD_PRESERVE_STATUSES.has(status)) return { unplayable: false, preserve: true, cleaned: false, videoId };
     const errScreen = ps.errorScreen;
     if (isObj(errScreen)) {
-      if (errScreen.playerCaptchaViewModel) {
-        return { unplayable: false, preserve: true, cleaned: false, videoId };
-      }
+      if (errScreen.playerCaptchaViewModel) return { unplayable: false, preserve: true, cleaned: false, videoId };
       const errRenderer = errScreen.playerErrorMessageRenderer;
       const runs =
         errRenderer?.subreason?.runs ||
-        errScreen.playerInterstitialRenderer?.content?.interstitialViewModel?.description
-          ?.commandRuns;
-      if (errorRunsContainUrl(runs, SHIELD_GENUINE_ERROR_LINK)) {
-        return { unplayable: false, preserve: true, cleaned: false, videoId };
-      }
-      if (status === 'UNPLAYABLE' || errRenderer) {
-        return { unplayable: true, preserve: false, cleaned: false, videoId };
-      }
+        errScreen.playerInterstitialRenderer?.content?.interstitialViewModel?.description?.commandRuns;
+      if (errorRunsContainUrl(runs, SHIELD_GENUINE_ERROR_LINK)) return { unplayable: false, preserve: true, cleaned: false, videoId };
+      if (status === 'UNPLAYABLE' || errRenderer) return { unplayable: true, preserve: false, cleaned: false, videoId };
     } else if (status === 'UNPLAYABLE') {
       return { unplayable: true, preserve: false, cleaned: false, videoId };
     }
@@ -344,41 +367,21 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
   for (let i = 0; i < SHIELD_AD_KEYS.length; i++) {
     const adKey = SHIELD_AD_KEYS[i];
     if (adKey in pr && pr[adKey] !== undefined) {
-      try {
-        delete pr[adKey];
-        cleaned = true;
-      } catch {
-        // Ignore frozen objects
-      }
+      try { delete pr[adKey]; cleaned = true; } catch {}
     }
-  }
-  const pt = pr.playbackTracking;
-  if (isObj(pt)) {
-    try {
-      for (const k of PT_TRACKING_KEYS) delete pt[k];
-    } catch {}
   }
   try {
+    const pt = pr.playbackTracking;
+    if (isObj(pt)) for (const k of PT_TRACKING_KEYS) delete pt[k];
     if ('adBreakHeartbeatParams' in pr) delete pr.adBreakHeartbeatParams;
     if ('adThrottlingParameters' in pr) delete pr.adThrottlingParameters;
-    if (pr.responseContext && 'serviceTrackingParams' in pr.responseContext) {
-      delete pr.responseContext.serviceTrackingParams;
-    }
+    if (pr.responseContext && 'serviceTrackingParams' in pr.responseContext) delete pr.responseContext.serviceTrackingParams;
   } catch {}
 
   // Clean side effects introduced by params="eAFgAQ" (muted inline start + idle prompt)
   const audioCfg = pr.playerConfig?.audioConfig;
-  if (
-    audioCfg &&
-    audioCfg.muteOnStart === true &&
-    (isWatchPage || (pr.cards && !ps?.miniplayer))
-  ) {
-    try {
-      delete audioCfg.muteOnStart;
-      cleaned = true;
-    } catch {
-      // Ignore frozen objects
-    }
+  if (audioCfg?.muteOnStart === true && (isWatchPage || (pr.cards && !ps?.miniplayer))) {
+    try { delete audioCfg.muteOnStart; cleaned = true; } catch {}
   }
 
   if (Array.isArray(pr.messages) && pr.messages.length > 0 && mode === 'param_first') {
@@ -387,58 +390,38 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
       let removed = false;
       for (let i = 0; i < pr.messages.length; i++) {
         const msg = pr.messages[i];
-        if (isObj(msg) && 'youThereRenderer' in msg) {
-          removed = true;
-          continue;
-        }
+        if (isObj(msg) && 'youThereRenderer' in msg) { removed = true; continue; }
         pr.messages[writeIdx++] = msg;
       }
-      if (removed) {
-        pr.messages.length = writeIdx;
-        cleaned = true;
-      }
-    } catch {
-      // Ignore frozen arrays/objects
-    }
+      if (removed) { pr.messages.length = writeIdx; cleaned = true; }
+    } catch {}
   }
 
   // Restore playback rate slider if locked to 1.0x (e.g. AD_TYPE_INSTREAM fallback)
   const gvsc = pr.playerConfig?.granularVariableSpeedConfig;
-  if (
-    gvsc &&
-    typeof gvsc === 'object' &&
-    (mode === 'ad_type' || (gvsc.minimumPlaybackRate === 100 && gvsc.maximumPlaybackRate === 100))
-  ) {
+  if (isObj(gvsc) && (mode === 'ad_type' || (gvsc.minimumPlaybackRate === 100 && gvsc.maximumPlaybackRate === 100))) {
     try {
       if (gvsc.minimumPlaybackRate !== 25 || gvsc.maximumPlaybackRate !== 200) {
         gvsc.minimumPlaybackRate = 25;
         gvsc.maximumPlaybackRate = 200;
-        if (
-          !Array.isArray(gvsc.defaultPlaybackRateOptions) ||
-          gvsc.defaultPlaybackRateOptions.length <= 1
-        ) {
+        if (!Array.isArray(gvsc.defaultPlaybackRateOptions) || gvsc.defaultPlaybackRateOptions.length <= 1) {
           gvsc.defaultPlaybackRateOptions = SHIELD_DEFAULT_RATES.map((r) => ({ ...r }));
         }
         cleaned = true;
       }
-    } catch {
-      // Ignore frozen objects
-    }
+    } catch {}
   }
 
   return { unplayable: false, preserve: false, cleaned, videoId };
 }
 
 export function cleanPlayerResponseObject(obj, mode = 'param_first', isWatchPage = false) {
-  if (!isObj(obj)) {
-    return { unplayable: false, preserve: false, cleaned: false, videoId: null };
-  }
+  if (!isObj(obj)) return { unplayable: false, preserve: false, cleaned: false, videoId: null };
 
   if (Array.isArray(obj)) {
-    let agg = { unplayable: false, preserve: false, cleaned: false, videoId: null };
+    const agg = { unplayable: false, preserve: false, cleaned: false, videoId: null };
     for (let i = 0; i < obj.length; i++) {
-      const item = obj[i];
-      const pr = isObj(item) && item.playerResponse ? item.playerResponse : null;
+      const pr = isObj(obj[i]) ? obj[i].playerResponse : null;
       if (!pr) continue;
       const r = cleanSinglePlayerResponse(pr, mode, isWatchPage);
       if (r.cleaned) agg.cleaned = true;
@@ -449,11 +432,7 @@ export function cleanPlayerResponseObject(obj, mode = 'param_first', isWatchPage
     return agg;
   }
 
-  if (isObj(obj.playerResponse)) {
-    return cleanSinglePlayerResponse(obj.playerResponse, mode, isWatchPage);
-  }
-  if (obj.playabilityStatus !== undefined || obj.playerConfig !== undefined) {
-    return cleanSinglePlayerResponse(obj, mode, isWatchPage);
-  }
+  if (isObj(obj.playerResponse)) return cleanSinglePlayerResponse(obj.playerResponse, mode, isWatchPage);
+  if (obj.playabilityStatus !== undefined || obj.playerConfig !== undefined) return cleanSinglePlayerResponse(obj, mode, isWatchPage);
   return { unplayable: false, preserve: false, cleaned: false, videoId: null };
 }

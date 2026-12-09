@@ -33,8 +33,7 @@ function readVarint(buf, pos) {
 function uncompressSnappy(buf) {
   const { val: targetLen, pos: start } = readVarint(buf, 0);
   const out = Buffer.allocUnsafe(targetLen);
-  let pos = start;
-  let o = 0;
+  let pos = start, o = 0;
   while (pos < buf.length) {
     const tag = buf[pos++];
     const type = tag & 0x03;
@@ -50,20 +49,11 @@ function uncompressSnappy(buf) {
       pos += len;
       o += len;
     } else {
-      let len = 0;
-      let offset = 0;
-      if (type === 1) {
-        len = ((tag >>> 2) & 0x07) + 4;
-        offset = ((tag & 0xe0) << 3) | buf[pos++];
-      } else if (type === 2) {
-        len = (tag >>> 2) + 1;
-        offset = buf[pos] | (buf[pos + 1] << 8);
-        pos += 2;
-      } else {
-        len = (tag >>> 2) + 1;
-        offset = (buf[pos] | (buf[pos + 1] << 8) | (buf[pos + 2] << 16) | (buf[pos + 3] << 24)) >>> 0;
-        pos += 4;
-      }
+      const len = type === 1 ? ((tag >>> 2) & 0x07) + 4 : (tag >>> 2) + 1;
+      const offset =
+        type === 1 ? ((tag & 0xe0) << 3) | buf[pos++]
+        : type === 2 ? (pos += 2, buf.readUInt16LE(pos - 2))
+        : (pos += 4, buf.readUInt32LE(pos - 4));
       let src = o - offset;
       for (let i = 0; i < len; i++) out[o++] = out[src++];
     }
@@ -72,80 +62,45 @@ function uncompressSnappy(buf) {
 }
 
 function decodeStructuredClone(buf) {
-  let pos = 0;
-  const readPair = () => {
-    if (pos + 8 > buf.length) throw new Error('Unexpected EOF in StructuredClone');
-    const lo = buf.readUInt32LE(pos);
-    const hi = buf.readUInt32LE(pos + 4);
-    pos += 8;
-    return { lo, hi };
-  };
-  const readDoubleAt = (p) => buf.readDoubleLE(p);
+  let pos = buf.length >= 8 && buf.readUInt32LE(4) === 0xfff10000 ? 8 : 0;
+  const allObjects = [];
+  const stack = [];
   const readString = (lo) => {
     const isLatin1 = (lo & 0x80000000) !== 0;
     const len = lo & 0x7fffffff;
     const byteLen = isLatin1 ? len : len * 2;
     const slice = buf.subarray(pos, pos + byteLen);
     pos += (byteLen + 7) & ~7;
-    return isLatin1 ? slice.toString('latin1') : slice.toString('utf16le');
+    return slice.toString(isLatin1 ? 'latin1' : 'utf16le');
   };
-
-  if (buf.length >= 8 && buf.readUInt32LE(4) === 0xfff10000) {
-    pos += 8;
-  }
-
-  const allObjects = [];
-  const stack = [];
+  const pushContainer = (type, target) => (allObjects.push(target), stack.push({ type, target }), target);
   const readValue = () => {
+    if (pos + 8 > buf.length) throw new Error('Unexpected EOF in StructuredClone');
     const startPos = pos;
-    const { lo, hi } = readPair();
-    if (hi < 0xfff00000) return readDoubleAt(startPos);
+    const lo = buf.readUInt32LE(pos), hi = buf.readUInt32LE(pos + 4);
+    pos += 8;
+    if (hi < 0xfff00000) return buf.readDoubleLE(startPos);
     switch (hi) {
       case 0xffff0000: return null;
       case 0xffff0001: return undefined;
       case 0xffff0002: return Boolean(lo);
       case 0xffff0003: return lo | 0;
       case 0xffff0004: return readString(lo);
-      case 0xffff0005: {
-        const d = buf.readDoubleLE(pos);
-        pos += 8;
-        return new Date(d).toISOString();
-      }
-      case 0xffff0007: {
-        const arr = [];
-        allObjects.push(arr);
-        stack.push({ type: 'arr', target: arr });
-        return arr;
-      }
-      case 0xffff0008: {
-        const obj = {};
-        allObjects.push(obj);
-        stack.push({ type: 'obj', target: obj });
-        return obj;
-      }
-      case 0xffff0009:
-        return allObjects[lo] ?? null;
-      default:
-        return undefined;
+      case 0xffff0005: return (pos += 8, new Date(buf.readDoubleLE(pos - 8)).toISOString());
+      case 0xffff0007: return pushContainer('arr', []);
+      case 0xffff0008: return pushContainer('obj', {});
+      case 0xffff0009: return allObjects[lo] ?? null;
+      default: return undefined;
     }
   };
 
   const root = readValue();
   while (stack.length > 0 && pos + 8 <= buf.length) {
     const top = stack[stack.length - 1];
-    const peekHi = buf.readUInt32LE(pos + 4);
-    if (peekHi === 0xffff0013) {
-      pos += 8;
-      stack.pop();
-      continue;
-    }
-    const key = readValue();
-    const val = readValue();
-    if (top.type === 'arr' && typeof key === 'number') {
-      top.target[key] = val;
-    } else if (key !== undefined) {
-      top.target[String(key)] = val;
-    }
+    if (buf.readUInt32LE(pos + 4) === 0xffff0013) { pos += 8; stack.pop(); continue; }
+    const key = readValue(), val = readValue();
+    if (top.type === 'arr' && typeof key === 'number') top.target[key] = val;
+    else if (key !== undefined) top.target[String(key)] = val;
   }
   return root;
 }
@@ -432,16 +387,16 @@ function summarize(raw) {
   for (const k of ['sessions', 'flushes', 'longTasks', 'spaNavCount', 'telemetrySilenced', 'payloadItemsTrimmed', 'playerShieldRecoveries', 'hardResetsTriggered']) {
     out[k] = totals[k] || 0;
   }
-  out.latenciesMs = {
-    coldFcpP50: percentile(timings.coldLoadFcpMs, 50),
-    coldFinishP50: percentile(timings.coldLoadToFinishMs, 50),
-    coldLoadP50: percentile(timings.coldLoadToPlayingMs, 50),
-    coldLoadP95: percentile(timings.coldLoadToPlayingMs, 95),
-    spaFinishP50: percentile(timings.spaNavToFinishMs, 50),
-    spaFinishP95: percentile(timings.spaNavToFinishMs, 95),
-    watchPlayP50: percentile(timings.spaNavToWatchPlayingMs, 50),
-    shortsPlayP50: percentile(timings.spaNavToShortsPlayingMs, 50),
-  };
+  out.latenciesMs = Object.fromEntries([
+    ['coldFcpP50', 'coldLoadFcpMs', 50],
+    ['coldFinishP50', 'coldLoadToFinishMs', 50],
+    ['coldLoadP50', 'coldLoadToPlayingMs', 50],
+    ['coldLoadP95', 'coldLoadToPlayingMs', 95],
+    ['spaFinishP50', 'spaNavToFinishMs', 50],
+    ['spaFinishP95', 'spaNavToFinishMs', 95],
+    ['watchPlayP50', 'spaNavToWatchPlayingMs', 50],
+    ['shortsPlayP50', 'spaNavToShortsPlayingMs', 50],
+  ].map(([k, src, p]) => [k, percentile(timings[src], p)]));
   out.prefetchHitPct = {};
   for (const [k, h, p] of [
     ['getWatch', 'getWatchHits', 'getWatchPrefetched'],
@@ -511,39 +466,21 @@ function main() {
 
   for (const entry of reports) {
     const s = entry.summary;
-    const l = s.latenciesMs;
-    const h = s.prefetchHitPct;
-    console.log(`\n=== yt-hyperopt Telemetry [${entry.browser} / ${entry.profile}] (${entry.extId}) v${s.extensionVersion} ===`);
-    console.log(
-      `  Sessions: ${s.sessions} | SPA navs: ${s.spaNavCount} | Updated: ${s.updatedAt || '-'}`
-    );
-    console.log(
-      `  Latencies (ms): coldFcp=${l.coldFcpP50 ?? '-'} | coldFinish=${l.coldFinishP50 ?? '-'} | coldLoad p50=${l.coldLoadP50 ?? '-'}/p95=${l.coldLoadP95 ?? '-'} | spaFinish p50=${l.spaFinishP50 ?? '-'}/p95=${l.spaFinishP95 ?? '-'} | watchPlay p50=${l.watchPlayP50 ?? '-'} | shortsPlay p50=${l.shortsPlayP50 ?? '-'}`
-    );
-    console.log(
-      `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}%`
-    );
-    if (s.watchBreakdown) {
-      const wb = s.watchBreakdown;
-      console.log(
-        `  Watch breakdown: cacheHits=${wb.cacheHits} | splitFastPaths=${wb.splitFastPaths} | misses=${wb.misses}`
-      );
-    }
-    console.log(
-      `  Resources: peakHeap=${s.resources.peakJsHeapMB ?? '-'}MB | peakDOM=${s.resources.peakDomNodes} | longTasks=${s.longTasks} (max ${s.resources.maxLongTaskMs}ms)`
-    );
-    console.log(
-      `  Shield/Resets: recoveries=${s.playerShieldRecoveries} | hardResets=${s.hardResetsTriggered} | errorEvents=${s.errorEvents.length}`
-    );
-    if (s.recentEvents.length > 0) {
-      console.log(`  Recent diagnostic events (${s.recentEvents.length}):`);
-      for (const ev of s.recentEvents.slice(-10).reverse()) {
-        const when = ev.ts ? new Date(ev.ts).toISOString() : '';
-        console.log(`    - [${when}] ${ev.mod}.${ev.code}: ${ev.msg}`);
-      }
-    } else {
-      console.log('  Recent diagnostic events: 0');
-    }
+    const { latenciesMs: l, prefetchHitPct: h, watchBreakdown: wb, resources: r } = s;
+    const lines = [
+      `\n=== yt-hyperopt Telemetry [${entry.browser} / ${entry.profile}] (${entry.extId}) v${s.extensionVersion} ===`,
+      `  Sessions: ${s.sessions} | SPA navs: ${s.spaNavCount} | Updated: ${s.updatedAt || '-'}`,
+      `  Latencies (ms): coldFcp=${l.coldFcpP50 ?? '-'} | coldFinish=${l.coldFinishP50 ?? '-'} | coldLoad p50=${l.coldLoadP50 ?? '-'}/p95=${l.coldLoadP95 ?? '-'} | spaFinish p50=${l.spaFinishP50 ?? '-'}/p95=${l.spaFinishP95 ?? '-'} | watchPlay p50=${l.watchPlayP50 ?? '-'} | shortsPlay p50=${l.shortsPlayP50 ?? '-'}`,
+      `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}%`,
+      ...(wb ? [`  Watch breakdown: cacheHits=${wb.cacheHits} | splitFastPaths=${wb.splitFastPaths} | misses=${wb.misses}`] : []),
+      `  Resources: peakHeap=${r.peakJsHeapMB ?? '-'}MB | peakDOM=${r.peakDomNodes} | longTasks=${s.longTasks} (max ${r.maxLongTaskMs}ms)`,
+      `  Shield/Resets: recoveries=${s.playerShieldRecoveries} | hardResets=${s.hardResetsTriggered} | errorEvents=${s.errorEvents.length}`,
+      s.recentEvents.length > 0
+        ? `  Recent diagnostic events (${s.recentEvents.length}):\n` +
+          s.recentEvents.slice(-10).reverse().map((ev) => `    - [${ev.ts ? new Date(ev.ts).toISOString() : ''}] ${ev.mod}.${ev.code}: ${ev.msg}`).join('\n')
+        : '  Recent diagnostic events: 0',
+    ];
+    console.log(lines.join('\n'));
   }
 }
 

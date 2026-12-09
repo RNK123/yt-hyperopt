@@ -96,10 +96,34 @@ try {
 
   function makeQueue() {
     let chain = Promise.resolve();
-    return (task) => {
-      chain = chain.then(task, task);
-      return chain;
+    return (task) => (chain = chain.then(task, task));
+  }
+
+  function makeThrottledWriter(delayMs, writeFn) {
+    let timer = null;
+    let lastWriteAt = 0;
+    let pending = null;
+    const clear = () => {
+      if (timer !== null && typeof globalThis.clearTimeout === 'function') {
+        globalThis.clearTimeout(timer);
+        timer = null;
+      }
     };
+    const flush = (now = Date.now()) => {
+      clear();
+      if (pending === null) return Promise.resolve();
+      const val = pending;
+      pending = null;
+      lastWriteAt = now;
+      return writeFn(val, now);
+    };
+    const schedule = (val, now = Date.now()) => {
+      pending = val;
+      if (typeof globalThis.setTimeout !== 'function' || now - lastWriteAt >= delayMs) return flush(now);
+      if (timer === null) timer = globalThis.setTimeout(() => { timer = null; flush().catch(() => {}); }, delayMs);
+      return Promise.resolve();
+    };
+    return { schedule, flush };
   }
 
   const TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
@@ -184,58 +208,42 @@ try {
   async function syncDiscardAlarm(cfg, force = false) {
     try {
       if (!ext?.alarms) return;
-      const active = Boolean(cfg && cfg.enabled && cfg.autoDiscardBackgroundTabs);
+      const active = Boolean(cfg?.enabled && cfg.autoDiscardBackgroundTabs);
       if (!force && lastAlarmActive === active) return;
       lastAlarmActive = active;
       if (active) {
         const existing = ext.alarms.get ? await ext.alarms.get(ALARM_NAME) : null;
-        if (!existing && ext.alarms.create) {
-          ext.alarms.create(ALARM_NAME, { periodInMinutes: 1 });
-        }
-      } else if (ext.alarms.clear) {
-        await ext.alarms.clear(ALARM_NAME);
+        if (!existing) ext.alarms.create?.(ALARM_NAME, { periodInMinutes: 1 });
+      } else {
+        await ext.alarms.clear?.(ALARM_NAME);
       }
-    } catch {
-      // Ignore alarm errors
-    }
+    } catch {}
   }
 
   async function syncDnrRuleset(cfg, force = false) {
     try {
       if (!ext?.declarativeNetRequest?.updateEnabledRulesets) return;
-      const enable = Boolean(cfg && cfg.enabled && cfg.silenceTelemetry);
+      const enable = Boolean(cfg?.enabled && cfg.silenceTelemetry);
       if (!force && lastDnrEnabled === enable) return;
       lastDnrEnabled = enable;
       await ext.declarativeNetRequest.updateEnabledRulesets(
-        enable
-          ? { enableRulesetIds: [DNR_RULESET_ID] }
-          : { disableRulesetIds: [DNR_RULESET_ID] }
+        enable ? { enableRulesetIds: [DNR_RULESET_ID] } : { disableRulesetIds: [DNR_RULESET_ID] }
       );
-    } catch {
-      // Ignore DNR toggle errors
-    }
+    } catch {}
   }
 
   async function syncActionBadge(cfg, force = false) {
     try {
       if (!ext?.action?.setBadgeText) return;
-      const disabled = Boolean(cfg && cfg.enabled === false);
+      const disabled = cfg?.enabled === false;
       if (!force && lastBadgeDisabled === disabled) return;
       lastBadgeDisabled = disabled;
+      await ext.action.setBadgeText({ text: disabled ? 'OFF' : '' });
       if (disabled) {
-        await ext.action.setBadgeText({ text: 'OFF' });
-        if (ext.action.setBadgeBackgroundColor) {
-          await ext.action.setBadgeBackgroundColor({ color: '#ef4444' });
-        }
-        if (ext.action.setBadgeTextColor) {
-          await ext.action.setBadgeTextColor({ color: '#ffffff' });
-        }
-      } else {
-        await ext.action.setBadgeText({ text: '' });
+        await ext.action.setBadgeBackgroundColor?.({ color: '#ef4444' });
+        await ext.action.setBadgeTextColor?.({ color: '#ffffff' });
       }
-    } catch {
-      // Ignore badge update errors
-    }
+    } catch {}
   }
 
   function persistInitSessionMarker() {
@@ -327,30 +335,13 @@ try {
     return tabActivityLoadPromise;
   }
 
-  let tabActTimer = null;
-  let lastTabActWriteAt = 0;
-  let pendingTabActMap = null;
-
-  function flushTabActivityPersist() {
-    if (tabActTimer !== null && typeof globalThis.clearTimeout === 'function') {
-      globalThis.clearTimeout(tabActTimer);
-      tabActTimer = null;
-    }
-    const map = pendingTabActMap;
-    pendingTabActMap = null;
-    if (!map) return Promise.resolve();
-    lastTabActWriteAt = Date.now();
-    return enqueueTabActivity(async () => {
+  const tabActivityWriter = makeThrottledWriter(1500, (map) =>
+    enqueueTabActivity(async () => {
       try { if (ext?.storage?.session?.set) await ext.storage.session.set({ [TAB_ACTIVITY_KEY]: { ...map } }); } catch {}
-    });
-  }
-
-  function persistTabActivity(map) {
-    pendingTabActMap = map;
-    if (typeof globalThis.setTimeout !== 'function' || Date.now() - lastTabActWriteAt >= 1500) return flushTabActivityPersist();
-    if (tabActTimer === null) tabActTimer = globalThis.setTimeout(() => { tabActTimer = null; flushTabActivityPersist().catch(() => {}); }, 1500);
-    return Promise.resolve();
-  }
+    })
+  );
+  const flushTabActivityPersist = () => tabActivityWriter.flush();
+  const persistTabActivity = (map) => tabActivityWriter.schedule(map);
 
   async function markTabActivity(tabId, ts = Date.now()) {
     if (typeof tabId !== 'number') return;
@@ -435,6 +426,9 @@ try {
     }
   }
 
+  const isFreshSbEntry = (v, now) =>
+    Boolean(v && typeof v === 'object' && Number.isFinite(v.expiresAt) && v.expiresAt > now && Array.isArray(v.segments));
+
   function ensureSbL2Hydrated() {
     if (sbL2Hydrated) return Promise.resolve();
     if (sbL2HydratePromise) return sbL2HydratePromise;
@@ -446,22 +440,11 @@ try {
           if (store && typeof store === 'object') {
             const now = Date.now();
             for (const [k, v] of Object.entries(store)) {
-              if (
-                !sbL1Cache.has(k) &&
-                v &&
-                typeof v === 'object' &&
-                Number.isFinite(v.expiresAt) &&
-                v.expiresAt > now &&
-                Array.isArray(v.segments)
-              ) {
-                setBoundedL1(k, v);
-              }
+              if (!sbL1Cache.has(k) && isFreshSbEntry(v, now)) setBoundedL1(k, v);
             }
           }
         }
-      } catch {
-        // Ignore session storage read errors
-      }
+      } catch {}
       sbL2Hydrated = true;
       sbL2HydratePromise = null;
     })();
@@ -474,44 +457,19 @@ try {
       if (!sbL2Hydrated) await ensureSbL2Hydrated();
       const entries = [];
       for (const [k, v] of sbL1Cache.entries()) {
-        if (v && Number.isFinite(v.expiresAt) && v.expiresAt > now && Array.isArray(v.segments)) {
-          entries.push([k, v]);
-        } else {
-          sbL1Cache.delete(k);
-        }
+        if (isFreshSbEntry(v, now)) entries.push([k, v]);
+        else sbL1Cache.delete(k);
       }
       if (entries.length > SB_MAX_ENTRIES) {
         entries.sort((a, b) => a[1].expiresAt - b[1].expiresAt);
         entries.splice(0, entries.length - SB_MAX_ENTRIES);
       }
-      const nextStore = Object.fromEntries(entries);
-      await ext.storage.session.set({ [SB_CACHE_KEY]: nextStore });
-    } catch {
-      // Ignore session storage errors
-    }
+      await ext.storage.session.set({ [SB_CACHE_KEY]: Object.fromEntries(entries) });
+    } catch {}
   }
 
-  let sbL2WriteTimer = null;
-  let lastSbL2WriteAt = 0;
-
-  function enqueueSbL2Write(now) {
-    if (typeof globalThis.setTimeout !== 'function' || now - lastSbL2WriteAt >= 1500) {
-      if (sbL2WriteTimer !== null && typeof globalThis.clearTimeout === 'function') {
-        globalThis.clearTimeout(sbL2WriteTimer);
-        sbL2WriteTimer = null;
-      }
-      lastSbL2WriteAt = now;
-      return enqueueSbL2(() => writeSbL2(now));
-    }
-    if (sbL2WriteTimer === null) {
-      sbL2WriteTimer = globalThis.setTimeout(() => {
-        sbL2WriteTimer = null;
-        lastSbL2WriteAt = Date.now();
-        enqueueSbL2(() => writeSbL2(lastSbL2WriteAt)).catch(() => {});
-      }, 1500);
-    }
-    return Promise.resolve();
-  }
+  const sbL2Writer = makeThrottledWriter(1500, (_val, now) => enqueueSbL2(() => writeSbL2(now)));
+  const enqueueSbL2Write = (now) => sbL2Writer.schedule(true, now);
 
   function getFreshSbL1(cacheKey, now) {
     const entry = sbL1Cache.get(cacheKey);
@@ -531,19 +489,8 @@ try {
     return ((arr[0] << 8) | arr[1]).toString(16).padStart(4, '0');
   }
 
-  function normalizeCategories(rawCats) {
-    if (!Array.isArray(rawCats)) return [];
-    const seen = new Set();
-    const out = [];
-    for (const c of rawCats) {
-      if (typeof c === 'string' && c.length > 0 && !seen.has(c)) {
-        seen.add(c);
-        out.push(c);
-      }
-    }
-    out.sort();
-    return out;
-  }
+  const normalizeCategories = (rawCats) =>
+    Array.isArray(rawCats) ? [...new Set(rawCats.filter((c) => typeof c === 'string' && c.length > 0))].sort() : [];
 
   async function fetchSponsorBlockSegments(videoId, rawCategories) {
     if (!videoId || typeof videoId !== 'string' || videoId.length > 64) {
@@ -638,16 +585,8 @@ try {
   }
 
   // --- Lifecycle & Storage Listeners ---
-  if (ext?.runtime?.onInstalled?.addListener) {
-    ext.runtime.onInstalled.addListener(() => {
-      hydrateOnWakeup().catch(() => {});
-    });
-  }
-
-  if (ext?.runtime?.onStartup?.addListener) {
-    ext.runtime.onStartup.addListener(() => {
-      hydrateOnWakeup().catch(() => {});
-    });
+  for (const evName of ['onInstalled', 'onStartup']) {
+    ext?.runtime?.[evName]?.addListener?.(() => { hydrateOnWakeup().catch(() => {}); });
   }
 
   if (ext?.runtime?.onSuspend?.addListener) {
@@ -689,15 +628,7 @@ try {
 
   function isSupportedYouTubeUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return false;
-    if (
-      rawUrl.startsWith('https://www.youtube.com/') ||
-      rawUrl.startsWith('https://m.youtube.com/') ||
-      rawUrl === 'https://www.youtube.com' ||
-      rawUrl === 'https://m.youtube.com'
-    ) {
-      return true;
-    }
-    if (!rawUrl.startsWith('https://') && !rawUrl.startsWith('HTTPS://')) return false;
+    if (/^https:\/\/(?:www|m)\.youtube\.com(?:\/|$)/i.test(rawUrl)) return true;
     try {
       const u = new URL(rawUrl);
       return u.protocol === 'https:' && (u.hostname === 'www.youtube.com' || u.hostname === 'm.youtube.com');

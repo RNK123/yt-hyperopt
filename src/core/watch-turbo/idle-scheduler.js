@@ -1,4 +1,5 @@
 import { isFn, isMediaPath } from '../dom-helpers.js';
+import { wtIsWatchOrLivePath } from './constants.js';
 
 export function createIdleSchedulerBoost(ctx) {
   const { win, config, stats } = ctx;
@@ -35,8 +36,7 @@ export function createIdleSchedulerBoost(ctx) {
       config.enabled &&
       (config.warpHydrationBoost || config.instantWatchPaint)
     ) {
-      const p = win.location?.pathname || '';
-      if (p === '/watch' || p.startsWith('/live/')) {
+      if (wtIsWatchOrLivePath(win)) {
         try {
           win.yt?.scheduler?.instance?.clearPriorityThreshold?.();
         } catch {

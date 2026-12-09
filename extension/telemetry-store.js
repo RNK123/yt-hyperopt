@@ -75,13 +75,14 @@
     return 'unknown';
   }
 
+  const isNonNegNum = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  const isPosNum = (v) => typeof v === 'number' && Number.isFinite(v) && v > 0;
+  const capArray = (arr, max) => { if (arr.length > max) arr.splice(0, arr.length - max); };
+
   function toDayKey(ts) {
     let d = new Date(Number.isFinite(ts) ? ts : Date.now());
     if (Number.isNaN(d.getTime())) d = new Date();
-    const y = d.getUTCFullYear();
-    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
-    const day = String(d.getUTCDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
+    return d.toISOString().slice(0, 10);
   }
 
   const RESOURCE_KEYS = ['peakJsHeapMB', 'lastJsHeapMB', 'peakDomNodes', 'lastDomNodes', 'maxLongTaskMs'];
@@ -120,21 +121,14 @@
 
     if (raw.totals && typeof raw.totals === 'object') {
       for (const [k, v] of Object.entries(raw.totals)) {
-        if (!ALLOWED_TOTAL_KEYS.has(k)) continue;
-        if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
-          base.totals[k] = Math.round(v);
-        }
+        if (ALLOWED_TOTAL_KEYS.has(k) && isNonNegNum(v)) base.totals[k] = Math.round(v);
       }
     }
 
     if (raw.timings && typeof raw.timings === 'object') {
       for (const bucket of TIMING_BUCKETS) {
         const arr = raw.timings[bucket];
-        if (Array.isArray(arr)) {
-          base.timings[bucket] = arr
-            .filter((n) => typeof n === 'number' && Number.isFinite(n) && n >= 0)
-            .slice(-MAX_TIMING_SAMPLES);
-        }
+        if (Array.isArray(arr)) base.timings[bucket] = arr.filter(isNonNegNum).slice(-MAX_TIMING_SAMPLES);
       }
     }
 
@@ -281,36 +275,30 @@
         const target = state.timings[bucket];
         for (let i = 0; i < incoming.length; i += 1) {
           const v = Number(incoming[i]);
-          if (Number.isFinite(v) && v >= 0) {
-            target.push(Math.round(v));
-          }
+          if (Number.isFinite(v) && v >= 0) target.push(Math.round(v));
         }
-        if (target.length > MAX_TIMING_SAMPLES) {
-          target.splice(0, target.length - MAX_TIMING_SAMPLES);
-        }
+        capArray(target, MAX_TIMING_SAMPLES);
       }
     }
 
     if (batch.resources && typeof batch.resources === 'object') {
       const r = batch.resources;
-      if (typeof r.jsHeapMB === 'number' && Number.isFinite(r.jsHeapMB) && r.jsHeapMB > 0) {
-        state.resources.lastJsHeapMB = Math.round(r.jsHeapMB);
-        if (state.resources.peakJsHeapMB === null || r.jsHeapMB > state.resources.peakJsHeapMB) {
-          state.resources.peakJsHeapMB = Math.round(r.jsHeapMB);
-        }
+      if (isPosNum(r.jsHeapMB)) {
+        const heap = Math.round(r.jsHeapMB);
+        state.resources.lastJsHeapMB = heap;
+        if (state.resources.peakJsHeapMB === null || r.jsHeapMB > state.resources.peakJsHeapMB) state.resources.peakJsHeapMB = heap;
       }
-      if (typeof r.domNodes === 'number' && Number.isFinite(r.domNodes) && r.domNodes > 0) {
-        state.resources.lastDomNodes = Math.round(r.domNodes);
-        if (r.domNodes > state.resources.peakDomNodes) {
-          state.resources.peakDomNodes = Math.round(r.domNodes);
-        }
+      if (isPosNum(r.domNodes)) {
+        const dom = Math.round(r.domNodes);
+        state.resources.lastDomNodes = dom;
+        if (r.domNodes > state.resources.peakDomNodes) state.resources.peakDomNodes = dom;
       }
-      if (typeof r.longTasks === 'number' && Number.isFinite(r.longTasks) && r.longTasks > 0) {
+      if (isPosNum(r.longTasks)) {
         const lt = Math.round(r.longTasks);
         state.totals.longTasks = (state.totals.longTasks || 0) + lt;
         day.longTasks += lt;
       }
-      if (typeof r.maxLongTaskMs === 'number' && Number.isFinite(r.maxLongTaskMs) && r.maxLongTaskMs > state.resources.maxLongTaskMs) {
+      if (isPosNum(r.maxLongTaskMs) && r.maxLongTaskMs > state.resources.maxLongTaskMs) {
         state.resources.maxLongTaskMs = Math.round(r.maxLongTaskMs);
       }
     }
@@ -327,9 +315,7 @@
           ver,
         });
       }
-      if (state.recentEvents.length > MAX_RECENT_EVENTS) {
-        state.recentEvents.splice(0, state.recentEvents.length - MAX_RECENT_EVENTS);
-      }
+      capArray(state.recentEvents, MAX_RECENT_EVENTS);
     }
 
     pruneDailyMap(state.daily);

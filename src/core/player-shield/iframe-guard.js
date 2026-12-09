@@ -1,5 +1,11 @@
 import { getRequestUrl, isFn, isObj, isStr } from '../dom-helpers.js';
-import { isPlayerApiUrl } from './payload.js';
+import {
+  isPlayerApiUrl,
+  psTryWrapProp,
+  psWrapJsonStringify,
+  psWrapRequestCtor,
+  psWrapTextEncode,
+} from './payload.js';
 
 export function installShieldIframeGuard(win, config, hooks = null) {
   const doc = win?.document;
@@ -19,75 +25,30 @@ export function installShieldIframeGuard(win, config, hooks = null) {
   const onPoTokenCaptured = isFn(hooks?.onPoTokenCaptured) ? hooks.onPoTokenCaptured : null;
 
   // Use win.frames (true O(1) browsing-context child count, zero DOM walk / zero Gecko nsContentList mutation observer)
-  const hasNativeFrames = Boolean(
-    win && isObj(win.frames) && 'length' in win.frames
-  );
+  const hasNativeFrames = Boolean(win && isObj(win.frames) && 'length' in win.frames);
 
   function patchWindowContext(cw) {
     if (!cw || cw === win || patchedWindows.has(cw)) return false;
     try {
       // 1. cw.fetch: wrap cw's own fetch; fast-path non-player URLs (BotGuard/WebPO/timedtext) untouched
-      if (isFn(cw.fetch)) {
-        try {
-          const fetchDesc = Object.getOwnPropertyDescriptor(cw, 'fetch');
-          if (!fetchDesc || fetchDesc.writable || fetchDesc.configurable) {
-            const nativeCwFetch = cw.fetch;
-            cw.fetch = function hyperShieldCwFetch(input, init) {
-              const urlStr = getRequestUrl(input);
-              if (!isPlayerApiUrl(urlStr)) {
-                return nativeCwFetch.apply(cw, arguments);
-              }
-              let nextInput = input;
-              let nextInit = init;
-              if (config.enabled && config.proactiveAdShield && handleOutboundFetch) {
-                const patched = handleOutboundFetch(input, init, urlStr);
-                if (patched) {
-                  nextInput = patched.input;
-                  nextInit = patched.init;
-                }
-              }
-              const promise =
-                arguments.length <= 1
-                  ? nativeCwFetch.call(cw, nextInput)
-                  : nativeCwFetch.call(cw, nextInput, nextInit);
-              return handleFetchResponse ? handleFetchResponse(urlStr, promise) : promise;
-            };
+      psTryWrapProp(cw, 'fetch', (nativeCwFetch) =>
+        function hyperShieldCwFetch(input, init) {
+          const urlStr = getRequestUrl(input);
+          if (!isPlayerApiUrl(urlStr)) return nativeCwFetch.apply(cw, arguments);
+          let nextInput = input;
+          let nextInit = init;
+          if (config.enabled && config.proactiveAdShield && handleOutboundFetch) {
+            const patched = handleOutboundFetch(input, init, urlStr);
+            if (patched) { nextInput = patched.input; nextInit = patched.init; }
           }
-        } catch {
-          // Ignore non-writable cw.fetch
-        }
-      }
+          const promise = arguments.length <= 1 ? nativeCwFetch.call(cw, nextInput) : nativeCwFetch.call(cw, nextInput, nextInit);
+          return handleFetchResponse ? handleFetchResponse(urlStr, promise) : promise;
+        },
+        true
+      );
 
       // 2. cw.Request: subclass cw's own Request (preserves instanceof cw.Request)
-      if (isFn(cw.Request)) {
-        try {
-          const reqDesc = Object.getOwnPropertyDescriptor(cw, 'Request');
-          if (!reqDesc || reqDesc.writable || reqDesc.configurable) {
-            const CwNativeRequest = cw.Request;
-            cw.Request = class HyperShieldCwRequest extends CwNativeRequest {
-              constructor(input, init) {
-                if (arguments.length <= 1) {
-                  super(input);
-                  return;
-                }
-                if (init && init.body != null && isActive()) {
-                  const urlStr = getRequestUrl(input);
-                  if (isPlayerApiUrl(urlStr)) {
-                    const nextBody = patchRequestBody(init.body);
-                    if (nextBody !== init.body) {
-                      super(input, { ...init, body: nextBody });
-                      return;
-                    }
-                  }
-                }
-                super(input, init);
-              }
-            };
-          }
-        } catch {
-          // Ignore non-writable cw.Request
-        }
-      }
+      psWrapRequestCtor(cw, isActive, patchRequestBody);
 
       // 3. cw.XMLHttpRequest: wrap cw's own prototype open/send (never overwrite constructor)
       const cwXhrProto = cw.XMLHttpRequest?.prototype;
@@ -100,143 +61,59 @@ export function installShieldIframeGuard(win, config, hooks = null) {
             const nativeCwSend = cwXhrProto.send;
             const cwXhrUrls = new WeakMap();
             cwXhrProto.open = function hyperShieldCwXhrOpen(method, url) {
-              if (url != null) {
-                cwXhrUrls.set(this, isStr(url) ? url : String(url));
-              } else {
-                cwXhrUrls.delete(this);
-              }
+              if (url != null) cwXhrUrls.set(this, isStr(url) ? url : String(url));
+              else cwXhrUrls.delete(this);
               return nativeCwOpen.apply(this, arguments);
             };
             cwXhrProto.send = function hyperShieldCwXhrSend(body) {
               const url = cwXhrUrls.get(this);
               if (url && isPlayerApiUrl(url) && body != null && handleXhrSend) {
                 const nextBody = handleXhrSend(url, body);
-                if (nextBody !== body) {
-                  return nativeCwSend.call(this, nextBody);
-                }
+                if (nextBody !== body) return nativeCwSend.call(this, nextBody);
               }
               return nativeCwSend.apply(this, arguments);
             };
           }
-        } catch {
-          // Ignore non-writable cw.XMLHttpRequest.prototype methods
-        }
+        } catch {}
       }
 
       // 4. cw.JSON.stringify & cw.JSON.parse: wrap cw's own methods (preserves cw.Object / cw.Array realm)
       const cwJson = cw.JSON;
       if (cwJson) {
-        if (isFn(cwJson.stringify)) {
-          try {
-            const strDesc = Object.getOwnPropertyDescriptor(cwJson, 'stringify');
-            if (!strDesc || strDesc.writable) {
-              const nativeCwStringify = cwJson.stringify;
-              cwJson.stringify = function hyperShieldCwStringify(value, replacer, space) {
-                if (
-                  config.enabled &&
-                  isObj(value) &&
-                  !Array.isArray(value) &&
-                  value.context !== undefined &&
-                  (value.playbackContext !== undefined || value.playerRequest !== undefined)
-                ) {
-                  if (onPoTokenCaptured) {
-                    const sid =
-                      value.serviceIntegrityDimensions ||
-                      value.playerRequest?.serviceIntegrityDimensions;
-                    if (sid) onPoTokenCaptured(sid);
-                  }
-                  if (
-                    config.proactiveAdShield &&
-                    value.context?.client !== undefined &&
-                    (!patchedObjects || !patchedObjects.has(value))
-                  ) {
-                    const patched = maybePatchObject(value);
-                    if (patched !== value) {
-                      return nativeCwStringify.call(this, patched, replacer, space);
-                    }
-                  }
-                }
-                return nativeCwStringify.apply(this, arguments);
-              };
-            }
-          } catch {
-            // Ignore non-writable cw.JSON.stringify
-          }
-        }
-        if (isFn(cwJson.parse)) {
-          try {
-            const parseDesc = Object.getOwnPropertyDescriptor(cwJson, 'parse');
-            if (!parseDesc || parseDesc.writable) {
-              const nativeCwParse = cwJson.parse;
-              cwJson.parse = function hyperShieldCwParse(text, reviver) {
-                const res = nativeCwParse.apply(this, arguments);
-                if (
-                  config.enabled &&
-                  config.proactiveAdShield &&
-                  handleParsedResponse &&
-                  isObj(res) &&
-                  (!isStr(text) || text.length >= 20)
-                ) {
-                  if (Array.isArray(res)) {
-                    const len = res.length;
-                    if (len > 0) {
-                      const lim = len < 8 ? len : 8;
-                      for (let i = 0; i < lim; i++) {
-                        const item = res[i];
-                        if (isObj(item) && item.playerResponse !== undefined) {
-                          handleParsedResponse(res);
-                          break;
-                        }
-                      }
-                    }
-                  } else if (res.playabilityStatus !== undefined || res.playerResponse !== undefined) {
+        psWrapJsonStringify(cwJson, config, { onPoToken: onPoTokenCaptured, patchedObjects, maybePatchObject });
+        psTryWrapProp(cwJson, 'parse', (nativeCwParse) =>
+          function hyperShieldCwParse(text, reviver) {
+            const res = nativeCwParse.apply(this, arguments);
+            if (
+              config.enabled &&
+              config.proactiveAdShield &&
+              handleParsedResponse &&
+              isObj(res) &&
+              (!isStr(text) || text.length >= 20)
+            ) {
+              if (Array.isArray(res)) {
+                const lim = Math.min(res.length, 8);
+                for (let i = 0; i < lim; i++) {
+                  if (isObj(res[i]) && res[i].playerResponse !== undefined) {
                     handleParsedResponse(res);
+                    break;
                   }
                 }
-                return res;
-              };
+              } else if (res.playabilityStatus !== undefined || res.playerResponse !== undefined) {
+                handleParsedResponse(res);
+              }
             }
-          } catch {
-            // Ignore non-writable cw.JSON.parse
+            return res;
           }
-        }
+        );
       }
 
       // 5. cw.TextEncoder.prototype.encode: wrap cw's own encode (returns same-realm cw.Uint8Array)
-      const cwTeProto = cw.TextEncoder?.prototype;
-      if (cwTeProto && isFn(cwTeProto.encode)) {
-        try {
-          const encDesc = Object.getOwnPropertyDescriptor(cwTeProto, 'encode');
-          if (!encDesc || encDesc.writable) {
-            const nativeCwEncode = cwTeProto.encode;
-            cwTeProto.encode = function hyperShieldCwTextEncode(input) {
-              if (
-                config.enabled &&
-                config.proactiveAdShield &&
-                isStr(input) &&
-                input.length >= 20 &&
-                input.length <= 131_072 &&
-                input.charCodeAt(0) === 123 &&
-                isActive() &&
-                (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))
-              ) {
-                const next = patchJsonStringBody(input, true);
-                if (next !== input) {
-                  return nativeCwEncode.call(this, next);
-                }
-              }
-              return nativeCwEncode.apply(this, arguments);
-            };
-          }
-        } catch {
-          // Ignore non-writable cw.TextEncoder.prototype.encode
-        }
-      }
+      psWrapTextEncode(cw.TextEncoder?.prototype, config, { isActive, patchJsonStringBody });
 
       patchedWindows.add(cw);
       return true;
     } catch {
-      // Cross-origin or sandboxed iframe
       return false;
     }
   }
@@ -250,9 +127,7 @@ export function installShieldIframeGuard(win, config, hooks = null) {
         patchWindowContext(cw);
         patchedIframes.add(node);
       }
-    } catch {
-      // Cross-origin or sandboxed iframe
-    }
+    } catch {}
   }
 
   function patchNewFrames() {
@@ -265,21 +140,15 @@ export function installShieldIframeGuard(win, config, hooks = null) {
           const href = cw.location?.href;
           if (href && href !== 'about:blank' && href !== 'about:srcdoc') continue;
           patchWindowContext(cw);
-        } catch {
-          // Cross-origin frame
-        }
+        } catch {}
       }
       return;
     }
     if (doc && isFn(doc.querySelectorAll)) {
       try {
         const list = doc.querySelectorAll('iframe');
-        for (let i = list.length - 1; i >= 0; i--) {
-          patchIframeWindow(list[i]);
-        }
-      } catch {
-        // Ignore query errors
-      }
+        for (let i = list.length - 1; i >= 0; i--) patchIframeWindow(list[i]);
+      } catch {}
     }
   }
 
@@ -288,12 +157,8 @@ export function installShieldIframeGuard(win, config, hooks = null) {
     const first = node.firstElementChild;
     if (first !== undefined) {
       if (!first) return out;
-      const last = node.lastElementChild;
-      if (first === last && !first.firstElementChild) {
-        if (first.tagName === 'IFRAME') {
-          if (!out) out = [];
-          out.push(first);
-        }
+      if (first === node.lastElementChild && !first.firstElementChild) {
+        if (first.tagName === 'IFRAME') (out || (out = [])).push(first);
         return out;
       }
     }
@@ -308,11 +173,7 @@ export function installShieldIframeGuard(win, config, hooks = null) {
     const kids = node.childNodes || node.children;
     if (!kids) return out;
     for (let i = 0; i < kids.length; i++) {
-      const k = kids[i];
-      if (k && k.tagName === 'IFRAME') {
-        if (!out) out = [];
-        out.push(k);
-      }
+      if (kids[i]?.tagName === 'IFRAME') (out || (out = [])).push(kids[i]);
     }
     return out;
   }
@@ -326,29 +187,20 @@ export function installShieldIframeGuard(win, config, hooks = null) {
   }
 
   function finishPotentialIframeInsert(node, nt, target, rawFn, hasRef, ref) {
-    if (nt !== 11 && nt !== 1 && (nt !== undefined || node.tagName !== 'IFRAME')) {
-      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-    }
-    if (target && target.isConnected === false) {
-      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-    }
+    const callRaw = () => (hasRef ? rawFn(target, node, ref) : rawFn(target, node));
+    if (nt !== 11 && nt !== 1 && (nt !== undefined || node.tagName !== 'IFRAME')) return callRaw();
+    if (target && target.isConnected === false) return callRaw();
     if (nt === 11 && hasNativeFrames) {
-      if (node.firstElementChild === null) {
-        return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-      }
+      if (node.firstElementChild === null) return callRaw();
       const beforeCount = win.frames.length;
-      const res = hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-      if (win.frames.length > beforeCount) {
-        patchNewFrames();
-      }
+      const res = callRaw();
+      if (win.frames.length > beforeCount) patchNewFrames();
       return res;
     }
     const pending = nt === 11 ? collectFragmentIframes(node, null) : null;
-    const res = hasRef ? rawFn(target, node, ref) : rawFn(target, node);
+    const res = callRaw();
     if (nt === 11) {
-      if (pending) {
-        for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);
-      }
+      if (pending) for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);
     } else {
       patchIframeWindow(node);
     }
@@ -356,46 +208,26 @@ export function installShieldIframeGuard(win, config, hooks = null) {
   }
 
   function wrapSingleNodeInsert(proto, methodName) {
-    if (!proto || !isFn(proto[methodName])) return;
-    try {
-      const desc = Object.getOwnPropertyDescriptor(proto, methodName);
-      if (desc && !desc.writable) return;
-      const rawFn = bindNativeMethod(proto[methodName]);
-      proto[methodName] =
-        methodName === 'insertBefore'
-          ? function hyperShieldInsertBefore(node, ref) {
-              if (!node || typeof node !== 'object') return rawFn(this, node, ref);
-              const nt = node.nodeType;
-              if (nt === 3 || nt === 8 || (nt === 1 && node.tagName !== 'IFRAME')) {
-                return rawFn(this, node, ref);
-              }
-              return config.enabled && config.proactiveAdShield
-                ? finishPotentialIframeInsert(node, nt, this, rawFn, true, ref)
-                : rawFn(this, node, ref);
-            }
-          : function hyperShieldAppendChild(node) {
-              if (!node || typeof node !== 'object') return rawFn(this, node);
-              const nt = node.nodeType;
-              if (nt === 3 || nt === 8 || (nt === 1 && node.tagName !== 'IFRAME')) {
-                return rawFn(this, node);
-              }
-              return config.enabled && config.proactiveAdShield
-                ? finishPotentialIframeInsert(node, nt, this, rawFn, false, undefined)
-                : rawFn(this, node);
-            };
-    } catch {
-      // Ignore non-writable DOM prototype method
-    }
+    const hasRef = methodName === 'insertBefore';
+    psTryWrapProp(proto, methodName, (nativeFn) => {
+      const rawFn = bindNativeMethod(nativeFn);
+      return function hyperShieldSingleInsert(node, ref) {
+        if (!node || typeof node !== 'object') return hasRef ? rawFn(this, node, ref) : rawFn(this, node);
+        const nt = node.nodeType;
+        if (nt === 3 || nt === 8 || (nt === 1 && node.tagName !== 'IFRAME')) {
+          return hasRef ? rawFn(this, node, ref) : rawFn(this, node);
+        }
+        return config.enabled && config.proactiveAdShield
+          ? finishPotentialIframeInsert(node, nt, this, rawFn, hasRef, ref)
+          : hasRef ? rawFn(this, node, ref) : rawFn(this, node);
+      };
+    });
   }
 
   function wrapMultiNodeInsert(proto, methodName) {
-    if (!proto || !isFn(proto[methodName])) return;
-    try {
-      const desc = Object.getOwnPropertyDescriptor(proto, methodName);
-      if (desc && !desc.writable) return;
-      const nativeFn = proto[methodName];
+    psTryWrapProp(proto, methodName, (nativeFn) => {
       const rawFn = bindNativeMethod(nativeFn);
-      proto[methodName] = function hyperShieldMultiInsert() {
+      return function hyperShieldMultiInsert() {
         const len = arguments.length;
         if (len === 0) return rawFn(this);
         if (len === 1) {
@@ -409,15 +241,11 @@ export function installShieldIframeGuard(win, config, hooks = null) {
             : rawFn(this, arg);
         }
         if (hasNativeFrames && config.enabled && config.proactiveAdShield) {
-          if (this?.isConnected === false) {
-            return nativeFn.apply(this, arguments);
-          }
+          if (this?.isConnected === false) return nativeFn.apply(this, arguments);
           if (this?.isConnected === true) {
             const beforeCount = win.frames.length;
             const res = nativeFn.apply(this, arguments);
-            if (win.frames.length > beforeCount) {
-              patchNewFrames();
-            }
+            if (win.frames.length > beforeCount) patchNewFrames();
             return res;
           }
         }
@@ -427,23 +255,15 @@ export function installShieldIframeGuard(win, config, hooks = null) {
             const arg = arguments[i];
             if (!isObj(arg)) continue;
             const nt = arg.nodeType;
-            if (nt === 11) {
-              pending = collectFragmentIframes(arg, pending);
-            } else if ((nt === 1 || nt === undefined) && arg.tagName === 'IFRAME') {
-              if (!pending) pending = [];
-              pending.push(arg);
-            }
+            if (nt === 11) pending = collectFragmentIframes(arg, pending);
+            else if ((nt === 1 || nt === undefined) && arg.tagName === 'IFRAME') (pending || (pending = [])).push(arg);
           }
         }
         const res = nativeFn.apply(this, arguments);
-        if (pending) {
-          for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);
-        }
+        if (pending) for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);
         return res;
       };
-    } catch {
-      // Ignore non-writable DOM prototype method
-    }
+    });
   }
 
   if (win.Node?.prototype) {

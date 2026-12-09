@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, isFn, isStr, onSharedEvent, readJsonStorage, runWhenDomReady, writeJsonStorage } from './dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, isFn, isStr, onSharedEvent, readJsonStorage, runWhenDomReady, writeJsonStorage } from './dom-helpers.js';
 
 export function installMediaOptimizer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
@@ -11,24 +11,12 @@ export function installMediaOptimizer(ctx) {
 
   function isBufferDetached(sb, ms) {
     if (!sb) return true;
-    if (ms) {
-      if (ms.readyState === 'closed') return true;
-      try {
-        const list = ms.sourceBuffers;
-        if (list && typeof list.length === 'number') {
-          let found = false;
-          for (let i = 0; i < list.length; i++) {
-            if (list[i] === sb) {
-              found = true;
-              break;
-            }
-          }
-          if (!found) return true;
-        }
-      } catch {
-        // Ignore mock sourceBuffers access errors
-      }
-    }
+    if (!ms) return false;
+    if (ms.readyState === 'closed') return true;
+    try {
+      const list = ms.sourceBuffers;
+      if (list && typeof list.length === 'number' && !Array.prototype.includes.call(list, sb)) return true;
+    } catch {}
     return false;
   }
 
@@ -58,10 +46,7 @@ export function installMediaOptimizer(ctx) {
     }
   }
 
-  const pauseForFullscreen = (ms) => {
-    const until = Date.now() + ms;
-    if (until > fullscreenPauseUntil) fullscreenPauseUntil = until;
-  };
+  const pauseForFullscreen = (ms) => { fullscreenPauseUntil = bumpDeadline(fullscreenPauseUntil, ms); };
   attachFullscreenListeners(doc, config, pauseForFullscreen, pauseForFullscreen);
 
   let autoBlockAv1 = false;
@@ -107,15 +92,14 @@ export function installMediaOptimizer(ctx) {
       const nativeDecodingInfo = mc.decodingInfo.bind(mc);
       if (config.codecPolicy === 'auto' && !autoBlockAv1 && !hwAv1Cached) {
         try {
+          const probeCodec = (contentType) =>
+            nativeDecodingInfo({
+              type: 'media-source',
+              video: { contentType, width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
+            }).catch(() => null);
           Promise.all([
-            nativeDecodingInfo({
-              type: 'media-source',
-              video: { contentType: 'video/mp4; codecs="av01.0.08M.08"', width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
-            }).catch(() => null),
-            nativeDecodingInfo({
-              type: 'media-source',
-              video: { contentType: 'video/webm; codecs="vp09.00.41.08"', width: 1920, height: 1080, bitrate: 4000000, framerate: 60 },
-            }).catch(() => null),
+            probeCodec('video/mp4; codecs="av01.0.08M.08"'),
+            probeCodec('video/webm; codecs="vp09.00.41.08"'),
           ]).then(([av1, vp9]) => {
             const swOnly = Boolean(av1 && av1.powerEfficient === false && vp9 && vp9.supported && vp9.powerEfficient);
             if (swOnly) autoBlockAv1 = true;

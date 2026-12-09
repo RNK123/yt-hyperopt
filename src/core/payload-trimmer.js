@@ -1,13 +1,13 @@
-import { NATIVE_JSON_STRINGIFY, filterLazy, isObj, isStr } from './dom-helpers.js';
+import { filterLazy, isObj, isStr } from './dom-helpers.js';
 import {
   FEED_AD_SUBSTRING_RE,
   hasAnyProp,
+  ptTrimJsonPayload,
   stripAdEngagementPanels,
+  stripAdsFromFeedData,
   stripCinematicEffects,
   stripServiceTrackingParams,
   stripTopLevelAds,
-  stripAdsFromFeedData,
-  parseJsonSafe,
 } from './payload-trimmer/feed-ads.js';
 
 export * from './payload-trimmer/feed-ads.js';
@@ -17,71 +17,52 @@ const PROMOTED_ITEM_KEYS = ['adSlotRenderer', 'promotedSparklesWebRenderer', 'co
 const COMMERCIAL_SHELF_KEYS = ['merchandiseShelfRenderer', 'ticketShelfRenderer', 'brandVideoShelfRenderer', 'mealbarPromoRenderer'];
 
 const isPromotedItem = (item) => hasAnyProp(item, PROMOTED_ITEM_KEYS);
+const hasWatchNextMarker = (s) => s.includes('twoColumnWatchNextResults') || s.includes('singleColumnWatchNextResults');
 
 function trimList(arr, budget) {
-  const len = arr.length;
+  let kept = null;
+  let continuations = null;
   let keptCount = 0;
-  let needsCopy = false;
-  for (let i = 0; i < len; i++) {
-    const item = arr[i];
-    if (!isObj(item)) {
-      needsCopy = true;
-      break;
-    }
-    if (item.continuationItemRenderer !== undefined) continue;
-    if (isPromotedItem(item)) {
-      needsCopy = true;
-      break;
-    }
-    if (keptCount < budget) {
-      keptCount += 1;
-    } else {
-      needsCopy = true;
-      break;
-    }
-  }
-  if (!needsCopy) {
-    return { list: arr, dropped: 0, used: keptCount };
-  }
-
-  const kept = [];
-  const continuations = [];
   let dropped = 0;
 
-  for (let i = 0; i < len; i++) {
+  const ensureCopy = (idx) => {
+    if (kept) return;
+    kept = [];
+    continuations = [];
+    for (let j = 0; j < idx; j++) {
+      if (arr[j].continuationItemRenderer !== undefined) continuations.push(arr[j]);
+      else kept.push(arr[j]);
+    }
+  };
+
+  for (let i = 0; i < arr.length; i++) {
     const item = arr[i];
-    if (!isObj(item)) continue;
+    if (!isObj(item)) { ensureCopy(i); continue; }
     if (item.continuationItemRenderer !== undefined) {
-      continuations.push(item);
+      if (continuations) continuations.push(item);
       continue;
     }
-    if (isPromotedItem(item)) {
+    if (isPromotedItem(item) || keptCount >= budget) {
+      ensureCopy(i);
       dropped += 1;
       continue;
     }
-    if (kept.length < budget) {
-      kept.push(item);
-    } else {
-      dropped += 1;
-    }
+    keptCount += 1;
+    if (kept) kept.push(item);
   }
 
-  if (dropped === 0) {
-    return { list: arr, dropped: 0, used: kept.length };
-  }
+  if (dropped === 0) return { list: arr, dropped: 0, used: keptCount };
   for (let i = 0; i < continuations.length; i++) kept.push(continuations[i]);
-  return { list: kept, dropped, used: kept.length - continuations.length };
+  return { list: kept, dropped, used: keptCount };
 }
 
 function getWatchNextContainer(data) {
   const c = data?.contents;
-  if (!isObj(c)) return null;
-  return c.twoColumnWatchNextResults || c.singleColumnWatchNextResults || null;
+  return isObj(c) ? c.twoColumnWatchNextResults || c.singleColumnWatchNextResults || null : null;
 }
 
 export function extractCommentsTokenFromWatchNext(data) {
-  const wn = getWatchNextContainer(data);
-  const contents = wn?.results?.results?.contents;
+  const contents = getWatchNextContainer(data)?.results?.results?.contents;
   if (!Array.isArray(contents)) return null;
   for (let i = contents.length - 1; i >= 0; i--) {
     const isr = contents[i]?.itemSectionRenderer;
@@ -100,10 +81,7 @@ export function extractCommentsTokenFromWatchNext(data) {
 }
 
 export function trimWatchNextObject(data, config) {
-  let uiTrimmed = 0;
-
-  uiTrimmed += stripTopLevelAds(data);
-  uiTrimmed += stripCinematicEffects(data, config);
+  let uiTrimmed = stripTopLevelAds(data) + stripCinematicEffects(data, config);
 
   const wnContainer = getWatchNextContainer(data);
   const primaryResults = wnContainer?.results?.results;
@@ -174,105 +152,46 @@ export function trimWatchNextObject(data, config) {
 }
 
 export function trimWatchNextPayload(rawJsonText, config) {
-  if (
-    !config ||
-    !config.enabled ||
-    !config.trimWatchPayload ||
-    !rawJsonText ||
-    !isStr(rawJsonText) ||
-    (!rawJsonText.includes('twoColumnWatchNextResults') && !rawJsonText.includes('singleColumnWatchNextResults'))
-  ) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  const data = parseJsonSafe(rawJsonText);
-  if (!isObj(data)) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  const { trimmedItems, uiTrimmed } = trimWatchNextObject(data, config);
-  if (uiTrimmed === 0) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems };
+  return ptTrimJsonPayload(
+    rawJsonText,
+    config,
+    'trimWatchPayload',
+    hasWatchNextMarker,
+    (data) => (isObj(data) ? trimWatchNextObject(data, config) : null)
+  );
 }
 
 export function trimGetWatchPayload(rawJsonText, config) {
-  if (
-    !config ||
-    !config.enabled ||
-    !config.trimWatchPayload ||
-    !rawJsonText ||
-    !isStr(rawJsonText) ||
-    (!rawJsonText.includes('twoColumnWatchNextResults') && !rawJsonText.includes('singleColumnWatchNextResults'))
-  ) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  const parsed = parseJsonSafe(rawJsonText);
-  if (!Array.isArray(parsed) || parsed.length === 0) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  let totalTrimmed = 0;
-  let totalUiTrimmed = 0;
-  for (let i = 0; i < parsed.length; i++) {
-    const wn = parsed[i]?.watchNextResponse;
-    if (isObj(wn) && getWatchNextContainer(wn)) {
-      const res = trimWatchNextObject(wn, config);
-      totalTrimmed += res.trimmedItems;
-      totalUiTrimmed += res.uiTrimmed;
+  return ptTrimJsonPayload(rawJsonText, config, 'trimWatchPayload', hasWatchNextMarker, (parsed) => {
+    if (!Array.isArray(parsed) || parsed.length === 0) return null;
+    let totalTrimmed = 0;
+    let totalUiTrimmed = 0;
+    for (let i = 0; i < parsed.length; i++) {
+      const wn = parsed[i]?.watchNextResponse;
+      if (isObj(wn) && getWatchNextContainer(wn)) {
+        const res = trimWatchNextObject(wn, config);
+        totalTrimmed += res.trimmedItems;
+        totalUiTrimmed += res.uiTrimmed;
+      }
     }
-  }
-
-  if (totalUiTrimmed === 0) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  return { text: NATIVE_JSON_STRINGIFY(parsed), trimmedItems: totalTrimmed };
+    return { trimmedItems: totalTrimmed, uiTrimmed: totalUiTrimmed };
+  });
 }
 
 export function trimInitialDataObject(data, config) {
-  if (!config || !config.enabled || !isObj(data)) {
-    return { trimmedItems: 0 };
-  }
-
-  if (getWatchNextContainer(data)) {
-    if (config.trimWatchPayload === false) {
-      return { trimmedItems: stripCinematicEffects(data, config) };
-    }
-    return { trimmedItems: trimWatchNextObject(data, config).trimmedItems };
-  }
-
-  if (config.trimWatchPayload === false) {
-    return { trimmedItems: stripCinematicEffects(data, config) };
-  }
-
-  return { trimmedItems: stripAdsFromFeedData(data, config).trimmedItems };
+  if (!config?.enabled || !isObj(data)) return { trimmedItems: 0 };
+  if (config.trimWatchPayload === false) return { trimmedItems: stripCinematicEffects(data, config) };
+  return {
+    trimmedItems: (getWatchNextContainer(data) ? trimWatchNextObject(data, config) : stripAdsFromFeedData(data, config)).trimmedItems,
+  };
 }
 
 export function trimBrowseOrSearchPayload(rawJsonText, config) {
-  if (
-    !config ||
-    !config.enabled ||
-    !config.trimWatchPayload ||
-    !rawJsonText ||
-    !isStr(rawJsonText) ||
-    !FEED_AD_SUBSTRING_RE.test(rawJsonText)
-  ) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  const data = parseJsonSafe(rawJsonText);
-  if (!isObj(data)) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  const { trimmedItems, uiTrimmed } = stripAdsFromFeedData(data, config);
-  if (uiTrimmed === 0) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems };
+  return ptTrimJsonPayload(
+    rawJsonText,
+    config,
+    'trimWatchPayload',
+    (s) => FEED_AD_SUBSTRING_RE.test(s),
+    (data) => (isObj(data) ? stripAdsFromFeedData(data, config) : null)
+  );
 }

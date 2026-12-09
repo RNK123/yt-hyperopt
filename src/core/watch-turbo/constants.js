@@ -24,6 +24,44 @@ export const BROWSE_STATIC_MAP = new Map([
 // FEdownloads / FEsmart_downloads are served 100% locally via xIx.shouldPreferLocalResponse (mainapp_app.js)
 export const LOCAL_ONLY_BROWSE_IDS = new Set(['FEdownloads', 'FEsmart_downloads']);
 export const SEARCH_FORM_SELECTOR = 'yt-searchbox form, ytd-searchbox form, form[action="/results"]';
+export const WT_VIDEO_CARD_SELECTOR =
+  'yt-lockup-view-model, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer';
+export const WT_CARD_ACTION_BLOCK_SELECTOR =
+  'button, yt-icon-button, ytd-menu-renderer, ytd-thumbnail-overlay-toggle-button-renderer, [role="button"]';
+export const WT_EXPLICIT_HOME_TTL_MS = 150_000;
+export const WT_EXPLICIT_SUBS_TTL_MS = 75_000;
+
+export function wtIsAsciiHostByte(b) {
+  return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b === 45 || b === 46;
+}
+
+export function wtFindSameOriginPathStart(rawHref, origin) {
+  const c0 = rawHref.charCodeAt(0);
+  if (c0 === 47 && rawHref.charCodeAt(1) !== 47) return 0;
+  if (origin && rawHref.startsWith(origin)) {
+    const after = rawHref.charCodeAt(origin.length);
+    return after === 47 || after === 63 || after === 35 || Number.isNaN(after) ? origin.length : -1;
+  }
+  if (!origin && (c0 === 104 || c0 === 72)) {
+    const sep = rawHref.indexOf('://');
+    if (sep === -1) return -1;
+    const s = rawHref.indexOf('/', sep + 3);
+    return s === -1 ? rawHref.length : s;
+  }
+  return -1;
+}
+
+export function wtIsWatchOrLivePath(win) {
+  const p = win.location?.pathname || '';
+  return p === '/watch' || p.startsWith('/live/');
+}
+
+export function wtIsHomeOrSubsPath(browseKey, pathname) {
+  return (
+    (browseKey === 'FEwhat_to_watch' && (pathname === '/' || pathname === '')) ||
+    (browseKey === 'FEsubscriptions' && pathname === '/feed/subscriptions')
+  );
+}
 
 export function parseOriginUrl(rawHref, origin) {
   if (!isStr(rawHref) || !rawHref) return null;

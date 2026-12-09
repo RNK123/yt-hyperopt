@@ -1,5 +1,9 @@
-import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, isDocumentFullscreen, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
+import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, bumpDeadline, isDocumentFullscreen, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
 import { registerWatchUiPatches } from './polymer-optimizer/watch-ui.js';
+
+function poUnwrapEl(n) {
+  return n && n.nodeType === 3 ? n.parentElement : n;
+}
 
 const RIPPLE_METHODS = [
   'uiDownAction',
@@ -62,10 +66,7 @@ export function installPolymerOptimizer(ctx) {
   let fsTransitionUntil = 0;
   let shortsNavGen = 0;
 
-  const markFsTransition = (ms) => {
-    const until = Date.now() + ms;
-    if (until > fsTransitionUntil) fsTransitionUntil = until;
-  };
+  const markFsTransition = (ms) => { fsTransitionUntil = bumpDeadline(fsTransitionUntil, ms); };
   attachFullscreenListeners(doc, config, markFsTransition, markFsTransition);
 
   function toggleShortsFullscreen(shortsEl, rawTarget) {
@@ -81,21 +82,15 @@ export function installPolymerOptimizer(ctx) {
       return true;
     }
     try {
-      if (isDocumentFullscreen(doc)) {
-        const exitFn = doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen;
-        if (isFn(exitFn)) {
-          const p = exitFn.call(doc);
-          if (p && isFn(p.catch)) p.catch(() => {});
-          return true;
-        }
-      } else {
-        const fsTarget = doc.documentElement || shortsEl;
-        const reqFn = fsTarget?.requestFullscreen || fsTarget?.webkitRequestFullscreen || fsTarget?.mozRequestFullScreen;
-        if (isFn(reqFn)) {
-          const p = reqFn.call(fsTarget);
-          if (p && isFn(p.catch)) p.catch(() => {});
-          return true;
-        }
+      const isFs = isDocumentFullscreen(doc);
+      const fsTarget = isFs ? doc : (doc.documentElement || shortsEl);
+      const fn = isFs
+        ? (doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen)
+        : (fsTarget?.requestFullscreen || fsTarget?.webkitRequestFullscreen || fsTarget?.mozRequestFullScreen);
+      if (isFn(fn)) {
+        const p = fn.call(fsTarget);
+        if (p && isFn(p.catch)) p.catch(() => {});
+        return true;
       }
     } catch {
       // Ignore fullscreen request errors outside valid user activation
@@ -109,7 +104,7 @@ export function installPolymerOptimizer(ctx) {
     (ev) => {
       if (!config.enabled || !ev || ev.defaultPrevented) return;
       if (ev.button !== 0 || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
-      const rawTarget = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
+      const rawTarget = poUnwrapEl(ev.target);
       if (!rawTarget || !isFn(rawTarget.closest)) return;
       const shortsEl = rawTarget.closest('ytd-shorts');
       if (!shortsEl) return;
@@ -360,7 +355,7 @@ export function installPolymerOptimizer(ctx) {
   }
 
   function hasScrollableAncestor(node, boundary) {
-    let el = node && node.nodeType === 3 ? node.parentElement : node;
+    let el = poUnwrapEl(node);
     if (el && isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper')) {
       return false;
     }
@@ -484,7 +479,7 @@ export function installPolymerOptimizer(ctx) {
         const dx = Number(ev.deltaX) || 0;
         if (dy === 0 || Math.abs(dx) > Math.abs(dy)) return;
 
-        const rawTarget = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
+        const rawTarget = poUnwrapEl(ev.target);
         if (rawTarget && isFn(rawTarget.closest) && rawTarget.closest(SHORTS_WHEEL_EXCLUDE_SELECTOR)) {
           return;
         }

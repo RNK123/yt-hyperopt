@@ -13,11 +13,11 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
 
 ## Architecture & Module Layout
 - `src/core/` (bundled into `dist/*/core.js` via `CORE_FILES` topological IIFE in `scripts/build.mjs`; no `export { }` blocks or circular imports):
-  - `dom-helpers.js` + `dom-helpers/` (`primitives`, `url`, `events`, `player`).
-  - `ytcfg-patcher.js` + `ytcfg-patcher/` (`serialized`, `flags`).
-  - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `auth-context`, `idle-scheduler`, `stream-scanner`, `history-cache`, `split-watch`, `shorts-turbo`, `browse-prefetch`, `prefetch`, `autoplay-prefetch`, `predictive-next`, `predictive-browse`, `optimistic-ui`, `browse-search-handler`, `fetch-handlers`, `interactions`).
-  - `player-shield.js` + `player-shield/` (`constants`, `payload`, `iframe-guard`, `dom-recovery`, `stall-watchdog`, `request-hooks`).
-  - `page-load-accelerator.js` + `page-load-accelerator/` (`menu-heights`, `cold-preload`, `warmups`, `font-defer`).
+  - `dom-helpers.js` + `dom-helpers/` (`primitives`, `events`).
+  - `ytcfg-patcher.js` + `ytcfg-patcher/` (`flags`).
+  - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `auth-context`, `idle-scheduler`, `stream-scanner`, `history-cache`, `split-watch`, `shorts-turbo`, `predictive-browse`, `prefetch`, `predictive-next`, `optimistic-ui`, `browse-search-handler`, `fetch-handlers`, `interactions`).
+  - `player-shield.js` + `player-shield/` (`payload`, `iframe-guard`, `dom-recovery`, `request-hooks`).
+  - `page-load-accelerator.js` + `page-load-accelerator/` (`cold-preload`, `warmups`, `font-defer`).
   - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`).
   - `polymer-optimizer.js` + `polymer-optimizer/` (`watch-ui`).
   - Standalone modules: `sponsorblock.js`, `flashbang-defender.js`, `memory-reclaimer.js`, `telemetry-silencer.js`, `telemetry-collector.js`, `bootstrap.js`, `timer-scheduler.js`, `media-optimizer.js`, `config.js`, `spa-heap-guard.js`, `net-pipeline.js`, `dom-write-dedup.js`, `stats.js`.

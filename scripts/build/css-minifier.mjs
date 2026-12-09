@@ -16,6 +16,12 @@ export function minifyCss(source) {
     lastChar = str[str.length - 1];
   }
 
+  const needsSpace = (inDecl, skipComb) =>
+    out.length > 0 &&
+    !'{};,'.includes(lastChar) &&
+    !(lastChar === ':' && inDecl) &&
+    !(skipComb && !inDecl && parenDepth === 0 && '>+~'.includes(lastChar));
+
   while (i < len) {
     const ch = source[i];
     const inDecl = braceStack.length > 0 && braceStack[braceStack.length - 1] === 'decl';
@@ -34,17 +40,7 @@ export function minifyCss(source) {
     }
 
     if (ch === "'" || ch === '"') {
-      if (
-        pendingSpace &&
-        out.length > 0 &&
-        lastChar !== '{' &&
-        lastChar !== '}' &&
-        lastChar !== ';' &&
-        lastChar !== ',' &&
-        !(lastChar === ':' && inDecl)
-      ) {
-        emit(' ');
-      }
+      if (pendingSpace && needsSpace(inDecl, false)) emit(' ');
       pendingSpace = false;
       const quote = ch;
       const start = i;
@@ -102,17 +98,7 @@ export function minifyCss(source) {
     }
 
     if (pendingSpace) {
-      if (
-        out.length > 0 &&
-        lastChar !== '{' &&
-        lastChar !== '}' &&
-        lastChar !== ';' &&
-        lastChar !== ',' &&
-        !(lastChar === ':' && inDecl) &&
-        !(inSelector && parenDepth === 0 && (lastChar === '>' || lastChar === '+' || lastChar === '~'))
-      ) {
-        emit(' ');
-      }
+      if (needsSpace(inDecl, true)) emit(' ');
       pendingSpace = false;
     }
 

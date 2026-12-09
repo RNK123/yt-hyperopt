@@ -37,6 +37,12 @@ let jsCount = 0;
 let jsonCount = 0;
 const CMP_OPS = new Set(['==', '===', '!=', '!==']);
 
+function checkImport(spec, full, rel) {
+  if (spec.startsWith('.') && !fs.existsSync(path.resolve(path.dirname(full), spec))) {
+    errors.push(`${rel}: broken relative import "${spec}"`);
+  }
+}
+
 for (const rel of files) {
   const full = path.join(ROOT, rel);
   if (rel.endsWith('.json')) {
@@ -74,17 +80,11 @@ for (const rel of files) {
     if (t.type === 'ident' && (t.value === 'import' || t.value === 'export') && (t.nlBefore || atStmtStart)) {
       let j = i + 1;
       if (t.value === 'import' && tokens[j]?.type === 'str') {
-        const spec = tokens[j].value.slice(1, -1);
-        if (spec.startsWith('.') && !fs.existsSync(path.resolve(path.dirname(full), spec))) {
-          errors.push(`${rel}: broken relative import "${spec}"`);
-        }
+        checkImport(tokens[j].value.slice(1, -1), full, rel);
       } else {
         while (j < tokens.length && !(tokens[j].type === 'punct' && tokens[j].value === ';') && !tokens[j].nlBefore) {
           if (tokens[j].type === 'ident' && tokens[j].value === 'from' && tokens[j + 1]?.type === 'str') {
-            const spec = tokens[j + 1].value.slice(1, -1);
-            if (spec.startsWith('.') && !fs.existsSync(path.resolve(path.dirname(full), spec))) {
-              errors.push(`${rel}: broken relative import "${spec}"`);
-            }
+            checkImport(tokens[j + 1].value.slice(1, -1), full, rel);
             break;
           }
           j++;

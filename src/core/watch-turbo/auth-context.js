@@ -23,20 +23,16 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
 
   let sharedDecoder = null;
   let sharedEncoder = null;
-  const makeLazyCodec = (name, getCached, setCached) => () => {
-    const cached = getCached();
-    if (cached) return cached;
-    const Ctor = win[name] || globalThis[name];
+  const getTextDecoder = () => {
+    if (sharedDecoder) return sharedDecoder;
+    const Ctor = win.TextDecoder || globalThis.TextDecoder;
     if (!isFn(Ctor)) return null;
     try {
-      const inst = new Ctor();
-      setCached(inst);
-      return inst;
+      return (sharedDecoder = new Ctor());
     } catch {
       return null;
     }
   };
-  const getTextDecoder = makeLazyCodec('TextDecoder', () => sharedDecoder, (v) => { sharedDecoder = v; });
   const getTextEncoder = () => {
     if (sharedEncoder) return sharedEncoder;
     const Ctor = win.TextEncoder || globalThis.TextEncoder;
@@ -89,40 +85,29 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
 
   function buildAuthHeaders() {
     const out = { ...(captured.headers || {}), 'content-type': 'application/json' };
-    if (!out['x-youtube-client-name']) {
-      const cn = getYtcfgValue(win, 'INNERTUBE_CONTEXT_CLIENT_NAME');
-      if (cn !== undefined && cn !== null) out['x-youtube-client-name'] = String(cn);
-    }
-    if (!out['x-youtube-client-version']) {
-      const cv = getYtcfgValue(win, 'INNERTUBE_CONTEXT_CLIENT_VERSION');
-      if (cv) out['x-youtube-client-version'] = String(cv);
-    }
-    if (!out['x-goog-eom-visitor-id']) {
-      const eomVid = getYtcfgValue(win, 'EOM_VISITOR_DATA');
-      if (eomVid) out['x-goog-eom-visitor-id'] = String(eomVid);
-    }
-    if (out['x-goog-eom-visitor-id']) {
-      delete out['x-goog-visitor-id'];
-    } else if (!out['x-goog-visitor-id']) {
-      const vid = getYtcfgValue(win, 'VISITOR_DATA');
-      if (vid) out['x-goog-visitor-id'] = String(vid);
-    }
+    const setFallback = (hdr, cfgKey, allowZero = false) => {
+      if (out[hdr]) return;
+      const v = getYtcfgValue(win, cfgKey);
+      if (allowZero ? v !== undefined && v !== null : Boolean(v)) out[hdr] = String(v);
+    };
+    setFallback('x-youtube-client-name', 'INNERTUBE_CONTEXT_CLIENT_NAME', true);
+    setFallback('x-youtube-client-version', 'INNERTUBE_CONTEXT_CLIENT_VERSION');
+    setFallback('x-goog-eom-visitor-id', 'EOM_VISITOR_DATA');
+    if (out['x-goog-eom-visitor-id']) delete out['x-goog-visitor-id'];
+    else setFallback('x-goog-visitor-id', 'VISITOR_DATA');
     if (!out['x-youtube-bootstrap-logged-in']) {
       const li = getYtcfgValue(win, 'LOGGED_IN');
       if (li !== undefined) out['x-youtube-bootstrap-logged-in'] = String(Boolean(li));
     }
     if (isLoggedIn()) {
-      if (!out['x-origin']) {
-        out['x-origin'] = win.location?.origin || 'https://www.youtube.com';
-      }
+      if (!out['x-origin']) out['x-origin'] = win.location?.origin || 'https://www.youtube.com';
       if (!out['x-goog-authuser']) {
         const si = getYtcfgValue(win, 'SESSION_INDEX');
-        const siStr = si !== undefined && si !== null ? String(si).trim() : '';
-        out['x-goog-authuser'] = siStr || '0';
+        out['x-goog-authuser'] = (si != null ? String(si).trim() : '') || '0';
       }
       if (!out['x-goog-pageid']) {
         const pid = getYtcfgValue(win, 'DELEGATED_SESSION_ID');
-        const pidStr = pid !== undefined && pid !== null ? String(pid).trim() : '';
+        const pidStr = pid != null ? String(pid).trim() : '';
         if (pidStr) out['x-goog-pageid'] = pidStr;
       }
     }

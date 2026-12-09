@@ -1,7 +1,5 @@
 import { clearTimer, isFn, isStr } from '../dom-helpers.js';
-
-const OPT_UI_CARD_SELECTOR =
-  'yt-lockup-view-model, ytd-compact-video-renderer, ytd-video-renderer, ytd-rich-item-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer';
+import { WT_VIDEO_CARD_SELECTOR } from './constants.js';
 const OPT_UI_TITLE_SELECTORS =
   'a#video-title, a#video-title-link, span#video-title, h3 a[href*="/watch?v="], h3, a[title]';
 const OPT_UI_CHANNEL_SELECTORS =
@@ -19,7 +17,7 @@ function optUiCleanText(raw) {
 
 function optUiExtractCardMeta(anchor, videoId) {
   if (!anchor || !videoId) return null;
-  const card = isFn(anchor.closest) ? anchor.closest(OPT_UI_CARD_SELECTOR) : null;
+  const card = isFn(anchor.closest) ? anchor.closest(WT_VIDEO_CARD_SELECTOR) : null;
   const root = card || anchor;
 
   let title = '';
@@ -117,27 +115,24 @@ export function createOptimisticWatchUi(ctx) {
     const meta = captured;
     captured = null;
 
-    let titleSpan = doc.getElementById?.('ytho-opt-title');
-    if (!titleSpan) {
-      titleSpan = doc.createElement('span');
-      titleSpan.id = 'ytho-opt-title';
-      titleSpan.setAttribute?.('aria-hidden', 'true');
-      h1.appendChild?.(titleSpan);
-    }
-    titleSpan.textContent = meta.title;
+    const ensureOptSpan = (parent, id, text) => {
+      let span = doc.getElementById?.(id);
+      if (!span) {
+        span = doc.createElement('span');
+        span.id = id;
+        span.setAttribute?.('aria-hidden', 'true');
+        parent.appendChild?.(span);
+      }
+      span.textContent = text;
+    };
+
+    ensureOptSpan(h1, 'ytho-opt-title', meta.title);
 
     let hasChannel = false;
     if (meta.channel) {
       const chBox = doc.querySelector('ytd-watch-metadata ytd-video-owner-renderer #channel-name #text-container');
       if (chBox) {
-        let chSpan = doc.getElementById?.('ytho-opt-channel');
-        if (!chSpan) {
-          chSpan = doc.createElement('span');
-          chSpan.id = 'ytho-opt-channel';
-          chSpan.setAttribute?.('aria-hidden', 'true');
-          chBox.appendChild?.(chSpan);
-        }
-        chSpan.textContent = meta.channel;
+        ensureOptSpan(chBox, 'ytho-opt-channel', meta.channel);
         hasChannel = true;
       }
     }

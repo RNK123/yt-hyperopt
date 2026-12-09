@@ -12,6 +12,9 @@ import {
   parseInitJsonBody,
   readRequestBodyJson,
   tapResponseClone,
+  wtCreateAbortController,
+  wtMakeBytesRecord,
+  wtSafeAbort,
 } from './body-utils.js';
 
 const SHORTS_CACHE_MAX_ENTRIES = 6;
@@ -22,17 +25,6 @@ const SHORTS_SEQ_PREFETCH_COUNT = 1;
 const SHORTS_BYTES_STREAMING_DATA = [34, 115, 116, 114, 101, 97, 109, 105, 110, 103, 68, 97, 116, 97, 34]; // "streamingData"
 const SHORTS_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
 const SHORTS_BYTES_LOGIN_REQUIRED = [34, 76, 79, 71, 73, 78, 95, 82, 69, 81, 85, 73, 82, 69, 68, 34]; // "LOGIN_REQUIRED"
-
-function makeShortsBytesRecord(res, bytes, ttlMs, extra = null) {
-  const rec = {
-    bytes,
-    status: res.status,
-    statusText: res.statusText || 'OK',
-    contentType: res.headers?.get?.('Content-Type') || 'application/json',
-    expiresAt: Date.now() + ttlMs,
-  };
-  return extra ? Object.assign(rec, extra) : rec;
-}
 
 export function createShortsTurbo(ctx, rt, com, boost) {
   const { win, doc, config, stats, natives } = ctx;
@@ -105,9 +97,18 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const effectivePlayerParams = cleanPlayerParams || rt.cap.shortsDefaultPlayerParams || null;
 
     let launched = false;
+    const buildShortsRecord = (res, bytes, bodyText, extraMeta) => {
+      const origins = bytes
+        ? extractGooglevideoOriginsFromBytes(bytes, 2)
+        : extractGooglevideoOrigins(bodyText, 2);
+      if (origins.length > 0) com.emitGv(origins);
+      const meta = { googlevideoOrigins: origins, ...extraMeta };
+      return bytes
+        ? wtMakeBytesRecord(res, bytes, SHORTS_CACHE_TTL_MS, meta)
+        : makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, meta);
+    };
     const launchChannel = (url, bodyObj, cacheMap, flightMap, flightEntry, handleBody) => {
-      const AC = win.AbortController || globalThis.AbortController;
-      const abortController = typeof AC === 'function' ? new AC() : null;
+      const abortController = wtCreateAbortController(win);
       flightEntry.abortController = abortController;
       flightEntry.claimed = false;
       rt.actPf += 1;
@@ -127,18 +128,10 @@ export function createShortsTurbo(ctx, rt, com, boost) {
             if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
             return null;
           }
-          if (isFn(res.arrayBuffer)) {
-            return res.arrayBuffer().then((buf) => {
-              if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return null;
-              const bytes = buf ? new Uint8Array(buf) : null;
-              const rec = handleBody(res, bytes, null);
-              if (rec) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
-              return rec;
-            });
-          }
-          return res.text().then((bodyText) => {
+          const isBin = isFn(res.arrayBuffer);
+          return (isBin ? res.arrayBuffer() : res.text()).then((raw) => {
             if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return null;
-            const rec = handleBody(res, null, bodyText);
+            const rec = handleBody(res, isBin ? (raw ? new Uint8Array(raw) : null) : null, isBin ? null : raw);
             if (rec) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
             return rec;
           });
@@ -155,22 +148,19 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     };
 
     // Channel 1: reel/reel_item_watch
-    const cachedMeta = getFreshCache(rt.shC, videoId);
-    const metaCacheHit = Boolean(
-      cachedMeta &&
-        (!cachedMeta.disablePlayerResponse || disablePlayerResponse) &&
-        (cachedMeta.params || null) === cleanParams &&
-        (disablePlayerResponse || (cachedMeta.playerParams || null) === effectivePlayerParams)
-    );
-    const flightMeta = rt.shF.get(videoId);
-    const metaFlightHit = Boolean(
-      flightMeta &&
-        (!flightMeta.disablePlayerResponse || disablePlayerResponse) &&
-        (flightMeta.params || null) === cleanParams &&
-        (disablePlayerResponse || (flightMeta.playerParams || null) === effectivePlayerParams)
-    );
+    const matchesReelMeta = (entry) =>
+      Boolean(
+        entry &&
+          (!entry.disablePlayerResponse || disablePlayerResponse) &&
+          (entry.params || null) === cleanParams &&
+          (disablePlayerResponse || (entry.playerParams || null) === effectivePlayerParams)
+      );
 
-    if (!(lowPriority && rt.shSeenMeta.has(videoId)) && !metaCacheHit && !metaFlightHit) {
+    if (
+      !(lowPriority && rt.shSeenMeta.has(videoId)) &&
+      !matchesReelMeta(getFreshCache(rt.shC, videoId)) &&
+      !matchesReelMeta(rt.shF.get(videoId))
+    ) {
       const reelUrl = rt.cap.reelItemWatchUrl || rt.apiUrl('reel/reel_item_watch');
       if (reelUrl) {
         const payload = {
@@ -186,20 +176,12 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           rt.shF,
           { promise: null, disablePlayerResponse, params: cleanParams, playerParams: effectivePlayerParams },
           (res, bytes, bodyText) => {
-            const origins = bytes
-              ? extractGooglevideoOriginsFromBytes(bytes, 2)
-              : extractGooglevideoOrigins(bodyText, 2);
-            if (origins.length > 0) com.emitGv(origins);
             stats.getWatchPrefetched += 1;
-            const meta = {
-              googlevideoOrigins: origins,
+            return buildShortsRecord(res, bytes, bodyText, {
               disablePlayerResponse,
               params: cleanParams,
               playerParams: effectivePlayerParams,
-            };
-            return bytes
-              ? makeShortsBytesRecord(res, bytes, SHORTS_CACHE_TTL_MS, meta)
-              : makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, meta);
+            });
           }
         );
       }
@@ -259,14 +241,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
             ) {
               return null;
             }
-            const origins = bytes
-              ? extractGooglevideoOriginsFromBytes(bytes, 2)
-              : extractGooglevideoOrigins(bodyText, 2);
-            if (origins.length > 0) com.emitGv(origins);
-            const meta = { googlevideoOrigins: origins, playerParams: effectivePlayerParams };
-            return bytes
-              ? makeShortsBytesRecord(res, bytes, SHORTS_CACHE_TTL_MS, meta)
-              : makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, meta);
+            return buildShortsRecord(res, bytes, bodyText, { playerParams: effectivePlayerParams });
           }
         );
       }
@@ -747,7 +722,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     for (const map of [rt.shF, rt.shPF]) {
       for (const [k, entry] of map.entries()) {
         if (!entry || entry.claimed) continue;
-        try { entry.abortController?.abort?.(); } catch {}
+        wtSafeAbort(entry.abortController);
         map.delete(k);
       }
     }

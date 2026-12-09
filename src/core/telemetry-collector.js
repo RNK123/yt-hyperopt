@@ -1,4 +1,4 @@
-import { isFn, isStr, monoNow } from './dom-helpers.js';
+import { dispatchJsonEvent, isFn, isStr, monoNow } from './dom-helpers.js';
 
 const TELEMETRY_FLUSH_INTERVAL_MS = 60_000;
 const TELEMETRY_DOM_SAMPLE_INTERVAL_MS = 180_000;
@@ -6,13 +6,7 @@ const TELEMETRY_MAX_PENDING_SAMPLES = 30;
 const TELEMETRY_MAX_PENDING_EVENTS = 20;
 const TELEMETRY_MAX_NAV_MS = 30_000;
 const TELEMETRY_MAX_COLD_LOAD_MS = 60_000;
-const NON_DELTA_STAT_KEYS = new Set([
-  'startedAt',
-  'bucketedIntervalsActive',
-  'currentlyOffloadedImages',
-  'fbEnabled',
-  'fbBrightnessPct',
-]);
+const NON_DELTA_STAT_KEYS = new Set(['startedAt', 'bucketedIntervalsActive', 'currentlyOffloadedImages', 'fbEnabled', 'fbBrightnessPct']);
 
 function telemetryClassifyPath(pathname) {
   if (!isStr(pathname)) return 'other';
@@ -32,19 +26,8 @@ function telemetryPushBounded(arr, value, maxLen) {
 
 export function installTelemetryCollector(ctx) {
   const { win, doc, stats, natives } = ctx;
-  const noop = {
-    recordEvent() {},
-    flush() {
-      return false;
-    },
-    getSessionMetrics() {
-      return null;
-    },
-    destroy() {},
-  };
-
   if (!win || !doc || win !== win.top) {
-    return noop;
+    return { recordEvent() {}, flush: () => false, getSessionMetrics: () => null, destroy() {} };
   }
 
   let sessionSent = false;
@@ -108,6 +91,13 @@ export function installTelemetryCollector(ctx) {
     });
   }
 
+  function tcRecordTiming(bucket, summaryKey, val, maxMs) {
+    if (val >= 0 && val <= maxMs) {
+      telemetryPushBounded(bucket, val, TELEMETRY_MAX_PENDING_SAMPLES);
+      sessionSummary[summaryKey] = Math.round(val);
+    }
+  }
+
   function onNavigateStart() {
     activeNavStartMs = monoNow(win);
     activeNavInvalidated = Boolean(doc.hidden);
@@ -120,21 +110,13 @@ export function installTelemetryCollector(ctx) {
     if (activeNavStartMs === null) {
       if (!coldLoadFinishCaptured && !coldLoadInvalidated) {
         coldLoadFinishCaptured = true;
-        const nowMs = monoNow(win);
-        if (nowMs >= 0 && nowMs <= TELEMETRY_MAX_COLD_LOAD_MS) {
-          telemetryPushBounded(pendingTimings.coldLoadToFinishMs, nowMs, TELEMETRY_MAX_PENDING_SAMPLES);
-          sessionSummary.coldLoadToFinishMs = Math.round(nowMs);
-        }
+        tcRecordTiming(pendingTimings.coldLoadToFinishMs, 'coldLoadToFinishMs', monoNow(win), TELEMETRY_MAX_COLD_LOAD_MS);
       }
       return;
     }
     if (activeNavInvalidated || activeNavFinishRecorded) return;
     activeNavFinishRecorded = true;
-    const elapsed = monoNow(win) - activeNavStartMs;
-    if (elapsed >= 0 && elapsed <= TELEMETRY_MAX_NAV_MS) {
-      telemetryPushBounded(pendingTimings.spaNavToFinishMs, elapsed, TELEMETRY_MAX_PENDING_SAMPLES);
-      sessionSummary.lastSpaNavFinishMs = Math.round(elapsed);
-    }
+    tcRecordTiming(pendingTimings.spaNavToFinishMs, 'lastSpaNavFinishMs', monoNow(win) - activeNavStartMs, TELEMETRY_MAX_NAV_MS);
   }
 
   function onMediaPlaying(ev) {
@@ -155,24 +137,14 @@ export function installTelemetryCollector(ctx) {
       }
       if (kind !== 'watch' && kind !== 'shorts') return;
       activeNavPlayRecorded = true;
-      const elapsed = nowMs - activeNavStartMs;
-      if (elapsed >= 0 && elapsed <= TELEMETRY_MAX_NAV_MS) {
-        const bucket =
-          kind === 'shorts'
-            ? pendingTimings.spaNavToShortsPlayingMs
-            : pendingTimings.spaNavToWatchPlayingMs;
-        telemetryPushBounded(bucket, elapsed, TELEMETRY_MAX_PENDING_SAMPLES);
-        sessionSummary.lastSpaNavPlayingMs = Math.round(elapsed);
-      }
+      const bucket = kind === 'shorts' ? pendingTimings.spaNavToShortsPlayingMs : pendingTimings.spaNavToWatchPlayingMs;
+      tcRecordTiming(bucket, 'lastSpaNavPlayingMs', nowMs - activeNavStartMs, TELEMETRY_MAX_NAV_MS);
       return;
     }
 
     if (!coldLoadCaptured && !coldLoadInvalidated && (kind === 'watch' || kind === 'shorts')) {
       coldLoadCaptured = true;
-      if (nowMs >= 0 && nowMs <= TELEMETRY_MAX_COLD_LOAD_MS) {
-        telemetryPushBounded(pendingTimings.coldLoadToPlayingMs, nowMs, TELEMETRY_MAX_PENDING_SAMPLES);
-        sessionSummary.coldLoadToPlayingMs = Math.round(nowMs);
-      }
+      tcRecordTiming(pendingTimings.coldLoadToPlayingMs, 'coldLoadToPlayingMs', nowMs, TELEMETRY_MAX_COLD_LOAD_MS);
     }
   }
 
@@ -275,22 +247,9 @@ export function installTelemetryCollector(ctx) {
   function flushNow() {
     if (destroyed) return false;
     const batch = buildAndDrainBatch();
-    if (!batch) return false;
-
-    try {
-      if (isFn(win.CustomEvent) && isFn(win.dispatchEvent)) {
-        win.dispatchEvent(
-          new win.CustomEvent('yt-hyperopt:telemetry-flush', {
-            detail: JSON.stringify(batch),
-          })
-        );
-        sessionSummary.flushesSent += 1;
-        return true;
-      }
-    } catch {
-      // Ignore dispatch failures in restricted sandboxes
-    }
-    return false;
+    if (!batch || !dispatchJsonEvent(win, 'yt-hyperopt:telemetry-flush', batch)) return false;
+    sessionSummary.flushesSent += 1;
+    return true;
   }
 
   function scheduleIdleDomSample() {
@@ -345,26 +304,19 @@ export function installTelemetryCollector(ctx) {
     flushNow();
   }
 
-  function isExtensionErrorSource(filename, stack, msg) {
-    const hay = `${filename || ''}\n${stack || ''}\n${msg || ''}`;
-    return /(?:chrome-extension:\/\/|moz-extension:\/\/|yt-hyperopt|\[YT-HyperOpt)/i.test(hay);
+  function reportExtensionError(code, filename, stack, msg) {
+    if (!/(?:chrome-extension:\/\/|moz-extension:\/\/|yt-hyperopt|\[YT-HyperOpt)/i.test(`${filename}\n${stack}\n${msg}`)) return;
+    recordEvent('runtime', code, msg || filename);
   }
 
   function onRuntimeError(ev) {
     const err = ev?.error;
-    const msg = String(ev?.message || err?.message || err || '');
-    const filename = String(ev?.filename || '');
-    const stack = String(err?.stack || '');
-    if (!isExtensionErrorSource(filename, stack, msg)) return;
-    recordEvent('runtime', 'error', msg || filename);
+    reportExtensionError('error', String(ev?.filename || ''), String(err?.stack || ''), String(ev?.message || err?.message || err || ''));
   }
 
   function onUnhandledRejection(ev) {
     const reason = ev?.reason;
-    const msg = String(reason?.message || reason || '');
-    const stack = String(reason?.stack || '');
-    if (!isExtensionErrorSource('', stack, msg)) return;
-    recordEvent('runtime', 'unhandledrejection', msg);
+    reportExtensionError('unhandledrejection', '', String(reason?.stack || ''), String(reason?.message || reason || ''));
   }
 
   const listeners = [
@@ -418,10 +370,7 @@ export function installTelemetryCollector(ctx) {
       const e = entries[i];
       if (e?.name === 'first-contentful-paint' && Number.isFinite(e.startTime) && e.startTime >= 0) {
         coldLoadFcpCaptured = true;
-        if (e.startTime <= TELEMETRY_MAX_COLD_LOAD_MS) {
-          telemetryPushBounded(pendingTimings.coldLoadFcpMs, e.startTime, TELEMETRY_MAX_PENDING_SAMPLES);
-          sessionSummary.coldLoadFcpMs = Math.round(e.startTime);
-        }
+        tcRecordTiming(pendingTimings.coldLoadFcpMs, 'coldLoadFcpMs', e.startTime, TELEMETRY_MAX_COLD_LOAD_MS);
         try { obs.disconnect(); } catch {}
         paintObserver = null;
         break;
@@ -436,34 +385,19 @@ export function installTelemetryCollector(ctx) {
   function destroy() {
     if (destroyed) return;
     destroyed = true;
-    if (flushTimerId !== null && isFn(natives?.clearInterval)) {
-      natives.clearInterval(flushTimerId);
-      flushTimerId = null;
+    if (flushTimerId !== null && isFn(natives?.clearInterval)) natives.clearInterval(flushTimerId);
+    flushTimerId = null;
+    if (isFn(natives?.cancelIdleCallback)) {
+      if (pendingIdleFlushId !== null) natives.cancelIdleCallback(pendingIdleFlushId);
+      if (domSampleIdleId !== null) natives.cancelIdleCallback(domSampleIdleId);
     }
-    if (pendingIdleFlushId !== null && isFn(natives?.cancelIdleCallback)) {
-      natives.cancelIdleCallback(pendingIdleFlushId);
-      pendingIdleFlushId = null;
+    pendingIdleFlushId = null;
+    domSampleIdleId = null;
+    for (const obs of [longTaskObserver, paintObserver]) {
+      try { obs?.disconnect(); } catch {}
     }
-    if (domSampleIdleId !== null && isFn(natives?.cancelIdleCallback)) {
-      natives.cancelIdleCallback(domSampleIdleId);
-      domSampleIdleId = null;
-    }
-    if (longTaskObserver) {
-      try {
-        longTaskObserver.disconnect();
-      } catch {
-        // Ignore disconnect error
-      }
-      longTaskObserver = null;
-    }
-    if (paintObserver) {
-      try {
-        paintObserver.disconnect();
-      } catch {
-        // Ignore disconnect error
-      }
-      paintObserver = null;
-    }
+    longTaskObserver = null;
+    paintObserver = null;
     for (const [target, ev, fn, opts] of listeners) {
       try { target.removeEventListener?.(ev, fn, opts?.capture ? { capture: true } : undefined); } catch {}
     }

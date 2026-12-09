@@ -1,4 +1,4 @@
-import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, whenDocRootReady } from './dom-helpers.js';
+import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, bumpDeadline, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, whenDocRootReady } from './dom-helpers.js';
 
 export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -37,15 +37,22 @@ function getImgElements(root) {
   return [];
 }
 
+function mrDeleteChildRange(doc, kids, startIdx, endIdx) {
+  if (isFn(doc.createRange) && kids[startIdx] && kids[endIdx - 1]) {
+    try {
+      const range = doc.createRange();
+      range.setStartBefore(kids[startIdx]);
+      range.setEndAfter(kids[endIdx - 1]);
+      range.deleteContents();
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
 const STYLE_KEYS = new Set([
-  'enabled',
-  'cssContainment',
-  'instantWatchPaint',
-  'disableHeavyTransitions',
-  'disableRipples',
-  'reduceBlurFilters',
-  'disableAmbientMode',
-  'cleanMenus',
+  'enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions',
+  'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus',
 ]);
 const CSS_ATTR_FLAGS = [
   ['data-ytho-enabled', 'enabled'],
@@ -81,9 +88,14 @@ export function installMemoryReclaimer(ctx) {
   let lastScrollScanHeight = 0;
   const SCROLL_SCAN_COOLDOWN_MS = 20_000;
   let seekPauseUntil = 0;
-  let cachedChatItems = null;
-  let cachedChatScroller = null;
+  const chatEls = { items: null, scroller: null };
   let previewHostObserver = null;
+
+  function resetScrollScanState() {
+    lastScrollScanAt = 0;
+    lastScrollScanPage = null;
+    lastScrollScanHeight = 0;
+  }
   let observedPreviewHost = null;
   let previewEndTimer = null;
   const initialHref = win.location?.href || '';
@@ -167,9 +179,7 @@ export function installMemoryReclaimer(ctx) {
       io = null;
     }
     observedImages = new WeakSet();
-    lastScrollScanAt = 0;
-    lastScrollScanPage = null;
-    lastScrollScanHeight = 0;
+    resetScrollScanState();
     if (!config.enabled || !config.offloadOffscreenImages) {
       restoreAllOffloaded();
       return;
@@ -221,51 +231,34 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
-  function getLiveChatItems() {
-    if (!cachedChatItems || !cachedChatItems.isConnected) {
-      cachedChatItems = doc.querySelector?.('yt-live-chat-item-list-renderer #items') || null;
+  function getLiveChatEl(key, sel) {
+    if (!chatEls[key] || !chatEls[key].isConnected) {
+      chatEls[key] = doc.querySelector?.(sel) || null;
     }
-    return cachedChatItems;
-  }
-
-  function getLiveChatScroller() {
-    if (!cachedChatScroller || !cachedChatScroller.isConnected) {
-      cachedChatScroller = doc.querySelector?.('yt-live-chat-item-list-renderer #item-scroller') || null;
-    }
-    return cachedChatScroller;
+    return chatEls[key];
   }
 
   function pruneLiveChat() {
     if (!config.enabled || !config.pruneLiveChat) return;
     if (Date.now() < seekPauseUntil) return;
-    const itemsContainer = getLiveChatItems();
+    const itemsContainer = getLiveChatEl('items', 'yt-live-chat-item-list-renderer #items');
     if (!itemsContainer || !itemsContainer.children) return;
 
     const max = config.maxLiveChatMessages;
     if (itemsContainer.children.length <= max) return;
 
-    const scroller = getLiveChatScroller();
+    const scroller = getLiveChatEl('scroller', 'yt-live-chat-item-list-renderer #item-scroller');
     if (scroller && scroller.scrollHeight > 0) {
-      const distFromBottom =
-        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-      if (distFromBottom > 120) {
+      if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight > 120) {
         return; // User is scrolled up reading history
       }
     }
 
     const excessCount = itemsContainer.children.length - max;
     if (excessCount <= 0) return;
-    if (isFn(doc.createRange) && itemsContainer.children[excessCount - 1]) {
-      try {
-        const range = doc.createRange();
-        range.setStartBefore(itemsContainer.children[0]);
-        range.setEndAfter(itemsContainer.children[excessCount - 1]);
-        range.deleteContents();
-        stats.liveChatPruned += excessCount;
-        return;
-      } catch {
-        // Fall back to iterative removal in mock DOMs
-      }
+    if (mrDeleteChildRange(doc, itemsContainer.children, 0, excessCount)) {
+      stats.liveChatPruned += excessCount;
+      return;
     }
     while (itemsContainer.children.length > max) {
       const first = itemsContainer.firstElementChild || itemsContainer.children[0];
@@ -307,8 +300,8 @@ export function installMemoryReclaimer(ctx) {
   function detachStaleChatObserver() {
     if (domObserver && (!observedChatItems || observedChatItems.isConnected === false)) {
       clearChatObserver();
-      cachedChatItems = null;
-      cachedChatScroller = null;
+      chatEls.items = null;
+      chatEls.scroller = null;
       return true;
     }
     return false;
@@ -319,7 +312,7 @@ export function installMemoryReclaimer(ctx) {
     detachStaleChatObserver();
     if (domObserver || !isFn(win.MutationObserver)) return;
     if (!isLiveChatFrame()) return;
-    const chatItems = getLiveChatItems();
+    const chatItems = getLiveChatEl('items', 'yt-live-chat-item-list-renderer #items');
     if (!chatItems) {
       if (attempt < 8 && chatRetryTimer === null) {
         chatRetryTimer = natives.setTimeout.call(win, () => {
@@ -486,19 +479,8 @@ export function installMemoryReclaimer(ctx) {
     if (offloadedRemoved > 0) {
       stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - offloadedRemoved);
     }
-    if (isFn(doc.createRange) && kids[keepCount] && kids[endIdx - 1]) {
-      try {
-        const range = doc.createRange();
-        range.setStartBefore(kids[keepCount]);
-        range.setEndAfter(kids[endIdx - 1]);
-        range.deleteContents();
-        return removeCount;
-      } catch {
-        // Fall through to iterative removal
-      }
-    }
-    for (let k = endIdx - 1; k >= keepCount; k--) {
-      kids[k]?.remove?.();
+    if (!mrDeleteChildRange(doc, kids, keepCount, endIdx)) {
+      for (let k = endIdx - 1; k >= keepCount; k--) kids[k]?.remove?.();
     }
     return removeCount;
   }
@@ -515,54 +497,45 @@ export function installMemoryReclaimer(ctx) {
     return [];
   }
 
+  function spliceOrPrune(el, keep, min, getFallback, spliceKeep = keep, spliceMin = min) {
+    if (!el || splicePolymerContents(el, spliceKeep, spliceMin) === 0) {
+      const fb = getFallback();
+      if (fb) pruneHiddenContainerChildren(fb, keep, min);
+    }
+  }
+
   function pruneHiddenPageDom(page) {
     if (!page || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
     const tag = page.tagName;
     if (tag === 'YTD-BROWSE' || tag === 'YTD-CHANNEL-PAGE') {
       const grids = queryAllOrOne(page, 'ytd-rich-grid-renderer');
       for (let i = 0; i < grids.length; i++) {
-        const gridEl = grids[i];
-        const isRowBased = Boolean(Array.isArray(gridEl.data?.contents) && gridEl.data.contents[0]?.richGridRow);
-        const spliced = isRowBased
-          ? splicePolymerContents(gridEl, 6, 8)
-          : splicePolymerContents(gridEl, 12, 16);
-        if (spliced === 0) {
-          const contentsEl = gridEl.querySelector?.('#contents');
-          if (contentsEl) pruneHiddenContainerChildren(contentsEl, 12, 16);
-        }
+        const g = grids[i];
+        const isRow = Boolean(Array.isArray(g.data?.contents) && g.data.contents[0]?.richGridRow);
+        spliceOrPrune(g, 12, 16, () => g.querySelector?.('#contents'), isRow ? 6 : 12, isRow ? 8 : 16);
       }
       if (grids.length === 0 || tag === 'YTD-CHANNEL-PAGE') {
-        const secLists = queryAllOrOne(page, 'ytd-section-list-renderer');
-        for (let i = 0; i < secLists.length; i++) splicePolymerContents(secLists[i], 12, 16);
-        const itemSecs = queryAllOrOne(page, 'ytd-item-section-renderer');
-        for (let i = 0; i < itemSecs.length; i++) splicePolymerContents(itemSecs[i], 12, 16);
+        for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 12, 16);
+        for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) splicePolymerContents(el, 12, 16);
       }
       return;
     }
     if (tag === 'YTD-SEARCH') {
-      const secLists = queryAllOrOne(page, 'ytd-section-list-renderer');
-      for (let i = 0; i < secLists.length; i++) splicePolymerContents(secLists[i], 12, 16);
-      const itemSecs = queryAllOrOne(page, 'ytd-item-section-renderer');
-      for (let i = 0; i < itemSecs.length; i++) {
-        if (splicePolymerContents(itemSecs[i], 12, 16) === 0) {
-          const contentsEl = itemSecs[i].querySelector?.('#contents');
-          if (contentsEl) pruneHiddenContainerChildren(contentsEl, 12, 16);
-        }
+      for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 12, 16);
+      for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) {
+        spliceOrPrune(el, 12, 16, () => el.querySelector?.('#contents'));
       }
       return;
     }
     if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') {
-      const commentsSection = page.querySelector?.('ytd-comments ytd-item-section-renderer');
-      if (!commentsSection || splicePolymerContents(commentsSection, 10, 16) === 0) {
-        const commentsList = page.querySelector?.('ytd-comments #contents');
-        if (commentsList) pruneHiddenContainerChildren(commentsList, 10, 16);
-      }
+      spliceOrPrune(
+        page.querySelector?.('ytd-comments ytd-item-section-renderer'),
+        10, 16,
+        () => page.querySelector?.('ytd-comments #contents')
+      );
       const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
-      const secItemSection = secResults?.querySelector?.('ytd-item-section-renderer');
-      if (!secItemSection || splicePolymerContents(secItemSection, 12, 18) === 0) {
-        const secItems = secItemSection?.querySelector?.('#contents') || secResults?.querySelector?.('#items');
-        if (secItems) pruneHiddenContainerChildren(secItems, 12, 18);
-      }
+      const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
+      spliceOrPrune(secItem, 12, 18, () => secItem?.querySelector?.('#contents') || secResults?.querySelector?.('#items'));
     }
   }
 
@@ -602,10 +575,7 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
-  const pauseReclaim = (ms) => {
-    const until = Date.now() + ms;
-    if (until > seekPauseUntil) seekPauseUntil = until;
-  };
+  const pauseReclaim = (ms) => { seekPauseUntil = bumpDeadline(seekPauseUntil, ms); };
   onSharedEvent(doc, 'seeking', () => { pauseReclaim(1500); }, { passive: true, capture: true });
   onSharedEvent(doc, 'seeked', () => { seekPauseUntil = 0; }, { passive: true, capture: true });
   onSharedEvent(win, 'yt-navigate-start', () => {
@@ -725,9 +695,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function onNavigate() {
-    lastScrollScanAt = 0;
-    lastScrollScanPage = null;
-    lastScrollScanHeight = 0;
+    resetScrollScanState();
     releaseStaleInitialGlobals();
     purgeNow();
   }

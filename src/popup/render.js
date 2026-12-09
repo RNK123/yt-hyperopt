@@ -36,22 +36,7 @@ function isConfigShallowEqual(a, b) {
     const va = a[k];
     const vb = b[k];
     if (k === 'sponsorBlockCategories') {
-      if (Array.isArray(va) && Array.isArray(vb) && va.length === vb.length) {
-        let same = true;
-        for (let j = 0; j < va.length; j += 1) {
-          if (va[j] !== vb[j]) {
-            same = false;
-            break;
-          }
-        }
-        if (same) continue;
-      }
-      const normA = normalizeCategories(va);
-      const normB = normalizeCategories(vb);
-      if (normA.length !== normB.length) return false;
-      for (let j = 0; j < normA.length; j += 1) {
-        if (normA[j] !== normB[j]) return false;
-      }
+      if (normalizeCategories(va).join(',') !== normalizeCategories(vb).join(',')) return false;
       continue;
     }
     if (k === 'autoDiscardMinutes') {

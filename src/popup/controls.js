@@ -68,11 +68,19 @@ if (toggleEnabled) {
   checkboxes.set('enabled', toggleEnabled);
 }
 
-function createEl(tag, className, text) {
+function createEl(tag, className, text, attrs) {
   const el = document.createElement(tag);
   if (className) el.className = className;
-  if (text !== undefined) el.textContent = text;
+  if (text !== undefined && text !== null) el.textContent = text;
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) setAttr(el, k, v);
+  }
   return el;
+}
+
+function appendChildren(parent, ...children) {
+  for (const child of children) parent.appendChild(child);
+  return parent;
 }
 
 function setClass(el, className, active) {
@@ -110,30 +118,22 @@ function renderList(parent, items, buildFn) {
 function createToggleItem([key, titleText, descText], rowClass) {
   const card = createEl('div', rowClass);
   const info = createEl('div', 'toggle-info');
-
-  const title = createEl('label', 'toggle-title', titleText);
-  setAttr(title, 'for', `opt-${key}`);
+  const title = createEl('label', 'toggle-title', titleText, { for: `opt-${key}` });
 
   if (key === 'sponsorBlock' && rowClass === 'toggle-card') {
-    const titleRow = createEl('div', 'toggle-title-row');
-    titleRow.appendChild(title);
-
-    const trigger = createEl('button', 'sb-cat-trigger');
+    const trigger = createEl('button', 'sb-cat-trigger', null, {
+      'aria-expanded': 'false',
+      'aria-controls': 'sb-categories',
+    });
     trigger.type = 'button';
     trigger.id = 'sb-cat-toggle';
-    setAttr(trigger, 'aria-expanded', 'false');
-    setAttr(trigger, 'aria-controls', 'sb-categories');
 
     const countSpan = createEl(
       'span',
       'sb-cat-count',
       `Catégories (${currentConfig.sponsorBlockCategories.length}/${SPONSORBLOCK_CATEGORIES.length})`
     );
-    const chev = createEl('span', 'sb-cat-chevron');
-    setAttr(chev, 'aria-hidden', 'true');
-
-    trigger.appendChild(countSpan);
-    trigger.appendChild(chev);
+    appendChildren(trigger, countSpan, createEl('span', 'sb-cat-chevron', null, { 'aria-hidden': 'true' }));
     trigger.addEventListener('click', () => {
       if (!currentConfig.sponsorBlock) return;
       sbCategoriesOpen = !sbCategoriesOpen;
@@ -142,30 +142,19 @@ function createToggleItem([key, titleText, descText], rowClass) {
 
     sbCatToggleBtn = trigger;
     sbCatCountEl = countSpan;
-    titleRow.appendChild(trigger);
-    info.appendChild(titleRow);
+    info.appendChild(appendChildren(createEl('div', 'toggle-title-row'), title, trigger));
   } else {
     info.appendChild(title);
   }
 
   info.appendChild(createEl('span', 'toggle-desc', descText));
 
-  const sw = createEl('label', 'switch');
-  const cb = document.createElement('input');
+  const cb = createEl('input', '', null, { 'data-key': key });
   cb.type = 'checkbox';
   cb.id = `opt-${key}`;
-  setAttr(cb, 'data-key', key);
+  cb.addEventListener('change', () => handleToggleChange(key, cb.checked));
 
-  sw.appendChild(cb);
-  sw.appendChild(createEl('span', 'slider'));
-
-  card.appendChild(info);
-  card.appendChild(sw);
-
-  cb.addEventListener('change', () => {
-    handleToggleChange(key, cb.checked);
-  });
-
+  appendChildren(card, info, appendChildren(createEl('label', 'switch'), cb, createEl('span', 'slider')));
   checkboxes.set(key, cb);
   return card;
 }
@@ -214,16 +203,9 @@ function handleSponsorBlockCategoryToggle(categoryId) {
 
 function buildSponsorBlockCategories() {
   renderList(sbCategoriesGrid, SPONSORBLOCK_CATEGORIES, ([id, label]) => {
-    const chip = createEl('button', 'sb-chip');
+    const chip = createEl('button', 'sb-chip', null, { 'data-category': id, 'aria-pressed': 'false' });
     chip.type = 'button';
-    setAttr(chip, 'data-category', id);
-    setAttr(chip, 'aria-pressed', 'false');
-
-    const dot = createEl('span', 'sb-dot');
-    setAttr(dot, 'aria-hidden', 'true');
-
-    chip.appendChild(dot);
-    chip.appendChild(createEl('span', 'sb-chip-label', label));
+    appendChildren(chip, createEl('span', 'sb-dot', null, { 'aria-hidden': 'true' }), createEl('span', 'sb-chip-label', label));
     chip.addEventListener('click', () => handleSponsorBlockCategoryToggle(id));
     sbCategoryChips.set(id, chip);
     return chip;
@@ -264,13 +246,8 @@ function updateSponsorBlockCategoriesUI() {
 }
 
 function createAutoDiscardDelayRow() {
-  const row = createEl('div', 'sub-control-row is-collapsed');
-  setAttr(row, 'aria-hidden', 'true');
-
-  const label = createEl('label', 'sub-control-label', 'Délai avant mise en veille');
-  setAttr(label, 'for', 'auto-discard-min');
-
-  const wrap = createEl('div', 'select-wrap');
+  const row = createEl('div', 'sub-control-row is-collapsed', null, { 'aria-hidden': 'true' });
+  const label = createEl('label', 'sub-control-label', 'Délai avant mise en veille', { for: 'auto-discard-min' });
   const sel = createEl('select', 'select-input select-input-sm');
   sel.id = 'auto-discard-min';
   sel.disabled = true;
@@ -281,21 +258,14 @@ function createAutoDiscardDelayRow() {
     sel.appendChild(opt);
   }
   sel.value = String(clampAutoDiscardMinutes(currentConfig.autoDiscardMinutes));
-
   sel.addEventListener('change', () => {
     const mins = clampAutoDiscardMinutes(sel.value);
     currentConfig.autoDiscardMinutes = mins;
     updateConfig({ autoDiscardMinutes: mins });
   });
 
-  const chev = createEl('span', 'select-chevron');
-  setAttr(chev, 'aria-hidden', 'true');
-
-  wrap.appendChild(sel);
-  wrap.appendChild(chev);
-  row.appendChild(label);
-  row.appendChild(wrap);
-
+  const wrap = appendChildren(createEl('div', 'select-wrap'), sel, createEl('span', 'select-chevron', null, { 'aria-hidden': 'true' }));
+  appendChildren(row, label, wrap);
   autoDiscardDelayRow = row;
   autoDiscardMinSelect = sel;
   return row;
@@ -329,24 +299,15 @@ function updateAutoDiscardDelayUI() {
 
 function buildAdvancedGroups() {
   renderList(advancedGroupsEl, ADVANCED_GROUPS, ([id, title, defaultOpen, items]) => {
-    const details = createEl('details', 'adv-group');
-    setAttr(details, 'data-group', id);
-    setAttr(details, 'name', 'adv-accordion');
+    const details = createEl('details', 'adv-group', null, { 'data-group': id, name: 'adv-accordion' });
     if (defaultOpen) {
       details.open = true;
       setAttr(details, 'open', '');
     }
 
-    const summary = createEl('summary', 'adv-summary');
-    const metaEl = createEl('span', 'adv-meta');
     const countEl = createEl('span', 'adv-count', `0/${items.length}`);
-    const chevronEl = createEl('span', 'adv-chevron');
-    setAttr(chevronEl, 'aria-hidden', 'true');
-
-    metaEl.appendChild(countEl);
-    metaEl.appendChild(chevronEl);
-    summary.appendChild(createEl('span', 'adv-title', title));
-    summary.appendChild(metaEl);
+    const metaEl = appendChildren(createEl('span', 'adv-meta'), countEl, createEl('span', 'adv-chevron', null, { 'aria-hidden': 'true' }));
+    const summary = appendChildren(createEl('summary', 'adv-summary'), createEl('span', 'adv-title', title), metaEl);
 
     const body = createEl('div', 'adv-body');
     const keys = [];
@@ -355,15 +316,11 @@ function buildAdvancedGroups() {
       body.appendChild(createToggleItem(item, 'toggle-row'));
       keys.push(item[0]);
       groupByKey.set(item[0], group);
-      if (item[0] === 'autoDiscardBackgroundTabs') {
-        body.appendChild(createAutoDiscardDelayRow());
-      }
+      if (item[0] === 'autoDiscardBackgroundTabs') body.appendChild(createAutoDiscardDelayRow());
     }
 
-    details.appendChild(summary);
-    details.appendChild(body);
     groupMeta.push(group);
-    return details;
+    return appendChildren(details, summary, body);
   });
 }
 

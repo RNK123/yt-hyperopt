@@ -1,6 +1,6 @@
 import { stripAdsFromFeedData, trimBrowseOrSearchPayload } from '../payload-trimmer.js';
 import { isFn, isJsonContentType, isObj, isStr, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
-import { getFreshCache, isJsonResponse, makeTextRecord } from './body-utils.js';
+import { getFreshCache, isJsonResponse, makeTextRecord, wtTrimPayloadAndCount } from './body-utils.js';
 
 export function createHistoryCache(ctx, rt) {
   const { win, doc, config, stats } = ctx;
@@ -127,12 +127,6 @@ export function createHistoryCache(ctx, rt) {
     if (r.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + r.trimmedItems;
   }
 
-  function trimAndCount(rawText) {
-    const res = trimBrowseOrSearchPayload(rawText, config);
-    if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
-    return res;
-  }
-
   function tapHistoryResponse(res, histKey) {
     if (!res || res.status !== 200) return res;
     if (config.enabled && config.trimWatchPayload && isJsonResponse(res)) {
@@ -144,7 +138,7 @@ export function createHistoryCache(ctx, rt) {
       if (isFn(res.text) && isFn(win.Response)) {
         const startGen = rt.bGen;
         return res.text().then((rawText) => {
-          const { text: bodyText, trimmedItems } = trimAndCount(rawText);
+          const { text: bodyText, trimmedItems } = wtTrimPayloadAndCount(trimBrowseOrSearchPayload, rawText, config, stats);
           if (histKey && rt.bGen === startGen) {
             recordHistoryTextEntry(histKey, makeTextRecord(res, bodyText, getHistoryTtl(histKey)));
           }

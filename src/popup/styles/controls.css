@@ -1,7 +1,5 @@
 /* Essential Toggle Cards */
 .card-list {
-  display: flex;
-  flex-direction: column;
   gap: 6px;
 }
 
@@ -24,8 +22,6 @@
 }
 
 .toggle-info {
-  display: flex;
-  flex-direction: column;
   gap: 1.5px;
   min-width: 0;
   flex: 1;
@@ -73,11 +69,6 @@
   background: rgba(34, 197, 94, 0.24);
   border-color: var(--green);
   color: #bbf7d0;
-}
-
-.sb-cat-trigger:focus-visible {
-  outline: 2px solid var(--green);
-  outline-offset: 2px;
 }
 
 .sb-cat-chevron {
@@ -158,16 +149,6 @@
   background: #ffffff;
 }
 
-.switch input:focus-visible + .slider {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.switch input:disabled + .slider {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
 .switch-master {
   width: 42px;
   height: 24px;
@@ -187,11 +168,6 @@
   transform: translateX(18px);
 }
 
-.switch-master input:focus-visible + .slider {
-  outline: 2px solid var(--green);
-  outline-offset: 2px;
-}
-
 /* Contextual Subcard (SponsorBlock Categories) */
 @keyframes subcard-reveal {
   from {
@@ -206,8 +182,6 @@
 
 .subcard {
   position: relative;
-  display: flex;
-  flex-direction: column;
   gap: 5px;
   padding: 7px 10px 8px 12px;
   background: #14141b;
@@ -226,10 +200,6 @@
   border-radius: 0 2px 2px 0;
   background: var(--accent);
   pointer-events: none;
-}
-
-.subcard.is-collapsed {
-  display: none;
 }
 
 .subcard-title {
@@ -321,19 +291,11 @@
 .sb-dot {
   width: 7px;
   height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 
 .sb-chip[aria-pressed="false"] .sb-dot {
   opacity: 0.45;
-}
-
-.sb-chip-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .sb-chip[data-category="sponsor"] .sb-dot { background: #00d400; }

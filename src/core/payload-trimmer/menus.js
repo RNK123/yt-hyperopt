@@ -1,122 +1,34 @@
-import { NATIVE_JSON_STRINGIFY, filterLazy, isObj, isStr } from '../dom-helpers.js';
-import { parseJsonSafe, stripServiceTrackingParams } from './feed-ads.js';
+import { filterLazy, isObj, isStr } from '../dom-helpers.js';
+import { ptMkSet, ptTrimJsonPayload, stripServiceTrackingParams } from './feed-ads.js';
 
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
 
-const ACCOUNT_MENU_HIDDEN_ICONS = new Set([
-  'YOUTUBE_STUDIO',
-  'CREATOR_STUDIO',
-  'MONOCHROME_YOUTUBE_STUDIO',
-  'YOUTUBE_STUDIO_LOGO',
-  'YOUTUBE_STUDIO_OUTLINE',
-  'SHIELD_WITH_AVATAR',
-  'PRIVACY_INFO',
-  'MENU_YOUR_DATA',
-  'HELP',
-  'HELP_OUTLINE',
-  'FEEDBACK',
-  'FEEDBACK_OUTLINE',
-]);
+const ACCOUNT_MENU_HIDDEN_ICONS = ptMkSet(
+  'YOUTUBE_STUDIO CREATOR_STUDIO MONOCHROME_YOUTUBE_STUDIO YOUTUBE_STUDIO_LOGO YOUTUBE_STUDIO_OUTLINE SHIELD_WITH_AVATAR PRIVACY_INFO MENU_YOUR_DATA HELP HELP_OUTLINE FEEDBACK FEEDBACK_OUTLINE'
+);
+const GUIDE_CORE_BROWSE_IDS = ptMkSet(
+  'FEwhat_to_watch FEsubscriptions FElibrary FEhistory FEplaylist_aggregation FEchannels FEclips FEdownloads FEmy_videos SPaccount_overview VLWL VLLL'
+);
+const GUIDE_EXPLORE_BROWSE_IDS = ptMkSet(
+  'FEtrending FEexplore FEstorefront FEpodcasts_destination FEmini_app_destination FEchannel_memberships FEcourses_destination FEshopping FEnews FEgaming UC-9-kyTW8ZkZNDHQJ6FgpwQ UC4R8DWoMoI7CAwX8_LjQHig UCOpNcN46UbXVtpKMrmU4Abg UCEgdi0XIXXZ-qJOFPf4JSKw UCYfdidRxbB8Qhf0Nx7ioOYw UCtFRv9O2AHqOZjjynzrv-xg UCrpQ4p1Ql_hG8rKXIKM1MOQ'
+);
+const GUIDE_EXPLORE_ICONS = ptMkSet(
+  'WHAT_TO_WATCH_TRENDING TRENDING EXPLORE_DESTINATION MUSIC CLAPPERBOARD MOVIES LIVE GAMING GAMING_LOGO BROADCAST PODCASTS PLAYABLES_LOGO PLAYABLES SPONSORSHIP_STAR NEWS TROPHY SPORTS LIGHTBULB FASHION SHOPPING_BAG'
+);
+const GUIDE_MORE_YT_BROWSE_IDS = ptMkSet('SPunlimited SPyoutube_labs');
+const GUIDE_MORE_YT_ICONS = ptMkSet(
+  'YOUTUBE_ROUND YOUTUBE_RED YOUTUBE_PREMIERE YOUTUBE_MUSIC YOUTUBE_MUSIC_MONOCHROME YOUTUBE_KIDS_ROUND YOUTUBE_KIDS UNPLUGGED_LOGO YOUTUBE_TV YOUTUBE_LABS_RED_LOGO YOUTUBE_STUDIO CREATOR_STUDIO MONOCHROME_YOUTUBE_STUDIO'
+);
+const GUIDE_MORE_YT_HOSTS = ptMkSet(
+  'music.youtube.com www.youtubekids.com youtubekids.com tv.youtube.com studio.youtube.com'
+);
 
-const GUIDE_CORE_BROWSE_IDS = new Set([
-  'FEwhat_to_watch',
-  'FEsubscriptions',
-  'FElibrary',
-  'FEhistory',
-  'FEplaylist_aggregation',
-  'FEchannels',
-  'FEclips',
-  'FEdownloads',
-  'FEmy_videos',
-  'SPaccount_overview',
-  'VLWL',
-  'VLLL',
-]);
-
-const GUIDE_EXPLORE_BROWSE_IDS = new Set([
-  'FEtrending',
-  'FEexplore',
-  'FEstorefront',
-  'FEpodcasts_destination',
-  'FEmini_app_destination',
-  'FEchannel_memberships',
-  'FEcourses_destination',
-  'FEshopping',
-  'FEnews',
-  'FEgaming',
-  'UC-9-kyTW8ZkZNDHQJ6FgpwQ',
-  'UC4R8DWoMoI7CAwX8_LjQHig',
-  'UCOpNcN46UbXVtpKMrmU4Abg',
-  'UCEgdi0XIXXZ-qJOFPf4JSKw',
-  'UCYfdidRxbB8Qhf0Nx7ioOYw',
-  'UCtFRv9O2AHqOZjjynzrv-xg',
-  'UCrpQ4p1Ql_hG8rKXIKM1MOQ',
-]);
-
-const GUIDE_EXPLORE_ICONS = new Set([
-  'WHAT_TO_WATCH_TRENDING',
-  'TRENDING',
-  'EXPLORE_DESTINATION',
-  'MUSIC',
-  'CLAPPERBOARD',
-  'MOVIES',
-  'LIVE',
-  'GAMING',
-  'GAMING_LOGO',
-  'BROADCAST',
-  'PODCASTS',
-  'PLAYABLES_LOGO',
-  'PLAYABLES',
-  'SPONSORSHIP_STAR',
-  'NEWS',
-  'TROPHY',
-  'SPORTS',
-  'LIGHTBULB',
-  'FASHION',
-  'SHOPPING_BAG',
-]);
-
-const GUIDE_MORE_YT_BROWSE_IDS = new Set([
-  'SPunlimited',
-  'SPyoutube_labs',
-]);
-
-const GUIDE_MORE_YT_ICONS = new Set([
-  'YOUTUBE_ROUND',
-  'YOUTUBE_RED',
-  'YOUTUBE_PREMIERE',
-  'YOUTUBE_MUSIC',
-  'YOUTUBE_MUSIC_MONOCHROME',
-  'YOUTUBE_KIDS_ROUND',
-  'YOUTUBE_KIDS',
-  'UNPLUGGED_LOGO',
-  'YOUTUBE_TV',
-  'YOUTUBE_LABS_RED_LOGO',
-  'YOUTUBE_STUDIO',
-  'CREATOR_STUDIO',
-  'MONOCHROME_YOUTUBE_STUDIO',
-]);
-
-const GUIDE_MORE_YT_HOSTS = new Set([
-  'music.youtube.com',
-  'www.youtubekids.com',
-  'youtubekids.com',
-  'tv.youtube.com',
-  'studio.youtube.com',
-]);
-
-function normalizeIconType(raw) {
-  if (!isStr(raw) || !raw) return '';
-  return raw.endsWith('_CAIRO') ? raw.slice(0, -6) : raw;
-}
+const normalizeIconType = (raw) => (!isStr(raw) || !raw ? '' : raw.endsWith('_CAIRO') ? raw.slice(0, -6) : raw);
+const getCommandBrowseId = (cmd) => (isStr(cmd?.browseEndpoint?.browseId) ? cmd.browseEndpoint.browseId : '');
 
 function parseEndpointUrl(raw) {
   if (!isStr(raw) || !raw) return null;
-  try {
-    return new URL(raw, BASE_YT_ORIGIN);
-  } catch {
-    return null;
-  }
+  try { return new URL(raw, BASE_YT_ORIGIN); } catch { return null; }
 }
 
 function matchHiddenAccountUrl(raw) {
@@ -125,11 +37,7 @@ function matchHiddenAccountUrl(raw) {
     const ch = raw.charCodeAt(26);
     if (Number.isNaN(ch) || ch === 47 || ch === 63 || ch === 35) return true;
   }
-  if (
-    !raw.includes('studio.youtube.com') &&
-    !raw.includes('/yourdata/youtube') &&
-    !raw.includes('/create_channel')
-  ) {
+  if (!raw.includes('studio.youtube.com') && !raw.includes('/yourdata/youtube') && !raw.includes('/create_channel')) {
     return false;
   }
   const u = parseEndpointUrl(raw);
@@ -144,11 +52,6 @@ function matchHiddenAccountUrl(raw) {
   );
 }
 
-function getCommandBrowseId(cmd) {
-  const id = cmd?.browseEndpoint?.browseId;
-  return isStr(id) ? id : '';
-}
-
 function cmdMatchesUrl(cmd, pred) {
   if (!isObj(cmd)) return false;
   const u1 = cmd.urlEndpoint?.url;
@@ -160,8 +63,7 @@ function cmdMatchesUrl(cmd, pred) {
 function isHiddenAccountMenuCommand(cmd) {
   if (!isObj(cmd)) return false;
   if (cmd.userFeedbackEndpoint || cmd.sendFeedbackEndpoint) return true;
-  const sigActions =
-    cmd.signalServiceEndpoint?.actions || cmd.signalNavigationEndpoint?.actions;
+  const sigActions = cmd.signalServiceEndpoint?.actions || cmd.signalNavigationEndpoint?.actions;
   if (Array.isArray(sigActions)) {
     for (let i = 0; i < sigActions.length; i++) {
       const act = sigActions[i];
@@ -175,21 +77,19 @@ function isHiddenAccountMenuItem(item) {
   if (!isObj(item)) return false;
   const link = item.compactLinkRenderer;
   if (isObj(link)) {
-    if (ACCOUNT_MENU_HIDDEN_ICONS.has(normalizeIconType(link.icon?.iconType))) {
-      return true;
-    }
-    if (isHiddenAccountMenuCommand(link.navigationEndpoint)) return true;
-    if (isHiddenAccountMenuCommand(link.serviceEndpoint)) return true;
-    return false;
+    return (
+      ACCOUNT_MENU_HIDDEN_ICONS.has(normalizeIconType(link.icon?.iconType)) ||
+      isHiddenAccountMenuCommand(link.navigationEndpoint) ||
+      isHiddenAccountMenuCommand(link.serviceEndpoint)
+    );
   }
   const vm = item.listItemViewModel;
   if (isObj(vm)) {
-    const icon = normalizeIconType(
-      vm.leadingImage?.sources?.[0]?.clientResource?.imageName
+    const icon = normalizeIconType(vm.leadingImage?.sources?.[0]?.clientResource?.imageName);
+    return (
+      ACCOUNT_MENU_HIDDEN_ICONS.has(icon) ||
+      isHiddenAccountMenuCommand(vm.rendererContext?.commandContext?.onTap?.innertubeCommand)
     );
-    if (ACCOUNT_MENU_HIDDEN_ICONS.has(icon)) return true;
-    const cmd = vm.rendererContext?.commandContext?.onTap?.innertubeCommand;
-    if (isHiddenAccountMenuCommand(cmd)) return true;
   }
   return false;
 }
@@ -218,13 +118,8 @@ function estimateAccountMenuHeight(mpm) {
 }
 
 export function trimAccountMenuObject(data, config) {
-  if (!config || !config.enabled || !config.cleanMenus || !isObj(data)) {
-    return { trimmedItems: 0, uiTrimmed: 0, menuStyle: null, estimatedHeight: null };
-  }
-  const actions = Array.isArray(data.actions) ? data.actions : null;
-  if (!actions) {
-    return { trimmedItems: 0, uiTrimmed: 0, menuStyle: null, estimatedHeight: null };
-  }
+  const actions = config?.enabled && config.cleanMenus && isObj(data) && Array.isArray(data.actions) ? data.actions : null;
+  if (!actions) return { trimmedItems: 0, uiTrimmed: 0, menuStyle: null, estimatedHeight: null };
 
   let uiTrimmed = 0;
   let menuStyle = null;
@@ -256,16 +151,12 @@ export function trimAccountMenuObject(data, config) {
     }
     if (nextSections) mpm.sections = nextSections;
     if (!menuStyle) {
-      if (mpm.style === 'MULTI_PAGE_MENU_STYLE_TYPE_ACCOUNT') {
+      if (mpm.style === 'MULTI_PAGE_MENU_STYLE_TYPE_ACCOUNT' || mpm.header?.activeAccountHeaderRenderer) {
         menuStyle = 'account';
       } else if (mpm.style === 'MULTI_PAGE_MENU_STYLE_TYPE_SYSTEM') {
         menuStyle = 'system';
-      } else if (mpm.header?.activeAccountHeaderRenderer) {
-        menuStyle = 'account';
       }
-      if (menuStyle) {
-        estimatedHeight = estimateAccountMenuHeight(mpm);
-      }
+      if (menuStyle) estimatedHeight = estimateAccountMenuHeight(mpm);
     }
   }
 
@@ -274,38 +165,22 @@ export function trimAccountMenuObject(data, config) {
 }
 
 export function trimAccountMenuPayload(rawJsonText, config) {
-  if (
-    !config ||
-    !config.enabled ||
-    !config.cleanMenus ||
-    !rawJsonText ||
-    !isStr(rawJsonText) ||
-    !rawJsonText.includes('multiPageMenuRenderer')
-  ) {
-    return { text: rawJsonText, trimmedItems: 0, menuStyle: null, estimatedHeight: null };
-  }
-
-  const data = parseJsonSafe(rawJsonText);
-  const res = trimAccountMenuObject(data, config);
-  if (res.uiTrimmed === 0) {
-    return { text: rawJsonText, trimmedItems: 0, menuStyle: res.menuStyle, estimatedHeight: res.estimatedHeight };
-  }
-
-  return {
-    text: NATIVE_JSON_STRINGIFY(data),
-    trimmedItems: res.trimmedItems,
-    menuStyle: res.menuStyle,
-    estimatedHeight: res.estimatedHeight,
-  };
+  return ptTrimJsonPayload(
+    rawJsonText,
+    config,
+    'cleanMenus',
+    (s) => s.includes('multiPageMenuRenderer'),
+    (data) => trimAccountMenuObject(data, config),
+    { menuStyle: null, estimatedHeight: null }
+  );
 }
 
 function hasGuideFormattedTitle(sec) {
   const ft = sec?.formattedTitle;
   if (!isObj(ft)) return false;
-  if (isStr(ft.simpleText) && ft.simpleText.trim()) return true;
-  return (
-    Array.isArray(ft.runs) &&
-    ft.runs.some((r) => isStr(r?.text) && r.text.trim())
+  return Boolean(
+    (isStr(ft.simpleText) && ft.simpleText.trim()) ||
+    (Array.isArray(ft.runs) && ft.runs.some((r) => isStr(r?.text) && r.text.trim()))
   );
 }
 
@@ -326,8 +201,7 @@ function hasReportHistoryUrl(cmd) {
 }
 
 function isHiddenGuideSection(sec) {
-  if (!sec || !Array.isArray(sec.items) || sec.items.length === 0) return false;
-  if (!hasGuideFormattedTitle(sec)) return false;
+  if (!sec || !Array.isArray(sec.items) || sec.items.length === 0 || !hasGuideFormattedTitle(sec)) return false;
 
   const entries = [];
   for (let i = 0; i < sec.items.length; i++) {
@@ -352,20 +226,10 @@ function isHiddenGuideSection(sec) {
     if (e.thumbnail) return false;
     const nav = e.navigationEndpoint;
     const bid = getCommandBrowseId(nav);
-    if (bid && (GUIDE_CORE_BROWSE_IDS.has(bid) || bid.startsWith('VL'))) {
-      return false;
-    }
+    if (bid && (GUIDE_CORE_BROWSE_IDS.has(bid) || bid.startsWith('VL'))) return false;
     const icon = normalizeIconType(e.icon?.iconType);
-    if (GUIDE_EXPLORE_BROWSE_IDS.has(bid) || GUIDE_EXPLORE_ICONS.has(icon)) {
-      exploreHits += 1;
-    }
-    if (
-      GUIDE_MORE_YT_BROWSE_IDS.has(bid) ||
-      GUIDE_MORE_YT_ICONS.has(icon) ||
-      hasMoreYtHostUrl(nav)
-    ) {
-      moreYtHits += 1;
-    }
+    if (GUIDE_EXPLORE_BROWSE_IDS.has(bid) || GUIDE_EXPLORE_ICONS.has(icon)) exploreHits += 1;
+    if (GUIDE_MORE_YT_BROWSE_IDS.has(bid) || GUIDE_MORE_YT_ICONS.has(icon) || hasMoreYtHostUrl(nav)) moreYtHits += 1;
   }
 
   return (
@@ -377,13 +241,11 @@ function isHiddenGuideSection(sec) {
 function isReportHistoryEntry(entry) {
   if (!isObj(entry)) return false;
   const nav = entry.navigationEndpoint;
-  if (getCommandBrowseId(nav) === 'SPreport_history') return true;
-  if (normalizeIconType(entry.icon?.iconType) === 'FLAG') return true;
-  return hasReportHistoryUrl(nav);
+  return getCommandBrowseId(nav) === 'SPreport_history' || normalizeIconType(entry.icon?.iconType) === 'FLAG' || hasReportHistoryUrl(nav);
 }
 
 export function trimGuideObject(data, config) {
-  if (!config || !config.enabled || !config.cleanMenus || !Array.isArray(data?.items)) {
+  if (!config?.enabled || !config.cleanMenus || !Array.isArray(data?.items)) {
     return { trimmedItems: 0, uiTrimmed: 0 };
   }
 
@@ -420,22 +282,11 @@ export function trimGuideObject(data, config) {
 }
 
 export function trimGuidePayload(rawJsonText, config) {
-  if (
-    !config ||
-    !config.enabled ||
-    !config.cleanMenus ||
-    !rawJsonText ||
-    !isStr(rawJsonText) ||
-    !rawJsonText.includes('guideSectionRenderer')
-  ) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  const data = parseJsonSafe(rawJsonText);
-  const res = trimGuideObject(data, config);
-  if (res.uiTrimmed === 0) {
-    return { text: rawJsonText, trimmedItems: 0 };
-  }
-
-  return { text: NATIVE_JSON_STRINGIFY(data), trimmedItems: res.trimmedItems };
+  return ptTrimJsonPayload(
+    rawJsonText,
+    config,
+    'cleanMenus',
+    (s) => s.includes('guideSectionRenderer'),
+    (data) => trimGuideObject(data, config)
+  );
 }

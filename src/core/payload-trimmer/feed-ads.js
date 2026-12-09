@@ -1,4 +1,6 @@
-import { NATIVE_JSON_PARSE, filterLazy, isObj } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, filterLazy, isObj, isStr } from '../dom-helpers.js';
+
+export const ptMkSet = (s) => new Set(s.split(' '));
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
@@ -6,15 +8,9 @@ const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PA
 export const FEED_AD_SUBSTRING_RE =
   /adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|searchPyvRenderer|promotedVideoRenderer|merchandiseShelfRenderer|ticketShelfRenderer|brandVideoShelfRenderer|actionCompanionAdRenderer|imageCompanionAdRenderer|cinematicContainerRenderer/;
 
-const FEED_AD_KEYS = [
-  'adSlotRenderer', 'promotedSparklesWebRenderer', 'displayAdRenderer', 'bannerPromoRenderer',
-  'statementBannerRenderer', 'brandVideoSingletonRenderer', 'primetimePromoRenderer', 'mealbarPromoRenderer',
-  'compactPromotedVideoRenderer', 'compactPromotedItemRenderer', 'inFeedAdLayoutRenderer', 'inlineSurveyRenderer',
-  'searchPyvRenderer', 'promotedVideoRenderer', 'promotedSparklesTextSearchRenderer', 'brandVideoShelfRenderer',
-  'merchandiseShelfRenderer', 'ticketShelfRenderer', 'actionCompanionAdRenderer', 'imageCompanionAdRenderer',
-];
-
-const FEED_AD_KEY_SET = new Set(FEED_AD_KEYS);
+const FEED_AD_KEY_SET = ptMkSet(
+  'adSlotRenderer promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer'
+);
 
 export function hasAnyProp(obj, keys) {
   if (!isObj(obj)) return false;
@@ -40,10 +36,7 @@ function isFeedAdItem(item) {
   const sec = item.richSectionRenderer;
   if (sec !== undefined) return Boolean(sec?.content && hasFeedAdKey(sec.content));
   const itemSecContents = item.itemSectionRenderer?.contents;
-  if (Array.isArray(itemSecContents) && itemSecContents.length === 1 && hasFeedAdKey(itemSecContents[0])) {
-    return true;
-  }
-  return false;
+  return Array.isArray(itemSecContents) && itemSecContents.length === 1 && hasFeedAdKey(itemSecContents[0]);
 }
 
 function stripAdsFromArray(arr) {
@@ -54,10 +47,9 @@ function stripAdsFromArray(arr) {
 
 function stripAdsFromSectionList(sections) {
   if (!Array.isArray(sections) || sections.length === 0) return { list: sections, removed: 0 };
-  let totalRemoved = 0;
   const outer = stripAdsFromArray(sections);
   const list = outer.list;
-  totalRemoved += outer.removed;
+  let totalRemoved = outer.removed;
   for (let i = 0; i < list.length; i++) {
     const sec = list[i]?.itemSectionRenderer;
     if (sec && Array.isArray(sec.contents)) {
@@ -115,9 +107,7 @@ function stripAdsFromRichGrid(richGrid) {
 }
 
 export function stripCinematicEffects(data, config) {
-  const fxList = config?.disableAmbientMode && Array.isArray(data.pageVisualEffects)
-    ? data.pageVisualEffects
-    : null;
+  const fxList = config?.disableAmbientMode && Array.isArray(data.pageVisualEffects) ? data.pageVisualEffects : null;
   if (!fxList || fxList.length === 0) return 0;
   const kept = filterLazy(fxList, (fx) => !(isObj(fx) && fx.cinematicContainerRenderer !== undefined));
   const removed = fxList.length - kept.length;
@@ -131,8 +121,7 @@ export function stripCinematicEffects(data, config) {
 export function stripServiceTrackingParams(data, config) {
   if (
     config?.silenceTelemetry !== false &&
-    data.responseContext &&
-    Array.isArray(data.responseContext.serviceTrackingParams) &&
+    Array.isArray(data.responseContext?.serviceTrackingParams) &&
     data.responseContext.serviceTrackingParams.length > 0
   ) {
     delete data.responseContext.serviceTrackingParams;
@@ -198,11 +187,7 @@ function stripPromoActions(actions) {
 }
 
 export function stripAdsFromFeedData(data, config) {
-  let uiTrimmed = 0;
-
-  uiTrimmed += stripTopLevelAds(data);
-  uiTrimmed += stripCinematicEffects(data, config);
-  uiTrimmed += stripAdEngagementPanels(data);
+  let uiTrimmed = stripTopLevelAds(data) + stripCinematicEffects(data, config) + stripAdEngagementPanels(data);
 
   const stripListProp = (owner, prop, fn) => {
     if (owner && Array.isArray(owner[prop])) {
@@ -224,9 +209,7 @@ export function stripAdsFromFeedData(data, config) {
     for (let i = 0; i < browseTabs.length; i++) {
       const content = browseTabs[i]?.tabRenderer?.content;
       if (!isObj(content)) continue;
-      if (content.richGridRenderer) {
-        uiTrimmed += stripAdsFromRichGrid(content.richGridRenderer);
-      }
+      if (content.richGridRenderer) uiTrimmed += stripAdsFromRichGrid(content.richGridRenderer);
       stripListProp(content.sectionListRenderer, 'contents', stripAdsFromSectionList);
     }
   }
@@ -244,9 +227,19 @@ export function stripAdsFromFeedData(data, config) {
 }
 
 export function parseJsonSafe(rawText) {
-  try {
-    return NATIVE_JSON_PARSE(rawText);
-  } catch {
-    return null;
+  try { return NATIVE_JSON_PARSE(rawText); } catch { return null; }
+}
+
+export function ptTrimJsonPayload(raw, cfg, flagKey, precheck, trimFn, emptyExtra = null) {
+  if (!cfg?.enabled || !cfg[flagKey] || !raw || !isStr(raw) || !precheck(raw)) {
+    return emptyExtra ? { text: raw, trimmedItems: 0, ...emptyExtra } : { text: raw, trimmedItems: 0 };
   }
+  const data = parseJsonSafe(raw);
+  const res = trimFn(data);
+  const changed = Boolean(res && res.uiTrimmed > 0);
+  const text = changed ? NATIVE_JSON_STRINGIFY(data) : raw;
+  const trimmedItems = changed ? res.trimmedItems : 0;
+  return emptyExtra
+    ? { text, trimmedItems, menuStyle: res?.menuStyle ?? null, estimatedHeight: res?.estimatedHeight ?? null }
+    : { text, trimmedItems };
 }

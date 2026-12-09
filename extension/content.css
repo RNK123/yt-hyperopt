@@ -120,10 +120,7 @@ html[data-ytho-contain="1"] :is(yt-lockup-view-model:nth-child(n+9), ytd-horizon
   content-visibility: auto;
   contain-intrinsic-block-size: auto 280px;
 }
-html[data-ytho-contain="1"] :is(ytd-video-renderer:nth-child(n+6), ytd-grid-video-renderer:nth-child(n+13)) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 240px;
-}
+html[data-ytho-contain="1"] :is(ytd-video-renderer:nth-child(n+6), ytd-grid-video-renderer:nth-child(n+13), #structured-description, ytd-video-description-infocards-section-renderer, ytd-expandable-metadata-renderer, ytd-guide-collapsible-section-entry-renderer),
 html[data-ytho-contain="1"] ytd-browse[page-subtype="subscriptions"] ytd-item-section-renderer:nth-child(n+6) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 240px;
@@ -199,14 +196,7 @@ html[data-ytho-contain="1"] ytd-rich-grid-slim-media:nth-child(n+7) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 320px;
 }
-html[data-ytho-contain="1"] :is(#structured-description, ytd-video-description-infocards-section-renderer, ytd-expandable-metadata-renderer, ytd-guide-collapsible-section-entry-renderer) {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 240px;
-}
-html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-thumbnail, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-comment-thread-renderer, ytd-grid-video-renderer, yt-touch-feedback-shape, yt-interaction) {
-  will-change: auto !important;
-}
-html[data-ytho-contain="1"] :is(.ytSpecTouchFeedbackShapeFill, .ytSpecTouchFeedbackShapeStroke, .ytSpecTouchFeedbackShapeHoverEffect, .ytp-modern-videowall-still-info-content, .ytdVideoPreviewPlayerContainerWrapper),
+html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-thumbnail, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-comment-thread-renderer, ytd-grid-video-renderer, yt-touch-feedback-shape, yt-interaction, .ytSpecTouchFeedbackShapeFill, .ytSpecTouchFeedbackShapeStroke, .ytSpecTouchFeedbackShapeHoverEffect, .ytp-modern-videowall-still-info-content, .ytdVideoPreviewPlayerContainerWrapper),
 html[data-ytho-contain="1"] yt-interaction > :is(.fill, .stroke) {
   will-change: auto !important;
 }
@@ -230,14 +220,11 @@ html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id
 }
 
 /* 3. Instant Watch Paint (instantWatchPaint) */
-html[data-ytho-instant="1"] ytd-watch-metadata,
 html[data-ytho-instant="1"] yt-core-image,
-html[data-ytho-instant="1"] :is(yt-img-shadow, ytm-shorts-lockup-view-model-v2, ytd-compact-video-renderer, yt-lockup-view-model, ytd-comment-thread-renderer, ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow, yt-reel-player-overlay-view-model, reel-action-bar-view-model, yt-reel-metapanel-view-model, yt-reel-channel-bar-view-model, yt-shorts-video-title-view-model, ytd-shorts-player-controls, desktop-shorts-player-controls) {
-  transition-duration: 0s !important;
-}
+html[data-ytho-instant="1"] :is(ytd-watch-metadata, yt-img-shadow, ytm-shorts-lockup-view-model-v2, ytd-compact-video-renderer, yt-lockup-view-model, ytd-comment-thread-renderer, ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow, yt-reel-player-overlay-view-model, reel-action-bar-view-model, yt-reel-metapanel-view-model, yt-reel-channel-bar-view-model, yt-shorts-video-title-view-model, ytd-shorts-player-controls, desktop-shorts-player-controls),
 html[data-ytho-instant="1"] yt-thumbnail-view-model img,
-html[data-ytho-instant="1"] ytd-thumbnail :is(yt-image, img),
 html[data-ytho-instant="1"] :is(yt-avatar-shape, yt-decorated-avatar-view-model) img,
+html[data-ytho-instant="1"] ytd-thumbnail :is(yt-image, img),
 html[data-ytho-instant="1"] ytd-watch-metadata :is(#owner, #actions, #description, ytd-video-owner-renderer, ytd-text-inline-expander, yt-button-shape, .yt-spec-button-shape-next),
 html[data-ytho-instant="1"] ytd-shorts :is(#actions, #overlay, #metapanel, .yt-spec-button-shape-next, yt-button-shape) {
   transition-duration: 0s !important;
@@ -277,15 +264,8 @@ html[data-ytho-notrans="1"] :is(.ytp-fullscreen-quick-actions, .ytp-fullscreen-g
 
 /* 5. Reduce Blur Filters (reduceBlurFilters) */
 html[data-ytho-noblur="1"] yt-live-chat-header-renderer,
-html[data-ytho-noblur="1"] :is(#masthead-container, #frosted-glass, tp-yt-iron-dropdown, ytd-multi-page-menu-renderer, yt-sheet-view-model, yt-dialog-view-model, tp-yt-iron-overlay-backdrop, ytd-engagement-panel-title-header-renderer, reel-action-bar-view-model, badge-shape, yt-thumbnail-badge-view-model, ytd-thumbnail-overlay-time-status-renderer, ytd-thumbnail-overlay-toggle-button-renderer, ytd-miniplayer, yt-live-chat-banner-renderer, yt-live-chat-ticker-renderer, yt-contextual-sheet-layout, yt-live-chat-pinned-message-renderer, yt-live-chat-docked-message, tp-yt-paper-toast) {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
 html[data-ytho-noblur="1"] .ytp-fullscreen-grid-expand-button,
-html[data-ytho-noblur="1"] :is(.ytp-popup, .ytp-tooltip, .ytp-settings-menu, .ytp-suggested-action-badge, .yt-badge-shape--thumbnail-default, .ytp-time-wrapper, .ytp-pill-button, .ytp-chapter-title, .ytp-cards-teaser, .ytp-ce-element, .yt-spec-dialog-layout, .ytp-modern-videowall-still-info-content) {
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
-}
+html[data-ytho-noblur="1"] :is(#masthead-container, #frosted-glass, tp-yt-iron-dropdown, ytd-multi-page-menu-renderer, yt-sheet-view-model, yt-dialog-view-model, tp-yt-iron-overlay-backdrop, ytd-engagement-panel-title-header-renderer, reel-action-bar-view-model, badge-shape, yt-thumbnail-badge-view-model, ytd-thumbnail-overlay-time-status-renderer, ytd-thumbnail-overlay-toggle-button-renderer, ytd-miniplayer, yt-live-chat-banner-renderer, yt-live-chat-ticker-renderer, yt-contextual-sheet-layout, yt-live-chat-pinned-message-renderer, yt-live-chat-docked-message, tp-yt-paper-toast, .ytp-popup, .ytp-tooltip, .ytp-settings-menu, .ytp-suggested-action-badge, .yt-badge-shape--thumbnail-default, .ytp-time-wrapper, .ytp-pill-button, .ytp-chapter-title, .ytp-cards-teaser, .ytp-ce-element, .yt-spec-dialog-layout, .ytp-modern-videowall-still-info-content),
 html[data-ytho-noblur="1"] ytd-masthead #background,
 html[data-ytho-noblur="1"] ytd-feed-filter-chip-bar-renderer #chips-wrapper,
 html[data-ytho-noblur="1"] ytd-popup-container tp-yt-paper-dialog,
@@ -340,11 +320,8 @@ html[data-ytho-noambient="1"] #cinematics,
 html[data-ytho-noambient="1"] #shorts-cinematic-container,
 html[data-ytho-noambient="1"] #cinematic-shorts-scrim,
 html[data-ytho-noambient="1"] ytm-cinematic-container-renderer,
-html[data-ytho-noambient="1"] :is(#cinematics-container, #cinematics-full-bleed-container, ytd-cinematic-container-renderer, .player-container-background, .player-container-background-image, .ytp-cinematic-container, .cinematic-container.ytd-reel-video-renderer) {
-  display: none !important;
-}
-html[data-ytho-noambient="1"] #cinematics-full-bleed-container canvas,
-html[data-ytho-noambient="1"] ytd-watch-flexy #cinematics canvas,
+html[data-ytho-noambient="1"] :is(#cinematics-container, #cinematics-full-bleed-container, ytd-cinematic-container-renderer, .player-container-background, .player-container-background-image, .ytp-cinematic-container, .cinematic-container.ytd-reel-video-renderer),
+html[data-ytho-noambient="1"] :is(#cinematics-full-bleed-container, ytd-watch-flexy #cinematics) canvas,
 html[data-ytho-noambient="1"] :is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-shorts) #cinematic-container {
   display: none !important;
 }

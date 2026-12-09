@@ -90,24 +90,22 @@ function watchUiResetRenderJob(ctrl, cid) {
   delete map[cid];
 }
 
-function watchUiGetPendingMap(ctrl, create = false) {
-  if (!ctrl) return null;
-  if (!ctrl.__ythoPendingStamp && create) {
-    ctrl.__ythoPendingStamp = new Map();
+function watchUiDeferSlot(ctrl, prop, cid, prioMap, forceSlotWrite = false) {
+  if (!cid) return;
+  const slot = watchUiEnsureWritableSlot(ctrl, prop);
+  if (!slot) return;
+  if (forceSlotWrite || prioMap[cid] !== 0) {
+    delete slot.initialRenderPriority;
+    slot.renderPriority = 0;
+    if (prioMap[cid] !== 0) {
+      watchUiResetRenderJob(ctrl, cid);
+      prioMap[cid] = 0;
+    }
   }
-  return ctrl.__ythoPendingStamp || null;
-}
-
-function watchUiGetJobPrioMap(ctrl, create = false) {
-  if (!ctrl) return null;
-  if (!ctrl.__ythoJobPrio && create) {
-    ctrl.__ythoJobPrio = Object.create(null);
-  }
-  return ctrl.__ythoJobPrio || null;
 }
 
 function watchUiFlushPendingCid(ctrl, cid, origApply) {
-  const pending = watchUiGetPendingMap(ctrl, false);
+  const pending = ctrl?.__ythoPendingStamp;
   if (!pending || !pending.has(cid)) return false;
   const entry = pending.get(cid);
   pending.delete(cid);
@@ -117,14 +115,13 @@ function watchUiFlushPendingCid(ctrl, cid, origApply) {
     slot.renderPriority = undefined;
   }
   watchUiResetRenderJob(ctrl, cid);
-  const prioMap = watchUiGetJobPrioMap(ctrl, false);
-  if (prioMap) delete prioMap[cid];
+  if (ctrl?.__ythoJobPrio) delete ctrl.__ythoJobPrio[cid];
   origApply.call(ctrl, entry.prop, entry.cid, entry.rec);
   return true;
 }
 
 function watchUiFlushAllPending(ctrl, origApply, filterCids = null) {
-  const pending = watchUiGetPendingMap(ctrl, false);
+  const pending = ctrl?.__ythoPendingStamp;
   if (!pending || pending.size === 0) return;
   const cids = filterCids || Array.from(pending.keys());
   for (let i = 0; i < cids.length; i++) {
@@ -145,17 +142,12 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     const slot = watchUiEnsureWritableSlot(ctrl, prop);
     if (!slot) return origApply.call(ctrl, prop, cid, rec);
     const isRootPath = rec && prop === rec.path;
-    const prioMap = watchUiGetJobPrioMap(ctrl, true);
-    const pending = watchUiGetPendingMap(ctrl, true);
+    const prioMap = (ctrl.__ythoJobPrio ||= Object.create(null));
+    const pending = (ctrl.__ythoPendingStamp ||= new Map());
 
     if (isRootPath) {
       if (wantIdle) {
-        delete slot.initialRenderPriority;
-        slot.renderPriority = 0;
-        if (prioMap[cid] !== 0) {
-          watchUiResetRenderJob(ctrl, cid);
-          prioMap[cid] = 0;
-        }
+        watchUiDeferSlot(ctrl, prop, cid, prioMap, true);
         pending.set(cid, { prop, cid, rec });
       } else {
         if (prioMap[cid] === 0 || slot.renderPriority === 0) {
@@ -174,6 +166,13 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       watchUiFlushPendingCid(ctrl, cid, origApply);
     }
     return origApply.call(ctrl, prop, cid, rec);
+  }
+
+  function wrapStampDomArray(target) {
+    wrapMethod(target, 'stampDomArray_', (orig) => function hyperStampDone(_arr, cid) {
+      if (cid) this.__ythoPendingStamp?.delete(cid);
+      return orig.apply(this, arguments);
+    });
   }
 
   function bindFlexyPanelFlushListener(ctrl, host) {
@@ -222,11 +221,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   }
 
   function applyWatchFlexyProto(target) {
-    wrapMethod(target, 'stampDomArray_', (orig) => function hyperFlexyStampDone(_arr, cid) {
-      const pending = watchUiGetPendingMap(this, false);
-      if (pending && cid) pending.delete(cid);
-      return orig.apply(this, arguments);
-    });
+    wrapStampDomArray(target);
 
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperFlexyStamper(prop, cid, rec) {
       if (!this.__ythoOrigStamperApply) this.__ythoOrigStamperApply = origApply;
@@ -270,47 +265,21 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     bindFlexyPanelFlushListener(ctrl, el);
     const sd = ctrl.stampDom;
     if (!isObj(sd)) return;
-    const prioMap = watchUiGetJobPrioMap(ctrl, true);
+    const prioMap = (ctrl.__ythoJobPrio ||= Object.create(null));
     for (const prop of WATCH_UI_PANEL_SLOTS) {
       const cid = sd[prop]?.id || sd[prop]?.container;
-      if (!cid || watchUiHasExpandedPanelDom(el, cid)) continue;
-      const slot = watchUiEnsureWritableSlot(ctrl, prop);
-      if (slot && prioMap[cid] !== 0) {
-        delete slot.initialRenderPriority;
-        slot.renderPriority = 0;
-        watchUiResetRenderJob(ctrl, cid);
-        prioMap[cid] = 0;
-      }
+      if (cid && !watchUiHasExpandedPanelDom(el, cid)) watchUiDeferSlot(ctrl, prop, cid, prioMap);
     }
     for (const prop of WATCH_UI_HIDDEN_FLEXY_SLOTS) {
       const cid = sd[prop]?.id || sd[prop]?.container;
-      if (!cid || !watchUiIsContainerHidden(ctrl, el, cid)) continue;
-      const slot = watchUiEnsureWritableSlot(ctrl, prop);
-      if (slot && prioMap[cid] !== 0) {
-        delete slot.initialRenderPriority;
-        slot.renderPriority = 0;
-        watchUiResetRenderJob(ctrl, cid);
-        prioMap[cid] = 0;
-      }
+      if (cid && watchUiIsContainerHidden(ctrl, el, cid)) watchUiDeferSlot(ctrl, prop, cid, prioMap);
     }
-    if (sd[WATCH_UI_MICROFORMAT_SLOT]) {
-      const cid = sd[WATCH_UI_MICROFORMAT_SLOT].id || sd[WATCH_UI_MICROFORMAT_SLOT].container;
-      const slot = watchUiEnsureWritableSlot(ctrl, WATCH_UI_MICROFORMAT_SLOT);
-      if (slot && cid && prioMap[cid] !== 0) {
-        delete slot.initialRenderPriority;
-        slot.renderPriority = 0;
-        watchUiResetRenderJob(ctrl, cid);
-        prioMap[cid] = 0;
-      }
-    }
+    const mf = sd[WATCH_UI_MICROFORMAT_SLOT];
+    if (mf) watchUiDeferSlot(ctrl, WATCH_UI_MICROFORMAT_SLOT, mf.id || mf.container, prioMap);
   }
 
   function applyStructuredDescProto(target) {
-    wrapMethod(target, 'stampDomArray_', (orig) => function hyperSdcStampDone(_arr, cid) {
-      const pending = watchUiGetPendingMap(this, false);
-      if (pending && cid) pending.delete(cid);
-      return orig.apply(this, arguments);
-    });
+    wrapStampDomArray(target);
 
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperSdcStamper(prop, cid, rec) {
       if (!this.__ythoOrigStamperApply) this.__ythoOrigStamperApply = origApply;
@@ -339,17 +308,9 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     if (!el || el.hidden !== true) return;
     const sd = ctrl.stampDom;
     if (!isObj(sd)) return;
-    const prioMap = watchUiGetJobPrioMap(ctrl, true);
+    const prioMap = (ctrl.__ythoJobPrio ||= Object.create(null));
     for (const prop of WATCH_UI_STRUCTURED_DESC_SLOTS) {
-      const cid = sd[prop]?.id || sd[prop]?.container;
-      if (!cid) continue;
-      const slot = watchUiEnsureWritableSlot(ctrl, prop);
-      if (slot && prioMap[cid] !== 0) {
-        delete slot.initialRenderPriority;
-        slot.renderPriority = 0;
-        watchUiResetRenderJob(ctrl, cid);
-        prioMap[cid] = 0;
-      }
+      watchUiDeferSlot(ctrl, prop, sd[prop]?.id || sd[prop]?.container, prioMap);
     }
   }
 
@@ -392,33 +353,25 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       patchPolymerTarget(ctor, (target) => {
         applyCtrlProto(target);
         if (applyCtrlInstance) {
-          wrapMethod(target, 'created', (orig) => function hyperWatchUiCreated() {
-            const res = orig.apply(this, arguments);
-            applyCtrlInstance(this, this.hostElement || this);
-            return res;
-          });
-          wrapMethod(target, 'attached', (orig) => function hyperWatchUiAttached() {
-            const res = orig.apply(this, arguments);
-            applyCtrlInstance(this, this.hostElement || this);
-            return res;
-          });
+          for (const hook of ['created', 'attached']) {
+            wrapMethod(target, hook, (orig) => function hyperWatchUiHook() {
+              const res = orig.apply(this, arguments);
+              applyCtrlInstance(this, this.hostElement || this);
+              return res;
+            });
+          }
         }
       });
 
       if (isObj(proto)) {
-        if (isFn(proto.mountComponent)) {
-          wrapMethod(proto, 'mountComponent', (origMount) => function hyperWatchUiMount() {
-            const res = origMount.apply(this, arguments);
-            syncHostController(this);
-            return res;
-          });
-        }
-        if (isFn(proto.createElement)) {
-          wrapMethod(proto, 'createElement', (origCreate) => function hyperWatchUiCreate() {
-            const res = origCreate.apply(this, arguments);
-            syncHostController(this);
-            return res;
-          });
+        for (const hook of ['mountComponent', 'createElement']) {
+          if (isFn(proto[hook])) {
+            wrapMethod(proto, hook, (orig) => function hyperWatchUiPolySi() {
+              const res = orig.apply(this, arguments);
+              syncHostController(this);
+              return res;
+            });
+          }
         }
       }
 

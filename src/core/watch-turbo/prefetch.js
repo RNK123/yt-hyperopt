@@ -3,7 +3,6 @@ import { NATIVE_JSON_PARSE, extractCurrentVideoId, getYtcfgValue, isObj, isStr, 
 import { MAX_GET_WATCH_CACHE_BYTES, MAX_GET_WATCH_SCAN_BYTES } from './constants.js';
 import { extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
 import {
-  buildYtiContext,
   canStreamResponse,
   cancelReader,
   concatUint8Chunks,
@@ -17,25 +16,51 @@ import {
   makeTextRecord,
   storeBoundedGetWatch,
   toUint8Array,
+  wtBuildWatchContext,
+  wtCreateAbortController,
+  wtTrimPayloadAndCount,
 } from './body-utils.js';
 import { canUseSplitWatch, shouldUseSplitWatch, startSplitWatchPrefetch } from './split-watch.js';
-import { createBrowsePrefetcher } from './browse-prefetch.js';
+import { createBrowsePrefetcher } from './predictive-browse.js';
 
 export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
   const { win, config, stats } = ctx;
   const browsePf = createBrowsePrefetcher(ctx, rt);
 
-  function buildWatchContext(baseCtx, videoId) {
-    const client = baseCtx?.client;
-    const rawGraft = client?.mainAppWebInfo?.graftUrl;
-    const cs = client?.clientScreen;
-    return buildYtiContext(
-      baseCtx,
-      cs === 'SHORTS' || cs === 'CHANNEL' || cs === 'BROWSE' || cs === 'SEARCH',
-      'WATCH',
-      isStr(rawGraft) && rawGraft.length > 0 && !rawGraft.startsWith('/watch') && !rawGraft.includes('/watch?'),
-      videoId ? `/watch?v=${videoId}` : '/watch'
-    );
+  function runWatchTextPrefetch({ apiUrl, payload, priority, cacheMap, flightMap, key, ttlMs, maxEntries, handleAuthReject = false, transformText = null, onStored = null }) {
+    const startGen = rt.wGen;
+    rt.actPf += 1;
+    const fetchOpts = {
+      method: 'POST',
+      credentials: 'include',
+      headers: rt.authHdr(),
+      body: JSON.stringify(payload),
+    };
+    if (priority) fetchOpts.priority = priority;
+    const p = rt.nf(apiUrl, fetchOpts)
+      .then(async (res) => {
+        if (!res || res.status !== 200) {
+          if (handleAuthReject && res && (res.status === 401 || res.status === 403)) {
+            rt.onAuthRejected?.(res.status);
+          }
+          return null;
+        }
+        const rawText = await res.text();
+        if ((transformText ? false : !rawText) || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
+          return null;
+        }
+        const bodyText = transformText ? transformText(rawText) : rawText;
+        const rec = makeTextRecord(res, bodyText, ttlMs);
+        setBounded(cacheMap, key, rec, maxEntries);
+        onStored?.();
+        return rec;
+      })
+      .catch(() => null)
+      .finally(() => {
+        rt.actPf = Math.max(0, rt.actPf - 1);
+        if (flightMap.get(key) === p) flightMap.delete(key);
+      });
+    flightMap.set(key, p);
   }
 
   function prefetchWatchNext(target, { urgent = false } = {}) {
@@ -46,10 +71,8 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     const key = getNextCacheKey(target.videoId, target.playlistId, target.playlistIndex);
     if (getFreshCache(rt.nextC, key) || rt.nextF.has(key)) return;
 
-    const context = rt.ctx();
-    const apiUrl = rt.apiUrl('next', rt.cap.apiUrl);
     const payload = {
-      context,
+      context: rt.ctx(),
       videoId: target.videoId,
       racyCheckOk: false,
       contentCheckOk: false,
@@ -57,38 +80,18 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (target.playlistId) payload.playlistId = target.playlistId;
     if (target.playlistIndex !== null) payload.playlistIndex = target.playlistIndex;
 
-    const startGen = rt.wGen;
-    rt.actPf += 1;
-    const p = rt.nf(apiUrl, {
-      method: 'POST',
-      credentials: 'include',
-      headers: rt.authHdr(),
-      body: JSON.stringify(payload),
-    })
-      .then(async (res) => {
-        if (!res || res.status !== 200) return null;
-        const rawText = await res.text();
-        if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
-          return null;
-        }
-        let bodyText = rawText;
-        if (!ctx.hasJsonParseHook) {
-          const trimRes = trimWatchNextPayload(rawText, config);
-          bodyText = trimRes.text;
-          if (trimRes.trimmedItems > 0) stats.payloadItemsTrimmed += trimRes.trimmedItems;
-        }
-        const rec = makeTextRecord(res, bodyText, 90_000);
-        setBounded(rt.nextC, key, rec, 4);
-        stats.watchNextPrefetched += 1;
-        return rec;
-      })
-      .catch(() => null)
-      .finally(() => {
-        rt.actPf = Math.max(0, rt.actPf - 1);
-        if (rt.nextF.get(key) === p) rt.nextF.delete(key);
-      });
-
-    rt.nextF.set(key, p);
+    runWatchTextPrefetch({
+      apiUrl: rt.apiUrl('next', rt.cap.apiUrl),
+      payload,
+      cacheMap: rt.nextC,
+      flightMap: rt.nextF,
+      key,
+      ttlMs: 90_000,
+      maxEntries: 4,
+      transformText: (rawText) =>
+        ctx.hasJsonParseHook ? rawText : wtTrimPayloadAndCount(trimWatchNextPayload, rawText, config, stats).text,
+      onStored: () => { stats.watchNextPrefetched += 1; },
+    });
   }
 
   function prefetchCommentsContinuation(token) {
@@ -99,38 +102,17 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     const context = rt.ctx();
     if (!context) return false;
-    const apiUrl = rt.apiUrl('next', rt.cap.apiUrl);
-    const startGen = rt.wGen;
-    rt.actPf += 1;
-    const p = rt.nf(apiUrl, {
-      method: 'POST',
-      credentials: 'include',
+    runWatchTextPrefetch({
+      apiUrl: rt.apiUrl('next', rt.cap.apiUrl),
+      payload: { context, continuation: token },
       priority: 'auto',
-      headers: rt.authHdr(),
-      body: JSON.stringify({ context, continuation: token }),
-    })
-      .then(async (res) => {
-        if (!res || res.status !== 200) {
-          if (res && (res.status === 401 || res.status === 403)) {
-            rt.onAuthRejected?.(res.status);
-          }
-          return null;
-        }
-        const rawText = await res.text();
-        if (!rawText || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
-          return null;
-        }
-        const rec = makeTextRecord(res, rawText, 30_000);
-        setBounded(rt.ctC, token, rec, 2);
-        return rec;
-      })
-      .catch(() => null)
-      .finally(() => {
-        rt.actPf = Math.max(0, rt.actPf - 1);
-        if (rt.ctF.get(token) === p) rt.ctF.delete(token);
-      });
-
-    rt.ctF.set(token, p);
+      cacheMap: rt.ctC,
+      flightMap: rt.ctF,
+      key: token,
+      ttlMs: 30_000,
+      maxEntries: 2,
+      handleAuthReject: true,
+    });
     return true;
   }
 
@@ -188,18 +170,14 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     return langs;
   }
 
-  function trimGetWatchBytes(bytes, isJson, existingText) {
+  function trimGetWatchBytes(bytes, isJson) {
     if (config.trimWatchPayload && !ctx.hasJsonParseHook && isJson && bytes.byteLength > 0 && bytes.byteLength <= MAX_GET_WATCH_SCAN_BYTES) {
       const decoder = rt.dec();
       const encoder = rt.enc();
       if (decoder && encoder) {
         try {
-          const text = existingText || decoder.decode(bytes);
-          const trimRes = trimGetWatchPayload(text, config);
-          if (trimRes.trimmedItems > 0) {
-            bytes = encoder.encode(trimRes.text);
-            stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimRes.trimmedItems;
-          }
+          const trimRes = wtTrimPayloadAndCount(trimGetWatchPayload, decoder.decode(bytes), config, stats);
+          if (trimRes.trimmedItems > 0) bytes = encoder.encode(trimRes.text);
         } catch {}
       }
     }
@@ -273,7 +251,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return false;
 
     const startGen = rt.wGen;
-    const context = buildWatchContext(rt.ctx(), target.videoId);
+    const context = wtBuildWatchContext(rt.ctx(), target.videoId);
     const sts = getYtcfgValue(win, 'STS');
     const contentPlaybackContext = {
       html5Preference: 'HTML5_PREF_WANTS',
@@ -325,8 +303,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       playerRequest.serviceIntegrityDimensions = poToken;
     }
 
-    const AC = win.AbortController || globalThis.AbortController;
-    const abortController = typeof AC === 'function' ? new AC() : null;
+    const abortController = wtCreateAbortController(win);
     const entry = {
       promise: null,
       bodyPromise: null,
@@ -526,7 +503,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
               ) {
                 const rawBytes = concatUint8Chunks(st.chunks, st.totalBytes);
                 st.chunks.length = 0;
-                const bytes = trimGetWatchBytes(rawBytes, st.isJson, '');
+                const bytes = trimGetWatchBytes(rawBytes, st.isJson);
                 const rec = makeGetWatchRecord(
                   bytes,
                   st.statusText,
@@ -579,7 +556,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
             const googlevideoOrigins = extractGooglevideoOriginsFromBytes(scanBytes, 2);
             scannerApi.emitGv(googlevideoOrigins);
             if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
-              bytes = trimGetWatchBytes(bytes, isJsonResponse(res), '');
+              bytes = trimGetWatchBytes(bytes, isJsonResponse(res));
             }
             const rec = makeGetWatchRecord(
               bytes,

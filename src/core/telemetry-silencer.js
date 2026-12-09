@@ -67,31 +67,26 @@ function fastExtractHostAndPath(rawUrl) {
   return path.includes('/.') ? null : { hostname, path };
 }
 
+function tsExtractHostAndPath(rawUrl, baseHref = 'https://www.youtube.com/') {
+  const fast = fastExtractHostAndPath(rawUrl);
+  if (fast) return fast;
+  try {
+    const url = new URL(rawUrl, baseHref);
+    return { hostname: url.hostname, path: url.pathname };
+  } catch {
+    return null;
+  }
+}
+
 export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
   if (!rawUrl || !isStr(rawUrl)) return null;
   if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
 
-  let path;
-  let hostname = '';
-  const fast = fastExtractHostAndPath(rawUrl);
-  if (fast) {
-    hostname = fast.hostname;
-    if (hostname && isMediaCdnHost(hostname)) return null;
-    path = fast.path;
-  } else {
-    let url;
-    try {
-      url = new URL(rawUrl, baseHref);
-    } catch {
-      return null;
-    }
-    hostname = url.hostname;
-    if (isMediaCdnHost(hostname)) return null;
-    path = url.pathname;
-  }
-  if (hostname === 'play.google.com' && path === '/log') {
-    return 'json200';
-  }
+  const parsed = tsExtractHostAndPath(rawUrl, baseHref);
+  if (!parsed) return null;
+  const { hostname, path } = parsed;
+  if (hostname && isMediaCdnHost(hostname)) return null;
+  if (hostname === 'play.google.com' && path === '/log') return 'json200';
   if (PRESERVE_PATH_RE.test(path)) return null;
   if (JSON_200_PATH_RE.test(path)) return 'json200';
   if (EMPTY_204_PATH_RE.test(path)) return 'empty204';
@@ -101,23 +96,13 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
 export function installTelemetrySilencer(ctx) {
   const { win, config, stats } = ctx;
 
-  function isGenerate204Path(rawUrl, baseHref) {
-    const fast = fastExtractHostAndPath(rawUrl);
-    if (fast) return fast.path.endsWith('/generate_204');
-    try {
-      return new URL(rawUrl, baseHref || 'https://www.youtube.com/').pathname.endsWith('/generate_204');
-    } catch {
-      return false;
-    }
-  }
-
   function classifyActive(urlStr) {
     // Allow YouTube's /generate_204 connectivity probe through when browser reports offline
     if (
       win.navigator?.onLine === false &&
       isStr(urlStr) &&
       urlStr.includes('/generate_204') &&
-      isGenerate204Path(urlStr, win.location?.href)
+      tsExtractHostAndPath(urlStr, win.location?.href || 'https://www.youtube.com/')?.path.endsWith('/generate_204')
     ) {
       return null;
     }
@@ -285,15 +270,13 @@ export function installTelemetrySilencer(ctx) {
           const defineProp = (prop, value) => Object.defineProperty(xhr, prop, { value, configurable: true });
           try {
             st.spoofed = true;
-            defineProp('readyState', 4);
-            defineProp('status', status);
-            defineProp('statusText', statusText);
-            defineProp('getResponseHeader', (name) =>
-              isJson && String(name).toLowerCase() === 'content-type' ? 'application/json' : null
-            );
-            defineProp('getAllResponseHeaders', () =>
-              isJson ? 'content-type: application/json\r\n' : ''
-            );
+            for (const [k, v] of Object.entries({
+              readyState: 4,
+              status,
+              statusText,
+              getResponseHeader: (name) => (isJson && String(name).toLowerCase() === 'content-type' ? 'application/json' : null),
+              getAllResponseHeaders: () => (isJson ? 'content-type: application/json\r\n' : ''),
+            })) defineProp(k, v);
             const rt = xhr.responseType;
             if (rt === 'json') {
               defineProp('response', isJson ? {} : null);

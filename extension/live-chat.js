@@ -42,12 +42,13 @@
   const getItemsContainer = () => (isConnected(cachedItemsContainer) ? cachedItemsContainer : (cachedItemsContainer = document.querySelector(ITEMS_SELECTOR)));
   const getScroller = () => (isConnected(cachedScroller) ? cachedScroller : (cachedScroller = document.querySelector(SCROLLER_SELECTOR)));
 
+  const setRootAttr = (root, attr, on) => (on ? root.setAttribute?.(attr, '1') : root.removeAttribute?.(attr));
+
   function syncCssAttributes(cfg) {
     const root = document.documentElement;
     if (!root) return;
-    const active = cfg.enabled !== false;
     let mask = 0;
-    if (active) {
+    if (cfg.enabled !== false) {
       for (let i = 0; i < CSS_ATTR_FLAGS.length; i++) {
         if (cfg[CSS_ATTR_FLAGS[i][1]] !== false) mask |= 1 << i;
       }
@@ -55,23 +56,13 @@
     if (mask === lastAttrMask) return;
     lastAttrMask = mask;
     for (let i = 0; i < CSS_ATTR_FLAGS.length; i++) {
-      const attr = CSS_ATTR_FLAGS[i][0];
-      if ((mask & (1 << i)) !== 0) {
-        root.setAttribute?.(attr, '1');
-      } else {
-        root.removeAttribute?.(attr);
-      }
+      setRootAttr(root, CSS_ATTR_FLAGS[i][0], (mask & (1 << i)) !== 0);
     }
   }
 
   function syncHiddenAttr() {
     const root = document.documentElement;
-    if (!root) return;
-    if (enabled && document.hidden) {
-      root.setAttribute?.('data-ytho-hidden', '1');
-    } else {
-      root.removeAttribute?.('data-ytho-hidden');
-    }
+    if (root) setRootAttr(root, 'data-ytho-hidden', enabled && document.hidden);
   }
 
   function applyConfig(raw) {
@@ -200,17 +191,15 @@
     }
   }
 
+  const clearTimer = (id, fn = clearTimeout) => {
+    if (id !== null) fn(id);
+    return null;
+  };
+
   function clearImgHintQueue() {
     pendingImgHintNodes.length = 0;
-    if (imgHintTimer !== null) {
-      if (imgHintIsIdle && typeof cancelIdleCallback === 'function') {
-        cancelIdleCallback(imgHintTimer);
-      } else {
-        clearTimeout(imgHintTimer);
-      }
-      imgHintTimer = null;
-      imgHintIsIdle = false;
-    }
+    imgHintTimer = clearTimer(imgHintTimer, imgHintIsIdle && typeof cancelIdleCallback === 'function' ? cancelIdleCallback : clearTimeout);
+    imgHintIsIdle = false;
   }
 
   function schedulePrune() {
@@ -301,20 +290,12 @@
     pruneLiveChat();
   }
 
-  function stopPeriodicFallback() {
-    if (periodicTimer !== null) {
-      clearInterval(periodicTimer);
-      periodicTimer = null;
-    }
-  }
+  const stopPeriodicFallback = () => { periodicTimer = clearTimer(periodicTimer, clearInterval); };
 
   function startPeriodicFallback() {
     if (periodicTimer !== null || document.hidden) return;
     periodicTimer = setInterval(() => {
-      if (!enabled || !pruneEnabled || document.hidden) {
-        stopPeriodicFallback();
-        return;
-      }
+      if (!enabled || !pruneEnabled || document.hidden) return stopPeriodicFallback();
       ensureObserved(8);
       pruneLiveChat();
       if (domObserver) stopPeriodicFallback();
@@ -329,14 +310,8 @@
   function stopWatching() {
     clearDomRefs();
     clearImgHintQueue();
-    if (pruneTimer !== null) {
-      clearTimeout(pruneTimer);
-      pruneTimer = null;
-    }
-    if (retryTimer !== null) {
-      clearTimeout(retryTimer);
-      retryTimer = null;
-    }
+    pruneTimer = clearTimer(pruneTimer);
+    retryTimer = clearTimer(retryTimer);
     stopPeriodicFallback();
     clearScrollRecheck();
   }
@@ -353,13 +328,9 @@
     () => {
       syncHiddenAttr();
       if (!enabled || !pruneEnabled) return;
-      if (document.hidden) {
-        stopPeriodicFallback();
-        pruneLiveChat();
-      } else {
-        ensureObserved(0);
-        pruneLiveChat();
-      }
+      if (document.hidden) stopPeriodicFallback();
+      else ensureObserved(0);
+      pruneLiveChat();
     },
     { passive: true }
   );

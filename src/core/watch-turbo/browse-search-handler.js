@@ -1,5 +1,5 @@
 import { isFn, isObj, isStr, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
-import { getBrowseCacheKey } from './constants.js';
+import { getBrowseCacheKey, wtIsHomeOrSubsPath } from './constants.js';
 import {
   canInspectOpaqueBody,
   getFreshCache,
@@ -7,11 +7,10 @@ import {
   hasEmptyBody,
   parseInitJsonBody,
   readRequestBodyJson,
+  wtHasFreshExplicitBrowseHist,
+  wtWaitFlightWithAbort,
 } from './body-utils.js';
-import { hasFreshHomeRec } from './browse-prefetch.js';
-
-const EXPLICIT_HOME_TTL_MS = 150_000;
-const EXPLICIT_SUBS_TTL_MS = 75_000;
+import { hasFreshHomeRec } from './predictive-browse.js';
 
 export function createBrowseSearchHandlers(ctx, rt, hist) {
   const { win, config, stats } = ctx;
@@ -82,35 +81,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
           ? baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey))
           : baseFetch.apply(thisArg, args);
       }
-      let onReqAbort = null;
-      const detachAbort = () => {
-        if (onReqAbort && reqSignal && isFn(reqSignal.removeEventListener)) {
-          reqSignal.removeEventListener('abort', onReqAbort);
-        }
-        onReqAbort = null;
-      };
-      const waitFlight =
-        reqSignal && isFn(reqSignal.addEventListener)
-          ? new Promise((resolve) => {
-              let settled = false;
-              const finish = (val) => {
-                if (settled) return;
-                settled = true;
-                detachAbort();
-                resolve(val);
-              };
-              onReqAbort = () => {
-                try { flight?.abortController?.abort?.(); } catch {}
-                finish({ aborted: true });
-              };
-              reqSignal.addEventListener('abort', onReqAbort, { once: true });
-              p.then(
-                (rec) => finish({ aborted: false, rec }),
-                () => finish({ aborted: false, rec: null })
-              );
-            })
-          : p.then((rec) => ({ aborted: false, rec }));
-      return waitFlight.then(({ aborted, rec }) => {
+      return wtWaitFlightWithAbort(p, reqSignal, flight?.abortController).then(({ aborted, rec }) => {
         if (aborted || reqSignal?.aborted) {
           rec?.rawRes?.body?.cancel?.().catch?.(() => {});
           return baseFetch.apply(thisArg, args);
@@ -139,24 +110,6 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     return baseFetch.apply(thisArg, args);
   }
 
-  function hasFreshExplicitHist(browseId, histKey, now = Date.now()) {
-    if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi) return false;
-    const explicitTtl =
-      browseId === 'FEwhat_to_watch'
-        ? EXPLICIT_HOME_TTL_MS
-        : browseId === 'FEsubscriptions'
-          ? EXPLICIT_SUBS_TTL_MS
-          : 0;
-    if (!explicitTtl) return false;
-    const rec = rt.hiC.get(histKey);
-    return Boolean(
-      rec &&
-        rec.expiresAt > now &&
-        typeof rec.storedAt === 'number' &&
-        now - rec.storedAt < explicitTtl
-    );
-  }
-
   function serveOrLookupBrowse(browseId, baseFetch, thisArg, args) {
     if (!browseId) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
@@ -164,23 +117,15 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     const curPath = win.location?.pathname || '';
     const now = Date.now();
     const isPopstate = now < rt.popUntil;
-    const isHomeSelfRefresh =
-      browseId === 'FEwhat_to_watch' &&
-      (curPath === '/' || curPath === '') &&
-      !isPopstate;
-    const isSubsSelfRefresh =
-      browseId === 'FEsubscriptions' &&
-      curPath === '/feed/subscriptions' &&
-      !isPopstate;
     const authKey = rt.authKey();
     const histKey = `browse:${browseId}::${authKey}`;
-    if (isHomeSelfRefresh || isSubsSelfRefresh) {
+    if (!isPopstate && wtIsHomeOrSubsPath(browseId, curPath)) {
       rt.hiC.delete(histKey);
       if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
     }
     if (
-      (isPopstate || hasFreshExplicitHist(browseId, histKey, now)) &&
+      (isPopstate || wtHasFreshExplicitBrowseHist(config, rt, browseId, histKey, now)) &&
       !(browseId === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) &&
       !getFreshCache(rt.brC, browseId) &&
       !rt.brF.has(browseId)
@@ -221,7 +166,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
           rt.brF.has(freshNavB.key) ||
           (freshNavB.key === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) ||
           (canUseHist && getFreshCache(rt.hiC, navHistKey)) ||
-          hasFreshExplicitHist(freshNavB.key, navHistKey, now))
+          wtHasFreshExplicitBrowseHist(config, rt, freshNavB.key, navHistKey, now))
       ) {
         rt.navB = null;
         return serveOrLookupBrowse(freshNavB.key, baseFetch, thisArg, args);
@@ -271,35 +216,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     if (flight) {
       rt.srF.delete(sKey);
       flight.claimed = true;
-      let onReqAbort = null;
-      const detachAbort = () => {
-        if (onReqAbort && reqSignal && isFn(reqSignal.removeEventListener)) {
-          reqSignal.removeEventListener('abort', onReqAbort);
-        }
-        onReqAbort = null;
-      };
-      const waitFlight =
-        reqSignal && isFn(reqSignal.addEventListener)
-          ? new Promise((resolve) => {
-              let settled = false;
-              const finish = (val) => {
-                if (settled) return;
-                settled = true;
-                detachAbort();
-                resolve(val);
-              };
-              onReqAbort = () => {
-                try { flight.abortController?.abort?.(); } catch {}
-                finish({ aborted: true });
-              };
-              reqSignal.addEventListener('abort', onReqAbort, { once: true });
-              flight.promise.then(
-                (rec) => finish({ aborted: false, rec }),
-                () => finish({ aborted: false, rec: null })
-              );
-            })
-          : flight.promise.then((rec) => ({ aborted: false, rec }));
-      return waitFlight.then(({ aborted, rec }) => {
+      return wtWaitFlightWithAbort(flight.promise, reqSignal, flight.abortController).then(({ aborted, rec }) => {
         if (aborted || reqSignal?.aborted) {
           rec?.rawRes?.body?.cancel?.().catch?.(() => {});
           return baseFetch.apply(thisArg, args);

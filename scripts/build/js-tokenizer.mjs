@@ -82,10 +82,15 @@ export function tokenizeJs(source) {
   let pendingNewline = false;
   let pendingSpace = false;
 
-  function pushTok(type, value, tokLine = line) {
+  function pushTok(type, value, nextRegex, tokLine = line) {
     tokens.push({ type, value, line: tokLine, nlBefore: pendingNewline, spBefore: pendingSpace });
     pendingNewline = false;
     pendingSpace = false;
+    if (nextRegex !== undefined) {
+      lastWord = '';
+      prevWasDot = false;
+      canStartRegex = nextRegex;
+    }
   }
 
   function scanTemplateRest(isHead) {
@@ -102,24 +107,18 @@ export function tokenizeJs(source) {
       if (ch === '\n') line += 1;
       if (ch === '`') {
         i += 1;
-        pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i), startLine);
-        lastWord = '';
-        prevWasDot = false;
-        canStartRegex = false;
+        pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i), false, startLine);
         return;
       }
       if (ch === '$' && source[i + 1] === '{') {
         i += 2;
-        pushTok(isHead ? 'tpl_head' : 'tpl_mid', source.slice(start, i), startLine);
+        pushTok(isHead ? 'tpl_head' : 'tpl_mid', source.slice(start, i), true, startLine);
         templateBraceStack.push(0);
-        lastWord = '';
-        prevWasDot = false;
-        canStartRegex = true;
         return;
       }
       i += 1;
     }
-    pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i), startLine);
+    pushTok(isHead ? 'tpl' : 'tpl_tail', source.slice(start, i), undefined, startLine);
   }
 
   while (i < len) {
@@ -184,22 +183,11 @@ export function tokenizeJs(source) {
           i += 1;
         }
         while (i < len && /[a-zA-Z]/.test(source[i])) i += 1;
-        pushTok('regex', source.slice(start, i));
-        lastWord = '';
-        prevWasDot = false;
-        canStartRegex = false;
+        pushTok('regex', source.slice(start, i), false);
         continue;
       }
-      if (next === '=') {
-        pushTok('punct', '/=');
-        i += 2;
-      } else {
-        pushTok('punct', '/');
-        i += 1;
-      }
-      lastWord = '';
-      prevWasDot = false;
-      canStartRegex = true;
+      pushTok('punct', next === '=' ? '/=' : '/', true);
+      i += next === '=' ? 2 : 1;
       continue;
     }
 
@@ -222,10 +210,7 @@ export function tokenizeJs(source) {
         }
         i += 1;
       }
-      pushTok('str', source.slice(start, i), startLine);
-      lastWord = '';
-      prevWasDot = false;
-      canStartRegex = false;
+      pushTok('str', source.slice(start, i), false, startLine);
       continue;
     }
 
@@ -254,28 +239,23 @@ export function tokenizeJs(source) {
 
     if (isDigit(ch)) {
       const start = i;
-      if (ch === '0' && i + 1 < len && (source[i + 1] === 'x' || source[i + 1] === 'X')) {
+      const basePred = ch === '0' && i + 1 < len && {
+        x: isHexDigit,
+        b: (c) => c === '0' || c === '1',
+        o: (c) => c >= '0' && c <= '7',
+      }[source[i + 1].toLowerCase()];
+      if (basePred) {
         i += 2;
-        while (i < len && (isHexDigit(source[i]) || source[i] === '_')) i += 1;
-        if (i < len && source[i] === 'n') i += 1;
-      } else if (ch === '0' && i + 1 < len && (source[i + 1] === 'b' || source[i + 1] === 'B')) {
-        i += 2;
-        while (i < len && (source[i] === '0' || source[i] === '1' || source[i] === '_')) i += 1;
-        if (i < len && source[i] === 'n') i += 1;
-      } else if (ch === '0' && i + 1 < len && (source[i + 1] === 'o' || source[i + 1] === 'O')) {
-        i += 2;
-        while (i < len && ((source[i] >= '0' && source[i] <= '7') || source[i] === '_')) i += 1;
+        while (i < len && (basePred(source[i]) || source[i] === '_')) i += 1;
         if (i < len && source[i] === 'n') i += 1;
       } else {
         i += 1;
         while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
         let hasDot = false;
-        if (i < len && source[i] === '.' && source[i + 1] !== '.') {
-          if (i + 1 >= len || !isIdentStart(source[i + 1])) {
-            hasDot = true;
-            i += 1;
-            while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
-          }
+        if (i < len && source[i] === '.' && source[i + 1] !== '.' && (i + 1 >= len || !isIdentStart(source[i + 1]))) {
+          hasDot = true;
+          i += 1;
+          while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
         }
         let hasExp = false;
         if (i < len && (source[i] === 'e' || source[i] === 'E')) {
@@ -287,40 +267,27 @@ export function tokenizeJs(source) {
             while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
           }
         }
-        if (!hasDot && !hasExp && i < len && source[i] === 'n') {
-          i += 1;
-        }
+        if (!hasDot && !hasExp && i < len && source[i] === 'n') i += 1;
       }
       const numRaw = source.slice(start, i);
-      pushTok('num', numRaw.includes('_') ? numRaw.replace(/_/g, '') : numRaw);
-      lastWord = '';
-      prevWasDot = false;
-      canStartRegex = false;
+      pushTok('num', numRaw.includes('_') ? numRaw.replace(/_/g, '') : numRaw, false);
       continue;
     }
 
     if (ch === '(') {
       parenStack.push({ isControl: CONTROL_PAREN_KEYWORDS.has(lastWord), isFor: lastWord === 'for' });
-      pushTok('punct', '(');
+      pushTok('punct', '(', true);
       i += 1;
-      lastWord = '';
-      prevWasDot = false;
-      canStartRegex = true;
       continue;
     }
     if (ch === ')') {
       const popped = parenStack.length > 0 ? parenStack.pop() : null;
-      pushTok('punct', ')');
+      pushTok('punct', ')', popped ? popped.isControl : false);
       i += 1;
-      lastWord = '';
-      prevWasDot = false;
-      canStartRegex = popped ? popped.isControl : false;
       continue;
     }
     if (ch === '{') {
-      if (templateBraceStack.length > 0) {
-        templateBraceStack[templateBraceStack.length - 1] += 1;
-      }
+      if (templateBraceStack.length > 0) templateBraceStack[templateBraceStack.length - 1] += 1;
       const prevTok = tokens.length > 0 ? tokens[tokens.length - 1] : null;
       const isExprBrace =
         prevTok !== null &&
@@ -329,11 +296,8 @@ export function tokenizeJs(source) {
           prevTok.type === 'tpl_head' ||
           prevTok.type === 'tpl_mid');
       braceStack.push(isExprBrace ? 'expr' : 'stmt');
-      pushTok('punct', '{');
+      pushTok('punct', '{', true);
       i += 1;
-      lastWord = '';
-      prevWasDot = false;
-      canStartRegex = true;
       continue;
     }
     if (ch === '}') {
@@ -347,19 +311,13 @@ export function tokenizeJs(source) {
         templateBraceStack[templateBraceStack.length - 1] -= 1;
       }
       const poppedBrace = braceStack.length > 0 ? braceStack.pop() : 'stmt';
-      pushTok('punct', '}');
+      pushTok('punct', '}', poppedBrace !== 'expr');
       i += 1;
-      lastWord = '';
-      prevWasDot = false;
-      canStartRegex = poppedBrace !== 'expr';
       continue;
     }
     if (ch === ']') {
-      pushTok('punct', ']');
+      pushTok('punct', ']', false);
       i += 1;
-      lastWord = '';
-      prevWasDot = false;
-      canStartRegex = false;
       continue;
     }
 

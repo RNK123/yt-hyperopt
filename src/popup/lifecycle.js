@@ -1,10 +1,7 @@
 async function storageGetConfig() {
   try {
-    if (!ext?.storage?.local?.get) return {};
-    const data = await ext.storage.local.get(CONFIG_STORAGE_KEY);
-    return data && typeof data[CONFIG_STORAGE_KEY] === 'object' && data[CONFIG_STORAGE_KEY]
-      ? data[CONFIG_STORAGE_KEY]
-      : {};
+    const val = (await ext?.storage?.local?.get?.(CONFIG_STORAGE_KEY))?.[CONFIG_STORAGE_KEY];
+    return val && typeof val === 'object' ? val : {};
   } catch {
     return {};
   }
@@ -12,11 +9,8 @@ async function storageGetConfig() {
 
 async function storageSetConfig(cfg) {
   try {
-    if (!ext?.storage?.local?.set) return;
-    await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: cfg });
-  } catch {
-    // Ignore storage write failures in restricted environments
-  }
+    await ext?.storage?.local?.set?.({ [CONFIG_STORAGE_KEY]: cfg });
+  } catch {}
 }
 
 async function sendToTab(type, payload) {
@@ -110,20 +104,17 @@ function cancelScheduledAdvancedBuild() {
 
 function scheduleAdvancedGroupsBuild() {
   if (advancedGroupsBuilt || advancedBuildHandle !== null) return;
+  const run = () => {
+    advancedBuildHandle = null;
+    advancedBuildMode = null;
+    ensureAdvancedGroupsBuilt();
+  };
   if (typeof requestIdleCallback === 'function') {
     advancedBuildMode = 'idle';
-    advancedBuildHandle = requestIdleCallback(() => {
-      advancedBuildHandle = null;
-      advancedBuildMode = null;
-      ensureAdvancedGroupsBuilt();
-    });
+    advancedBuildHandle = requestIdleCallback(run);
   } else if (typeof requestAnimationFrame === 'function') {
     advancedBuildMode = 'raf';
-    advancedBuildHandle = requestAnimationFrame(() => {
-      advancedBuildHandle = null;
-      advancedBuildMode = null;
-      ensureAdvancedGroupsBuilt();
-    });
+    advancedBuildHandle = requestAnimationFrame(run);
   } else {
     ensureAdvancedGroupsBuilt();
   }
@@ -281,11 +272,6 @@ function isSupportedYouTubeUrl(rawUrl) {
   }
 }
 
-async function hydrateFromStorage() {
-  const stored = await storageGetConfig();
-  applyConfigToControls(stored, true);
-}
-
 async function queryActiveTab() {
   try {
     if (!ext?.tabs?.query) return null;
@@ -423,22 +409,19 @@ async function init() {
     return stored;
   });
   const tab = await queryActiveTab();
+  let snap = null;
   if (tab && typeof tab.id === 'number' && isSupportedYouTubeUrl(tab.url)) {
     activeTabId = tab.id;
-    const snap = await sendToTab('GET_SNAPSHOT');
+    snap = await sendToTab('GET_SNAPSHOT');
     snapshotResolved = true;
-    renderSnapshot(snap, { fromPoll: Boolean(snap && snap.stats && pendingConfigWrites > 0) });
-    if (!snap || !snap.config) {
-      const stored = await storedPromise;
-      if (!configHydrated && pendingConfigWrites === 0) {
-        applyConfigToControls(stored, true);
-      }
-    }
+    renderSnapshot(snap, { fromPoll: Boolean(snap?.stats && pendingConfigWrites > 0) });
     startLiveStatsPolling();
   } else {
     activeTabId = null;
     snapshotResolved = true;
     renderSnapshot(null);
+  }
+  if (!snap?.config) {
     const stored = await storedPromise;
     if (!configHydrated && pendingConfigWrites === 0) {
       applyConfigToControls(stored, true);

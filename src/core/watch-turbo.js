@@ -4,6 +4,8 @@ import {
   LOCAL_ONLY_BROWSE_IDS,
   getBrowseCacheKey,
   parseOriginUrl,
+  wtFindSameOriginPathStart,
+  wtIsWatchOrLivePath,
 } from './watch-turbo/constants.js';
 import {
   extractBrowseTarget,
@@ -14,6 +16,7 @@ import {
   cancelStreamState,
   getWatchLookupKeys,
   hasLinkedCommentParam,
+  wtSafeAbort,
 } from './watch-turbo/body-utils.js';
 import { createWatchTurboAuthContext } from './watch-turbo/auth-context.js';
 import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
@@ -21,12 +24,11 @@ import { createStreamScanner } from './watch-turbo/stream-scanner.js';
 import { createHistoryCache } from './watch-turbo/history-cache.js';
 import { createWatchTurboPrefetcher } from './watch-turbo/prefetch.js';
 import { createShortsTurbo } from './watch-turbo/shorts-turbo.js';
-import { attachAutoplayPrefetch } from './watch-turbo/autoplay-prefetch.js';
 import { createPredictiveNextPrefetcher } from './watch-turbo/predictive-next.js';
 import { createPredictiveBrowsePrefetcher } from './watch-turbo/predictive-browse.js';
 import { createOptimisticWatchUi } from './watch-turbo/optimistic-ui.js';
 import { createWatchTurboFetchHandlers } from './watch-turbo/fetch-handlers.js';
-import { attachWatchTurboInteractions } from './watch-turbo/interactions.js';
+import { attachAutoplayPrefetch, attachWatchTurboInteractions } from './watch-turbo/interactions.js';
 
 export * from './watch-turbo/extractors.js';
 
@@ -88,16 +90,8 @@ export function installWatchTurbo(ctx) {
   function extractNavVideoId(rawUrl) {
     if (!rawUrl || !isStr(rawUrl)) return null;
     const origin = win.location?.origin;
-    if (origin) {
-      const isRootRel = rawUrl.charCodeAt(0) === 47 && rawUrl.charCodeAt(1) !== 47;
-      if (!isRootRel) {
-        let sameOriginPrefix = false;
-        if (rawUrl.startsWith(origin)) {
-          const after = rawUrl.charCodeAt(origin.length);
-          sameOriginPrefix = Number.isNaN(after) || after === 47 || after === 63 || after === 35;
-        }
-        if (!sameOriginPrefix && !parseOriginUrl(rawUrl, origin)) return null;
-      }
+    if (origin && wtFindSameOriginPathStart(rawUrl, origin) === -1 && !parseOriginUrl(rawUrl, origin)) {
+      return null;
     }
     return extractCurrentVideoId(rawUrl, origin || 'https://www.youtube.com');
   }
@@ -329,7 +323,7 @@ export function installWatchTurbo(ctx) {
       if (lowPriorityOnly && !entry.lowPriority) continue;
       if (entry.streamState) cancelStreamState(entry.streamState);
       if (entry.splitState) entry.splitState.cancelled = true;
-      try { entry.abortController?.abort?.(); } catch {}
+      wtSafeAbort(entry.abortController);
       entry.releaseSlot?.();
       getWatchInFlight.delete(k);
     }
@@ -359,9 +353,7 @@ export function installWatchTurbo(ctx) {
     predBrowse?.clearAll?.();
     for (const m of [browseInFlight, searchInFlight]) {
       for (const entry of m.values()) {
-        if (entry && !entry.claimed) {
-          try { entry.abortController?.abort?.(); } catch {}
-        }
+        if (entry && !entry.claimed) wtSafeAbort(entry.abortController);
       }
     }
     for (const m of [browseCache, browseInFlight, historyCache, searchPrefetchCache, searchInFlight]) m.clear();
@@ -460,7 +452,7 @@ export function installWatchTurbo(ctx) {
       destUrl.includes('/watch') ||
       destUrl.includes('/live/') ||
       Boolean(rt.navW) ||
-      (!destUrl && !rt.navB && !rt.navS && (win.location?.pathname === '/watch' || win.location?.pathname?.startsWith('/live/')));
+      (!destUrl && !rt.navB && !rt.navS && wtIsWatchOrLivePath(win));
     const isShortsDest =
       destUrl.includes('/shorts/') || destUrl === '/shorts' || Boolean(rt.navS);
     shorts.onShortsNavStart(isShortsDest);
@@ -520,11 +512,10 @@ export function installWatchTurbo(ctx) {
     rt.navS = null;
     auth.refreshSapisidAuth({ force: auth.getAuthAgeMs() > 180_000 });
     abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
-    const curPath = win.location?.pathname || '';
-    if (curPath === '/watch' || curPath.startsWith('/live/')) {
+    if (wtIsWatchOrLivePath(win)) {
       boost.boost(2500);
       hist.invFeed();
-    } else if (curPath.startsWith('/shorts/')) {
+    } else if ((win.location?.pathname || '').startsWith('/shorts/')) {
       boost.boost(2500);
       const curShortVid = extractCurrentVideoId(win.location?.href);
       if (curShortVid) shorts.markId(curShortVid);

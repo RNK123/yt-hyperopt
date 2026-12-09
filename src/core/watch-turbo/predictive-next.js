@@ -1,9 +1,17 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { clearTimer, extractCurrentVideoId, isFn, isObj, isStr, makeAbortError, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+import { clearTimer, extractCurrentVideoId, isFn, makeAbortError } from '../dom-helpers.js';
+import { WT_CARD_ACTION_BLOCK_SELECTOR, WT_VIDEO_CARD_SELECTOR } from './constants.js';
 import {
-  buildYtiContext,
   getNextCacheKey,
   hasLinkedCommentParam,
+  wtBindAbortSignal,
+  wtBuildWatchContext,
+  wtCreateAbortController,
+  wtCreateHoverDwell,
+  wtIsJsonObjectBytes,
+  wtIsJsonObjectText,
+  wtSafeAbort,
+  wtTrimPayloadAndCount,
 } from './body-utils.js';
 import { extractWatchTargetFromAnchor } from './extractors.js';
 
@@ -17,50 +25,17 @@ const SPEC_NEXT_SIDEBAR_SETTLE_MS = 450;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
 const SPEC_NEXT_SIDEBAR_TOP_N = 2;
 
-const SPEC_NEXT_CARD_SELECTOR =
-  'yt-lockup-view-model, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer';
-const SPEC_NEXT_ACTION_BLOCK =
-  'button, yt-icon-button, ytd-menu-renderer, ytd-thumbnail-overlay-toggle-button-renderer, [role="button"]';
-
-function specNextIsJsonBytes(bytes) {
-  if (!bytes || bytes.byteLength < 2) return false;
-  const lim = bytes.byteLength < 64 ? bytes.byteLength : 64;
-  for (let i = 0; i < lim; i++) {
-    const b = bytes[i];
-    if (b === 32 || b === 9 || b === 10 || b === 13) continue;
-    return b === 123;
-  }
-  return false;
-}
-
-function specNextIsJsonText(txt) {
-  return isStr(txt) && txt.length >= 2 && txt.trimStart().charCodeAt(0) === 123;
-}
-
 function specNextFindWatchAnchor(target) {
   const el = target && target.nodeType === 3 ? target.parentElement : target;
   if (!el || !isFn(el.closest)) return null;
   const direct = el.closest('a[href]');
   if (direct) return direct;
-  if (el.closest(SPEC_NEXT_ACTION_BLOCK)) return null;
-  const card = el.closest(SPEC_NEXT_CARD_SELECTOR);
+  if (el.closest(WT_CARD_ACTION_BLOCK_SELECTOR)) return null;
+  const card = el.closest(WT_VIDEO_CARD_SELECTOR);
   if (card && isFn(card.querySelector)) {
     return card.querySelector('a[href*="/watch?v="]');
   }
   return null;
-}
-
-function specNextBuildWatchContext(baseCtx, videoId) {
-  const client = baseCtx?.client;
-  const rawGraft = client?.mainAppWebInfo?.graftUrl;
-  const cs = client?.clientScreen;
-  return buildYtiContext(
-    baseCtx,
-    cs === 'SHORTS' || cs === 'CHANNEL' || cs === 'BROWSE' || cs === 'SEARCH',
-    'WATCH',
-    isStr(rawGraft) && rawGraft.length > 0 && !rawGraft.startsWith('/watch') && !rawGraft.includes('/watch?'),
-    videoId ? `/watch?v=${videoId}` : '/watch'
-  );
 }
 
 export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
@@ -68,11 +43,6 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   const specNextC = new Map();
   const specNextF = new Map();
   let totalCachedBytes = 0;
-
-  let hoverTimer = null;
-  let hoveredVid = null;
-  let hoveredCard = null;
-  let scrollCooldownUntil = 0;
 
   let sidebarTimer = null;
   let sidebarSeqGen = 0;
@@ -151,17 +121,13 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     for (const [k, entry] of specNextF.entries()) {
       if (!entry || entry.claimed || (keepKey && k === keepKey)) continue;
       entry.cancelled = true;
-      try {
-        entry.abortController?.abort?.();
-      } catch {}
+      wtSafeAbort(entry.abortController);
       specNextF.delete(k);
     }
   }
 
   function clearAll() {
-    hoverTimer = clearTimer(natives, hoverTimer);
-    hoveredVid = null;
-    hoveredCard = null;
+    hover.clear();
     sidebarTimer = clearTimer(natives, sidebarTimer);
     sidebarSeqGen += 1;
     abortUnclaimedInFlight(null);
@@ -199,7 +165,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
 
     const baseCtx = rt.ctx();
     if (!baseCtx) return null;
-    const context = specNextBuildWatchContext(baseCtx, target.videoId);
+    const context = wtBuildWatchContext(baseCtx, target.videoId);
     const payload = {
       context,
       videoId: target.videoId,
@@ -214,8 +180,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
         : Math.max(0, target.playlistIndex - 1);
     }
 
-    const AC = win.AbortController || globalThis.AbortController;
-    const abortController = isFn(AC) ? new AC() : null;
+    const abortController = wtCreateAbortController(win);
     const startGen = rt.wGen;
     const entry = {
       key,
@@ -262,7 +227,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
         if (!needStringTrim && isFn(res.arrayBuffer)) {
           const buf = await res.arrayBuffer();
           const bodyBytes = new Uint8Array(buf);
-          if (!specNextIsJsonBytes(bodyBytes)) return null;
+          if (!wtIsJsonObjectBytes(bodyBytes)) return null;
           rec = {
             bodyBytes,
             bodyText: null,
@@ -273,15 +238,10 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
           };
         } else {
           const rawText = await res.text();
-          if (!specNextIsJsonText(rawText)) return null;
-          let bodyText = rawText;
-          if (needStringTrim) {
-            const trimRes = trimWatchNextPayload(rawText, config);
-            bodyText = trimRes.text;
-            if (trimRes.trimmedItems > 0) {
-              stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimRes.trimmedItems;
-            }
-          }
+          if (!wtIsJsonObjectText(rawText)) return null;
+          const bodyText = needStringTrim
+            ? wtTrimPayloadAndCount(trimWatchNextPayload, rawText, config, stats).text
+            : rawText;
           rec = {
             bodyBytes: null,
             bodyText,
@@ -342,19 +302,14 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       if (!entry || entry.cancelled) return null;
       entry.claimed = true;
       specNextF.delete(inFlightKey);
-      if (reqSignal && isFn(reqSignal.addEventListener) && entry.abortController) {
-        reqSignal.addEventListener(
-          'abort',
-          () => {
-            entry.cancelled = true;
-            try {
-              entry.abortController.abort(
-                reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win)
-              );
-            } catch {}
-          },
-          { once: true }
-        );
+      if (entry.abortController) {
+        wtBindAbortSignal(reqSignal, () => {
+          entry.cancelled = true;
+          wtSafeAbort(
+            entry.abortController,
+            reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win)
+          );
+        });
       }
       return entry.promise.then((rec) => {
         if (rec && !reqSignal?.aborted) {
@@ -429,66 +384,26 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   }
 
   // Option 1: Stabilized mouse hover /next-only prefetch (zero pointermove overhead)
-  let hoverListenersAttached = false;
-  function attachHoverListeners() {
-    if (hoverListenersAttached || !doc || !isFn(doc.addEventListener)) return;
-    hoverListenersAttached = true;
-
-    const onScrollOrWheel = () => {
-      scrollCooldownUntil = Date.now() + SPEC_NEXT_SCROLL_COOLDOWN_MS;
-      hoverTimer = clearTimer(natives, hoverTimer);
-      hoveredVid = null;
-      hoveredCard = null;
-    };
-    onSharedEvent(doc, 'scroll', onScrollOrWheel, { passive: true, capture: true });
-    onSharedEvent(doc, 'wheel', onScrollOrWheel, { passive: true, capture: true });
-
-    doc.addEventListener(
-      'pointerover',
-      (ev) => {
-        if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
-        if (ev.pointerType && ev.pointerType !== 'mouse' && ev.pointerType !== 'pen') return;
-        if (Date.now() < scrollCooldownUntil || doc.hidden === true) return;
-        const anchor = specNextFindWatchAnchor(ev.target);
-        if (!anchor || !anchor.href) return;
-        if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return;
-        if (hasLinkedCommentParam(win, anchor.href)) return;
-        const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
-        if (!target || !target.videoId) return;
-        if (target.videoId === extractCurrentVideoId(win.location?.href)) return;
-        if (target.videoId === hoveredVid && hoverTimer !== null) return;
-
-        hoverTimer = clearTimer(natives, hoverTimer);
-        hoveredVid = target.videoId;
-        hoveredCard = isFn(anchor.closest) ? anchor.closest(SPEC_NEXT_CARD_SELECTOR) || anchor : anchor;
-        const dwellTarget = target;
-        hoverTimer = schedTimeout(() => {
-          hoverTimer = null;
-          if (hoveredVid !== dwellTarget.videoId) return;
-          if (Date.now() < scrollCooldownUntil) return;
-          prefetchSpeculativeNext(dwellTarget, { source: 'hover' });
-        }, SPEC_NEXT_HOVER_DWELL_MS);
-      },
-      { passive: true, capture: true }
-    );
-
-    doc.addEventListener(
-      'pointerout',
-      (ev) => {
-        if (hoveredVid === null && hoverTimer === null) return;
-        const rel = ev.relatedTarget;
-        if (rel && hoveredCard && isFn(hoveredCard.contains) && hoveredCard.contains(rel)) {
-          return;
-        }
-        hoverTimer = clearTimer(natives, hoverTimer);
-        hoveredVid = null;
-        hoveredCard = null;
-      },
-      { passive: true, capture: true }
-    );
-  }
-
-  runWhenDomReady(ctx, attachHoverListeners);
+  const hover = wtCreateHoverDwell(ctx, {
+    dwellMs: SPEC_NEXT_HOVER_DWELL_MS,
+    cooldownMs: SPEC_NEXT_SCROLL_COOLDOWN_MS,
+    isEnabled: () => Boolean(config.enabled && config.warpWatchPrefetch && config.predictiveWatchUi),
+    allowPointer: (ev) => !ev.pointerType || ev.pointerType === 'mouse' || ev.pointerType === 'pen',
+    resolve(ev) {
+      const anchor = specNextFindWatchAnchor(ev.target);
+      if (!anchor || !anchor.href) return null;
+      if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
+      if (hasLinkedCommentParam(win, anchor.href)) return null;
+      const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
+      if (!target || !target.videoId) return null;
+      if (target.videoId === extractCurrentVideoId(win.location?.href)) return null;
+      const host = isFn(anchor.closest) ? anchor.closest(WT_VIDEO_CARD_SELECTOR) || anchor : anchor;
+      return { key: target.videoId, host, target };
+    },
+    onDwell({ target }) {
+      prefetchSpeculativeNext(target, { source: 'hover' });
+    },
+  });
 
   return {
     hasSpecNext,
@@ -497,19 +412,14 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       return { entries: specNextC.size, bytes: totalCachedBytes, inFlight: specNextF.size };
     },
     onPointerDown(target) {
-      hoverTimer = clearTimer(natives, hoverTimer);
-      hoveredVid = null;
-      hoveredCard = null;
+      hover.clear();
       sidebarTimer = clearTimer(natives, sidebarTimer);
       sidebarSeqGen += 1;
       const keepKey = target?.videoId ? getLookupKeys(target)[0] : null;
       abortUnclaimedInFlight(keepKey);
     },
     onNavStart(keepTarget = null) {
-      scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + SPEC_NEXT_SCROLL_COOLDOWN_MS);
-      hoverTimer = clearTimer(natives, hoverTimer);
-      hoveredVid = null;
-      hoveredCard = null;
+      hover.bumpCooldown();
       sidebarTimer = clearTimer(natives, sidebarTimer);
       sidebarSeqGen += 1;
       videoPlayedForNav = false;
@@ -518,10 +428,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       abortUnclaimedInFlight(keepKey);
     },
     onPageDataUpdated() {
-      scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + SPEC_NEXT_SCROLL_COOLDOWN_MS);
-      hoverTimer = clearTimer(natives, hoverTimer);
-      hoveredVid = null;
-      hoveredCard = null;
+      hover.bumpCooldown();
       if (win.location?.pathname !== '/watch') return;
       pageDataUpdatedForNav = true;
       const v = doc?.querySelector?.('#movie_player video');

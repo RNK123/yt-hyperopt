@@ -1,5 +1,22 @@
-import { callFetch, getApiEndpoint, getRequestUrl, isFn, isJsonContentType, isObj, isStr, makeJsonResponse, onSharedEvent, runWhenDomReady, whenDocRootReady } from './dom-helpers.js';
-import { createMenuHeightManager } from './page-load-accelerator/menu-heights.js';
+import {
+  callFetch,
+  clearTimer,
+  getApiEndpoint,
+  getRequestUrl,
+  getSafeStorage,
+  getYtcfgValue,
+  isFn,
+  isJsonContentType,
+  isObj,
+  isStr,
+  makeJsonResponse,
+  onSharedEvent,
+  readJsonStorage,
+  runWhenDomReady,
+  whenDocRootReady,
+  writeJsonStorage,
+} from './dom-helpers.js';
+import { trimAccountMenuObject, trimAccountMenuPayload, trimGuideObject, trimGuidePayload } from './payload-trimmer.js';
 import { createColdLoadPreloader } from './page-load-accelerator/cold-preload.js';
 import { createPageLoadWarmups } from './page-load-accelerator/warmups.js';
 import { createGoogleFontDeferrer } from './page-load-accelerator/font-defer.js';
@@ -20,12 +37,231 @@ const CDN_ORIGINS = [
 ];
 const MAX_PRECONNECT_ENTRIES = 10;
 
+const MENU_HEIGHT_STORAGE_KEY = 'ytho_menu_h_v1';
+const MENU_HEIGHT_SWR_PREFIX = 'ytho_menu_h_v1:';
+const MENU_STYLE_VARS = { account: '--ytho-account-menu-h', system: '--ytho-system-menu-h' };
+const MENU_STYLE_ATTRS = {
+  account: 'multi-page-menu-style-type-account',
+  system: 'multi-page-menu-style-type-system',
+};
+
+function plaClampMenuHeight(raw) {
+  const n = Math.round(Number(raw));
+  return Number.isFinite(n) && n >= 200 && n <= 900 ? n : null;
+}
+
+const plaElementHeight = (el) => el.offsetHeight || el.getBoundingClientRect?.().height || 0;
+
+function plaCreateMenuHeightManager(ctx) {
+  const { win, doc, config, stats, natives } = ctx;
+  const pendingMenuHeights = new Map();
+  const appliedMenuHeights = new Map();
+  const trimmedMenuObjs = new WeakSet();
+  let lastRestoredSessionSig = null;
+  let menuMeasureTimer = null;
+
+  function setRootMenuVar(rootStyle, cssVar, heightPx) {
+    try { rootStyle.setProperty(cssVar, `${heightPx}px`); } catch {}
+  }
+
+  function getMenuHeightSessionKey(styleKey) {
+    const loggedIn = getYtcfgValue(win, 'LOGGED_IN');
+    if (loggedIn === undefined) return null;
+    const sessionIdx = getYtcfgValue(win, 'SESSION_INDEX') ?? '';
+    const delegatedId = getYtcfgValue(win, 'DELEGATED_SESSION_ID') ?? '';
+    return `${MENU_HEIGHT_SWR_PREFIX}${styleKey}:${Boolean(loggedIn)}:${sessionIdx}:${delegatedId}`;
+  }
+
+  function flushPendingMenuHeights() {
+    const rootStyle = doc?.documentElement?.style;
+    if (!rootStyle || !isFn(rootStyle.setProperty)) return;
+    if (config.enabled && config.cleanMenus) {
+      for (const [styleKey, heightPx] of pendingMenuHeights.entries()) {
+        const cssVar = MENU_STYLE_VARS[styleKey];
+        if (cssVar) setRootMenuVar(rootStyle, cssVar, heightPx);
+      }
+    }
+    pendingMenuHeights.clear();
+  }
+
+  function applyMenuHeightVar(styleKey, heightPx) {
+    const cssVar = MENU_STYLE_VARS[styleKey];
+    const h = plaClampMenuHeight(heightPx);
+    if (!cssVar || !h || !config.enabled || !config.cleanMenus) return;
+    if (appliedMenuHeights.get(styleKey) === h && doc?.documentElement?.style) return;
+    appliedMenuHeights.set(styleKey, h);
+    const rootStyle = doc?.documentElement?.style;
+    if (rootStyle && isFn(rootStyle.setProperty)) {
+      setRootMenuVar(rootStyle, cssVar, h);
+      return;
+    }
+    if (doc && !doc.documentElement) {
+      pendingMenuHeights.set(styleKey, h);
+      whenDocRootReady(doc, win, flushPendingMenuHeights);
+    }
+  }
+
+  function clearMenuHeightVars() {
+    pendingMenuHeights.clear();
+    appliedMenuHeights.clear();
+    lastRestoredSessionSig = null;
+    menuMeasureTimer = clearTimer(natives, menuMeasureTimer);
+    const rootStyle = doc?.documentElement?.style;
+    if (rootStyle && isFn(rootStyle.removeProperty)) {
+      try {
+        rootStyle.removeProperty(MENU_STYLE_VARS.account);
+        rootStyle.removeProperty(MENU_STYLE_VARS.system);
+      } catch {}
+    }
+  }
+
+  function readLocalMenuHeightMap() {
+    const ls = getSafeStorage(win, 'localStorage');
+    const parsed = ls ? readJsonStorage(ls, MENU_HEIGHT_STORAGE_KEY) : null;
+    return isObj(parsed) ? parsed : null;
+  }
+
+  function persistMenuHeight(styleKey, heightPx) {
+    const h = plaClampMenuHeight(heightPx);
+    if (!h || !MENU_STYLE_VARS[styleKey]) return;
+    const sKey = getMenuHeightSessionKey(styleKey);
+    const ss = getSafeStorage(win, 'sessionStorage');
+    if (sKey && ss) {
+      try { ss.setItem(sKey, String(h)); } catch {}
+    }
+    const ls = getSafeStorage(win, 'localStorage');
+    if (ls) {
+      const map = readLocalMenuHeightMap() || {};
+      if (map[styleKey] !== h) {
+        map[styleKey] = h;
+        writeJsonStorage(ls, MENU_HEIGHT_STORAGE_KEY, map);
+      }
+    }
+  }
+
+  function restoreMenuHeightVars() {
+    if (!config.enabled || !config.cleanMenus) return;
+    const acctSKey = getMenuHeightSessionKey('account');
+    const sysSKey = getMenuHeightSessionKey('system');
+    const sig = `${acctSKey || ''}|${sysSKey || ''}|${doc?.documentElement ? 1 : 0}`;
+    if (sig === lastRestoredSessionSig && appliedMenuHeights.size > 0) return;
+    lastRestoredSessionSig = sig;
+    let storedMap;
+    const ss = getSafeStorage(win, 'sessionStorage');
+    for (const styleKey of ['account', 'system']) {
+      let h = null;
+      const sKey = styleKey === 'account' ? acctSKey : sysSKey;
+      if (sKey && ss) {
+        try { h = plaClampMenuHeight(ss.getItem(sKey)); } catch {}
+      }
+      if (!h) {
+        if (storedMap === undefined) storedMap = readLocalMenuHeightMap();
+        if (storedMap) h = plaClampMenuHeight(storedMap[styleKey]);
+      }
+      if (h) applyMenuHeightVar(styleKey, h);
+    }
+  }
+
+  function measureRenderedAccountMenu(styleKey, attempt) {
+    menuMeasureTimer = null;
+    if (!config.enabled || !config.cleanMenus) return;
+    const expectedAttr = MENU_STYLE_ATTRS[styleKey];
+    if (!expectedAttr || !isFn(doc?.querySelector)) return;
+    const menu = doc.querySelector(`ytd-multi-page-menu-renderer[menu-style="${expectedAttr}"]`);
+    if (!menu) return;
+    const spinner = menu.querySelector?.('#spinner');
+    const submenu = menu.querySelector?.('#submenu');
+    const container = menu.querySelector?.('#container');
+    const retryIfFirst = () => {
+      if (attempt === 0 && isFn(natives.setTimeout)) {
+        menuMeasureTimer = natives.setTimeout(() => measureRenderedAccountMenu(styleKey, 1), 220);
+      }
+    };
+    if (menu.covered || menu.data?.showLoadingSpinner) { retryIfFirst(); return; }
+    if ((spinner && !spinner.hidden) || (submenu && !submenu.hidden) || (container && container.hidden)) {
+      if (spinner && !spinner.hidden) retryIfFirst();
+      return;
+    }
+    const header = menu.querySelector?.('#header');
+    let measured = Math.round(plaElementHeight(menu));
+    if (container && (container.scrollHeight || 0) > (container.clientHeight || 0) + 2) {
+      const headerH = header && !header.hidden ? plaElementHeight(header) : 0;
+      measured = Math.round(headerH + container.scrollHeight);
+    }
+    const clamped = plaClampMenuHeight(measured);
+    if (clamped) {
+      applyMenuHeightVar(styleKey, clamped);
+      persistMenuHeight(styleKey, clamped);
+    }
+  }
+
+  function scheduleMenuHeightMeasure(styleKey) {
+    if (!config.enabled || !config.cleanMenus || !MENU_STYLE_ATTRS[styleKey]) return;
+    if (!isFn(doc?.querySelector) || !isFn(natives.setTimeout)) return;
+    menuMeasureTimer = clearTimer(natives, menuMeasureTimer);
+    menuMeasureTimer = natives.setTimeout(() => measureRenderedAccountMenu(styleKey, 0), 80);
+  }
+
+  function recordMenuTrimResult(policyKey, res) {
+    if (!res) return;
+    if (policyKey === 'account_menu' && res.menuStyle) {
+      if (res.estimatedHeight && !appliedMenuHeights.has(res.menuStyle)) {
+        applyMenuHeightVar(res.menuStyle, res.estimatedHeight);
+        persistMenuHeight(res.menuStyle, res.estimatedHeight);
+      }
+      scheduleMenuHeightMeasure(res.menuStyle);
+    }
+    if (res.trimmedItems > 0) {
+      stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+    }
+  }
+
+  function trimMenuPayload(policyKey, bodyText) {
+    if (!config.enabled || !config.cleanMenus) return bodyText;
+    const trimmed =
+      policyKey === 'account_menu'
+        ? trimAccountMenuPayload(bodyText, config)
+        : policyKey === 'guide'
+          ? trimGuidePayload(bodyText, config)
+          : null;
+    recordMenuTrimResult(policyKey, trimmed);
+    return trimmed && trimmed.trimmedItems > 0 ? trimmed.text : bodyText;
+  }
+
+  function trimMenuObject(data, policyKey = null) {
+    if (!config.enabled || !config.cleanMenus || !isObj(data) || trimmedMenuObjs.has(data)) return;
+    let key = policyKey;
+    if (!key) {
+      if (Array.isArray(data.actions) && data.actions.length > 0 && (
+        data.actions[0]?.openPopupAction?.popup?.multiPageMenuRenderer ||
+        data.actions[0]?.updateMultiPageMenuAction?.menu?.multiPageMenuRenderer
+      )) {
+        key = 'account_menu';
+      } else if (Array.isArray(data.items) && data.items.length > 0 && data.items[0]?.guideSectionRenderer) {
+        key = 'guide';
+      } else {
+        return;
+      }
+    }
+    trimmedMenuObjs.add(data);
+    const res =
+      key === 'account_menu'
+        ? trimAccountMenuObject(data, config)
+        : key === 'guide'
+          ? trimGuideObject(data, config)
+          : null;
+    recordMenuTrimResult(key, res);
+  }
+
+  return { restore: restoreMenuHeightVars, clear: clearMenuHeightVars, trim: trimMenuPayload, trimObj: trimMenuObject };
+}
+
 export function installPageLoadAccelerator(ctx) {
   const { win, doc, config, stats } = ctx;
 
   // 1. Early CDN Preconnect Warmup (deferred via one-shot root observer if head/html not yet parsed at document-start)
-  const preconnected = new Map(); // key -> { el, dynamic }
-  const pendingPreconnects = new Map(); // key -> { origin, anonymous, dynamic }
+  const preconnected = new Map();
+  const pendingPreconnects = new Map();
 
   function attachPreconnect(origin, anonymous, dynamic) {
     if (!config.enabled || !config.cdnPreconnect || !origin) return;
@@ -52,9 +288,7 @@ export function installPageLoadAccelerator(ctx) {
     const link = doc.createElement('link');
     link.rel = 'preconnect';
     link.href = origin;
-    if (anonymous) {
-      link.crossOrigin = 'anonymous';
-    }
+    if (anonymous) link.crossOrigin = 'anonymous';
     target.appendChild(link);
     preconnected.set(key, { el: link, dynamic });
     stats.preconnectsInjected += 1;
@@ -69,44 +303,32 @@ export function installPageLoadAccelerator(ctx) {
     }
   }
 
-  function injectPreconnect(origin, anonymous = true) {
-    attachPreconnect(origin, anonymous, true);
-  }
+  const injectPreconnect = (origin, anonymous = true) => attachPreconnect(origin, anonymous, true);
 
   for (let i = 0; i < CDN_ORIGINS.length; i++) {
     attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);
   }
 
-  const menuHeights = createMenuHeightManager(ctx);
+  const menuHeights = plaCreateMenuHeightManager(ctx);
   const coldPreload = createColdLoadPreloader(ctx);
   const fonts = createGoogleFontDeferrer(ctx);
-  const stopSharedHeadObserver = () => {
-    coldPreload.stop();
-    fonts.stop();
-  };
-  if (config.enabled && config.instantWatchPaint) {
-    fonts.init();
-  }
+  const stopSharedHeadObserver = () => { coldPreload.stop(); fonts.stop(); };
+  if (config.enabled && config.instantWatchPaint) fonts.init();
 
   const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs, coldPreload.preloadWatch);
 
   // 2. Menu Payload Trimming (/guide & /account/account_menu)
   function handleFetch(input, init, urlStr, nativeFetch, thisArg, args, precomputedEndpoint = null) {
     if (!config.enabled) return null;
-    if (win.ytInitialPlayerResponse) {
-      warmups.warmMediaIfChanged();
-    }
+    if (win.ytInitialPlayerResponse) warmups.warmMediaIfChanged();
     if (!config.cleanMenus) return null;
-    if ((init && init.signal && init.signal.aborted) || (input && input.signal && input.signal.aborted)) {
-      return null;
-    }
+    if ((init?.signal?.aborted) || (input?.signal?.aborted)) return null;
 
     const ep = precomputedEndpoint !== null ? precomputedEndpoint : getApiEndpoint(urlStr);
     const menuKey = ep ? MENU_ENDPOINTS.get(ep) : null;
     if (!menuKey) return null;
 
-    const isStrInput = isStr(input);
-    const rawMethod = (init && init.method) || (!isStrInput && input && input.method) || 'GET';
+    const rawMethod = init?.method || (!isStr(input) && input?.method) || 'GET';
     const method = rawMethod === 'POST' || rawMethod === 'GET' ? rawMethod : rawMethod.toUpperCase();
     if (method !== 'GET' && method !== 'POST') return null;
 
@@ -125,21 +347,18 @@ export function installPageLoadAccelerator(ctx) {
             });
           };
           return res;
-        } catch {
-          // Fall through to text rewrite if Response.json is non-writable
-        }
+        } catch {}
       }
 
       if (isFn(res.text) && isFn(win.Response)) {
-        return res.text().then((bodyText) => {
-          const trimmedBodyText = menuHeights.trim(menuKey, bodyText);
-          return makeJsonResponse(win, {
-            bodyText: trimmedBodyText,
+        return res.text().then((bodyText) =>
+          makeJsonResponse(win, {
+            bodyText: menuHeights.trim(menuKey, bodyText),
             status: res.status,
             statusText: res.statusText || 'OK',
             contentType,
-          });
-        });
+          })
+        );
       }
 
       return res;
@@ -149,10 +368,8 @@ export function installPageLoadAccelerator(ctx) {
   if (!ctx.useUnifiedFetch && isFn(win.fetch)) {
     const nativeFetch = win.fetch;
     win.fetch = function hyperMenuFetch(input, init) {
-      const urlStr = getRequestUrl(input);
-      const handled = handleFetch(input, init, urlStr, nativeFetch, this, arguments);
-      if (handled) return handled;
-      return nativeFetch.apply(this, arguments);
+      const handled = handleFetch(input, init, getRequestUrl(input), nativeFetch, this, arguments);
+      return handled || nativeFetch.apply(this, arguments);
     };
   }
 
@@ -167,9 +384,7 @@ export function installPageLoadAccelerator(ctx) {
       warmups.warmMedia();
       menuHeights.restore();
     });
-    onSharedEvent(win, 'yt-navigate-start', () => {
-      coldPreload.clearSpaPreloads();
-    }, { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', () => coldPreload.clearSpaPreloads(), { passive: true });
     onSharedEvent(
       win,
       'yt-page-data-fetched',
@@ -180,9 +395,10 @@ export function installPageLoadAccelerator(ctx) {
         else warmups.warmMedia();
         if (pd) {
           warmups.trimSpaHome(pd);
-          if (isObj(pd.response) && (pd.response.contents?.twoColumnWatchNextResults || pd.response.contents?.singleColumnWatchNextResults)) {
+          const c = isObj(pd.response) ? pd.response.contents : null;
+          if (c?.twoColumnWatchNextResults || c?.singleColumnWatchNextResults) {
             coldPreload.preloadWatch(pd.response, true);
-          } else if (isObj(pd.response) && (pd.response.contents?.twoColumnBrowseResultsRenderer || pd.response.contents?.singleColumnBrowseResultsRenderer || pd.response.contents?.twoColumnSearchResultsRenderer)) {
+          } else if (c?.twoColumnBrowseResultsRenderer || c?.singleColumnBrowseResultsRenderer || c?.twoColumnSearchResultsRenderer) {
             coldPreload.preloadSpaThumbs(pd.response);
           }
         }
@@ -208,11 +424,8 @@ export function installPageLoadAccelerator(ctx) {
     trimMenuObject: menuHeights.trimObj,
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {
-        if (!config.enabled || !config.cleanMenus) {
-          menuHeights.clear();
-        } else {
-          menuHeights.restore();
-        }
+        if (!config.enabled || !config.cleanMenus) menuHeights.clear();
+        else menuHeights.restore();
       }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('instantWatchPaint')) {
         if (!config.enabled || !config.instantWatchPaint) {

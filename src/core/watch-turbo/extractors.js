@@ -8,26 +8,12 @@ import {
   SHORTS_PATH_RE,
   isValidBrowseEndpoint,
   parseOriginUrl,
+  wtFindSameOriginPathStart,
+  wtIsAsciiHostByte,
 } from './constants.js';
 
-function findSameOriginPathStart(rawHref, origin) {
-  const c0 = rawHref.charCodeAt(0);
-  if (c0 === 47 && rawHref.charCodeAt(1) !== 47) return 0;
-  if (origin && rawHref.startsWith(origin)) {
-    const after = rawHref.charCodeAt(origin.length);
-    return after === 47 || after === 63 || after === 35 || Number.isNaN(after) ? origin.length : -1;
-  }
-  if (!origin && (c0 === 104 || c0 === 72)) {
-    const sep = rawHref.indexOf('://');
-    if (sep === -1) return -1;
-    const s = rawHref.indexOf('/', sep + 3);
-    return s === -1 ? rawHref.length : s;
-  }
-  return -1;
-}
-
 function parseWatchPathBounds(rawHref, origin) {
-  const pathStart = findSameOriginPathStart(rawHref, origin);
+  const pathStart = wtFindSameOriginPathStart(rawHref, origin);
   if (pathStart === -1 || rawHref.includes('/.', pathStart)) return null;
   const len = rawHref.length;
   const q = rawHref.indexOf('?', pathStart);
@@ -276,23 +262,13 @@ export function extractBrowseTarget(rawHref, origin = 'https://www.youtube.com')
   return extractBrowseTargetFromUrl(parseOriginUrl(rawHref, origin));
 }
 
-function isHostChar(c) {
-  return (
-    (c >= 97 && c <= 122) ||
-    (c >= 48 && c <= 57) ||
-    (c >= 65 && c <= 90) ||
-    c === 45 ||
-    c === 46
-  );
-}
-
 function scanGooglevideoOriginAt(rawText, suffixIdx) {
   let start = suffixIdx;
   const minStart = suffixIdx > 80 ? suffixIdx - 80 : 0;
   let hasUpper = false;
   while (start > minStart) {
     const c = rawText.charCodeAt(start - 1);
-    if (!isHostChar(c)) break;
+    if (!wtIsAsciiHostByte(c)) break;
     if (c >= 65 && c <= 90) hasUpper = true;
     start -= 1;
   }

@@ -1,37 +1,36 @@
 import { isChannelPath, isFn, isMediaPath, isObj, isStr, whenDocRootReady } from '../dom-helpers.js';
 
+const plaIsYtimg = (u) => u.startsWith('https://i.ytimg.com/');
+const plaIsAvatar = (u) => u.startsWith('https://yt3.ggpht.com/') || u.startsWith('https://yt3.googleusercontent.com/');
+
+export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
+  const link = doc.createElement('link');
+  link.rel = 'preload';
+  link.as = asType;
+  link.href = href;
+  if (highPriority) {
+    link.fetchPriority = 'high';
+    link.setAttribute?.('fetchpriority', 'high');
+  }
+  head.appendChild(link);
+  return link;
+}
+
 function isColdNonMediaFeedRoute(pathname) {
   const p = isStr(pathname) ? pathname : '';
   if (isMediaPath(p)) return false;
   return p === '/' || p === '' || p === '/feed/subscriptions' || p === '/results' || isChannelPath(p);
 }
 
-function pickBestColdThumbUrl(list, wantW) {
+function plaPickBestUrl(list, wantW, match) {
   if (!Array.isArray(list) || list.length === 0) return null;
   let fallback = null;
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
     const url = item?.url;
-    if (!isStr(url) || !url.startsWith('https://i.ytimg.com/')) continue;
+    if (!isStr(url) || !match(url)) continue;
     fallback = url;
-    if ((Number(item.width) || 0) >= wantW) {
-      return url;
-    }
-  }
-  return fallback;
-}
-
-function pickBestAvatarUrl(list, wantW) {
-  if (!Array.isArray(list) || list.length === 0) return null;
-  let fallback = null;
-  for (let i = 0; i < list.length; i++) {
-    const item = list[i];
-    const url = item?.url;
-    if (!isStr(url) || (!url.startsWith('https://yt3.ggpht.com/') && !url.startsWith('https://yt3.googleusercontent.com/'))) continue;
-    fallback = url;
-    if ((Number(item.width) || 0) >= wantW) {
-      return url;
-    }
+    if ((Number(item.width) || 0) >= wantW) return url;
   }
   return fallback;
 }
@@ -44,15 +43,10 @@ function extractThumbListFromItem(item) {
     item.compactPlaylistRenderer ||
     item.gridVideoRenderer ||
     item.richItemRenderer?.content?.videoRenderer;
-  if (Array.isArray(vr?.thumbnail?.thumbnails)) {
-    return vr.thumbnail.thumbnails;
-  }
+  if (Array.isArray(vr?.thumbnail?.thumbnails)) return vr.thumbnail.thumbnails;
   const lvm = item.lockupViewModel || item.richItemRenderer?.content?.lockupViewModel;
   const sources = lvm?.contentImage?.thumbnailViewModel?.image?.sources;
-  if (Array.isArray(sources)) {
-    return sources;
-  }
-  return null;
+  return Array.isArray(sources) ? sources : null;
 }
 
 function collectWatchHeroImages(wnData, maxSidebarThumbs) {
@@ -83,9 +77,7 @@ function collectWatchHeroImages(wnData, maxSidebarThumbs) {
       const entry = secResults[i];
       const nested = entry?.itemSectionRenderer?.contents;
       if (Array.isArray(nested)) {
-        for (let j = 0; j < nested.length && thumbLists.length < maxSidebarThumbs; j++) {
-          pushItem(nested[j]);
-        }
+        for (let j = 0; j < nested.length && thumbLists.length < maxSidebarThumbs; j++) pushItem(nested[j]);
       } else {
         pushItem(entry);
       }
@@ -112,14 +104,9 @@ function collectHeroThumbLists(initialData, maxCount) {
       for (let j = 0; j < items.length && out.length < maxCount; j++) {
         const entry = items[j];
         const shelfContent = entry?.shelfRenderer?.content;
-        const shelfItems =
-          shelfContent?.expandedShelfContentsRenderer?.items ||
-          shelfContent?.gridRenderer?.items ||
-          null;
+        const shelfItems = shelfContent?.expandedShelfContentsRenderer?.items || shelfContent?.gridRenderer?.items;
         if (Array.isArray(shelfItems)) {
-          for (let k = 0; k < shelfItems.length && out.length < maxCount; k++) {
-            pushFromItem(shelfItems[k]);
-          }
+          for (let k = 0; k < shelfItems.length && out.length < maxCount; k++) pushFromItem(shelfItems[k]);
         } else {
           pushFromItem(entry);
         }
@@ -136,13 +123,8 @@ function collectHeroThumbLists(initialData, maxCount) {
       const tab = tabs[i]?.tabRenderer;
       const c = tab?.content;
       if (!isObj(c)) continue;
-      if (tab.selected === true) {
-        targetContent = c;
-        break;
-      }
-      if (!targetContent && (c.richGridRenderer || c.sectionListRenderer)) {
-        targetContent = c;
-      }
+      if (tab.selected === true) { targetContent = c; break; }
+      if (!targetContent && (c.richGridRenderer || c.sectionListRenderer)) targetContent = c;
     }
     const gridContents = targetContent?.richGridRenderer?.contents;
     if (Array.isArray(gridContents)) {
@@ -150,9 +132,7 @@ function collectHeroThumbLists(initialData, maxCount) {
         const entry = gridContents[i];
         const rowContents = entry?.richGridRow?.contents;
         if (Array.isArray(rowContents)) {
-          for (let j = 0; j < rowContents.length && out.length < maxCount; j++) {
-            pushFromItem(rowContents[j]);
-          }
+          for (let j = 0; j < rowContents.length && out.length < maxCount; j++) pushFromItem(rowContents[j]);
         } else {
           pushFromItem(entry);
         }
@@ -171,9 +151,7 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } =
   let rootObserver = null;
   let stopped = false;
 
-  const disconnectObs = (obs) => {
-    try { obs?.disconnect?.(); } catch {}
-  };
+  const disconnectObs = (obs) => { try { obs?.disconnect?.(); } catch {} };
 
   function stop() {
     stopped = true;
@@ -213,9 +191,7 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } =
             const added = mutations[i].addedNodes || [];
             for (let j = 0; j < added.length; j++) onNode(added[j]);
           }
-          if (stopped || doc.body || (doc.readyState && doc.readyState !== 'loading')) {
-            stop();
-          }
+          if (stopped || doc.body || (doc.readyState && doc.readyState !== 'loading')) stop();
         });
         headObserver.observe(doc.head, { childList: true, subtree: false });
         if (stopOnDcl) doc.addEventListener?.('DOMContentLoaded', stop, { once: true, passive: true });
@@ -232,12 +208,15 @@ export function createColdLoadPreloader(ctx) {
   const { win, doc, config } = ctx;
   const preloadedUrls = new Set();
   const spaPreloadLinks = [];
+  const preloadedSpaFeeds = new WeakSet();
   let stopped = false;
   let extraNodeCb = null;
 
+  const canPreload = () =>
+    Boolean(config.enabled && config.cdnPreconnect && win.navigator?.connection?.saveData !== true);
+
   const obs = createHeadNodeObserver(win, doc, (node) => {
-    if (stopped || !config.enabled) return;
-    if (isFn(extraNodeCb)) extraNodeCb(node);
+    if (!stopped && config.enabled && isFn(extraNodeCb)) extraNodeCb(node);
   });
 
   function stopHeadPreloads() {
@@ -255,20 +234,11 @@ export function createColdLoadPreloader(ctx) {
   }
 
   function injectPreloadLink(href, trackSpa = false, highPriority = true) {
-    if (!config.enabled || !config.cdnPreconnect || !href || preloadedUrls.has(href)) return false;
-    if (win.navigator?.connection?.saveData === true) return false;
+    if (!canPreload() || !href || preloadedUrls.has(href)) return false;
     const head = doc?.head || doc?.documentElement;
     if (!head || !isFn(doc.createElement)) return false;
     preloadedUrls.add(href);
-    const link = doc.createElement('link');
-    link.rel = 'preload';
-    link.as = 'image';
-    link.href = href;
-    if (highPriority) {
-      link.fetchPriority = 'high';
-      link.setAttribute?.('fetchpriority', 'high');
-    }
-    head.appendChild(link);
+    const link = plaAppendPreloadLink(doc, head, 'image', href, highPriority);
     if (trackSpa) spaPreloadLinks.push(link);
     return true;
   }
@@ -285,33 +255,24 @@ export function createColdLoadPreloader(ctx) {
     const lists = collectHeroThumbLists(feedData, maxCount);
     let count = 0;
     for (let i = 0; i < lists.length; i++) {
-      const url = pickBestColdThumbUrl(lists[i], wantW);
-      if (url && injectPreloadLink(url, trackSpa)) {
-        count += 1;
-      }
+      const url = plaPickBestUrl(lists[i], wantW, plaIsYtimg);
+      if (url && injectPreloadLink(url, trackSpa)) count += 1;
     }
     return count;
   }
 
   function preloadHeroThumbnails(initialData) {
-    if (!config.enabled || !config.cdnPreconnect) return 0;
-    if (win.navigator?.connection?.saveData === true) return 0;
+    if (!canPreload()) return 0;
     const p = win.location?.pathname || '';
-    if (!isColdNonMediaFeedRoute(p)) return 0;
-    return preloadThumbsFromData(initialData, p === '/results', false);
+    return isColdNonMediaFeedRoute(p) ? preloadThumbsFromData(initialData, p === '/results', false) : 0;
   }
 
-  const preloadedSpaFeeds = new WeakSet();
-
   function preloadSpaFeedThumbnails(feedData) {
-    if (!config.enabled || !config.cdnPreconnect || !isObj(feedData)) return 0;
-    if (win.navigator?.connection?.saveData === true) return 0;
+    if (!canPreload() || !isObj(feedData)) return 0;
     const c = feedData.contents;
     if (!isObj(c)) return 0;
     const isSearch = Boolean(c.twoColumnSearchResultsRenderer);
-    if (!isSearch && !c.twoColumnBrowseResultsRenderer && !c.singleColumnBrowseResultsRenderer) {
-      return 0;
-    }
+    if (!isSearch && !c.twoColumnBrowseResultsRenderer && !c.singleColumnBrowseResultsRenderer) return 0;
     if (preloadedSpaFeeds.has(feedData)) return 0;
     preloadedSpaFeeds.add(feedData);
     clearSpaPreloads();
@@ -319,25 +280,20 @@ export function createColdLoadPreloader(ctx) {
   }
 
   function preloadWatchHeroImages(wnData, trackSpa = false) {
-    if (!config.enabled || !config.cdnPreconnect || !isObj(wnData)) return 0;
-    if (win.navigator?.connection?.saveData === true) return 0;
+    if (!canPreload() || !isObj(wnData)) return 0;
     const { avatarList, thumbLists } = collectWatchHeroImages(wnData, 4);
     if (!avatarList && thumbLists.length === 0) return 0;
     if (trackSpa) clearSpaPreloads();
     const dpr = Math.max(1, Number(win.devicePixelRatio) || 1);
     let count = 0;
     if (avatarList) {
-      const avatarUrl = pickBestAvatarUrl(avatarList, Math.round(48 * dpr));
-      if (avatarUrl && injectPreloadLink(avatarUrl, trackSpa, false)) {
-        count += 1;
-      }
+      const avatarUrl = plaPickBestUrl(avatarList, Math.round(48 * dpr), plaIsAvatar);
+      if (avatarUrl && injectPreloadLink(avatarUrl, trackSpa, false)) count += 1;
     }
     const wantW = Math.round(168 * dpr);
     for (let i = 0; i < thumbLists.length; i++) {
-      const url = pickBestColdThumbUrl(thumbLists[i], wantW);
-      if (url && injectPreloadLink(url, trackSpa, false)) {
-        count += 1;
-      }
+      const url = plaPickBestUrl(thumbLists[i], wantW, plaIsYtimg);
+      if (url && injectPreloadLink(url, trackSpa, false)) count += 1;
     }
     return count;
   }

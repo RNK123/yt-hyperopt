@@ -142,3 +142,20 @@ export function hasAnyKey(changedKeys, targetSet) {
   }
   return false;
 }
+
+export function bumpDeadline(currentUntil, ms, now = Date.now()) {
+  const until = now + ms;
+  return until > currentUntil ? until : currentUntil;
+}
+
+export function dispatchJsonEvent(win, name, detail) {
+  if (!win || !isFn(win.dispatchEvent)) return false;
+  try {
+    const Ctor = win.CustomEvent || CustomEvent;
+    if (!isFn(Ctor)) return false;
+    win.dispatchEvent(new Ctor(name, { detail: NATIVE_JSON_STRINGIFY(detail) }));
+    return true;
+  } catch {
+    return false;
+  }
+}

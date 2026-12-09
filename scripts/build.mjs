@@ -19,21 +19,16 @@ const CORE_FILES = [
   'src/core/config.js',
   'src/core/stats.js',
   'src/core/dom-helpers/primitives.js',
-  'src/core/dom-helpers/url.js',
   'src/core/dom-helpers/events.js',
-  'src/core/dom-helpers/player.js',
   'src/core/dom-helpers.js',
-  'src/core/ytcfg-patcher/serialized.js',
   'src/core/ytcfg-patcher/flags.js',
   'src/core/ytcfg-patcher.js',
   'src/core/polymer-optimizer/watch-ui.js',
   'src/core/polymer-optimizer.js',
   'src/core/telemetry-silencer.js',
-  'src/core/player-shield/constants.js',
   'src/core/player-shield/payload.js',
   'src/core/player-shield/iframe-guard.js',
   'src/core/player-shield/dom-recovery.js',
-  'src/core/player-shield/stall-watchdog.js',
   'src/core/player-shield/request-hooks.js',
   'src/core/player-shield.js',
   'src/core/payload-trimmer/feed-ads.js',
@@ -48,17 +43,14 @@ const CORE_FILES = [
   'src/core/watch-turbo/history-cache.js',
   'src/core/watch-turbo/split-watch.js',
   'src/core/watch-turbo/shorts-turbo.js',
-  'src/core/watch-turbo/browse-prefetch.js',
-  'src/core/watch-turbo/prefetch.js',
-  'src/core/watch-turbo/autoplay-prefetch.js',
-  'src/core/watch-turbo/predictive-next.js',
   'src/core/watch-turbo/predictive-browse.js',
+  'src/core/watch-turbo/prefetch.js',
+  'src/core/watch-turbo/predictive-next.js',
   'src/core/watch-turbo/optimistic-ui.js',
   'src/core/watch-turbo/browse-search-handler.js',
   'src/core/watch-turbo/fetch-handlers.js',
   'src/core/watch-turbo/interactions.js',
   'src/core/watch-turbo.js',
-  'src/core/page-load-accelerator/menu-heights.js',
   'src/core/page-load-accelerator/cold-preload.js',
   'src/core/page-load-accelerator/warmups.js',
   'src/core/page-load-accelerator/font-defer.js',
@@ -145,38 +137,14 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
   );
 }
 
-function writeExtensionTarget(
-  targetDir,
-  manifest,
-  coreBody,
-  configSharedBody,
-  contentCssBody,
-  popupCssBody,
-  dnrJsonBody,
-  minifiedExtScripts
-) {
+function writeExtensionTarget(targetDir, manifest, filesMap) {
   fs.rmSync(targetDir, { recursive: true, force: true });
   copyDir(EXT_SRC, targetDir);
-  const corePath = path.join(targetDir, 'core.js');
-  const configSharedPath = path.join(targetDir, 'config-shared.js');
-  const contentCssPath = path.join(targetDir, 'content.css');
-  const popupCssPath = path.join(targetDir, 'popup.css');
-  const dnrOutPath = path.join(targetDir, 'dnr-telemetry.json');
-  fs.writeFileSync(corePath, coreBody, 'utf8');
-  fs.writeFileSync(configSharedPath, configSharedBody, 'utf8');
-  fs.writeFileSync(contentCssPath, contentCssBody, 'utf8');
-  fs.writeFileSync(popupCssPath, popupCssBody, 'utf8');
-  fs.writeFileSync(dnrOutPath, dnrJsonBody, 'utf8');
-  for (const [name, body] of Object.entries(minifiedExtScripts)) {
+  for (const [name, body] of Object.entries(filesMap)) {
     fs.writeFileSync(path.join(targetDir, name), body, 'utf8');
   }
   fs.writeFileSync(path.join(targetDir, 'manifest.json'), JSON.stringify(manifest), 'utf8');
-  fs.writeFileSync(
-    path.join(targetDir, 'popup.html'),
-    minifyHtml(fs.readFileSync(path.join(EXT_SRC, 'popup.html'), 'utf8')),
-    'utf8'
-  );
-  return { corePath, configSharedPath, contentCssPath, popupCssPath, dnrOutPath };
+  return targetDir;
 }
 
 function runBuild() {
@@ -191,73 +159,52 @@ function runBuild() {
   }
   fs.mkdirSync(DIST, { recursive: true });
 
-  const extCoreBody = minifyJs(buildIife(CORE_FILES, '  bootHyperOpt(globalThis);'));
-  const configSharedBody = minifyJs(
-    buildIife(
-      ['src/core/config.js'],
-      '  globalThis.__YTHO_CONFIG__ = Object.freeze({ CURRENT_CONFIG_VERSION, DEFAULT_CONFIG, sanitizeConfig, migrateConfig });'
-    )
-  );
-  const contentCssBody = minifyCss(fs.readFileSync(path.join(EXT_SRC, 'content.css'), 'utf8'));
-  const popupCssBody = minifyCss(readPopupCssSource(ROOT));
-  const dnrJsonBody = `${JSON.stringify(dnrRules)}\n`;
-  const minifiedExtScripts = {};
+  const filesMap = {
+    'core.js': minifyJs(buildIife(CORE_FILES, '  bootHyperOpt(globalThis);')),
+    'config-shared.js': minifyJs(
+      buildIife(
+        ['src/core/config.js'],
+        '  globalThis.__YTHO_CONFIG__ = Object.freeze({ CURRENT_CONFIG_VERSION, DEFAULT_CONFIG, sanitizeConfig, migrateConfig });'
+      )
+    ),
+    'content.css': minifyCss(fs.readFileSync(path.join(EXT_SRC, 'content.css'), 'utf8')),
+    'popup.css': minifyCss(readPopupCssSource(ROOT)),
+    'dnr-telemetry.json': `${JSON.stringify(dnrRules)}\n`,
+    'popup.html': minifyHtml(fs.readFileSync(path.join(EXT_SRC, 'popup.html'), 'utf8')),
+    'popup.js': minifyJs(`(() => {\n${stripBuildBlocks(readPopupSource(ROOT))}\n})();\n`),
+  };
   for (const name of ['bridge.js', 'telemetry-store.js', 'background.js', 'live-chat.js']) {
-    const raw = stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8'));
-    minifiedExtScripts[name] = minifyJs(raw);
+    filesMap[name] = minifyJs(stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8')));
   }
-  minifiedExtScripts['popup.js'] = minifyJs(`(() => {\n${stripBuildBlocks(readPopupSource(ROOT))}\n})();\n`);
 
-  // 1. Firefox MV3 Extension
-  const firefoxManifest = {
-    ...manifestPkg,
-    background: { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] },
-  };
-  const { corePath: ffCorePath, configSharedPath: ffConfigSharedPath, contentCssPath: ffCssPath } = writeExtensionTarget(
-    FIREFOX_DIST,
-    firefoxManifest,
-    extCoreBody,
-    configSharedBody,
-    contentCssBody,
-    popupCssBody,
-    dnrJsonBody,
-    minifiedExtScripts
-  );
-
-  // 2. Chromium MV3 Extension (Brave, Helium, Chrome)
   const { browser_specific_settings: _ignored, ...chromiumBase } = manifestPkg;
-  const chromiumManifest = {
-    ...chromiumBase,
-    minimum_chrome_version: '111',
-    background: { service_worker: 'background.js' },
-  };
-  const { corePath: crCorePath } = writeExtensionTarget(
-    CHROMIUM_DIST,
-    chromiumManifest,
-    extCoreBody,
-    configSharedBody,
-    contentCssBody,
-    popupCssBody,
-    dnrJsonBody,
-    minifiedExtScripts
-  );
+  const targets = [
+    [FIREFOX_DIST, { ...manifestPkg, background: { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] } }],
+    [CHROMIUM_DIST, { ...chromiumBase, minimum_chrome_version: '111', background: { service_worker: 'background.js' } }],
+  ];
+  for (const [dir, manifest] of targets) writeExtensionTarget(dir, manifest, filesMap);
 
-  // Syntax check all generated JS files
   for (const dir of [FIREFOX_DIST, CHROMIUM_DIST]) {
     for (const name of ['core.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
       execFileSync(process.execPath, ['--check', path.join(dir, name)], { stdio: 'inherit' });
     }
   }
 
-  // 3. Package Firefox .xpi and Chromium .zip
   const xpiPath = path.join(DIST, 'yt-hyperopt-firefox.xpi');
   const chromiumZipPath = path.join(DIST, 'yt-hyperopt-chromium.zip');
   zipDirectory(FIREFOX_DIST, xpiPath);
   zipDirectory(CHROMIUM_DIST, chromiumZipPath);
 
-  for (const out of [ffCorePath, crCorePath, ffConfigSharedPath, ffCssPath, xpiPath, chromiumZipPath]) {
-    const kb = (fs.statSync(out).size / 1024).toFixed(1);
-    console.log(`Built ${path.relative(ROOT, out)} (${kb} KB)`);
+  const outputs = [
+    path.join(FIREFOX_DIST, 'core.js'),
+    path.join(CHROMIUM_DIST, 'core.js'),
+    path.join(FIREFOX_DIST, 'config-shared.js'),
+    path.join(FIREFOX_DIST, 'content.css'),
+    xpiPath,
+    chromiumZipPath,
+  ];
+  for (const out of outputs) {
+    console.log(`Built ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1024).toFixed(1)} KB)`);
   }
 }
 

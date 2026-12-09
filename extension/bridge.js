@@ -8,39 +8,23 @@
   let applyingDepth = 0;
   let storageWriteChain = Promise.resolve();
 
-  function parseDetail(detail) {
+  const parseDetail = (detail) => {
     if (typeof detail === 'string') {
-      try {
-        return JSON.parse(detail);
-      } catch {
-        return null;
-      }
+      try { return JSON.parse(detail); } catch { return null; }
     }
     return detail && typeof detail === 'object' ? detail : null;
-  }
-
-  function emitEvent(name, payload) {
-    window.dispatchEvent(
-      new CustomEvent(name, {
-        detail: JSON.stringify(payload),
-      })
-    );
-  }
+  };
+  const emitEvent = (name, payload) => window.dispatchEvent(new CustomEvent(name, { detail: JSON.stringify(payload) }));
+  const enqueueStorageMutation = (task) => (storageWriteChain = storageWriteChain.then(task, task));
 
   window.addEventListener('yt-hyperopt:res', (ev) => {
     const msg = parseDetail(ev?.detail);
-    if (!msg || !msg.id) return;
-    const resolve = pending.get(msg.id);
+    const resolve = msg?.id && pending.get(msg.id);
     if (resolve) {
       pending.delete(msg.id);
       resolve(msg.result);
     }
   });
-
-  function enqueueStorageMutation(task) {
-    storageWriteChain = storageWriteChain.then(task, task);
-    return storageWriteChain;
-  }
 
   window.addEventListener('yt-hyperopt:config-updated', (ev) => {
     if (applyingDepth > 0) return;
@@ -71,36 +55,17 @@
 
   window.addEventListener('yt-hyperopt:telemetry-flush', (ev) => {
     const batch = parseDetail(ev?.detail);
-    if (!batch || typeof batch !== 'object') return;
-    if (!ext?.runtime?.sendMessage) return;
-    Promise.resolve(
-      ext.runtime.sendMessage({
-        type: 'TELEMETRY_INGEST',
-        payload: batch,
-      })
-    ).catch(() => {});
+    if (!batch || typeof batch !== 'object' || !ext?.runtime?.sendMessage) return;
+    Promise.resolve(ext.runtime.sendMessage({ type: 'TELEMETRY_INGEST', payload: batch })).catch(() => {});
   });
 
   window.addEventListener('yt-hyperopt:sb-req', (ev) => {
     const req = parseDetail(ev?.detail);
-    if (!req || !req.id || !req.videoId) return;
-
-    // Synchronous ack so MAIN world knows the extension bridge owns the request
+    if (!req?.id || !req.videoId) return;
     emitEvent('yt-hyperopt:sb-ack', { id: req.id });
-
-    const dispatchRes = (ok, segments) => {
-      emitEvent('yt-hyperopt:sb-res', {
-        id: req.id,
-        ok: Boolean(ok),
-        segments: Array.isArray(segments) ? segments : [],
-      });
-    };
-
-    if (!ext?.runtime?.sendMessage) {
-      dispatchRes(false, []);
-      return;
-    }
-
+    const dispatchRes = (ok, segments) =>
+      emitEvent('yt-hyperopt:sb-res', { id: req.id, ok: Boolean(ok), segments: Array.isArray(segments) ? segments : [] });
+    if (!ext?.runtime?.sendMessage) return dispatchRes(false, []);
     Promise.resolve(
       ext.runtime.sendMessage({
         type: 'SB_FETCH_SEGMENTS',
@@ -108,12 +73,8 @@
         categories: Array.isArray(req.categories) ? req.categories : [],
       })
     )
-      .then((res) => {
-        dispatchRes(Boolean(res && res.ok), res?.segments);
-      })
-      .catch(() => {
-        dispatchRes(false, []);
-      });
+      .then((res) => dispatchRes(Boolean(res?.ok), res?.segments))
+      .catch(() => dispatchRes(false, []));
   });
 
   function sendToMain(type, payload) {
@@ -127,10 +88,7 @@
       });
       emitEvent('yt-hyperopt:cmd', { id, type, payload });
       if (pending.has(id)) {
-        timer = setTimeout(() => {
-          pending.delete(id);
-          resolve(null);
-        }, 1500);
+        timer = setTimeout(() => { pending.delete(id); resolve(null); }, 1500);
       }
     });
   }

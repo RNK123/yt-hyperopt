@@ -1,8 +1,12 @@
-import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, isFn, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, extractCurrentVideoId, isEditableTarget, isFn, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
 import {
   SEARCH_FORM_SELECTOR,
+  WT_CARD_ACTION_BLOCK_SELECTOR,
+  WT_VIDEO_CARD_SELECTOR,
   getBrowseCacheKey,
   parseOriginUrl,
+  wtIsHomeOrSubsPath,
+  wtIsWatchOrLivePath,
 } from './constants.js';
 import {
   extractBrowseTargetFromAnchor,
@@ -13,43 +17,24 @@ import {
 import {
   hasLinkedCommentParam,
   isSameOriginWatchUrl,
+  wtClosestAnchor,
 } from './body-utils.js';
 
-const CARD_FALLBACK_SELECTOR =
-  'yt-lockup-view-model, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2';
-const CARD_ACTION_BLOCK_SELECTOR =
-  'button, yt-icon-button, ytd-menu-renderer, ytd-thumbnail-overlay-toggle-button-renderer, [role="button"]';
+const CARD_FALLBACK_SELECTOR = `${WT_VIDEO_CARD_SELECTOR}, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2`;
+const AUTOPLAY_PREFETCH_LEAD_SECS = 18;
+const AUTOPLAY_MIN_DURATION_SECS = 15;
+const AUTOPLAY_CHECK_INTERVAL_MS = 2000;
 
 function isSeedlessShortsHref(href, origin) {
   const u = parseOriginUrl(href, origin || 'https://www.youtube.com');
   return Boolean(u && (u.pathname === '/shorts' || u.pathname === '/shorts/'));
 }
 
-function closestAnchor(target) {
-  const el = target && target.nodeType === 3 ? target.parentElement : target;
-  if (!el || !isFn(el.closest)) return null;
-  const direct = el.closest('a[href]');
-  if (direct) return direct;
-  const preview = el.closest('ytd-video-preview');
-  if (preview && isFn(preview.querySelector)) {
-    return preview.querySelector('a#media-container-link[href]') || preview.querySelector('a[href]');
-  }
-  const logoHost = el.closest('ytd-topbar-logo-renderer');
-  if (logoHost && isFn(logoHost.querySelector)) {
-    return logoHost.querySelector('a#logo[href], a[href="/"]');
-  }
-  const guideHost = el.closest('ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer');
-  if (guideHost && isFn(guideHost.querySelector)) {
-    return guideHost.querySelector('a#endpoint[href], a[href]');
-  }
-  return null;
-}
-
 function closestCardAnchor(target) {
-  const direct = closestAnchor(target);
+  const direct = wtClosestAnchor(target, true);
   if (direct) return direct;
   if (!target || !isFn(target.closest)) return null;
-  if (target.closest(CARD_ACTION_BLOCK_SELECTOR)) return null;
+  if (target.closest(WT_CARD_ACTION_BLOCK_SELECTOR)) return null;
   const card = target.closest(CARD_FALLBACK_SELECTOR);
   if (card && isFn(card.querySelector)) {
     return card.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
@@ -86,11 +71,10 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     const target = ev?.target;
     if (!target || target.tagName !== 'VIDEO') return;
     if (target.closest?.('#inline-preview-player')) return;
-    const p = win.location?.pathname || '';
-    if (p === '/watch' || p.startsWith('/live/')) {
+    if (wtIsWatchOrLivePath(win)) {
       boost.markNavPlaying?.(true);
       rt.onPredictiveVideoPlaying?.();
-    } else if (p.startsWith('/shorts/')) {
+    } else if ((win.location?.pathname || '').startsWith('/shorts/')) {
       if (target.closest?.('#movie_player')) return;
       boost.markNavPlaying?.();
       rt.onShortsPlaying?.();
@@ -138,10 +122,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     rt.clrNav(true);
     rt.navB = browseKey ? { key: browseKey, ts: Date.now() } : null;
     boost.markNavPlaying?.();
-    const curPath = win.location?.pathname || '';
-    const isSelfRefresh =
-      (browseKey === 'FEwhat_to_watch' && (curPath === '/' || curPath === '')) ||
-      (browseKey === 'FEsubscriptions' && curPath === '/feed/subscriptions');
+    const isSelfRefresh = wtIsHomeOrSubsPath(browseKey, win.location?.pathname || '');
     if (config.warpBrowsePrefetch && (isSelfRefresh || !rt.hasFreshExplicitBrowseCache?.(browseKey))) {
       pf.browse(browseTarget, anchorHref, { urgent: true });
     }
@@ -164,7 +145,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     'pointerdown',
     (ev) => {
       if (!config.enabled) return;
-      const directAnchor = closestAnchor(ev.target);
+      const directAnchor = wtClosestAnchor(ev.target, true);
       const anchor = directAnchor || (isPrimaryUnmodifiedClick(ev) ? closestCardAnchor(ev.target) : null);
       if (!anchor) {
         if (
@@ -235,7 +216,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     'pointerup',
     (ev) => {
       if (!lastPointerDownAnchor) return;
-      const upAnchor = closestAnchor(ev.target) || closestCardAnchor(ev.target);
+      const upAnchor = wtClosestAnchor(ev.target, true) || closestCardAnchor(ev.target);
       const upVid = upAnchor?.href ? rt.navVid(upAnchor.href) : null;
       if (
         upAnchor !== lastPointerDownAnchor &&
@@ -283,7 +264,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         if (focusTimer !== null) natives.clearTimeout(focusTimer);
         focusTimer = natives.setTimeout(() => {
           focusTimer = null;
-          const anchor = closestAnchor(t);
+          const anchor = wtClosestAnchor(t, true);
           if (anchor && anchor.href && prefetchAnchorTarget(anchor, false)) return;
           if (config.warpBrowsePrefetch) {
             const interactiveTarget = extractBrowseTargetFromInteractive(t);
@@ -303,7 +284,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       'touchstart',
       (ev) => {
         if (!config.enabled || ev.touches?.length !== 1) return;
-        const anchor = closestAnchor(ev.target);
+        const anchor = wtClosestAnchor(ev.target, true);
         if (!anchor || !anchor.href) return;
         prefetchAnchorTarget(anchor, true);
       },
@@ -330,7 +311,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           pf.search(t.value);
           return;
         }
-        const anchor = closestAnchor(t);
+        const anchor = wtClosestAnchor(t, true);
         if (anchor && anchor.href) {
           const watchTarget = extractWatchTargetFromAnchor(anchor, win.location?.origin);
           if (watchTarget && config.warpWatchPrefetch) {
@@ -355,4 +336,108 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
   };
 
   runWhenDomReady(ctx, attachDeferredInteractiveListeners);
+}
+
+function findNextPlaylistAnchor(doc) {
+  for (let s = doc.querySelector?.('ytd-playlist-panel-video-renderer[selected]')?.nextElementSibling; s; s = s.nextElementSibling) {
+    if (s.tagName === 'YTD-PLAYLIST-PANEL-VIDEO-RENDERER') {
+      const a = s.querySelector?.('a[href*="/watch?v="]');
+      if (a?.href) return a;
+    }
+  }
+  return null;
+}
+
+function isAutoplayEnabled(win, doc) {
+  if (win?.location?.search?.includes('list=') && findNextPlaylistAnchor(doc)) return true;
+  const toggle = doc?.querySelector?.('.ytp-autonav-toggle-button');
+  return Boolean(toggle && toggle.getAttribute?.('aria-checked') === 'true');
+}
+
+function findNextWatchTarget(win, doc) {
+  if (!isFn(doc?.querySelector)) return null;
+  const origin = win?.location?.origin || 'https://www.youtube.com';
+  const curVid = extractCurrentVideoId(win?.location?.href);
+  const candidates = [
+    win?.location?.search?.includes('list=') ? findNextPlaylistAnchor(doc) : null,
+    doc.querySelector('.ytp-autonav-endscreen-link-container[href*="/watch?v="]'),
+    doc.querySelector('.ytp-next-button[href*="/watch?v="]'),
+  ];
+  for (let i = 0; i < candidates.length; i++) {
+    const target = candidates[i] && extractWatchTargetFromAnchor(candidates[i], origin);
+    if (target?.videoId && target.videoId !== curVid) return target;
+  }
+  return null;
+}
+
+export function attachAutoplayPrefetch(ctx, rt, pf) {
+  const { win, doc, config } = ctx;
+  if (!doc || !isFn(doc.addEventListener)) {
+    return { reset() {} };
+  }
+
+  let lastCheckAt = 0;
+  let lastPrefetchedPair = '';
+
+  function prefetchNextWatch({ urgent = false } = {}) {
+    if (!config.enabled || !config.warpWatchPrefetch || win.location?.pathname !== '/watch') return false;
+    if (!urgent && (doc.hidden === true || win.navigator?.connection?.saveData === true || !isAutoplayEnabled(win, doc))) {
+      return false;
+    }
+    const curVid = extractCurrentVideoId(win.location?.href);
+    const target = findNextWatchTarget(win, doc);
+    if (!target || !target.videoId) return false;
+    const pairKey = `${curVid || ''}>${target.videoId}:${target.playlistId || ''}:${target.playlistIndex ?? ''}`;
+    if (!urgent && pairKey === lastPrefetchedPair) return false;
+    lastPrefetchedPair = pairKey;
+    ctx.onWatchTargetHint?.(target.videoId);
+    if (rt.isStream()) pf.getWatch(target, { urgent });
+    else pf.next(target, { urgent });
+    return true;
+  }
+
+  onSharedEvent(
+    doc,
+    'timeupdate',
+    (ev) => {
+      if (!config.enabled || !config.warpWatchPrefetch || win.location?.pathname !== '/watch' || rt.isVideoLoading?.()) return;
+      const now = Date.now();
+      if (now - lastCheckAt < AUTOPLAY_CHECK_INTERVAL_MS) return;
+      lastCheckAt = now;
+      if (rt.isAuthStale?.()) rt.refreshAuth?.({ force: true });
+      const video = ev?.target;
+      if (!video || video.tagName !== 'VIDEO' || video.paused || video.ended || (typeof video.readyState === 'number' && video.readyState < 3)) {
+        return;
+      }
+      if (video.closest?.('#inline-preview-player')) return;
+      const dur = video.duration;
+      const cur = video.currentTime;
+      if (!Number.isFinite(dur) || !Number.isFinite(cur) || dur < AUTOPLAY_MIN_DURATION_SECS) return;
+      const remaining = dur - cur;
+      if (remaining > 0 && remaining <= AUTOPLAY_PREFETCH_LEAD_SECS) {
+        prefetchNextWatch({ urgent: false });
+      }
+    },
+    { passive: true, capture: true }
+  );
+
+  onSharedEvent(
+    doc,
+    'keydown',
+    (ev) => {
+      if (!config.enabled || !config.warpWatchPrefetch) return;
+      if (!ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
+      if (ev.code !== 'KeyN' && ev.key !== 'N' && ev.key !== 'n') return;
+      if (isEditableTarget(ev.target)) return;
+      prefetchNextWatch({ urgent: true });
+    },
+    { passive: true, capture: true }
+  );
+
+  return {
+    reset() {
+      lastCheckAt = 0;
+      lastPrefetchedPair = '';
+    },
+  };
 }

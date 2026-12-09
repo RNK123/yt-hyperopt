@@ -1,8 +1,10 @@
-import { NATIVE_JSON_PARSE, forEachHeader, isFn, isJsonContentType, isObj, isStr } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, clearTimer, forEachHeader, isFn, isJsonContentType, isObj, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
 import {
   GET_WATCH_CACHE_TTL_MS,
   MAX_GET_WATCH_CACHE_ENTRIES,
   MAX_GET_WATCH_TOTAL_CACHE_BYTES,
+  WT_EXPLICIT_HOME_TTL_MS,
+  WT_EXPLICIT_SUBS_TTL_MS,
   parseOriginUrl,
 } from './constants.js';
 
@@ -400,4 +402,204 @@ export function sanitizeCapturedApiUrl(rawUrl) {
   }
   const base = rawUrl.slice(0, qIdx);
   return kept.length > 0 ? `${base}?${kept.join('&')}` : base;
+}
+
+export function wtIsJsonObjectText(txt) {
+  return isStr(txt) && txt.length >= 2 && txt.trimStart().charCodeAt(0) === 123;
+}
+
+export function wtIsJsonObjectBytes(bytes) {
+  if (!bytes || bytes.byteLength < 2) return false;
+  const lim = bytes.byteLength < 64 ? bytes.byteLength : 64;
+  for (let i = 0; i < lim; i++) {
+    const b = bytes[i];
+    if (b === 32 || b === 9 || b === 10 || b === 13) continue;
+    return b === 123;
+  }
+  return false;
+}
+
+export function wtCreateAbortController(win) {
+  const AC = win.AbortController || globalThis.AbortController;
+  return isFn(AC) ? new AC() : null;
+}
+
+export function wtSafeAbort(ac, reason) {
+  try {
+    reason !== undefined ? ac?.abort?.(reason) : ac?.abort?.();
+  } catch {}
+}
+
+export function wtBindAbortSignal(reqSignal, onAbort) {
+  if (!isFn(reqSignal?.addEventListener)) return () => {};
+  let active = true;
+  const handler = () => {
+    if (!active) return;
+    active = false;
+    onAbort();
+  };
+  reqSignal.addEventListener('abort', handler, { once: true });
+  return () => {
+    if (active && isFn(reqSignal.removeEventListener)) reqSignal.removeEventListener('abort', handler);
+    active = false;
+  };
+}
+
+export function wtWaitFlightWithAbort(promise, reqSignal, abortController) {
+  if (!isFn(reqSignal?.addEventListener)) {
+    return promise.then((rec) => ({ aborted: false, rec }));
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let detach = () => {};
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      detach();
+      resolve(val);
+    };
+    detach = wtBindAbortSignal(reqSignal, () => {
+      wtSafeAbort(abortController);
+      finish({ aborted: true });
+    });
+    promise.then(
+      (rec) => finish({ aborted: false, rec }),
+      () => finish({ aborted: false, rec: null })
+    );
+  });
+}
+
+export function wtMakeBytesRecord(res, bytes, ttlMs, extra = null) {
+  const rec = {
+    bytes,
+    status: res.status,
+    statusText: res.statusText || 'OK',
+    contentType: res.headers?.get?.('Content-Type') || 'application/json',
+    expiresAt: Date.now() + ttlMs,
+  };
+  return extra ? Object.assign(rec, extra) : rec;
+}
+
+export function wtTrimPayloadAndCount(trimFn, rawText, config, stats) {
+  const res = trimFn(rawText, config);
+  if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+  return res;
+}
+
+export function wtHasFreshExplicitBrowseHist(config, rt, browseKey, histKey, now = Date.now()) {
+  if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi || !browseKey) return false;
+  const explicitTtl =
+    browseKey === 'FEwhat_to_watch'
+      ? WT_EXPLICIT_HOME_TTL_MS
+      : browseKey === 'FEsubscriptions'
+        ? WT_EXPLICIT_SUBS_TTL_MS
+        : 0;
+  if (!explicitTtl) return false;
+  const rec = rt.hiC.get(histKey);
+  return Boolean(rec && rec.expiresAt > now && typeof rec.storedAt === 'number' && now - rec.storedAt < explicitTtl);
+}
+
+export function wtBuildWatchContext(baseCtx, videoId) {
+  const client = baseCtx?.client;
+  const rawGraft = client?.mainAppWebInfo?.graftUrl;
+  const cs = client?.clientScreen;
+  return buildYtiContext(
+    baseCtx,
+    cs === 'SHORTS' || cs === 'CHANNEL' || cs === 'BROWSE' || cs === 'SEARCH',
+    'WATCH',
+    isStr(rawGraft) && rawGraft.length > 0 && !rawGraft.startsWith('/watch') && !rawGraft.includes('/watch?'),
+    videoId ? `/watch?v=${videoId}` : '/watch'
+  );
+}
+
+export function wtClosestAnchor(target, includePreview = false) {
+  const el = target && target.nodeType === 3 ? target.parentElement : target;
+  if (!el || !isFn(el.closest)) return null;
+  const direct = el.closest('a[href]');
+  if (direct) return direct;
+  if (includePreview) {
+    const preview = el.closest('ytd-video-preview');
+    if (preview && isFn(preview.querySelector)) {
+      return preview.querySelector('a#media-container-link[href]') || preview.querySelector('a[href]');
+    }
+  }
+  const logoHost = el.closest('ytd-topbar-logo-renderer');
+  if (logoHost && isFn(logoHost.querySelector)) {
+    return logoHost.querySelector('a#logo[href], a[href="/"]');
+  }
+  const guideHost = el.closest('ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer');
+  if (guideHost && isFn(guideHost.querySelector)) {
+    return guideHost.querySelector('a#endpoint[href], a[href]');
+  }
+  return null;
+}
+
+export function wtCreateHoverDwell(ctx, opts) {
+  const { doc, natives } = ctx;
+  const schedTimeout = natives?.setTimeout || setTimeout;
+  const dwellMs = opts.dwellMs ?? 135;
+  const cooldownMs = opts.cooldownMs ?? 250;
+
+  let hoverTimer = null;
+  let hoveredKey = null;
+  let hoveredHost = null;
+  let scrollCooldownUntil = 0;
+
+  function clear() {
+    hoverTimer = clearTimer(natives, hoverTimer);
+    hoveredKey = null;
+    hoveredHost = null;
+  }
+
+  function bumpCooldown() {
+    scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + cooldownMs);
+    clear();
+  }
+
+  let attached = false;
+  function attach() {
+    if (attached || !doc || !isFn(doc.addEventListener)) return;
+    attached = true;
+
+    const onScrollOrWheel = () => {
+      scrollCooldownUntil = Date.now() + cooldownMs;
+      clear();
+    };
+    onSharedEvent(doc, 'scroll', onScrollOrWheel, { passive: true, capture: true });
+    onSharedEvent(doc, 'wheel', onScrollOrWheel, { passive: true, capture: true });
+
+    doc.addEventListener(
+      'pointerover',
+      (ev) => {
+        if (!opts.isEnabled() || !opts.allowPointer(ev)) return;
+        if (Date.now() < scrollCooldownUntil || doc.hidden === true) return;
+        const resolved = opts.resolve(ev);
+        if (!resolved || !resolved.key) return;
+        if (resolved.key === hoveredKey && hoverTimer !== null) return;
+        clear();
+        hoveredKey = resolved.key;
+        hoveredHost = resolved.host;
+        hoverTimer = schedTimeout(() => {
+          hoverTimer = null;
+          if (hoveredKey !== resolved.key || Date.now() < scrollCooldownUntil) return;
+          opts.onDwell(resolved);
+        }, dwellMs);
+      },
+      { passive: true, capture: true }
+    );
+
+    doc.addEventListener(
+      'pointerout',
+      (ev) => {
+        if (hoveredKey === null && hoverTimer === null) return;
+        const rel = ev.relatedTarget;
+        if (rel && hoveredHost && isFn(hoveredHost.contains) && hoveredHost.contains(rel)) return;
+        clear();
+      },
+      { passive: true, capture: true }
+    );
+  }
+
+  runWhenDomReady(ctx, attach);
+  return { clear, bumpCooldown };
 }

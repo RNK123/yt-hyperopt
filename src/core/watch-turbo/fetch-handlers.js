@@ -19,6 +19,8 @@ import {
   readRequestBodyJson,
   tapResponseClone,
   wakeStreamPull,
+  wtBindAbortSignal,
+  wtTrimPayloadAndCount,
 } from './body-utils.js';
 import {
   canUseSplitWatch,
@@ -116,13 +118,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     if (st.shieldPatched && vid) {
       ctx.onShieldPrefetchClaimed?.(vid);
     }
-    let onAbort = null;
-    const detachAbort = () => {
-      if (onAbort && reqSignal && isFn(reqSignal.removeEventListener)) {
-        reqSignal.removeEventListener('abort', onAbort);
-      }
-      onAbort = null;
-    };
+    let detachAbort = () => {};
     let response;
     try {
       const stream = new RS({
@@ -137,23 +133,19 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
             ctrl.error(st.error || new Error('Prefetch stream failed'));
           } else {
             st.controller = ctrl;
-            if (reqSignal && isFn(reqSignal.addEventListener)) {
-              onAbort = () => {
-                onAbort = null;
-                const activeCtrl = st.controller;
-                cancelStreamState(st);
-                if (activeCtrl) {
-                  const reason = reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win);
-                  try {
-                    activeCtrl.error(reason);
-                  } catch {
-                    // Ignore already-closed/errored stream
-                  }
+            detachAbort = wtBindAbortSignal(reqSignal, () => {
+              const activeCtrl = st.controller;
+              cancelStreamState(st);
+              if (activeCtrl) {
+                const reason = reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win);
+                try {
+                  activeCtrl.error(reason);
+                } catch {
+                  // Ignore already-closed/errored stream
                 }
-              };
-              st.onDone = detachAbort;
-              reqSignal.addEventListener('abort', onAbort, { once: true });
-            }
+              }
+            });
+            st.onDone = detachAbort;
           }
         },
         pull() {
@@ -392,10 +384,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         return baseFetch.apply(thisArg, args).then((res) => {
           if (res && res.status === 200 && isFn(res.text) && isFn(win.Response) && isJsonResponse(res)) {
             return res.text().then((rawText) => {
-              const { text: bodyText, trimmedItems } = trimWatchNextPayload(rawText, config);
-              if (trimmedItems > 0) {
-                stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimmedItems;
-              }
+              const { text: bodyText } = wtTrimPayloadAndCount(trimWatchNextPayload, rawText, config, stats);
               return makeJsonResponse(win, makeTextRecord(res, bodyText, 0));
             });
           }

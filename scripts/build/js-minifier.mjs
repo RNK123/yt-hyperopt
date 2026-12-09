@@ -221,6 +221,14 @@ function mangleIifeTokens(tokens) {
       currentScope = stmtScopeStack.pop().scope.parent;
     }
 
+    const resetDecl = (frame) => { frame.declActive = false; frame.declInInit = false; frame.declKind = ''; };
+    const isParamPattern = (frame, prevTok) =>
+      frame.kind === 'paren' &&
+      (frame.pKind === 'funcParams' || frame.pKind === 'arrowParams') &&
+      !frame.inDefault &&
+      prevTok && prevTok.type === 'punct' &&
+      (prevTok.value === '(' || prevTok.value === ',' || prevTok.value === '...');
+
     if (
       top.declActive &&
       tok.nlBefore &&
@@ -229,9 +237,7 @@ function mangleIifeTokens(tokens) {
       !(prev.type === 'ident' && DECL_KEYWORDS.has(prev.value)) &&
       !(tok.type === 'punct' && SAFE_NEWLINE_BEFORE_TOK.has(tok.value))
     ) {
-      top.declActive = false;
-      top.declInInit = false;
-      top.declKind = '';
+      resetDecl(top);
     }
 
     if (tok.type === 'tpl_head') {
@@ -330,16 +336,9 @@ function mangleIifeTokens(tokens) {
           pendingArrowScope = null;
         }
       } else if (v === '[') {
-        const inParamPattern =
-          top.kind === 'paren' &&
-          (top.pKind === 'funcParams' || top.pKind === 'arrowParams') &&
-          !top.inDefault &&
-          prev &&
-          prev.type === 'punct' &&
-          (prev.value === '(' || prev.value === ',' || prev.value === '...');
         const isDeclPattern = Boolean(
           (top.declActive && !top.declInInit) ||
-          inParamPattern ||
+          isParamPattern(top, prev) ||
           (top.isDeclPattern && !top.inDefault && (top.kind !== 'obj' || (prev && prev.type === 'punct' && prev.value === ':')))
         );
         delimStack.push({ kind: 'bracket', ternaryDepth: 0, isDeclPattern, declKind: isDeclPattern ? top.declKind || '' : '', inDefault: false });
@@ -350,13 +349,6 @@ function mangleIifeTokens(tokens) {
         let isStmtBlock = false;
         let isDeclPattern = false;
         let declKind = '';
-        const inParamPattern =
-          top.kind === 'paren' &&
-          (top.pKind === 'funcParams' || top.pKind === 'arrowParams') &&
-          !top.inDefault &&
-          prev &&
-          prev.type === 'punct' &&
-          (prev.value === '(' || prev.value === ',' || prev.value === '...');
 
         if (classHeaderDepth === delimStack.length) {
           bKind = 'class';
@@ -365,7 +357,7 @@ function mangleIifeTokens(tokens) {
           bKind = 'obj';
           isDeclPattern = true;
           declKind = top.declKind || '';
-        } else if (inParamPattern) {
+        } else if (isParamPattern(top, prev)) {
           bKind = 'obj';
           isDeclPattern = true;
         } else if (top.isDeclPattern && !top.inDefault && prev && (prev.value === '[' || prev.value === ',' || prev.value === ':')) {
@@ -427,11 +419,8 @@ function mangleIifeTokens(tokens) {
         if (v === ';' && classHeaderDepth === delimStack.length) classHeaderDepth = -1;
         if (v !== '*' && pendingFunc) pendingFunc = null;
         if (top.declActive) {
-          if (v === ';') {
-            top.declActive = false;
-            top.declInInit = false;
-            top.declKind = '';
-          } else if (v === '=') top.declInInit = true;
+          if (v === ';') resetDecl(top);
+          else if (v === '=') top.declInInit = true;
           else if (v === ',') top.declInInit = false;
         }
         if ((top.kind === 'paren' && (top.pKind === 'funcParams' || top.pKind === 'arrowParams')) || top.isDeclPattern) {
@@ -491,9 +480,7 @@ function mangleIifeTokens(tokens) {
       continue;
     }
     if ((name === 'in' || name === 'of') && top.declActive) {
-      top.declActive = false;
-      top.declInInit = false;
-      top.declKind = '';
+      resetDecl(top);
       continue;
     }
     if (name === 'true' || name === 'false') {
@@ -644,9 +631,8 @@ function mangleIifeTokens(tokens) {
     const fixed = new Set(scope.blockedNames);
     for (const b of scope.bindings.values()) {
       const count = b.refTokens.length;
-      const shCount = b.shTokens.length;
-      const estSaved = (b.origName.length - 1) * count - 2 * shCount;
-      if (scope.unsafe || b.origName.length <= 1 || RESERVED_GLOBALS.has(b.origName) || globalBlocked.has(b.origName) || count === 0 || estSaved <= 0) {
+      b.estSaved = (b.origName.length - 1) * count - 2 * b.shTokens.length;
+      if (scope.unsafe || b.origName.length <= 1 || RESERVED_GLOBALS.has(b.origName) || globalBlocked.has(b.origName) || count === 0 || b.estSaved <= 0) {
         b.skipMangle = true;
         fixed.add(b.origName);
       }
@@ -672,9 +658,7 @@ function mangleIifeTokens(tokens) {
 
     const candidates = [];
     for (const b of scope.bindings.values()) {
-      if (b.skipMangle) continue;
-      const estSaved = (b.origName.length - 1) * b.refTokens.length - 2 * b.shTokens.length;
-      candidates.push({ b, estSaved });
+      if (!b.skipMangle) candidates.push(b);
     }
     if (candidates.length === 0) continue;
     candidates.sort((a, c) => c.estSaved - a.estSaved);
@@ -686,7 +670,7 @@ function mangleIifeTokens(tokens) {
 
     let nextIdx = 0;
     for (let c = 0; c < candidates.length; c++) {
-      const { b } = candidates[c];
+      const b = candidates[c];
       let probeIdx = nextIdx;
       let short = '';
       while (true) {
@@ -707,7 +691,7 @@ function mangleIifeTokens(tokens) {
     }
 
     for (let c = 0; c < candidates.length; c++) {
-      const { b } = candidates[c];
+      const b = candidates[c];
       if (!b.renamed) continue;
       for (let j = 0; j < b.refTokens.length; j++) tokens[b.refTokens[j]].value = b.renamed;
       for (let j = 0; j < b.shTokens.length; j++) {

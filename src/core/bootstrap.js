@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { extractCurrentVideoId, hasAnyKey, isFn, isStr, whenDocRootReady } from './dom-helpers.js';
+import { dispatchJsonEvent, extractCurrentVideoId, hasAnyKey, isFn, isStr, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
@@ -19,32 +19,12 @@ import { installTelemetryCollector } from './telemetry-collector.js';
 import { stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
 
 const YTCFG_KEYS = new Set([
-  'enabled',
-  'patchYtcfg',
-  'disableAmbientMode',
-  'disableLottieAnimations',
-  'silenceTelemetry',
-  'instantWatchPaint',
-  'disableHeavyTransitions',
-  'fastFullscreen',
-  'reduceBlurFilters',
-  'trimWatchPayload',
-  'warpHydrationBoost',
-  'warpWatchPrefetch',
-  'elementPoolCap',
-  'maxInlinePreviewPlayers',
+  'enabled', 'patchYtcfg', 'disableAmbientMode', 'disableLottieAnimations', 'silenceTelemetry',
+  'instantWatchPaint', 'disableHeavyTransitions', 'fastFullscreen', 'reduceBlurFilters',
+  'trimWatchPayload', 'warpHydrationBoost', 'warpWatchPrefetch', 'elementPoolCap', 'maxInlinePreviewPlayers',
 ]);
-const WATCH_TURBO_KEYS = new Set([
-  'enabled',
-  'warpWatchPrefetch',
-  'warpBrowsePrefetch',
-  'predictiveWatchUi',
-]);
-const TIMER_KEYS = new Set([
-  'enabled',
-  'timerScheduler',
-  'backgroundIntervalFloorMs',
-]);
+const WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']);
+const TIMER_KEYS = new Set(['enabled', 'timerScheduler', 'backgroundIntervalFloorMs']);
 const CONFIG_KEYS = Object.freeze(Object.keys(DEFAULT_CONFIG));
 const SHIELD_KEYS = new Set(['enabled', 'proactiveAdShield']);
 
@@ -111,27 +91,8 @@ export function bootHyperOpt(win = globalThis) {
     natives,
     onDomReady,
     useUnifiedFetch: !isSubFrame,
-    onConfigChange: null,
-    onWatchTargetHint: null,
-    onWatchCommentsHint: null,
-    onPreconnectOrigin: null,
-    onPlayerAssetsDiscovered: null,
-    onAuthConfigReady: null,
-    onPoTokenCaptured: null,
-    onWarmPlayerAssets: null,
-    onWatchNextParsed: null,
-    patchPlaybackPayload: null,
-    onShieldPrefetchClaimed: null,
-    onXhrSend: null,
-    onXhrHeader: null,
-    isWatchNavActive: null,
-    isShortsNavActive: null,
-    recordDiagEvent: null,
     hasJsonParseHook: false,
     trimmedFeedObjs: new WeakSet(),
-    onFeedParsed: null,
-    onMenuParsed: null,
-    getCachedDomCount: null,
   };
 
   const timerHandle = installTimerScheduler(ctx);
@@ -233,17 +194,6 @@ export function bootHyperOpt(win = globalThis) {
 
   const snapshotConfig = () => ({ ...config, sponsorBlockCategories: [...config.sponsorBlockCategories] });
 
-  function dispatchCustomEvent(name, detail) {
-    try {
-      if (isFn(win.CustomEvent) && isFn(win.dispatchEvent)) {
-        const ev = detail === undefined ? new win.CustomEvent(name) : new win.CustomEvent(name, { detail });
-        win.dispatchEvent(ev);
-      }
-    } catch {
-      // Ignore in minimal test sandboxes
-    }
-  }
-
   function applyConfigUpdate(partial, { fromBridge = false } = {}) {
     const next = sanitizeConfig({ ...config, ...(partial || {}) });
     const changedKeys = new Set();
@@ -281,7 +231,7 @@ export function bootHyperOpt(win = globalThis) {
 
     const snapshot = snapshotConfig();
     if (!fromBridge) {
-      dispatchCustomEvent('yt-hyperopt:config-updated', JSON.stringify({ partial: changedPartial, full: snapshot }));
+      dispatchJsonEvent(win, 'yt-hyperopt:config-updated', { partial: changedPartial, full: snapshot });
     }
     return snapshot;
   }
@@ -329,6 +279,18 @@ export function bootHyperOpt(win = globalThis) {
   win.__YT_HYPEROPT__ = api;
 
   // Bridge for MV3 extension (Firefox & Chromium) ISOLATED <-> MAIN world (JSON string detail avoids Xray errors)
+  const cmdHandlers = {
+    GET_SNAPSHOT: () => ({ stats: api.getStats(), config: api.getConfig() }),
+    UPDATE_CONFIG: (req) => {
+      const nextCfg = applyConfigUpdate(req.payload, { fromBridge: true });
+      return { stats: api.getStats(), config: nextCfg };
+    },
+    SYNC_STORED_CONFIG: (req) => (applyConfigUpdate(migrateConfig(req.payload), { fromBridge: true }), { ok: true }),
+    PURGE_NOW: () => ({ stats: api.purgeNow(), config: api.getConfig() }),
+    HARD_RELOAD_KEEP_TIME: () => (api.hardReloadPreservingTime(), { ok: true }),
+    FLUSH_TELEMETRY: () => ({ flushed: Boolean(telemetryCollectorHandle?.flush?.()) }),
+  };
+
   win.addEventListener('yt-hyperopt:cmd', (ev) => {
     let req;
     try {
@@ -337,26 +299,8 @@ export function bootHyperOpt(win = globalThis) {
       return;
     }
     if (!req || !req.id) return;
-
-    const cmdHandlers = {
-      GET_SNAPSHOT: () => ({ stats: api.getStats(), config: api.getConfig() }),
-      UPDATE_CONFIG: () => {
-        const nextCfg = applyConfigUpdate(req.payload, { fromBridge: true });
-        return { stats: api.getStats(), config: nextCfg };
-      },
-      SYNC_STORED_CONFIG: () => {
-        applyConfigUpdate(migrateConfig(req.payload), { fromBridge: true });
-        return { ok: true };
-      },
-      PURGE_NOW: () => ({ stats: api.purgeNow(), config: api.getConfig() }),
-      HARD_RELOAD_KEEP_TIME: () => {
-        api.hardReloadPreservingTime();
-        return { ok: true };
-      },
-      FLUSH_TELEMETRY: () => ({ flushed: Boolean(telemetryCollectorHandle?.flush?.()) }),
-    };
-    const result = cmdHandlers[req.type] ? cmdHandlers[req.type]() : null;
-    dispatchCustomEvent('yt-hyperopt:res', JSON.stringify({ id: req.id, result }));
+    const result = cmdHandlers[req.type] ? cmdHandlers[req.type](req) : null;
+    dispatchJsonEvent(win, 'yt-hyperopt:res', { id: req.id, result });
   });
 
   const markReady = () => {
@@ -371,7 +315,11 @@ export function bootHyperOpt(win = globalThis) {
   } else if (doc && !doc.head) {
     whenDocRootReady(doc, win, markReady);
   }
-  dispatchCustomEvent('yt-hyperopt:ready');
+  try {
+    if (isFn(win.CustomEvent) && isFn(win.dispatchEvent)) {
+      win.dispatchEvent(new win.CustomEvent('yt-hyperopt:ready'));
+    }
+  } catch {}
 
   return api;
 }
