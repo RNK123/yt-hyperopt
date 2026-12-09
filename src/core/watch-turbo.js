@@ -54,8 +54,10 @@ export function installWatchTurbo(ctx) {
   const searchInFlight = new Map();
 
   let shorts = null;
+  let poTokenProbeMisses = 0;
 
   const auth = createWatchTurboAuthContext(ctx, () => {
+    poTokenProbeMisses = 0;
     historyCache.clear();
     searchPrefetchCache.clear();
     rt.homeRec = null;
@@ -180,9 +182,17 @@ export function installWatchTurbo(ctx) {
     markBufferedGw: () => {
       rt.bufferedGw = true;
     },
-    capPoToken: auth.capturePoToken,
+    capPoToken: (sid) => {
+      auth.capturePoToken(sid);
+      if (auth.captured.poToken) poTokenProbeMisses = 0;
+    },
     getPoToken: auth.getFreshPoToken,
-    isPoTokenAging: () => Boolean(auth.captured.poToken && Date.now() - auth.captured.poTokenAt >= 300_000),
+    needsPoTokenCapture: () =>
+      (!auth.captured.poToken && poTokenProbeMisses < 3) ||
+      Boolean(auth.captured.poToken && Date.now() - auth.captured.poTokenAt >= 300_000),
+    notePoTokenProbeMiss: () => {
+      if (!auth.captured.poToken) poTokenProbeMisses += 1;
+    },
   };
 
   function setPendingNav(url, videoId = null, ttlMs = 10_000, hasLcOverride = null) {
@@ -312,6 +322,7 @@ export function installWatchTurbo(ctx) {
   function clearWatchCaches() {
     rt.wGen += 1;
     cancelUnclaimedGetWatchStreams();
+    shorts?.abortInFlight?.();
     for (const m of [
       getWatchCache, ytSpecGetWatch, nextCache, nextInFlight, shortsCache, shortsInFlight,
       shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
@@ -323,9 +334,11 @@ export function installWatchTurbo(ctx) {
     rt.bGen += 1;
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
-    for (const entry of browseInFlight.values()) {
-      if (entry && !entry.claimed) {
-        try { entry.abortController?.abort?.(); } catch {}
+    for (const m of [browseInFlight, searchInFlight]) {
+      for (const entry of m.values()) {
+        if (entry && !entry.claimed) {
+          try { entry.abortController?.abort?.(); } catch {}
+        }
       }
     }
     for (const m of [browseCache, browseInFlight, historyCache, searchPrefetchCache, searchInFlight]) m.clear();
@@ -372,10 +385,15 @@ export function installWatchTurbo(ctx) {
     rt.lastNavStartAt = Date.now();
     rt.navPending = true;
     const prevNavW = rt.navW;
+    const prevNavB = rt.navB;
     const destUrl = ev?.detail?.url || '';
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
-    if (!rt.navW && !rt.navS && !rt.navB && prevNavW && Date.now() - prevNavW.ts < 500) {
-      rt.navW = { target: prevNavW.target, ts: prevNavW.ts, confirmed: true };
+    if (!rt.navW && !rt.navS && !rt.navB) {
+      if (prevNavW && Date.now() - prevNavW.ts < 500) {
+        rt.navW = { target: prevNavW.target, ts: prevNavW.ts, confirmed: true };
+      } else if (prevNavB && Date.now() - prevNavB.ts < 500) {
+        rt.navB = prevNavB;
+      }
     } else if (
       rt.navW?.target &&
       prevNavW?.target &&

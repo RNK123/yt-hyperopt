@@ -148,7 +148,7 @@ export function installYtcfgPatcher(ctx) {
     }
   }
 
-  function patchConfigObject(obj, onlyExistingTop) {
+  function patchConfigObject(obj, onlyExistingTop, notifyAuth = true) {
     if (!isObj(obj)) return;
     const topEntries = getTopLevelOverrideEntries();
     for (let i = 0; i < topEntries.length; i++) {
@@ -163,6 +163,7 @@ export function installYtcfgPatcher(ctx) {
     const cssUrl = wpccAssets?.cssUrl || (isStr(obj.PLAYER_CSS_URL) ? obj.PLAYER_CSS_URL : null);
     if (jsUrl || cssUrl) notifyPlayerAssets(jsUrl, cssUrl);
     if (
+      notifyAuth &&
       ctx.onAuthConfigReady &&
       ('LOGGED_IN' in obj || 'USER_SESSION_ID' in obj || 'INNERTUBE_CONTEXT' in obj)
     ) {
@@ -196,8 +197,15 @@ export function installYtcfgPatcher(ctx) {
       const origSet = ytcfg.set;
       ytcfg.set = function patchedSet(arg1, arg2) {
         if (isObj(arg1)) {
-          patchConfigObject(arg1, true);
-          return origSet.apply(this, arguments);
+          patchConfigObject(arg1, true, false);
+          const res = origSet.apply(this, arguments);
+          if (
+            ctx.onAuthConfigReady &&
+            ('LOGGED_IN' in arg1 || 'USER_SESSION_ID' in arg1 || 'INNERTUBE_CONTEXT' in arg1)
+          ) {
+            try { ctx.onAuthConfigReady(); } catch {}
+          }
+          return res;
         }
 
         if (isStr(arg1)) {

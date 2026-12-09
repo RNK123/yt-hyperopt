@@ -213,39 +213,71 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
   }
 
-  function handleSearchFetch(init, urlStr, baseFetch, thisArg, args) {
-    rt.cap.searchUrl = urlStr;
-    if (!config.warpBrowsePrefetch) {
-      return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
-    }
-    const parsed = parseInitJsonBody(init);
+  function serveParsedSearch(parsed, baseFetch, thisArg, args) {
     if (!parsed || !isStr(parsed.query) || parsed.continuation || parsed.params) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     const q = parsed.query.trim();
     if (!q) return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     const reqSignal = getRequestSignal(args[0], args[1]);
+    if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
     const authKey = rt.authKey();
     const sKey = `${q}::${authKey}`;
     const histKey = `search:${sKey}`;
+    const toSearchResp = (rec) => (rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec));
 
     const cached = getFreshCache(rt.srC, sKey);
     if (cached) {
       rt.srC.delete(sKey);
       stats.browseHits += 1;
       hist.recText(histKey, cached);
-      return Promise.resolve(makeJsonResponse(win, cached));
+      return Promise.resolve(toSearchResp(cached));
     }
     const flight = rt.srF.get(sKey);
     if (flight) {
       rt.srF.delete(sKey);
-      return flight.promise.then((rec) => {
-        if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+      flight.claimed = true;
+      let onReqAbort = null;
+      const detachAbort = () => {
+        if (onReqAbort && reqSignal && isFn(reqSignal.removeEventListener)) {
+          reqSignal.removeEventListener('abort', onReqAbort);
+        }
+        onReqAbort = null;
+      };
+      const waitFlight =
+        reqSignal && isFn(reqSignal.addEventListener)
+          ? new Promise((resolve) => {
+              let settled = false;
+              const finish = (val) => {
+                if (settled) return;
+                settled = true;
+                detachAbort();
+                resolve(val);
+              };
+              onReqAbort = () => {
+                try { flight.abortController?.abort?.(); } catch {}
+                finish({ aborted: true });
+              };
+              reqSignal.addEventListener('abort', onReqAbort, { once: true });
+              flight.promise.then(
+                (rec) => finish({ aborted: false, rec }),
+                () => finish({ aborted: false, rec: null })
+              );
+            })
+          : flight.promise.then((rec) => ({ aborted: false, rec }));
+      return waitFlight.then(({ aborted, rec }) => {
+        if (aborted || reqSignal?.aborted) {
+          rec?.rawRes?.body?.cancel?.().catch?.(() => {});
+          return baseFetch.apply(thisArg, args);
+        }
         if (rec) {
           rt.srC.delete(sKey);
           stats.browseHits += 1;
+          if (rec.rawRes) {
+            return hist.tap(rec.rawRes, histKey);
+          }
           hist.recText(histKey, rec);
-          return makeJsonResponse(win, rec);
+          return toSearchResp(rec);
         }
         return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
       });
@@ -258,6 +290,26 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       }
     }
     return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+  }
+
+  function handleSearchFetch(input, init, urlStr, baseFetch, thisArg, args) {
+    rt.cap.searchUrl = urlStr;
+    if (!config.warpBrowsePrefetch) {
+      return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
+    }
+    if (init && isStr(init.body)) {
+      return serveParsedSearch(parseInitJsonBody(init), baseFetch, thisArg, args);
+    }
+    if (hasEmptyBody(input, init)) {
+      return baseFetch.apply(thisArg, args);
+    }
+    const canUseHist = rt.hiC.size > 0 && Date.now() < rt.popUntil;
+    if ((rt.srC.size > 0 || rt.srF.size > 0 || canUseHist) && canInspectOpaqueBody(input, init)) {
+      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
+        serveParsedSearch(parsed, baseFetch, thisArg, args)
+      );
+    }
+    return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
   }
 
   return {

@@ -1109,11 +1109,11 @@ test('page-load-accelerator: warmPlayerAssetsForIntent skips already-loaded base
     'Must not inject preload when base.js is already in PerformanceResourceTiming'
   );
 
-  // Case C: Fresh page injects confirmed-intent preload for base.js
+  // Case C: Fresh page injects confirmed-intent preload for base.js + www-player.css
   const envFresh = makeEnv({});
   envFresh.pla.warmPlayerAssetsForIntent();
   const freshPreloads = envFresh.links.filter((l) => l.rel === 'preload').map((l) => l.href);
-  assert.deepEqual(freshPreloads, [baseJsUrl]);
+  assert.deepEqual(freshPreloads, [baseJsUrl, playerCssUrl]);
 });
 
 // 15. watch-turbo.js: forward SPA click hits fresh historyCache with SWR revalidation & FEhistory invalidates on /watch nav

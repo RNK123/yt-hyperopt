@@ -146,7 +146,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
   }
 
   function trimGetWatchBytes(bytes, isJson, existingText) {
-    if (config.trimWatchPayload && isJson && bytes.byteLength > 0 && bytes.byteLength <= MAX_GET_WATCH_SCAN_BYTES) {
+    if (config.trimWatchPayload && !ctx.hasJsonParseHook && isJson && bytes.byteLength > 0 && bytes.byteLength <= MAX_GET_WATCH_SCAN_BYTES) {
       const decoder = rt.dec();
       const encoder = rt.enc();
       if (decoder && encoder) {

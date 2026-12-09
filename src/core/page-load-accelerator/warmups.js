@@ -43,14 +43,14 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     head.appendChild(link);
   }
 
-  function preloadPlayerAsset(url, ext, asType, highPriority = true) {
+  function preloadPlayerAsset(url, ext, asType, highPriority = true, sharedScan = null) {
     if (!config.enabled || !config.cdnPreconnect) return false;
     if (win.navigator?.connection?.saveData === true) return false;
     const head = doc.head || doc.documentElement;
     if (!head || !isFn(doc.createElement)) return false;
     if (!isSafePlayerAssetUrl(url, ext) || preloadedAssets.has(url)) return false;
     preloadedAssets.add(url);
-    if (isAssetAlreadyLoaded(url, ext)) return false;
+    if (isAssetAlreadyLoaded(url, ext, sharedScan)) return false;
     injectAssetLink(head, 'preload', asType, url, highPriority);
     return true;
   }
@@ -61,16 +61,19 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (!config.enabled || !config.cdnPreconnect) return;
     if (win.navigator?.connection?.saveData === true) return;
     if (isMediaPath(win.location?.pathname || '')) {
-      if (discoveredJsUrl) preloadPlayerAsset(discoveredJsUrl, '.js', 'script', true);
-      if (discoveredCssUrl) preloadPlayerAsset(discoveredCssUrl, '.css', 'style', true);
+      const sharedScan = {};
+      if (discoveredJsUrl) preloadPlayerAsset(discoveredJsUrl, '.js', 'script', true, sharedScan);
+      if (discoveredCssUrl) preloadPlayerAsset(discoveredCssUrl, '.css', 'style', true, sharedScan);
     }
   }
 
   function warmPlayerAssetsForIntent() {
     if (!config.enabled || !config.cdnPreconnect) return;
     if (win.navigator?.connection?.saveData === true) return;
-    const { jsUrl } = resolvePlayerAssetUrls();
-    if (jsUrl) preloadPlayerAsset(jsUrl, '.js', 'script', true);
+    const { jsUrl, cssUrl } = resolvePlayerAssetUrls();
+    const sharedScan = {};
+    if (jsUrl) preloadPlayerAsset(jsUrl, '.js', 'script', true, sharedScan);
+    if (cssUrl) preloadPlayerAsset(cssUrl, '.css', 'style', true, sharedScan);
   }
 
   function isAssetAlreadyLoaded(url, ext, sharedScan = null) {
@@ -119,7 +122,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       }
     }
 
-    if (isFn(doc.querySelectorAll)) {
+    if (!doc.scripts && !isFn(doc.querySelector) && isFn(doc.querySelectorAll)) {
       try {
         let nodes = sharedScan?.domNodes;
         if (nodes === undefined) {
@@ -139,7 +142,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       }
     }
 
-    if (isFn(win.performance?.getEntriesByType)) {
+    if ((!doc.readyState || doc.readyState === 'complete') && isFn(win.performance?.getEntriesByType)) {
       try {
         let entries = sharedScan?.perfEntries;
         if (entries === undefined) {
@@ -190,6 +193,12 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (isStr(sd.serverAbrStreamingUrl) && sd.serverAbrStreamingUrl) {
       rawUrls.push(sd.serverAbrStreamingUrl);
     }
+    if (isStr(sd.hlsManifestUrl) && sd.hlsManifestUrl) {
+      rawUrls.push(sd.hlsManifestUrl);
+    }
+    if (isStr(sd.dashManifestUrl) && sd.dashManifestUrl) {
+      rawUrls.push(sd.dashManifestUrl);
+    }
     if (Array.isArray(sd.adaptiveFormats) && sd.adaptiveFormats.length > 0) {
       const firstUrl = sd.adaptiveFormats[0]?.url;
       if (isStr(firstUrl) && firstUrl) rawUrls.push(firstUrl);
@@ -235,14 +244,13 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
 
   function hookInitialPlayerResponseForWarmup() {
     if (!isMediaPath(win.location?.pathname || '')) return;
-    if (win.ytInitialPlayerResponse !== undefined) return;
     hookWindowObjectProp(
       win,
       'ytInitialPlayerResponse',
       (val) => {
         warmMediaOriginFromResp(val);
       },
-      { onExisting: false }
+      { onExisting: true }
     );
   }
 

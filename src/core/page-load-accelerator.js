@@ -9,15 +9,14 @@ const MENU_ENDPOINTS = new Map([
   ['account/account_menu', 'account_menu'],
 ]);
 
-// i.ytimg.com, yt3.ggpht.com, yt3.googleusercontent.com & www.gstatic.com assets load without crossorigin;
+// i.ytimg.com, yt3.ggpht.com & www.gstatic.com assets load without crossorigin;
 // fonts.gstatic.com serves WOFF2 fonts + SVG icon fetch() calls over CORS (anonymous pool).
+// yt3.googleusercontent.com is warmed on-demand for channel routes via warmChannelAvatarOrigin().
 const CDN_ORIGINS = [
   { origin: 'https://i.ytimg.com', anonymous: false },
   { origin: 'https://yt3.ggpht.com', anonymous: false },
-  { origin: 'https://yt3.googleusercontent.com', anonymous: false },
   { origin: 'https://www.gstatic.com', anonymous: false },
   { origin: 'https://fonts.gstatic.com', anonymous: true },
-  { origin: 'https://fonts.googleapis.com', anonymous: false },
 ];
 const MAX_PRECONNECT_ENTRIES = 10;
 

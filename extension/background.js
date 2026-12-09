@@ -377,6 +377,7 @@ try {
 
   if (ext?.tabs?.onUpdated?.addListener) {
     ext.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+      if (hydrated && !autoDiscardEnabled) return;
       const tabUrl = tab?.url || changeInfo?.url;
       if (tabUrl && !isSupportedYouTubeUrl(tabUrl)) return;
       if (typeof changeInfo?.audible === 'boolean' || (changeInfo?.status === 'complete' && isSupportedYouTubeUrl(tabUrl))) {
@@ -475,8 +476,26 @@ try {
     }
   }
 
+  let sbL2WriteTimer = null;
+  let lastSbL2WriteAt = 0;
+
   function enqueueSbL2Write(now) {
-    return enqueueSbL2(() => writeSbL2(now));
+    if (typeof globalThis.setTimeout !== 'function' || now - lastSbL2WriteAt >= 1500) {
+      if (sbL2WriteTimer !== null && typeof globalThis.clearTimeout === 'function') {
+        globalThis.clearTimeout(sbL2WriteTimer);
+        sbL2WriteTimer = null;
+      }
+      lastSbL2WriteAt = now;
+      return enqueueSbL2(() => writeSbL2(now));
+    }
+    if (sbL2WriteTimer === null) {
+      sbL2WriteTimer = globalThis.setTimeout(() => {
+        sbL2WriteTimer = null;
+        lastSbL2WriteAt = Date.now();
+        enqueueSbL2(() => writeSbL2(lastSbL2WriteAt)).catch(() => {});
+      }, 1500);
+    }
+    return Promise.resolve();
   }
 
   function getFreshSbL1(cacheKey, now) {
@@ -543,7 +562,26 @@ try {
 
         const encodedCats = encodeURIComponent(JSON.stringify(cats));
         const url = `https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${encodedCats}`;
-        const res = await globalThis.fetch(url, { credentials: 'omit' });
+        const ac = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
+        const timeoutId =
+          ac && typeof globalThis.setTimeout === 'function'
+            ? globalThis.setTimeout(() => {
+                try {
+                  ac.abort();
+                } catch {}
+              }, 8_000)
+            : null;
+        let res;
+        try {
+          res = await globalThis.fetch(
+            url,
+            ac ? { credentials: 'omit', signal: ac.signal } : { credentials: 'omit' }
+          );
+        } finally {
+          if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
+            globalThis.clearTimeout(timeoutId);
+          }
+        }
         const fetchedAt = Date.now();
         const cacheSegments = (segments) => {
           const entry = { segments, expiresAt: fetchedAt + SB_TTL_MS };
@@ -629,6 +667,15 @@ try {
 
   function isSupportedYouTubeUrl(rawUrl) {
     if (!rawUrl || typeof rawUrl !== 'string') return false;
+    if (
+      rawUrl.startsWith('https://www.youtube.com/') ||
+      rawUrl.startsWith('https://m.youtube.com/') ||
+      rawUrl === 'https://www.youtube.com' ||
+      rawUrl === 'https://m.youtube.com'
+    ) {
+      return true;
+    }
+    if (!rawUrl.startsWith('https://') && !rawUrl.startsWith('HTTPS://')) return false;
     try {
       const u = new URL(rawUrl);
       return u.protocol === 'https:' && (u.hostname === 'www.youtube.com' || u.hostname === 'm.youtube.com');

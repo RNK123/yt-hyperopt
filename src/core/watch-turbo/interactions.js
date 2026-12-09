@@ -1,4 +1,4 @@
-import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, isFn, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, isFn, isStr, onSharedEvent } from '../dom-helpers.js';
 import {
   SEARCH_FORM_SELECTOR,
   getBrowseCacheKey,
@@ -345,5 +345,5 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     );
   };
 
-  runWhenDomReady(ctx, attachInteractiveListeners);
+  attachInteractiveListeners();
 }

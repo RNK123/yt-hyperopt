@@ -91,16 +91,22 @@ export function createShortsTurbo(ctx, rt, com, boost) {
 
     let launched = false;
     const launchChannel = (url, bodyObj, cacheMap, flightMap, flightEntry, handleBody) => {
+      const AC = win.AbortController || globalThis.AbortController;
+      const abortController = typeof AC === 'function' ? new AC() : null;
+      flightEntry.abortController = abortController;
+      flightEntry.claimed = false;
       rt.actPf += 1;
       launched = true;
+      const fetchOpts = {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(bodyObj),
+        credentials: 'include',
+        priority: lowPriority ? 'low' : 'high',
+      };
+      if (abortController) fetchOpts.signal = abortController.signal;
       flightEntry.promise = rt.nf
-        .call(win, url, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(bodyObj),
-          credentials: 'include',
-          priority: lowPriority ? 'low' : 'high',
-        })
+        .call(win, url, fetchOpts)
         .then((res) => {
           if (!res || res.status !== 200) {
             if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
@@ -294,6 +300,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       if (paramsMismatch(flightEntry)) {
         return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
       }
+      flightEntry.claimed = true;
       rt.shF.delete(videoId);
       return flightEntry.promise.then((rec) => {
         if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
@@ -401,6 +408,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
 
     const flight = rt.shPF.get(videoId);
     if (flight && (flight.playerParams || null) === normParams) {
+      flight.claimed = true;
       rt.shPF.delete(videoId);
       return flight.promise.then((rec) => {
         if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
@@ -690,14 +698,26 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     return passthroughSequence(baseFetch, thisArg, args);
   }
 
+  function abortInFlight() {
+    for (const map of [rt.shF, rt.shPF]) {
+      for (const [k, entry] of map.entries()) {
+        if (!entry || entry.claimed) continue;
+        try { entry.abortController?.abort?.(); } catch {}
+        map.delete(k);
+      }
+    }
+  }
+
   return {
     markId: markShortId,
     prefetch: prefetchShorts,
     handleReel: handleReelFetch,
     handlePlayer: handlePlayerFetch,
     handleSequence: handleSequenceFetch,
+    abortInFlight,
     onShortsNavStart(isShortsDest) {
       if (!isShortsDest) {
+        abortInFlight();
         seqNavToken += 1;
         pendingSeqDelivery = null;
         clearSeqDeliverTimer();

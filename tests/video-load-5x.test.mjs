@@ -284,7 +284,7 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
     onWarmPlayerAssets: () => warmAssetsCalls.push(1),
   };
 
-  installWatchTurbo(ctx);
+  const wt = installWatchTurbo(ctx);
 
   // 1. Hovering does NOT speculatively prefetch
   emitDoc('pointerover', { isTrusted: true, pointerType: 'mouse', clientX: 10, clientY: 10, target: menuBtn });
@@ -298,7 +298,8 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
   assert.equal(fetchCalls.length, 1);
   assert.ok(warmAssetsCalls.length >= 1);
 
-  // 3. Opaque Request with fresh navW HIT must NOT call req.clone()!
+  // 3. Opaque Request with fresh navW HIT (and warm poToken) must NOT call req.clone()!
+  wt.capturePoToken({ poToken: 'fresh_test_po_token' });
   emitWin('yt-navigate-start', { detail: { url: '/watch?v=cardVid1111', endpoint: { watchEndpoint: { videoId: 'cardVid1111' } } } });
   let cloneCalled = false;
   const opaqueHitReq = {

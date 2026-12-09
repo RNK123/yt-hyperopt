@@ -409,12 +409,21 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
           findMatchingWatchKey(rt.gwC, freshNav.target, hintStartTimeSecs, true) ||
           findMatchingWatchKey(rt.gwF, freshNav.target, hintStartTimeSecs, false)
         ) {
-          if (rt.isPoTokenAging?.()) {
+          if (rt.needsPoTokenCapture?.()) {
             readRequestBodyJson(win, rt.dec, input, init)
               .then((parsed) => {
-                if (parsed) extractTargetFromGetWatchBody(parsed);
+                if (parsed) {
+                  extractTargetFromGetWatchBody(parsed);
+                  if (!parsed.playerRequest?.serviceIntegrityDimensions?.poToken) {
+                    rt.notePoTokenProbeMiss?.();
+                  }
+                } else {
+                  rt.notePoTokenProbeMiss?.();
+                }
               })
-              .catch(() => {});
+              .catch(() => {
+                rt.notePoTokenProbeMiss?.();
+              });
           }
           rt.navW = null;
           return lookupGetWatchCacheOrInFlight(freshNav.target, reqSignal, baseFetch, thisArg, args, {
@@ -509,7 +518,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     }
     if (c0 === 115 && ep === 'search') {
       return config.warpBrowsePrefetch || config.trimWatchPayload
-        ? handleSearch(init, urlStr, baseFetch, thisArg, getArgs())
+        ? handleSearch(input, init, urlStr, baseFetch, thisArg, getArgs())
         : callFetch(baseFetch, thisArg, input, init, args);
     }
     if (c0 === 110 && ep === 'next') {

@@ -48,9 +48,9 @@ test('page-load-accelerator injects static CDN preconnects without global DOM ho
   // Global DOM prototypes must NOT be patched
   assert.equal(doc.createElement, origCreateElement);
 
-  // Preconnects (6 static CDN origins: i.ytimg, yt3.ggpht, yt3.googleusercontent, www.gstatic, fonts.gstatic, fonts.googleapis)
-  assert.equal(stats.preconnectsInjected, 6);
-  assert.equal(appendedLinks.length, 6);
+  // Preconnects (4 static CDN origins: i.ytimg, yt3.ggpht, www.gstatic, fonts.gstatic)
+  assert.equal(stats.preconnectsInjected, 4);
+  assert.equal(appendedLinks.length, 4);
 });
 
 test('page-load-accelerator warmPlayerAssetsForIntent preloads safe /s/player/ URLs and rejects unsafe URLs', () => {
@@ -83,12 +83,13 @@ test('page-load-accelerator warmPlayerAssetsForIntent preloads safe /s/player/ U
     return { acc, appended };
   }
 
-  // Confirmed-intent preload works for safe /s/player/ URLs and rejects unsafe URLs
+  // Confirmed-intent preload works for safe /s/player/ URLs (base.js + www-player.css) and rejects unsafe URLs
   const h1 = makeWarmHarness({ pathname: '/' });
   h1.acc.warmPlayerAssetsForIntent();
   const preloads = h1.appended.filter((el) => el.rel === 'preload');
-  assert.equal(preloads.length, 1);
+  assert.equal(preloads.length, 2);
   assert.equal(preloads[0].href, '/s/player/abc123/base.js');
+  assert.equal(preloads[1].href, '/s/player/abc123/www-player.css');
 
   const h4 = makeWarmHarness({ pathname: '/', jsUrl: 'https://evil.example/base.js', cssUrl: '/other/www-player.css' });
   h4.acc.warmPlayerAssetsForIntent();
@@ -276,7 +277,7 @@ test('page-load-accelerator records loaded Google Font in ytho:fonts_warm and sk
   assert.equal(linkNew.media, 'print');
 });
 
-test('page-load-accelerator preconnects all 6 static CDN origins including yt3.googleusercontent.com and www.gstatic.com on /watch and /@YouTube', () => {
+test('page-load-accelerator preconnects 4 static CDN origins on /watch and adds yt3.googleusercontent.com on /@YouTube', () => {
   const appendedWatch = [];
   const docWatch = {
     readyState: 'loading',
@@ -291,9 +292,9 @@ test('page-load-accelerator preconnects all 6 static CDN origins including yt3.g
   };
   const natives = { fetch: () => Promise.resolve({ ok: true }), setTimeout: () => 1, clearTimeout() {}, requestIdleCallback: null };
   installPageLoadAccelerator({ win: winWatch, doc: docWatch, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
-  assert.equal(appendedWatch.includes('https://yt3.googleusercontent.com'), true);
+  assert.equal(appendedWatch.includes('https://yt3.googleusercontent.com'), false);
   assert.equal(appendedWatch.includes('https://www.gstatic.com'), true);
-  assert.equal(appendedWatch.length, 6);
+  assert.equal(appendedWatch.length, 4);
 
   const appendedChan = [];
   const docChan = {
@@ -310,5 +311,5 @@ test('page-load-accelerator preconnects all 6 static CDN origins including yt3.g
   installPageLoadAccelerator({ win: winChan, doc: docChan, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
   assert.equal(appendedChan.includes('https://yt3.googleusercontent.com'), true);
   assert.equal(appendedChan.includes('https://www.gstatic.com'), true);
-  assert.equal(appendedChan.length, 6);
+  assert.equal(appendedChan.length, 5);
 });

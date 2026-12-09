@@ -841,7 +841,11 @@ test('split-watch (Firefox UA): parallel /player + /next prefetch, early preload
   });
   assert.equal(claimRes.status, 200);
   const reader = claimRes.body.getReader();
-  const chunk1 = new TextDecoder().decode((await reader.read()).value);
+  let chunk1 = '';
+  const td1 = new TextDecoder();
+  for (let i = 0; i < 3; i++) {
+    chunk1 += td1.decode((await reader.read()).value, { stream: i < 2 });
+  }
   assert.ok(chunk1.includes('"playerResponse"') && chunk1.includes('STREAMING_WATCH_RESPONSE_TYPE_PLAYER_RESPONSE'));
   assert.equal(stats.getWatchSplitFastPaths, 1);
 

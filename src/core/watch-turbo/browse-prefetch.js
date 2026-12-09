@@ -166,24 +166,49 @@ export function createBrowsePrefetcher(ctx, rt) {
 
     const startGen = rt.bGen;
     const context = rt.ctx();
+    const AC = win.AbortController || globalThis.AbortController;
+    const abortController = typeof AC === 'function' ? new AC() : null;
     rt.actPf += 1;
-    const entry = { promise: null };
-    const p = rt.nf(rt.apiUrl('search', rt.cap.searchUrl), {
+    const entry = { promise: null, claimed: false, abortController };
+    const fetchOpts = {
       method: 'POST',
       credentials: 'include',
       priority: 'high',
       headers: rt.authHdr(),
       body: JSON.stringify({ context, query: q }),
-    })
+    };
+    if (abortController) fetchOpts.signal = abortController.signal;
+    const p = rt.nf(rt.apiUrl('search', rt.cap.searchUrl), fetchOpts)
       .then(async (res) => {
         if (!res || res.status !== 200) return null;
-        const rawText = await res.text();
-        if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) {
-          return null;
+        if (entry.claimed && ctx.hasJsonParseHook) {
+          stats.browsePrefetched += 1;
+          return { rawRes: res };
         }
-        const bodyText = ctx.hasJsonParseHook ? rawText : trimBrowseOrSearchAndCount(rawText);
-        const rec = makeTextRecord(res, bodyText, 8_000);
-        setBounded(rt.srC, sKey, rec, 2);
+        let rec;
+        if (ctx.hasJsonParseHook && isFn(res.arrayBuffer)) {
+          const buf = await res.arrayBuffer();
+          if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
+            return null;
+          }
+          rec = {
+            bytes: new Uint8Array(buf),
+            status: res.status,
+            statusText: res.statusText || 'OK',
+            contentType: res.headers?.get?.('Content-Type') || 'application/json',
+            expiresAt: Date.now() + 8_000,
+          };
+        } else {
+          const rawText = await res.text();
+          if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
+            return null;
+          }
+          const bodyText = ctx.hasJsonParseHook ? rawText : trimBrowseOrSearchAndCount(rawText);
+          rec = makeTextRecord(res, bodyText, 8_000);
+        }
+        if (!entry.claimed) {
+          setBounded(rt.srC, sKey, rec, 2);
+        }
         stats.browsePrefetched += 1;
         return rec;
       })

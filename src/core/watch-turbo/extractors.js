@@ -474,6 +474,17 @@ export function extractBrowseTargetFromAnchor(anchor, origin = 'https://www.yout
       null;
     const chanTarget = acceptEp(chanNav?.browseEndpoint, true, chanNav);
     if (chanTarget) return chanTarget;
+
+    const lockupHost = anchor.closest('yt-lockup-metadata-view-model, yt-lockup-view-model');
+    const lockupData = lockupHost?.data || lockupHost?.__data?.data || null;
+    const lockupNav =
+      lockupData?.image?.decoratedAvatarViewModel?.rendererContext?.commandContext?.onTap?.innertubeCommand ||
+      lockupData?.metadata?.lockupMetadataViewModel?.image?.decoratedAvatarViewModel?.rendererContext?.commandContext?.onTap?.innertubeCommand ||
+      lockupData?.metadata?.lockupMetadataViewModel?.metadata?.contentMetadataViewModel?.metadataRows?.[0]?.metadataParts?.[0]?.text?.commandRuns?.[0]?.onTap?.innertubeCommand ||
+      lockupData?.metadata?.contentMetadataViewModel?.metadataRows?.[0]?.metadataParts?.[0]?.text?.commandRuns?.[0]?.onTap?.innertubeCommand ||
+      null;
+    const lockupTarget = acceptEp(lockupNav?.browseEndpoint, true, lockupNav);
+    if (lockupTarget) return lockupTarget;
   }
 
   return extractBrowseTargetFromUrl(url);

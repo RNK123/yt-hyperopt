@@ -134,22 +134,20 @@ test('page-load-accelerator defers preconnects at document-start, matches CORS s
   doc.documentElement = { appendChild: (el) => appended.push(el) };
   obsCb();
 
-  assert.equal(stats.preconnectsInjected, 6);
+  assert.equal(stats.preconnectsInjected, 4);
   assert.deepEqual(
     appended.map((l) => ({ href: l.href, co: l.crossOrigin ?? null })),
     [
       { href: 'https://i.ytimg.com', co: null },
       { href: 'https://yt3.ggpht.com', co: null },
-      { href: 'https://yt3.googleusercontent.com', co: null },
       { href: 'https://www.gstatic.com', co: null },
       { href: 'https://fonts.gstatic.com', co: 'anonymous' },
-      { href: 'https://fonts.googleapis.com', co: null },
     ]
   );
 
   // Self-origin is ignored
   handle.injectPreconnect('https://www.youtube.com');
-  assert.equal(stats.preconnectsInjected, 6);
+  assert.equal(stats.preconnectsInjected, 4);
 
   // Dynamic googlevideo preconnect deduplicates within 45s, refreshes after 45s removing previous element
   const origNow = Date.now;
@@ -158,13 +156,13 @@ test('page-load-accelerator defers preconnects at document-start, matches CORS s
   try {
     handle.injectPreconnect('https://rr1---sn-test.googlevideo.com');
     handle.injectPreconnect('https://rr1---sn-test.googlevideo.com');
-    assert.equal(stats.preconnectsInjected, 7);
+    assert.equal(stats.preconnectsInjected, 5);
     assert.equal(appended[4].crossOrigin, 'anonymous');
 
     fakeNow += 46_000;
     handle.injectPreconnect('https://rr1---sn-test.googlevideo.com');
     // No 30s DOM churn: same origin is not re-injected while already present
-    assert.equal(stats.preconnectsInjected, 7);
+    assert.equal(stats.preconnectsInjected, 5);
     assert.equal(removed.length, 0);
 
     // Bounded dynamic cap evicts oldest dynamic entry beyond 16 dynamic entries (19 total)
@@ -1179,7 +1177,7 @@ test('regression: rootless DCL cleanup, cdnPreconnect re-enable, SVG pointerover
   assert.equal(links.length, 0);
   plaCfg.cdnPreconnect = true;
   pla.updateConfig(new Set(['cdnPreconnect']));
-  assert.equal(links.length, 6);
+  assert.equal(links.length, 4);
 
   // 3. media-optimizer attaches no pointerover listener (scrub prewarm removed)
   const docL = new Map();
