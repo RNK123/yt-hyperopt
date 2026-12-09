@@ -59,67 +59,22 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   // 1. Early CDN Preconnect Warmup (deferred via one-shot root observer if head/html not yet parsed at document-start)
   const preconnected = new Map(); // key -> { el, ts, dynamic }
   const pendingPreconnects = new Map(); // key -> { origin, anonymous, dynamic }
-  const warmedTransport = new Map(); // origin -> ts
-  const recentMediaOrigins = [];
 
-  function warmMediaTransport(origin) {
-    if (!natives?.fetch || !origin || !origin.startsWith('https://')) return;
-    if (win.navigator?.connection?.saveData === true) return;
-    if (doc?.hidden === true) return;
-    let host = '';
-    try {
-      host = new URL(origin).hostname;
-    } catch {
-      return;
-    }
-    if (!isGooglevideoHost(host)) return;
-    const now = Date.now();
-    const prevTs = warmedTransport.get(origin);
-    if (prevTs && now - prevTs < DYNAMIC_PRECONNECT_TTL_MS) return;
-    setBounded(warmedTransport, origin, now, 16);
-    try {
-      Promise.resolve(
-        natives.fetch(`${origin}/generate_204`, {
-          method: 'GET',
-          mode: 'no-cors',
-          credentials: 'omit',
-          cache: 'no-store',
-        })
-      ).catch(() => {});
-    } catch {
-      // Ignore transport warmup failure in restricted test/sandbox environments
-    }
-  }
-
-  function rememberMediaOrigin(origin) {
-    if (!origin || !origin.includes('googlevideo.com')) return;
-    const idx = recentMediaOrigins.indexOf(origin);
-    if (idx === 0) return;
-    if (idx !== -1) recentMediaOrigins.splice(idx, 1);
-    recentMediaOrigins.unshift(origin);
-    if (recentMediaOrigins.length > 2) recentMediaOrigins.length = 2;
-  }
-
-  function attachPreconnect(origin, anonymous, dynamic, warmTransport = dynamic && anonymous) {
+  function attachPreconnect(origin, anonymous, dynamic) {
     if (!config.enabled || !config.cdnPreconnect || !origin) return;
     if (win.location?.origin && origin === win.location.origin) return;
-    if (dynamic) rememberMediaOrigin(origin);
     const target = doc.head || doc.documentElement;
     const key = `${origin}|${anonymous ? '1' : '0'}`;
     if (!target) {
       if (!pendingPreconnects.has(key)) {
-        pendingPreconnects.set(key, { origin, anonymous, dynamic, warmTransport });
+        pendingPreconnects.set(key, { origin, anonymous, dynamic });
         whenDocRootReady(doc, win, flushPendingPreconnects);
       }
       return;
     }
-    const now = Date.now();
     const prev = preconnected.get(key);
-    if (prev) {
-      if (!dynamic || now - prev.ts < DYNAMIC_PRECONNECT_TTL_MS) return;
-      prev.el?.remove?.();
-      preconnected.delete(key);
-    } else if (preconnected.size >= MAX_PRECONNECT_ENTRIES) {
+    if (prev) return;
+    if (preconnected.size >= MAX_PRECONNECT_ENTRIES) {
       for (const [oldKey, rec] of preconnected.entries()) {
         if (rec.dynamic) {
           rec.el?.remove?.();
@@ -135,11 +90,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       link.crossOrigin = 'anonymous';
     }
     target.appendChild(link);
-    preconnected.set(key, { el: link, ts: now, dynamic });
+    preconnected.set(key, { el: link, ts: Date.now(), dynamic });
     stats.preconnectsInjected += 1;
-    if (warmTransport) {
-      warmMediaTransport(origin);
-    }
   }
 
   function flushPendingPreconnects() {
@@ -147,64 +99,20 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     const items = [...pendingPreconnects.values()];
     pendingPreconnects.clear();
     for (let i = 0; i < items.length; i++) {
-      attachPreconnect(items[i].origin, items[i].anonymous, items[i].dynamic, items[i].warmTransport);
+      attachPreconnect(items[i].origin, items[i].anonymous, items[i].dynamic);
     }
   }
 
   function injectPreconnect(origin, anonymous = true) {
-    attachPreconnect(origin, anonymous, true, anonymous);
+    attachPreconnect(origin, anonymous, true);
   }
 
   function warmLastMediaOrigin() {
-    if (!config.enabled || !config.cdnPreconnect || recentMediaOrigins.length === 0) return;
-    for (let i = 0; i < recentMediaOrigins.length; i++) {
-      attachPreconnect(recentMediaOrigins[i], true, true, i === 0);
-    }
-  }
-
-  // Persist last 1-2 googlevideo origins in localStorage (30m TTL, max 1 write / 60s)
-  const GV_CACHE_KEY = 'ytho:last_gv_origins_v1';
-  let lastGvPersistAt = 0;
-  const parsedGv = readJsonStorage(win.localStorage, GV_CACHE_KEY);
-  if (parsedGv && typeof parsedGv.ts === 'number' && Date.now() - parsedGv.ts < 1800_000 && Array.isArray(parsedGv.origins)) {
-    const isMedia = isMediaPath(win.location?.pathname || '');
-    for (let i = 0; i < parsedGv.origins.length && i < 2; i++) {
-      const o = parsedGv.origins[i];
-      if (isStr(o) && o.startsWith('https://')) {
-        recentMediaOrigins.push(o);
-        if (isMedia) attachPreconnect(o, true, true, i === 0);
-      }
-    }
+    // Removed speculative localStorage-guessed googlevideo /generate_204 warming.
   }
 
   for (let i = 0; i < CDN_ORIGINS.length; i++) {
-    attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false, false);
-  }
-
-  if (isFn(win.PerformanceObserver) && config.cdnPreconnect) {
-    try {
-      const po = new win.PerformanceObserver((list) => {
-        const entries = list.getEntries();
-        for (let i = 0; i < entries.length; i++) {
-          const name = entries[i] && entries[i].name;
-          if (!name || !name.includes('googlevideo.com') || name.includes('/generate_204')) continue;
-          if (!name.startsWith('https://')) continue;
-          const origin = extractOriginFast(name);
-          if (!origin || (recentMediaOrigins[0] === origin && preconnected.has(`${origin}|1`))) continue;
-          const host = origin.slice(8).split(':', 1)[0];
-          if (!isGooglevideoHost(host)) continue;
-          attachPreconnect(origin, true, true, false);
-          const now = Date.now();
-          if (now - lastGvPersistAt >= 60_000) {
-            lastGvPersistAt = now;
-            writeJsonStorage(win.localStorage, GV_CACHE_KEY, { ts: now, origins: recentMediaOrigins.slice(0, 2) });
-          }
-        }
-      });
-      po.observe({ type: 'resource', buffered: true });
-    } catch {
-      // Ignore unsupported PerformanceObserver options
-    }
+    attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);
   }
 
   // 2. Read-Only API Short-TTL Cache & Non-Blocking In-Flight Deduplication

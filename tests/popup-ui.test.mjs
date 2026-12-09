@@ -674,8 +674,8 @@ test('all 26 boolean toggles are rendered, wired, and update advanced group coun
   const getGroupCounts = () =>
     advDetails.map((d) => d.queryAll((n) => n.classList.contains('adv-count'))[0].textContent);
 
-  // Initial defaults: speed=9/10 (speculativePrefetch=false), memory=9/9, privacy=1/2 (autoDiscardBackgroundTabs=false)
-  assert.deepEqual(getGroupCounts(), ['9/10', '9/9', '1/2']);
+  // Initial defaults: speed=5/10 (apiResponseCache, fastPointerNavigation, warpCommentsPrefetch, warpHydrationBoost, speculativePrefetch = false), memory=9/9, privacy=1/2
+  assert.deepEqual(getGroupCounts(), ['5/10', '9/9', '1/2']);
 
   // Verify every single one of the 26 toggles exists, matches DEFAULT_CONFIG, and persists on change
   for (const key of expected26Keys) {
@@ -693,8 +693,8 @@ test('all 26 boolean toggles are rendered, wired, and update advanced group coun
     assert.equal(sent.payload[key], nextVal, `UPDATE_CONFIG missing ${key}=${nextVal}`);
   }
 
-  // After inverting every toggle, counts invert cleanly: 1/10, 0/9, 1/2
-  assert.deepEqual(getGroupCounts(), ['1/10', '0/9', '1/2']);
+  // After inverting every toggle, counts invert cleanly: 5/10, 0/9, 1/2
+  assert.deepEqual(getGroupCounts(), ['5/10', '0/9', '1/2']);
 });
 
 test('FlashBang toggle collapses/expands #fb-sliders and sliders debounce 120ms + flush on change and pagehide', async () => {

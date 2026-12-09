@@ -207,48 +207,9 @@ export function createColdLoadPreloader(ctx) {
     return false;
   }
 
-  function inspectHeadNode(node) {
-    if (stopped || !config.enabled || !config.cdnPreconnect) return;
-    if (!node || !node.tagName) return;
-    const tag = node.tagName;
-    if (tag === 'LINK') {
-      if (String(node.rel || '').toLowerCase() !== 'preload') return;
-      if (String(node.as || '').toLowerCase() !== 'script') return;
-      const href = node.getAttribute?.('href') || node.href || '';
-      if (!isStr(href) || !COLD_MBASE_PRELOAD_RE.test(href)) return;
-      const nonce = node.nonce || node.getAttribute?.('nonce') || '';
-      const lateUrl = href
-        .replace('/d=1/br=1/', '/d=1/exm=base/ed=1/br=1/')
-        .replace(/\/m=base$/, '/m=late,app');
-      if (preloadedUrls.has(lateUrl)) return;
-      queueMicrotask(() => {
-        if (stopped || !config.enabled || !config.cdnPreconnect) return;
-        if (headHasUrlSubstring('/m=late')) return;
-        injectPreloadLink(lateUrl, 'script', win.location?.pathname?.startsWith('/shorts/') ? '' : 'low', nonce);
-      });
-      return;
-    }
-
-    if (tag === 'SCRIPT' && isMediaPath(win.location?.pathname || '')) {
-      const src = node.getAttribute?.('src') || node.src || '';
-      if (!isStr(src)) return;
-      const m = src.match(COLD_DESKTOP_JSBIN_RE);
-      if (!m) return;
-      const prefix = m[1];
-      const nonce = node.nonce || node.getAttribute?.('nonce') || '';
-      const spfUrl = `${prefix}spf.vflset/spf.js`;
-      const netUrl = `${prefix}network.vflset/network.js`;
-      if (preloadedUrls.has(spfUrl) && preloadedUrls.has(netUrl)) return;
-      queueMicrotask(() => {
-        if (stopped || !config.enabled || !config.cdnPreconnect) return;
-        if (!headHasUrlSubstring('spf.vflset/spf.js')) {
-          injectPreloadLink(spfUrl, 'script', 'low', nonce);
-        }
-        if (!headHasUrlSubstring('network.vflset/network.js')) {
-          injectPreloadLink(netUrl, 'script', 'low', nonce);
-        }
-      });
-    }
+  function inspectHeadNode() {
+    // Speculative URL-rewriting preloads (/m=late,app, spf.js, network.js) removed:
+    // fragile against YouTube bundle hash changes and risks wasted/404 fetches.
   }
 
   function initHeadPreloads(onExtraNode = null) {

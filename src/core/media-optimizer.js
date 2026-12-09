@@ -266,72 +266,11 @@ export function installMediaOptimizer(ctx) {
     }
   }
 
-  const prewarmedOrigins = new Map();
-  let lastPrewarmScanAt = 0;
-
-  function prewarmActiveMediaOrigin() {
-    if (!config.enabled || !isFn(ctx.onPreconnectOrigin)) return;
-    const now = Date.now();
-    if (now - lastPrewarmScanAt < 5000) return;
-    lastPrewarmScanAt = now;
-    const entries = win.performance?.getEntriesByType?.('resource');
-    if (!entries || entries.length === 0) return;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const name = entries[i]?.name;
-      if (!isStr(name) || !name.includes('googlevideo.com') || !name.includes('/videoplayback')) {
-        continue;
-      }
-      const origin = extractOriginFast(name);
-      if (origin) {
-        const last = prewarmedOrigins.get(origin) || 0;
-        if (now - last >= 20000) {
-          if (prewarmedOrigins.size >= 32) prewarmedOrigins.clear();
-          prewarmedOrigins.set(origin, now);
-          ctx.onPreconnectOrigin(origin);
-        }
-      }
-      break;
-    }
-  }
-
-  const scrubBarSelector = '.ytp-progress-bar-container, .ytp-progress-bar';
-
-  function onScrubHover(ev) {
-    if (!config.enabled) return;
-    if (Date.now() - lastPrewarmScanAt < 5000) return;
-    const target = ev?.target;
-    const cls = target?.className;
-    const clsStr = isStr(cls) ? cls : isStr(cls?.baseVal) ? cls.baseVal : null;
-    if (clsStr !== null && !clsStr.includes('ytp-')) return;
-    if (target?.closest?.(scrubBarSelector)) {
-      prewarmActiveMediaOrigin();
-    }
-  }
-
-  function onScrubIntent(ev) {
-    if (!config.enabled) return;
-    if (ev?.target?.closest?.(scrubBarSelector)) {
-      prewarmActiveMediaOrigin();
-    }
-  }
-
   let deferredMediaStarted = false;
   function startDeferredMediaHooks() {
     if (deferredMediaStarted) return;
     deferredMediaStarted = true;
-    onSharedEvent(doc, 'pointerover', onScrubHover, { capture: true, passive: true });
-    onSharedEvent(doc, 'pointerdown', onScrubIntent, { capture: true, passive: true });
-    onSharedEvent(doc, 'seeking', () => {
-      if (!config.enabled) return;
-      prewarmActiveMediaOrigin();
-    }, { capture: true, passive: true });
-
     onSharedEvent(win, 'yt-navigate-start', pruneDeadBuffers, { passive: true });
-
-    onSharedEvent(win, 'yt-navigate-finish', () => {
-      lastPrewarmScanAt = 0;
-    }, { passive: true });
-
     onSharedEvent(doc, 'playing', ensureTrimTimer, { capture: true, passive: true });
 
     const onPlaybackStopped = () => {

@@ -83,7 +83,7 @@ test('cold /watch preloads base.js at high priority the instant ytcfg.set provid
   assert.equal(preloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
   assert.equal(preloads[0].fetchPriority, 'high');
   assert.equal(store.EXPERIMENT_FLAGS.kevlar_lockup_hover_delay, 32);
-  assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, true);
+  assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, false);
 
   // Deduplicates repeated ytcfg.set calls
   win.ytcfg.set('PLAYER_JS_URL', '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
@@ -125,11 +125,10 @@ test('non-/watch warmPlayerAssets warms HTTP cache via natives.fetch and warmPla
   });
 
   await new Promise((r) => setTimeout(r, 10));
-  assert.ok(appended.some((el) => el.rel === 'prefetch' && el.href.endsWith('/base.js')));
-  assert.ok(fetched.some((f) => f.url.endsWith('/base.js') && f.opts.cache === 'force-cache' && f.opts.priority === 'low'));
-  assert.ok(fetched.some((f) => f.url.endsWith('/www-player.css')));
+  assert.equal(appended.filter((el) => el.rel === 'prefetch').length, 0);
+  assert.equal(fetched.length, 0);
 
-  // Hovering a /watch link upgrades base.js to high-priority preload
+  // Confirmed intent upgrades base.js to high-priority preload
   pageLoad.warmPlayerAssetsForIntent();
   assert.ok(appended.some((el) => el.rel === 'preload' && el.as === 'script' && el.fetchPriority === 'high'));
 });
@@ -167,29 +166,13 @@ test('PerformanceObserver stays active across multiple googlevideo shards, ignor
     natives,
   });
 
-  // Explicit injectPreconnect warms both <link rel="preconnect"> and /generate_204 transport once
+  // Explicit injectPreconnect injects <link rel="preconnect"> once without sending /generate_204 pings
   pageLoad.injectPreconnect('https://rr1---sn-edge.googlevideo.com');
   pageLoad.injectPreconnect('https://rr1---sn-edge.googlevideo.com');
-  assert.equal(transportPings.length, 1);
-  assert.equal(transportPings[0].url, 'https://rr1---sn-edge.googlevideo.com/generate_204');
-  assert.equal(transportPings[0].opts.mode, 'no-cors');
-  assert.equal(transportPings[0].opts.credentials, 'omit');
-
-  // PerformanceObserver tracks subsequent shards without disconnecting and skips /generate_204
-  assert.ok(poCb);
-  poCb({
-    getEntries: () => [
-      { name: 'https://rr9---sn-ping.googlevideo.com/generate_204' },
-      { name: 'https://rr2---sn-edge.googlevideo.com/videoplayback?rn=1' },
-      { name: 'https://rr3---sn-edge.googlevideo.com/videoplayback?rn=2' },
-    ],
-  });
+  assert.equal(appended.filter((el) => el.href === 'https://rr1---sn-edge.googlevideo.com').length, 1);
+  assert.equal(transportPings.length, 0);
+  assert.equal(poCb, null);
   assert.equal(poDisconnected, false);
-  assert.equal(appended.some((el) => el.href === 'https://rr9---sn-ping.googlevideo.com'), false);
-  assert.equal(appended.some((el) => el.href === 'https://rr2---sn-edge.googlevideo.com'), true);
-  assert.equal(appended.some((el) => el.href === 'https://rr3---sn-edge.googlevideo.com'), true);
-  // PerformanceObserver entries already had an active socket, so no redundant /generate_204 ping
-  assert.equal(transportPings.length, 1);
 });
 
 test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses without Request.clone(), supports card hover & autoplay/Shift+N prefetch', async () => {
@@ -227,6 +210,7 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
     },
   };
 
+  let autoplayChecked = false;
   const doc = {
     readyState: 'complete',
     visibilityState: 'visible',
@@ -236,6 +220,9 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
     },
     removeEventListener() {},
     querySelector(sel) {
+      if (sel.includes('.ytp-autonav-toggle-button')) {
+        return { getAttribute: (k) => (k === 'aria-checked' ? String(autoplayChecked) : null) };
+      }
       if (sel.includes('.ytp-next-button')) return nextAnchor;
       return null;
     },
@@ -299,14 +286,15 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
 
   installWatchTurbo(ctx);
 
-  // 1. Hovering a menu button inside a card must NOT prefetch
+  // 1. Hovering does NOT speculatively prefetch
   emitDoc('pointerover', { isTrusted: true, pointerType: 'mouse', clientX: 10, clientY: 10, target: menuBtn });
+  emitDoc('pointerover', { isTrusted: true, pointerType: 'mouse', clientX: 20, clientY: 20, target: cardMetaSpan });
   await new Promise((r) => setTimeout(r, 45));
   assert.equal(fetchCalls.length, 0);
 
-  // 2. Hovering card metadata inside yt-lockup-view-model DOES prefetch in 30ms and warms player assets
-  emitDoc('pointerover', { isTrusted: true, pointerType: 'mouse', clientX: 20, clientY: 20, target: cardMetaSpan });
-  await new Promise((r) => setTimeout(r, 50));
+  // 2. Confirmed pointerdown on card metadata DOES prefetch and warm player assets
+  emitDoc('pointerdown', { isTrusted: true, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20, target: cardMetaSpan });
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(fetchCalls.length, 1);
   assert.ok(warmAssetsCalls.length >= 1);
 
@@ -345,8 +333,16 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
   assert.equal(missCloneCalled, false);
   assert.equal(fetchCalls.length, 2);
 
-  // 5. Autoplay timeupdate within 18s of video end prefetches nextAuto123
+  // 5. Autoplay timeupdate within 18s skips prefetch when autoplay toggle is OFF, prefetches when ON
   const video = { tagName: 'VIDEO', paused: false, ended: false, duration: 120, currentTime: 108 };
+  emitDoc('timeupdate', { target: video });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fetchCalls.length, 2);
+
+  autoplayChecked = true;
+  emitWin('yt-navigate-start', { detail: { url: '/watch?v=curVid00000' } });
+  emitWin('yt-navigate-finish', {});
+  emitDoc('playing', { target: video });
   emitDoc('timeupdate', { target: video });
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(fetchCalls.length, 3);

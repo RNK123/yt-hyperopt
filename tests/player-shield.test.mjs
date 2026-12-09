@@ -368,7 +368,7 @@ test('installPlayerShield tracks per-video modes, avoids double-advance, and res
   assert.equal(env.doc.visibilityState, 'hidden');
 });
 
-test('installPlayerShield cold-load SABR probe detects backoffTimeMs, restores Function.prototype.call, and reloads once', () => {
+test('installPlayerShield cold-load leaves Function.prototype.call untouched (zero global JS call overhead)', () => {
   const reloads = [];
   const player = {
     getCurrentTime: () => 0,
@@ -379,20 +379,11 @@ test('installPlayerShield cold-load SABR probe detects backoffTimeMs, restores F
 
   installPlayerShield(env.ctx);
   env.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
-  assert.notEqual(env.win.Function.prototype.call, origCall);
-
-  // Simulate YouTube calling fn.call(sabrState) where thisArg has requestNumber + snapshot.backoffTimeMs
-  const sabrFn = new env.win.Function('return this.requestNumber;');
-  const sabrState = { requestNumber: 1, snapshot: { backoffTimeMs: 6000 } };
-  const ret = sabrFn.call(sabrState);
-  assert.equal(ret, 1);
-
-  // Immediately restored right after detecting backoffTimeMs!
   assert.equal(env.win.Function.prototype.call, origCall);
 
   env.emitDoc('DOMContentLoaded');
-  assert.equal(reloads.length, 1);
-  assert.deepEqual(reloads[0], { id: 'vidA123', t: 42 });
+  assert.equal(env.win.Function.prototype.call, origCall);
+  assert.equal(reloads.length, 0);
 });
 
 test('installPlayerShield cold-load SABR probe detaches immediately with zero reload when no backoff', () => {
@@ -556,13 +547,13 @@ test('installPlayerShield cold-load cleans SSR /watch without double-starting pl
   const origCall = env.win.Function.prototype.call;
 
   installPlayerShield(env.ctx);
-  assert.notEqual(env.win.Function.prototype.call, origCall);
+  assert.equal(env.win.Function.prototype.call, origCall);
 
-  // yt-player-updated and DOMContentLoaded fire on a healthy cold refresh before any SABR snapshot
+  // yt-player-updated and DOMContentLoaded fire on a healthy cold refresh
   env.emitWin('yt-player-updated');
   env.emitDoc('DOMContentLoaded');
 
-  // Function.prototype.call restored at DCL, ads stripped, stale UA scrubbed, and ZERO video reload/double-start
+  // Function.prototype.call untouched, ads stripped, stale UA scrubbed, and ZERO video reload/double-start
   assert.equal(env.win.Function.prototype.call, origCall);
   assert.equal(env.win.ytInitialPlayerResponse.adPlacements, undefined);
   assert.equal(env.win.ytInitialPlayerResponse.adSlots, undefined);
@@ -769,81 +760,16 @@ test('installPlayerShield waiting watchdog recovers fast startup stall and unpat
   assert.deepEqual(reloads[0], { id: 'vidA123', t: 185 });
 });
 
-test('installPlayerShield cold-load accelerates backoff reload, yt-player-updated, and uses 16ms->50ms adaptive polling', () => {
-  // 1. SABR backoff triggers cold_backoff immediately before DOMContentLoaded and never double-reloads
-  const reloads1 = [];
-  const player1 = { getCurrentTime: () => 0, loadVideoById: (id, t) => reloads1.push({ id, t }) };
-  const env1 = makeMockEnv({ readyState: 'loading', player: player1, href: 'https://www.youtube.com/watch?v=vidFast1&t=1m30s' });
-  const origCall1 = env1.win.Function.prototype.call;
-  installPlayerShield(env1.ctx);
-  assert.equal(env1.win.Function.prototype.call, origCall1, 'Should not deopt Function.prototype.call before ytInitialPlayerResponse');
-  env1.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
-  const sabrFn = new env1.win.Function('return this.requestNumber;');
-  sabrFn.call({ requestNumber: 1, snapshot: { backoffTimeMs: 4000 } });
+test('installPlayerShield parseTimeParamSeconds helper covers all formats cleanly and never deopts Function.prototype.call', () => {
+  const reloads = [];
+  const player = { getCurrentTime: () => 0, loadVideoById: (id, t) => reloads.push({ id, t }) };
+  const env = makeMockEnv({ readyState: 'loading', player });
+  const origCall = env.win.Function.prototype.call;
+  installPlayerShield(env.ctx);
+  assert.equal(env.win.Function.prototype.call, origCall);
+  env.emitWin('yt-player-updated');
+  assert.equal(reloads.length, 0);
 
-  const backoffTimer = env1.timers.find((t) => !t.cleared && t.ms === 0);
-  assert.ok(backoffTimer, 'Expected immediate 0ms cold_backoff timer before DOMContentLoaded');
-  backoffTimer.fn();
-  assert.equal(reloads1.length, 1);
-  assert.deepEqual(reloads1[0], { id: 'vidFast1', t: 90 });
-
-  // Later DOMContentLoaded must NOT double-reload
-  env1.emitDoc('DOMContentLoaded');
-  assert.equal(reloads1.length, 1);
-
-  // 2. yt-player-updated wakes up a pending cold_backoff reload immediately (and respects ?t=1h2m3s)
-  const reloads2 = [];
-  let latePlayer2 = null;
-  const env2 = makeMockEnv({ readyState: 'loading', player: null, href: 'https://www.youtube.com/watch?v=vidFast2&t=1h2m3s' });
-  env2.doc.getElementById = (id) => (id === 'movie_player' ? latePlayer2 : null);
-  installPlayerShield(env2.ctx);
-  env2.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
-  const sabrFn2 = new env2.win.Function('return this.requestNumber;');
-  sabrFn2.call({ requestNumber: 1, snapshot: { backoffTimeMs: 4000 } });
-  const backoffTimer2 = env2.timers.find((t) => !t.cleared && t.ms === 0);
-  backoffTimer2.fn(); // movie_player not ready yet -> arms poll timer
-  assert.equal(reloads2.length, 0);
-  latePlayer2 = { getCurrentTime: () => 0, loadVideoById: (id, t) => reloads2.push({ id, t }) };
-  env2.emitWin('yt-player-updated');
-  assert.equal(reloads2.length, 1);
-  assert.deepEqual(reloads2[0], { id: 'vidFast2', t: 3723 });
-  env2.emitDoc('DOMContentLoaded');
-  assert.equal(reloads2.length, 1);
-
-  // 3. yt-player-updated does NOT reload when no SABR backoff occurred (neither before nor after snapshot)
-  const reloads3 = [];
-  const player3 = { getCurrentTime: () => 0, loadVideoById: (id, t) => reloads3.push({ id, t }) };
-  const env3 = makeMockEnv({ readyState: 'loading', player: player3 });
-  installPlayerShield(env3.ctx);
-  env3.emitWin('yt-player-updated');
-  assert.equal(reloads3.length, 0);
-  const sabrHealthyFn = new env3.win.Function('return 1;');
-  sabrHealthyFn.call({ requestNumber: 1, snapshot: { backoffTimeMs: 0 } });
-  env3.emitWin('yt-player-updated');
-  assert.equal(reloads3.length, 0);
-
-  // 4. Adaptive polling: 16ms during first 500ms, then 50ms when waiting for movie_player after SABR backoff
-  const origNow = Date.now;
-  let fakeNow = 10000;
-  Date.now = () => fakeNow;
-  try {
-    const env4 = makeMockEnv({ readyState: 'loading', player: null });
-    installPlayerShield(env4.ctx);
-    env4.win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
-    const sabrFn4 = new env4.win.Function('return this.requestNumber;');
-    sabrFn4.call({ requestNumber: 1, snapshot: { backoffTimeMs: 4000 } });
-    env4.emitDoc('DOMContentLoaded');
-    const fastPoll = env4.timers.find((t) => !t.cleared && t.ms === 16);
-    assert.ok(fastPoll, 'Expected initial 16ms adaptive poll');
-    fakeNow += 600;
-    fastPoll.fn();
-    const slowPoll = env4.timers.find((t) => !t.cleared && t.ms === 50);
-    assert.ok(slowPoll, 'Expected fallback 50ms poll after 500ms fast window');
-  } finally {
-    Date.now = origNow;
-  }
-
-  // 5. parseTimeParamSeconds helper covers all formats cleanly
   assert.equal(parseTimeParamSeconds('42'), 42);
   assert.equal(parseTimeParamSeconds('42s'), 42);
   assert.equal(parseTimeParamSeconds('1m30s'), 90);

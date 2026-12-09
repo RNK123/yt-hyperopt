@@ -107,8 +107,11 @@ test('modern Shorts cards extract params+playerParams, prefetch reel_item_watch 
     playerParams: '8AEB',
   });
 
-  // Hovering triggers dual reel_item_watch + /player prefetch
-  docListeners.get('pointerover')({
+  // Confirmed pointerdown triggers dual reel_item_watch + /player prefetch
+  docListeners.get('pointerdown')({
+    isTrusted: true,
+    pointerType: 'mouse',
+    button: 0,
     target: { closest: (sel) => (sel === 'a[href]' ? anchorV2 : null) },
   });
   await wait(45);
@@ -258,22 +261,11 @@ test('proactive Home pre-warm on /watch, pinned against brC eviction, 0ms logo c
   );
   handle.captureFromFetch('/youtubei/v1/next', { headers: { Authorization: 'SAPISIDHASH xyz' } });
 
-  // Trigger playing on /watch -> proactively pre-warms FEwhat_to_watch at low priority
+  // Trigger playing on /watch -> must NOT proactively pre-warm FEwhat_to_watch
   docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
   await wait(45);
   const homeWarm = networkCalls.find((c) => c.url.includes('/browse') && c.body.includes('FEwhat_to_watch'));
-  assert.ok(homeWarm, 'Home FEwhat_to_watch should be proactively pre-warmed');
-  assert.equal(homeWarm.priority, 'low');
-
-  // Hovering 5 channels must NOT evict pinned Home record
-  for (let i = 1; i <= 5; i++) {
-    const ch = { href: `https://www.youtube.com/channel/UCchan000000000000000${i}`, target: '', hasAttribute: () => false };
-    docListeners.get('pointerover')({ target: { closest: (s) => (s === 'a[href]' ? ch : null) } });
-    await wait(70);
-  }
-
-  // like/video must NOT wipe FEwhat_to_watch
-  await handle.handleFetch('/youtubei/v1/like/like', { method: 'POST', body: '{}' }, '/youtubei/v1/like/like', baseFetch, win, ['/youtubei/v1/like/like', { method: 'POST', body: '{}' }]);
+  assert.equal(homeWarm, undefined, 'Home FEwhat_to_watch must not be speculatively pre-warmed');
 
   // Clicking logo (/) from /watch must NOT warm player assets/media origin!
   const warmBeforeLogo = warmedAssets + warmedMedia;
@@ -282,21 +274,10 @@ test('proactive Home pre-warm on /watch, pinned against brC eviction, 0ms logo c
   });
   assert.equal(warmedAssets + warmedMedia, warmBeforeLogo, 'Leaving /watch for Home must not warm player/media');
 
-  const callsBeforeLogoHit = networkCalls.length;
-  const homeRes = await handle.handleFetch(
-    '/youtubei/v1/browse',
-    { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) },
-    '/youtubei/v1/browse',
-    baseFetch,
-    win,
-    ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]
-  );
-  assert.equal(homeRes.status, 200);
-  assert.equal(networkCalls.length, callsBeforeLogoHit, 'Logo click served from pinned Home cache in 0ms');
-
-  // Self-refresh on Home (already on '/') bypasses cache
+  // Self-refresh on Home (already on '/') hits network directly
   win.location.pathname = '/';
   win.location.href = 'https://www.youtube.com/';
+  const callsBeforeLogoRefresh = networkCalls.length;
   await handle.handleFetch(
     '/youtubei/v1/browse',
     { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) },
@@ -305,7 +286,7 @@ test('proactive Home pre-warm on /watch, pinned against brC eviction, 0ms logo c
     win,
     ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]
   );
-  assert.equal(networkCalls.length, callsBeforeLogoHit + 1, 'Clicking logo while already on / refreshes Home');
+  assert.equal(networkCalls.length, callsBeforeLogoRefresh + 1, 'Clicking logo while already on / refreshes Home');
 });
 
 test('SPA Home yt-page-data-fetched stages grid to 8 cards, memory-reclaimer restores visible images on nav-finish, and spa-heap-guard excludes Shorts swipes', async () => {
@@ -364,9 +345,10 @@ test('SPA Home yt-page-data-fetched stages grid to 8 cards, memory-reclaimer res
     },
   };
   for (const fn of winListeners.get('yt-page-data-fetched') || []) fn({ detail: { pageData } });
-  assert.equal(pageData.response.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents.length, 8);
+  // Staged grid hiding removed: all 14 real items remain immediately available
+  assert.equal(pageData.response.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents.length, 14);
 
-  // yt-navigate-finish restores staged grid + visible offloaded images
+  // yt-navigate-finish restores visible offloaded images without mutating grid
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn({ detail: {} });
   await wait(20);
   assert.equal(pageData.response.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents.length, 14);
@@ -453,9 +435,9 @@ test('shorts-turbo: reel_item_watch metadata-only hits cache when playerRequest.
   await wait(80);
 
   const prefetchedReels = networkCalls.filter((c) => c.url.includes('reel_item_watch')).map((c) => JSON.parse(c.body).playerRequest.videoId);
-  assert.ok(prefetchedReels.includes('seqShort001'), 'Should prefetch Short #1');
-  assert.ok(prefetchedReels.includes('seqShort002'), 'Should prefetch Short #2 concurrently');
-  assert.equal(prefetchedReels.includes('seqShort003'), false, 'Should stop at 2-Short lookahead window');
+  assert.ok(prefetchedReels.includes('seqShort001'), 'Should prefetch immediate next Short #1');
+  assert.equal(prefetchedReels.includes('seqShort002'), false, 'Should stop at lean +1 Short lookahead window');
+  assert.equal(prefetchedReels.includes('seqShort003'), false, 'Should stop at lean +1 Short lookahead window');
 
   // Real reel_item_watch with disablePlayerResponse:true and OMITTED playerRequest.params must still hit 0ms cache
   const callsBeforeHit = networkCalls.length;

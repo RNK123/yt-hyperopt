@@ -97,7 +97,7 @@ test('media-optimizer preserves AV1/VP9 in auto mode and trims old MSE buffer', 
   assert.equal(stats.mseSecondsFreed, 150);
 });
 
-test('media-optimizer prewarms googlevideo origin on scrub/seek with 20s throttle without mutating video.preload', () => {
+test('media-optimizer does not send speculative googlevideo prewarm on scrub/seek and never mutates video.preload', () => {
   const docListeners = new Map();
   const preconnected = [];
   const video = { tagName: 'VIDEO', preload: 'metadata' };
@@ -126,16 +126,11 @@ test('media-optimizer prewarms googlevideo origin on scrub/seek with 20s throttl
     onPreconnectOrigin: (origin) => preconnected.push(origin),
   });
 
+  assert.equal(docListeners.get('pointerover'), undefined);
   for (const fn of docListeners.get('pointerdown') || []) {
     fn({ target: { closest: (sel) => sel.includes('.ytp-progress-bar') } });
   }
-  assert.deepEqual(preconnected, ['https://rr1---sn-abc.googlevideo.com']);
-
-  // Second call within 20s is throttled and leaves video.preload untouched (avoids Firefox MSE startup reset)
-  for (const fn of docListeners.get('seeking') || []) {
-    fn({ target: video });
-  }
-  assert.deepEqual(preconnected, ['https://rr1---sn-abc.googlevideo.com']);
+  assert.deepEqual(preconnected, []);
   assert.equal(video.preload, 'metadata');
 });
 

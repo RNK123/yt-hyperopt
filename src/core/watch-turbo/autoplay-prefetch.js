@@ -15,6 +15,15 @@ function findNextPlaylistAnchor(doc) {
   return null;
 }
 
+function isAutoplayEnabled(win, doc) {
+  if (win?.location?.search?.includes('list=')) {
+    if (findNextPlaylistAnchor(doc)) return true;
+  }
+  const toggle = doc?.querySelector?.('.ytp-autonav-toggle-button');
+  if (!toggle) return false;
+  return toggle.getAttribute?.('aria-checked') === 'true';
+}
+
 function findNextWatchTarget(win, doc) {
   if (!isFn(doc?.querySelector)) return null;
   const origin = win?.location?.origin || 'https://www.youtube.com';
@@ -44,6 +53,9 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
     if (!config.enabled || !config.warpWatchPrefetch) return false;
     if (win.location?.pathname !== '/watch') return false;
     if (!urgent && (doc.hidden === true || win.navigator?.connection?.saveData === true)) {
+      return false;
+    }
+    if (!urgent && !isAutoplayEnabled(win, doc)) {
       return false;
     }
     const curVid = extractCurrentVideoId(win.location?.href);

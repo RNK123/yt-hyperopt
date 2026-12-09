@@ -17,7 +17,7 @@ const SHORTS_CACHE_MAX_ENTRIES = 12;
 const SHORTS_CACHE_TTL_MS = 90_000;
 const SHORTS_MAX_TRACKED_IDS = 128;
 const SHORTS_SEQ_QUEUE_CAP = 12;
-const SHORTS_SEQ_PREFETCH_COUNT = 2;
+const SHORTS_SEQ_PREFETCH_COUNT = 1;
 
 export function createShortsTurbo(ctx, rt, com, boost) {
   const { win, doc, config, stats, natives } = ctx;

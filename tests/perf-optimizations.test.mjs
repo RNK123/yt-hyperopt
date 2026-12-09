@@ -754,23 +754,10 @@ test('media-optimizer: prewarmActiveMediaOrigin throttles performance.getEntries
     onPreconnectOrigin: (origin) => preconnectedOrigins.push(origin),
   });
 
-  const scrubEvent = { target: { className: 'ytp-progress-bar', closest: (sel) => (sel.includes('ytp-progress-bar') ? {} : null) } };
   const pointerOverHandlers = docListeners.get('pointerover') || [];
-  assert.ok(pointerOverHandlers.length > 0);
-
-  // First hover triggers scan
-  for (const fn of pointerOverHandlers) fn(scrubEvent);
-  assert.equal(perfCalls, 1);
-  assert.deepEqual(preconnectedOrigins, ['https://rr2---sn-demo.googlevideo.com']);
-
-  // Second immediate hover within 5s must be throttled
-  for (const fn of pointerOverHandlers) fn(scrubEvent);
-  assert.equal(perfCalls, 1, 'Second scan within 5s must be throttled');
-
-  // yt-navigate-finish resets cooldown
-  for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
-  for (const fn of pointerOverHandlers) fn(scrubEvent);
-  assert.equal(perfCalls, 2, 'Cooldown must reset after yt-navigate-finish');
+  assert.equal(pointerOverHandlers.length, 0, 'Scrub-bar pointerover prewarm removed');
+  assert.equal(perfCalls, 0);
+  assert.deepEqual(preconnectedOrigins, []);
 });
 
 // 9. extension/background.js: tab events early-return when !autoDiscardEnabled; SB fetch resolves before L2 session.set settles
@@ -1091,31 +1078,7 @@ test('player-shield: same-realm SABR probe does not recurse on hasOwnProperty an
     });
     win.ytInitialPlayerResponse = { streamingData: { serverAbrStreamingUrl: 'https://rr1.googlevideo.com/videoplayback' } };
 
-    assert.notEqual(Function.prototype.call, origCall, 'SABR cold probe should arm Function.prototype.call on /watch');
-
-    let dfsReads = 0;
-    const snapshot = {
-      nested: {
-        get probeChild() {
-          dfsReads += 1;
-          return { ok: true };
-        },
-      },
-    };
-    const sabrThisArg = { requestNumber: 1, snapshot };
-
-    // Must not recurse infinitely when Object.prototype.hasOwnProperty.call is invoked on same-realm Function.prototype.call
-    assert.equal(Object.prototype.hasOwnProperty.call(sabrThisArg, 'requestNumber'), true);
-    assert.equal(Object.prototype.hasOwnProperty.call(sabrThisArg, 'backoffTimeMs'), false);
-
-    // Repeated SABR .call() with same snapshot object must cache it in WeakSet (zero repeated DFS)
-    const dummy = function () {
-      return this.requestNumber;
-    };
-    for (let i = 0; i < 200; i += 1) {
-      assert.equal(dummy.call(sabrThisArg), 1);
-    }
-    assert.equal(dfsReads, 1, `Expected snapshot DFS to run at most once, got ${dfsReads}`);
+    assert.equal(Function.prototype.call, origCall, 'Player Shield must never monkey-patch Function.prototype.call');
   } finally {
     Function.prototype.call = origCall;
   }
@@ -1281,12 +1244,11 @@ test('page-load-accelerator: warmPlayerAssets skips already-loaded base.js and w
     'Must not inject prefetch when base.js & www-player.css are already in PerformanceResourceTiming'
   );
 
-  // Case C: Neither loaded -> injects exactly 2 prefetch links once (deduplicated on repeat call)
+  // Case C: Speculative Home warmPlayerAssets injects zero prefetch links
   const envFresh = makeEnv({});
   envFresh.pla.warmPlayerAssets();
-  envFresh.pla.warmPlayerAssets();
   const freshPrefetches = envFresh.links.filter((l) => l.rel === 'prefetch').map((l) => l.href);
-  assert.deepEqual(freshPrefetches, [baseJsUrl, playerCssUrl]);
+  assert.deepEqual(freshPrefetches, []);
 });
 
 // 15. watch-turbo.js: forward SPA click hits fresh historyCache with SWR revalidation & FEhistory invalidates on /watch nav
@@ -1361,26 +1323,27 @@ test('watch-turbo: forward SPA click hits historyCache with low-priority SWR rev
   await flushMicrotasks(6);
   assert.equal(fetchLog.length, 2);
 
-  // Forward SPA click (NO popstate): FEsubscriptions hits historyCache immediately (v:1) AND triggers priority:'low' SWR revalidation (v:2)
+  // Forward SPA click (NO popstate): fetches fresh v:2 directly without serving stale cache or SWR revalidation
   const s2 = await turbo.handleFetch(browseUrl, subInit, browseUrl, nativeFetch, win, [browseUrl, subInit]);
-  assert.deepEqual(await s2.json(), { contents: { page: 'subs', v: 1 } });
+  assert.deepEqual(await s2.json(), { contents: { page: 'subs', v: 2 } });
   await flushMicrotasks(6);
-  assert.equal(fetchLog.length, 3, 'Forward SPA hit must trigger background SWR revalidation');
-  assert.equal(fetchLog[2].browseId, 'FEsubscriptions');
-  assert.equal(fetchLog[2].priority, 'low');
+  assert.equal(fetchLog.length, 3);
 
-  // Next forward click receives the SWR-updated v:2 from historyCache
+  // Browser Back (popstate): serves cached v:2 from historyCache with 0 extra network calls
+  for (const fn of winListeners.get('popstate') || []) fn({});
   const s3 = await turbo.handleFetch(browseUrl, subInit, browseUrl, nativeFetch, win, [browseUrl, subInit]);
   assert.deepEqual(await s3.json(), { contents: { page: 'subs', v: 2 } });
+  assert.equal(fetchLog.length, 3);
   await flushMicrotasks(6);
 
-  // Navigate to /watch -> must invalidate FEhistory in historyCache while keeping FEsubscriptions
+  // Navigate to /watch -> must invalidate FEhistory in historyCache
   win.location.pathname = '/watch';
   win.location.href = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
   win.location.search = '?v=dQw4w9WgXcQ';
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
 
-  // FEhistory must miss cache and fetch fresh v:2
+  // FEhistory must miss cache even on popstate and fetch fresh v:2
+  for (const fn of winListeners.get('popstate') || []) fn({});
   const callsBeforeHist = fetchLog.length;
   const h2 = await turbo.handleFetch(browseUrl, histInit, browseUrl, nativeFetch, win, [browseUrl, histInit]);
   assert.deepEqual(await h2.json(), { contents: { page: 'history', v: 2 } });

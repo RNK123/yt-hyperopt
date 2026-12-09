@@ -97,20 +97,20 @@ test('watch-turbo promotes hover stream to urgent on pointerdown (no self-abort 
     onShieldPrefetchClaimed: (vid) => claimedShieldVids.push(vid),
   });
 
-  // 1. Hover a yt-lockup-view-model card -> hover stream starts (clientScreen normalized from BROWSE -> WATCH)
+  // 1. Confirmed focusin on card starts stream (clientScreen normalized from BROWSE -> WATCH)
   const cardAnchor = { href: 'https://www.youtube.com/watch?v=nextVid1111&list=PLx&index=3', target: '', hasAttribute: () => false };
   const cardEl = { querySelector: () => cardAnchor };
   const metaSpan = {
     closest: (sel) => (sel.includes('yt-lockup-view-model') ? cardEl : null),
   };
-  emitDoc('pointerover', { target: metaSpan, pointerType: 'mouse', isTrusted: true, clientX: 500, clientY: 200 });
-  await wait(35);
+  emitDoc('focusin', { target: { matches: (s) => s === ':focus-visible', closest: (s) => (s === 'a[href]' ? cardAnchor : null) } });
+  await wait(140);
   assert.equal(fetchCalls.length, 1);
   assert.ok(fetchCalls[0].body.includes('"clientScreen":"WATCH"'), 'Normalizes BROWSE clientScreen to WATCH');
 
-  // 2. Pointerdown on card metadata (non-anchor child!) promotes existing hover stream to urgent: true
+  // 2. Pointerdown on card metadata (non-anchor child!) promotes existing stream to urgent: true
   emitDoc('pointerdown', { target: metaSpan, pointerType: 'mouse', button: 0, isTrusted: true, clientX: 500, clientY: 200 });
-  assert.equal(fetchCalls.length, 1, 'Reuses existing in-flight hover stream without duplicate fetch');
+  assert.equal(fetchCalls.length, 1, 'Reuses existing in-flight stream without duplicate fetch');
 
   // 3. yt-navigate-start with missing endpoint detail preserves navW and does NOT abort the promoted urgent stream!
   emitWin('yt-navigate-start', { detail: {} });
@@ -198,8 +198,8 @@ test('watch-turbo multi-scheme SAPISID auth computes exact SAPISIDHASH/1P/3P sch
 
   await wait(30); // Allow async SubtleCrypto SHA-1 to resolve
   const a = { href: 'https://www.youtube.com/watch?v=authVid9999', target: '', hasAttribute: () => false };
-  for (const fn of docListeners.get('pointerover') || []) {
-    fn({ target: { closest: (s) => (s === 'a[href]' ? a : null) } });
+  for (const fn of docListeners.get('touchstart') || []) {
+    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? a : null) } });
   }
   await wait(40);
   assert.equal(fetchHeaders.length, 1);
@@ -289,36 +289,20 @@ test('sidebar-prefetch warms top sidebar videos sequentially after playing and p
   const stats = createStats();
   installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
 
-  // Trigger playing event on main video -> starts sequential low-priority top-3 sidebar prefetch!
+  // Trigger playing event on main video -> blind sidebar prefetch & preloadVideoByPlayerVars stay OFF!
   for (const fn of docListeners.get('playing') || []) fn({ target: videoEl });
-  await wait(160);
+  await wait(80);
+  assert.deepEqual(fetchCalls, [], 'No blind speculative sidebar prefetching');
+  assert.equal(preloadCalls.length, 0, 'No speculative preloadVideoByPlayerVars buffer preloading');
 
-  assert.deepEqual(
-    fetchCalls.map((c) => c.vid),
-    ['topVid00001', 'topVid00002', 'liveVid0003'],
-    'Prefetches top sidebar videos sequentially'
-  );
-  assert.ok(fetchCalls.every((c) => c.priority === 'low'), 'Idle sidebar prefetches use low network priority');
-  assert.equal(preloadCalls.length, 1, 'Auto-preloads #1 top sidebar video once its get_watch finishes');
-  assert.equal(preloadCalls[0].video_id, 'topVid00001');
-  assert.equal(preloadCalls[0].raw_player_response.playabilityStatus.status, 'OK');
-
-  // Hovering another cached normal video triggers #movie_player.preloadVideoByPlayerVars for that video!
-  for (const fn of docListeners.get('pointerover') || []) {
-    fn({ target: { closest: (s) => (s === 'a[href]' ? cards[1]._anchor : null) } });
+  // Confirmed touchstart populates gwC; speculative PrefetchCoordinator Request hit does NOT evict gwC
+  for (const fn of docListeners.get('touchstart') || []) {
+    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? cards[0]._anchor : null) } });
   }
-  await wait(60);
-  assert.equal(preloadCalls.length, 2);
-  assert.equal(preloadCalls[1].video_id, 'topVid00002');
+  await wait(40);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(preloadCalls.length, 0, 'Never calls preloadVideoByPlayerVars');
 
-  // Hovering a live stream must NOT call preloadVideoByPlayerVars!
-  for (const fn of docListeners.get('pointerover') || []) {
-    fn({ target: { closest: (s) => (s === 'a[href]' ? cards[2]._anchor : null) } });
-  }
-  await wait(60);
-  assert.equal(preloadCalls.length, 2, 'Never preloads live streams');
-
-  // Speculative PrefetchCoordinator Request hit does NOT evict rt.gwC, so real click STILL hits 0ms!
   const specGz = gzipSync(Buffer.from(JSON.stringify({ playerRequest: { videoId: 'topVid00001' } })));
   const specReq = new Request('https://www.youtube.com/youtubei/v1/get_watch', {
     method: 'POST',
@@ -390,7 +374,7 @@ test('watch-switch contention guards: idle-scheduler defers comments job during 
     },
   };
 
-  installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+  installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpHydrationBoost: true }, stats, natives });
   installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
 
   // 1. On yt-navigate-start to /watch?v=vidB, videoEl still holds vidA's readyState=4 -> comments job MUST NOT promote!
@@ -420,7 +404,7 @@ test('watch-switch contention guards: idle-scheduler defers comments job during 
     });
   }
   assert.ok(appended.some((el) => el.rel === 'preconnect' && el.href === 'https://rr2---sn-spa.googlevideo.com'));
-  assert.ok(warmedFetches.includes('https://rr2---sn-spa.googlevideo.com/generate_204'));
+  assert.equal(warmedFetches.length, 0, 'No /generate_204 transport ping spam');
 
   // 3. When doc.hidden === true (even if player-shield spoofed doc.visibilityState = 'visible'), skips /generate_204 warmup!
   doc.hidden = true;
@@ -574,19 +558,18 @@ test('bimodal load fixes: yt-navigate-finish clears navW, sidebar skips hidden #
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn({ detail: {} });
   assert.equal(handle.isWatchNavActive(), false, 'yt-navigate-finish must clear navW so sidebar prefetch is not blocked for 15s');
 
-  // Playing starts sidebar prefetch; brushing over a card pauses and then RESUMES remaining queue!
+  // Playing does NOT fire blind sidebar prefetches; confirmed touchstart trims watchNext and cleans context
   for (const fn of docListeners.get('playing') || []) fn({ target: videoEl });
-  await wait(35);
-  // Brief hover over secCards[2] pauses sidebar timer mid-queue
-  for (const fn of docListeners.get('pointerover') || []) {
-    fn({ target: { closest: (s) => (s === 'a[href]' ? secCards[2]._anchor : null) } });
+  await wait(40);
+  assert.equal(fetchCalls.length, 0);
+
+  for (const fn of docListeners.get('touchstart') || []) {
+    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? secCards[0]._anchor : null) } });
   }
-  await wait(120);
+  await wait(40);
 
   const fetchedIds = [...new Set(fetchCalls.map((c) => c.vid))];
-  assert.ok(fetchedIds.includes('secTop00001'), 'Skips hidden #below cards and prefetches #secondary #1');
-  assert.ok(fetchedIds.includes('secTop00002'), 'Resumes sidebar queue after hover pause instead of permanently aborting');
-  assert.ok(fetchedIds.includes('secTop00003'));
+  assert.deepEqual(fetchedIds, ['secTop00001']);
   assert.ok(stats.payloadItemsTrimmed >= 8, 'Streaming get_watch trims watchNextResponse before caching in gwC');
   // Context cleanup: stale /results graftUrl and clickTracking stripped
   assert.equal(fetchCalls[0].body.context.client.clientScreen, 'WATCH');
@@ -687,13 +670,16 @@ test('bimodal load fixes: Home speculative PrefetchCoordinator never steals gwC,
   // Simulate captured XHR auth header without x-origin -> buildAuthHeaders must still supply x-origin!
   handle.captureHeaders([['authorization', 'SAPISIDHASH 123_abc_u'], ['x-goog-authuser', '0']]);
 
-  // 1. Move mouse on Home page, scroll, and wait for scroll-settle re-probe -> triggers Home prefetch!
-  for (const fn of docListeners.get('pointermove') || []) {
-    fn({ isTrusted: true, pointerType: 'mouse', clientX: 200, clientY: 200 });
-  }
+  // 1. Scroll on Home does NOT speculatively prefetch; confirmed touchstart DOES and forwards x-origin + params
   for (const fn of docListeners.get('scroll') || []) fn({});
-  await wait(80);
-  assert.equal(fetchCalls.length, 1, 'Scroll-settle re-probes and prefetches on Home (/) route too');
+  await wait(40);
+  assert.equal(fetchCalls.length, 0, 'No speculative scroll-settle prefetch on Home');
+
+  for (const fn of docListeners.get('touchstart') || []) {
+    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? doc.elementFromPoint(200, 200).closest('a[href]') : null) } });
+  }
+  await wait(40);
+  assert.equal(fetchCalls.length, 1);
   assert.equal(fetchCalls[0].headers['x-origin'], 'https://www.youtube.com', 'buildAuthHeaders always includes x-origin when logged in');
   assert.equal(fetchCalls[0].body.playerRequest.params, 'YAHI_TEST_PARAM', 'Extracts and forwards nested card watchEndpoint.params');
 
@@ -838,16 +824,15 @@ test('split-watch (Firefox UA): parallel /player + /next prefetch, early preload
     onPreconnectOrigin: (o) => preconnects.push(o),
   });
 
-  // 1. Hover splitVid001 -> /player resolves immediately, /next still pending -> preconnect + preloadVideoByPlayerVars fire BEFORE /next!
-  for (const fn of docListeners.get('pointerover') || []) {
-    fn({ target: { closest: (s) => (s === 'a[href]' ? anchor1 : null) } });
+  // 1. Confirmed touchstart on splitVid001 -> /player resolves immediately, /next still pending -> preconnect fires BEFORE /next (no preloadVideoByPlayerVars!)
+  for (const fn of docListeners.get('touchstart') || []) {
+    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? anchor1 : null) } });
   }
-  await wait(80);
+  await wait(50);
   assert.equal(playerCalls, 1);
   assert.equal(nextCalls, 1);
   assert.ok(preconnects.includes('https://rr1---sn-test.googlevideo.com'), 'Preconnects googlevideo from /player before /next finishes');
-  assert.equal(preloadCalls.length, 1, 'Preloads player buffer even when current video is paused');
-  assert.equal(preloadCalls[0].video_id, 'splitVid001');
+  assert.equal(preloadCalls.length, 0, 'No speculative preloadVideoByPlayerVars');
 
   // 2. Click splitVid001 mid-flight while /next is STILL pending -> Chunk 1 (playerResponse) arrives immediately!
   const claimRes = await win.fetch('/youtubei/v1/get_watch', {
@@ -873,9 +858,9 @@ test('split-watch (Firefox UA): parallel /player + /next prefetch, early preload
   assert.equal(fullArr[0].playerResponse.videoDetails.videoId, 'splitVid001');
   assert.equal(fullArr[1].responseType, 'STREAMING_WATCH_RESPONSE_TYPE_WATCH_NEXT_RESPONSE');
 
-  // 3. Hover splitVid002 and let both /player + /next finish -> cached in gwC for 0ms hit!
-  for (const fn of docListeners.get('pointerover') || []) {
-    fn({ target: { closest: (s) => (s === 'a[href]' ? anchor2 : null) } });
+  // 3. Confirmed touchstart on splitVid002 and let both /player + /next finish -> cached in gwC for 0ms hit!
+  for (const fn of docListeners.get('touchstart') || []) {
+    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? anchor2 : null) } });
   }
   await wait(80);
   const cachedRes = await win.fetch('/youtubei/v1/get_watch', {
@@ -1075,16 +1060,12 @@ test('multi-route viewport prefetch (Home), scroll-settle re-scan, HTTP 429 back
   const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
   await wait(120);
 
-  // Viewport reading order: row1Left001 -> row1Right01 -> belowFold01
-  assert.equal(fetchCalls[0], 'row1Left001');
-  assert.equal(fetchCalls[1], 'row1Right01');
-  assert.ok(fetchCalls.includes('belowFold01'));
-
-  // Scroll-settle re-scan discovers newly visible card
+  // No blind viewport or scroll-settle prefetching on Home
+  assert.deepEqual(fetchCalls, []);
   cards = [makeHomeCard('scrollNew01', 120, 0), ...cards];
   for (const fn of docListeners.get('scroll') || []) fn({});
-  await wait(80);
-  assert.ok(fetchCalls.includes('scrollNew01'), 'Scroll-settle re-scan prefetches newly visible Home card');
+  await wait(40);
+  assert.deepEqual(fetchCalls, []);
 
   // Sibling anchor pointerdown -> pointerup on same videoId must NOT clear navW!
   const siblingThumb = { href: 'https://www.youtube.com/watch?v=sibVid00001', target: '', hasAttribute: () => false };
@@ -1096,17 +1077,6 @@ test('multi-route viewport prefetch (Home), scroll-settle re-scan, HTTP 429 back
     fn({ target: { closest: (s) => (s === 'a[href]' ? siblingTitle : null) } });
   }
   assert.equal(handle.isWatchNavActive(), true, 'pointerup on sibling <a> of same video preserves navW');
-
-  // HTTP 429 triggers backoff cooldown
-  return429 = true;
-  cards = [makeHomeCard('rateLimit01', 120, 0)];
-  for (const fn of docListeners.get('scroll') || []) fn({});
-  await wait(60);
-  const countAt429 = fetchCalls.length;
-  cards = [makeHomeCard('rateLimit02', 120, 0)];
-  for (const fn of docListeners.get('scroll') || []) fn({});
-  await wait(60);
-  assert.equal(fetchCalls.length, countAt429, 'HTTP 429 pauses viewport prefetch during backoff cooldown');
 
   for (const id of timers) globalThis.clearTimeout(id);
 });

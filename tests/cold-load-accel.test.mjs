@@ -68,39 +68,7 @@ test('cold-preload: derives m=late,app and spf.js/network.js on /watch, skips du
   await Promise.resolve();
 
   const hrefs = appended.map((el) => el.href);
-  assert.ok(hrefs.some((h) => h.endsWith('/d=1/exm=base/ed=1/br=1/rs=AGKMywTest/m=late,app')));
-  assert.ok(hrefs.some((h) => h.endsWith('/jsbin/spf.vflset/spf.js')));
-  assert.ok(hrefs.some((h) => h.endsWith('/jsbin/network.vflset/network.js')));
-  assert.ok(appended.every((el) => el.fetchPriority === 'low' && el.nonce === 'abc123'));
-
-  // On Home where m=late,app is already in head, do not inject duplicate
-  const appendedHome = [];
-  const homeChildren = [
-    {
-      tagName: 'LINK',
-      rel: 'preload',
-      as: 'script',
-      href: mBaseLink.href,
-      getAttribute(k) { return k === 'href' ? this.href : null; },
-    },
-    {
-      tagName: 'LINK',
-      rel: 'preload',
-      as: 'script',
-      href: mBaseLink.href.replace('/d=1/br=1/', '/d=1/exm=base/ed=1/br=1/').replace(/\/m=base$/, '/m=late,app'),
-      getAttribute(k) { return k === 'href' ? this.href : null; },
-    },
-  ];
-  const homeDoc = {
-    readyState: 'loading',
-    head: { children: homeChildren, appendChild(el) { appendedHome.push(el); return el; } },
-    createElement: doc.createElement,
-    addEventListener() {},
-  };
-  const homeWin = { ...win, location: { pathname: '/', href: 'https://www.youtube.com/' } };
-  createColdLoadPreloader({ win: homeWin, doc: homeDoc, config: { ...DEFAULT_CONFIG } }).initHead();
-  await Promise.resolve();
-  assert.equal(appendedHome.length, 0);
+  assert.equal(hrefs.length, 0, 'Speculative URL-guessed m=late,app / spf.js / network.js preloads must not be injected');
 });
 
 test('cold-preload: preloadHeroThumbnails preloads up to 4 on Home and 2 on /results', () => {
@@ -194,7 +162,7 @@ test('page-load-accelerator: L2 localStorage SWR cache hits across fresh tabs an
     };
     const doc = { readyState: 'complete', head: { appendChild() {} }, createElement: () => ({ setAttribute() {} }), addEventListener() {}, querySelectorAll: () => [] };
     const natives = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, fetch: async () => new win.Response('{"items":[]}', { status: 200 }) };
-    const pla = installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG, cleanMenus: false }, stats: createStats(), natives });
+    const pla = installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG, apiResponseCache: true, cleanMenus: false }, stats: createStats(), natives });
     return { win, pla, natives };
   };
 
@@ -392,9 +360,5 @@ test('cold-preload: on /shorts/ preloads spf.js, network.js, and m=late,app with
   headObsCbs[0]([{ addedNodes: [mBaseLink, schedScript] }]);
   await Promise.resolve();
 
-  const lateLink = appended.find((el) => el.href.endsWith('/m=late,app'));
-  assert.ok(lateLink, 'm=late,app should be preloaded on /shorts/');
-  assert.equal(lateLink.fetchPriority, undefined, 'm=late,app should not be downgraded to low on /shorts/');
-  assert.ok(appended.some((el) => el.href.endsWith('/jsbin/spf.vflset/spf.js')));
-  assert.ok(appended.some((el) => el.href.endsWith('/jsbin/network.vflset/network.js')));
+  assert.equal(appended.length, 0, 'Speculative URL-guessed preloads must not be injected on /shorts/');
 });

@@ -192,44 +192,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   }
 
   function warmPlayerAssets() {
-    if (!config.enabled || !config.cdnPreconnect) return;
-    const p = win.location?.pathname;
-    if (isMediaPath(p || '')) return;
-    if (win.navigator?.connection?.saveData === true) return;
-    const head = doc.head || doc.documentElement;
-    if (!head || !isFn(doc.createElement)) return;
-
-    const { jsUrl, cssUrl } = resolvePlayerAssetUrls();
-
-    const candidates = [
-      [jsUrl, 'script', '.js'],
-      [cssUrl, 'style', '.css'],
-    ];
-    const sharedScan = {};
-    for (let i = 0; i < candidates.length; i++) {
-      const [url, asType, ext] = candidates[i];
-      if (!isSafePlayerAssetUrl(url, ext) || prefetchedAssets.has(url)) continue;
-      if (isAssetAlreadyLoaded(url, ext, sharedScan)) {
-        prefetchedAssets.add(url);
-        continue;
-      }
-      prefetchedAssets.add(url);
-      injectAssetLink(head, 'prefetch', asType, url, false);
-      if (ext === '.js' || ext === '.css') {
-        const runWarm = () => {
-          if (isFn(natives.requestIdleCallback)) {
-            natives.requestIdleCallback(() => warmAssetIntoHttpCache(url), { timeout: 2500 });
-          } else {
-            warmAssetIntoHttpCache(url);
-          }
-        };
-        if (doc?.readyState === 'loading' && isFn(ctx.onDomReady)) {
-          ctx.onDomReady(runWarm);
-        } else {
-          warmAssetIntoHttpCache(url);
-        }
-      }
-    }
+    // Removed speculative base.js/www-player.css prefetch + arrayBuffer() fetch on non-media pages.
   }
 
   function schedulePlayerWarmup() {
@@ -241,27 +204,6 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
         const { jsUrl } = resolvePlayerAssetUrls();
         if (jsUrl) preloadPlayerAsset(jsUrl, '.js', 'script', true);
       });
-      return;
-    }
-
-    if (doc?.readyState === 'complete' || doc?.readyState === 'interactive') {
-      warmPlayerAssets();
-      return;
-    }
-
-    let fired = false;
-    const scheduleIdleWarm = () => {
-      if (fired) return;
-      fired = true;
-      win.removeEventListener?.('yt-navigate-finish', scheduleIdleWarm, false);
-      win.removeEventListener?.('load', scheduleIdleWarm, false);
-      scheduleIdle(natives, warmPlayerAssets, 1500, 350);
-    };
-    if (isFn(win.addEventListener)) {
-      win.addEventListener('yt-navigate-finish', scheduleIdleWarm, { once: true, passive: true });
-      win.addEventListener('load', scheduleIdleWarm, { once: true, passive: true });
-    } else {
-      scheduleIdleWarm();
     }
   }
 
@@ -338,101 +280,16 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     );
   }
 
-  // One-Shot window.ytInitialData SSR Trimmer + Guarded Staged Grid Hydration + Early Comments Hook
+  // One-Shot window.ytInitialData SSR Trimmer (in-place ad/bloat removal; staged grid hiding removed)
   const trimmedInitialData = new WeakSet();
-  let activeStagedGrid = null;
-  let stagedIdleId = null;
-  let stagedTimerId = null;
-  let stagedListenersAttached = false;
-  let stagedLoadHandler = null;
-
-  function clearStagedRestoreTriggers() {
-    if (stagedIdleId !== null) {
-      natives.cancelIdleCallback?.(stagedIdleId);
-      stagedIdleId = null;
-    }
-    stagedTimerId = clearTimer(natives, stagedTimerId);
-    if (stagedLoadHandler) {
-      win.removeEventListener?.('yt-navigate-finish', stagedLoadHandler, false);
-      win.removeEventListener?.('load', stagedLoadHandler, false);
-      stagedLoadHandler = null;
-    }
-    if (stagedListenersAttached) {
-      stagedListenersAttached = false;
-      for (let i = 0; i < STAGED_INTENT_EVENTS.length; i++) {
-        win.removeEventListener?.(STAGED_INTENT_EVENTS[i], flushStagedGrid, true);
-      }
-    }
-  }
-
-  function flushStagedGrid() {
-    clearStagedRestoreTriggers();
-    if (!activeStagedGrid) return;
-    const sg = activeStagedGrid;
-    activeStagedGrid = null;
-    restoreStagedGrid(sg, doc);
-  }
-
-  function attachStagedIntentListeners() {
-    if (!isFn(win.addEventListener)) return;
-    stagedListenersAttached = true;
-    for (let i = 0; i < STAGED_INTENT_EVENTS.length; i++) {
-      win.addEventListener(STAGED_INTENT_EVENTS[i], flushStagedGrid, {
-        once: true,
-        passive: true,
-        capture: true,
-      });
-    }
-  }
-
-  function scheduleStagedGridRestore(stashedGrid) {
-    clearStagedRestoreTriggers();
-    activeStagedGrid = stashedGrid;
-    attachStagedIntentListeners();
-    const armIdle = () => {
-      win.removeEventListener?.('yt-navigate-finish', armIdle, false);
-      win.removeEventListener?.('load', armIdle, false);
-      stagedLoadHandler = null;
-      if (!activeStagedGrid) return;
-      if (isFn(natives.requestIdleCallback)) {
-        stagedIdleId = natives.requestIdleCallback(flushStagedGrid, { timeout: 800 });
-      } else if (isFn(natives.setTimeout)) {
-        stagedTimerId = natives.setTimeout(flushStagedGrid, 800);
-      } else {
-        flushStagedGrid();
-      }
-    };
-    if (doc?.readyState === 'complete') {
-      armIdle();
-    } else if (isFn(win.addEventListener)) {
-      stagedLoadHandler = armIdle;
-      win.addEventListener('yt-navigate-finish', armIdle, { once: true, passive: true });
-      win.addEventListener('load', armIdle, { once: true, passive: true });
-    } else {
-      armIdle();
-    }
-  }
 
   function processInitialData(val) {
     if (!config.enabled || !isObj(val) || trimmedInitialData.has(val)) return;
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
-    const isGridRoute =
-      p === '/' || p === '/feed/subscriptions' || (isChannelPath(p) && !p.endsWith('/playlists'));
-    const canScheduleRestore = Boolean(
-      doc && (isFn(natives.requestIdleCallback) || isFn(natives.setTimeout))
-    );
-    const iw = Number(win.innerWidth) || 0;
-    const stageInitialCount = iw >= 2300 ? 12 : iw >= 1800 ? 10 : 8;
-    const res = trimInitialDataObject(val, config, {
-      stageGrid: isGridRoute && canScheduleRestore,
-      stageInitialCount,
-    });
+    const res = trimInitialDataObject(val, config, { stageGrid: false });
     if (res.trimmedItems > 0) {
       stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
-    }
-    if (res.stashedGrid) {
-      scheduleStagedGridRestore(res.stashedGrid);
     }
     if (res.commentsToken) {
       ctx.onInitialCommentsToken?.(res.commentsToken);
@@ -462,44 +319,16 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       pageData.endpoint?.browseEndpoint?.browseId === 'FEwhat_to_watch';
     if (!isHome) return false;
     trimmedInitialData.add(resp);
-    const canScheduleRestore = Boolean(
-      doc && (isFn(natives.requestIdleCallback) || isFn(natives.setTimeout))
-    );
-    const res = trimInitialDataObject(resp, config, { stageGrid: canScheduleRestore });
+    const res = trimInitialDataObject(resp, config, { stageGrid: false });
     if (res.trimmedItems > 0) {
       stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     }
-    if (!res.stashedGrid) return false;
-    clearStagedRestoreTriggers();
-    activeStagedGrid = res.stashedGrid;
-    attachStagedIntentListeners();
-    if (isFn(natives.setTimeout)) {
-      stagedTimerId = natives.setTimeout(flushStagedGrid, 2500);
-    }
-    return true;
+    return false;
   }
 
-  function flushGridAfterNav() {
-    if (!activeStagedGrid) return;
-    const runIdle = () => {
-      if (!activeStagedGrid) return;
-      if (isFn(natives.requestIdleCallback)) {
-        stagedIdleId = natives.requestIdleCallback(flushStagedGrid, { timeout: 500 });
-      } else {
-        flushStagedGrid();
-      }
-    };
-    if (isFn(natives.requestAnimationFrame)) {
-      natives.requestAnimationFrame(runIdle);
-    } else {
-      runIdle();
-    }
-  }
+  function flushGridAfterNav() {}
 
-  function resetStagedGrid() {
-    clearStagedRestoreTriggers();
-    activeStagedGrid = null;
-  }
+  function resetStagedGrid() {}
 
   return {
     warmAssets: warmPlayerAssets,

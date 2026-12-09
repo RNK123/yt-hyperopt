@@ -26,7 +26,7 @@ export function createHistoryCache(ctx, rt) {
   }
 
   function storeHistory(histKey, rec) {
-    setBounded(rt.hiC, histKey, { ...rec, expiresAt: Date.now() + getHistoryTtl(histKey) }, 6);
+    setBounded(rt.hiC, histKey, { ...rec, expiresAt: Date.now() + getHistoryTtl(histKey) }, 3);
   }
 
   function recordHistoryTextEntry(histKey, rec) {
@@ -134,37 +134,9 @@ export function createHistoryCache(ctx, rt) {
     return { response, rec, isPopstate: Date.now() < rt.popUntil };
   }
 
-  function revalidateHistoryCacheEntry(histKey, input, init, baseFetch, thisArg) {
-    if (!histKey || historyRevalidating.has(histKey)) return;
-    if (!config.enabled || !config.warpBrowsePrefetch) return;
-    if (win.navigator?.connection?.saveData === true) return;
-    let bgInput = input;
-    if (!isStr(input) && isFn(input?.clone)) {
-      try {
-        bgInput = input.clone();
-      } catch {
-        return;
-      }
-    }
-    const bgInit = isObj(init) ? { ...init, priority: 'low' } : { priority: 'low' };
-    delete bgInit.signal;
-    const startGen = rt.bGen;
-    historyRevalidating.add(histKey);
-    Promise.resolve(baseFetch.call(thisArg, bgInput, bgInit))
-      .then((res) => {
-        if (!res || res.status !== 200 || !isJsonResponse(res)) return;
-        if (isFn(res.text)) {
-          return res.text().then((rawText) => {
-            if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) return;
-            recordHistoryTextEntry(histKey, makeTextRecord(res, trimAndCount(rawText), getHistoryTtl(histKey)));
-          });
-        }
-        recordHistoryEntry(histKey, res);
-      })
-      .catch(() => {})
-      .finally(() => {
-        historyRevalidating.delete(histKey);
-      });
+  function revalidateHistoryCacheEntry() {
+    // Background SWR revalidation disabled: serving a cached back/forward response
+    // should not fire a duplicate network POST that is never rendered.
   }
 
   return {

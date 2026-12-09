@@ -449,6 +449,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
     }
     if (
+      Date.now() < rt.popUntil &&
       !(browseId === 'FEwhat_to_watch' && hasFreshHomeRec(authKey)) &&
       !getFreshCache(rt.brC, browseId) &&
       !rt.brF.has(browseId)
@@ -456,9 +457,6 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       const histHit = hist.lookup(histKey);
       if (histHit) {
         stats.browseHits += 1;
-        if (!histHit.isPopstate && !rt.brF.has(browseId)) {
-          hist.reval(histKey, input, init, baseFetch, thisArg);
-        }
         return Promise.resolve(histHit.response);
       }
     }
@@ -687,7 +685,8 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     }
     if (hasEmptyBody(input, init)) return baseFetch.apply(thisArg, args);
     const useSplit = shouldUseSplitWatch(win, rt);
-    if ((rt.gwC.size > 0 || rt.gwF.size > 0 || rt.navW || useSplit) && canInspectOpaqueBody(input, init)) {
+    const hasWatchCacheOrFlight = rt.gwC.size > 0 || rt.gwF.size > 0;
+    if ((hasWatchCacheOrFlight || useSplit) && canInspectOpaqueBody(input, init)) {
       if (freshNav && freshNav.confirmed && freshNav.target?.videoId && !com.isLcFor(freshNav.target.videoId)) {
         if (
           findMatchingWatchKey(rt.gwC, freshNav.target, hintStartTimeSecs, true) ||

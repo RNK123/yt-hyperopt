@@ -5,15 +5,15 @@ const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
 
 /* @ytho-strip-start */
 const FALLBACK_DEFAULT_CONFIG = Object.freeze({
-  configVersion: 11, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
+  configVersion: 12, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
   timerScheduler: true, coalesceVisibleTimeouts: false, backgroundIntervalFloorMs: 1000, resizeLoopGuard: true,
   cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 900,
   pruneLiveChat: true, maxLiveChatMessages: 120, silenceTelemetry: true, smartSpaHeapReset: true,
   spaNavResetThreshold: 75, domNodeResetThreshold: 55000, trimMediaBuffer: true, keepPastBufferSeconds: 30,
   codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,
-  apiResponseCache: true, speculativePrefetch: false, disableRipples: true, disableHeavyTransitions: true,
-  fastFullscreen: true, warpWatchPrefetch: true, warpBrowsePrefetch: true, fastPointerNavigation: true,
-  warpCommentsPrefetch: true, warpImagePrewarm: false, warpHydrationBoost: true, boostIdleCallbacks: false,
+  apiResponseCache: false, speculativePrefetch: false, disableRipples: true, disableHeavyTransitions: true,
+  fastFullscreen: true, warpWatchPrefetch: true, warpBrowsePrefetch: true, fastPointerNavigation: false,
+  warpCommentsPrefetch: false, warpImagePrewarm: false, warpHydrationBoost: false, boostIdleCallbacks: false,
   instantWatchPaint: true, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 12,
   proactiveAdShield: true, sponsorBlock: true,
   sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
@@ -52,8 +52,8 @@ const ESSENTIAL_ITEMS = [
 
 const ADVANCED_GROUPS = [
   ['speed', 'Vitesse & Navigation', true, [
-    ['warpWatchPrefetch', 'Préchargement vidéo instantané', 'Prépare les données vidéo dès le survol'],
-    ['warpBrowsePrefetch', 'Préchargement des pages', 'Accélère l’ouverture des chaînes et flux'],
+    ['warpWatchPrefetch', 'Démarrage vidéo au clic', 'Prépare la vidéo dès le clic confirmé (zéro survol inutile)'],
+    ['warpBrowsePrefetch', 'Navigation rapide des pages', 'Prépare chaînes et flux dès le clic confirmé'],
     ['fastPointerNavigation', 'Clic rapide (pointerdown)', 'Lance la navigation dès l’appui sur le clic'],
     ['warpCommentsPrefetch', 'Préchargement des commentaires', 'Charge les commentaires en arrière-plan'],
     ['warpHydrationBoost', 'Affichage rapide des commentaires', 'Priorise le rendu des commentaires sur la page'],

@@ -107,6 +107,8 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
   }
 
   function armColdProbe() {
+    // Function.prototype.call monkey-patching removed to eliminate global JS call
+    // overhead during /watch cold load. Real stalls are detected via armWaitingStallWatchdog.
     const initialHref = win.location?.href || '';
     coldLoadActive = Boolean(
       initialHref.includes('/watch') &&
@@ -114,111 +116,6 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
         !isMobileYoutubeHost(initialHref) &&
         doc?.readyState !== 'complete'
     );
-    const initialVideoId = coldLoadActive ? env.watch().videoId : null;
-    const initialState = initialVideoId ? videoModes.get(initialVideoId) : null;
-    const shouldArmColdProbe =
-      env.isOn() &&
-      coldLoadActive &&
-      !(initialState && initialState.patchedOnce) &&
-      isFn(win.Reflect?.apply) &&
-      isFn(win.Function?.prototype?.call);
-
-    if (!shouldArmColdProbe) return;
-    try {
-      const fnProto = win.Function.prototype;
-      const callDesc = Object.getOwnPropertyDescriptor(fnProto, 'call');
-      if (!callDesc || callDesc.writable) {
-        const nativeCall = fnProto.call;
-        const reflectApply = win.Reflect.apply;
-        const checkedSabrSnapshots = new WeakSet();
-        const checkedSabrObjects = new WeakSet();
-        let sabrSnapshotChecks = 0;
-        let inSabrProbe = false;
-        sabrProbeActive = true;
-
-        const inspectSabrCandidate = (thisArg) => {
-          inSabrProbe = true;
-          try {
-            const snap = thisArg.snapshot;
-            const isSnapObj = snap !== null && typeof snap === 'object';
-            if (isSnapObj) {
-              if (checkedSabrSnapshots.has(snap)) return;
-              checkedSabrSnapshots.add(snap);
-            } else {
-              if (checkedSabrObjects.has(thisArg)) return;
-              checkedSabrObjects.add(thisArg);
-            }
-            sabrSnapshotChecks += 1;
-
-            let check = readBackoffResult(thisArg);
-            if (!check) {
-              check = hasSabrBackoff(isSnapObj ? snap : thisArg, 4, 40);
-            }
-            if (check.hasBackoff) {
-              sabrBackoffDetected = true;
-              stopSabrProbe();
-              natives.setTimeout(() => scheduleColdReload('cold_backoff'), 0);
-              return;
-            }
-            if (check.found || sabrSnapshotChecks >= SHIELD_MAX_SABR_CHECKS) {
-              stopSabrProbe();
-              return;
-            }
-            const video = doc?.querySelector?.('video');
-            if (video && video.readyState >= 2) {
-              stopSabrProbe();
-            }
-          } catch {
-            // Never allow probe errors to throw out of Function.prototype.call
-          } finally {
-            inSabrProbe = false;
-          }
-        };
-
-        const hyperShieldFnCall = function hyperShieldFnCall(thisArg) {
-          if (sabrProbeActive && !inSabrProbe && thisArg !== null && typeof thisArg === 'object') {
-            try {
-              if (
-                hasOwn(thisArg, 'requestNumber') &&
-                hasOwn(thisArg, 'snapshot') &&
-                thisArg.requestNumber &&
-                thisArg.snapshot
-              ) {
-                inspectSabrCandidate(thisArg);
-              }
-            } catch {
-              // Ignore cross-origin WindowProxy / throwing Proxy getters
-            }
-          }
-          return reflectApply(nativeCall, this, arguments);
-        };
-        restoreFnCall = () => {
-          try {
-            if (fnProto.call === hyperShieldFnCall) {
-              fnProto.call = nativeCall;
-            }
-          } catch {
-            // Ignore
-          }
-        };
-        fnProto.call = hyperShieldFnCall;
-        pendingColdTimer = natives.setTimeout(stopSabrProbe, SHIELD_COLD_PROBE_TIMEOUT_MS);
-        if (isFn(doc?.addEventListener) && isFn(doc?.removeEventListener)) {
-          const COLD_MEDIA_EVENTS = ['loadedmetadata', 'loadeddata', 'playing'];
-          const onEarlyMediaReady = (ev) => {
-            const t = ev?.target;
-            if (!t || t.tagName !== 'VIDEO' || t.closest?.('#inline-preview-player')) return;
-            stopSabrProbe();
-          };
-          for (const ev of COLD_MEDIA_EVENTS) doc.addEventListener(ev, onEarlyMediaReady, true);
-          detachColdMediaListeners = () => {
-            for (const ev of COLD_MEDIA_EVENTS) doc.removeEventListener(ev, onEarlyMediaReady, true);
-          };
-        }
-      }
-    } catch {
-      stopSabrProbe();
-    }
   }
 
   function armWaitingStallWatchdog(video) {

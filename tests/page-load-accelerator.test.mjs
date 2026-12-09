@@ -63,7 +63,7 @@ test('page-load-accelerator handles preconnects, non-blocking API cache+dedupe+i
 
   assert.equal(DEFAULT_CONFIG.speculativePrefetch, false);
   installPageLoadAccelerator(
-    { win, doc, config: { ...DEFAULT_CONFIG, speculativePrefetch: true }, stats, natives },
+    { win, doc, config: { ...DEFAULT_CONFIG, apiResponseCache: true, speculativePrefetch: true }, stats, natives },
     () => ({ isResetArmed: () => armed })
   );
 
@@ -113,7 +113,7 @@ test('page-load-accelerator handles preconnects, non-blocking API cache+dedupe+i
   assert.equal(stats.speculativePrefetches, 1);
 });
 
-test('page-load-accelerator warmPlayerAssets prefetches /s/player/ assets on Home, skips /watch and saveData, rejects unsafe URLs, and deduplicates', () => {
+test('page-load-accelerator warmPlayerAssets does not speculatively prefetch /s/player/ assets on Home', () => {
   function makeWarmHarness({ pathname = '/', saveData = false, jsUrl = '/s/player/abc123/base.js', cssUrl = '/s/player/abc123/www-player.css' } = {}) {
     const appended = [];
     const doc = {
@@ -136,38 +136,27 @@ test('page-load-accelerator warmPlayerAssets prefetches /s/player/ assets on Hom
       },
       addEventListener: () => {},
     };
-    const config = { enabled: true, cdnPreconnect: true, apiResponseCache: true, speculativePrefetch: false };
+    const config = { enabled: true, cdnPreconnect: true, apiResponseCache: false, speculativePrefetch: false };
     const stats = { preconnectsInjected: 0, apiCacheHits: 0, apiDeduplicated: 0, speculativePrefetches: 0 };
     const natives = { setTimeout, clearTimeout, fetch: async () => ({}) };
     const acc = installPageLoadAccelerator({ win, doc, config, stats, natives, useUnifiedFetch: true, useUnifiedPointer: true });
     return { acc, appended };
   }
 
-  // (1) Prefetches /s/player/.../base.js & www-player.css on Home / and (5) deduplicates repeated calls
+  // No speculative /s/player/ prefetch on Home
   const h1 = makeWarmHarness({ pathname: '/' });
   h1.acc.warmPlayerAssets();
-  h1.acc.warmPlayerAssets();
-  const prefetches = h1.appended.filter((el) => el.rel === 'prefetch');
-  assert.equal(prefetches.length, 2);
-  assert.deepEqual(prefetches.map((el) => [el.as, el.href]), [
-    ['script', '/s/player/abc123/base.js'],
-    ['style', '/s/player/abc123/www-player.css'],
-  ]);
+  assert.equal(h1.appended.filter((el) => el.rel === 'prefetch').length, 0);
 
-  // (2) Skips on /watch
-  const h2 = makeWarmHarness({ pathname: '/watch' });
-  h2.acc.warmPlayerAssets();
-  assert.equal(h2.appended.filter((el) => el.rel === 'prefetch').length, 0);
+  // Confirmed-intent preload still works for safe /s/player/ URLs and rejects unsafe URLs
+  h1.acc.warmPlayerAssetsForIntent();
+  const preloads = h1.appended.filter((el) => el.rel === 'preload');
+  assert.equal(preloads.length, 1);
+  assert.equal(preloads[0].href, '/s/player/abc123/base.js');
 
-  // (3) Skips when saveData: true
-  const h3 = makeWarmHarness({ pathname: '/', saveData: true });
-  h3.acc.warmPlayerAssets();
-  assert.equal(h3.appended.filter((el) => el.rel === 'prefetch').length, 0);
-
-  // (4) Rejects non-/s/player/ URLs
   const h4 = makeWarmHarness({ pathname: '/', jsUrl: 'https://evil.example/base.js', cssUrl: '/other/www-player.css' });
-  h4.acc.warmPlayerAssets();
-  assert.equal(h4.appended.filter((el) => el.rel === 'prefetch').length, 0);
+  h4.acc.warmPlayerAssetsForIntent();
+  assert.equal(h4.appended.filter((el) => el.rel === 'preload').length, 0);
 });
 
 test('page-load-accelerator warmInitialMediaOrigin preconnects valid googlevideo origin and rejects unsafe hosts', () => {

@@ -244,7 +244,7 @@ test('watch-turbo isolates /browse/edit_playlist, keeps JSON content-type, consu
   win.fetch = baseFetch;
 
   const stats = createStats();
-  const config = { ...DEFAULT_CONFIG };
+  const config = { ...DEFAULT_CONFIG, warpCommentsPrefetch: true };
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
@@ -270,8 +270,8 @@ test('watch-turbo isolates /browse/edit_playlist, keeps JSON content-type, consu
   });
 
   const subsAnchor = { href: 'https://www.youtube.com/feed/subscriptions', target: '', hasAttribute: () => false };
-  docListeners.get('pointerover')({ target: { closest: () => subsAnchor } });
-  await wait(110);
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => subsAnchor } });
+  await wait(30);
   const browsePrefetchCall = calls.find((c) => c.url.includes('/browse') && !c.url.includes('edit_playlist'));
   assert.ok(browsePrefetchCall, 'Expected browse prefetch to hit /youtubei/v1/browse');
   assert.equal(browsePrefetchCall.url.includes('edit_playlist'), false);
@@ -292,8 +292,8 @@ test('watch-turbo isolates /browse/edit_playlist, keeps JSON content-type, consu
   );
   // Warm FEhistory now; next opaque request (e.g. continuation) must NOT match consumed activeNavBrowse
   const histAnchor = { href: 'https://www.youtube.com/feed/history', target: '', hasAttribute: () => false };
-  docListeners.get('pointerover')({ target: { closest: () => histAnchor } });
-  await wait(110);
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => histAnchor } });
+  await wait(30);
   const callsBeforeCont = calls.length;
   await handle.handleFetch(
     '/youtubei/v1/browse',
@@ -326,7 +326,7 @@ test('watch-turbo isolates /browse/edit_playlist, keeps JSON content-type, consu
 
   // 5. Gzipped /youtubei/v1/next Request hits prefetched comments continuation (0ms hit + one-shot eviction)
   const watchAnchor = { href: 'https://www.youtube.com/watch?v=gzComVid01', target: '', hasAttribute: () => false };
-  docListeners.get('pointerover')({ target: { closest: () => watchAnchor } });
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => watchAnchor } });
   await wait(110);
   // Hit /get_watch using gzipped Uint8Array in init.body (without activeNavWatch)
   const gwInitGz = new Uint8Array(gzipSync(Buffer.from(JSON.stringify({ playerRequest: { videoId: 'gzComVid01' } }))));
@@ -372,7 +372,7 @@ test('watch-turbo isolates /browse/edit_playlist, keeps JSON content-type, consu
 
   // 6. Desktop Shorts prefetch sets disablePlayerResponse=true and bypasses when caller requires false
   const shortAnchor = { href: 'https://www.youtube.com/shorts/deskShort01', target: '', hasAttribute: () => false };
-  docListeners.get('pointerover')({ target: { closest: () => shortAnchor } });
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => shortAnchor } });
   await wait(110);
   const shortCall = calls.find((c) => c.url.includes('reel_item_watch'));
   assert.ok(shortCall);
@@ -742,7 +742,7 @@ test('page-load-accelerator avoids extra clone on single caller and invalidates 
   installPageLoadAccelerator({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, cdnPreconnect: false, cleanMenus: false },
+    config: { ...DEFAULT_CONFIG, apiResponseCache: true, cdnPreconnect: false, cleanMenus: false },
     stats: createStats(),
     natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
   });
@@ -1121,9 +1121,9 @@ test('watch-turbo guards browseEndpoint.params, resets stale activeNav, avoids s
     natives: { setTimeout, clearTimeout },
   });
 
-  // 1. Hover channel home -> click channel Videos tab (with browseEndpoint.params) must NOT serve cached Home tab
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/channel/UCchan001', hasAttribute: () => false }) } });
-  await wait(110);
+  // 1. Click channel home -> click channel Videos tab (with browseEndpoint.params) must NOT serve cached Home tab
+  docListeners.get('pointerdown')({ isTrusted: true, pointerType: 'mouse', button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/channel/UCchan001', hasAttribute: () => false }) } });
+  await wait(30);
   winListeners.get('yt-navigate-start')({
     detail: { url: '/channel/UCchan001/videos', endpoint: { browseEndpoint: { browseId: 'UCchan001', params: 'EgZ2aWRlb3M' } } },
   });
@@ -1155,7 +1155,7 @@ test('watch-turbo guards browseEndpoint.params, resets stale activeNav, avoids s
   assert.equal(stats.browseHits, 0);
 
   // 3. Shorts disablePlayerResponse=false bypasses in-flight disablePlayerResponse=true synchronously without deleting it
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/shorts/shortRace01', hasAttribute: () => false }) } });
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/shorts/shortRace01', hasAttribute: () => false }) } });
   await wait(90);
   let fastDone = false;
   const fullReq = handle.handleFetch(
@@ -1184,7 +1184,7 @@ test('watch-turbo guards browseEndpoint.params, resets stale activeNav, avoids s
   assert.equal(stats.getWatchHits, 1);
 
   // 4. Disabling warpBrowsePrefetch while a prefetch is in-flight prevents late cache insertion
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/feed/history', hasAttribute: () => false }) } });
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/feed/history', hasAttribute: () => false }) } });
   await wait(100);
   config.warpBrowsePrefetch = false;
   handle.updateConfig();
@@ -1226,7 +1226,7 @@ test('watch-turbo guards browseEndpoint.params, resets stale activeNav, avoids s
     stats: createStats(),
     natives: { setTimeout, clearTimeout },
   });
-  mDocListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://m.youtube.com/shorts/mobShort001', hasAttribute: () => false }) } });
+  mDocListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://m.youtube.com/shorts/mobShort001', hasAttribute: () => false }) } });
   await wait(100);
   assert.equal(mBodies.length, 1);
   assert.equal(mBodies[0].disablePlayerResponse, false);
@@ -1323,20 +1323,12 @@ test('page-load-accelerator isolates AbortSignal callers, handles 3-way real Rea
     createElement: () => ({}),
     addEventListener: () => {},
   };
-  const cfg = { ...DEFAULT_CONFIG };
+  const cfg = { ...DEFAULT_CONFIG, apiResponseCache: true };
   const stats = createStats();
   const handle = installPageLoadAccelerator({ win, doc, config: cfg, stats, natives: { setTimeout, clearTimeout } });
 
-  // PerformanceObserver ignores spoofed/query-param googlevideo.com and accepts real subdomain
-  poCallback({
-    getEntries: () => [
-      { name: 'https://www.youtube.com/error_204?r=rr1.googlevideo.com' },
-      { name: 'https://evilgooglevideo.com/videoplayback' },
-      { name: 'https://rr9---sn-test.googlevideo.com/videoplayback' },
-    ],
-  });
-  assert.ok(preconnected.includes('https://rr9---sn-test.googlevideo.com'));
-  assert.equal(preconnected.includes('https://evilgooglevideo.com'), false);
+  // PerformanceObserver resource scraping removed (preconnects come from active playerResponse instead)
+  assert.equal(poCallback, null);
 
   // AbortSignal caller aborting does NOT abort concurrent un-signaled caller
   const ac = new AbortController();
@@ -1663,10 +1655,10 @@ test('watch-turbo resolveBrowseId returns null without consuming activeNavBrowse
     natives: { setTimeout, clearTimeout },
   });
 
-  // Warm FEsubscriptions browse cache via hover
+  // Warm FEsubscriptions browse cache via confirmed touchstart
   const subsAnchor = { href: 'https://www.youtube.com/feed/subscriptions', target: '', hasAttribute: () => false };
-  docListeners.get('pointerover')({ target: { closest: () => subsAnchor } });
-  await wait(110);
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => subsAnchor } });
+  await wait(30);
   assert.equal(stats.browsePrefetched, 1);
 
   // Set pending activeNavBrowse for FEsubscriptions
@@ -1719,8 +1711,8 @@ test('watch-turbo resolveBrowseId returns null without consuming activeNavBrowse
 
   // Context captured from '{"context":...}' is reused on next browse prefetch
   const histAnchor = { href: 'https://www.youtube.com/feed/history', target: '', hasAttribute: () => false };
-  docListeners.get('pointerover')({ target: { closest: () => histAnchor } });
-  await wait(110);
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => histAnchor } });
+  await wait(30);
   const histPrefetch = networkCalls.find((c) => c.body.includes('FEhistory'));
   assert.ok(histPrefetch);
   assert.equal(JSON.parse(histPrefetch.body).context.client.clientVersion, '2.2026');
@@ -1862,9 +1854,9 @@ test('watch-turbo enforces Fetch init.body override semantics, ignores bodyless 
     natives: { setTimeout, clearTimeout },
   });
 
-  // Warm FEsubscriptions cache
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/feed/subscriptions', hasAttribute: () => false }) } });
-  await wait(110);
+  // Warm FEsubscriptions cache via confirmed touchstart
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/feed/subscriptions', hasAttribute: () => false }) } });
+  await wait(30);
   assert.equal(stats.browsePrefetched, 1);
 
   // 1. Request carrying cached browseId overridden by string init.body='{}' must pass through SYNCHRONOUSLY
@@ -1935,8 +1927,8 @@ test('watch-turbo enforces Fetch init.body override semantics, ignores bodyless 
   assert.equal(stats.browseHits, 1);
 
   // 4. Same empty-body preservation for /get_watch and /reel/reel_item_watch
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=gwVidEmpty1', hasAttribute: () => false }) } });
-  await wait(100);
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=gwVidEmpty1', hasAttribute: () => false }) } });
+  await wait(40);
   winListeners.get('yt-navigate-start')({
     detail: { url: '/watch?v=gwVidEmpty1', endpoint: { watchEndpoint: { videoId: 'gwVidEmpty1' } } },
   });
@@ -1945,8 +1937,8 @@ test('watch-turbo enforces Fetch init.body override semantics, ignores bodyless 
   const gwReal = await handle.handleFetch('/youtubei/v1/get_watch', { method: 'POST', body: opaqueGz }, '/youtubei/v1/get_watch', baseFetch, win, ['/youtubei/v1/get_watch', { method: 'POST', body: opaqueGz }]);
   assert.equal(await gwReal.text(), '{"cached":"GW"}');
 
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/shorts/shVidEmpty1', hasAttribute: () => false }) } });
-  await wait(100);
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/shorts/shVidEmpty1', hasAttribute: () => false }) } });
+  await wait(40);
   winListeners.get('yt-navigate-start')({
     detail: { url: '/shorts/shVidEmpty1', endpoint: { reelWatchEndpoint: { videoId: 'shVidEmpty1' } } },
   });
@@ -1961,8 +1953,8 @@ test('watch-turbo enforces Fetch init.body override semantics, ignores bodyless 
   }
 
   // Also verify gzipped Request body hits /browse without activeNavBrowse
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/feed/subscriptions', hasAttribute: () => false }) } });
-  await wait(110);
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/feed/subscriptions', hasAttribute: () => false }) } });
+  await wait(40);
   const lastSubPrefetch = networkCalls.filter((c) => c.body.includes('FEsubscriptions')).at(-1);
   assert.deepEqual(JSON.parse(lastSubPrefetch.body).context, { client: { clientName: 'WEB', clientVersion: 'orig' } });
   const gzBrowseReq = new Request('https://www.youtube.com/youtubei/v1/browse', {
@@ -1975,14 +1967,13 @@ test('watch-turbo enforces Fetch init.body override semantics, ignores bodyless 
   assert.equal(stats.browseHits, 2);
 
   // 6. Claimed browseInFlight settling must NOT delete a newer in-flight prefetch for the same key
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/feed/history', hasAttribute: () => false }) } });
-  await wait(110);
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/feed/history', hasAttribute: () => false }) } });
+  await wait(40);
   assert.equal(histPrefetchCount, 1);
   const claim1 = handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: '{"browseId":"FEhistory"}' }, '/youtubei/v1/browse', baseFetch, win, ['/youtubei/v1/browse', { method: 'POST', body: '{"browseId":"FEhistory"}' }]);
-  // Move hover away and back to launch a second in-flight FEhistory prefetch while #1 is still pending
-  docListeners.get('pointerover')({ target: { closest: () => null } });
-  docListeners.get('pointerover')({ target: { closest: () => ({ href: 'https://www.youtube.com/feed/history', hasAttribute: () => false }) } });
-  await wait(110);
+  // Trigger a second in-flight FEhistory prefetch while #1 is still pending
+  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/feed/history', hasAttribute: () => false }) } });
+  await wait(40);
   assert.equal(histPrefetchCount, 2);
   // Settle #1: its .finally() must NOT evict #2 from browseInFlight
   resolveFirstHist();

@@ -140,12 +140,14 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
       const origin = win.location?.origin;
       const watchTarget = extractWatchTargetFromAnchor(anchor, origin);
       if (watchTarget && config.warpWatchPrefetch) {
+        if (eagerWatch) ctx.onWarmPlayerAssets?.();
         if (rt.isStream()) pf.getWatch(watchTarget);
         else pf.next(watchTarget, { eager: eagerWatch });
         return true;
       }
       const shortsTarget = extractShortsTargetFromAnchor(anchor, origin);
       if (shortsTarget && config.warpWatchPrefetch) {
+        if (eagerWatch) ctx.onWarmPlayerAssets?.();
         pf.shorts(shortsTarget);
         return true;
       }
@@ -301,211 +303,8 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         }
       }, { passive: true, capture: true });
 
-      doc.addEventListener(
-        'scroll',
-        () => {
-          if (!config.enabled) return;
-          armStationaryHoverGuard();
-          if (win.location?.pathname?.startsWith('/shorts/')) return;
-          // After scroll settles (120ms), prefetch the card resting under a stationary cursor on ANY route
-          if (
-            Number.isFinite(lastPointerX) &&
-            Number.isFinite(lastPointerY) &&
-            isFn(doc.elementFromPoint)
-          ) {
-            scrollSettleTimer = natives.setTimeout(() => {
-              scrollSettleTimer = null;
-              if (!config.enabled || doc.hidden === true) return;
-              if (win.location?.pathname === '/watch' && rt.isVideoLoading?.()) return;
-              stationaryGuardUntil = 0;
-              try {
-                const under = doc.elementFromPoint(lastPointerX, lastPointerY);
-                if (under) scheduleHoverForTarget(under);
-              } catch {
-                // Ignore elementFromPoint edge cases
-              }
-            }, 120);
-          }
-          viewportScrollTimer = clearTimer(natives, viewportScrollTimer);
-          viewportScrollTimer = natives.setTimeout(() => {
-            viewportScrollTimer = null;
-            if (!config.enabled || doc.hidden === true) return;
-            rt.onScrollSettled?.();
-          }, 300);
-        },
-        { passive: true, capture: true }
-      );
-
-      const enterHover = (key) => {
-        if (key !== null && key === lastHoverHref) return false;
-        clearHoverTimers();
-        lastHoverHref = key;
-        return true;
-      };
-
-      const scheduleHoverForTarget = (targetEl) => {
-        const anchor = closestHoverAnchor(targetEl);
-        if (!anchor || !anchor.href) {
-          if (config.warpBrowsePrefetch) {
-            const interactiveTarget = extractBrowseTargetFromInteractive(targetEl);
-            if (interactiveTarget) {
-              const key = getBrowseCacheKey(interactiveTarget.browseId, interactiveTarget.params);
-              if (!enterHover(key ? `interactive:${key}` : null)) return;
-              hoverTimer = natives.setTimeout(() => {
-                hoverTimer = null;
-                pf.browse(interactiveTarget);
-              }, 75);
-              return;
-            }
-          }
-          enterHover(null);
-          return;
-        }
-        const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
-        if (target && config.warpWatchPrefetch) {
-          const watchHoverKey = `w:${target.videoId}:${target.playlistId || ''}:${target.playlistIndex ?? ''}`;
-          if (!enterHover(watchHoverKey)) return;
-          rt.pauseSidebar?.();
-          ctx.onWarmPlayerAssets?.();
-          ctx.onWarmMediaOrigin?.();
-          const watchHoverDwellMs = win.location?.pathname === '/watch' ? 15 : 30;
-          if (rt.isStream()) {
-            hoverTimer = natives.setTimeout(() => {
-              hoverTimer = null;
-              pf.getWatch(target);
-            }, watchHoverDwellMs);
-            hoverSecondaryTimer = natives.setTimeout(() => {
-              hoverSecondaryTimer = null;
-              if (lastHoverHref === watchHoverKey) {
-                rt.onHoverTarget?.(target);
-              }
-            }, 45);
-          } else {
-            hoverTimer = natives.setTimeout(() => {
-              hoverTimer = null;
-              pf.next(target, { eager: false });
-            }, watchHoverDwellMs);
-            hoverSecondaryTimer = natives.setTimeout(() => {
-              hoverSecondaryTimer = null;
-              if (lastHoverHref === watchHoverKey) {
-                pf.next(target, { eager: true });
-                ctx.onAnchorHover?.(anchor);
-              }
-            }, 140);
-          }
-          return;
-        }
-
-        const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
-        if (shortsTarget && config.warpWatchPrefetch) {
-          if (!enterHover(`s:${shortsTarget.videoId}`)) return;
-          rt.pauseSidebar?.();
-          rt.markShortId?.(shortsTarget.videoId);
-          ctx.onWarmPlayerAssets?.();
-          ctx.onWarmMediaOrigin?.();
-          hoverTimer = natives.setTimeout(() => {
-            hoverTimer = null;
-            pf.shorts(shortsTarget);
-          }, 15);
-          return;
-        }
-        if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
-          if (!enterHover(anchor.href)) return;
-          rt.pauseSidebar?.();
-          ctx.onWarmPlayerAssets?.();
-          ctx.onWarmMediaOrigin?.();
-          return;
-        }
-
-        if (!enterHover(anchor.href)) return;
-
-        const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
-        if (browseTarget && config.warpBrowsePrefetch) {
-          const hoverHref = anchor.href;
-          rt.pauseSidebar?.();
-          if (browseTarget.browseId === 'FEwhat_to_watch') {
-            pf.browse(browseTarget, hoverHref);
-          } else {
-            hoverTimer = natives.setTimeout(() => {
-              hoverTimer = null;
-              pf.browse(browseTarget, hoverHref);
-            }, 60);
-          }
-        }
-
-        if (config.speculativePrefetch) {
-          hoverSecondaryTimer = natives.setTimeout(() => {
-            hoverSecondaryTimer = null;
-            if (lastHoverHref === anchor.href) {
-              ctx.onAnchorHover?.(anchor);
-            }
-          }, 180);
-        }
-      };
-
-      doc.addEventListener(
-        'pointermove',
-        (ev) => {
-          if (ev.isTrusted !== true || ev.pointerType === 'touch') return;
-          const x = ev.clientX;
-          const y = ev.clientY;
-          if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-          let unlocked = false;
-          if (stationaryGuardUntil !== 0) {
-            if (Date.now() >= stationaryGuardUntil || hasPointerMoved(x, y)) {
-              stationaryGuardUntil = 0;
-              unlocked = true;
-            } else if (Number.isFinite(lastPointerX) && Number.isFinite(lastPointerY)) {
-              return;
-            }
-          }
-          lastPointerX = x;
-          lastPointerY = y;
-          // Re-arm hover immediately if pointer moved within the same thumbnail after scrolling
-          if (unlocked && config.enabled && ev.target && !lastHoverHref) {
-            scheduleHoverForTarget(ev.target);
-          }
-        },
-        { passive: true, capture: true }
-      );
-
-      doc.addEventListener(
-        'pointerover',
-        (ev) => {
-          if (!config.enabled) return;
-          if (ev.isTrusted === true && ev.pointerType !== 'touch') {
-            const hasCoords = hasFinitePointerCoords(ev);
-            const x = ev.clientX;
-            const y = ev.clientY;
-            if (stationaryGuardUntil > 0) {
-              if (Date.now() >= stationaryGuardUntil) {
-                stationaryGuardUntil = 0;
-                if (hasCoords) {
-                  lastPointerX = x;
-                  lastPointerY = y;
-                }
-              } else if (hasCoords && hasPointerMoved(x, y)) {
-                stationaryGuardUntil = 0;
-                lastPointerX = x;
-                lastPointerY = y;
-              } else {
-                if (hasCoords && (!Number.isFinite(lastPointerX) || !Number.isFinite(lastPointerY))) {
-                  lastPointerX = x;
-                  lastPointerY = y;
-                }
-                clearHoverTimers();
-                lastHoverHref = null;
-                return;
-              }
-            } else if (hasCoords) {
-              lastPointerX = x;
-              lastPointerY = y;
-            }
-          }
-          scheduleHoverForTarget(ev.target);
-        },
-        { passive: true, capture: true }
-      );
+      // Blind hover/scroll-settle speculative prefetching intentionally removed:
+      // only confirmed user intent (pointerdown, touchstart, Enter, submit) triggers fetches.
 
       onSharedEvent(
         doc,
