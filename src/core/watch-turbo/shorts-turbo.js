@@ -24,6 +24,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
 
   let seqQueue = [];
   let seqTimer = null;
+  let seqNavToken = 0;
+  let pendingSeqDelivery = null;
+  let seqDeliverTimer = null;
 
   function markShortId(videoId) {
     if (isStr(videoId) && videoId) addBoundedSet(rt.shIds, videoId, SHORTS_MAX_TRACKED_IDS);
@@ -473,6 +476,159 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     seqTimer = clearTimer(natives, seqTimer, win);
   }
 
+  function clearSeqDeliverTimer() {
+    seqDeliverTimer = clearTimer(natives, seqDeliverTimer, win);
+  }
+
+  function getSeededShortsVideoId() {
+    if (win.location?.pathname?.startsWith('/shorts/')) {
+      return extractCurrentVideoId(win.location.href) || null;
+    }
+    if (rt.navS?.videoId && Date.now() - rt.navS.ts < 2500) {
+      return rt.navS.videoId;
+    }
+    return null;
+  }
+
+  function isDecoupleEligibleBody(parsed) {
+    return Boolean(
+      isObj(parsed) &&
+        isStr(parsed.sequenceParams) &&
+        parsed.sequenceParams &&
+        !parsed.continuation &&
+        parsed.inputType !== 'REEL_WATCH_INPUT_TYPE_SEEDLESS_SEQUENCE'
+    );
+  }
+
+  function flushPendingSequenceDelivery() {
+    if (!pendingSeqDelivery) return false;
+    if (
+      pendingSeqDelivery.token !== seqNavToken ||
+      !config.enabled ||
+      !win.location?.pathname?.startsWith('/shorts/')
+    ) {
+      pendingSeqDelivery = null;
+      clearSeqDeliverTimer();
+      return false;
+    }
+    const sh = doc?.querySelector?.('ytd-shorts');
+    if (sh && sh.firstShortsData) {
+      const data = pendingSeqDelivery.data;
+      pendingSeqDelivery = null;
+      clearSeqDeliverTimer();
+      sh.reelWatchSequenceResponse = data;
+      sh.cachedReelWatchSequenceResponse = data;
+      return true;
+    }
+    return false;
+  }
+
+  function ingestSequenceEntries(data) {
+    if (
+      !config.enabled ||
+      !config.warpWatchPrefetch ||
+      doc?.hidden === true ||
+      win.navigator?.connection?.saveData === true
+    ) {
+      return;
+    }
+    const entries = Array.isArray(data?.entries) ? data.entries : null;
+    if (!entries || entries.length === 0) return;
+    const seen = new Set(seqQueue.map((x) => x.videoId));
+    for (let i = 0; i < entries.length; i++) {
+      const ep = entries[i]?.command?.reelWatchEndpoint || entries[i]?.reelWatchEndpoint;
+      if (!ep || !isStr(ep.videoId) || !ep.videoId) continue;
+      markShortId(ep.videoId);
+      if (!seen.has(ep.videoId) && seqQueue.length < SHORTS_SEQ_QUEUE_CAP) {
+        seen.add(ep.videoId);
+        seqQueue.push({
+          videoId: ep.videoId,
+          params: isStr(ep.params) && ep.params ? ep.params : null,
+          playerParams: isStr(ep.playerParams) && ep.playerParams ? ep.playerParams : null,
+        });
+      }
+    }
+    scheduleSequencePrefetch(120);
+  }
+
+  function passthroughSequence(baseFetch, thisArg, args) {
+    const promise = baseFetch.apply(thisArg, args);
+    if (
+      !config.enabled ||
+      !config.warpWatchPrefetch ||
+      doc?.hidden === true ||
+      win.navigator?.connection?.saveData === true ||
+      !promise ||
+      !isFn(promise.then)
+    ) {
+      return promise;
+    }
+    const startGen = rt.wGen;
+    return promise.then((res) => {
+      if (res && res.status === 200 && isFn(res.clone)) {
+        try {
+          res
+            .clone()
+            .text()
+            .then((text) => {
+              if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return;
+              if (!text || !text.includes('"reelWatchEndpoint"')) return;
+              let data;
+              try {
+                data = NATIVE_JSON_PARSE(text);
+              } catch {
+                return;
+              }
+              ingestSequenceEntries(data);
+            })
+            .catch(() => {});
+        } catch {
+          // Ignore clone failure
+        }
+      }
+      return res;
+    });
+  }
+
+  function launchDecoupledSequence(baseFetch, thisArg, args) {
+    const startGen = rt.wGen;
+    const startToken = ++seqNavToken;
+    pendingSeqDelivery = null;
+    clearSeqDeliverTimer();
+    const realPromise = baseFetch.apply(thisArg, args);
+    if (realPromise && isFn(realPromise.then)) {
+      realPromise
+        .then((res) => {
+          if (!res || res.status !== 200 || !isFn(res.text)) return;
+          return res.text().then((text) => {
+            if (!config.enabled || rt.wGen !== startGen || startToken !== seqNavToken || !text) return;
+            let data;
+            try {
+              data = NATIVE_JSON_PARSE(text);
+            } catch {
+              return;
+            }
+            if (
+              !isObj(data) ||
+              (!Array.isArray(data.entries) && !data.continuationEndpoint && !Array.isArray(data.prevEntries))
+            ) {
+              return;
+            }
+            pendingSeqDelivery = { token: startToken, data };
+            if (!flushPendingSequenceDelivery() && isFn(natives.setTimeout)) {
+              seqDeliverTimer = natives.setTimeout.call(win, () => {
+                seqDeliverTimer = null;
+                flushPendingSequenceDelivery();
+              }, 150);
+            }
+            ingestSequenceEntries(data);
+          });
+        })
+        .catch(() => {});
+    }
+    return makeJsonResponse(win, { bodyText: '{}', status: 200, statusText: 'OK', contentType: 'application/json' });
+  }
+
   function prefetchUpcomingSequence() {
     seqTimer = null;
     if (!config.enabled || !config.warpWatchPrefetch || doc?.hidden === true) return;
@@ -503,58 +659,32 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   }
 
   function handleSequenceFetch(input, init, urlStr, baseFetch, thisArg, args) {
-    const promise = baseFetch.apply(thisArg, args);
-    if (
-      !config.enabled ||
-      !config.warpWatchPrefetch ||
-      doc?.hidden === true ||
-      win.navigator?.connection?.saveData === true ||
-      !promise ||
-      !isFn(promise.then)
-    ) {
-      return promise;
-    }
-    const startGen = rt.wGen;
-    return promise.then((res) => {
-      if (res && res.status === 200 && isFn(res.clone)) {
-        try {
-          res
-            .clone()
-            .text()
-            .then((text) => {
-              if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return;
-              if (!text || !text.includes('"reelWatchEndpoint"')) return;
-              let data;
-              try {
-                data = NATIVE_JSON_PARSE(text);
-              } catch {
-                return;
-              }
-              const entries = Array.isArray(data?.entries) ? data.entries : null;
-              if (!entries || entries.length === 0) return;
-              const seen = new Set(seqQueue.map((x) => x.videoId));
-              for (let i = 0; i < entries.length; i++) {
-                const ep = entries[i]?.command?.reelWatchEndpoint || entries[i]?.reelWatchEndpoint;
-                if (!ep || !isStr(ep.videoId) || !ep.videoId) continue;
-                markShortId(ep.videoId);
-                if (!seen.has(ep.videoId) && seqQueue.length < SHORTS_SEQ_QUEUE_CAP) {
-                  seen.add(ep.videoId);
-                  seqQueue.push({
-                    videoId: ep.videoId,
-                    params: isStr(ep.params) && ep.params ? ep.params : null,
-                    playerParams: isStr(ep.playerParams) && ep.playerParams ? ep.playerParams : null,
-                  });
-                }
-              }
-              scheduleSequencePrefetch(120);
-            })
-            .catch(() => {});
-        } catch {
-          // Ignore clone failure
+    const canDecouple = Boolean(
+      config.enabled &&
+        (config.instantWatchPaint || config.warpHydrationBoost) &&
+        isFn(win.Response) &&
+        getSeededShortsVideoId()
+    );
+    if (canDecouple) {
+      if (init && isStr(init.body)) {
+        const parsed = parseInitJsonBody(init);
+        if (isDecoupleEligibleBody(parsed)) {
+          return Promise.resolve(launchDecoupledSequence(baseFetch, thisArg, args));
         }
+        return passthroughSequence(baseFetch, thisArg, args);
       }
-      return res;
-    });
+      if (canInspectOpaqueBody(input, init)) {
+        const reqSignal = getRequestSignal(input, init);
+        return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
+          if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+          if (isDecoupleEligibleBody(parsed) && getSeededShortsVideoId()) {
+            return launchDecoupledSequence(baseFetch, thisArg, args);
+          }
+          return passthroughSequence(baseFetch, thisArg, args);
+        });
+      }
+    }
+    return passthroughSequence(baseFetch, thisArg, args);
   }
 
   return {
@@ -563,10 +693,18 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     handleReel: handleReelFetch,
     handlePlayer: handlePlayerFetch,
     handleSequence: handleSequenceFetch,
+    onShortsNavStart(isShortsDest) {
+      if (!isShortsDest) {
+        seqNavToken += 1;
+        pendingSeqDelivery = null;
+        clearSeqDeliverTimer();
+      }
+    },
     onShortsPlaying() {
       scheduleSequencePrefetch(50);
     },
     onShortsNavFinish(curVid) {
+      flushPendingSequenceDelivery();
       if (curVid) {
         markShortId(curVid);
         seqQueue = seqQueue.filter((item) => item.videoId !== curVid);
@@ -577,6 +715,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     },
     resetSequence() {
       clearSeqTimer();
+      clearSeqDeliverTimer();
+      seqNavToken += 1;
+      pendingSeqDelivery = null;
       seqQueue.length = 0;
     },
   };

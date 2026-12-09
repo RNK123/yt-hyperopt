@@ -682,6 +682,7 @@ export function installWatchTurbo(ctx) {
       (!destUrl && !rt.navB && !rt.navS && win.location?.pathname === '/watch');
     const isShortsDest =
       destUrl.includes('/shorts/') || destUrl === '/shorts' || Boolean(rt.navS);
+    shorts.onShortsNavStart(isShortsDest);
     if (isWatchDest) {
       abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
       hist.invFeed();

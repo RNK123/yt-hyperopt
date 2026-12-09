@@ -504,3 +504,103 @@ test('spa-heap-guard: skips reclaimer.onNavigate() on consecutive Shorts swipes 
   assert.equal(reclaimCalls, 0, 'Consecutive Shorts swipe must skip reclaimer.onNavigate()');
   assert.equal(guard.isResetArmed(), false);
 });
+
+test('shorts-turbo: decouples seeded reel_watch_sequence with warpWatchPrefetch=false and hydrates ytd-shorts asynchronously', async () => {
+  const winListeners = new Map();
+  const shortsEl = { firstShortsData: { videoId: 'seedVid001' }, reelWatchSequenceResponse: null, cachedReelWatchSequenceResponse: null };
+  const win = {
+    location: { href: 'https://www.youtube.com/shorts/seedVid001', origin: 'https://www.youtube.com', pathname: '/shorts/seedVid001', search: '' },
+    ytcfg: { get: () => ({}), d: () => ({}) },
+    Response: globalThis.Response,
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+    removeEventListener: () => {},
+  };
+  const doc = {
+    hidden: false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    querySelector: (sel) => (sel === 'ytd-shorts' ? shortsEl : null),
+  };
+
+  let resolveSeq;
+  let seqCalls = 0;
+  const baseFetch = () => {
+    seqCalls += 1;
+    return new Promise((r) => { resolveSeq = r; });
+  };
+  const handle = installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: false },
+    stats: createStats(),
+    natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, fetch: baseFetch },
+    useUnifiedFetch: true,
+    useUnifiedPointer: false,
+  });
+
+  // 1. Seeded string-body request returns 200 {} immediately before baseFetch resolves
+  const seqUrl = '/youtubei/v1/reel/reel_watch_sequence';
+  const seqInit = { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ_SEED' }) };
+  const immediateRes = await handle.handleFetch(seqUrl, seqInit, seqUrl, baseFetch, win, [seqUrl, seqInit]);
+  assert.equal(immediateRes.status, 200);
+  assert.equal(await immediateRes.text(), '{}');
+  assert.equal(seqCalls, 1);
+  assert.equal(shortsEl.reelWatchSequenceResponse, null);
+
+  // When real fetch resolves, ytd-shorts is hydrated asynchronously
+  const seqPayload = { entries: [{ command: { reelWatchEndpoint: { videoId: 'nextShort01' } } }] };
+  resolveSeq(new Response(JSON.stringify(seqPayload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  await wait(20);
+  assert.deepEqual(shortsEl.reelWatchSequenceResponse, seqPayload);
+  assert.deepEqual(shortsEl.cachedReelWatchSequenceResponse, seqPayload);
+
+  // 2. Opaque Request body with firstShortsData arriving on yt-navigate-finish
+  shortsEl.firstShortsData = null;
+  shortsEl.reelWatchSequenceResponse = null;
+  shortsEl.cachedReelWatchSequenceResponse = null;
+  const reqObj = new Request('https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence', {
+    method: 'POST',
+    body: JSON.stringify({ sequenceParams: 'SEQ_OPAQUE' }),
+  });
+  const opaqueRes = await handle.handleFetch(reqObj, undefined, seqUrl, baseFetch, win, [reqObj]);
+  assert.equal(await opaqueRes.text(), '{}');
+  assert.equal(seqCalls, 2);
+
+  resolveSeq(new Response(JSON.stringify(seqPayload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+  await wait(10);
+  assert.equal(shortsEl.reelWatchSequenceResponse, null, 'Must wait until firstShortsData is set');
+  shortsEl.firstShortsData = { videoId: 'seedVid001' };
+  for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
+  assert.deepEqual(shortsEl.reelWatchSequenceResponse, seqPayload);
+
+  // 3. Continuation and seedless requests must NOT decouple
+  const contInit = { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ', continuation: 'CONT_TOK' }) };
+  const contPromise = handle.handleFetch(seqUrl, contInit, seqUrl, baseFetch, win, [seqUrl, contInit]);
+  resolveSeq(new Response(JSON.stringify({ entries: ['cont'] }), { status: 200 }));
+  assert.deepEqual(await (await contPromise).json(), { entries: ['cont'] });
+
+  const seedlessInit = { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ', inputType: 'REEL_WATCH_INPUT_TYPE_SEEDLESS_SEQUENCE' }) };
+  const seedlessPromise = handle.handleFetch(seqUrl, seedlessInit, seqUrl, baseFetch, win, [seqUrl, seedlessInit]);
+  resolveSeq(new Response(JSON.stringify({ entries: ['seedless'] }), { status: 200 }));
+  assert.deepEqual(await (await seedlessPromise).json(), { entries: ['seedless'] });
+
+  // 4. Navigating away from /shorts/ cancels pending delivery
+  shortsEl.reelWatchSequenceResponse = null;
+  const abortInit = { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ_ABORT' }) };
+  await handle.handleFetch(seqUrl, abortInit, seqUrl, baseFetch, win, [seqUrl, abortInit]);
+  win.location.pathname = '/';
+  for (const fn of winListeners.get('yt-navigate-start') || []) fn({ detail: { url: '/' } });
+  resolveSeq(new Response(JSON.stringify(seqPayload), { status: 200 }));
+  await wait(20);
+  assert.equal(shortsEl.reelWatchSequenceResponse, null, 'Navigating away must cancel stale sequence delivery');
+});
+
+test('content.css includes COW Shorts UI selectors for instant paint and containment', async () => {
+  const fs = await import('node:fs');
+  const css = fs.readFileSync(new URL('../extension/content.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('ytd-reel-player-overlay-renderer-cow'));
+  assert.ok(css.includes('desktop-shorts-player-controls'));
+});

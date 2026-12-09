@@ -1,19 +1,19 @@
 # HANDOFF — yt-hyperopt
 
 ## Done
-- **Shorts UI & Swipe Speed (`ytcfg-patcher.js`, `shorts-turbo.js`, `watch-turbo.js`, `interactions.js`, `content.css`, `cold-preload.js`, `warmups.js`, `page-load-accelerator.js`, `spa-heap-guard.js`, `flashbang-defender.js`, `dom-recovery.js`, `payload-trimmer.js`)**:
-  - Disabled `defer_menus`, `defer_overlays`, `wil_icon_render_when_idle`, and `web_watch_stop_scheduler_on_player_response` so Shorts action bar, metadata, and icons render immediately without waiting for idle callbacks.
-  - Fixed `reel_item_watch` (`disablePlayerResponse: true`) `paramsMismatch` cache misses when `playerRequest.params` is omitted, raised `lowPriority` concurrency cap (`4`) for dual-channel 2-Short lookahead, and tightened sequence prefetch delays.
-  - Eliminated Shorts swipe overhead: skipped `elementFromPoint()` on `/shorts/` scroll, skipped `reclaimer.onNavigate()` on consecutive Shorts swipes, switched `spa-heap-guard` to `querySelectorAll('*')`, scoped FlashBang Shorts selector, filtered `ytd-popup-container` mutations, added Shorts UI rules in `content.css`, and preloaded `spf.js`/`network.js`/`m=late,app` on `/shorts/`.
-- **Bugfixes & Code Cleanup (`sponsorblock.js`, `idle-scheduler.js`, `fetch-handlers.js`, `body-utils.js`, `prefetch.js`, `memory-reclaimer.js`, `font-defer.js`, `menu-heights.js`)**:
-  - Fixed `ReferenceError` in `sponsorblock.js` `precisionTimer` (`findNextActive` -> `findActiveSegment`) and cold `isVideoLoading()` gate in `idle-scheduler.js`.
-  - Removed dead `fetchAndTapGetWatch`, unused imports, `pushObservedCount`, and hooked `JSON.parse` calls in internal helpers.
+- **Pure Shorts UI Speed (`ytcfg-patcher.js`, `shorts-turbo.js`, `fetch-handlers.js`, `watch-turbo.js`, `content.css`)**:
+  - Disabled YouTube Shorts UI deferral flags (`web_shorts_stop_scheduler_on_player_response`, `mweb_shorts_stop_scheduler_on_player_response`, `web_shorts_cow_defer_overlay_until_playback`, `web_shorts_cow_overlay_defer_max_ms`, `web_seeded_shorts_idle_initial_data`, `web_shorts_show_overlay_when_rendering_finished`, `web_shorts_fade_overlay`) and set `web_shorts_overlay_render_priority: 'IMMEDIATE'`.
+  - Decoupled seeded `reel/reel_watch_sequence` from blocking Shorts navigation (`oOd`), returning `200 {}` immediately and asynchronously hydrating `ytd-shorts.reelWatchSequenceResponse` / `cachedReelWatchSequenceResponse` once `firstShortsData` is ready (with `yt-navigate-start` cancellation and strict guards against seedless `/shorts` and `continuation` requests).
+  - Added COW Shorts UI selectors (`ytd-reel-player-overlay-renderer-cow`, `yt-reel-player-overlay-view-model`, `yt-reel-channel-bar-view-model`, `yt-shorts-video-title-view-model`, `desktop-shorts-player-controls`) to `extension/content.css`.
+- **Tests (`tests/ytcfg-patcher.test.mjs`, `tests/shorts-and-home-perf.test.mjs`)**:
+  - Added unit tests for the new Shorts `EXPERIMENT_FLAGS`, seeded `reel_watch_sequence` decoupling (string & opaque `Request` bodies, `yt-navigate-finish` hydration, seedless/continuation bypass, navigation cancellation), and `content.css` COW selectors.
 
 ## Current state
 - **Lint (`node scripts/lint.mjs`)**: **0 errors, 0 warnings**.
 - **Build (`bg-build node scripts/build.mjs`)**: `dist/yt-hyperopt-firefox.xpi` & `dist/yt-hyperopt-chromium.zip` built cleanly.
-- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **268/268 passing**.
+- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **270/270 passing**.
 - **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: **PASSED** (0 SW/popup/telemetry errors).
+- **Live Chromium (Brave) check (`warpWatchPrefetch: false`)**: Shorts UI (`action-bar`, `metapanel`, `like-btn`) renders in **157ms** (vs 421ms baseline, ~2.7× faster, before `video:playing` at 273ms), swipe down works (`seqLen: 10`), and seedless `/shorts` sidebar navigation works.
 
 ## Next
-- Reload/reinstall `dist/yt-hyperopt-firefox.xpi` in Firefox to activate the new build.
+- Reload/reinstall `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) to activate the new build.

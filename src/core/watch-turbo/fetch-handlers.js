@@ -775,7 +775,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
         : callFetch(baseFetch, thisArg, input, init, args);
     }
     if (c0 === 114 && ep === 'reel/reel_watch_sequence') {
-      return config.warpWatchPrefetch
+      return config.warpWatchPrefetch || config.instantWatchPaint || config.warpHydrationBoost
         ? shorts.handleSequence(input, init, urlStr, baseFetch, thisArg, getArgs())
         : callFetch(baseFetch, thisArg, input, init, args);
     }
