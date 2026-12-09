@@ -33,6 +33,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   warpBrowsePrefetch: true,
   warpHydrationBoost: true,
   instantWatchPaint: true,
+  predictiveWatchUi: true,
   trimWatchPayload: true,
   cleanMenus: true,
   maxInitialSidebarItems: 12,

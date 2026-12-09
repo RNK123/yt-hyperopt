@@ -599,3 +599,304 @@ test('watch-ui-load: PolySi structured description defers while hidden and flush
   commentsIsr.polymerController.setInitialItemsOnDataChanged();
   assert.equal(commentsIsr.polymerController.initialCount, 2, 'Must leave non-secondary item-section-renderer initialCount untouched');
 });
+
+test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll cooldown, 1-inflight cap, and promotes Chromium get_watch to 0ms /next hit', async () => {
+  const netCalls = [];
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=currVid0001', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=currVid0001' },
+    navigator: { userAgent: 'Mozilla/5.0 Chrome/135.0.0.0 Safari/537.36', connection: { saveData: false } },
+    ytcfg: {
+      get(k) {
+        if (k === 'INNERTUBE_CONTEXT') return { client: { clientName: 'WEB', clientVersion: '2.2026' } };
+        if (k === 'INNERTUBE_API_KEY') return 'KEY123';
+        if (k === 'LOGGED_IN') return false;
+        if (k === 'EXPERIMENT_FLAGS') return { web_streaming_watch: true };
+        return undefined;
+      },
+    },
+    ReadableStream,
+    Response,
+    Request,
+    AbortController,
+    TextDecoder,
+    TextEncoder,
+    addEventListener(t, fn) {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+    fetch: async (url, init) => {
+      const u = String(url);
+      const body = init?.body ? JSON.parse(init.body) : {};
+      netCalls.push({ url: u, priority: init?.priority, videoId: body.videoId || body.playerRequest?.videoId });
+      if (u.includes('/youtubei/v1/next')) {
+        return new Response(JSON.stringify({ contents: { twoColumnWatchNextResults: { hoverHit: body.videoId } } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (u.includes('/youtubei/v1/player')) {
+        return new Response(JSON.stringify({ videoDetails: { videoId: body.videoId } }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('[{"playerResponse":{}},{"watchNextResponse":{}}]', { status: 200 });
+    },
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener(t, fn) {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
+  };
+  const emitDoc = (t, ev) => {
+    for (const fn of docListeners.get(t) || []) fn(ev);
+  };
+  const stats = createStats();
+  const config = { ...DEFAULT_CONFIG, predictiveWatchUi: true };
+  installWatchTurbo({
+    win,
+    doc,
+    config,
+    stats,
+    natives: { fetch: win.fetch, setTimeout, clearTimeout },
+    hasJsonParseHook: true,
+  });
+
+  const makeCardAnchor = (vid) => {
+    const a = { href: `https://www.youtube.com/watch?v=${vid}`, closest: (s) => (s.includes('a[href]') ? a : null) };
+    return a;
+  };
+
+  // 1. Hover canceled before 135ms dwell -> 0 requests
+  const aQuick = makeCardAnchor('quickVid001');
+  emitDoc('pointerover', { pointerType: 'mouse', target: aQuick });
+  await new Promise((r) => setTimeout(r, 40));
+  emitDoc('pointerout', { relatedTarget: null });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(netCalls.length, 0);
+
+  // 2. Stabilized hover >= 135ms -> ONLY /next (low priority), NEVER /player or /get_watch
+  const aHover = makeCardAnchor('hoverVid001');
+  emitDoc('pointerover', { pointerType: 'mouse', target: aHover });
+  await new Promise((r) => setTimeout(r, 190));
+  assert.equal(netCalls.length, 1);
+  assert.ok(netCalls[0].url.includes('/youtubei/v1/next'), 'Hover must prefetch ONLY /next');
+  assert.equal(netCalls[0].priority, 'low');
+  assert.equal(netCalls[0].videoId, 'hoverVid001');
+  assert.equal(stats.watchNextPrefetched, 1);
+  assert.equal(stats.getWatchPrefetched, 0);
+
+  // 3. Click (pointerdown + get_watch) on Chromium promotes to split-watch: fires ONLY /player and serves /next from 0ms cache!
+  emitDoc('pointerdown', { button: 0, target: aHover });
+  await new Promise((r) => setTimeout(r, 30));
+  const gwRes = await win.fetch('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
+    method: 'POST',
+    body: JSON.stringify({
+      context: { client: { clientName: 'WEB' } },
+      playerRequest: { videoId: 'hoverVid001' },
+      watchNextRequest: { videoId: 'hoverVid001' },
+    }),
+  });
+  const gwText = await gwRes.text();
+  assert.ok(gwText.includes('"hoverHit":"hoverVid001"'), 'Split-watch response must contain hover-prefetched watchNextResponse');
+  assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/next')).length, 1, 'Must NOT issue duplicate /next request on click');
+  assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/player')).length, 1, 'Must fetch /player live on click');
+  assert.equal(stats.watchNextHits, 1);
+});
+
+test('watch-ui-load: Option 2 Top-2 sidebar /next prefetch runs sequentially only after video.playing + yt-page-data-updated and skips current/?lc=', async () => {
+  const netCalls = [];
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const sidebarLinks = [
+    { href: 'https://www.youtube.com/watch?v=currVid0001' }, // current video -> skip
+    { href: 'https://www.youtube.com/watch?v=topOne00001' },
+    { href: 'https://www.youtube.com/watch?v=topOne00001' }, // duplicate -> skip
+    { href: 'https://www.youtube.com/watch?v=lcSkip00001&lc=Ugz123' }, // linked comment -> skip
+    { href: 'https://www.youtube.com/watch?v=topTwo00002' },
+    { href: 'https://www.youtube.com/watch?v=topThr00003' }, // #3 -> must NOT prefetch (Top 2 cap!)
+  ];
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=currVid0001', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=currVid0001' },
+    navigator: { connection: { saveData: false } },
+    ytcfg: {
+      get(k) {
+        if (k === 'INNERTUBE_CONTEXT') return { client: { clientName: 'WEB', clientVersion: '2.2026' } };
+        if (k === 'INNERTUBE_API_KEY') return 'KEY123';
+        if (k === 'LOGGED_IN') return false;
+        return undefined;
+      },
+    },
+    Response,
+    AbortController,
+    TextDecoder,
+    TextEncoder,
+    addEventListener(t, fn) {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+    fetch: async (url, init) => {
+      const body = JSON.parse(init?.body || '{}');
+      netCalls.push({ url: String(url), priority: init?.priority, videoId: body.videoId });
+      return new Response(JSON.stringify({ ok: body.videoId }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    },
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    querySelector: (s) => (s.includes('#secondary') ? sidebarLinks[1] : null),
+    querySelectorAll: (s) => (s.includes('#secondary') ? sidebarLinks : []),
+    addEventListener(t, fn) {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
+  };
+  const stats = createStats();
+  installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, predictiveWatchUi: true },
+    stats,
+    natives: { fetch: win.fetch, setTimeout, clearTimeout },
+    hasJsonParseHook: true,
+  });
+
+  // Trigger nav start -> page updated -> playing
+  for (const fn of winListeners.get('yt-navigate-start') || []) fn({ detail: { url: '/watch?v=currVid0001' } });
+  for (const fn of winListeners.get('yt-navigate-finish') || []) fn({});
+  for (const fn of winListeners.get('yt-page-data-updated') || []) fn({});
+  // Before video.playing, nothing should fire
+  await new Promise((r) => setTimeout(r, 520));
+  assert.equal(netCalls.length, 0, 'Top-2 sidebar prefetch must wait for video.playing');
+
+  // Fire real video playing
+  for (const fn of docListeners.get('playing') || []) {
+    fn({ target: { tagName: 'VIDEO', closest: () => null } });
+  }
+  await new Promise((r) => setTimeout(r, 750));
+  assert.deepEqual(
+    netCalls.map((c) => c.videoId),
+    ['topOne00001', 'topTwo00002'],
+    'Must sequentially prefetch exactly Top 2 distinct non-?lc sidebar videos via /next'
+  );
+  assert.ok(netCalls.every((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'low'));
+});
+
+test('watch-ui-load: Option 3 optimistic Watch UI shows clicked card title/channel immediately on nav-start and cleans up cleanly on yt-page-data-updated', () => {
+  const attrs = new Map();
+  const nodesById = new Map();
+  const h1Children = [];
+  const chChildren = [];
+  const winListeners = new Map();
+  const docListeners = new Map();
+
+  const makeSpan = () => {
+    const el = {
+      tagName: 'SPAN',
+      _id: '',
+      textContent: '',
+      attrs: new Map(),
+      get id() { return this._id; },
+      set id(v) { this._id = v; nodesById.set(v, this); },
+      setAttribute(k, v) { this.attrs.set(k, v); },
+      remove() {
+        nodesById.delete(this._id);
+        const i1 = h1Children.indexOf(this);
+        if (i1 >= 0) h1Children.splice(i1, 1);
+        const i2 = chChildren.indexOf(this);
+        if (i2 >= 0) chChildren.splice(i2, 1);
+      },
+    };
+    return el;
+  };
+  const h1El = { appendChild(c) { h1Children.push(c); } };
+  const chBoxEl = { appendChild(c) { chChildren.push(c); } };
+
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=oldVid00001', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=oldVid00001' },
+    addEventListener(t, fn) {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    documentElement: {
+      setAttribute(k, v) { attrs.set(k, v); },
+      removeAttribute(k) { attrs.delete(k); },
+      getAttribute(k) { return attrs.get(k); },
+    },
+    getElementById: (id) => nodesById.get(id) || null,
+    createElement: () => makeSpan(),
+    querySelector(sel) {
+      if (sel.includes('#title h1')) return h1El;
+      if (sel.includes('#channel-name #text-container')) return chBoxEl;
+      return null;
+    },
+    querySelectorAll: () => [],
+    addEventListener(t, fn) {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
+  };
+
+  installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, predictiveWatchUi: true, warpWatchPrefetch: false },
+    stats: createStats(),
+    natives: { setTimeout, clearTimeout },
+  });
+
+  // Mock 2026 yt-lockup-view-model card
+  const card = {
+    querySelector(sel) {
+      if (sel === 'h3[title]') return { getAttribute: () => 'Nouvelle Vidéo Super Rapide' };
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes('yt-content-metadata-view-model')) {
+        return [
+          { textContent: '12:34', closest: () => null },
+          { textContent: 'Ma Chaîne Test', closest: () => null },
+          { textContent: '45K views', closest: () => null },
+        ];
+      }
+      return [];
+    },
+  };
+  const anchor = {
+    href: 'https://www.youtube.com/watch?v=newVid00002',
+    closest(sel) {
+      if (sel.includes('a[href]')) return anchor;
+      if (sel.includes('yt-lockup-view-model')) return card;
+      return null;
+    },
+  };
+
+  // Pointerdown captures metadata; yt-navigate-start activates optimistic title + channel immediately
+  for (const fn of docListeners.get('pointerdown') || []) fn({ button: 0, target: anchor });
+  for (const fn of winListeners.get('yt-navigate-start') || []) fn({ detail: { url: '/watch?v=newVid00002' } });
+
+  assert.equal(attrs.get('data-ytho-opt-pending'), '1');
+  assert.equal(attrs.get('data-ytho-opt-ch'), '1');
+  assert.equal(nodesById.get('ytho-opt-title')?.textContent, 'Nouvelle Vidéo Super Rapide');
+  assert.equal(nodesById.get('ytho-opt-channel')?.textContent, 'Ma Chaîne Test');
+
+  // yt-page-data-updated removes optimistic attributes and nodes cleanly
+  for (const fn of winListeners.get('yt-page-data-updated') || []) fn({});
+  assert.equal(attrs.has('data-ytho-opt-pending'), false);
+  assert.equal(attrs.has('data-ytho-opt-ch'), false);
+  assert.equal(nodesById.has('ytho-opt-title'), false);
+  assert.equal(nodesById.has('ytho-opt-channel'), false);
+  assert.equal(h1Children.length, 0);
+  assert.equal(chChildren.length, 0);
+});

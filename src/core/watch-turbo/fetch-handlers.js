@@ -21,6 +21,7 @@ import {
   wakeStreamPull,
 } from './body-utils.js';
 import {
+  canUseSplitWatch,
   claimSplitWatch,
   shouldUseSplitWatch,
   synthesizeColdSplitWatch,
@@ -272,7 +273,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       });
     }
 
-    if (opts?.parsedBody && shouldUseSplitWatch(win, rt)) {
+    const preloadedNextPromise =
+      !isSpeculative && opts?.parsedBody && canUseSplitWatch(win, rt)
+        ? rt.claimSpecNext?.(target, reqSignal)
+        : null;
+    if (opts?.parsedBody && (shouldUseSplitWatch(win, rt) || preloadedNextPromise)) {
       return synthesizeColdSplitWatch(
         ctx,
         rt,
@@ -285,7 +290,8 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         baseFetch,
         thisArg,
         args,
-        isSpeculative
+        isSpeculative,
+        preloadedNextPromise
       );
     }
 
@@ -357,6 +363,29 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
             return baseFetch.apply(thisArg, args);
           });
         }
+
+        const specNextPromise = rt.claimSpecNext?.(
+          { videoId: parsed.videoId, playlistId: parsed.playlistId || null, playlistIndex: parsed.playlistIndex ?? null },
+          reqSignal
+        );
+        if (specNextPromise) {
+          boost.boost(2500);
+          return specNextPromise.then((rec) => {
+            if (reqSignal?.aborted || !rec) return baseFetch.apply(thisArg, args);
+            if (rec.bodyBytes) {
+              return makeBytesResponse(win, {
+                bytes: rec.bodyBytes,
+                statusText: rec.statusText || 'OK',
+                contentType: rec.contentType || 'application/json; charset=UTF-8',
+              });
+            }
+            return makeJsonResponse(win, {
+              bodyText: rec.bodyText || '',
+              statusText: rec.statusText || 'OK',
+              contentType: rec.contentType || 'application/json; charset=UTF-8',
+            });
+          });
+        }
       }
 
       if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
@@ -385,7 +414,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     }
 
     if (
-      (rt.nextC.size > 0 || rt.nextF.size > 0 || (rt.ctC && rt.ctC.size > 0) || (rt.ctF && rt.ctF.size > 0)) &&
+      (rt.nextC.size > 0 || rt.nextF.size > 0 || rt.hasSpecNext?.() || (rt.ctC && rt.ctC.size > 0) || (rt.ctF && rt.ctF.size > 0)) &&
       canInspectOpaqueBody(input, init)
     ) {
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
@@ -430,7 +459,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     }
     if (hasEmptyBody(input, init)) return baseFetch.apply(thisArg, args);
     const useSplit = shouldUseSplitWatch(win, rt);
-    const hasWatchCacheOrFlight = rt.gwC.size > 0 || rt.gwF.size > 0;
+    const hasWatchCacheOrFlight = rt.gwC.size > 0 || rt.gwF.size > 0 || Boolean(rt.hasSpecNext?.());
     if ((hasWatchCacheOrFlight || useSplit) && canInspectOpaqueBody(input, init)) {
       if (freshNav && freshNav.confirmed && freshNav.target?.videoId && !scannerApi.isLcFor(freshNav.target.videoId)) {
         if (
@@ -460,6 +489,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         }
         if (
           !useSplit &&
+          !rt.hasSpecNext?.(freshNav.target) &&
           !hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) &&
           !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)
         ) {

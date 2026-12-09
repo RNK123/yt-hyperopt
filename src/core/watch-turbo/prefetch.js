@@ -18,7 +18,7 @@ import {
   storeBoundedGetWatch,
   toUint8Array,
 } from './body-utils.js';
-import { shouldUseSplitWatch, startSplitWatchPrefetch } from './split-watch.js';
+import { canUseSplitWatch, shouldUseSplitWatch, startSplitWatchPrefetch } from './split-watch.js';
 import { createBrowsePrefetcher } from './browse-prefetch.js';
 
 export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
@@ -350,7 +350,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     rt.actPf += 1;
     entry.lowPriority = lowPriority;
-    if (shouldUseSplitWatch(win, rt)) {
+    const preloadedNextPromise = canUseSplitWatch(win, rt)
+      ? rt.claimSpecNext?.(target, abortController?.signal || null)
+      : null;
+    if (shouldUseSplitWatch(win, rt) || preloadedNextPromise) {
       startSplitWatchPrefetch(
         ctx,
         rt,
@@ -358,7 +361,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
         target,
         key,
         { context, playerRequest, watchNextRequest },
-        { urgent, priority, lowPriority, startGen, abortController, entry, releaseSlot }
+        { urgent, priority, lowPriority, startGen, abortController, entry, releaseSlot, preloadedNextPromise }
       );
       rt.gwF.set(key, entry);
       return true;

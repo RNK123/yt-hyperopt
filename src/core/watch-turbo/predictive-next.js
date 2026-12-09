@@ -1,0 +1,543 @@
+import { trimWatchNextPayload } from '../payload-trimmer.js';
+import { clearTimer, extractCurrentVideoId, isFn, isObj, isStr, makeAbortError, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+import {
+  buildYtiContext,
+  getNextCacheKey,
+  hasLinkedCommentParam,
+} from './body-utils.js';
+import { extractWatchTargetFromAnchor } from './extractors.js';
+
+const SPEC_NEXT_MAX_ENTRIES = 5;
+const SPEC_NEXT_MAX_TOTAL_BYTES = 3 * 1024 * 1024;
+const SPEC_NEXT_MAX_ENTRY_BYTES = 1.5 * 1024 * 1024;
+const SPEC_NEXT_TTL_MS = 90_000;
+const SPEC_NEXT_HOVER_DWELL_MS = 135;
+const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
+const SPEC_NEXT_SIDEBAR_SETTLE_MS = 450;
+const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
+const SPEC_NEXT_SIDEBAR_TOP_N = 2;
+
+const SPEC_NEXT_CARD_SELECTOR =
+  'yt-lockup-view-model, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer';
+const SPEC_NEXT_ACTION_BLOCK =
+  'button, yt-icon-button, ytd-menu-renderer, ytd-thumbnail-overlay-toggle-button-renderer, [role="button"]';
+
+function specNextIsJsonBytes(bytes) {
+  if (!bytes || bytes.byteLength < 2) return false;
+  const lim = bytes.byteLength < 64 ? bytes.byteLength : 64;
+  for (let i = 0; i < lim; i++) {
+    const b = bytes[i];
+    if (b === 32 || b === 9 || b === 10 || b === 13) continue;
+    return b === 123;
+  }
+  return false;
+}
+
+function specNextIsJsonText(txt) {
+  return isStr(txt) && txt.length >= 2 && txt.trimStart().charCodeAt(0) === 123;
+}
+
+function specNextFindWatchAnchor(target) {
+  const el = target && target.nodeType === 3 ? target.parentElement : target;
+  if (!el || !isFn(el.closest)) return null;
+  const direct = el.closest('a[href]');
+  if (direct) return direct;
+  if (el.closest(SPEC_NEXT_ACTION_BLOCK)) return null;
+  const card = el.closest(SPEC_NEXT_CARD_SELECTOR);
+  if (card && isFn(card.querySelector)) {
+    return card.querySelector('a[href*="/watch?v="]');
+  }
+  return null;
+}
+
+function specNextBuildWatchContext(baseCtx, videoId) {
+  const client = baseCtx?.client;
+  const rawGraft = client?.mainAppWebInfo?.graftUrl;
+  const cs = client?.clientScreen;
+  return buildYtiContext(
+    baseCtx,
+    cs === 'SHORTS' || cs === 'CHANNEL' || cs === 'BROWSE' || cs === 'SEARCH',
+    'WATCH',
+    isStr(rawGraft) && rawGraft.length > 0 && !rawGraft.startsWith('/watch') && !rawGraft.includes('/watch?'),
+    videoId ? `/watch?v=${videoId}` : '/watch'
+  );
+}
+
+export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
+  const { win, doc, config, stats, natives } = ctx;
+  const specNextC = new Map();
+  const specNextF = new Map();
+  let totalCachedBytes = 0;
+
+  let hoverTimer = null;
+  let hoveredVid = null;
+  let hoveredCard = null;
+  let scrollCooldownUntil = 0;
+
+  let sidebarTimer = null;
+  let sidebarSeqGen = 0;
+  let videoPlayedForNav = false;
+  let pageDataUpdatedForNav = win.location?.pathname === '/watch';
+
+  const schedTimeout = natives?.setTimeout || setTimeout;
+  const clearSchedTimeout = natives?.clearTimeout || clearTimeout;
+
+  function deleteCacheKey(key) {
+    const rec = specNextC.get(key);
+    if (!rec) return;
+    totalCachedBytes = Math.max(0, totalCachedBytes - (rec.byteLength || 0));
+    specNextC.delete(key);
+  }
+
+  function pruneExpired() {
+    const now = Date.now();
+    for (const [k, rec] of specNextC.entries()) {
+      if (!rec || rec.expiresAt <= now) deleteCacheKey(k);
+    }
+  }
+
+  function storeBoundedSpecNext(key, rec) {
+    if (!rec || rec.byteLength > SPEC_NEXT_MAX_ENTRY_BYTES) return false;
+    deleteCacheKey(key);
+    pruneExpired();
+    while (
+      specNextC.size >= SPEC_NEXT_MAX_ENTRIES ||
+      (totalCachedBytes + rec.byteLength > SPEC_NEXT_MAX_TOTAL_BYTES && specNextC.size > 0)
+    ) {
+      const oldestKey = specNextC.keys().next().value;
+      if (oldestKey === undefined) break;
+      deleteCacheKey(oldestKey);
+    }
+    if (totalCachedBytes + rec.byteLength > SPEC_NEXT_MAX_TOTAL_BYTES) return false;
+    specNextC.set(key, rec);
+    totalCachedBytes += rec.byteLength;
+    return true;
+  }
+
+  function getLookupKeys(target) {
+    if (!target || !target.videoId) return [];
+    const exact = getNextCacheKey(target.videoId, target.playlistId, target.playlistIndex);
+    if (target.playlistIndex !== null && target.playlistIndex !== undefined) {
+      const fb = getNextCacheKey(target.videoId, target.playlistId, null);
+      return fb && fb !== exact ? [exact, fb] : [exact];
+    }
+    return [exact];
+  }
+
+  function findFreshCacheKey(target) {
+    const now = Date.now();
+    const keys = getLookupKeys(target);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const rec = specNextC.get(k);
+      if (rec) {
+        if (rec.expiresAt > now) return k;
+        deleteCacheKey(k);
+      }
+    }
+    return null;
+  }
+
+  function findInFlightKey(target) {
+    const keys = getLookupKeys(target);
+    for (let i = 0; i < keys.length; i++) {
+      const entry = specNextF.get(keys[i]);
+      if (entry && entry.startGen === rt.wGen) return keys[i];
+    }
+    return null;
+  }
+
+  function abortUnclaimedInFlight(keepKey = null) {
+    for (const [k, entry] of specNextF.entries()) {
+      if (!entry || entry.claimed || (keepKey && k === keepKey)) continue;
+      entry.cancelled = true;
+      try {
+        entry.abortController?.abort?.();
+      } catch {}
+      specNextF.delete(k);
+    }
+  }
+
+  function clearAll() {
+    hoverTimer = clearTimer(natives, hoverTimer);
+    hoveredVid = null;
+    hoveredCard = null;
+    sidebarTimer = clearTimer(natives, sidebarTimer);
+    sidebarSeqGen += 1;
+    abortUnclaimedInFlight(null);
+    specNextC.clear();
+    totalCachedBytes = 0;
+  }
+
+  function canRunSpeculative() {
+    if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return false;
+    if (!rt.nf || doc?.hidden === true || win.navigator?.connection?.saveData === true) return false;
+    if (rt.navPending || rt.isVideoLoading?.()) return false;
+    if (!rt.canPf?.(false)) return false;
+    return true;
+  }
+
+  function prefetchSpeculativeNext(target, { source = 'hover' } = {}) {
+    if (!target || !target.videoId || !canRunSpeculative()) return null;
+    if (target.videoId === extractCurrentVideoId(win.location?.href)) return null;
+    if (scannerApi.isLcFor(target.videoId)) return null;
+
+    const keys = getLookupKeys(target);
+    const key = keys[0];
+    if (!key) return null;
+    if (findFreshCacheKey(target)) return null;
+    if (findInFlightKey(target)) return null;
+    if (rt.nextC?.has(key) || rt.nextF?.has(key)) return null;
+
+    // Strict concurrency = 1 for speculative /next
+    if (source === 'sidebar') {
+      if (specNextF.size > 0 || rt.gwF.size > 0 || rt.actPf > 0) return null;
+    } else {
+      abortUnclaimedInFlight(key);
+      if (specNextF.size > 0) return null;
+    }
+
+    const baseCtx = rt.ctx();
+    if (!baseCtx) return null;
+    const context = specNextBuildWatchContext(baseCtx, target.videoId);
+    const payload = {
+      context,
+      videoId: target.videoId,
+      autonavState: 'STATE_NONE',
+      racyCheckOk: false,
+      contentCheckOk: false,
+    };
+    if (target.playlistId) payload.playlistId = target.playlistId;
+    if (target.playlistIndex !== null && target.playlistIndex !== undefined) {
+      payload.playlistIndex = target.indexIsZeroBased
+        ? target.playlistIndex
+        : Math.max(0, target.playlistIndex - 1);
+    }
+
+    const AC = win.AbortController || globalThis.AbortController;
+    const abortController = isFn(AC) ? new AC() : null;
+    const startGen = rt.wGen;
+    const entry = {
+      key,
+      videoId: target.videoId,
+      source,
+      startGen,
+      claimed: false,
+      cancelled: false,
+      abortController,
+      promise: null,
+    };
+
+    const nextUrl = rt.apiUrl('next', rt.cap.apiUrl);
+    const opts = {
+      method: 'POST',
+      credentials: 'include',
+      priority: 'low',
+      headers: rt.authHdr(),
+      body: JSON.stringify(payload),
+    };
+    if (abortController) opts.signal = abortController.signal;
+
+    const p = rt
+      .nf(nextUrl, opts)
+      .then(async (res) => {
+        if (!res || res.status !== 200) {
+          if (res && (res.status === 401 || res.status === 403)) {
+            rt.onAuthRejected?.(res.status);
+          }
+          return null;
+        }
+        if (
+          entry.cancelled ||
+          (!entry.claimed &&
+            (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi || rt.wGen !== startGen))
+        ) {
+          return null;
+        }
+        const statusText = res.statusText || 'OK';
+        const contentType = res.headers?.get?.('Content-Type') || 'application/json; charset=UTF-8';
+        const needStringTrim = Boolean(config.trimWatchPayload && !ctx.hasJsonParseHook);
+
+        let rec = null;
+        if (!needStringTrim && isFn(res.arrayBuffer)) {
+          const buf = await res.arrayBuffer();
+          const bodyBytes = new Uint8Array(buf);
+          if (!specNextIsJsonBytes(bodyBytes)) return null;
+          rec = {
+            bodyBytes,
+            bodyText: null,
+            byteLength: bodyBytes.byteLength,
+            statusText,
+            contentType,
+            expiresAt: Date.now() + SPEC_NEXT_TTL_MS,
+          };
+        } else {
+          const rawText = await res.text();
+          if (!specNextIsJsonText(rawText)) return null;
+          let bodyText = rawText;
+          if (needStringTrim) {
+            const trimRes = trimWatchNextPayload(rawText, config);
+            bodyText = trimRes.text;
+            if (trimRes.trimmedItems > 0) {
+              stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + trimRes.trimmedItems;
+            }
+          }
+          rec = {
+            bodyBytes: null,
+            bodyText,
+            byteLength: bodyText.length * 2,
+            statusText,
+            contentType,
+            expiresAt: Date.now() + SPEC_NEXT_TTL_MS,
+          };
+        }
+
+        if (entry.cancelled) return null;
+        if (!entry.claimed) {
+          if (
+            !config.enabled ||
+            !config.warpWatchPrefetch ||
+            !config.predictiveWatchUi ||
+            rt.wGen !== startGen
+          ) {
+            return null;
+          }
+          if (storeBoundedSpecNext(key, rec)) {
+            stats.watchNextPrefetched += 1;
+          }
+        }
+        return rec;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (specNextF.get(key) === entry) specNextF.delete(key);
+      });
+
+    entry.promise = p;
+    specNextF.set(key, entry);
+    return p;
+  }
+
+  function hasSpecNext(target = null) {
+    if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return false;
+    if (!target) return specNextC.size > 0 || specNextF.size > 0;
+    return Boolean(findFreshCacheKey(target) || findInFlightKey(target));
+  }
+
+  function claimSpecNext(target, reqSignal = null) {
+    if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return null;
+    if (!target || !target.videoId || scannerApi.isLcFor(target.videoId)) return null;
+
+    const hitKey = findFreshCacheKey(target);
+    if (hitKey) {
+      const rec = specNextC.get(hitKey);
+      deleteCacheKey(hitKey);
+      stats.watchNextHits += 1;
+      return Promise.resolve(rec);
+    }
+
+    const inFlightKey = findInFlightKey(target);
+    if (inFlightKey) {
+      const entry = specNextF.get(inFlightKey);
+      if (!entry || entry.cancelled) return null;
+      entry.claimed = true;
+      specNextF.delete(inFlightKey);
+      if (reqSignal && isFn(reqSignal.addEventListener) && entry.abortController) {
+        reqSignal.addEventListener(
+          'abort',
+          () => {
+            entry.cancelled = true;
+            try {
+              entry.abortController.abort(
+                reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win)
+              );
+            } catch {}
+          },
+          { once: true }
+        );
+      }
+      return entry.promise.then((rec) => {
+        if (rec && !reqSignal?.aborted) {
+          stats.watchNextHits += 1;
+          return rec;
+        }
+        return null;
+      });
+    }
+
+    return null;
+  }
+
+  // Option 2: Sequential Top-2 sidebar /next-only prefetch after video.playing + page update
+  function collectTopSidebarTargets(maxCount = SPEC_NEXT_SIDEBAR_TOP_N) {
+    if (!doc || !isFn(doc.querySelectorAll)) return [];
+    const origin = win.location?.origin || 'https://www.youtube.com';
+    const curVid = extractCurrentVideoId(win.location?.href);
+    const links = doc.querySelectorAll(
+      '#secondary yt-lockup-view-model a[href*="/watch?v="], #secondary ytd-compact-video-renderer a[href*="/watch?v="]'
+    );
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < links.length && out.length < maxCount; i++) {
+      const a = links[i];
+      if (!a?.href || hasLinkedCommentParam(win, a.href)) continue;
+      const target = extractWatchTargetFromAnchor(a, origin);
+      if (!target || !target.videoId || target.videoId === curVid || seen.has(target.videoId)) {
+        continue;
+      }
+      seen.add(target.videoId);
+      out.push(target);
+    }
+    return out;
+  }
+
+  function runSidebarSequence(seqId, targets, idx) {
+    if (seqId !== sidebarSeqGen || idx >= targets.length) return;
+    if (win.location?.pathname !== '/watch' || !canRunSpeculative()) return;
+
+    const target = targets[idx];
+    const nextStep = () => {
+      if (seqId !== sidebarSeqGen || idx + 1 >= targets.length) return;
+      sidebarTimer = schedTimeout(() => {
+        sidebarTimer = null;
+        runSidebarSequence(seqId, targets, idx + 1);
+      }, SPEC_NEXT_SIDEBAR_GAP_MS);
+    };
+
+    if (findFreshCacheKey(target)) {
+      nextStep();
+      return;
+    }
+    const p = prefetchSpeculativeNext(target, { source: 'sidebar' });
+    if (p) {
+      p.finally(nextStep);
+    }
+  }
+
+  function maybeScheduleSidebarPrefetch() {
+    if (!videoPlayedForNav || !pageDataUpdatedForNav) return;
+    if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
+    if (win.location?.pathname !== '/watch' || doc?.hidden === true) return;
+    if (sidebarTimer !== null) clearSchedTimeout(sidebarTimer);
+    const seqId = ++sidebarSeqGen;
+    sidebarTimer = schedTimeout(() => {
+      sidebarTimer = null;
+      if (seqId !== sidebarSeqGen || win.location?.pathname !== '/watch' || !canRunSpeculative()) return;
+      const targets = collectTopSidebarTargets(SPEC_NEXT_SIDEBAR_TOP_N);
+      if (targets.length > 0) runSidebarSequence(seqId, targets, 0);
+    }, SPEC_NEXT_SIDEBAR_SETTLE_MS);
+  }
+
+  // Option 1: Stabilized mouse hover /next-only prefetch (zero pointermove overhead)
+  let hoverListenersAttached = false;
+  function attachHoverListeners() {
+    if (hoverListenersAttached || !doc || !isFn(doc.addEventListener)) return;
+    hoverListenersAttached = true;
+
+    const onScrollOrWheel = () => {
+      scrollCooldownUntil = Date.now() + SPEC_NEXT_SCROLL_COOLDOWN_MS;
+      hoverTimer = clearTimer(natives, hoverTimer);
+      hoveredVid = null;
+      hoveredCard = null;
+    };
+    onSharedEvent(doc, 'scroll', onScrollOrWheel, { passive: true, capture: true });
+    onSharedEvent(doc, 'wheel', onScrollOrWheel, { passive: true, capture: true });
+
+    doc.addEventListener(
+      'pointerover',
+      (ev) => {
+        if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
+        if (ev.pointerType && ev.pointerType !== 'mouse' && ev.pointerType !== 'pen') return;
+        if (Date.now() < scrollCooldownUntil || doc.hidden === true) return;
+        const anchor = specNextFindWatchAnchor(ev.target);
+        if (!anchor || !anchor.href) return;
+        if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return;
+        if (hasLinkedCommentParam(win, anchor.href)) return;
+        const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
+        if (!target || !target.videoId) return;
+        if (target.videoId === extractCurrentVideoId(win.location?.href)) return;
+        if (target.videoId === hoveredVid && hoverTimer !== null) return;
+
+        hoverTimer = clearTimer(natives, hoverTimer);
+        hoveredVid = target.videoId;
+        hoveredCard = isFn(anchor.closest) ? anchor.closest(SPEC_NEXT_CARD_SELECTOR) || anchor : anchor;
+        const dwellTarget = target;
+        hoverTimer = schedTimeout(() => {
+          hoverTimer = null;
+          if (hoveredVid !== dwellTarget.videoId) return;
+          if (Date.now() < scrollCooldownUntil) return;
+          prefetchSpeculativeNext(dwellTarget, { source: 'hover' });
+        }, SPEC_NEXT_HOVER_DWELL_MS);
+      },
+      { passive: true, capture: true }
+    );
+
+    doc.addEventListener(
+      'pointerout',
+      (ev) => {
+        if (hoveredVid === null && hoverTimer === null) return;
+        const rel = ev.relatedTarget;
+        if (rel && hoveredCard && isFn(hoveredCard.contains) && hoveredCard.contains(rel)) {
+          return;
+        }
+        hoverTimer = clearTimer(natives, hoverTimer);
+        hoveredVid = null;
+        hoveredCard = null;
+      },
+      { passive: true, capture: true }
+    );
+  }
+
+  runWhenDomReady(ctx, attachHoverListeners);
+
+  return {
+    hasSpecNext,
+    claimSpecNext,
+    getStatsSnapshot() {
+      return { entries: specNextC.size, bytes: totalCachedBytes, inFlight: specNextF.size };
+    },
+    onPointerDown(target) {
+      hoverTimer = clearTimer(natives, hoverTimer);
+      hoveredVid = null;
+      hoveredCard = null;
+      sidebarTimer = clearTimer(natives, sidebarTimer);
+      sidebarSeqGen += 1;
+      const keepKey = target?.videoId ? getLookupKeys(target)[0] : null;
+      abortUnclaimedInFlight(keepKey);
+    },
+    onNavStart(keepTarget = null) {
+      scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + SPEC_NEXT_SCROLL_COOLDOWN_MS);
+      hoverTimer = clearTimer(natives, hoverTimer);
+      hoveredVid = null;
+      hoveredCard = null;
+      sidebarTimer = clearTimer(natives, sidebarTimer);
+      sidebarSeqGen += 1;
+      videoPlayedForNav = false;
+      pageDataUpdatedForNav = false;
+      const keepKey = keepTarget?.videoId ? getLookupKeys(keepTarget)[0] : null;
+      abortUnclaimedInFlight(keepKey);
+    },
+    onPageDataUpdated() {
+      scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + SPEC_NEXT_SCROLL_COOLDOWN_MS);
+      hoverTimer = clearTimer(natives, hoverTimer);
+      hoveredVid = null;
+      hoveredCard = null;
+      if (win.location?.pathname !== '/watch') return;
+      pageDataUpdatedForNav = true;
+      const v = doc?.querySelector?.('#movie_player video');
+      if (v && (v.paused || v.readyState >= 3)) {
+        videoPlayedForNav = true;
+      }
+      maybeScheduleSidebarPrefetch();
+    },
+    onVideoPlaying() {
+      if (win.location?.pathname !== '/watch') return;
+      videoPlayedForNav = true;
+      if (doc?.querySelector?.('#secondary a[href*="/watch?v="]')) {
+        maybeScheduleSidebarPrefetch();
+      }
+    },
+    pruneExpired,
+    clearAll,
+  };
+}

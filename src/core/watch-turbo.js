@@ -22,6 +22,8 @@ import { createHistoryCache } from './watch-turbo/history-cache.js';
 import { createWatchTurboPrefetcher } from './watch-turbo/prefetch.js';
 import { createShortsTurbo } from './watch-turbo/shorts-turbo.js';
 import { attachAutoplayPrefetch } from './watch-turbo/autoplay-prefetch.js';
+import { createPredictiveNextPrefetcher } from './watch-turbo/predictive-next.js';
+import { createOptimisticWatchUi } from './watch-turbo/optimistic-ui.js';
 import { createWatchTurboFetchHandlers } from './watch-turbo/fetch-handlers.js';
 import { attachWatchTurboInteractions } from './watch-turbo/interactions.js';
 
@@ -58,12 +60,15 @@ export function installWatchTurbo(ctx) {
   const searchInFlight = new Map();
 
   let shorts = null;
+  let predNext = null;
+  let optUi = null;
   let poTokenProbeMisses = 0;
 
   const auth = createWatchTurboAuthContext(ctx, () => {
     poTokenProbeMisses = 0;
     historyCache.clear();
     searchPrefetchCache.clear();
+    predNext?.clearAll?.();
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
   });
@@ -175,6 +180,10 @@ export function installWatchTurbo(ctx) {
     isAuthStale: auth.isAuthStale,
     isLoggedIn: auth.isLoggedIn,
     abortHover: abortUnclaimedGetWatchStreams,
+    hasSpecNext: null,
+    claimSpecNext: null,
+    onPredictivePointerDown: null,
+    onPredictiveVideoPlaying: null,
     isStream: isStreamingWatchEnabled,
     isVideoLoading: boost.isVideoLoading,
     seekBoost: triggerSeekBoost,
@@ -334,6 +343,8 @@ export function installWatchTurbo(ctx) {
       shortsCache, shortsInFlight, shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
     ]) m.clear();
     shorts?.resetSequence?.();
+    predNext?.clearAll?.();
+    optUi?.clear?.();
   }
 
   function clearBrowseCaches() {
@@ -368,6 +379,7 @@ export function installWatchTurbo(ctx) {
     for (const [k, exp] of ytSpecGetWatch.entries()) {
       if (!exp || exp <= now) ytSpecGetWatch.delete(k);
     }
+    predNext?.pruneExpired?.();
   }
 
   // 3. Submodule wiring & exact lifecycle event ordering
@@ -384,6 +396,15 @@ export function installWatchTurbo(ctx) {
   rt.markShortId = shorts.markId;
   rt.onShortsPlaying = () => shorts.onShortsPlaying?.();
   const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
+  predNext = createPredictiveNextPrefetcher(ctx, rt, scannerApi);
+  optUi = createOptimisticWatchUi(ctx);
+  rt.hasSpecNext = predNext.hasSpecNext;
+  rt.claimSpecNext = predNext.claimSpecNext;
+  rt.onPredictivePointerDown = (anchor, target) => {
+    predNext.onPointerDown(target);
+    optUi.captureFromCard(anchor, target);
+  };
+  rt.onPredictiveVideoPlaying = () => predNext.onVideoPlaying();
   const handleFetch = createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, shorts);
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
@@ -432,9 +453,15 @@ export function installWatchTurbo(ctx) {
     shorts.onShortsNavStart(isShortsDest);
     if (isWatchDest) {
       abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
+      predNext.onNavStart(rt.navW?.target || null);
+      const destWatchVid = rt.navW?.target?.videoId || extractNavVideoId(navUrl);
+      if (destWatchVid) optUi.activate(destWatchVid);
+      else optUi.clear();
       hist.invFeed();
     } else {
       abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
+      predNext.onNavStart(null);
+      optUi.clear();
       if (isShortsDest && rt.navS?.videoId) shorts.markId(rt.navS.videoId);
     }
     if (isWatchDest || isShortsDest) {
@@ -464,7 +491,13 @@ export function installWatchTurbo(ctx) {
     }
   }, { passive: true });
 
+  onSharedEvent(win, 'yt-page-data-updated', () => {
+    optUi.clear();
+    predNext.onPageDataUpdated();
+  }, { passive: true });
+
   onSharedEvent(win, 'yt-navigate-finish', () => {
+    optUi.clear();
     rt.navPending = false;
     rt.pendNav = null;
     rt.navW = null;
@@ -509,6 +542,10 @@ export function installWatchTurbo(ctx) {
 
   function updateConfig() {
     if (!config.enabled || !config.warpWatchPrefetch) clearWatchCaches();
+    if (!config.enabled || !config.predictiveWatchUi) {
+      predNext?.clearAll?.();
+      optUi?.clear?.();
+    }
     if (!config.enabled || !config.warpBrowsePrefetch) clearBrowseCaches();
   }
 

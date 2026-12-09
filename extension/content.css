@@ -308,6 +308,29 @@ html[data-ytho-noblur="1"] .contribYtLightShapeStaticWashLight {
 html[data-ytho-noblur="1"] .contribYtLightShapeDynamicWashLight {
   filter: none !important;
 }
+
+/* 8. Optimistic Watch UI Pending State (predictiveWatchUi) */
+html[data-ytho-opt-pending="1"] ytd-watch-metadata #title h1 > yt-formatted-string,
+html[data-ytho-opt-pending="1"][data-ytho-opt-ch="1"] ytd-watch-metadata ytd-video-owner-renderer #channel-name #text-container > #text {
+  display: none !important;
+}
+#ytho-opt-title,
+#ytho-opt-channel {
+  display: none;
+  font: inherit;
+  color: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+}
+html[data-ytho-opt-pending="1"] #ytho-opt-title,
+html[data-ytho-opt-pending="1"][data-ytho-opt-ch="1"] #ytho-opt-channel {
+  display: inline !important;
+}
+html[data-ytho-opt-pending="1"] #secondary #items,
+html[data-ytho-opt-pending="1"] ytd-watch-metadata #description-inline-expander {
+  opacity: 0.45 !important;
+  transition: none !important;
+}
 html[data-ytho-noblur="1"] .player-container-background-image {
   display: none !important;
 }

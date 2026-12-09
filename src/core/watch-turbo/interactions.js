@@ -89,6 +89,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     const p = win.location?.pathname || '';
     if (p === '/watch' || p.startsWith('/live/')) {
       boost.markNavPlaying?.(true);
+      rt.onPredictiveVideoPlaying?.();
     } else if (p.startsWith('/shorts/')) {
       if (target.closest?.('#movie_player')) return;
       boost.markNavPlaying?.();
@@ -186,6 +187,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       const sbVid = target?.videoId || rt.navVid(anchor.href);
       lastPointerDownVid = target?.videoId || sbVid || null;
       if (target) {
+        rt.onPredictivePointerDown?.(anchor, target);
         beginMediaNav(anchor.href, target.videoId, { withBoost: true });
         rt.navW = { target, ts: Date.now(), confirmed: false };
         if (config.warpWatchPrefetch) {
@@ -327,6 +329,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         if (anchor && anchor.href) {
           const watchTarget = extractWatchTargetFromAnchor(anchor, win.location?.origin);
           if (watchTarget && config.warpWatchPrefetch) {
+            rt.onPredictivePointerDown?.(anchor, watchTarget);
             beginMediaNav(anchor.href, watchTarget.videoId);
             rt.navW = { target: watchTarget, ts: Date.now(), confirmed: true };
             ctx.onWatchTargetHint?.(watchTarget.videoId);

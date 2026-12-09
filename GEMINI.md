@@ -15,7 +15,7 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
 - `src/core/` (bundled into `dist/*/core.js` via `CORE_FILES` topological IIFE in `scripts/build.mjs`; no `export { }` blocks or circular imports):
   - `dom-helpers.js` + `dom-helpers/` (`primitives`, `url`, `events`, `player`).
   - `ytcfg-patcher.js` + `ytcfg-patcher/` (`serialized`, `flags`).
-  - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `auth-context`, `idle-scheduler`, `stream-scanner`, `history-cache`, `split-watch`, `shorts-turbo`, `browse-prefetch`, `prefetch`, `autoplay-prefetch`, `browse-search-handler`, `fetch-handlers`, `interactions`).
+  - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `auth-context`, `idle-scheduler`, `stream-scanner`, `history-cache`, `split-watch`, `shorts-turbo`, `browse-prefetch`, `prefetch`, `autoplay-prefetch`, `predictive-next`, `optimistic-ui`, `browse-search-handler`, `fetch-handlers`, `interactions`).
   - `player-shield.js` + `player-shield/` (`constants`, `payload`, `iframe-guard`, `dom-recovery`, `stall-watchdog`, `request-hooks`).
   - `page-load-accelerator.js` + `page-load-accelerator/` (`menu-heights`, `cold-preload`, `warmups`, `font-defer`).
   - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`).

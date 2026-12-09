@@ -38,6 +38,7 @@ const WATCH_TURBO_KEYS = new Set([
   'enabled',
   'warpWatchPrefetch',
   'warpBrowsePrefetch',
+  'predictiveWatchUi',
 ]);
 const TIMER_KEYS = new Set([
   'enabled',

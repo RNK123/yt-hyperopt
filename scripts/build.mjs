@@ -51,6 +51,8 @@ const CORE_FILES = [
   'src/core/watch-turbo/browse-prefetch.js',
   'src/core/watch-turbo/prefetch.js',
   'src/core/watch-turbo/autoplay-prefetch.js',
+  'src/core/watch-turbo/predictive-next.js',
+  'src/core/watch-turbo/optimistic-ui.js',
   'src/core/watch-turbo/browse-search-handler.js',
   'src/core/watch-turbo/fetch-handlers.js',
   'src/core/watch-turbo/interactions.js',

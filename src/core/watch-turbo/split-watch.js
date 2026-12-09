@@ -16,11 +16,16 @@ function isFirefoxEnv(win) {
   return /Firefox\//i.test(String(win?.navigator?.userAgent || ''));
 }
 
-export function shouldUseSplitWatch(win, rt) {
-  if (!rt || (!rt.bufferedGw && !isFirefoxEnv(win))) return false;
+export function canUseSplitWatch(win, rt) {
+  if (!rt) return false;
   const RS = win?.ReadableStream || globalThis.ReadableStream;
   if (typeof RS !== 'function' || !isFn(win?.Response)) return false;
   return Boolean(rt.enc?.());
+}
+
+export function shouldUseSplitWatch(win, rt) {
+  if (!rt || (!rt.bufferedGw && !isFirefoxEnv(win))) return false;
+  return canUseSplitWatch(win, rt);
 }
 
 function splitWatchIsJsonObjectText(txt) {
@@ -445,7 +450,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       () => entry.claimed
     );
 
-  const nextPromise = fetchNext(nextPriority);
+  const nextPromise = opts.preloadedNextPromise || rt.claimSpecNext?.(target) || fetchNext(nextPriority);
 
   splitState.playerPromise = playerPromise;
   splitState.nextPromise = nextPromise;
@@ -583,11 +588,13 @@ export function synthesizeColdSplitWatch(
   baseFetch,
   thisArg,
   args,
-  isSpeculative = false
+  isSpeculative = false,
+  preloadedNextPromise = null
 ) {
   const { win, config, stats } = ctx;
+  const splitAllowed = preloadedNextPromise ? canUseSplitWatch(win, rt) : shouldUseSplitWatch(win, rt);
   if (
-    !shouldUseSplitWatch(win, rt) ||
+    !splitAllowed ||
     !parsed ||
     !parsed.context ||
     !parsed.playerRequest?.videoId ||
@@ -640,7 +647,7 @@ export function synthesizeColdSplitWatch(
   };
 
   const playerPromise = rt.nf(playerUrl, playerOpts);
-  const nextPromise = fetchNext(nextPriority);
+  const nextPromise = preloadedNextPromise || fetchNext(nextPriority);
 
   return playerPromise
     .then(async (pRes) => {

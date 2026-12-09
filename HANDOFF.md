@@ -1,23 +1,21 @@
 # HANDOFF — yt-hyperopt
 
 ## Done
-- **Zero-compromise sub-100ms Watch UI render optimization**:
-  - Added `src/core/polymer-optimizer/watch-ui.js` (supporting both PolySi/Resin `mountComponent`/`createElement` and legacy Polymer `_registered`):
-    - Disabled YouTube's `watch-next-appears` ViewTransition (`ytd-page-manager.shouldRunWatchNextLoadedTransition`) on Watch → Watch navigations (-55 to -80 ms GPU snapshot/compositor stall).
-    - Bypassed `ytd-page-manager.updatePageData` priority-2 scheduler freeze on `/watch` via cancelable microtask in `src/core/watch-turbo/idle-scheduler.js` (preserves `yt-page-data-fetched` → `yt-page-data-updated` order, `cancelJob`/`cancelAllJobs`, and native `setPriorityThreshold`) + immediate `clearPriorityThreshold()` on real `/watch` `video.playing`.
-    - Deferred hidden `ytd-watch-flexy` `stampDom` slots (`engagementPanels`, `inlineEngagementPanels`, hidden `info`/`meta`/`fixedSideMenu`, invisible `playerData.microformat`) and hidden `ytd-structured-description-content-renderer` (`stampedItems`/`videoSummary`/`merchShelf`/`ticketShelf`) to `renderPriority = 0` (post-paint `requestIdleCallback`), with synchronous guards for `EXPANDED` panels, visible legacy containers, sub-path updates, `yt-action` panel opens, and `onHiddenChanged` description expand.
-    - Aligned `#secondary` Pass 1 `initialCount` & `web_watch_next_secondary_results_initial_items_count` to `8` (fills viewport on Frame 1 while keeping `maxInitialSidebarItems = 12` via native `tryRenderChunk_`, eliminating Chromium's 2-card multi-rAF trickle).
-  - Live A/B (`bench-run`, 7× Watch → Watch + Cold Search → Watch):
-    - **Chromium UA**: warm `fetched → h1+newSide` `108/177 ms → 51 ms` (**-71%**), full `rAF` paint `212 ms → 82 ms` (p90 `243 → 90 ms`, **2.59× faster**); cold Search → Watch paint `648 ms → 191 ms` (**3.39× faster**).
-    - **Firefox UA (split-watch)**: warm `fetched → h1+newSide` `99 ms → 54 ms` (**-45%**), full `rAF` paint `137 ms → 88 ms` (p90 `172 → 94 ms`, **1.56× faster**); cold Search → Watch paint `443 ms → 176 ms` (**2.52× faster**).
-    - Proven irreducible server floor: Google `/youtubei/v1/next` TTFB (~700 ms logged-out even with 225B `$fields`, ~1.1–1.7 s logged-in) dominates wall-clock click → UI time.
-- **Earlier milestones (`1aec578`..`f76ff67`)**: Phase 1–3 perf sweeps, split-watch `/next` priority fix, O(1) comments continuation prefetch, watch hero preload, Shorts >100% zoom fullscreen button & left dblclick fullscreen.
+- **Zero-compromise sub-100ms Watch UI render (`57115ef`)**:
+  - `src/core/polymer-optimizer/watch-ui.js` + `idle-scheduler.js` + `flags.js`: skipped `watch-next-appears` ViewTransition, unblocked `/watch` `updatePageData` priority-2 freeze via cancelable microtask + post-`playing` `clearPriorityThreshold()`, deferred hidden `ytd-watch-flexy` & `ytd-structured-description-content-renderer` `stampDom` slots to `renderPriority=0` (with sync guards on expand/panel open), aligned `#secondary` pass-1 `initialCount=8`.
+  - Live A/B (`bench-run`): warm `fetched → rAF paint` dropped `212 → 82 ms` (Chromium UA, p90 `90 ms`) and `137 → 88 ms` (Firefox UA, p90 `94 ms`).
+- **Predictive Watch UI (3 toggleable options under `predictiveWatchUi: true` in Advanced → Vitesse & Navigation)**:
+  - **Option 1 (`src/core/watch-turbo/predictive-next.js`)**: stabilized mouse hover (`135 ms` dwell, `250 ms` scroll/nav/update cooldown, max 1 in-flight, `priority: 'low'`) prefetches `/youtubei/v1/next` ONLY (never `/player`, zero watch-history impact) into a bounded `Uint8Array` cache (`max 5` entries, `3 MiB` hard byte cap, `90 s` TTL); promotes both Firefox `split-watch` and Chromium `get_watch` to 0 ms `/next` hits on click.
+  - **Option 2 (`src/core/watch-turbo/predictive-next.js`)**: sequential 1-by-1 Top-2 sidebar `/next`-only prefetch after `video.playing` + `yt-page-data-updated` + `450 ms` settle delay, respecting `saveData`/hidden/seek/nav cancellation.
+  - **Option 3 (`src/core/watch-turbo/optimistic-ui.js` + `extension/content.css`)**: instant `< 16 ms` optimistic title/channel preview from clicked card DOM via non-invasive `#ytho-opt-title`/`#ytho-opt-channel` spans + subtle pending dim (`data-ytho-opt-pending="1"`), cleaned up on `yt-page-data-updated`/`yt-navigate-finish`/4.5 s failsafe without mutating Polymer nodes.
+  - Live A/B (`bench-run`, total from click): optimistic title in **`+12–18 ms`**, full real Watch UI + new sidebar painted in **`~214–245 ms`** on Top-2 / hover hits (vs `645–719 ms` logged-out / `1.5–2.5 s` logged-in; `0` `/player` prefetches, `0` page errors).
+- **Earlier milestones (`1aec578`..`f76ff67`)**: Phase 1–3 perf sweeps, split-watch `/next` priority fix, O(1) comments continuation prefetch, Shorts >100% zoom fullscreen button & left dblclick fullscreen.
 
 ## Current state
-- **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings (114 JS/MJS, 4 JSON).
-- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **288.6 KB**; `dist/yt-hyperopt-firefox.xpi` **126.5 KB**; `dist/yt-hyperopt-chromium.zip` **126.4 KB**.
-- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **353/353 passing**, 0 failed.
+- **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings (116 JS/MJS, 4 JSON).
+- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **301.7 KB**; `dist/yt-hyperopt-firefox.xpi` **130.4 KB**; `dist/yt-hyperopt-chromium.zip` **130.3 KB**.
+- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **356/356 passing**, 0 failed.
 - **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: **PASSED** (0 SW/popup/telemetry errors).
 
 ## Next
-- Reinstall/reload updated `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) in browser and verify live Watch → Watch responsiveness & telemetry via `node scripts/read-telemetry.mjs`.
+- Reinstall/reload `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) in browser and verify live Watch → Watch switching and telemetry (`node scripts/read-telemetry.mjs`).
