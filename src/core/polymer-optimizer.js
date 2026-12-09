@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, isFn, isMediaPath, isObj, isStr, onSharedEvent, PLAYER_EXCLUDE_SELECTOR } from './dom-helpers.js';
+import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
 
 const RIPPLE_METHODS = [
   'uiDownAction',
@@ -35,7 +35,7 @@ const SHORTS_SNAP_EPSILON_PX = 4;
 export function installPolymerOptimizer(ctx) {
   const { win, doc, config, stats } = ctx;
 
-  if (!win.customElements || typeof win.customElements.define !== 'function') {
+  if (!win.customElements || !isFn(win.customElements.define)) {
     return {};
   }
 
@@ -80,7 +80,7 @@ export function installPolymerOptimizer(ctx) {
           return 2;
         }
         const cls = el.className;
-        if (typeof cls === 'string' && cls.length > 0) {
+        if (isStr(cls) && cls.length > 0) {
           if (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video')) {
             const cl = el.classList;
             if (cl) {
@@ -108,11 +108,11 @@ export function installPolymerOptimizer(ctx) {
       }
       return isSecondary ? 1 : 0;
     }
-    const excludeEl = typeof img.closest === 'function' ? img : hostEl;
-    if (typeof excludeEl.closest === 'function' && excludeEl.closest(PLAYER_EXCLUDE_SELECTOR)) {
+    const excludeEl = isFn(img.closest) ? img : hostEl;
+    if (isFn(excludeEl.closest) && excludeEl.closest(PLAYER_EXCLUDE_SELECTOR)) {
       return 2;
     }
-    if (typeof hostEl.closest === 'function' && hostEl.closest(THUMB_SECONDARY_SELECTOR)) {
+    if (isFn(hostEl.closest) && hostEl.closest(THUMB_SECONDARY_SELECTOR)) {
       return 1;
     }
     return 0;
@@ -208,9 +208,9 @@ export function installPolymerOptimizer(ctx) {
   }
 
   function wrapMethod(target, method, buildWrapper) {
-    if (!target || typeof target !== 'object') return;
+    if (!isObj(target)) return;
     const orig = target[method];
-    if (typeof orig !== 'function' || orig.__ytHyperOptWrapped) return;
+    if (!isFn(orig) || orig.__ytHyperOptWrapped) return;
     const wrapped = buildWrapper(orig);
     try {
       Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true });
@@ -228,11 +228,11 @@ export function installPolymerOptimizer(ctx) {
   function patchPolymerTarget(ctor, applyToTarget) {
     const proto = ctor?.prototype;
     if (!markPatched(proto)) return;
-    if (ctor.generatedFrom && typeof ctor.generatedFrom === 'object') {
+    if (isObj(ctor.generatedFrom)) {
       applyToTarget(ctor.generatedFrom);
     }
     applyToTarget(proto);
-    if (typeof proto._registered === 'function') {
+    if (isFn(proto._registered)) {
       wrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
         const res = origRegistered.apply(this, arguments);
         applyToTarget(proto);
@@ -268,7 +268,7 @@ export function installPolymerOptimizer(ctx) {
 
   function hasScrollableAncestor(node, boundary) {
     let el = node && node.nodeType === 3 ? node.parentElement : node;
-    if (el && typeof el.closest === 'function' && el.closest('#shorts-player, video, .player-wrapper')) {
+    if (el && isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper')) {
       return false;
     }
     while (el && el !== boundary) {
@@ -283,7 +283,7 @@ export function installPolymerOptimizer(ctx) {
   }
 
   function getShortsSlideEl(shortsEl, index) {
-    if (typeof shortsEl?.getActiveReelVideo === 'function') {
+    if (isFn(shortsEl?.getActiveReelVideo)) {
       const active = shortsEl.getActiveReelVideo(index);
       if (active) return active;
     }
@@ -292,8 +292,8 @@ export function installPolymerOptimizer(ctx) {
 
   function computeSnapTop(scroller, slideEl) {
     if (
-      typeof scroller?.getBoundingClientRect === 'function' &&
-      typeof slideEl?.getBoundingClientRect === 'function'
+      isFn(scroller?.getBoundingClientRect) &&
+      isFn(slideEl?.getBoundingClientRect)
     ) {
       const sr = scroller.getBoundingClientRect();
       const tr = slideEl.getBoundingClientRect();
@@ -312,14 +312,14 @@ export function installPolymerOptimizer(ctx) {
       if (onlyIfMisaligned && Math.abs(nextTop - (scroller.scrollTop || 0)) <= SHORTS_SNAP_EPSILON_PX) {
         return false;
       }
-      if (typeof scroller.scrollTo === 'function') {
+      if (isFn(scroller.scrollTo)) {
         scroller.scrollTo({ top: nextTop, behavior: 'instant' });
       } else {
         scroller.scrollTop = nextTop;
       }
       return true;
     }
-    if (!onlyIfMisaligned && typeof slideEl.scrollIntoView === 'function') {
+    if (!onlyIfMisaligned && isFn(slideEl.scrollIntoView)) {
       slideEl.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
       return true;
     }
@@ -327,7 +327,7 @@ export function installPolymerOptimizer(ctx) {
   }
 
   function findNearestShortsSlide(shortsEl, scroller) {
-    if (typeof scroller?.getBoundingClientRect !== 'function') return null;
+    if (!isFn(scroller?.getBoundingClientRect)) return null;
     const slides = shortsEl?.querySelectorAll?.('.reel-video-in-sequence-new');
     if (!slides || slides.length === 0) return null;
     const sr = scroller.getBoundingClientRect();
@@ -360,7 +360,7 @@ export function installPolymerOptimizer(ctx) {
       shortsEl?.shortsContainer ||
       shortsEl?.pageScrollElement ||
       shortsEl?.querySelector?.('#shorts-container');
-    if (!scroller || typeof scroller.addEventListener !== 'function' || boundShortsScrollers.has(scroller)) {
+    if (!scroller || !isFn(scroller.addEventListener) || boundShortsScrollers.has(scroller)) {
       return;
     }
     boundShortsScrollers.add(scroller);
@@ -379,7 +379,7 @@ export function installPolymerOptimizer(ctx) {
         if (dy === 0 || Math.abs(dx) > Math.abs(dy)) return;
 
         const rawTarget = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
-        if (rawTarget && typeof rawTarget.closest === 'function' && rawTarget.closest(SHORTS_WHEEL_EXCLUDE_SELECTOR)) {
+        if (rawTarget && isFn(rawTarget.closest) && rawTarget.closest(SHORTS_WHEEL_EXCLUDE_SELECTOR)) {
           return;
         }
         if (rawTarget && hasScrollableAncestor(rawTarget, scroller)) return;
@@ -417,8 +417,8 @@ export function installPolymerOptimizer(ctx) {
         const baseIndex = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
         const nextIndex = baseIndex + dir;
 
-        if (shortsEl.cowCarousel && typeof shortsEl.carouselScrollToIndex === 'function') {
-          if (typeof shortsEl.getShortAtIndex === 'function' && !shortsEl.getShortAtIndex(nextIndex)) {
+        if (shortsEl.cowCarousel && isFn(shortsEl.carouselScrollToIndex)) {
+          if (isFn(shortsEl.getShortAtIndex) && !shortsEl.getShortAtIndex(nextIndex)) {
             if (dir < 0) {
               ev.preventDefault?.();
               shortsEl.carouselScrollToIndex(baseIndex, 'instant');
@@ -509,7 +509,7 @@ export function installPolymerOptimizer(ctx) {
   let pendingCount = 6;
 
   const ce = win.customElements;
-  if (typeof ce.get === 'function') {
+  if (isFn(ce.get)) {
     const keys = Object.keys(pendingTags);
     for (let i = 0; i < keys.length; i++) {
       const tag = keys[i];
@@ -530,7 +530,7 @@ export function installPolymerOptimizer(ctx) {
   if (pendingCount > 0) {
     const rawDefine = ce.define;
     const nativeDefine =
-      typeof rawDefine.bind === 'function'
+      isFn(rawDefine.bind)
         ? rawDefine.bind(ce)
         : (n, c, o) => (o !== undefined ? rawDefine.call(ce, n, c, o) : rawDefine.call(ce, n, c));
     const hadOwnDefine = Object.prototype.hasOwnProperty.call(ce, 'define');

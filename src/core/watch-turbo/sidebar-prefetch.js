@@ -1,4 +1,4 @@
-import { addBoundedSet, clearTimer, extractCurrentVideoId, isChannelPath, isFn, isMediaPath, isObj, isStr, NATIVE_JSON_PARSE } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, isChannelPath, isFn, isMediaPath, isObj, isStr } from '../dom-helpers.js';
 import { findMatchingWatchKey, getFreshCache } from './body-utils.js';
 import { extractShortsTargetFromAnchor, extractWatchTargetFromAnchor } from './extractors.js';
 
@@ -104,7 +104,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
 
   function hasHomeLogoAnchor() {
     const el = doc?.querySelector?.('a#logo[href="/"], ytd-topbar-logo-renderer a[href="/"]');
-    return Boolean(el && (el.tagName === 'A' || typeof el.href === 'string'));
+    return Boolean(el && (el.tagName === 'A' || isStr(el.href)));
   }
 
   function scheduleHomePrewarm(delayMs) {
@@ -186,7 +186,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
       const card = cards[i];
       if (!card || card.hidden) continue;
       if (skipHiddenHost && card.closest?.(skipHiddenHost)) continue;
-      if (vh > 0 && typeof card.getBoundingClientRect === 'function') {
+      if (vh > 0 && isFn(card.getBoundingClientRect)) {
         const r = card.getBoundingClientRect();
         if (!r || r.width <= 0 || r.height <= 0) continue;
         const inView = r.bottom > -100 && r.top < vh + 350;
@@ -207,7 +207,7 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
   }
 
   function collectVisibleWatchTargets(limit = WATCH_MAX_PREFETCH, skipAttempted = false) {
-    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    if (!doc || !isFn(doc.querySelectorAll)) return [];
     const origin = win.location?.origin || 'https://www.youtube.com';
     const curVid = isWatchRoute() ? extractCurrentVideoId(win.location?.href) : null;
     const out = [];
@@ -461,11 +461,11 @@ export function createWatchSidebarPrefetch(ctx, rt, pf) {
       return false;
     }
     const mp = doc?.getElementById?.('movie_player');
-    if (!mp || typeof mp.preloadVideoByPlayerVars !== 'function' || mp.classList?.contains?.('ad-showing')) {
+    if (!mp || !isFn(mp.preloadVideoByPlayerVars) || mp.classList?.contains?.('ad-showing')) {
       return false;
     }
     let pr = null;
-    if (typeof recOrPr === 'string') {
+    if (isStr(recOrPr)) {
       if (recOrPr.length > MAX_PRELOAD_PARSE_BYTES) return false;
       try {
         pr = NATIVE_JSON_PARSE(recOrPr);

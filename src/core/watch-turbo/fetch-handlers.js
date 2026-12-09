@@ -32,11 +32,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
   const { win, config, stats } = ctx;
 
   function extractTargetFromGetWatchBody(parsed) {
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!isObj(parsed)) return null;
     rt.capCtx(parsed);
     rt.capPoToken?.(parsed.playerRequest?.serviceIntegrityDimensions);
     const vid = parsed.playerRequest?.videoId || parsed.watchNextRequest?.videoId;
-    if (typeof vid !== 'string' || !vid) return null;
+    if (!isStr(vid) || !vid) return null;
     return {
       videoId: vid,
       playlistId: parsed.playerRequest?.playlistId || parsed.watchNextRequest?.playlistId || null,
@@ -49,14 +49,14 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
   }
 
   function extractBrowseIdFromBody(parsed) {
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!isObj(parsed)) return null;
     rt.capCtx(parsed);
     if (parsed.continuation) return null;
     return getBrowseCacheKey(parsed.browseId, parsed.params);
   }
 
   function resolveGetWatchTarget(input, init) {
-    if (init && typeof init.body === 'string') {
+    if (init && isStr(init.body)) {
       const target = extractTargetFromGetWatchBody(parseInitJsonBody(init));
       return target && !com.isLcFor(target.videoId) ? target : null;
     }
@@ -83,7 +83,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
         com.prefetch(rec.commentsToken, { priority: 'low' });
       }
     }
-    if (rec.chunk1Bytes && rec.chunk2Bytes && typeof win.ReadableStream === 'function' && typeof win.Response === 'function') {
+    if (rec.chunk1Bytes && rec.chunk2Bytes && isFn(win.ReadableStream) && isFn(win.Response)) {
       const stream = new win.ReadableStream({
         start(controller) {
           controller.enqueue(rec.chunk1Bytes);
@@ -122,7 +122,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       return baseFetch.apply(thisArg, args);
     }
     const RS = win.ReadableStream || globalThis.ReadableStream;
-    if (typeof RS !== 'function' || typeof win.Response !== 'function') {
+    if (typeof RS !== 'function' || !isFn(win.Response)) {
       cancelStreamState(st);
       return baseFetch.apply(thisArg, args);
     }
@@ -141,7 +141,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     }
     let onAbort = null;
     const detachAbort = () => {
-      if (onAbort && reqSignal && typeof reqSignal.removeEventListener === 'function') {
+      if (onAbort && reqSignal && isFn(reqSignal.removeEventListener)) {
         reqSignal.removeEventListener('abort', onAbort);
       }
       onAbort = null;
@@ -160,7 +160,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
             ctrl.error(st.error || new Error('Prefetch stream failed'));
           } else {
             st.controller = ctrl;
-            if (reqSignal && typeof reqSignal.addEventListener === 'function') {
+            if (reqSignal && isFn(reqSignal.addEventListener)) {
               onAbort = () => {
                 onAbort = null;
                 const activeCtrl = st.controller;
@@ -203,7 +203,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
 
   function fetchAndTapGetWatch(baseFetch, thisArg, args, targetVideoId, reqSignal) {
     const promise = baseFetch.apply(thisArg, args);
-    if (!ctx.onPreconnectOrigin || reqSignal?.aborted || !promise || typeof promise.then !== 'function') {
+    if (!ctx.onPreconnectOrigin || reqSignal?.aborted || !promise || !isFn(promise.then)) {
       return promise;
     }
     return promise.then((res) => {
@@ -323,7 +323,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
   }
 
   function resolveBrowseId(input, init) {
-    if (init && typeof init.body === 'string') {
+    if (init && isStr(init.body)) {
       const parsed = parseInitJsonBody(init);
       return parsed ? extractBrowseIdFromBody(parsed) : null;
     }
@@ -405,7 +405,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     const parsed = parseInitJsonBody(init);
-    if (!parsed || typeof parsed.query !== 'string' || parsed.continuation || parsed.params) {
+    if (!parsed || !isStr(parsed.query) || parsed.continuation || parsed.params) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     const q = parsed.query.trim();
@@ -483,7 +483,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     if (!config.warpBrowsePrefetch) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
-    if (init && typeof init.body === 'string') {
+    if (init && isStr(init.body)) {
       const parsed = parseInitJsonBody(init);
       const browseId = parsed ? extractBrowseIdFromBody(parsed) : null;
       return serveOrLookupBrowse(browseId, input, init, baseFetch, thisArg, args);
@@ -537,13 +537,13 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
   }
 
   function processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args) {
-    if (parsed && typeof parsed === 'object') {
+    if (isObj(parsed)) {
       rt.capCtx(parsed);
       rt.cap.apiUrl = urlStr;
     }
 
     const reqSignal = getRequestSignal(args[0], args[1]);
-    if (parsed && typeof parsed.videoId === 'string' && parsed.videoId && !parsed.continuation) {
+    if (parsed && isStr(parsed.videoId) && parsed.videoId && !parsed.continuation) {
       hist.invFeed();
       const isLinkedComment = com.isLcFor(parsed.videoId);
       const canUseCache = config.warpWatchPrefetch && !isLinkedComment;
@@ -579,8 +579,8 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
           config.trimWatchPayload &&
           res &&
           res.status === 200 &&
-          typeof res.text === 'function' &&
-          typeof win.Response === 'function' &&
+          isFn(res.text) &&
+          isFn(win.Response) &&
           isJsonResponse(res)
         ) {
           return res.text().then((rawText) => {
@@ -602,7 +602,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
           (needComments || config.warpImagePrewarm) &&
           res &&
           res.status === 200 &&
-          typeof res.clone === 'function'
+          isFn(res.clone)
         ) {
           res
             .clone()
@@ -622,7 +622,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
       });
     }
 
-    if (parsed && typeof parsed.continuation === 'string' && parsed.continuation && !parsed.videoId && config.warpCommentsPrefetch) {
+    if (parsed && isStr(parsed.continuation) && parsed.continuation && !parsed.videoId && config.warpCommentsPrefetch) {
       const token = parsed.continuation;
       com.trackTok(token);
       const cached = getFreshCache(rt.ctC, token);
@@ -651,7 +651,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
 
   function handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, args) {
     rt.cap.apiUrl = urlStr;
-    if (init && typeof init.body === 'string') {
+    if (init && isStr(init.body)) {
       return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
     }
 
@@ -683,11 +683,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
         !isRealNav &&
         !freshNav &&
         init === undefined &&
-        typeof input !== 'string' &&
+        !isStr(input) &&
         vid &&
         extractCurrentVideoId(win.location?.href) !== vid
       );
-    if (init && typeof init.body === 'string') {
+    if (init && isStr(init.body)) {
       const parsed = parseInitJsonBody(init);
       const target = extractTargetFromGetWatchBody(parsed);
       if (target && target.videoId && !com.isLcFor(target.videoId)) {
@@ -753,7 +753,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
     if (!ep) {
       return callFetch(baseFetch, thisArg, input, init, args);
     }
-    const isStrInput = typeof input === 'string';
+    const isStrInput = isStr(input);
 
     if (!ctx.useUnifiedFetch) {
       rt.capFetch(input, init);

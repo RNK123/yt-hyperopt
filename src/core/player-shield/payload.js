@@ -52,7 +52,7 @@ export function isInterruptionSnackbarText(text) {
 }
 
 export function hasSabrBackoff(root, maxDepth = 4, maxNodes = 40) {
-  if (!root || typeof root !== 'object') {
+  if (!isObj(root)) {
     return { found: false, hasBackoff: false };
   }
   const direct = readBackoffResult(root);
@@ -61,7 +61,7 @@ export function hasSabrBackoff(root, maxDepth = 4, maxNodes = 40) {
   let rootSnap = null;
   try {
     const s = root.snapshot;
-    if (s && typeof s === 'object') {
+    if (isObj(s)) {
       rootSnap = s;
       const snapDirect = readBackoffResult(s);
       if (snapDirect) return snapDirect;
@@ -76,7 +76,7 @@ export function hasSabrBackoff(root, maxDepth = 4, maxNodes = 40) {
 
   while (stack.length > 0 && visited < maxNodes) {
     const { obj, depth } = stack.pop();
-    if (!obj || typeof obj !== 'object' || depth > maxDepth || seen.has(obj)) continue;
+    if (!isObj(obj) || depth > maxDepth || seen.has(obj)) continue;
     seen.add(obj);
     visited += 1;
 
@@ -99,7 +99,7 @@ export function hasSabrBackoff(root, maxDepth = 4, maxNodes = 40) {
       } catch {
         continue;
       }
-      if (child && typeof child === 'object' && !seen.has(child) && stack.length < maxNodes) {
+      if (isObj(child) && !seen.has(child) && stack.length < maxNodes) {
         stack.push({ obj: child, depth: depth + 1 });
       }
     }
@@ -128,7 +128,7 @@ function cloneClientStrippingInstallData(client, overrideClientScreen, hasInstal
 }
 
 function isOwnAdPlaybackContext(adCtx) {
-  if (!adCtx || typeof adCtx !== 'object') return false;
+  if (!isObj(adCtx)) return false;
   const keys = Object.keys(adCtx);
   if (keys.length === 0) return true;
   for (let i = 0; i < keys.length; i++) {
@@ -149,7 +149,7 @@ function errorRunsContainUrl(runs, needle) {
       r?.navigationEndpoint?.urlEndpoint?.url ||
       r?.onTap?.innertubeCommand?.urlEndpoint?.url ||
       r?.onTap?.innertubeCommand?.commandMetadata?.webCommandMetadata?.url;
-    if (typeof url === 'string' && url.includes(needle)) return true;
+    if (isStr(url) && url.includes(needle)) return true;
   }
   return false;
 }
@@ -167,7 +167,7 @@ function applyLact(pb, nowStr) {
   return {
     ...pb,
     contentPlaybackContext:
-      cpc && typeof cpc === 'object'
+      isObj(cpc)
         ? { ...cpc, lactMilliseconds: nowStr }
         : { lactMilliseconds: nowStr },
   };
@@ -197,9 +197,9 @@ function updatePlaybackContext(pb, nowStr, setParams, setAdPlayback) {
 }
 
 export function patchPlaybackPayload(payload, mode = 'param_first', options = {}) {
-  if (!payload || typeof payload !== 'object') return makeNoChange(payload, null, mode);
+  if (!isObj(payload)) return makeNoChange(payload, null, mode);
   const client = payload.context?.client;
-  if (!client || typeof client !== 'object') return makeNoChange(payload, null, mode);
+  if (!isObj(client)) return makeNoChange(payload, null, mode);
   if (
     payload.createCommentParams !== undefined ||
     payload.settingItemIds !== undefined ||
@@ -209,11 +209,11 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
   }
 
   const graftUrl = client.mainAppWebInfo?.graftUrl;
-  if (client.clientScreen === 'SHORTS' || (typeof graftUrl === 'string' && graftUrl.includes('/shorts/'))) {
+  if (client.clientScreen === 'SHORTS' || (isStr(graftUrl) && graftUrl.includes('/shorts/'))) {
     return makeNoChange(payload, null, mode);
   }
 
-  const hasTopPb = Boolean(payload.playbackContext && typeof payload.playbackContext === 'object');
+  const hasTopPb = Boolean(isObj(payload.playbackContext));
   const hasPrPb = Boolean(
     payload.playerRequest &&
       typeof payload.playerRequest === 'object' &&
@@ -250,11 +250,11 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
 
   const existingParams = payload.params ?? payload.playerRequest?.params ?? sourcePb.params;
   const hasSkipPrefix =
-    typeof existingParams === 'string' && existingParams.startsWith(SHIELD_SKIP_PARAM_PREFIX);
+    isStr(existingParams) && existingParams.startsWith(SHIELD_SKIP_PARAM_PREFIX);
   const clientScreen = client.clientScreen;
   const clientName = client.clientName;
   const hasPlaylist = Boolean(payload.playlistId || payload.playerRequest?.playlistId);
-  const hasUboUaTag = typeof client.userAgent === 'string' && SHIELD_UBO_UA_TAG_RE.test(client.userAgent);
+  const hasUboUaTag = isStr(client.userAgent) && SHIELD_UBO_UA_TAG_RE.test(client.userAgent);
   const forceRacy = Boolean(options.racyCheckOk);
   const hasLact = Boolean(sourcePb.contentPlaybackContext?.lactMilliseconds);
   const hasInstallData = Boolean(client.configInfo && 'appInstallData' in client.configInfo);
@@ -363,20 +363,20 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
 }
 
 function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
-  if (!pr || typeof pr !== 'object') {
+  if (!isObj(pr)) {
     return { unplayable: false, preserve: false, cleaned: false, videoId: null };
   }
 
   const ps = pr.playabilityStatus;
-  const videoId = typeof pr.videoDetails?.videoId === 'string' ? pr.videoDetails.videoId : null;
+  const videoId = isStr(pr.videoDetails?.videoId) ? pr.videoDetails.videoId : null;
 
-  if (ps && typeof ps === 'object') {
+  if (isObj(ps)) {
     const status = ps.status;
     if (SHIELD_PRESERVE_STATUSES.has(status)) {
       return { unplayable: false, preserve: true, cleaned: false, videoId };
     }
     const errScreen = ps.errorScreen;
-    if (errScreen && typeof errScreen === 'object') {
+    if (isObj(errScreen)) {
       if (errScreen.playerCaptchaViewModel) {
         return { unplayable: false, preserve: true, cleaned: false, videoId };
       }
@@ -445,7 +445,7 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
       let removed = false;
       for (let i = 0; i < pr.messages.length; i++) {
         const msg = pr.messages[i];
-        if (msg && typeof msg === 'object' && 'youThereRenderer' in msg) {
+        if (isObj(msg) && 'youThereRenderer' in msg) {
           removed = true;
           continue;
         }
@@ -488,7 +488,7 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
 }
 
 export function cleanPlayerResponseObject(obj, mode = 'param_first', isWatchPage = false) {
-  if (!obj || typeof obj !== 'object') {
+  if (!isObj(obj)) {
     return { unplayable: false, preserve: false, cleaned: false, videoId: null };
   }
 
@@ -496,7 +496,7 @@ export function cleanPlayerResponseObject(obj, mode = 'param_first', isWatchPage
     let agg = { unplayable: false, preserve: false, cleaned: false, videoId: null };
     for (let i = 0; i < obj.length; i++) {
       const item = obj[i];
-      const pr = item && typeof item === 'object' && item.playerResponse ? item.playerResponse : null;
+      const pr = isObj(item) && item.playerResponse ? item.playerResponse : null;
       if (!pr) continue;
       const r = cleanSinglePlayerResponse(pr, mode, isWatchPage);
       if (r.cleaned) agg.cleaned = true;
@@ -507,7 +507,7 @@ export function cleanPlayerResponseObject(obj, mode = 'param_first', isWatchPage
     return agg;
   }
 
-  if (obj.playerResponse && typeof obj.playerResponse === 'object') {
+  if (isObj(obj.playerResponse)) {
     return cleanSinglePlayerResponse(obj.playerResponse, mode, isWatchPage);
   }
   if (obj.playabilityStatus !== undefined || obj.playerConfig !== undefined) {

@@ -40,7 +40,7 @@ export function createCommentsAndScanner(ctx, rt) {
   }
 
   function prewarmImages(bodyText) {
-    if (!config.enabled || !config.warpImagePrewarm || typeof win.Image !== 'function') return;
+    if (!config.enabled || !config.warpImagePrewarm || !isFn(win.Image)) return;
     const urls = extractPrewarmImageUrls(bodyText, 6);
     if (rt.pwU.size > 64) rt.pwU.clear();
     for (let i = 0; i < urls.length; i++) {
@@ -104,10 +104,10 @@ export function createCommentsAndScanner(ctx, rt) {
 
   function isCurrentLocationLinkedComment() {
     const href = win.location?.href;
-    if (typeof href === 'string' && href) {
+    if (isStr(href) && href) {
       if (hasLinkedCommentParam(win, href)) return true;
       const search = win.location?.search;
-      if (typeof search === 'string' && hasLinkedCommentParam(win, search)) {
+      if (isStr(search) && hasLinkedCommentParam(win, search)) {
         try {
           const hrefSearch = new URL(href, win.location?.origin || 'https://www.youtube.com').search;
           if (!hrefSearch) return true;
@@ -231,8 +231,8 @@ export function createCommentsAndScanner(ctx, rt) {
   }
 
   function handleWatchPageData(resp, pageUrl = null, endpointVid = null) {
-    if (!config.enabled || !config.warpCommentsPrefetch || !resp || typeof resp !== 'object') return;
-    const hasPageUrl = typeof pageUrl === 'string' && pageUrl.length > 0;
+    if (!config.enabled || !config.warpCommentsPrefetch || !isObj(resp)) return;
+    const hasPageUrl = isStr(pageUrl) && pageUrl.length > 0;
     if (hasPageUrl) {
       try {
         if (new URL(pageUrl, win.location?.origin || 'https://www.youtube.com').pathname !== '/watch') {
@@ -247,7 +247,7 @@ export function createCommentsAndScanner(ctx, rt) {
     const effectiveUrl = hasPageUrl ? pageUrl : win.location?.href;
     const curLocVid = extractCurrentVideoId(win.location?.href);
     const vid =
-      (typeof endpointVid === 'string' && endpointVid) ||
+      (isStr(endpointVid) && endpointVid) ||
       rt.navVid(effectiveUrl) ||
       curLocVid;
     if (hasLinkedCommentParam(win, effectiveUrl)) return;
@@ -297,7 +297,7 @@ export function createCommentsAndScanner(ctx, rt) {
       }
     }
     const shouldScanComments =
-      typeof wantComments === 'function' ? wantComments : () => Boolean(wantComments);
+      isFn(wantComments) ? wantComments : () => Boolean(wantComments);
     const gvOrigins = new Set();
     let commentsToken = null;
     let gvTail = '';
@@ -387,7 +387,7 @@ export function createCommentsAndScanner(ctx, rt) {
   }
 
   function tapGetWatchClone(res, targetVideoId = null) {
-    if (!res || typeof res.clone !== 'function') return;
+    if (!res || !isFn(res.clone)) return;
     const startWatchGen = rt.wGen;
     const startComGen = rt.cGen;
     const startupLoading = Boolean(rt.isVideoLoading?.());
@@ -397,7 +397,7 @@ export function createCommentsAndScanner(ctx, rt) {
     if (!ctx.onPreconnectOrigin && !wantComments) return;
     if (
       res.body &&
-      typeof res.body.getReader === 'function' &&
+      isFn(res.body.getReader) &&
       typeof (win.TextDecoder || globalThis.TextDecoder) !== 'function'
     ) {
       return;
@@ -408,7 +408,7 @@ export function createCommentsAndScanner(ctx, rt) {
     } catch {
       return;
     }
-    if (cloned?.body && typeof cloned.body.getReader === 'function') {
+    if (cloned?.body && isFn(cloned.body.getReader)) {
       const reader = cloned.body.getReader();
       const maxScan = startupLoading ? STARTUP_CLONE_SCAN_BYTES : MAX_GET_WATCH_SCAN_BYTES;
       const scanner = createGetWatchScanner(

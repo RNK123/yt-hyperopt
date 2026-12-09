@@ -11,7 +11,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   let shortsSwipeNavs = 0;
 
   function sampleDomCount() {
-    if (doc && typeof doc.getElementsByTagName === 'function') {
+    if (doc && isFn(doc.getElementsByTagName)) {
       cachedDomCount = doc.getElementsByTagName('*').length;
       cachedDomAt = Date.now();
     }
@@ -61,8 +61,8 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (doc.querySelector('ytd-miniplayer[active]')) return true;
     if (url.searchParams.get('list')?.startsWith('TLPQ')) return true;
     const search = win.location?.search;
-    if (typeof search === 'string' && search.includes('list=TLPQ')) return true;
-    if (typeof win.location?.href === 'string' && win.location.href.includes('list=TLPQ')) {
+    if (isStr(search) && search.includes('list=TLPQ')) return true;
+    if (isStr(win.location?.href) && win.location.href.includes('list=TLPQ')) {
       try {
         if (new URL(win.location.href).searchParams.get('list')?.startsWith('TLPQ')) return true;
       } catch {

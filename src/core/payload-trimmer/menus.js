@@ -1,4 +1,4 @@
-import { filterLazy, isObj, isStr, NATIVE_JSON_STRINGIFY } from '../dom-helpers.js';
+import { NATIVE_JSON_STRINGIFY, filterLazy, isObj, isStr } from '../dom-helpers.js';
 import { parseJsonSafe, stripServiceTrackingParams } from './feed-ads.js';
 
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
@@ -106,12 +106,12 @@ const GUIDE_MORE_YT_HOSTS = new Set([
 ]);
 
 function normalizeIconType(raw) {
-  if (typeof raw !== 'string' || !raw) return '';
+  if (!isStr(raw) || !raw) return '';
   return raw.endsWith('_CAIRO') ? raw.slice(0, -6) : raw;
 }
 
 function parseEndpointUrl(raw) {
-  if (typeof raw !== 'string' || !raw) return null;
+  if (!isStr(raw) || !raw) return null;
   try {
     return new URL(raw, BASE_YT_ORIGIN);
   } catch {
@@ -120,7 +120,7 @@ function parseEndpointUrl(raw) {
 }
 
 function matchHiddenAccountUrl(raw) {
-  if (typeof raw !== 'string' || !raw) return false;
+  if (!isStr(raw) || !raw) return false;
   if (raw.startsWith('https://studio.youtube.com')) {
     const ch = raw.charCodeAt(26);
     if (Number.isNaN(ch) || ch === 47 || ch === 63 || ch === 35) return true;
@@ -146,7 +146,7 @@ function matchHiddenAccountUrl(raw) {
 
 function getCommandBrowseId(cmd) {
   const id = cmd?.browseEndpoint?.browseId;
-  return typeof id === 'string' ? id : '';
+  return isStr(id) ? id : '';
 }
 
 function cmdMatchesUrl(cmd, pred) {
@@ -172,9 +172,9 @@ function isHiddenAccountMenuCommand(cmd) {
 }
 
 function isHiddenAccountMenuItem(item) {
-  if (!item || typeof item !== 'object') return false;
+  if (!isObj(item)) return false;
   const link = item.compactLinkRenderer;
-  if (link && typeof link === 'object') {
+  if (isObj(link)) {
     if (ACCOUNT_MENU_HIDDEN_ICONS.has(normalizeIconType(link.icon?.iconType))) {
       return true;
     }
@@ -183,7 +183,7 @@ function isHiddenAccountMenuItem(item) {
     return false;
   }
   const vm = item.listItemViewModel;
-  if (vm && typeof vm === 'object') {
+  if (isObj(vm)) {
     const icon = normalizeIconType(
       vm.leadingImage?.sources?.[0]?.clientResource?.imageName
     );
@@ -198,7 +198,7 @@ function estimateAccountMenuHeight(mpm) {
   if (!mpm || !Array.isArray(mpm.sections) || mpm.sections.length === 0) return null;
   let height = 0;
   const hdr = mpm.header?.activeAccountHeaderRenderer;
-  if (hdr && typeof hdr === 'object') {
+  if (isObj(hdr)) {
     height += 33; // 16px top/bottom padding + 1px bottom border
     if (hdr.accountName) height += 22;
     if (hdr.channelHandle) height += 22;
@@ -223,7 +223,7 @@ export function trimAccountMenuPayload(rawJsonText, config) {
     !config.enabled ||
     !config.cleanMenus ||
     !rawJsonText ||
-    typeof rawJsonText !== 'string' ||
+    !isStr(rawJsonText) ||
     !rawJsonText.includes('multiPageMenuRenderer')
   ) {
     return { text: rawJsonText, trimmedItems: 0, menuStyle: null, estimatedHeight: null };
@@ -287,11 +287,11 @@ export function trimAccountMenuPayload(rawJsonText, config) {
 
 function hasGuideFormattedTitle(sec) {
   const ft = sec?.formattedTitle;
-  if (!ft || typeof ft !== 'object') return false;
-  if (typeof ft.simpleText === 'string' && ft.simpleText.trim()) return true;
+  if (!isObj(ft)) return false;
+  if (isStr(ft.simpleText) && ft.simpleText.trim()) return true;
   return (
     Array.isArray(ft.runs) &&
-    ft.runs.some((r) => typeof r?.text === 'string' && r.text.trim())
+    ft.runs.some((r) => isStr(r?.text) && r.text.trim())
   );
 }
 
@@ -318,7 +318,7 @@ function isHiddenGuideSection(sec) {
   const entries = [];
   for (let i = 0; i < sec.items.length; i++) {
     const it = sec.items[i];
-    if (!it || typeof it !== 'object') continue;
+    if (!isObj(it)) continue;
     if (it.guideCollapsibleSectionEntryRenderer) return false;
     if (it.guideEntryRenderer) {
       entries.push(it.guideEntryRenderer);
@@ -361,7 +361,7 @@ function isHiddenGuideSection(sec) {
 }
 
 function isReportHistoryEntry(entry) {
-  if (!entry || typeof entry !== 'object') return false;
+  if (!isObj(entry)) return false;
   const nav = entry.navigationEndpoint;
   if (getCommandBrowseId(nav) === 'SPreport_history') return true;
   if (normalizeIconType(entry.icon?.iconType) === 'FLAG') return true;
@@ -374,7 +374,7 @@ export function trimGuidePayload(rawJsonText, config) {
     !config.enabled ||
     !config.cleanMenus ||
     !rawJsonText ||
-    typeof rawJsonText !== 'string' ||
+    !isStr(rawJsonText) ||
     !rawJsonText.includes('guideSectionRenderer')
   ) {
     return { text: rawJsonText, trimmedItems: 0 };

@@ -93,13 +93,13 @@ export function installMediaOptimizer(ctx) {
     if (codecWrappersInstalled || !config.enabled) {
       return;
     }
-    if (config.codecPolicy === 'auto' && !autoBlockAv1 && typeof win.navigator?.mediaCapabilities?.decodingInfo !== 'function') {
+    if (config.codecPolicy === 'auto' && !autoBlockAv1 && !isFn(win.navigator?.mediaCapabilities?.decodingInfo)) {
       return;
     }
     codecWrappersInstalled = true;
 
     const mc = win.navigator?.mediaCapabilities;
-    if (mc && typeof mc.decodingInfo === 'function') {
+    if (mc && isFn(mc.decodingInfo)) {
       const nativeDecodingInfo = mc.decodingInfo.bind(mc);
       if (config.codecPolicy === 'auto' && !autoBlockAv1) {
         try {
@@ -132,7 +132,7 @@ export function installMediaOptimizer(ctx) {
       };
     }
 
-    if (win.MediaSource && typeof win.MediaSource.isTypeSupported === 'function') {
+    if (win.MediaSource && isFn(win.MediaSource.isTypeSupported)) {
       const nativeIsTypeSupported = win.MediaSource.isTypeSupported;
       win.MediaSource.isTypeSupported = function hyperIsTypeSupported(mime) {
         if (!isCodecAllowed(mime)) return false;
@@ -143,7 +143,7 @@ export function installMediaOptimizer(ctx) {
     if (win.HTMLMediaElement && win.HTMLMediaElement.prototype) {
       const mediaProto = win.HTMLMediaElement.prototype;
       const nativeCanPlayType = mediaProto.canPlayType;
-      if (typeof nativeCanPlayType === 'function') {
+      if (isFn(nativeCanPlayType)) {
         mediaProto.canPlayType = function hyperCanPlayType(mime) {
           if (!isCodecAllowed(mime)) return '';
           return nativeCanPlayType.call(this, mime);
@@ -154,21 +154,21 @@ export function installMediaOptimizer(ctx) {
 
   ensureCodecWrappers();
 
-  if (win.URL && typeof win.URL.createObjectURL === 'function' && win.MediaSource) {
+  if (win.URL && isFn(win.URL.createObjectURL) && win.MediaSource) {
     const nativeCreateObjectURL = win.URL.createObjectURL;
     win.URL.createObjectURL = function hyperCreateObjectURL(obj) {
       const url = nativeCreateObjectURL.apply(this, arguments);
-      if (typeof url === 'string' && obj && obj instanceof win.MediaSource) {
+      if (isStr(url) && obj && obj instanceof win.MediaSource) {
         msBlobUrls.set(obj, url);
       }
       return url;
     };
   }
 
-  if (win.MediaSource && win.MediaSource.prototype && typeof win.WeakRef === 'function') {
+  if (win.MediaSource && win.MediaSource.prototype && isFn(win.WeakRef)) {
     const msProto = win.MediaSource.prototype;
     const nativeAddSourceBuffer = msProto.addSourceBuffer;
-    if (typeof nativeAddSourceBuffer === 'function') {
+    if (isFn(nativeAddSourceBuffer)) {
       msProto.addSourceBuffer = function hyperAddSourceBuffer(mime) {
         const sb = nativeAddSourceBuffer.apply(this, arguments);
         if (sb && config.enabled && config.trimMediaBuffer) {
@@ -270,7 +270,7 @@ export function installMediaOptimizer(ctx) {
   let lastPrewarmScanAt = 0;
 
   function prewarmActiveMediaOrigin() {
-    if (!config.enabled || typeof ctx.onPreconnectOrigin !== 'function') return;
+    if (!config.enabled || !isFn(ctx.onPreconnectOrigin)) return;
     const now = Date.now();
     if (now - lastPrewarmScanAt < 5000) return;
     lastPrewarmScanAt = now;
@@ -278,7 +278,7 @@ export function installMediaOptimizer(ctx) {
     if (!entries || entries.length === 0) return;
     for (let i = entries.length - 1; i >= 0; i--) {
       const name = entries[i]?.name;
-      if (typeof name !== 'string' || !name.includes('googlevideo.com') || !name.includes('/videoplayback')) {
+      if (!isStr(name) || !name.includes('googlevideo.com') || !name.includes('/videoplayback')) {
         continue;
       }
       const origin = extractOriginFast(name);
@@ -301,7 +301,7 @@ export function installMediaOptimizer(ctx) {
     if (Date.now() - lastPrewarmScanAt < 5000) return;
     const target = ev?.target;
     const cls = target?.className;
-    const clsStr = typeof cls === 'string' ? cls : typeof cls?.baseVal === 'string' ? cls.baseVal : null;
+    const clsStr = isStr(cls) ? cls : isStr(cls?.baseVal) ? cls.baseVal : null;
     if (clsStr !== null && !clsStr.includes('ytp-')) return;
     if (target?.closest?.(scrubBarSelector)) {
       prewarmActiveMediaOrigin();

@@ -1,13 +1,4 @@
-import {
-  SEEK_KEY_CODES,
-  SEEK_KEYS,
-  attachFullscreenListeners,
-  clearTimer,
-  isFn,
-  isStr,
-  onSharedEvent,
-  runWhenDomReady,
-} from '../dom-helpers.js';
+import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, isFn, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
 import {
   SEARCH_FORM_SELECTOR,
   STATIONARY_HOVER_GUARD_MS,
@@ -37,15 +28,15 @@ function isSeedlessShortsHref(href, origin) {
 }
 
 function closestAnchor(target) {
-  if (!target || typeof target.closest !== 'function') return null;
+  if (!target || !isFn(target.closest)) return null;
   const direct = target.closest('a[href]');
   if (direct) return direct;
   const preview = target.closest('ytd-video-preview');
-  if (preview && typeof preview.querySelector === 'function') {
+  if (preview && isFn(preview.querySelector)) {
     return preview.querySelector('a#media-container-link[href]') || preview.querySelector('a[href]');
   }
   const logoHost = target.closest('ytd-topbar-logo-renderer');
-  if (logoHost && typeof logoHost.querySelector === 'function') {
+  if (logoHost && isFn(logoHost.querySelector)) {
     return logoHost.querySelector('a#logo[href], a[href="/"]');
   }
   return null;
@@ -54,10 +45,10 @@ function closestAnchor(target) {
 function closestHoverAnchor(target) {
   const direct = closestAnchor(target);
   if (direct) return direct;
-  if (!target || typeof target.closest !== 'function') return null;
+  if (!target || !isFn(target.closest)) return null;
   if (target.closest(HOVER_ACTION_BLOCK_SELECTOR)) return null;
   const card = target.closest(HOVER_CARD_SELECTOR);
-  if (card && typeof card.querySelector === 'function') {
+  if (card && isFn(card.querySelector)) {
     return card.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
   }
   return null;
@@ -112,7 +103,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
     );
   }
 
-  if (doc && typeof doc.addEventListener === 'function') {
+  if (doc && isFn(doc.addEventListener)) {
     onSharedEvent(doc, 'seeking', () => {
       if (config.enabled) rt.seekBoost(1500);
     }, { passive: true, capture: true });
@@ -230,7 +221,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         (ev) => {
           if (!config.enabled) return;
           const t = ev.target;
-          if (!t || typeof t.matches !== 'function') return;
+          if (!t || !isFn(t.matches)) return;
           let isFocusVisible = false;
           try {
             isFocusVisible = t.matches(':focus-visible');
@@ -275,7 +266,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
           const form = ev.target?.closest?.(SEARCH_FORM_SELECTOR);
           if (!form) return;
           const inp = form.querySelector?.('input[name="search_query"]');
-          if (inp && typeof inp.value === 'string') pf.search(inp.value);
+          if (inp && isStr(inp.value)) pf.search(inp.value);
         },
         { passive: true, capture: true }
       );
@@ -284,7 +275,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         if (!config.enabled || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey || ev.isComposing) return;
         if (ev.key === 'Enter') {
           const t = ev.target;
-          if (t?.name === 'search_query' && typeof t.closest === 'function' && t.closest(SEARCH_FORM_SELECTOR)) {
+          if (t?.name === 'search_query' && isFn(t.closest) && t.closest(SEARCH_FORM_SELECTOR)) {
             pf.search(t.value);
             return;
           }
@@ -319,7 +310,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
           if (
             Number.isFinite(lastPointerX) &&
             Number.isFinite(lastPointerY) &&
-            typeof doc.elementFromPoint === 'function'
+            isFn(doc.elementFromPoint)
           ) {
             scrollSettleTimer = natives.setTimeout(() => {
               scrollSettleTimer = null;

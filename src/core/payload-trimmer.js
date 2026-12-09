@@ -1,4 +1,4 @@
-import { filterLazy, isFn, isObj, isStr, NATIVE_JSON_STRINGIFY } from './dom-helpers.js';
+import { NATIVE_JSON_STRINGIFY, filterLazy, isFn, isObj, isStr } from './dom-helpers.js';
 import {
   FEED_AD_SUBSTRING_RE,
   stripCinematicEffects,
@@ -30,7 +30,7 @@ function trimList(arr, budget) {
   let needsCopy = false;
   for (let i = 0; i < len; i++) {
     const item = arr[i];
-    if (!item || typeof item !== 'object') {
+    if (!isObj(item)) {
       needsCopy = true;
       break;
     }
@@ -56,7 +56,7 @@ function trimList(arr, budget) {
 
   for (let i = 0; i < len; i++) {
     const item = arr[i];
-    if (!item || typeof item !== 'object') continue;
+    if (!isObj(item)) continue;
     if (item.continuationItemRenderer !== undefined) {
       continuations.push(item);
       continue;
@@ -84,7 +84,7 @@ function findContinuationTokenInContents(contents) {
   for (let i = 0; i < contents.length; i++) {
     const token =
       contents[i]?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
-    if (typeof token === 'string' && token) return token;
+    if (isStr(token) && token) return token;
   }
   return null;
 }
@@ -180,7 +180,7 @@ export function trimWatchNextObject(data, config) {
       let nextResults = null;
       for (let i = 0; i < results.length; i++) {
         const item = results[i];
-        if (!item || typeof item !== 'object') {
+        if (!isObj(item)) {
           if (!nextResults) nextResults = results.slice(0, i);
           continue;
         }
@@ -218,14 +218,14 @@ export function trimWatchNextPayload(rawJsonText, config) {
     !config.enabled ||
     !config.trimWatchPayload ||
     !rawJsonText ||
-    typeof rawJsonText !== 'string' ||
+    !isStr(rawJsonText) ||
     !rawJsonText.includes('twoColumnWatchNextResults')
   ) {
     return { text: rawJsonText, trimmedItems: 0, commentsToken: null };
   }
 
   const data = parseJsonSafe(rawJsonText);
-  if (!data || typeof data !== 'object') {
+  if (!isObj(data)) {
     return { text: rawJsonText, trimmedItems: 0, commentsToken: null };
   }
 
@@ -243,7 +243,7 @@ function trimGetWatchArray(rawText, isTail, config) {
     !config.enabled ||
     !config.trimWatchPayload ||
     !rawText ||
-    typeof rawText !== 'string' ||
+    !isStr(rawText) ||
     !rawText.includes('twoColumnWatchNextResults')
   ) {
     return { text: rawText, trimmedItems: 0, commentsToken: null };
@@ -258,7 +258,7 @@ function trimGetWatchArray(rawText, isTail, config) {
   let commentsToken = null;
   for (let i = 0; i < parsed.length; i++) {
     const wn = parsed[i]?.watchNextResponse;
-    if (wn && typeof wn === 'object' && wn.contents?.twoColumnWatchNextResults) {
+    if (isObj(wn) && wn.contents?.twoColumnWatchNextResults) {
       const res = trimWatchNextObject(wn, config);
       totalTrimmed += res.trimmedItems;
       if (!commentsToken && res.commentsToken) commentsToken = res.commentsToken;
@@ -282,7 +282,7 @@ export function trimGetWatchPayload(rawJsonText, config) {
 }
 
 export function trimInitialDataObject(data, config, options = null) {
-  if (!config || !config.enabled || !data || typeof data !== 'object') {
+  if (!config || !config.enabled || !isObj(data)) {
     return { trimmedItems: 0, commentsToken: null, stashedGrid: null };
   }
 
@@ -334,7 +334,7 @@ export function restoreStagedGrid(stashedGrid, doc) {
       if (el.data === stashedGrid.grid || el.data.contents === contents) return true;
       return contents.length > 0 && Array.isArray(el.data.contents) && el.data.contents[0] === contents[0];
     };
-    if (typeof doc.querySelectorAll === 'function') {
+    if (isFn(doc.querySelectorAll)) {
       const grids = doc.querySelectorAll('ytd-rich-grid-renderer');
       for (let i = 0; i < grids.length; i++) {
         if (matchesStashed(grids[i])) {
@@ -342,7 +342,7 @@ export function restoreStagedGrid(stashedGrid, doc) {
           break;
         }
       }
-    } else if (typeof doc.querySelector === 'function') {
+    } else if (isFn(doc.querySelector)) {
       const candidate = doc.querySelector('ytd-rich-grid-renderer');
       if (matchesStashed(candidate)) gridEl = candidate;
     }
@@ -356,7 +356,7 @@ export function restoreStagedGrid(stashedGrid, doc) {
         contents.splice(insertIdx, 0, ...stashedGrid.items);
       }
     };
-    if (typeof gridEl.splice === 'function') {
+    if (isFn(gridEl.splice)) {
       try {
         gridEl.splice('data.contents', gridInsertIdx, 0, ...stashedGrid.items);
         syncOriginal();
@@ -365,7 +365,7 @@ export function restoreStagedGrid(stashedGrid, doc) {
         // Fall through to direct mutation fallback
       }
     }
-    if (typeof gridEl.push === 'function' && gridInsertIdx === gridContents.length) {
+    if (isFn(gridEl.push) && gridInsertIdx === gridContents.length) {
       try {
         gridEl.push('data.contents', ...stashedGrid.items);
         syncOriginal();
@@ -394,14 +394,14 @@ export function trimBrowseOrSearchPayload(rawJsonText, config) {
     !config.enabled ||
     !config.trimWatchPayload ||
     !rawJsonText ||
-    typeof rawJsonText !== 'string' ||
+    !isStr(rawJsonText) ||
     !FEED_AD_SUBSTRING_RE.test(rawJsonText)
   ) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
 
   const data = parseJsonSafe(rawJsonText);
-  if (!data || typeof data !== 'object') {
+  if (!isObj(data)) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
 

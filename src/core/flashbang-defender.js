@@ -1,17 +1,4 @@
-import {
-  attachFullscreenListeners,
-  clearTimer,
-  findActiveOrPrimaryVideo,
-  getPrimaryPlayer,
-  hasAnyKey,
-  isFn,
-  isMediaPath,
-  isShortsHref,
-  isStr,
-  onSharedEvent,
-  runWhenDomReady,
-  whenDocRootReady,
-} from './dom-helpers.js';
+import { attachFullscreenListeners, clearTimer, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isMediaPath, isShortsHref, isStr, onSharedEvent, runWhenDomReady, whenDocRootReady } from './dom-helpers.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const FB_KEYS = new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']);
@@ -35,7 +22,7 @@ function clampBrightness(v) {
 }
 
 function isShortsPathname(pathname) {
-  return typeof pathname === 'string' && (pathname === '/shorts' || pathname.startsWith('/shorts/'));
+  return isStr(pathname) && (pathname === '/shorts' || pathname.startsWith('/shorts/'));
 }
 
 // Native MV3 content.css applies the Flash Bang filter rules at document_start
@@ -68,7 +55,7 @@ export function installFlashbangDefender(ctx) {
   let lastFilterKey = -1;
 
   function applyConfigChange(partial) {
-    if (typeof ctx.onConfigChange === 'function') {
+    if (isFn(ctx.onConfigChange)) {
       ctx.onConfigChange(partial);
     } else {
       Object.assign(config, partial);
@@ -374,7 +361,7 @@ export function installFlashbangDefender(ctx) {
   }
 
   function createShieldIcon(width, height) {
-    if (typeof doc.createElementNS !== 'function') return { svg: null, slash: null };
+    if (!isFn(doc.createElementNS)) return { svg: null, slash: null };
     const mkSvg = (tag, attrs) => {
       const el = doc.createElementNS(SVG_NS, tag);
       for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
@@ -477,7 +464,7 @@ export function installFlashbangDefender(ctx) {
     const controls =
       moviePlayer?.querySelector?.('.ytp-right-controls') ||
       doc.querySelector?.('.ytp-right-controls');
-    if (!controls || typeof doc.createElement !== 'function') return null;
+    if (!controls || !isFn(doc.createElement)) return null;
     if (
       (controls.closest?.('#inline-preview-player') || controls.closest?.('#shorts-player')) &&
       !controls.closest?.('#movie_player')
@@ -530,7 +517,7 @@ export function installFlashbangDefender(ctx) {
   }
 
   function findShortsActionsContainer() {
-    if (typeof doc.querySelector !== 'function') return null;
+    if (!isFn(doc.querySelector)) return null;
     for (let i = 0; i < SHORTS_ACTIONS_SELECTORS.length; i++) {
       const el = doc.querySelector(SHORTS_ACTIONS_SELECTORS[i]);
       if (el) return el;
@@ -541,7 +528,7 @@ export function installFlashbangDefender(ctx) {
   function ensureShortsButton() {
     if (win !== win.top) return null;
     syncFilterState();
-    if (typeof doc.createElement !== 'function') return null;
+    if (!isFn(doc.createElement)) return null;
     const actions = findShortsActionsContainer();
     if (!actions) return null;
 
@@ -656,7 +643,7 @@ export function installFlashbangDefender(ctx) {
         video.style.transform = '';
       }
     };
-    if (typeof natives.requestAnimationFrame === 'function') {
+    if (isFn(natives.requestAnimationFrame)) {
       natives.requestAnimationFrame(restore);
     } else {
       natives.setTimeout(restore, 16);

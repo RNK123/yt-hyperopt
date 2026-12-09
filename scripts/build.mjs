@@ -826,10 +826,10 @@ function mangleIifeTokens(tokens) {
   // Rank eligible declared names by net bytes saved (accounting for shorthand expansion cost)
   const candidates = [];
   for (const name of declared) {
-    if (name.length <= 2 || blacklisted.has(name) || RESERVED_GLOBALS.has(name)) continue;
+    if (name.length <= 1 || blacklisted.has(name) || RESERVED_GLOBALS.has(name)) continue;
     const count = refCounts.get(name) || 0;
     const shCount = shorthandCounts.get(name) || 0;
-    const estSaved = (name.length - 2) * count - 3 * shCount;
+    const estSaved = (name.length - 1) * count - 2 * shCount;
     if (count === 0 || estSaved <= 0) continue;
     candidates.push({ name, count, shCount, saved: estSaved });
   }

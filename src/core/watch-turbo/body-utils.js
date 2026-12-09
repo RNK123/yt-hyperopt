@@ -55,7 +55,7 @@ export function findMatchingWatchKey(map, target, hintStartTimeSecs = null, fres
   const idx = target.playlistIndex;
   const hasIdx = idx !== null && idx !== undefined;
   for (const k of map.keys()) {
-    if (typeof k !== 'string' || !k.startsWith(prefix)) continue;
+    if (!isStr(k) || !k.startsWith(prefix)) continue;
     if (hasIdx && pl) {
       const rest = k.slice(prefix.length);
       const colon = rest.indexOf(':');
@@ -128,7 +128,7 @@ export function hasAnyKeyForVideoId(map, videoId) {
   if (!map || map.size === 0 || !videoId) return false;
   const prefix = `gw:${videoId}:`;
   for (const k of map.keys()) {
-    if (typeof k === 'string' && k.startsWith(prefix)) return true;
+    if (isStr(k) && k.startsWith(prefix)) return true;
   }
   return false;
 }
@@ -192,7 +192,7 @@ export function makeTextRecord(res, bodyText, ttlMs, extra = null) {
 }
 
 export function parseInitJsonBody(init) {
-  if (!init || typeof init.body !== 'string') return null;
+  if (!init || !isStr(init.body)) return null;
   try {
     return JSON.parse(init.body);
   } catch {
@@ -204,7 +204,7 @@ export function getNextCacheKey(videoId, playlistId, playlistIndex) {
   return `next:${videoId}:${playlistId || ''}:${playlistIndex ?? ''}`;
 }
 
-export function getWatchCacheKey(videoId, playlistId, playlistIndex, startTimeSecs) {
+function getWatchCacheKey(videoId, playlistId, playlistIndex, startTimeSecs) {
   return `gw:${videoId}:${playlistId || ''}:${playlistIndex ?? ''}:${startTimeSecs ?? ''}`;
 }
 
@@ -230,10 +230,10 @@ export function concatUint8Chunks(chunks, totalBytes) {
 
 export function canStreamResponse(win, res) {
   const RS = win.ReadableStream || globalThis.ReadableStream;
-  if (!res?.body || typeof res.body.getReader !== 'function' || typeof RS !== 'function') {
+  if (!res?.body || !isFn(res.body.getReader) || typeof RS !== 'function') {
     return false;
   }
-  if (typeof win.Response !== 'function') return false;
+  if (!isFn(win.Response)) return false;
   try {
     return res instanceof win.Response || (typeof globalThis.Response === 'function' && res instanceof globalThis.Response);
   } catch {
@@ -241,12 +241,12 @@ export function canStreamResponse(win, res) {
   }
 }
 
-export function hasBinaryInitBody(init) {
+function hasBinaryInitBody(init) {
   const b = init && init.body;
   return Boolean(b && (b instanceof ArrayBuffer || ArrayBuffer.isView(b)));
 }
 
-export function hasGzipEncodingHeader(headers) {
+function hasGzipEncodingHeader(headers) {
   if (!headers) return false;
   if (isFn(headers.get)) {
     return String(headers.get('Content-Encoding') || '').toLowerCase().includes('gzip');
@@ -266,13 +266,13 @@ export function hasEmptyBody(input, init) {
   if (init && init.body !== undefined) {
     return init.body === null;
   }
-  if (!input || typeof input === 'string' || input.body === null) return true;
-  return typeof input.href === 'string' && !('url' in input);
+  if (!input || isStr(input) || input.body === null) return true;
+  return isStr(input.href) && !('url' in input);
 }
 
 export function getRequestSignal(input, init) {
   if (init && 'signal' in init) return init.signal || null;
-  if (input && typeof input !== 'string' && input.signal) return input.signal;
+  if (input && !isStr(input) && input.signal) return input.signal;
   return null;
 }
 
@@ -282,9 +282,9 @@ export function canInspectOpaqueBody(input, init) {
   }
   return Boolean(
     input &&
-    typeof input !== 'string' &&
+    !isStr(input) &&
     input.body !== null &&
-    typeof input.clone === 'function'
+    isFn(input.clone)
   );
 }
 
@@ -292,7 +292,7 @@ export function isJsonResponse(res) {
   return isJsonContentType(res?.headers?.get?.('Content-Type') || '');
 }
 
-export async function decodeJsonBytes(win, getTextDecoder, bytes, headerIsGzip) {
+async function decodeJsonBytes(win, getTextDecoder, bytes, headerIsGzip) {
   if (!bytes || bytes.byteLength === 0) return null;
   const isGzip = (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) || headerIsGzip;
   const DecompStream = globalThis.DecompressionStream || win.DecompressionStream;
@@ -337,7 +337,7 @@ export async function readRequestBodyJson(win, getTextDecoder, input, init) {
 }
 
 export function hasLinkedCommentParam(win, rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  if (!rawUrl || !isStr(rawUrl)) return false;
   if (!rawUrl.includes('lc') && !rawUrl.includes('%6c') && !rawUrl.includes('%6C')) return false;
   try {
     return new URL(rawUrl, win.location?.origin || 'https://www.youtube.com').searchParams.has('lc');

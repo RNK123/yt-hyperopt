@@ -1,4 +1,4 @@
-import { getRequestUrl, isFn, isGooglevideoHost, isStr, SAFE_YTI_HEADERS } from './dom-helpers.js';
+import { SAFE_YTI_HEADERS, getRequestUrl, isFn, isGooglevideoHost, isStr } from './dom-helpers.js';
 
 const PRESERVE_PATH_RE =
   /\/(?:api\/(?:timedtext|stats\/(?:watchtime|playback)|jnn\/|drm\/)|youtubei\/v1\/(?:att\/|get_watch|reel\/|player|next|browse|search|feedback|comment|live_chat))/;
@@ -68,7 +68,7 @@ function fastExtractHostAndPath(rawUrl) {
 }
 
 export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  if (!rawUrl || !isStr(rawUrl)) return null;
   if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
 
   let path;
@@ -115,7 +115,7 @@ export function installTelemetrySilencer(ctx) {
     // Allow YouTube's /generate_204 connectivity probe through when browser reports offline
     if (
       win.navigator?.onLine === false &&
-      typeof urlStr === 'string' &&
+      isStr(urlStr) &&
       urlStr.includes('/generate_204') &&
       isGenerate204Path(urlStr, win.location?.href)
     ) {
@@ -146,7 +146,7 @@ export function installTelemetrySilencer(ctx) {
     return null;
   }
 
-  if (!ctx.useUnifiedFetch && typeof win.fetch === 'function') {
+  if (!ctx.useUnifiedFetch && isFn(win.fetch)) {
     const nativeFetch = win.fetch;
     win.fetch = function hyperFetch(input, init) {
       if (config.enabled && config.silenceTelemetry) {
@@ -158,7 +158,7 @@ export function installTelemetrySilencer(ctx) {
     };
   }
 
-  if (win.navigator && typeof win.navigator.sendBeacon === 'function') {
+  if (win.navigator && isFn(win.navigator.sendBeacon)) {
     const nativeBeacon = win.navigator.sendBeacon;
     win.navigator.sendBeacon = function hyperSendBeacon(url, data) {
       if (config.enabled && config.silenceTelemetry) {
@@ -172,7 +172,7 @@ export function installTelemetrySilencer(ctx) {
     };
   }
 
-  if (typeof win.XMLHttpRequest === 'function' && win.XMLHttpRequest.prototype) {
+  if (isFn(win.XMLHttpRequest) && win.XMLHttpRequest.prototype) {
     const xhrProto = win.XMLHttpRequest.prototype;
     const nativeOpen = xhrProto.open;
     const nativeSend = xhrProto.send;
@@ -211,13 +211,13 @@ export function installTelemetrySilencer(ctx) {
     }
 
     xhrProto.open = function hyperXhrOpen(method, url) {
-      const urlStr = typeof url === 'string' ? url : String(url);
+      const urlStr = isStr(url) ? url : String(url);
       let st = xhrStates.get(this);
       if (!st && urlStr.includes('googlevideo.com') && !urlStr.includes('/youtubei/v1/')) {
         return nativeOpen.apply(this, arguments);
       }
       const isYti =
-        (typeof ctx.onXhrSend === 'function' || typeof ctx.onXhrHeader === 'function') &&
+        (isFn(ctx.onXhrSend) || isFn(ctx.onXhrHeader)) &&
         urlStr.includes('/youtubei/v1/');
       const mode = config.enabled && config.silenceTelemetry ? classifyActive(urlStr) : null;
       if (st || isYti || mode !== null) {
@@ -231,7 +231,7 @@ export function installTelemetrySilencer(ctx) {
       return nativeOpen.apply(this, arguments);
     };
 
-    if (typeof nativeAbort === 'function') {
+    if (isFn(nativeAbort)) {
       xhrProto.abort = function hyperXhrAbort() {
         const st = xhrStates.get(this);
         if (st) {
@@ -243,9 +243,9 @@ export function installTelemetrySilencer(ctx) {
       };
     }
 
-    if (typeof nativeSetRequestHeader === 'function') {
+    if (isFn(nativeSetRequestHeader)) {
       xhrProto.setRequestHeader = function hyperXhrSetRequestHeader(name, value) {
-        if (typeof ctx.onXhrHeader === 'function' && name != null && value != null) {
+        if (isFn(ctx.onXhrHeader) && name != null && value != null) {
           const st = xhrStates.get(this);
           const urlStr = st?.url;
           if (urlStr) {
@@ -299,7 +299,7 @@ export function installTelemetrySilencer(ctx) {
               defineProp('response', isJson ? {} : null);
             } else if (rt === 'arraybuffer') {
               defineProp('response', isJson ? new Uint8Array([123, 125]).buffer : new ArrayBuffer(0));
-            } else if (rt === 'blob' && typeof win.Blob === 'function') {
+            } else if (rt === 'blob' && isFn(win.Blob)) {
               defineProp(
                 'response',
                 new win.Blob(isJson ? ['{}'] : [], { type: isJson ? 'application/json' : '' })
@@ -313,9 +313,9 @@ export function installTelemetrySilencer(ctx) {
           }
           const emit = (type, prop) => {
             if (st.gen !== sendGen) return;
-            if (typeof xhr.dispatchEvent === 'function') {
+            if (isFn(xhr.dispatchEvent)) {
               xhr.dispatchEvent(new win.Event(type));
-            } else if (typeof xhr[prop] === 'function') {
+            } else if (isFn(xhr[prop])) {
               xhr[prop](new win.Event(type));
             }
           };
@@ -330,7 +330,7 @@ export function installTelemetrySilencer(ctx) {
         }
         return;
       }
-      if (st && st.url && typeof ctx.onXhrSend === 'function' && arguments.length > 0 && arguments[0] != null) {
+      if (st && st.url && isFn(ctx.onXhrSend) && arguments.length > 0 && arguments[0] != null) {
         const nextBody = ctx.onXhrSend(st.url, arguments[0]);
         if (nextBody !== arguments[0]) {
           arguments[0] = nextBody;

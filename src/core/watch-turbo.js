@@ -1,16 +1,4 @@
-import {
-  clearTimer,
-  extractCurrentVideoId,
-  forEachHeader,
-  getRequestUrl,
-  getYtcfgValue,
-  isFn,
-  isObj,
-  isStr,
-  onSharedEvent,
-  runWhenDomReady,
-  SAFE_YTI_HEADERS,
-} from './dom-helpers.js';
+import { SAFE_YTI_HEADERS, clearTimer, extractCurrentVideoId, forEachHeader, getRequestUrl, getYtcfgValue, isFn, isObj, isStr, onSharedEvent, runWhenDomReady } from './dom-helpers.js';
 import {
   LOCAL_ONLY_BROWSE_IDS,
   getBrowseCacheKey,
@@ -61,7 +49,7 @@ export function installWatchTurbo(ctx) {
     poToken: null,
     poTokenAt: 0,
   };
-  const nativeFetch = natives.fetch || (typeof win.fetch === 'function' ? win.fetch.bind(win) : null);
+  const nativeFetch = natives.fetch || (isFn(win.fetch) ? win.fetch.bind(win) : null);
 
   let sharedDecoder = null;
   let sharedEncoder = null;
@@ -143,11 +131,11 @@ export function installWatchTurbo(ctx) {
 
   function captureContext(parsed) {
     const c = parsed?.context;
-    if (!c || typeof c !== 'object' || Array.isArray(c) || c.client?.clientScreen === 'CHANNEL') {
+    if (!isObj(c) || Array.isArray(c) || c.client?.clientScreen === 'CHANNEL') {
       return;
     }
     const graft = c.client?.mainAppWebInfo?.graftUrl;
-    if (typeof graft === 'string' && graft.includes('/shorts/') && captured.context) {
+    if (isStr(graft) && graft.includes('/shorts/') && captured.context) {
       return;
     }
     captured.context = c;
@@ -164,7 +152,7 @@ export function installWatchTurbo(ctx) {
   }
 
   function extractNavVideoId(rawUrl) {
-    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    if (!rawUrl || !isStr(rawUrl)) return null;
     const origin = win.location?.origin;
     if (origin) {
       const isRootRel = rawUrl.charCodeAt(0) === 47 && rawUrl.charCodeAt(1) !== 47;
@@ -288,11 +276,11 @@ export function installWatchTurbo(ctx) {
   };
 
   function setPendingNav(url, videoId = null, ttlMs = 10_000, hasLcOverride = null) {
-    const cleanUrl = typeof url === 'string' && url.length > 0 ? url : null;
+    const cleanUrl = isStr(url) && url.length > 0 ? url : null;
     rt.pendNav = {
       url: cleanUrl,
       videoId:
-        typeof videoId === 'string' && videoId
+        isStr(videoId) && videoId
           ? videoId
           : cleanUrl
             ? extractNavVideoId(cleanUrl)
@@ -328,11 +316,11 @@ export function installWatchTurbo(ctx) {
     const prevNav = getActivePendingNav();
     clearActiveNav();
 
-    const ep = endpoint && typeof endpoint === 'object' ? endpoint : null;
-    const metaUrl = typeof ep?.commandMetadata?.webCommandMetadata?.url === 'string'
+    const ep = isObj(endpoint) ? endpoint : null;
+    const metaUrl = isStr(ep?.commandMetadata?.webCommandMetadata?.url)
       ? ep.commandMetadata.webCommandMetadata.url
       : '';
-    const navUrl = (typeof destUrl === 'string' && destUrl) || metaUrl || '';
+    const navUrl = (isStr(destUrl) && destUrl) || metaUrl || '';
     const weVid = ep?.watchEndpoint?.videoId || (navUrl ? extractNavVideoId(navUrl) : null) || null;
     const navHasLc =
       hasLinkedCommentParam(win, destUrl) ||
@@ -358,7 +346,7 @@ export function installWatchTurbo(ctx) {
           playlistId: we.playlistId || null,
           playlistIndex: typeof we.index === 'number' ? we.index : null,
           startTimeSecs: typeof we.startTimeSeconds === 'number' && we.startTimeSeconds > 0 ? Math.floor(we.startTimeSeconds) : null,
-          params: typeof we.params === 'string' && we.params ? we.params : null,
+          params: isStr(we.params) && we.params ? we.params : null,
         },
         ts: Date.now(),
         confirmed: true,
@@ -434,7 +422,7 @@ export function installWatchTurbo(ctx) {
   }
 
   function captureFromFetch(input, init) {
-    const isStrInput = typeof input === 'string';
+    const isStrInput = isStr(input);
     if (init && init.headers) captureHeaders(init.headers);
     else if (!isStrInput && input && input.headers) captureHeaders(input.headers);
   }
@@ -473,10 +461,10 @@ export function installWatchTurbo(ctx) {
     if (sapisidRefreshInFlight || !isLoggedIn()) return;
     if (!force && captured.hasAuth) return;
     const subtle = win.crypto?.subtle || globalThis.crypto?.subtle;
-    if (!subtle || typeof subtle.digest !== 'function') return;
+    if (!subtle || !isFn(subtle.digest)) return;
     let cookieStr = '';
     try {
-      cookieStr = typeof doc?.cookie === 'string' ? doc.cookie : '';
+      cookieStr = isStr(doc?.cookie) ? doc.cookie : '';
     } catch {
       return;
     }
@@ -533,7 +521,7 @@ export function installWatchTurbo(ctx) {
   }
 
   function capturePoToken(sid) {
-    if (sid && typeof sid === 'object' && typeof sid.poToken === 'string' && sid.poToken) {
+    if (isObj(sid) && isStr(sid.poToken) && sid.poToken) {
       captured.poToken = sid;
       captured.poTokenAt = Date.now();
     }
@@ -562,9 +550,9 @@ export function installWatchTurbo(ctx) {
 
   function abortUnclaimedGetWatchStreams(keep = null, { includeUrgent = true, keepPrefix = null, lowPriorityOnly = false } = {}) {
     const isKept = (k) =>
-      (keepPrefix && typeof k === 'string' && k.startsWith(keepPrefix)) ||
+      (keepPrefix && isStr(k) && k.startsWith(keepPrefix)) ||
       (keep !== null &&
-        (typeof keep === 'string' ? k === keep : Array.isArray(keep) ? keep.includes(k) : false));
+        (isStr(keep) ? k === keep : Array.isArray(keep) ? keep.includes(k) : false));
     for (const [k, entry] of getWatchInFlight.entries()) {
       if (!entry || entry.claimed || isKept(k)) continue;
       if (!includeUrgent && entry.urgent) continue;
@@ -769,7 +757,7 @@ export function installWatchTurbo(ctx) {
 
   // 5. Hover, pointerdown, touch, focus, search, seek/fullscreen, and FastClick listeners
   interactions = attachWatchTurboInteractions(ctx, rt, com, pf, boost);
-  if (typeof ctx.onDomReady === 'function') {
+  if (isFn(ctx.onDomReady)) {
     ctx.onDomReady(() => {
       refreshSapisidAuth();
       sidebarPrefetch.onRouteReady?.();
@@ -814,7 +802,7 @@ export function installWatchTurbo(ctx) {
   function isWatchNavActive() {
     if (rt.navW && Date.now() - rt.navW.ts < 15_000) return true;
     const pNav = getActivePendingNav();
-    return Boolean(pNav && typeof pNav.url === 'string' && pNav.url.includes('/watch'));
+    return Boolean(pNav && isStr(pNav.url) && pNav.url.includes('/watch'));
   }
 
   function isShortsNavActive(videoId = null) {
@@ -829,7 +817,7 @@ export function installWatchTurbo(ctx) {
     const pNav = getActivePendingNav();
     return Boolean(
       pNav &&
-        typeof pNav.url === 'string' &&
+        isStr(pNav.url) &&
         pNav.url.includes('/shorts/') &&
         (!videoId || !pNav.videoId || pNav.videoId === videoId)
     );

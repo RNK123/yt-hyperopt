@@ -15,7 +15,7 @@ const NON_DELTA_STAT_KEYS = new Set([
 ]);
 
 function telemetryClassifyPath(pathname) {
-  if (typeof pathname !== 'string') return 'other';
+  if (!isStr(pathname)) return 'other';
   if (pathname === '/watch' || pathname.startsWith('/watch?')) return 'watch';
   if (pathname.startsWith('/shorts/')) return 'shorts';
   if (pathname === '/' || pathname === '') return 'home';
@@ -99,9 +99,9 @@ export function installTelemetryCollector(ctx) {
     }
     pendingEvents.push({
       ts: Date.now(),
-      mod: typeof mod === 'string' ? mod.slice(0, 32) : 'core',
-      code: typeof code === 'string' ? code.slice(0, 48) : 'event',
-      msg: typeof msg === 'string' ? msg.slice(0, 120) : '',
+      mod: isStr(mod) ? mod.slice(0, 32) : 'core',
+      code: isStr(code) ? code.slice(0, 48) : 'event',
+      msg: isStr(msg) ? msg.slice(0, 120) : '',
     });
   }
 
@@ -137,10 +137,10 @@ export function installTelemetryCollector(ctx) {
   function onMediaPlaying(ev) {
     const target = ev?.target;
     if (!target || target.tagName !== 'VIDEO') return;
-    if (typeof target.closest === 'function' && target.closest('#inline-preview-player')) return;
+    if (isFn(target.closest) && target.closest('#inline-preview-player')) return;
     const nowMs = monoNow(win);
     const kind = telemetryClassifyPath(win.location?.pathname || '');
-    if (typeof target.closest === 'function') {
+    if (isFn(target.closest)) {
       if (kind === 'shorts' && target.closest('#movie_player')) return;
       if (kind === 'watch' && target.closest('#shorts-player')) return;
     }
@@ -270,7 +270,7 @@ export function installTelemetryCollector(ctx) {
     if (!batch) return false;
 
     try {
-      if (typeof win.CustomEvent === 'function' && typeof win.dispatchEvent === 'function') {
+      if (isFn(win.CustomEvent) && isFn(win.dispatchEvent)) {
         win.dispatchEvent(
           new win.CustomEvent('yt-hyperopt:telemetry-flush', {
             detail: JSON.stringify(batch),
@@ -396,18 +396,18 @@ export function installTelemetryCollector(ctx) {
     }
   });
 
-  if (typeof natives?.setInterval === 'function') {
+  if (isFn(natives?.setInterval)) {
     flushTimerId = natives.setInterval(scheduleIdleFlush, TELEMETRY_FLUSH_INTERVAL_MS);
   }
 
   function destroy() {
     if (destroyed) return;
     destroyed = true;
-    if (flushTimerId !== null && typeof natives?.clearInterval === 'function') {
+    if (flushTimerId !== null && isFn(natives?.clearInterval)) {
       natives.clearInterval(flushTimerId);
       flushTimerId = null;
     }
-    if (pendingIdleFlushId !== null && typeof natives?.cancelIdleCallback === 'function') {
+    if (pendingIdleFlushId !== null && isFn(natives?.cancelIdleCallback)) {
       natives.cancelIdleCallback(pendingIdleFlushId);
       pendingIdleFlushId = null;
     }

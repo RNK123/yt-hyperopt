@@ -115,13 +115,13 @@ export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') 
 }
 
 function readAnchorWatchEndpoint(anchor) {
-  if (!anchor || typeof anchor !== 'object') return null;
+  if (!isObj(anchor)) return null;
   const direct =
     anchor.data?.navigationEndpoint?.watchEndpoint ||
     anchor.__data?.data?.navigationEndpoint?.watchEndpoint ||
     anchor._data?.watchEndpoint;
-  if (direct && typeof direct === 'object') return direct;
-  if (typeof anchor.closest === 'function') {
+  if (isObj(direct)) return direct;
+  if (isFn(anchor.closest)) {
     const host = anchor.closest(
       'ytd-video-preview, ytd-rich-item-renderer, ytd-rich-grid-media, ytd-compact-video-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer, yt-lockup-view-model'
     );
@@ -131,13 +131,13 @@ function readAnchorWatchEndpoint(anchor) {
       hostData?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint ||
       hostData?.content?.videoRenderer?.navigationEndpoint?.watchEndpoint ||
       hostData?.content?.lockupViewModel?.rendererContext?.commandContext?.onTap?.innertubeCommand?.watchEndpoint;
-    if (hostEp && typeof hostEp === 'object') return hostEp;
+    if (isObj(hostEp)) return hostEp;
   }
   return null;
 }
 
 export function extractWatchTargetFromAnchor(anchor, origin = 'https://www.youtube.com') {
-  if (!anchor || typeof anchor !== 'object') return null;
+  if (!isObj(anchor)) return null;
   const base = extractWatchTarget(anchor.href, origin);
   if (!base) return null;
   const ep = readAnchorWatchEndpoint(anchor);
@@ -146,7 +146,7 @@ export function extractWatchTargetFromAnchor(anchor, origin = 'https://www.youtu
   }
   let { playlistId, playlistIndex, startTimeSecs } = base;
   let indexIsZeroBased = false;
-  if (!playlistId && typeof ep.playlistId === 'string' && ep.playlistId) {
+  if (!playlistId && isStr(ep.playlistId) && ep.playlistId) {
     playlistId = ep.playlistId;
   }
   if (typeof ep.index === 'number' && Number.isFinite(ep.index)) {
@@ -156,7 +156,7 @@ export function extractWatchTargetFromAnchor(anchor, origin = 'https://www.youtu
   if (!startTimeSecs && typeof ep.startTimeSeconds === 'number' && ep.startTimeSeconds > 0) {
     startTimeSecs = Math.floor(ep.startTimeSeconds);
   }
-  const params = typeof ep.params === 'string' && ep.params ? ep.params : null;
+  const params = isStr(ep.params) && ep.params ? ep.params : null;
   return {
     videoId: base.videoId,
     playlistId,
@@ -184,7 +184,7 @@ export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {
 }
 
 function readAnchorShortsEndpoint(anchor) {
-  if (!anchor || typeof anchor !== 'object') return null;
+  if (!isObj(anchor)) return null;
   const pickEp = (obj) =>
     obj?.navigationEndpoint?.reelWatchEndpoint ||
     obj?.onTap?.innertubeCommand?.reelWatchEndpoint ||
@@ -200,27 +200,27 @@ function readAnchorShortsEndpoint(anchor) {
     pickEp(anchor.__data?.data) ||
     anchor._data?.reelWatchEndpoint ||
     null;
-  if (direct && typeof direct === 'object') return direct;
+  if (isObj(direct)) return direct;
 
-  if (typeof anchor.closest === 'function') {
+  if (isFn(anchor.closest)) {
     const host = anchor.closest(
       'ytm-shorts-lockup-view-model-v2, ytm-shorts-lockup-view-model, ytd-reel-item-renderer, ytd-rich-item-renderer, yt-lockup-view-model, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer'
     );
     const hostEp = pickEp(host?.data) || pickEp(host?.__data?.data) || null;
-    if (hostEp && typeof hostEp === 'object') return hostEp;
+    if (isObj(hostEp)) return hostEp;
   }
   return null;
 }
 
 export function extractShortsTargetFromAnchor(anchor, origin = 'https://www.youtube.com') {
-  if (!anchor || typeof anchor !== 'object') return null;
+  if (!isObj(anchor)) return null;
   const urlVid = extractShortsId(anchor.href, origin);
   const ep = readAnchorShortsEndpoint(anchor);
   let videoId = urlVid;
-  if (!videoId && typeof anchor.href === 'string') {
+  if (!videoId && isStr(anchor.href)) {
     const u = parseOriginUrl(anchor.href, origin);
     if (u && (u.pathname === '/shorts' || u.pathname === '/shorts/')) {
-      if (typeof ep?.videoId === 'string' && ep.videoId) {
+      if (isStr(ep?.videoId) && ep.videoId) {
         videoId = ep.videoId;
       }
     }
@@ -325,7 +325,7 @@ export function extractGooglevideoOrigin(rawText) {
 }
 
 export function extractGooglevideoOrigins(rawText, limit = 2) {
-  if (!rawText || typeof rawText !== 'string' || limit <= 0) return [];
+  if (!rawText || !isStr(rawText) || limit <= 0) return [];
   const out = [];
   let first = null;
   let seen = null;
@@ -391,7 +391,7 @@ function formatBrowseTarget(ep) {
 }
 
 export function extractBrowseTargetFromInteractive(targetEl) {
-  if (!targetEl || typeof targetEl.closest !== 'function') return null;
+  if (!targetEl || !isFn(targetEl.closest)) return null;
   const el = targetEl.closest('yt-tab-shape, yt-chip-cloud-chip-renderer');
   if (!el) return null;
 
@@ -430,7 +430,7 @@ export function extractBrowseTargetFromInteractive(targetEl) {
     el.data?.navigationEndpoint?.browseEndpoint ||
     el.__data?.data?.navigationEndpoint?.browseEndpoint;
   if (!isValidBrowseEndpoint(ep)) return null;
-  if (typeof ep.params !== 'string' || ep.params.length === 0) return null;
+  if (!isStr(ep.params) || ep.params.length === 0) return null;
   return { browseId: ep.browseId, params: ep.params };
 }
 
@@ -467,7 +467,7 @@ export function extractBrowseTargetFromAnchor(anchor, origin = 'https://www.yout
     acceptEp(wizNav?.browseEndpoint, true, wizNav);
   if (direct) return direct;
 
-  if (typeof anchor.closest === 'function') {
+  if (isFn(anchor.closest)) {
     const guideHost = anchor.closest('ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer');
     const guideNav = guideHost?.data?.navigationEndpoint;
     const guideTarget = acceptEp(guideNav?.browseEndpoint, false, guideNav);
@@ -483,7 +483,7 @@ export function extractBrowseTargetFromAnchor(anchor, origin = 'https://www.yout
 }
 
 export function extractCommentsContinuation(rawJsonText) {
-  if (!rawJsonText || typeof rawJsonText !== 'string') return null;
+  if (!rawJsonText || !isStr(rawJsonText)) return null;
   let idx = rawJsonText.indexOf('"comment-item-section"');
   if (idx === -1) idx = rawJsonText.indexOf('"comments-section"');
   if (idx === -1) return null;
@@ -506,7 +506,7 @@ export function extractCommentsContinuation(rawJsonText) {
 }
 
 export function extractPrewarmImageUrls(rawJsonText, limit = 6) {
-  if (!rawJsonText || typeof rawJsonText !== 'string' || limit <= 0) return [];
+  if (!rawJsonText || !isStr(rawJsonText) || limit <= 0) return [];
   const urls = [];
   const seen = new Set();
 

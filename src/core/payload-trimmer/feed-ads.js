@@ -1,4 +1,4 @@
-import { filterLazy, isObj, NATIVE_JSON_PARSE } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, filterLazy, isObj } from '../dom-helpers.js';
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 
@@ -25,7 +25,7 @@ function hasFeedAdKey(obj) {
 }
 
 function isFeedAdItem(item) {
-  if (!item || typeof item !== 'object') return false;
+  if (!isObj(item)) return false;
   if (hasFeedAdKey(item)) return true;
   const richContent = item.richItemRenderer?.content;
   if (richContent && hasFeedAdKey(richContent)) return true;
@@ -64,7 +64,7 @@ function stripAdsFromSectionList(sections) {
 }
 
 function stripAdsFromRichGrid(richGrid) {
-  if (!richGrid || typeof richGrid !== 'object') return 0;
+  if (!isObj(richGrid)) return 0;
   let removed = 0;
   if (richGrid.masthead && hasFeedAdKey(richGrid.masthead)) {
     delete richGrid.masthead;
@@ -122,7 +122,7 @@ function stageRichGridContents(richGrid, initialCount = STAGED_GRID_INITIAL_COUN
   let totalRealItems = 0;
   for (let i = 0; i < contents.length; i++) {
     const item = contents[i];
-    if (!item || typeof item !== 'object' || item.continuationItemRenderer) continue;
+    if (!isObj(item) || item.continuationItemRenderer) continue;
     totalRealItems += countGridItemUnits(item);
   }
   if (totalRealItems <= threshold) return null;
@@ -133,7 +133,7 @@ function stageRichGridContents(richGrid, initialCount = STAGED_GRID_INITIAL_COUN
   let initialRealCount = 0;
   for (let i = 0; i < contents.length; i++) {
     const item = contents[i];
-    if (!item || typeof item !== 'object') continue;
+    if (!isObj(item)) continue;
     if (item.continuationItemRenderer) {
       continuations.push(item);
       continue;

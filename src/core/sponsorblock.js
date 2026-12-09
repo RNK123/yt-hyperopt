@@ -1,17 +1,4 @@
-import {
-  clearTimer,
-  extractCurrentVideoId,
-  findActiveOrPrimaryVideo,
-  getPrimaryPlayer,
-  hasAnyKey,
-  isFn,
-  isObj,
-  isShortsHref,
-  isStr,
-  onSharedEvent,
-  runWhenDomReady,
-  setBounded,
-} from './dom-helpers.js';
+import { clearTimer, extractCurrentVideoId, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isObj, isShortsHref, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
 
 const SB_CONFIG_KEYS = new Set(['enabled', 'sponsorBlock', 'sponsorBlockCategories']);
 const SB_CACHE_TTL_MS = 600_000;
@@ -30,7 +17,7 @@ const CATEGORY_META = {
 const TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
 
 export async function computeHashPrefix(videoId, subtle) {
-  if (!videoId || !subtle || typeof subtle.digest !== 'function' || !TEXT_ENCODER) return null;
+  if (!videoId || !subtle || !isFn(subtle.digest) || !TEXT_ENCODER) return null;
   const bytes = TEXT_ENCODER.encode(String(videoId));
   const buf = await subtle.digest('SHA-256', bytes);
   const arr = new Uint8Array(buf);
@@ -58,7 +45,7 @@ export function findActiveSegment(segments, currentTime, skippedSet, extraSkippe
 
 export function installSponsorBlock(ctx) {
   const { win, doc, config, stats, natives } = ctx;
-  const nativeFetch = natives.fetch || (typeof win.fetch === 'function' ? win.fetch.bind(win) : null);
+  const nativeFetch = natives.fetch || (isFn(win.fetch) ? win.fetch.bind(win) : null);
 
   const segmentCache = new Map(); // videoId -> { segments, expiresAt }
   const inFlight = new Map();
@@ -211,7 +198,7 @@ export function installSponsorBlock(ctx) {
     }
     try {
       const loadedId = attachedPlayer?.getVideoData?.()?.video_id;
-      if (typeof loadedId === 'string' && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) {
+      if (isStr(loadedId) && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) {
         return false;
       }
     } catch {
@@ -444,7 +431,7 @@ export function installSponsorBlock(ctx) {
   }
 
   function waitForDomContentLoaded() {
-    if (!doc || doc.readyState !== 'loading' || typeof doc.addEventListener !== 'function') {
+    if (!doc || doc.readyState !== 'loading' || !isFn(doc.addEventListener)) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
@@ -483,10 +470,10 @@ export function installSponsorBlock(ctx) {
 
   function requestSegmentsViaBridge(videoId, categories) {
     if (
-      typeof win.CustomEvent !== 'function' ||
-      typeof win.dispatchEvent !== 'function' ||
-      typeof win.addEventListener !== 'function' ||
-      typeof win.removeEventListener !== 'function'
+      !isFn(win.CustomEvent) ||
+      !isFn(win.dispatchEvent) ||
+      !isFn(win.addEventListener) ||
+      !isFn(win.removeEventListener)
     ) {
       return null;
     }

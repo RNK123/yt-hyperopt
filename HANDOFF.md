@@ -15,9 +15,13 @@
   - Added mouse-wheel brightness control on hover (5% steps, `[20%, 95%]`, `{ passive: false }` with `preventDefault`/`stopPropagation`, auto-enables if disabled, debounced 150ms save, transient `%` badge).
   - Added dedicated Shorts button (`#yt-hyperopt-fb-shorts-btn`) in the active Shorts action bar (`reel-action-bar-view-model` / `#actions`) with live `%`/`Off` label, wheel control, right-click popover, and automatic relocation across Shorts navigations.
 
+- **Codebase Minimization & Deduplication (`src/`, `extension/`, `scripts/`, `build.mjs`)**:
+  - Reduced `src/` + `extension/` + `scripts/` from **27,764 LOC (918,486 B)** to **~25,200 LOC (~844 KB)** across 6 atomic phases with zero behavioral changes.
+  - Reduced compiled `dist/*/core.js` from **349,450 B (341.3 KB)** to **307.5 KB (-33.8 KB)**, `content.css` **16.5 KB -> 12.7 KB**, `popup.{js,css,html}` **48.4 KB -> 45.2 KB**, `.xpi` **139.8 KB -> 136.3 KB**, `.zip` **139.7 KB -> 136.2 KB**.
+
 ## Current state
 - **Lint (`node scripts/lint.mjs`)**: **0 errors, 0 warnings**.
-- **Build (`bg-build node scripts/build.mjs`)**: `dist/yt-hyperopt-firefox.xpi` & `dist/yt-hyperopt-chromium.zip`.
+- **Build (`bg-build node scripts/build.mjs`)**: `dist/yt-hyperopt-firefox.xpi` (136.3 KB) & `dist/yt-hyperopt-chromium.zip` (136.2 KB).
 - **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **263/263 passing**.
 - **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: **PASSED** (0 SW/popup/telemetry errors).
 

@@ -1,15 +1,4 @@
-import {
-  extractCurrentVideoId,
-  extractQueryParamFast,
-  getRequestUrl,
-  hookWindowObjectProp,
-  isFn,
-  isMediaPath,
-  onSharedEvent,
-  parseTimeParamSeconds,
-  runWhenDomReady,
-  setBounded,
-} from './dom-helpers.js';
+import { extractCurrentVideoId, extractQueryParamFast, getRequestUrl, hookWindowObjectProp, isFn, isMediaPath, isObj, isStr, onSharedEvent, parseTimeParamSeconds, runWhenDomReady, setBounded } from './dom-helpers.js';
 import {
   SHIELD_MAX_TRACKED_VIDEOS,
   SHIELD_PRESERVE_STATUSES,
@@ -46,7 +35,7 @@ export function installPlayerShield(ctx) {
   const handledInitialPlayerResps = new WeakSet();
 
   function rememberPatchedJson(str) {
-    if (typeof str !== 'string') return str;
+    if (!isStr(str)) return str;
     if (!recentPatchedJsons.includes(str)) {
       recentPatchedJsons[recentPatchedJsonPos] = str;
       recentPatchedJsonPos = (recentPatchedJsonPos + 1) % 6;
@@ -269,7 +258,7 @@ export function installPlayerShield(ctx) {
   probe = createShieldSabrProbe(ctx, sharedEnv, videoModes);
 
   function maybePatchObject(obj, options) {
-    if (!obj || typeof obj !== 'object' || patchedObjects.has(obj)) return obj;
+    if (!isObj(obj) || patchedObjects.has(obj)) return obj;
     const isSpeculative = Boolean(options?.speculative);
     if (isSpeculative) {
       if (!isEnabled() || isPremiumUser()) return obj;
@@ -332,16 +321,16 @@ export function installPlayerShield(ctx) {
   }
 
   function extractVideoIdFromParsedResponse(obj) {
-    if (!obj || typeof obj !== 'object') return null;
-    if (typeof obj.videoDetails?.videoId === 'string') return obj.videoDetails.videoId;
-    if (typeof obj.playerResponse?.videoDetails?.videoId === 'string') {
+    if (!isObj(obj)) return null;
+    if (isStr(obj.videoDetails?.videoId)) return obj.videoDetails.videoId;
+    if (isStr(obj.playerResponse?.videoDetails?.videoId)) {
       return obj.playerResponse.videoDetails.videoId;
     }
     if (Array.isArray(obj)) {
       const lim = Math.min(obj.length, 8);
       for (let i = 0; i < lim; i++) {
         const id = obj[i]?.playerResponse?.videoDetails?.videoId;
-        if (typeof id === 'string' && id) return id;
+        if (isStr(id) && id) return id;
       }
     }
     return null;
@@ -353,7 +342,7 @@ export function installPlayerShield(ctx) {
   }
 
   function handleParsedResponse(obj) {
-    if (!obj || typeof obj !== 'object' || !isActiveForCurrentPage()) return obj;
+    if (!isObj(obj) || !isActiveForCurrentPage()) return obj;
     const isWatchPage = getHrefState().watch || Boolean(ctx.isWatchNavActive?.());
     const vid = extractVideoIdFromParsedResponse(obj) || getCurrentWatchParams().videoId;
     if (vid && ctx.isShortsNavActive?.(vid)) return obj;
@@ -379,7 +368,7 @@ export function installPlayerShield(ctx) {
   }
 
   function patchJsonStringBody(rawBody) {
-    if (typeof rawBody !== 'string' || rawBody.length < 20) return rawBody;
+    if (!isStr(rawBody) || rawBody.length < 20) return rawBody;
     // O(1) direct-equality fast-skip for recently emitted strings from hyperShieldStringify/patchJsonStringBody
     if (recentPatchedJsons.includes(rawBody)) {
       return rawBody;
@@ -416,7 +405,7 @@ export function installPlayerShield(ctx) {
       ? TextEncoderCtor.prototype.encode
       : null;
   const nativeWinTextEncode =
-    typeof winTeProto?.encode === 'function' ? winTeProto.encode : null;
+    isFn(winTeProto?.encode) ? winTeProto.encode : null;
   let sharedEncoder = null;
   let sharedDecoder = null;
 
@@ -433,7 +422,7 @@ export function installPlayerShield(ctx) {
   }
 
   function patchRequestBody(body) {
-    if (typeof body === 'string') {
+    if (isStr(body)) {
       return patchJsonStringBody(body);
     }
     if (body && (body instanceof ArrayBuffer || ArrayBuffer.isView(body))) {
@@ -498,7 +487,7 @@ export function installPlayerShield(ctx) {
   const trimmedFeedObjs = new WeakSet();
 
   function maybeTrimFeedInPlace(res) {
-    if (!res || typeof res !== 'object' || trimmedFeedObjs.has(res)) return;
+    if (!isObj(res) || trimmedFeedObjs.has(res)) return;
     if (
       res.contents?.twoColumnBrowseResultsRenderer !== undefined ||
       res.contents?.twoColumnSearchResultsRenderer !== undefined ||
@@ -533,7 +522,7 @@ export function installPlayerShield(ctx) {
         if (
           res !== null &&
           typeof res === 'object' &&
-          (typeof text !== 'string' || text.length >= 20) &&
+          (!isStr(text) || text.length >= 20) &&
           config.enabled
         ) {
           if (config.proactiveAdShield) {
@@ -542,7 +531,7 @@ export function installPlayerShield(ctx) {
               const lim = res.length < 8 ? res.length : 8;
               for (let i = 0; i < lim; i++) {
                 const item = res[i];
-                if (item && typeof item === 'object' && item.playerResponse !== undefined) {
+                if (isObj(item) && item.playerResponse !== undefined) {
                   hasPlayer = true;
                   break;
                 }
@@ -580,7 +569,7 @@ export function installPlayerShield(ctx) {
       const encDesc = Object.getOwnPropertyDescriptor(winTeProto, 'encode');
       if (!encDesc || encDesc.writable) {
         winTeProto.encode = function hyperShieldTextEncode(input) {
-          if (typeof input === 'string') {
+          if (isStr(input)) {
             if (
               config.enabled &&
               config.proactiveAdShield &&
@@ -611,7 +600,7 @@ export function installPlayerShield(ctx) {
   }
 
   // 1c. Thin direct window.Request subclass (catches new Request('/youtubei/v1/player|get_watch', { body }))
-  if (typeof win.Request === 'function') {
+  if (isFn(win.Request)) {
     try {
       const reqDesc = Object.getOwnPropertyDescriptor(win, 'Request');
       if (!reqDesc || reqDesc.writable || reqDesc.configurable) {
@@ -662,7 +651,7 @@ export function installPlayerShield(ctx) {
       win,
       'ytInitialPlayerResponse',
       (val) => {
-        if (val && typeof val === 'object' && !handledInitialPlayerResps.has(val) && isActiveForCurrentPage()) {
+        if (isObj(val) && !handledInitialPlayerResps.has(val) && isActiveForCurrentPage()) {
           handledInitialPlayerResps.add(val);
           handleParsedResponse(val);
           maybeArmColdSabrProbe(val);
@@ -779,7 +768,7 @@ export function installPlayerShield(ctx) {
   function handleFetchResponse(urlStr, promise, endpoint = null) {
     if (!isFn(promise?.then) || !isPlayerEp(urlStr, endpoint) || !isActiveForCurrentPage()) return promise;
     return promise.then((res) => {
-      if (!res || typeof res.json !== 'function' || res.__ytHyperOptShielded) return res;
+      if (!res || !isFn(res.json) || res.__ytHyperOptShielded) return res;
       const origJson = res.json.bind(res);
       try {
         Object.defineProperty(res, '__ytHyperOptShielded', { value: true });
@@ -795,7 +784,7 @@ export function installPlayerShield(ctx) {
 
   function handleXhrSend(urlStr, body) {
     if (!isPlayerApiUrl(urlStr) || !isActiveForCurrentPage()) return body;
-    if (Array.isArray(body) && typeof body[0] === 'string') {
+    if (Array.isArray(body) && isStr(body[0])) {
       const next = patchJsonStringBody(body[0]);
       if (next !== body[0]) {
         const clone = body.slice();

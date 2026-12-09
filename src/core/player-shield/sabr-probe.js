@@ -71,7 +71,7 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
         cancelColdReload();
         return;
       }
-      if (player && typeof player.loadVideoById === 'function') {
+      if (player && isFn(player.loadVideoById)) {
         const st = env.vidState(videoId);
         if (st.patchedOnce || st.exhausted) {
           cancelColdReload();
@@ -120,8 +120,8 @@ export function createShieldSabrProbe(ctx, env, videoModes) {
       env.isOn() &&
       coldLoadActive &&
       !(initialState && initialState.patchedOnce) &&
-      typeof win.Reflect?.apply === 'function' &&
-      typeof win.Function?.prototype?.call === 'function';
+      isFn(win.Reflect?.apply) &&
+      isFn(win.Function?.prototype?.call);
 
     if (!shouldArmColdProbe) return;
     try {

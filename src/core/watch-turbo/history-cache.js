@@ -7,7 +7,7 @@ export function createHistoryCache(ctx, rt) {
   const historyRevalidating = new Set();
 
   function getHistoryTtl(histKey) {
-    if (typeof histKey === 'string') {
+    if (isStr(histKey)) {
       if (histKey.startsWith('browse:FEwhat_to_watch::')) return 300_000;
       if (histKey.startsWith('browse:FEsubscriptions::')) return 120_000;
     }
@@ -72,12 +72,12 @@ export function createHistoryCache(ctx, rt) {
   }
 
   function wrapResponseJsonTrim(res, trimFn) {
-    if (!res || typeof res.json !== 'function' || typeof trimFn !== 'function') return res;
+    if (!res || !isFn(res.json) || !isFn(trimFn)) return res;
     const origJson = res.json.bind(res);
     try {
       res.json = function hyperTrimmedJson() {
         return origJson().then((obj) => {
-          if (obj && typeof obj === 'object') trimFn(obj);
+          if (isObj(obj)) trimFn(obj);
           return obj;
         });
       };
@@ -128,7 +128,7 @@ export function createHistoryCache(ctx, rt) {
     const rec = getFreshCache(rt.hiC, histKey);
     if (!rec) return null;
     const response =
-      typeof rec.bodyText === 'string'
+      isStr(rec.bodyText)
         ? makeJsonResponse(win, rec)
         : makeBytesResponse(win, rec);
     return { response, rec, isPopstate: Date.now() < rt.popUntil };
@@ -139,14 +139,14 @@ export function createHistoryCache(ctx, rt) {
     if (!config.enabled || !config.warpBrowsePrefetch) return;
     if (win.navigator?.connection?.saveData === true) return;
     let bgInput = input;
-    if (typeof input !== 'string' && typeof input?.clone === 'function') {
+    if (!isStr(input) && isFn(input?.clone)) {
       try {
         bgInput = input.clone();
       } catch {
         return;
       }
     }
-    const bgInit = init && typeof init === 'object' ? { ...init, priority: 'low' } : { priority: 'low' };
+    const bgInit = isObj(init) ? { ...init, priority: 'low' } : { priority: 'low' };
     delete bgInit.signal;
     const startGen = rt.bGen;
     historyRevalidating.add(histKey);

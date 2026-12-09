@@ -50,13 +50,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (!config.enabled || !config.warpWatchPrefetch || !targetOrVideoId) return false;
     const isObj = typeof targetOrVideoId === 'object';
     const videoId = isObj ? targetOrVideoId.videoId : targetOrVideoId;
-    if (!videoId || typeof videoId !== 'string') return false;
+    if (!videoId || !isStr(videoId)) return false;
     if (videoId === extractCurrentVideoId(win.location?.href)) return false;
 
     const rawParams = isObj ? targetOrVideoId.params : paramsArg;
     const rawPlayerParams = isObj ? targetOrVideoId.playerParams : opts?.playerParams;
-    const cleanParams = typeof rawParams === 'string' && rawParams ? rawParams : null;
-    const cleanPlayerParams = typeof rawPlayerParams === 'string' && rawPlayerParams ? rawPlayerParams : null;
+    const cleanParams = isStr(rawParams) && rawParams ? rawParams : null;
+    const cleanPlayerParams = isStr(rawPlayerParams) && rawPlayerParams ? rawPlayerParams : null;
     const urgent = Boolean(opts?.urgent);
     const lowPriority = Boolean(opts?.lowPriority);
 
@@ -220,16 +220,16 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   }
 
   function extractShortsRequestMeta(parsed) {
-    if (!parsed || typeof parsed !== 'object') {
+    if (!isObj(parsed)) {
       return { videoId: null, requirePlayerResponse: false, params: null, playerParams: null };
     }
     rt.capCtx(parsed);
     const vid = parsed.playerRequest?.videoId || parsed.input?.videoId;
-    const videoId = typeof vid === 'string' && vid ? vid : null;
-    const params = typeof parsed.params === 'string' && parsed.params ? parsed.params : null;
+    const videoId = isStr(vid) && vid ? vid : null;
+    const params = isStr(parsed.params) && parsed.params ? parsed.params : null;
     const playerParams =
-      (typeof parsed.playerRequest?.params === 'string' && parsed.playerRequest.params) ||
-      (typeof parsed.input?.params === 'string' && parsed.input.params) ||
+      (isStr(parsed.playerRequest?.params) && parsed.playerRequest.params) ||
+      (isStr(parsed.input?.params) && parsed.input.params) ||
       null;
     return {
       videoId,
@@ -360,17 +360,17 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   }
 
   function processParsedPlayer(parsed) {
-    if (!parsed || typeof parsed !== 'object') return { videoId: null, playerParams: null, isShort: false };
+    if (!isObj(parsed)) return { videoId: null, playerParams: null, isShort: false };
     rt.capCtx(parsed);
     if (parsed.serviceIntegrityDimensions) {
       rt.capPoToken?.(parsed.serviceIntegrityDimensions);
     }
-    const videoId = typeof parsed.videoId === 'string' && parsed.videoId ? parsed.videoId : null;
-    const playerParams = typeof parsed.params === 'string' && parsed.params ? parsed.params : null;
+    const videoId = isStr(parsed.videoId) && parsed.videoId ? parsed.videoId : null;
+    const playerParams = isStr(parsed.params) && parsed.params ? parsed.params : null;
     const graft = parsed.context?.client?.mainAppWebInfo?.graftUrl;
     const isShort = Boolean(
       (videoId && rt.shIds.has(videoId)) ||
-        (typeof graft === 'string' && graft.includes('/shorts/')) ||
+        (isStr(graft) && graft.includes('/shorts/')) ||
         win.location?.pathname?.startsWith('/shorts/')
     );
     if (isShort && videoId) {
@@ -413,7 +413,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const reqSignal = getRequestSignal(input, init);
     const onShortsRoute = Boolean(win.location?.pathname?.startsWith('/shorts/'));
 
-    if (init && typeof init.body === 'string') {
+    if (init && isStr(init.body)) {
       if (rt.shPC.size === 0 && rt.shPF.size === 0 && !init.body.includes('poToken') && !onShortsRoute) {
         return baseFetch.apply(thisArg, args);
       }
@@ -489,7 +489,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
 
   function scheduleSequencePrefetch(delayMs) {
     clearSeqTimer();
-    if (seqQueue.length === 0 || typeof natives.setTimeout !== 'function') return;
+    if (seqQueue.length === 0 || !isFn(natives.setTimeout)) return;
     seqTimer = natives.setTimeout.call(win, prefetchUpcomingSequence, delayMs);
   }
 
@@ -501,13 +501,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       doc?.hidden === true ||
       win.navigator?.connection?.saveData === true ||
       !promise ||
-      typeof promise.then !== 'function'
+      !isFn(promise.then)
     ) {
       return promise;
     }
     const startGen = rt.wGen;
     return promise.then((res) => {
-      if (res && res.status === 200 && typeof res.clone === 'function') {
+      if (res && res.status === 200 && isFn(res.clone)) {
         try {
           res
             .clone()
@@ -526,14 +526,14 @@ export function createShortsTurbo(ctx, rt, com, boost) {
               const seen = new Set(seqQueue.map((x) => x.videoId));
               for (let i = 0; i < entries.length; i++) {
                 const ep = entries[i]?.command?.reelWatchEndpoint;
-                if (!ep || typeof ep.videoId !== 'string' || !ep.videoId) continue;
+                if (!ep || !isStr(ep.videoId) || !ep.videoId) continue;
                 markShortId(ep.videoId);
                 if (!seen.has(ep.videoId) && seqQueue.length < SHORTS_SEQ_QUEUE_CAP) {
                   seen.add(ep.videoId);
                   seqQueue.push({
                     videoId: ep.videoId,
-                    params: typeof ep.params === 'string' && ep.params ? ep.params : null,
-                    playerParams: typeof ep.playerParams === 'string' && ep.playerParams ? ep.playerParams : null,
+                    params: isStr(ep.params) && ep.params ? ep.params : null,
+                    playerParams: isStr(ep.playerParams) && ep.playerParams ? ep.playerParams : null,
                   });
                 }
               }

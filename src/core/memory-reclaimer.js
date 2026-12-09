@@ -1,15 +1,4 @@
-import {
-  attachFullscreenListeners,
-  clearTimer,
-  hasAnyKey,
-  isDocumentFullscreen,
-  isFn,
-  onSharedEvent,
-  PLAYER_EXCLUDE_SELECTOR,
-  runWhenDomReady,
-  scheduleIdle,
-  whenDocRootReady,
-} from './dom-helpers.js';
+import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, whenDocRootReady } from './dom-helpers.js';
 
 export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -29,7 +18,7 @@ export function isOffloadableImage(img) {
   if (w > 0 && w <= 24 && h > 0 && h <= 24) {
     return false;
   }
-  if (typeof img.closest === 'function' && img.closest(PLAYER_EXCLUDE_SELECTOR)) {
+  if (isFn(img.closest) && img.closest(PLAYER_EXCLUDE_SELECTOR)) {
     return false;
   }
   return true;
@@ -137,7 +126,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function restoreAllOffloaded() {
-    if (typeof doc.querySelectorAll !== 'function') return;
+    if (!isFn(doc.querySelectorAll)) return;
     const imgs = doc.querySelectorAll('img[data-ytho-offloaded="1"]');
     for (let i = 0; i < imgs.length; i++) {
       restoreImage(imgs[i]);
@@ -156,7 +145,7 @@ export function installMemoryReclaimer(ctx) {
       restoreAllOffloaded();
       return;
     }
-    if (typeof win.IntersectionObserver !== 'function') return;
+    if (!isFn(win.IntersectionObserver)) return;
 
     io = new win.IntersectionObserver(
       (entries) => {
@@ -189,7 +178,7 @@ export function installMemoryReclaimer(ctx) {
     if (!io) setupIntersectionObserver();
     if (!io) return;
     if (!force && Date.now() < seekPauseUntil) return;
-    if (!root || typeof root.querySelectorAll !== 'function') return;
+    if (!root || !isFn(root.querySelectorAll)) return;
     const imgs = root.querySelectorAll(IMG_SELECTOR);
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
@@ -284,7 +273,7 @@ export function installMemoryReclaimer(ctx) {
   function setupChatObserver(attempt = 0) {
     if (!config.enabled || !config.pruneLiveChat) return;
     detachStaleChatObserver();
-    if (domObserver || typeof win.MutationObserver !== 'function') return;
+    if (domObserver || !isFn(win.MutationObserver)) return;
     if (!isLiveChatFrame()) return;
     const chatItems = getLiveChatItems();
     if (!chatItems) {
@@ -393,7 +382,7 @@ export function installMemoryReclaimer(ctx) {
         if (page.tagName === 'YTD-BROWSE') {
           const gridEl = page.querySelector?.('ytd-rich-grid-renderer');
           const contents = gridEl?.data?.contents;
-          if (Array.isArray(contents) && contents.length > 20 && typeof gridEl.splice === 'function') {
+          if (Array.isArray(contents) && contents.length > 20 && isFn(gridEl.splice)) {
             const hasCont = Boolean(contents[contents.length - 1]?.continuationItemRenderer);
             const removeCount = contents.length - 16 - (hasCont ? 1 : 0);
             if (removeCount > 0) {
@@ -403,7 +392,7 @@ export function installMemoryReclaimer(ctx) {
             }
           }
         }
-        if (typeof page.querySelectorAll === 'function') {
+        if (isFn(page.querySelectorAll)) {
           const videos = page.querySelectorAll('video');
           for (let j = 0; j < videos.length; j++) {
             const v = videos[j];

@@ -47,14 +47,14 @@ function compileOverridePlan(source) {
 }
 
 export function patchSerializedPlayerFlags(serialized, overrides, precomputedOverrides = null) {
-  if (!serialized || typeof serialized !== 'string' || (!overrides && !precomputedOverrides)) {
+  if (!serialized || !isStr(serialized) || (!overrides && !precomputedOverrides)) {
     return { text: serialized, changed: 0 };
   }
 
   const planSrc =
-    precomputedOverrides && typeof precomputedOverrides === 'object'
+    isObj(precomputedOverrides)
       ? precomputedOverrides
-      : overrides && typeof overrides === 'object'
+      : isObj(overrides)
         ? overrides
         : null;
   let plan;
@@ -510,7 +510,7 @@ export function installYtcfgPatcher(ctx) {
   }
 
   function applyOverrideEntriesToObject(target, entries) {
-    if (!target || typeof target !== 'object' || !entries || entries.length === 0) return;
+    if (!isObj(target) || !entries || entries.length === 0) return;
     for (let i = 0; i < entries.length; i++) {
       const k = entries[i][0];
       const v = entries[i][1];
@@ -532,10 +532,10 @@ export function installYtcfgPatcher(ctx) {
   }
 
   function applyPlayerContextOverrides(wpcc) {
-    if (!wpcc || typeof wpcc !== 'object') return;
+    if (!isObj(wpcc)) return;
     if (!config.enabled || !config.patchYtcfg) {
       for (const cfg of Object.values(wpcc)) {
-        if (cfg && typeof cfg === 'object') restoreExternalFullscreen(cfg);
+        if (isObj(cfg)) restoreExternalFullscreen(cfg);
       }
       return;
     }
@@ -544,7 +544,7 @@ export function installYtcfgPatcher(ctx) {
     let lastRes = null;
     for (const key in wpcc) {
       const cfg = wpcc[key];
-      if (!cfg || typeof cfg !== 'object') continue;
+      if (!isObj(cfg)) continue;
       if (config.silenceTelemetry && cfg.enableCsiLogging !== false) {
         trySetFlag(cfg, 'enableCsiLogging', false);
       }
@@ -559,7 +559,7 @@ export function installYtcfgPatcher(ctx) {
         restoreExternalFullscreen(cfg);
       }
       const raw = cfg.serializedExperimentFlags;
-      if (typeof raw === 'string' && patchedSerialized.get(cfg) !== raw) {
+      if (isStr(raw) && patchedSerialized.get(cfg) !== raw) {
         let res = raw === lastRaw ? lastRes : serializedMemo.get(raw);
         if (!res) {
           res = patchSerializedPlayerFlags(raw, playerMap, playerMap);
@@ -577,7 +577,7 @@ export function installYtcfgPatcher(ctx) {
 
   function clearZwiebackPings(obj) {
     if (!config.enabled || !config.patchYtcfg || !config.silenceTelemetry) return;
-    if (!obj || typeof obj !== 'object') return;
+    if (!isObj(obj)) return;
     const urls = obj.ZWIEBACK_PING_URLS;
     if (Array.isArray(urls) && urls.length > 0) {
       trySetFlag(obj, 'ZWIEBACK_PING_URLS', EMPTY_PING_URLS);
@@ -610,8 +610,8 @@ export function installYtcfgPatcher(ctx) {
   }
 
   function getStore(ytcfg) {
-    if (!ytcfg || typeof ytcfg !== 'object') return null;
-    if (typeof ytcfg.d === 'function') {
+    if (!isObj(ytcfg)) return null;
+    if (isFn(ytcfg.d)) {
       try {
         return ytcfg.d();
       } catch {
@@ -622,7 +622,7 @@ export function installYtcfgPatcher(ctx) {
   }
 
   function wrapYtcfg(ytcfg) {
-    if (!ytcfg || typeof ytcfg !== 'object' || ytcfg.__ytHyperOptWrapped) {
+    if (!isObj(ytcfg) || ytcfg.__ytHyperOptWrapped) {
       return ytcfg;
     }
 
@@ -639,8 +639,8 @@ export function installYtcfgPatcher(ctx) {
           return origSet.apply(this, arguments);
         }
 
-        if (typeof arg1 === 'string') {
-          if (arg1 === 'EXPERIMENT_FLAGS' && arg2 && typeof arg2 === 'object') {
+        if (isStr(arg1)) {
+          if (arg1 === 'EXPERIMENT_FLAGS' && isObj(arg2)) {
             const flagEntries = getFlagOverrideEntries();
             applyOverrideEntriesToObject(arg2, flagEntries);
             const res = origSet.apply(this, arguments);
@@ -650,7 +650,7 @@ export function installYtcfgPatcher(ctx) {
             }
             return res;
           }
-          if (arg1 === 'WEB_PLAYER_CONTEXT_CONFIGS' && arg2 && typeof arg2 === 'object') {
+          if (arg1 === 'WEB_PLAYER_CONTEXT_CONFIGS' && isObj(arg2)) {
             applyPlayerContextOverrides(arg2);
             const wpccAssets = extractPlayerAssetsFromWpcc(arg2);
             if (wpccAssets.jsUrl || wpccAssets.cssUrl) {
@@ -658,9 +658,9 @@ export function installYtcfgPatcher(ctx) {
             }
             return origSet.apply(this, arguments);
           }
-          if (arg1 === 'PLAYER_JS_URL' && typeof arg2 === 'string' && arg2) {
+          if (arg1 === 'PLAYER_JS_URL' && isStr(arg2) && arg2) {
             notifyPlayerAssets(arg2, null);
-          } else if (arg1 === 'PLAYER_CSS_URL' && typeof arg2 === 'string' && arg2) {
+          } else if (arg1 === 'PLAYER_CSS_URL' && isStr(arg2) && arg2) {
             notifyPlayerAssets(null, arg2);
           }
           if (
@@ -700,7 +700,7 @@ export function installYtcfgPatcher(ctx) {
                 configurable: true,
                 enumerable: true,
               });
-              if (typeof fn === 'function') {
+              if (isFn(fn)) {
                 wrapYtcfg(ytcfg);
               }
             },

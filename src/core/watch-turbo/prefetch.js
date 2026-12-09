@@ -123,7 +123,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     } catch {
       return null;
     }
-    if (!raw || typeof raw !== 'string') return null;
+    if (!raw || !isStr(raw)) return null;
     let langs;
     if (raw === cachedCaptionRaw) {
       if (cachedCaptionExp && cachedCaptionExp <= Date.now()) return null;
@@ -136,12 +136,12 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         return null;
       }
       let exp = 0;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      if (isObj(parsed) && !Array.isArray(parsed)) {
         if (parsed.expiration) {
           exp = Number(parsed.expiration) || 0;
           if (exp && exp <= Date.now()) return null;
         }
-        if (typeof parsed.data === 'string') {
+        if (isStr(parsed.data)) {
           try {
             parsed = JSON.parse(parsed.data);
           } catch {
@@ -152,7 +152,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
         }
       }
       if (!Array.isArray(parsed)) return null;
-      langs = parsed.filter((x) => typeof x === 'string' && x.length > 0);
+      langs = parsed.filter((x) => isStr(x) && x.length > 0);
       cachedCaptionRaw = raw;
       cachedCaptionExp = exp;
       cachedCaptionLangs = langs;
@@ -256,7 +256,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
     if (target.startTimeSecs) {
       playerRequest.startTimeSecs = target.startTimeSecs;
     }
-    if (typeof target.params === 'string' && target.params) {
+    if (isStr(target.params) && target.params) {
       playerRequest.params = target.params;
     }
     const poToken = rt.getPoToken?.();
@@ -716,7 +716,7 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
   }
 
   function prefetchSearch(query) {
-    const q = typeof query === 'string' ? query.trim() : '';
+    const q = isStr(query) ? query.trim() : '';
     if (!q || q.length > 256 || !config.enabled || !config.warpBrowsePrefetch) return;
     if (!rt.canStart(3)) return;
     const authKey = rt.authKey();

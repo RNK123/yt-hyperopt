@@ -6,7 +6,7 @@ export function installShieldIframeGuard(win, config, winTeProto) {
   const patchedWindows = new WeakSet();
   // Use win.frames (true O(1) browsing-context child count, zero DOM walk / zero Gecko nsContentList mutation observer)
   const hasNativeFrames = Boolean(
-    win && win.frames && typeof win.frames === 'object' && 'length' in win.frames
+    win && isObj(win.frames) && 'length' in win.frames
   );
 
   function patchWindowContext(cw) {
@@ -61,7 +61,7 @@ export function installShieldIframeGuard(win, config, winTeProto) {
       }
       if (patchedCount > 0) return;
     }
-    if (doc && typeof doc.querySelectorAll === 'function') {
+    if (doc && isFn(doc.querySelectorAll)) {
       try {
         const list = doc.querySelectorAll('iframe');
         for (let i = list.length - 1; i >= 0; i--) {
@@ -74,7 +74,7 @@ export function installShieldIframeGuard(win, config, winTeProto) {
   }
 
   function collectFragmentIframes(node, out) {
-    if (!node || typeof node !== 'object' || node.nodeType !== 11) return out;
+    if (!isObj(node) || node.nodeType !== 11) return out;
     const first = node.firstElementChild;
     if (first !== undefined) {
       if (!first) return out;
@@ -87,7 +87,7 @@ export function installShieldIframeGuard(win, config, winTeProto) {
         return out;
       }
     }
-    if (typeof node.querySelectorAll === 'function') {
+    if (isFn(node.querySelectorAll)) {
       const list = node.querySelectorAll('iframe');
       if (list.length > 0) {
         if (!out) out = [];
@@ -180,7 +180,7 @@ export function installShieldIframeGuard(win, config, winTeProto) {
   }
 
   function wrapMultiNodeInsert(proto, methodName) {
-    if (!proto || typeof proto[methodName] !== 'function') return;
+    if (!proto || !isFn(proto[methodName])) return;
     try {
       const desc = Object.getOwnPropertyDescriptor(proto, methodName);
       if (desc && !desc.writable) return;
@@ -191,7 +191,7 @@ export function installShieldIframeGuard(win, config, winTeProto) {
         if (len === 0) return rawFn(this);
         if (len === 1) {
           const arg = arguments[0];
-          if (!arg || typeof arg !== 'object') return rawFn(this, arg);
+          if (!isObj(arg)) return rawFn(this, arg);
           const nt = arg.nodeType;
           if (nt === 3 || nt === 8) return rawFn(this, arg);
           if (nt === 1 && arg.tagName !== 'IFRAME') return rawFn(this, arg);
@@ -215,7 +215,7 @@ export function installShieldIframeGuard(win, config, winTeProto) {
         if (config.enabled && config.proactiveAdShield) {
           for (let i = 0; i < len; i++) {
             const arg = arguments[i];
-            if (!arg || typeof arg !== 'object') continue;
+            if (!isObj(arg)) continue;
             const nt = arg.nodeType;
             if (nt === 11) {
               pending = collectFragmentIframes(arg, pending);

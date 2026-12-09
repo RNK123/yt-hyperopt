@@ -15,7 +15,7 @@ function findNextPlaylistAnchor(doc) {
   return null;
 }
 
-export function findNextWatchTarget(win, doc) {
+function findNextWatchTarget(win, doc) {
   if (!isFn(doc?.querySelector)) return null;
   const origin = win?.location?.origin || 'https://www.youtube.com';
   const curVid = extractCurrentVideoId(win?.location?.href);
@@ -33,7 +33,7 @@ export function findNextWatchTarget(win, doc) {
 
 export function attachAutoplayPrefetch(ctx, rt, pf) {
   const { win, doc, config } = ctx;
-  if (!doc || typeof doc.addEventListener !== 'function') {
+  if (!doc || !isFn(doc.addEventListener)) {
     return { reset() {} };
   }
 

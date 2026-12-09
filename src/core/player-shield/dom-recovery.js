@@ -45,7 +45,7 @@ export function createShieldDomRecovery(ctx, env) {
   function maybeRestorePlaylist(player) {
     const href = win.location?.href || '';
     if (!href.includes('&list=') && !href.includes('?list=')) return;
-    if (!player || typeof player.getPlaylistId !== 'function') return;
+    if (!player || !isFn(player.getPlaylistId)) return;
     try {
       if (player.getPlaylistId() !== null) return;
       const mgr = doc?.querySelector?.('yt-playlist-manager');
@@ -102,7 +102,7 @@ export function createShieldDomRecovery(ctx, env) {
     const info = env.watch();
     const targetId = videoId || info.videoId;
     const player = info.player;
-    if (!targetId || !player || typeof player.loadVideoById !== 'function') return false;
+    if (!targetId || !player || !isFn(player.loadVideoById)) return false;
 
     const st = env.vidState(targetId);
     if (st.exhausted) {
@@ -145,7 +145,7 @@ export function createShieldDomRecovery(ctx, env) {
       const sameVideoLoaded = !loadedId || loadedId === targetId;
       const stalledAtStart = reason === 'error' && isPlayerStalledAtStart(player);
       const curTime =
-        sameVideoLoaded && !stalledAtStart && typeof player.getCurrentTime === 'function'
+        sameVideoLoaded && !stalledAtStart && isFn(player.getCurrentTime)
           ? player.getCurrentTime()
           : 0;
       const resumeAt = Number.isFinite(curTime) && curTime > 1 ? Math.floor(curTime) : t;
@@ -216,7 +216,7 @@ export function createShieldDomRecovery(ctx, env) {
     if (!root || !env.isOn()) return;
     try {
       const titles =
-        typeof root.querySelectorAll === 'function'
+        isFn(root.querySelectorAll)
           ? root.querySelectorAll(
               '.snackbarViewModelTitle, yt-formatted-string#text.yt-notification-action-renderer'
             )
@@ -252,7 +252,7 @@ export function createShieldDomRecovery(ctx, env) {
           triggerPlayerReload(videoId, st.patchedOnce && st.idx === st.lastPatchedIdx, 'snackbar');
         }
       }
-      if (hiddenToastCount > 0 && typeof root.querySelectorAll === 'function') {
+      if (hiddenToastCount > 0 && isFn(root.querySelectorAll)) {
         const tagged = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
         for (let i = 0; i < tagged.length; i++) {
           if (!activeHiddenContainers.has(tagged[i])) {
@@ -290,7 +290,7 @@ export function createShieldDomRecovery(ctx, env) {
   }
 
   function attachScopedObservers() {
-    if (!doc || typeof win.MutationObserver !== 'function') return;
+    if (!doc || !isFn(win.MutationObserver)) return;
     if (!env.isOn()) return;
 
     try {

@@ -101,13 +101,13 @@ export function isGooglevideoHost(hostname) {
 }
 
 export function getRequestUrl(input) {
-  if (typeof input === 'string') return input;
-  if (input && typeof input === 'object') return input.url || input.href || '';
+  if (isStr(input)) return input;
+  if (isObj(input)) return input.url || input.href || '';
   return '';
 }
 
 export function getUrlHostname(urlStr) {
-  if (!urlStr || typeof urlStr !== 'string') return '';
+  if (!urlStr || !isStr(urlStr)) return '';
   const c0 = urlStr.charCodeAt(0);
   if (c0 === 47 && urlStr.charCodeAt(1) !== 47) return '';
   let start = 0;
@@ -165,7 +165,7 @@ function findUrlPathStart(urlStr, end) {
 }
 
 export function getApiEndpoint(urlStr) {
-  if (!urlStr || typeof urlStr !== 'string') return null;
+  if (!urlStr || !isStr(urlStr)) return null;
   const q = urlStr.indexOf('?');
   const h = urlStr.indexOf('#');
   const end = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : urlStr.length;
@@ -205,7 +205,7 @@ export function extractQueryParamFast(searchStr, name) {
 }
 
 export function extractCurrentVideoId(href, baseOrigin) {
-  if (!href || typeof href !== 'string') return null;
+  if (!href || !isStr(href)) return null;
   const hasWatch = href.includes('/watch');
   const hasShorts = !hasWatch && href.includes('/shorts/');
   const hasLive = !hasWatch && !hasShorts && href.includes('/live/');
@@ -270,7 +270,7 @@ export function extractCurrentVideoId(href, baseOrigin) {
 }
 
 export function parseTimeParamSeconds(raw) {
-  if (!raw || typeof raw !== 'string') return null;
+  if (!raw || !isStr(raw)) return null;
   const s = raw.trim();
   const len = s.length;
   if (len === 0) return null;
@@ -310,7 +310,7 @@ export function parseTimeParamSeconds(raw) {
 }
 
 export function isShortsHref(href) {
-  return typeof href === 'string' && href.includes('/shorts/');
+  return isStr(href) && href.includes('/shorts/');
 }
 
 export function isDocumentFullscreen(doc) {
@@ -325,7 +325,7 @@ export function isEditableTarget(target) {
 const sharedEventHubs = new WeakMap();
 
 export function onSharedEvent(target, type, fn, opts) {
-  if (!target || typeof target.addEventListener !== 'function' || typeof fn !== 'function') {
+  if (!target || !isFn(target.addEventListener) || !isFn(fn)) {
     return () => {};
   }
   const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
@@ -369,10 +369,10 @@ export function onSharedEvent(target, type, fn, opts) {
 }
 
 export function runWhenDomReady(ctx, fn) {
-  if (typeof fn !== 'function') return;
-  if (typeof ctx?.onDomReady === 'function') {
+  if (!isFn(fn)) return;
+  if (isFn(ctx?.onDomReady)) {
     ctx.onDomReady(fn);
-  } else if (ctx?.doc?.readyState === 'loading' && typeof ctx.doc.addEventListener === 'function') {
+  } else if (ctx?.doc?.readyState === 'loading' && isFn(ctx.doc.addEventListener)) {
     ctx.doc.addEventListener('DOMContentLoaded', fn, { once: true });
   } else {
     fn();
@@ -393,10 +393,10 @@ const BASE_FS_POINTER_SELECTOR =
   '.ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape';
 
 export function hookWindowObjectProp(win, prop, callback, options = {}) {
-  if (!win || !prop || typeof callback !== 'function') return;
+  if (!win || !prop || !isFn(callback)) return;
   const {
     onExisting = true,
-    isReady = (v) => Boolean(v && typeof v === 'object'),
+    isReady = (v) => Boolean(isObj(v)),
   } = options || {};
 
   let existing;
@@ -661,7 +661,7 @@ export function makeBytesResponse(win, rec) {
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     },
     async text() {
-      return typeof win.TextDecoder === 'function' ? new win.TextDecoder().decode(bytes) : '';
+      return isFn(win.TextDecoder) ? new win.TextDecoder().decode(bytes) : '';
     },
     clone() {
       return makeBytesResponse(win, rec);
@@ -684,7 +684,7 @@ export function hasAnyKey(changedKeys, targetSet) {
 const docRootWaiters = new WeakMap();
 
 export function whenDocRootReady(doc, win, cb) {
-  if (!doc || typeof cb !== 'function') return;
+  if (!doc || !isFn(cb)) return;
   if (doc.head || doc.documentElement) {
     cb();
     return;
@@ -735,7 +735,7 @@ export function whenDocRootReady(doc, win, cb) {
     }
   };
 
-  if (typeof win?.MutationObserver === 'function') {
+  if (isFn(win?.MutationObserver)) {
     try {
       const obs = new win.MutationObserver(flush);
       obs.observe(doc, { childList: true });
@@ -807,7 +807,7 @@ const SHORTS_VIDEO_SELECTORS = [
 ];
 
 function queryFirstSelector(doc, selectors) {
-  if (typeof doc?.querySelector !== 'function') return null;
+  if (!isFn(doc?.querySelector)) return null;
   for (let i = 0; i < selectors.length; i++) {
     const el = doc.querySelector(selectors[i]);
     if (el) return el;
@@ -824,7 +824,7 @@ export function getPrimaryPlayer(doc, href) {
   const moviePlayer = doc.querySelector?.('#movie_player');
   if (moviePlayer) return moviePlayer;
 
-  if (typeof doc.querySelectorAll === 'function') {
+  if (isFn(doc.querySelectorAll)) {
     const players = doc.querySelectorAll('.html5-video-player');
     for (let i = 0; i < players.length; i++) {
       const p = players[i];

@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, clearTimer, isFn, monoNow, onSharedEvent, SEEK_KEY_CODES, SEEK_KEYS } from './dom-helpers.js';
+import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, isFn, isStr, monoNow, onSharedEvent } from './dom-helpers.js';
 
 export function installTimerScheduler(ctx) {
   const { win, doc, config, stats, natives } = ctx;
@@ -32,9 +32,9 @@ export function installTimerScheduler(ctx) {
       fn.apply(win, args);
     } catch (err) {
       ctx.recordDiagEvent?.('timer-scheduler', 'callback_error', String(err?.message || err));
-      if (typeof win.reportError === 'function') {
+      if (isFn(win.reportError)) {
         win.reportError(err);
-      } else if (win.console && typeof win.console.error === 'function') {
+      } else if (win.console && isFn(win.console.error)) {
         win.console.error('[YT-HyperOpt timer]', err);
       }
     }
@@ -43,7 +43,7 @@ export function installTimerScheduler(ctx) {
   function flushRafQueue() {
     rafGen += 1;
     rafScheduled = false;
-    if (rafHandle !== null && typeof nativeCancelRAF === 'function') {
+    if (rafHandle !== null && isFn(nativeCancelRAF)) {
       try {
         nativeCancelRAF.call(win, rafHandle);
       } catch {
@@ -68,7 +68,7 @@ export function installTimerScheduler(ctx) {
     if (rafScheduled) return;
     rafScheduled = true;
     const gen = rafGen;
-    if (typeof nativeRAF === 'function') {
+    if (isFn(nativeRAF)) {
       rafHandle = nativeRAF(() => {
         if (gen !== rafGen) return;
         rafHandle = null;
@@ -109,7 +109,7 @@ export function installTimerScheduler(ctx) {
     const numId =
       typeof id === 'number'
         ? id
-        : typeof id === 'string' && id.trim() !== ''
+        : isStr(id) && id.trim() !== ''
           ? Number(id)
           : NaN;
     if (Number.isInteger(numId) && numId >= SYNTH_BASE) {
@@ -143,7 +143,7 @@ export function installTimerScheduler(ctx) {
         !config.enabled ||
         !config.timerScheduler ||
         !config.coalesceVisibleTimeouts ||
-        typeof fn !== 'function' ||
+        !isFn(fn) ||
         doc.hidden ||
         Date.now() < fastLaneUntil
       ) {
@@ -284,7 +284,7 @@ export function installTimerScheduler(ctx) {
   }
 
   win.setInterval = function hyperSetInterval(fn, delay = 0) {
-    if (!config.enabled || !config.timerScheduler || typeof fn !== 'function') {
+    if (!config.enabled || !config.timerScheduler || !isFn(fn)) {
       return nativeSetInterval.apply(win, arguments);
     }
 

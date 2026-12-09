@@ -17,7 +17,7 @@ function pickBestColdThumbUrl(list, wantW) {
   for (let i = 0; i < list.length; i++) {
     const item = list[i];
     const url = item?.url;
-    if (typeof url !== 'string' || !url.startsWith('https://i.ytimg.com/')) continue;
+    if (!isStr(url) || !url.startsWith('https://i.ytimg.com/')) continue;
     fallback = url;
     if ((Number(item.width) || 0) >= wantW) {
       return url;
@@ -27,7 +27,7 @@ function pickBestColdThumbUrl(list, wantW) {
 }
 
 function extractThumbListFromItem(item) {
-  if (!item || typeof item !== 'object') return null;
+  if (!isObj(item)) return null;
   const vr = item.videoRenderer || item.gridVideoRenderer || item.richItemRenderer?.content?.videoRenderer;
   if (Array.isArray(vr?.thumbnail?.thumbnails)) {
     return vr.thumbnail.thumbnails;
@@ -42,7 +42,7 @@ function extractThumbListFromItem(item) {
 
 function collectHeroThumbLists(initialData, maxCount) {
   const out = [];
-  if (!initialData || typeof initialData !== 'object' || maxCount <= 0) return out;
+  if (!isObj(initialData) || maxCount <= 0) return out;
 
   const pushFromItem = (item) => {
     if (out.length >= maxCount) return;
@@ -67,7 +67,7 @@ function collectHeroThumbLists(initialData, maxCount) {
     for (let i = 0; i < tabs.length; i++) {
       const tab = tabs[i]?.tabRenderer;
       const c = tab?.content;
-      if (!c || typeof c !== 'object') continue;
+      if (!isObj(c)) continue;
       if (tab.selected === true) {
         targetContent = c;
         break;
@@ -178,7 +178,7 @@ export function createColdLoadPreloader(ctx) {
     if (!config.enabled || !config.cdnPreconnect || !href || preloadedUrls.has(href)) return false;
     if (win.navigator?.connection?.saveData === true) return false;
     const head = doc?.head || doc?.documentElement;
-    if (!head || typeof doc.createElement !== 'function') return false;
+    if (!head || !isFn(doc.createElement)) return false;
     preloadedUrls.add(href);
     const link = doc.createElement('link');
     link.rel = 'preload';
@@ -202,7 +202,7 @@ export function createColdLoadPreloader(ctx) {
       const el = children[i];
       if (!el) continue;
       const u = el.getAttribute?.('href') || el.getAttribute?.('src') || el.href || el.src || '';
-      if (typeof u === 'string' && u.includes(needle)) return true;
+      if (isStr(u) && u.includes(needle)) return true;
     }
     return false;
   }
@@ -215,7 +215,7 @@ export function createColdLoadPreloader(ctx) {
       if (String(node.rel || '').toLowerCase() !== 'preload') return;
       if (String(node.as || '').toLowerCase() !== 'script') return;
       const href = node.getAttribute?.('href') || node.href || '';
-      if (typeof href !== 'string' || !COLD_MBASE_PRELOAD_RE.test(href)) return;
+      if (!isStr(href) || !COLD_MBASE_PRELOAD_RE.test(href)) return;
       const nonce = node.nonce || node.getAttribute?.('nonce') || '';
       const lateUrl = href
         .replace('/d=1/br=1/', '/d=1/exm=base/ed=1/br=1/')
@@ -231,7 +231,7 @@ export function createColdLoadPreloader(ctx) {
 
     if (tag === 'SCRIPT' && win.location?.pathname === '/watch') {
       const src = node.getAttribute?.('src') || node.src || '';
-      if (typeof src !== 'string') return;
+      if (!isStr(src)) return;
       const m = src.match(COLD_DESKTOP_JSBIN_RE);
       if (!m) return;
       const prefix = m[1];

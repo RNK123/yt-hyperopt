@@ -38,7 +38,7 @@ export function createMenuHeightManager(ctx) {
 
   function flushPendingMenuHeights() {
     const rootStyle = doc?.documentElement?.style;
-    if (!rootStyle || typeof rootStyle.setProperty !== 'function') return;
+    if (!rootStyle || !isFn(rootStyle.setProperty)) return;
     if (!config.enabled || !config.cleanMenus) {
       pendingMenuHeights.clear();
       return;
@@ -64,7 +64,7 @@ export function createMenuHeightManager(ctx) {
     if (appliedMenuHeights.get(styleKey) === h && doc?.documentElement?.style) return;
     appliedMenuHeights.set(styleKey, h);
     const rootStyle = doc?.documentElement?.style;
-    if (rootStyle && typeof rootStyle.setProperty === 'function') {
+    if (rootStyle && isFn(rootStyle.setProperty)) {
       try {
         rootStyle.setProperty(cssVar, `${h}px`);
       } catch {
@@ -87,7 +87,7 @@ export function createMenuHeightManager(ctx) {
       menuMeasureTimer = null;
     }
     const rootStyle = doc?.documentElement?.style;
-    if (rootStyle && typeof rootStyle.removeProperty === 'function') {
+    if (rootStyle && isFn(rootStyle.removeProperty)) {
       try {
         rootStyle.removeProperty(MENU_STYLE_VARS.account);
         rootStyle.removeProperty(MENU_STYLE_VARS.system);
@@ -148,7 +148,7 @@ export function createMenuHeightManager(ctx) {
     menuMeasureTimer = null;
     if (!config.enabled || !config.cleanMenus) return;
     const expectedAttr = MENU_STYLE_ATTRS[styleKey];
-    if (!expectedAttr || typeof doc?.querySelector !== 'function') return;
+    if (!expectedAttr || !isFn(doc?.querySelector)) return;
     const menu = doc.querySelector(`ytd-multi-page-menu-renderer[menu-style="${expectedAttr}"]`);
     if (!menu) return;
     const spinner = menu.querySelector?.('#spinner');

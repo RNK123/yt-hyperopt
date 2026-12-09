@@ -1,26 +1,4 @@
-import {
-  callFetch,
-  clearTimer,
-  extractOriginFast,
-  getApiEndpoint,
-  getRequestUrl,
-  getYtcfgValue,
-  hasAnyKey,
-  isFn,
-  isGooglevideoHost,
-  isJsonContentType,
-  isObj,
-  isStr,
-  makeJsonResponse,
-  onSharedEvent,
-  parseNavigableSameOriginUrl,
-  readJsonStorage,
-  runWhenDomReady,
-  scheduleIdle,
-  setBounded,
-  whenDocRootReady,
-  writeJsonStorage,
-} from './dom-helpers.js';
+import { callFetch, clearTimer, extractOriginFast, getApiEndpoint, getRequestUrl, getYtcfgValue, hasAnyKey, isFn, isGooglevideoHost, isJsonContentType, isObj, isStr, makeJsonResponse, onSharedEvent, parseNavigableSameOriginUrl, readJsonStorage, runWhenDomReady, scheduleIdle, setBounded, whenDocRootReady, writeJsonStorage } from './dom-helpers.js';
 import { createMenuHeightManager } from './page-load-accelerator/menu-heights.js';
 import { createColdLoadPreloader } from './page-load-accelerator/cold-preload.js';
 import { createPageLoadWarmups } from './page-load-accelerator/warmups.js';
@@ -202,7 +180,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false, false);
   }
 
-  if (typeof win.PerformanceObserver === 'function' && config.cdnPreconnect) {
+  if (isFn(win.PerformanceObserver) && config.cdnPreconnect) {
     try {
       const po = new win.PerformanceObserver((list) => {
         const entries = list.getEntries();
@@ -272,7 +250,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   }
 
   function writeSwrCache(swrKey, rec, startGen = null, policy = null) {
-    if (!swrKey || !rec || typeof rec.bodyText !== 'string') return;
+    if (!swrKey || !rec || !isStr(rec.bodyText)) return;
     if (rec.bodyText.length > SWR_MAX_BYTES) return;
     const l2Key = getL2SwrKey(policy);
     const doWrite = () => {
@@ -280,7 +258,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
       writeJsonStorage(win.sessionStorage, swrKey, rec);
       if (l2Key) writeJsonStorage(win.localStorage, l2Key, { swrKey, rec });
     };
-    if (typeof win.requestIdleCallback === 'function') {
+    if (isFn(win.requestIdleCallback)) {
       try {
         win.requestIdleCallback(doWrite, { timeout: 1500 });
         return;
@@ -358,7 +336,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   function awaitSharedFlight(flight) {
     return flight.promise.then((res) => {
       flight.waiters -= 1;
-      if (!res || typeof res.clone !== 'function') return res;
+      if (!res || !isFn(res.clone)) return res;
       return flight.waiters > 0 ? res.clone() : res;
     });
   }
@@ -389,7 +367,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     const policy = CACHE_POLICY_BY_ENDPOINT.get(ep);
     if (!policy) return null;
 
-    const isStrInput = typeof input === 'string';
+    const isStrInput = isStr(input);
 
     const shouldTrimMenu =
       cleanMenusEnabled && (policy.key === 'account_menu' || policy.key === 'guide');
@@ -400,7 +378,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     if (method !== 'GET' && method !== 'POST') return null;
 
     const canCache =
-      cacheEnabled && !(init && init.body !== undefined && typeof init.body !== 'string');
+      cacheEnabled && !(init && init.body !== undefined && !isStr(init.body));
     if (!canCache && !shouldTrimMenu) return null;
 
     const swrKey = getSwrStorageKey(policy);
@@ -437,7 +415,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
           if (fromSwr && now - (cached.ts || 0) > SWR_REVALIDATE_AGE_MS && !swrRevalidating.has(swrKey)) {
             const startGen = groupGen.get(policy.group) || 0;
             let bgInput = input;
-            if (typeof input !== 'string' && typeof input?.clone === 'function') {
+            if (!isStr(input) && isFn(input?.clone)) {
               try {
                 bgInput = input.clone();
               } catch {
@@ -446,10 +424,10 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
             }
             if (bgInput) {
               swrRevalidating.add(swrKey);
-              const bgInit = init && typeof init === 'object' ? { ...init, priority: 'low' } : { priority: 'low' };
+              const bgInit = isObj(init) ? { ...init, priority: 'low' } : { priority: 'low' };
               Promise.resolve(nativeFetch.call(thisArg, bgInput, bgInit))
                 .then((res) => {
-                  if (!res || res.status !== 200 || typeof res.text !== 'function') return;
+                  if (!res || res.status !== 200 || !isFn(res.text)) return;
                   const ct = res.headers?.get?.('Content-Type') || 'application/json';
                   return res.text().then((bodyText) => {
                     if (shouldTrimMenu && isJsonContentType(ct)) {
@@ -511,8 +489,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
         const contentType = res.headers?.get?.('Content-Type') || 'application/json';
         if (
           shouldTrimMenu &&
-          typeof res.text === 'function' &&
-          typeof win.Response === 'function' &&
+          isFn(res.text) &&
+          isFn(win.Response) &&
           isJsonContentType(contentType)
         ) {
           return res.text().then((bodyText) => {
@@ -537,7 +515,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
             });
           });
         }
-        if (canCache && typeof res.clone === 'function') {
+        if (canCache && isFn(res.clone)) {
           res
             .clone()
             .text()
@@ -568,7 +546,7 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
     return awaitSharedFlight(entry);
   }
 
-  if (!ctx.useUnifiedFetch && typeof win.fetch === 'function') {
+  if (!ctx.useUnifiedFetch && isFn(win.fetch)) {
     const nativeFetch = win.fetch;
     win.fetch = function hyperCachedFetch(input, init) {
       const urlStr = getRequestUrl(input);
@@ -584,8 +562,8 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
 
   function triggerPrefetchForAnchor(anchor) {
     if (!config.enabled || !config.speculativePrefetch) return;
-    const spaGuard = typeof getSpaGuard === 'function' ? getSpaGuard() : null;
-    if (!spaGuard || typeof spaGuard.isResetArmed !== 'function' || !spaGuard.isResetArmed()) {
+    const spaGuard = isFn(getSpaGuard) ? getSpaGuard() : null;
+    if (!spaGuard || !isFn(spaGuard.isResetArmed) || !spaGuard.isResetArmed()) {
       return;
     }
     const url = parseNavigableSameOriginUrl(anchor, win);
@@ -606,11 +584,11 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   }
 
   function triggerPrefetch(target) {
-    const anchor = target && typeof target.closest === 'function' ? target.closest('a[href]') : null;
+    const anchor = target && isFn(target.closest) ? target.closest('a[href]') : null;
     if (anchor) triggerPrefetchForAnchor(anchor);
   }
 
-  if (!ctx.useUnifiedPointer && doc && typeof doc.addEventListener === 'function') {
+  if (!ctx.useUnifiedPointer && doc && isFn(doc.addEventListener)) {
     doc.addEventListener(
       'pointerover',
       (ev) => {

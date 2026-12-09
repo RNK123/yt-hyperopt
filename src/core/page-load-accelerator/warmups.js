@@ -1,16 +1,4 @@
-import {
-  clearTimer,
-  getYtcfgValue,
-  hookWindowObjectProp,
-  isChannelPath,
-  isFn,
-  isGooglevideoHost,
-  isMediaPath,
-  isObj,
-  isStr,
-  runWhenDomReady,
-  scheduleIdle,
-} from '../dom-helpers.js';
+import { clearTimer, getYtcfgValue, hookWindowObjectProp, isChannelPath, isFn, isGooglevideoHost, isMediaPath, isObj, isStr, runWhenDomReady, scheduleIdle } from '../dom-helpers.js';
 import { extractPlayerAssetsFromWpcc } from '../ytcfg-patcher.js';
 import { restoreStagedGrid, trimInitialDataObject } from '../payload-trimmer.js';
 
@@ -19,7 +7,7 @@ const PLAYER_CSS_RE = /www-player\.css/;
 const STAGED_INTENT_EVENTS = ['scroll', 'wheel', 'touchstart', 'keydown'];
 
 function isSafePlayerAssetUrl(rawUrl, expectedExt) {
-  if (typeof rawUrl !== 'string') return false;
+  if (!isStr(rawUrl)) return false;
   if (!/^\/s\/player\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/.test(rawUrl)) return false;
   const pathOnly = rawUrl.split('?', 1)[0];
   return pathOnly.endsWith(expectedExt);
@@ -53,7 +41,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
           priority: 'low',
         })
       )
-        .then((res) => (res && res.ok && typeof res.arrayBuffer === 'function' ? res.arrayBuffer() : null))
+        .then((res) => (res && res.ok && isFn(res.arrayBuffer) ? res.arrayBuffer() : null))
         .catch(() => {});
     } catch {
       // Ignore fetch warmup failure in sandbox/test environments
@@ -119,7 +107,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     const pathOnly = url.split('?', 1)[0];
     if (loadedAssetCache.has(pathOnly)) return true;
     const matchesAssetPath = (raw) => {
-      if (typeof raw !== 'string' || !raw) return false;
+      if (!isStr(raw) || !raw) return false;
       const rawPath = raw.split('?', 1)[0];
       if (rawPath === pathOnly || rawPath.endsWith(pathOnly)) return true;
       if (ext === '.js' && PLAYER_BASE_JS_RE.test(rawPath)) return true;
@@ -142,7 +130,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       }
     }
 
-    if (typeof doc.querySelector === 'function') {
+    if (isFn(doc.querySelector)) {
       try {
         if (ext === '.js' && matchesAssetPath(doc.querySelector('script[src*="/s/player/"]')?.src)) {
           loadedAssetCache.add(pathOnly);
@@ -161,7 +149,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       }
     }
 
-    if (typeof doc.querySelectorAll === 'function') {
+    if (isFn(doc.querySelectorAll)) {
       try {
         let nodes = sharedScan?.domNodes;
         if (nodes === undefined) {
@@ -181,7 +169,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       }
     }
 
-    if (typeof win.performance?.getEntriesByType === 'function') {
+    if (isFn(win.performance?.getEntriesByType)) {
       try {
         let entries = sharedScan?.perfEntries;
         if (entries === undefined) {
@@ -206,10 +194,10 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   function warmPlayerAssets() {
     if (!config.enabled || !config.cdnPreconnect) return;
     const p = win.location?.pathname;
-    if (p === '/watch' || (typeof p === 'string' && p.startsWith('/live/'))) return;
+    if (p === '/watch' || (isStr(p) && p.startsWith('/live/'))) return;
     if (win.navigator?.connection?.saveData === true) return;
     const head = doc.head || doc.documentElement;
-    if (!head || typeof doc.createElement !== 'function') return;
+    if (!head || !isFn(doc.createElement)) return;
 
     const { jsUrl, cssUrl } = resolvePlayerAssetUrls();
 
@@ -229,13 +217,13 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       injectAssetLink(head, 'prefetch', asType, url, false);
       if (ext === '.js' || ext === '.css') {
         const runWarm = () => {
-          if (typeof natives.requestIdleCallback === 'function') {
+          if (isFn(natives.requestIdleCallback)) {
             natives.requestIdleCallback(() => warmAssetIntoHttpCache(url), { timeout: 2500 });
           } else {
             warmAssetIntoHttpCache(url);
           }
         };
-        if (doc?.readyState === 'loading' && typeof ctx.onDomReady === 'function') {
+        if (doc?.readyState === 'loading' && isFn(ctx.onDomReady)) {
           ctx.onDomReady(runWarm);
         } else {
           warmAssetIntoHttpCache(url);
@@ -282,32 +270,32 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
 
   function warmMediaOriginFromResp(playerResp, fromSpa = false) {
     if (!config.enabled || !config.cdnPreconnect) return;
-    if (!playerResp || typeof playerResp !== 'object' || warmedPlayerResps.has(playerResp)) return;
+    if (!isObj(playerResp) || warmedPlayerResps.has(playerResp)) return;
     warmedPlayerResps.add(playerResp);
     if (playerResp === win.ytInitialPlayerResponse) {
       lastWarmedInitialPr = playerResp;
     }
     if (!fromSpa && !isMediaPath(win.location?.pathname || '')) return;
     const sd = playerResp.streamingData;
-    if (!sd || typeof sd !== 'object') return;
+    if (!isObj(sd)) return;
     const rawUrls = [];
-    if (typeof sd.serverAbrStreamingUrl === 'string' && sd.serverAbrStreamingUrl) {
+    if (isStr(sd.serverAbrStreamingUrl) && sd.serverAbrStreamingUrl) {
       rawUrls.push(sd.serverAbrStreamingUrl);
     }
     if (Array.isArray(sd.adaptiveFormats) && sd.adaptiveFormats.length > 0) {
       const firstUrl = sd.adaptiveFormats[0]?.url;
-      if (typeof firstUrl === 'string' && firstUrl) rawUrls.push(firstUrl);
+      if (isStr(firstUrl) && firstUrl) rawUrls.push(firstUrl);
       let lastAudioUrl = null;
       for (let i = sd.adaptiveFormats.length - 1; i >= 0; i--) {
         const fmt = sd.adaptiveFormats[i];
-        if (typeof fmt?.url === 'string' && fmt.url && typeof fmt.mimeType === 'string' && fmt.mimeType.startsWith('audio/')) {
+        if (isStr(fmt?.url) && fmt.url && isStr(fmt.mimeType) && fmt.mimeType.startsWith('audio/')) {
           lastAudioUrl = fmt.url;
           break;
         }
       }
       if (!lastAudioUrl) {
         const tailUrl = sd.adaptiveFormats[sd.adaptiveFormats.length - 1]?.url;
-        if (typeof tailUrl === 'string' && tailUrl) lastAudioUrl = tailUrl;
+        if (isStr(tailUrl) && tailUrl) lastAudioUrl = tailUrl;
       }
       if (lastAudioUrl) rawUrls.push(lastAudioUrl);
     }
@@ -406,9 +394,9 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
       win.removeEventListener?.('load', armIdle, false);
       stagedLoadHandler = null;
       if (!activeStagedGrid) return;
-      if (typeof natives.requestIdleCallback === 'function') {
+      if (isFn(natives.requestIdleCallback)) {
         stagedIdleId = natives.requestIdleCallback(flushStagedGrid, { timeout: 800 });
-      } else if (typeof natives.setTimeout === 'function') {
+      } else if (isFn(natives.setTimeout)) {
         stagedTimerId = natives.setTimeout(flushStagedGrid, 800);
       } else {
         flushStagedGrid();
@@ -416,7 +404,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     };
     if (doc?.readyState === 'complete') {
       armIdle();
-    } else if (typeof win.addEventListener === 'function') {
+    } else if (isFn(win.addEventListener)) {
       stagedLoadHandler = armIdle;
       win.addEventListener('yt-navigate-finish', armIdle, { once: true, passive: true });
       win.addEventListener('load', armIdle, { once: true, passive: true });
@@ -426,13 +414,13 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   }
 
   function processInitialData(val) {
-    if (!config.enabled || !val || typeof val !== 'object' || trimmedInitialData.has(val)) return;
+    if (!config.enabled || !isObj(val) || trimmedInitialData.has(val)) return;
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
     const isGridRoute =
       p === '/' || p === '/feed/subscriptions' || (isChannelPath(p) && !p.endsWith('/playlists'));
     const canScheduleRestore = Boolean(
-      doc && (typeof natives.requestIdleCallback === 'function' || typeof natives.setTimeout === 'function')
+      doc && (isFn(natives.requestIdleCallback) || isFn(natives.setTimeout))
     );
     const iw = Number(win.innerWidth) || 0;
     const stageInitialCount = iw >= 2300 ? 12 : iw >= 1800 ? 10 : 8;
@@ -466,16 +454,16 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   }
 
   function stageSpaHomeData(pageData) {
-    if (!config.enabled || !pageData || typeof pageData !== 'object') return false;
+    if (!config.enabled || !isObj(pageData)) return false;
     const resp = pageData.response;
-    if (!resp || typeof resp !== 'object' || trimmedInitialData.has(resp)) return false;
+    if (!isObj(resp) || trimmedInitialData.has(resp)) return false;
     const isHome =
       pageData.url === '/' ||
       pageData.endpoint?.browseEndpoint?.browseId === 'FEwhat_to_watch';
     if (!isHome) return false;
     trimmedInitialData.add(resp);
     const canScheduleRestore = Boolean(
-      doc && (typeof natives.requestIdleCallback === 'function' || typeof natives.setTimeout === 'function')
+      doc && (isFn(natives.requestIdleCallback) || isFn(natives.setTimeout))
     );
     const res = trimInitialDataObject(resp, config, { stageGrid: canScheduleRestore });
     if (res.trimmedItems > 0) {
@@ -485,7 +473,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     clearStagedRestoreTriggers();
     activeStagedGrid = res.stashedGrid;
     attachStagedIntentListeners();
-    if (typeof natives.setTimeout === 'function') {
+    if (isFn(natives.setTimeout)) {
       stagedTimerId = natives.setTimeout(flushStagedGrid, 2500);
     }
     return true;
@@ -495,13 +483,13 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (!activeStagedGrid) return;
     const runIdle = () => {
       if (!activeStagedGrid) return;
-      if (typeof natives.requestIdleCallback === 'function') {
+      if (isFn(natives.requestIdleCallback)) {
         stagedIdleId = natives.requestIdleCallback(flushStagedGrid, { timeout: 500 });
       } else {
         flushStagedGrid();
       }
     };
-    if (typeof natives.requestAnimationFrame === 'function') {
+    if (isFn(natives.requestAnimationFrame)) {
       natives.requestAnimationFrame(runIdle);
     } else {
       runIdle();

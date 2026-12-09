@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { extractCurrentVideoId, hasAnyKey, isFn, whenDocRootReady } from './dom-helpers.js';
+import { extractCurrentVideoId, hasAnyKey, isFn, isStr, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
@@ -79,7 +79,7 @@ export function bootHyperOpt(win = globalThis) {
   const config = loadConfig(storage);
   const stats = createStats();
   const domReadyQueue = [];
-  let domReadyFlushed = !doc || doc.readyState !== 'loading' || typeof doc.addEventListener !== 'function';
+  let domReadyFlushed = !doc || doc.readyState !== 'loading' || !isFn(doc.addEventListener);
   function onDomReady(fn) {
     if (domReadyFlushed) {
       fn();
@@ -216,7 +216,7 @@ export function bootHyperOpt(win = globalThis) {
 
   function dispatchCustomEvent(name, detail) {
     try {
-      if (typeof win.CustomEvent === 'function' && typeof win.dispatchEvent === 'function') {
+      if (isFn(win.CustomEvent) && isFn(win.dispatchEvent)) {
         const ev = detail === undefined ? new win.CustomEvent(name) : new win.CustomEvent(name, { detail });
         win.dispatchEvent(ev);
       }
@@ -307,7 +307,7 @@ export function bootHyperOpt(win = globalThis) {
   win.addEventListener('yt-hyperopt:cmd', (ev) => {
     let req;
     try {
-      req = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+      req = isStr(ev.detail) ? JSON.parse(ev.detail) : ev.detail;
     } catch {
       return;
     }

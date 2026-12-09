@@ -1,5 +1,5 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { forEachHeader, isFn, isStr, makeAbortError, SAFE_YTI_HEADERS } from '../dom-helpers.js';
+import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError } from '../dom-helpers.js';
 import { MAX_GET_WATCH_CACHE_BYTES } from './constants.js';
 import { extractCommentsContinuation, extractGooglevideoOrigins } from './extractors.js';
 import { makeGetWatchRecord, storeBoundedGetWatch } from './body-utils.js';
@@ -11,23 +11,23 @@ const SPLIT_NEXT_PREFIX = ',{"responseContext":{},"watchNextResponse":';
 const SPLIT_NEXT_SUFFIX =
   ',"responseType":"STREAMING_WATCH_RESPONSE_TYPE_WATCH_NEXT_RESPONSE","subStreamResponseCompleted":true}]';
 
-export function isFirefoxEnv(win) {
+function isFirefoxEnv(win) {
   return /Firefox\//i.test(String(win?.navigator?.userAgent || ''));
 }
 
 export function shouldUseSplitWatch(win, rt) {
   if (!rt || (!rt.bufferedGw && !isFirefoxEnv(win))) return false;
   const RS = win?.ReadableStream || globalThis.ReadableStream;
-  if (typeof RS !== 'function' || typeof win?.Response !== 'function') return false;
+  if (typeof RS !== 'function' || !isFn(win?.Response)) return false;
   return Boolean(rt.enc?.());
 }
 
 function splitWatchIsJsonObjectText(txt) {
-  if (typeof txt !== 'string' || txt.length < 2) return false;
+  if (!isStr(txt) || txt.length < 2) return false;
   return txt.trimStart().charCodeAt(0) === 123; // '{'
 }
 
-export function extractCleanSplitHeaders(input, init, rt) {
+function extractCleanSplitHeaders(input, init, rt) {
   const out = {};
   const accept = (k, v) => {
     if (v == null) return;
@@ -138,7 +138,7 @@ function splitWatchBuildStreamResponse(
 
       const resolveNext = () =>
         Promise.resolve(nextPromise).then((res) => {
-          if (res || cancelled || reqSignal?.aborted || typeof retryNextFn !== 'function') {
+          if (res || cancelled || reqSignal?.aborted || !isFn(retryNextFn)) {
             return res;
           }
           return retryNextFn();
