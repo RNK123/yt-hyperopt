@@ -188,7 +188,7 @@ body {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 3px;
-  margin: 0 14px 10px;
+  margin: 0 14px 8px;
   padding: 3px;
   background: #14141b;
   border: 1px solid var(--border);
@@ -224,7 +224,8 @@ body {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 0 14px 12px;
+  padding: 4px 14px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
   scrollbar-width: thin;
   scrollbar-color: #2e2e3d transparent;
   transition: opacity 0.2s ease, filter 0.2s ease;

@@ -22,7 +22,7 @@ try {
 
   /* @ytho-strip-start */
   function createFallbackConfigApi() {
-    const CURRENT_CONFIG_VERSION = 11;
+    const CURRENT_CONFIG_VERSION = 12;
     const DEFAULT_CONFIG = Object.freeze({
       configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
       disableLottieAnimations: true, timerScheduler: true, coalesceVisibleTimeouts: false,
@@ -30,10 +30,10 @@ try {
       offloadOffscreenImages: true, imageOffloadMarginPx: 900, pruneLiveChat: true, maxLiveChatMessages: 120,
       silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 75, domNodeResetThreshold: 55000,
       trimMediaBuffer: true, keepPastBufferSeconds: 30, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
-      autoDiscardMinutes: 20, cdnPreconnect: true, apiResponseCache: true, speculativePrefetch: false,
+      autoDiscardMinutes: 20, cdnPreconnect: true, apiResponseCache: false, speculativePrefetch: false,
       disableRipples: true, disableHeavyTransitions: true, fastFullscreen: true, warpWatchPrefetch: true,
-      warpBrowsePrefetch: true, fastPointerNavigation: true, warpCommentsPrefetch: true, warpImagePrewarm: false,
-      warpHydrationBoost: true, boostIdleCallbacks: false, instantWatchPaint: true, trimWatchPayload: true,
+      warpBrowsePrefetch: true, fastPointerNavigation: false, warpCommentsPrefetch: false, warpImagePrewarm: false,
+      warpHydrationBoost: false, boostIdleCallbacks: false, instantWatchPaint: true, trimWatchPayload: true,
       cleanMenus: true, maxInitialSidebarItems: 12, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
       flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 1200,
@@ -79,6 +79,12 @@ try {
       if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
       if (next.speculativePrefetch === true) next.speculativePrefetch = false;
       if (next.warpImagePrewarm === true) next.warpImagePrewarm = false;
+      if (ver < 12) {
+        next.apiResponseCache = false;
+        next.fastPointerNavigation = false;
+        next.warpCommentsPrefetch = false;
+        next.warpHydrationBoost = false;
+      }
       next.configVersion = CURRENT_CONFIG_VERSION;
       return sanitizeConfig(next);
     };

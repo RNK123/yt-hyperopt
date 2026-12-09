@@ -48,6 +48,7 @@ let autoDiscardMinSelect = null;
 
 let activeTabId = null;
 let hasLiveSnapshot = false;
+let configHydrated = false;
 let lastStats = null;
 let currentConfig = cloneDefaultConfig();
 let configWriteChain = Promise.resolve();
@@ -64,6 +65,7 @@ const checkboxes = new Map();
 const sbCategoryChips = new Map();
 const dirtySliders = new Set();
 const groupMeta = [];
+const groupByKey = new Map();
 
 if (toggleEnabled) {
   checkboxes.set('enabled', toggleEnabled);
@@ -324,6 +326,7 @@ function buildAdvancedGroups() {
   renderList(advancedGroupsEl, ADVANCED_GROUPS, ([id, title, defaultOpen, items]) => {
     const details = createEl('details', 'adv-group');
     setAttr(details, 'data-group', id);
+    setAttr(details, 'name', 'adv-accordion');
     if (defaultOpen) {
       details.open = true;
       setAttr(details, 'open', '');
@@ -342,9 +345,11 @@ function buildAdvancedGroups() {
 
     const body = createEl('div', 'adv-body');
     const keys = [];
+    const group = { id, keys, countEl, lastText: `0/${items.length}` };
     for (const item of items) {
       body.appendChild(createToggleItem(item, 'toggle-row'));
       keys.push(item[0]);
+      groupByKey.set(item[0], group);
       if (item[0] === 'autoDiscardBackgroundTabs') {
         body.appendChild(createAutoDiscardDelayRow());
       }
@@ -352,17 +357,27 @@ function buildAdvancedGroups() {
 
     details.appendChild(summary);
     details.appendChild(body);
-    groupMeta.push({ id, keys, countEl });
+    groupMeta.push(group);
     return details;
   });
 }
 
+function updateGroupCount(group) {
+  if (!group) return;
+  let active = 0;
+  for (const key of group.keys) {
+    if (checkboxes.get(key)?.checked) active += 1;
+  }
+  const nextText = `${active}/${group.keys.length}`;
+  if (group.lastText !== nextText) {
+    group.lastText = nextText;
+    group.countEl.textContent = nextText;
+  }
+  setClass(group.countEl, 'is-zero', active === 0);
+}
+
 function updateGroupCounts() {
   for (const group of groupMeta) {
-    let active = 0;
-    for (const key of group.keys) {
-      if (checkboxes.get(key)?.checked) active += 1;
-    }
-    group.countEl.textContent = `${active}/${group.keys.length}`;
+    updateGroupCount(group);
   }
 }

@@ -505,7 +505,7 @@ test('init off YouTube hides KPI strip, shows banner, disables footer actions, h
       flashbangBrightness: 38,
       flashbangContrast: 118,
       codecPolicy: 'blockAV1',
-      speculativePrefetch: true,
+      autoDiscardBackgroundTabs: true,
     },
   });
   await flushMicrotasks();
@@ -523,7 +523,7 @@ test('init off YouTube hides KPI strip, shows banner, disables footer actions, h
   assert.equal(h.els.get('fb-contrast-val').textContent, '118%');
   assert.equal(h.els.get('codec-select').value, 'blockAV1');
   assert.equal(h.els.get('fb-sliders').classList.contains('is-collapsed'), true);
-  assert.equal(h.findCheckboxByKey('speculativePrefetch').checked, true);
+  assert.equal(h.findCheckboxByKey('autoDiscardBackgroundTabs').checked, true);
 
   // Spoofed URL & non-HTTPS YouTube URL must never send messages
   for (const badUrl of ['https://evil.test/?next=www.youtube.com', 'http://www.youtube.com/watch?v=1']) {
@@ -558,8 +558,10 @@ test('tab switching works via click and keyboard arrows/Home/End', async () => {
   assert.equal(panelEss.classList.contains('hidden'), false);
   assert.equal(panelAdv.classList.contains('hidden'), true);
 
-  // Click Advanced tab
+  // Click Advanced tab (resets scrollTop)
+  h.els.get('main-content').scrollTop = 180;
   tabAdv.dispatch('click');
+  assert.equal(h.els.get('main-content').scrollTop, 0);
   assert.equal(tabEss.getAttribute('aria-selected'), 'false');
   assert.equal(tabAdv.getAttribute('aria-selected'), 'true');
   assert.equal(panelEss.classList.contains('hidden'), true);
@@ -618,36 +620,32 @@ test('master switch toggles #main-content.is-disabled and #status-pill.is-paused
   assert.equal(h.els.get('status-text').textContent, 'Actif');
 });
 
-test('all 26 boolean toggles are rendered, wired, and update advanced group counters dynamically', async () => {
+test('all 21 active boolean toggles are rendered (5 unused options removed), wired, and update advanced group counters dynamically', async () => {
   const h = createPopupHarness({
     snapshot: { stats: makeSampleStats(), config: { ...DEFAULT_CONFIG } },
   });
   await flushMicrotasks();
 
-  const expected26Keys = [
+  const expected21Keys = [
     'enabled',
     // Essential (4)
     'proactiveAdShield',
     'sponsorBlock',
     'flashbangDefender',
     'cleanMenus',
-    // Advanced: Vitesse & Navigation (10)
+    // Advanced: Vitesse & Navigation (5)
     'warpWatchPrefetch',
     'warpBrowsePrefetch',
-    'fastPointerNavigation',
-    'warpCommentsPrefetch',
-    'warpHydrationBoost',
     'instantWatchPaint',
     'fastFullscreen',
     'trimWatchPayload',
-    'apiResponseCache',
-    'speculativePrefetch',
-    // Advanced: Mémoire & Lecteur (9)
-    'disableRipples',
+    // Advanced: Interface & Effets (5)
     'disableAmbientMode',
-    'disableLottieAnimations',
     'reduceBlurFilters',
     'disableHeavyTransitions',
+    'disableRipples',
+    'disableLottieAnimations',
+    // Advanced: Mémoire & Lecteur (4)
     'offloadOffscreenImages',
     'pruneLiveChat',
     'trimMediaBuffer',
@@ -656,6 +654,17 @@ test('all 26 boolean toggles are rendered, wired, and update advanced group coun
     'silenceTelemetry',
     'autoDiscardBackgroundTabs',
   ];
+
+  // Unused/deprecated v12 options must not clutter the popup menu
+  for (const removedKey of [
+    'fastPointerNavigation',
+    'warpCommentsPrefetch',
+    'warpHydrationBoost',
+    'apiResponseCache',
+    'speculativePrefetch',
+  ]) {
+    assert.equal(h.findCheckboxByKey(removedKey), null, `Unused option ${removedKey} must not be rendered in popup`);
+  }
 
   // Check structure of essential list & advanced groups
   const essentialCards = h.els.get('essential-list').children;
@@ -666,19 +675,23 @@ test('all 26 boolean toggles are rendered, wired, and update advanced group coun
   );
 
   const advDetails = h.els.get('advanced-groups').children;
-  assert.equal(advDetails.length, 3);
+  assert.equal(advDetails.length, 4);
   assert.equal(advDetails[0].open, true, 'Vitesse & Navigation must be open by default');
   assert.equal(advDetails[1].open, false);
   assert.equal(advDetails[2].open, false);
+  assert.equal(advDetails[3].open, false);
+  for (const d of advDetails) {
+    assert.equal(d.getAttribute('name'), 'adv-accordion');
+  }
 
   const getGroupCounts = () =>
     advDetails.map((d) => d.queryAll((n) => n.classList.contains('adv-count'))[0].textContent);
 
-  // Initial defaults: speed=5/10 (apiResponseCache, fastPointerNavigation, warpCommentsPrefetch, warpHydrationBoost, speculativePrefetch = false), memory=9/9, privacy=1/2
-  assert.deepEqual(getGroupCounts(), ['5/10', '9/9', '1/2']);
+  // Initial defaults: speed=5/5, ui=5/5, memory=4/4, privacy=1/2
+  assert.deepEqual(getGroupCounts(), ['5/5', '5/5', '4/4', '1/2']);
 
-  // Verify every single one of the 26 toggles exists, matches DEFAULT_CONFIG, and persists on change
-  for (const key of expected26Keys) {
+  // Verify every single one of the 21 toggles exists, matches DEFAULT_CONFIG, and persists on change
+  for (const key of expected21Keys) {
     const cb = h.findCheckboxByKey(key);
     assert.ok(cb, `Missing checkbox for ${key}`);
     assert.equal(cb.checked, DEFAULT_CONFIG[key], `Default mismatch for ${key}`);
@@ -693,8 +706,10 @@ test('all 26 boolean toggles are rendered, wired, and update advanced group coun
     assert.equal(sent.payload[key], nextVal, `UPDATE_CONFIG missing ${key}=${nextVal}`);
   }
 
-  // After inverting every toggle, counts invert cleanly: 5/10, 0/9, 1/2
-  assert.deepEqual(getGroupCounts(), ['5/10', '0/9', '1/2']);
+  // After inverting every toggle, counts invert cleanly: 0/5, 0/5, 0/4, 1/2
+  assert.deepEqual(getGroupCounts(), ['0/5', '0/5', '0/4', '1/2']);
+  assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
+  assert.equal(advDetails[3].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
 });
 
 test('FlashBang toggle collapses/expands #fb-sliders and sliders debounce 120ms + flush on change and pagehide', async () => {
@@ -806,9 +821,9 @@ test('footer actions (#btn-purge feedback + snapshot refresh, #btn-reload closes
   const sbCb = h.findCheckboxByKey('sponsorBlock');
   sbCb.checked = false;
   sbCb.dispatch('change');
-  const specCb = h.findCheckboxByKey('speculativePrefetch');
-  specCb.checked = true;
-  specCb.dispatch('change');
+  const discardCb = h.findCheckboxByKey('autoDiscardBackgroundTabs');
+  discardCb.checked = true;
+  discardCb.dispatch('change');
   const fbCb = h.findCheckboxByKey('flashbangDefender');
   fbCb.checked = false;
   fbCb.dispatch('change');
@@ -820,7 +835,7 @@ test('footer actions (#btn-purge feedback + snapshot refresh, #btn-reload closes
   await flushMicrotasks();
 
   assert.equal(sbCb.checked, true);
-  assert.equal(specCb.checked, false);
+  assert.equal(discardCb.checked, false);
   assert.equal(fbCb.checked, true);
   assert.equal(h.els.get('fb-sliders').classList.contains('is-collapsed'), false);
   assert.equal(codec.value, 'auto');

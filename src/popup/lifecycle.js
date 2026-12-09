@@ -88,10 +88,12 @@ function handleToggleChange(key, checked) {
   else if (key === 'sponsorBlock') {
     updateSponsorBlockCategoriesUI();
     if (hasLiveSnapshot && lastStats) renderKpis(lastStats, currentConfig);
+  } else if (key === 'proactiveAdShield') {
+    if (hasLiveSnapshot && lastStats) renderKpis(lastStats, currentConfig);
   } else {
-    updateGroupCounts();
+    const group = groupByKey.get(key);
+    if (group) updateGroupCount(group);
     if (key === 'autoDiscardBackgroundTabs') updateAutoDiscardDelayUI();
-    else if (hasLiveSnapshot && lastStats) renderKpis(lastStats, currentConfig);
   }
   updateConfig({ [key]: Boolean(checked) });
 }
@@ -106,12 +108,15 @@ function selectTab(targetTab, shouldFocus) {
 
   setClass(panelEssential, 'hidden', !isEssential);
   setClass(panelAdvanced, 'hidden', isEssential);
+  if (mainContent) mainContent.scrollTop = 0;
 
   if (!isEssential) {
     if (hasLiveSnapshot && lastStats) {
       renderTechnicalStats(lastStats);
     }
-    refreshTelemetryReport().catch(() => {});
+    if (statsDetails?.open) {
+      refreshTelemetryReport().catch(() => {});
+    }
   }
 
   if (shouldFocus) {

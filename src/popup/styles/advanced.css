@@ -67,7 +67,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 11px;
+  padding: 8px 11px;
   list-style: none;
   cursor: pointer;
   user-select: none;
@@ -108,6 +108,11 @@
 .adv-count {
   color: var(--text-muted);
   flex-shrink: 0;
+  transition: opacity 0.15s ease;
+}
+
+.adv-count.is-zero {
+  opacity: 0.55;
 }
 
 .adv-chevron {
@@ -137,7 +142,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 0;
+  padding: 6px 0;
 }
 
 .toggle-row + .toggle-row {

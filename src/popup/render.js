@@ -42,6 +42,16 @@ function isConfigShallowEqual(a, b) {
     const va = a[k];
     const vb = b[k];
     if (k === 'sponsorBlockCategories') {
+      if (Array.isArray(va) && Array.isArray(vb) && va.length === vb.length) {
+        let same = true;
+        for (let j = 0; j < va.length; j += 1) {
+          if (va[j] !== vb[j]) {
+            same = false;
+            break;
+          }
+        }
+        if (same) continue;
+      }
       const normA = normalizeCategories(va);
       const normB = normalizeCategories(vb);
       if (normA.length !== normB.length) return false;
@@ -104,10 +114,9 @@ function renderTechnicalStats(s) {
     : 'Shield';
   const nextText = [
     `DOM: ${s.domNodes} nœuds${heapTxt} | Navs SPA: ${s.spaNavCount}`,
-    `Watch/Browse 0ms: ${s.getWatchHits}/${s.browseHits} | FastClick: ${s.fastNavClicks} | Coms: ${s.commentsHits}/${s.commentsPrefetched}`,
+    `Watch/Browse: ${s.getWatchHits}/${s.browseHits} | Flags: ${s.ytcfgFlagsPatched} | Trim: ${s.payloadItemsTrimmed || 0}`,
     `SponsorBlock: ${s.sponsorsSkipped} sauts (${s.sponsorSecondsSaved}s) | ${shieldLabel}: ${s.playerShieldPatched || 0}p/${s.playerShieldRecoveries || 0}r/${s.playerShieldToastsHidden || 0}t`,
-    `FlashBang: ${s.fbEnabled ? `FIXE ${s.fbBrightnessPct}%` : 'OFF'} | Flags: ${s.ytcfgFlagsPatched}`,
-    `Scheduler: ${s.schedulerJobsPromoted || 0} coms accélérés | Cache API: ${s.apiCacheHits}`,
+    `FlashBang: ${s.fbEnabled ? `FIXE ${s.fbBrightnessPct}%` : 'OFF'} | Images: ${s.currentlyOffloadedImages || 0}/${s.imagesOffloaded || 0}`,
     `Télémétrie: ${s.telemetrySilenced} | Chat: ${s.liveChatPruned} | MSE: ${s.mseSecondsFreed}s`,
   ].join('\n');
   if (nextText) setTextIfChanged(statsBox, 'statsBox', nextText);
@@ -170,6 +179,7 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
   }
 
   currentConfig = merged;
+  configHydrated = true;
 
   for (const [key, cb] of checkboxes) {
     cb.checked = Boolean(currentConfig[key]);
@@ -214,8 +224,10 @@ function renderSnapshot(snap, options) {
 
   const canSyncConfig = fromPoll ? pendingConfigWrites === 0 : pendingConfigWrites <= 1;
   if (snap.config && typeof snap.config === 'object' && canSyncConfig) {
-    if (!fromPoll || !isConfigShallowEqual(currentConfig, snap.config)) {
+    if (!configHydrated || !isConfigShallowEqual(currentConfig, snap.config)) {
       applyConfigToControls(snap.config, false, true);
+    } else {
+      updateHeaderAndDisabledState();
     }
   } else {
     updateHeaderAndDisabledState();

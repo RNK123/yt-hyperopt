@@ -36,6 +36,7 @@
   font-weight: 600;
   line-height: 1.25;
   color: var(--text);
+  cursor: pointer;
 }
 
 .toggle-title-row {

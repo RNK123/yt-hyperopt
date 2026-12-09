@@ -1,6 +1,11 @@
 # HANDOFF — yt-hyperopt
 
 ## Done
+- **Popup menu cleanup & optimization**:
+  - Removed the 5 unused/deprecated v12 toggles from the `Avancé` tab (`fastPointerNavigation`, `warpCommentsPrefetch`, `warpHydrationBoost`, `apiResponseCache`, `speculativePrefetch`) and removed dead counters (`FastClick`, `Coms`, `Scheduler`, `Cache API`) from technical stats (`src/popup/schema.js`, `src/popup/render.js`).
+  - Split the 9-item `Mémoire & Lecteur` accordion into compact `Interface & Effets` (5) and `Mémoire & Lecteur` (4) groups, added native exclusive accordion (`name="adv-accordion"`), tightened spacing/1-line descriptions, added top hairline separation + clickable label cursor (`src/popup/styles/*.css`).
+  - Optimized popup runtime: O(1) group counter updates via `groupByKey`, zero-allocation fast-path in `isConfigShallowEqual`, skipped redundant `applyConfigToControls` when hydrated config already matches, skipped SW `TELEMETRY_GET_REPORT` wakeups when `stats-details` is closed, reset `scrollTop` on tab switch (`src/popup/controls.js`, `render.js`, `lifecycle.js`).
+  - Synced `extension/background.js` fallback config block to v12 and updated `tests/popup-ui.test.mjs`.
 - **Real hot-path optimization pass (measured before/after on Node + 27k-node headless Chromium)**:
   - **Zero-copy JSON trimming & mobile parity**: removed `serviceTrackingParams` from `FEED_AD_SUBSTRING_RE` and skipped `JSON.stringify` when `uiTrimmed === 0` (`src/core/payload-trimmer.js`, `src/core/payload-trimmer/feed-ads.js`, `src/core/payload-trimmer/menus.js`); added zero-copy in-place `/guide` & `/account_menu` trimming via `res.json()` + `hyperShieldParse` (`src/core/page-load-accelerator.js`, `menu-heights.js`, `player-shield.js`); shared `ctx.trimmedFeedObjs` WeakSet across `bootstrap`, `player-shield`, `history-cache`, and `warmups` + added `cleanedPlayerObjs` WeakSet; added mobile `singleColumnWatchNextResults` watch-next trimming.
   - **Eliminated wasteful Request/Response cloning**: gated `rt.hiC` opaque body inspection on `Date.now() < rt.popUntil` (`src/core/watch-turbo/fetch-handlers.js`, cutting infinite-scroll `/browse` `Request.clone()` from 200 -> 0); bounded non-Shorts `/player` poToken body probes (`src/core/watch-turbo/shorts-turbo.js`); capped non-comments `/get_watch` clone scan to 128 KB (`src/core/watch-turbo/comments-scanner.js`).

@@ -52,27 +52,24 @@ const ESSENTIAL_ITEMS = [
 
 const ADVANCED_GROUPS = [
   ['speed', 'Vitesse & Navigation', true, [
-    ['warpWatchPrefetch', 'Démarrage vidéo au clic', 'Prépare la vidéo dès le clic confirmé (zéro survol inutile)'],
-    ['warpBrowsePrefetch', 'Navigation rapide des pages', 'Prépare chaînes et flux dès le clic confirmé'],
-    ['fastPointerNavigation', 'Clic rapide (pointerdown)', 'Lance la navigation dès l’appui sur le clic'],
-    ['warpCommentsPrefetch', 'Préchargement des commentaires', 'Charge les commentaires en arrière-plan'],
-    ['warpHydrationBoost', 'Affichage rapide des commentaires', 'Priorise le rendu des commentaires sur la page'],
-    ['instantWatchPaint', 'Rendu immédiat autour de la vidéo', 'Affiche l’interface vidéo sans délai inutile'],
+    ['warpWatchPrefetch', 'Démarrage vidéo au clic', 'Prépare la vidéo dès le clic confirmé'],
+    ['warpBrowsePrefetch', 'Navigation rapide des pages', 'Prépare chaînes et flux dès le clic'],
+    ['instantWatchPaint', 'Rendu immédiat de la page', 'Affiche l’interface vidéo sans délai inutile'],
     ['fastFullscreen', 'Plein écran direct', 'Supprime le délai d’entrée en plein écran'],
     ['trimWatchPayload', 'Allègement des réponses vidéo', 'Filtre les données superflues avant affichage'],
-    ['apiResponseCache', 'Cache API court terme', 'Évite de re-télécharger les mêmes menus'],
-    ['speculativePrefetch', 'Préchargement HTML complet', 'Anticipe la page entière si la mémoire est libre'],
   ]],
-  ['memory', 'Mémoire & Lecteur', false, [
-    ['disableRipples', 'Désactiver les effets d’onde', 'Supprime les animations ripple sur les boutons'],
-    ['disableAmbientMode', 'Désactiver le mode Ambiant', 'Coupe le halo lumineux autour du lecteur'],
-    ['disableLottieAnimations', 'Désactiver les animations Lottie', 'Allège les icônes animées et effets SVG'],
+  ['ui', 'Interface & Effets', false, [
+    ['disableAmbientMode', 'Couper le mode Ambiant', 'Supprime le halo lumineux autour du lecteur'],
     ['reduceBlurFilters', 'Réduire les effets de flou', 'Supprime les flous GPU sur menus et overlays'],
     ['disableHeavyTransitions', 'Alléger les transitions UI', 'Supprime les transitions coûteuses de l’interface'],
+    ['disableRipples', 'Couper les effets d’onde', 'Supprime les animations ripple sur les boutons'],
+    ['disableLottieAnimations', 'Couper les animations Lottie', 'Allège les icônes animées et effets SVG'],
+  ]],
+  ['memory', 'Mémoire & Lecteur', false, [
     ['offloadOffscreenImages', 'Décharger miniatures hors écran', 'Libère la RAM des images non visibles'],
-    ['pruneLiveChat', 'Limiter le chat en direct', 'Garde un nombre raisonnable de messages DOM'],
+    ['pruneLiveChat', 'Limiter le chat en direct', 'Plafonne le nombre de messages DOM du chat'],
     ['trimMediaBuffer', 'Purger le tampon vidéo passé', 'Libère la mémoire déjà lue dans le lecteur'],
-    ['smartSpaHeapReset', 'Nettoyage mémoire automatique', 'Réinitialise la page si la RAM grimpe trop'],
+    ['smartSpaHeapReset', 'Nettoyage mémoire auto', 'Réinitialise la page si la RAM grimpe trop'],
   ]],
   ['privacy', 'Confidentialité & Onglets', false, [
     ['silenceTelemetry', 'Couper la télémétrie YouTube', 'Bloque les envois de statistiques en arrière-plan'],
