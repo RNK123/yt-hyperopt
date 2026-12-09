@@ -27,17 +27,10 @@ export function createGoogleFontDeferrer(ctx) {
 
   function markFontWarm(normUrl) {
     if (!normUrl) return;
-    const persist = () => {
-      const set = getWarmFonts();
-      set.add(normUrl);
-      const ss = getSessionStorage();
-      if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, [...set].slice(-8));
-    };
-    if (doc?.readyState === 'loading' && natives.setTimeout) {
-      natives.setTimeout(persist, 0);
-    } else {
-      persist();
-    }
+    const set = getWarmFonts();
+    set.add(normUrl);
+    const ss = getSessionStorage();
+    if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, [...set].slice(-8));
   }
 
   function restoreAllPendingFonts() {

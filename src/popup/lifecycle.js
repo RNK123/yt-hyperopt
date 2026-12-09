@@ -427,7 +427,7 @@ async function init() {
     activeTabId = tab.id;
     const snap = await sendToTab('GET_SNAPSHOT');
     snapshotResolved = true;
-    renderSnapshot(snap);
+    renderSnapshot(snap, { fromPoll: Boolean(snap && snap.stats && pendingConfigWrites > 0) });
     if (!snap || !snap.config) {
       const stored = await storedPromise;
       if (!configHydrated && pendingConfigWrites === 0) {

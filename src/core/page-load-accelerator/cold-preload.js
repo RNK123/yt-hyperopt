@@ -143,24 +143,18 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } =
         return;
       }
       const children = doc.head.children || doc.head.childNodes || [];
-      let handled = false;
-      for (let i = 0; i < children.length; i++) {
-        if (onNode(children[i]) === true) handled = true;
-      }
-      if (stopped || handled || doc.body || (doc.readyState && doc.readyState !== 'loading')) {
+      for (let i = 0; i < children.length; i++) onNode(children[i]);
+      if (stopped || doc.body || (doc.readyState && doc.readyState !== 'loading')) {
         stop();
         return;
       }
       if (!headObserver && isFn(win.MutationObserver)) {
         headObserver = new win.MutationObserver((mutations) => {
-          let batchHandled = false;
           for (let i = 0; i < mutations.length; i++) {
             const added = mutations[i].addedNodes || [];
-            for (let j = 0; j < added.length; j++) {
-              if (onNode(added[j]) === true) batchHandled = true;
-            }
+            for (let j = 0; j < added.length; j++) onNode(added[j]);
           }
-          if (stopped || batchHandled || doc.body || (doc.readyState && doc.readyState !== 'loading')) {
+          if (stopped || doc.body || (doc.readyState && doc.readyState !== 'loading')) {
             stop();
           }
         });

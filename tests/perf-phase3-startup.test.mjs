@@ -107,12 +107,12 @@ function makeMinimalEnv({ pathname = '/', readyState = 'loading' } = {}) {
   };
 }
 
-test('bootstrap defers installFlashbangDefender until DOMContentLoaded when loading', () => {
+test('bootstrap activates Flashbang Defender pre-paint filter at document_start', () => {
   const env = makeMinimalEnv({ pathname: '/', readyState: 'loading' });
   bootHyperOpt(env.win);
-  assert.equal(env.rootAttrs.has('data-ytho-fb'), false, 'Flashbang Defender must not run at document_start');
+  assert.equal(env.rootAttrs.get('data-ytho-fb'), '1', 'Flashbang Defender must set pre-paint filter at document_start');
   env.fireDcl();
-  assert.equal(env.rootAttrs.get('data-ytho-fb'), '1', 'Flashbang Defender must activate on DOMContentLoaded');
+  assert.equal(env.rootAttrs.get('data-ytho-fb'), '1');
 });
 
 test('bootstrap getStats uses cached DOM count from spa-heap-guard when available', () => {
@@ -166,7 +166,7 @@ test('warmups isAssetAlreadyLoaded skips doc.querySelector for .js when doc.scri
   assert.equal(appended.length, 0, 'already-loaded assets must not be preloaded');
 });
 
-test('head observer disconnects immediately when doc.body exists or Google Font link is handled', () => {
+test('head observer reads sessionStorage lazily, defers multiple Google Font links, and disconnects when doc.body exists', () => {
   let disconnected = 0;
   let obsCb = null;
   class FakeMutationObserver {
@@ -176,10 +176,9 @@ test('head observer disconnects immediately when doc.body exists or Google Font 
   }
 
   let ssReads = 0;
-  let ssWrites = 0;
   const fakeSessionStorage = {
     getItem() { ssReads += 1; return null; },
-    setItem() { ssWrites += 1; },
+    setItem() {},
   };
 
   const doc = {
@@ -211,21 +210,32 @@ test('head observer disconnects immediately when doc.body exists or Google Font 
   assert.equal(ssReads, 0);
   assert.equal(disconnected, 0);
 
-  // Google Font link triggers lazy read and disconnects observer immediately
-  const fontLink = {
+  // First Google Font link triggers lazy read and stays attached for potential second font link
+  const makeLink = (href) => ({
     tagName: 'LINK',
     rel: 'stylesheet',
     media: '',
-    attrs: new Map([['href', 'https://fonts.googleapis.com/css2?family=Roboto:wght@400&display=swap']]),
+    attrs: new Map([['href', href]]),
     getAttribute(k) { return this.attrs.get(k) ?? null; },
     setAttribute(k, v) { this.attrs.set(k, String(v)); },
     addEventListener() {},
-  };
-  obsCb([{ addedNodes: [fontLink] }]);
+  });
+  const fontLink1 = makeLink('https://fonts.googleapis.com/css2?family=Roboto:wght@400&display=swap');
+  obsCb([{ addedNodes: [fontLink1] }]);
   assert.equal(ssReads, 1, 'sessionStorage read lazily once Google Font link is seen');
-  assert.equal(fontLink.media, 'print', 'Google Font link must be deferred');
-  assert.equal(disconnected, 1, 'head observer must disconnect once Google Font link is handled');
-  assert.equal(ssWrites, 0, 'no sync sessionStorage write during <head> parse');
+  assert.equal(fontLink1.media, 'print', 'first Google Font link must be deferred');
+  assert.equal(disconnected, 0, 'observer must remain attached until doc.body appears');
+
+  // Second Google Font link added later in <head> is also deferred
+  const fontLink2 = makeLink('https://fonts.googleapis.com/css?family=YouTube+Sans');
+  obsCb([{ addedNodes: [fontLink2] }]);
+  assert.equal(fontLink2.media, 'print', 'second Google Font link must also be deferred');
+  assert.equal(ssReads, 1, 'sessionStorage must stay cached across font links');
+
+  // Once doc.body exists, observer disconnects immediately
+  doc.body = {};
+  obsCb([{ addedNodes: [{ tagName: 'STYLE' }] }]);
+  assert.equal(disconnected, 1, 'head observer must disconnect as soon as doc.body exists');
 });
 
 test('createHeadNodeObserver disconnects when doc.body appears', () => {
@@ -358,4 +368,137 @@ test('popup lifecycle renders stored config optimistically before GET_SNAPSHOT r
     'live GET_SNAPSHOT config must reconcile over optimistic stored config'
   );
   assert.equal(elements.get('status-text').textContent, 'Actif');
+});
+
+test('popup lifecycle does not clobber user toggle made after optimistic hydration while GET_SNAPSHOT is in flight', async () => {
+  const popupCode = POPUP_JS_FILES
+    .map((f) => fs.readFileSync(path.resolve(f), 'utf8'))
+    .join('\n');
+
+  let resolveSnap;
+  const snapPromise = new Promise((r) => { resolveSnap = r; });
+  let resolveWrite;
+  const writePromise = new Promise((r) => { resolveWrite = r; });
+
+  const elements = new Map();
+  const makeEl = (id = '') => {
+    const listeners = new Map();
+    return {
+      id,
+      textContent: '',
+      checked: false,
+      disabled: false,
+      value: '',
+      open: false,
+      classList: {
+        classes: new Set(),
+        add(c) { this.classes.add(c); },
+        remove(c) { this.classes.delete(c); },
+        toggle(c, force) {
+          if (force === undefined) {
+            if (this.classes.has(c)) this.classes.delete(c);
+            else this.classes.add(c);
+          } else if (force) this.classes.add(c);
+          else this.classes.delete(c);
+        },
+        contains(c) { return this.classes.has(c); },
+      },
+      attrs: new Map(),
+      children: [],
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      getAttribute(k) { return this.attrs.get(k) ?? null; },
+      appendChild(child) { this.children.push(child); return child; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener() {},
+      dispatch(type) {
+        for (const fn of listeners.get(type) || []) fn();
+      },
+      querySelectorAll() { return []; },
+    };
+  };
+
+  const ids = [
+    'toggle-enabled', 'status-pill', 'status-text', 'main-content', 'inactive-banner',
+    'kpi-strip', 'kpi-mem-val', 'kpi-mem-sub', 'kpi-sb-val', 'kpi-sb-sub',
+    'kpi-boost-val', 'kpi-boost-sub', 'stats-box', 'diag-box', 'stats-details',
+    'essential-list', 'advanced-groups', 'sb-categories', 'sb-hint', 'codec-select',
+    'auto-discard-delay-wrap', 'auto-discard-delay', 'auto-discard-delay-val',
+    'tab-essential', 'tab-advanced', 'panel-essential', 'panel-advanced',
+    'btn-purge', 'btn-reload', 'btn-reset', 'btn-copy-diag', 'btn-reset-diag',
+  ];
+  for (const id of ids) elements.set(id, makeEl(id));
+
+  const sandbox = {
+    URL,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    document: {
+      hidden: false,
+      getElementById: (id) => elements.get(id) || null,
+      createElement: (tag) => makeEl(tag),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    window: {
+      addEventListener() {},
+      removeEventListener() {},
+      close() {},
+    },
+    chrome: {
+      storage: {
+        local: {
+          get: async () => ({ ytHyperOptConfig: { enabled: true } }),
+          set: async () => writePromise,
+        },
+        onChanged: { addListener() {}, removeListener() {} },
+      },
+      tabs: {
+        query: async () => [{ id: 42, url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }],
+        sendMessage: async (_tabId, msg) => {
+          if (msg.type === 'GET_SNAPSHOT') return snapPromise;
+          if (msg.type === 'UPDATE_CONFIG') {
+            return {
+              stats: { domNodes: 500, jsHeapMB: 80, spaNavCount: 1, getWatchHits: 2, browseHits: 1, ytcfgFlagsPatched: 5, sponsorsSkipped: 0, sponsorSecondsSaved: 0, telemetrySilenced: 3, liveChatPruned: 0, mseSecondsFreed: 0 },
+              config: { enabled: false },
+            };
+          }
+          return null;
+        },
+      },
+      runtime: { sendMessage: async () => ({ ok: false }) },
+    },
+  };
+
+  vm.runInNewContext(popupCode, sandbox);
+  await new Promise((r) => setTimeout(r, 10));
+
+  // Optimistic hydration set enabled = true
+  const toggle = elements.get('toggle-enabled');
+  assert.equal(toggle.checked, true);
+
+  // User toggles enabled -> false while GET_SNAPSHOT is still in flight (pendingConfigWrites === 1)
+  toggle.checked = false;
+  toggle.dispatch('change');
+  assert.equal(elements.get('status-text').textContent, 'En pause');
+
+  // Late initial GET_SNAPSHOT arrives with stale enabled: true — must NOT clobber user's edit
+  resolveSnap({
+    stats: { domNodes: 500, jsHeapMB: 80, spaNavCount: 1, getWatchHits: 2, browseHits: 1, ytcfgFlagsPatched: 5, sponsorsSkipped: 0, sponsorSecondsSaved: 0, telemetrySilenced: 3, liveChatPruned: 0, mseSecondsFreed: 0 },
+    config: { enabled: true },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(toggle.checked, false, 'late GET_SNAPSHOT must not overwrite in-flight user toggle');
+  assert.equal(elements.get('status-text').textContent, 'En pause');
+
+  // Finish the pending write cleanly
+  resolveWrite();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(toggle.checked, false);
 });

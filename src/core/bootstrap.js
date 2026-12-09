@@ -198,8 +198,8 @@ export function bootHyperOpt(win = globalThis) {
     } else {
       onDomReady(ensureSponsorBlock);
     }
+    fbHandle = installFlashbangDefender(ctx);
     onDomReady(() => {
-      fbHandle = installFlashbangDefender(ctx);
       spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
     });
 
