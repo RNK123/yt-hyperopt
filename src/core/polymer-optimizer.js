@@ -1,4 +1,4 @@
-import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
+import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, isDocumentFullscreen, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
 
 const RIPPLE_METHODS = [
   'uiDownAction',
@@ -28,6 +28,19 @@ const THUMB_SECONDARY_SELECTOR =
 
 const SHORTS_WHEEL_EXCLUDE_SELECTOR =
   'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, ytd-comments, tp-yt-paper-dialog, ytd-popup-container, .ytp-popup, [role="dialog"], [role="menu"], input, textarea, select';
+const SHORTS_DBLCLICK_PLAYER_SELECTOR =
+  '#shorts-player, .html5-video-player, #player-container, .ytdReelVideoRendererPlayerContainer';
+const SHORTS_DBLCLICK_EXCLUDE_SELECTOR =
+  'button, a, input, textarea, select, label, [role="button"]:not(#player-container):not(.ytdReelVideoRendererPlayerContainer):not(#shorts-player), [role="slider"], [role="menuitem"], [contenteditable="true"], ' +
+  'ytd-shorts-player-controls, desktop-shorts-player-controls, .ytdShortsPlayerControlsHost, volume-controls, ' +
+  '.ytp-chrome-top, .ytp-chrome-bottom, .ytp-popup, .ytp-settings-menu, .ytp-suggested-action, ' +
+  '#actions, reel-action-bar-view-model, #yt-hyperopt-fb-shorts-wrap, ' +
+  '#metapanel, yt-reel-metapanel-view-model, yt-reel-channel-bar-view-model, yt-shorts-video-title-view-model, ' +
+  '#progress-bar, yt-progress-bar, .ytPlayerProgressBarHost, tp-yt-paper-slider, ' +
+  'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, .navigation-container, .navigation-button, ' +
+  'tp-yt-iron-dropdown, tp-yt-paper-dialog, yt-sheet-view-model, yt-dialog-view-model';
+const SHORTS_FS_BTN_SELECTOR =
+  '.ytdShortsPlayerControlsFullscreenButtonShape button, #fullscreen-button-shape button, button#fullscreen-button-shape';
 const SHORTS_WHEEL_COOLDOWN_MS = 180;
 const SHORTS_WHEEL_PIXEL_THRESHOLD = 40;
 const SHORTS_WHEEL_ACCUM_RESET_MS = 150;
@@ -53,6 +66,59 @@ export function installPolymerOptimizer(ctx) {
     if (until > fsTransitionUntil) fsTransitionUntil = until;
   };
   attachFullscreenListeners(doc, config, markFsTransition, markFsTransition);
+
+  function toggleShortsFullscreen(shortsEl, rawTarget) {
+    markFsTransition(1500);
+    const slide =
+      rawTarget.closest('ytd-reel-video-renderer, ytd-reel-video-renderer-cow, .reel-video-in-sequence-new') ||
+      shortsEl.querySelector?.('ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active], [is-active]');
+    const fsBtn =
+      slide?.querySelector?.(SHORTS_FS_BTN_SELECTOR) ||
+      shortsEl.querySelector?.(SHORTS_FS_BTN_SELECTOR);
+    if (fsBtn && isFn(fsBtn.click) && !fsBtn.disabled && fsBtn.getAttribute?.('aria-disabled') !== 'true') {
+      fsBtn.click();
+      return true;
+    }
+    try {
+      if (isDocumentFullscreen(doc)) {
+        const exitFn = doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen;
+        if (isFn(exitFn)) {
+          const p = exitFn.call(doc);
+          if (p && isFn(p.catch)) p.catch(() => {});
+          return true;
+        }
+      } else {
+        const fsTarget = doc.documentElement || shortsEl;
+        const reqFn = fsTarget?.requestFullscreen || fsTarget?.webkitRequestFullscreen || fsTarget?.mozRequestFullScreen;
+        if (isFn(reqFn)) {
+          const p = reqFn.call(fsTarget);
+          if (p && isFn(p.catch)) p.catch(() => {});
+          return true;
+        }
+      }
+    } catch {
+      // Ignore fullscreen request errors outside valid user activation
+    }
+    return false;
+  }
+
+  onSharedEvent(
+    doc,
+    'dblclick',
+    (ev) => {
+      if (!config.enabled || !ev || ev.defaultPrevented) return;
+      if (ev.button !== 0 || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
+      const rawTarget = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
+      if (!rawTarget || !isFn(rawTarget.closest)) return;
+      const shortsEl = rawTarget.closest('ytd-shorts');
+      if (!shortsEl) return;
+      if (!rawTarget.closest(SHORTS_DBLCLICK_PLAYER_SELECTOR)) return;
+      if (rawTarget.closest(SHORTS_DBLCLICK_EXCLUDE_SELECTOR)) return;
+      ev.preventDefault?.();
+      toggleShortsFullscreen(shortsEl, rawTarget);
+    },
+    { capture: false, passive: false }
+  );
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     feedThumbCount = 0;

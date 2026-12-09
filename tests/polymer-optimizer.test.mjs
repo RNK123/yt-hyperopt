@@ -274,3 +274,131 @@ test('polymer-optimizer skips Shorts scrollend snap during fullscreen transition
   scrollerListeners.get('scrollend')();
   assert.equal(scrollToCalls.length, 0, 'scrollend must not fight ytd-shorts during fullscreenchange');
 });
+
+test('polymer-optimizer toggles Shorts fullscreen on left double-click on player surface only', () => {
+  const registry = new Map();
+  const docListeners = new Map();
+  let reqFsCalls = 0;
+  let exitFsCalls = 0;
+  const doc = {
+    fullscreenElement: null,
+    documentElement: {
+      requestFullscreen() {
+        reqFsCalls += 1;
+        doc.fullscreenElement = doc.documentElement;
+        return Promise.resolve();
+      },
+    },
+    exitFullscreen() {
+      exitFsCalls += 1;
+      doc.fullscreenElement = null;
+      return Promise.resolve();
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+  };
+  const win = {
+    customElements: {
+      define(name, ctor) { registry.set(name, ctor); },
+      get(name) { return registry.get(name); },
+    },
+  };
+  const config = { ...DEFAULT_CONFIG };
+  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+
+  let slideFsClicks = 0;
+  let fallbackFsClicks = 0;
+  const activeSlide = {
+    querySelector: (sel) =>
+      sel.includes('.ytdShortsPlayerControlsFullscreenButtonShape button')
+        ? { click() { slideFsClicks += 1; }, getAttribute: () => 'false' }
+        : null,
+  };
+  const shortsEl = {
+    querySelector: (sel) =>
+      sel.includes('.ytdShortsPlayerControlsFullscreenButtonShape button')
+        ? { click() { fallbackFsClicks += 1; }, getAttribute: () => 'false' }
+        : null,
+  };
+
+  const fireDblClick = (ev) => {
+    for (const fn of docListeners.get('dblclick') || []) fn(ev);
+  };
+
+  const makeTarget = ({ inShorts = true, inPlayer = true, inSlide = true, excluded = false } = {}) => ({
+    closest(sel) {
+      if (sel === 'ytd-shorts') return inShorts ? shortsEl : null;
+      if (sel.includes('ytd-reel-video-renderer')) return inSlide ? activeSlide : null;
+      if (sel.includes('ytd-shorts-player-controls')) return excluded ? { tagName: 'BUTTON' } : null;
+      if (sel.includes('#shorts-player')) return inPlayer ? { id: 'shorts-player' } : null;
+      return null;
+    },
+  });
+
+  // 1. Left double-click on active Short player clicks active slide's fullscreen button
+  let prevented = false;
+  fireDblClick({ button: 0, target: makeTarget(), preventDefault() { prevented = true; } });
+  assert.equal(slideFsClicks, 1);
+  assert.equal(fallbackFsClicks, 0);
+  assert.equal(prevented, true);
+
+  // 2. Non-left button (right/middle) and modified clicks are ignored
+  fireDblClick({ button: 2, target: makeTarget(), preventDefault() {} });
+  fireDblClick({ button: 1, target: makeTarget(), preventDefault() {} });
+  fireDblClick({ button: 0, ctrlKey: true, target: makeTarget(), preventDefault() {} });
+  fireDblClick({ button: 0, shiftKey: true, target: makeTarget(), preventDefault() {} });
+  assert.equal(slideFsClicks, 1);
+
+  // 3. Double-clicks on buttons/controls/actions/metapanel or outside ytd-shorts (e.g. /watch) are ignored
+  fireDblClick({ button: 0, target: makeTarget({ excluded: true }), preventDefault() {} });
+  fireDblClick({ button: 0, target: makeTarget({ inShorts: false }), preventDefault() {} });
+  fireDblClick({ button: 0, target: makeTarget({ inPlayer: false }), preventDefault() {} });
+  assert.equal(slideFsClicks, 1);
+
+  // 3b. Ensure cow-layout #player-container[role="button"] is not excluded by [role="button"] selector
+  let sawPlayerContainerNotRole = false;
+  fireDblClick({
+    button: 0,
+    target: {
+      closest(sel) {
+        if (sel === 'ytd-shorts') return shortsEl;
+        if (sel.includes('ytd-reel-video-renderer')) return activeSlide;
+        if (sel.includes('#shorts-player') && !sel.includes('ytd-shorts-player-controls')) return { id: 'shorts-player' };
+        if (sel.includes('[role="button"]:not(#player-container)')) sawPlayerContainerNotRole = true;
+        return null;
+      },
+    },
+    preventDefault() {},
+  });
+  assert.equal(sawPlayerContainerNotRole, true);
+  assert.equal(slideFsClicks, 2);
+
+  // 4. Master switch disabled ignores double-click
+  config.enabled = false;
+  fireDblClick({ button: 0, target: makeTarget(), preventDefault() {} });
+  assert.equal(slideFsClicks, 2);
+  config.enabled = true;
+
+  // 5. Fallback to Fullscreen API when no Shorts fullscreen button is mounted yet
+  const shortsNoBtn = { querySelector: () => null };
+  const noBtnTarget = {
+    closest(sel) {
+      if (sel === 'ytd-shorts') return shortsNoBtn;
+      if (sel.includes('ytd-shorts-player-controls')) return null;
+      if (sel.includes('#shorts-player')) return { id: 'shorts-player' };
+      return null;
+    },
+  };
+  fireDblClick({ button: 0, target: noBtnTarget, preventDefault() {} });
+  assert.equal(reqFsCalls, 1);
+  assert.equal(exitFsCalls, 0);
+
+  // 6. Second double-click while fullscreen exits fullscreen via fallback
+  fireDblClick({ button: 0, target: noBtnTarget, preventDefault() {} });
+  assert.equal(exitFsCalls, 1);
+});

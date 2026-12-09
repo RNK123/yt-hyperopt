@@ -48,6 +48,7 @@ const STYLE_KEYS = new Set([
   'cleanMenus',
 ]);
 const CSS_ATTR_FLAGS = [
+  ['data-ytho-enabled', 'enabled'],
   ['data-ytho-contain', 'cssContainment'],
   ['data-ytho-instant', 'instantWatchPaint'],
   ['data-ytho-notrans', 'disableHeavyTransitions'],

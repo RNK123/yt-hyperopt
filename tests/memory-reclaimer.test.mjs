@@ -222,6 +222,7 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
   const handle = installMemoryReclaimer({ win, doc, config, stats: createStats(), natives });
 
   for (const attr of [
+    'data-ytho-enabled',
     'data-ytho-contain',
     'data-ytho-instant',
     'data-ytho-notrans',
@@ -231,6 +232,13 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
   ]) {
     assert.equal(root.getAttribute(attr), '1', `Expected ${attr}="1" on <html>`);
   }
+
+  assert.ok(
+    CONTENT_CSS.includes('html[data-ytho-enabled="1"] .ytdShortsPlayerControlsHost:not(.ytdShortsPlayerControlsIsAdsOverlay) .ytdShortsPlayerControlsFullscreenButtonShape:not([hidden])')
+  );
+  assert.ok(
+    CONTENT_CSS.includes('html[data-ytho-enabled="1"] :is(ytd-shorts-player-controls, desktop-shorts-player-controls):not(.ytdShortsPlayerControlsIsAdsOverlay) #fullscreen-button-shape:not([hidden])')
+  );
 
   assert.ok(CONTENT_CSS.includes('html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-account"] #spinner.ytd-multi-page-menu-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-system"] #spinner.ytd-multi-page-menu-renderer'));

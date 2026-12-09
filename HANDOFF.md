@@ -14,11 +14,15 @@
   - Added O(1) comments continuation `/next` prefetch on cold `ytInitialData` and SPA `yt-page-data-fetched` (0 ms hit on opaque `/next`, skipped on `?lc=`, cleared on `yt-navigate-start`).
   - Added watch hero image preload (`auto` priority: channel avatar + top 4 sidebar thumbs), restored normal priority for above-the-fold sidebar thumbs (`idx < 6`) in `polymer-optimizer.js`, moved `#secondary` `content-visibility: auto` to `:nth-child(n+9)`, promoted `/watch` 1000 ms comments job to `(3, 180)` during video swap (guarded by player `setPriorityThreshold(4)`), and added `mweb_watch_stop_scheduler_on_player_response: false`.
 
+- **Shorts fullscreen UX**:
+  - Restored `.ytdShortsPlayerControlsFullscreenButtonShape` / `#fullscreen-button-shape` visibility above 100% browser zoom (`html[data-ytho-enabled="1"]` in `extension/content.css`, synced via `memory-reclaimer.js`), overriding YouTube's `@media (max-height: 723px), (max-width: 552px)` hide rule.
+  - Added left double-click fullscreen toggle on Shorts video playback surface in `src/core/polymer-optimizer.js` (clicks active slide fullscreen button with Fullscreen API fallback; excludes interactive controls while permitting cow-layout `#player-container[role="button"]`).
+
 ## Current state
 - **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings (113 JS/MJS, 4 JSON).
-- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **277.7 KB**; `dist/yt-hyperopt-firefox.xpi` **123.4 KB**; `dist/yt-hyperopt-chromium.zip` **123.2 KB**.
-- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **349/349 passing**, 0 failed (4 new `tests/watch-ui-load.test.mjs` tests).
-- **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: **PASSED** (0 SW/popup/telemetry errors).
+- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **280.0 KB**; `dist/yt-hyperopt-firefox.xpi` **124.1 KB**; `dist/yt-hyperopt-chromium.zip` **124.0 KB**.
+- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **350/350 passing**, 0 failed.
+- **E2E (`bg-build node tests/e2e/chromium-logs.mjs` + live Shorts >100% zoom CDP check)**: **PASSED** (0 SW/popup/telemetry errors; fullscreen button visible at 1280×680 and left dblclick enters/exits fullscreen).
 
 ## Next
 - Reload/reinstall `dist/yt-hyperopt-firefox.xpi` (or `dist/chromium-extension/`) in Firefox and verify live watch UI responsiveness & telemetry via `node scripts/read-telemetry.mjs`.

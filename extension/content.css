@@ -338,3 +338,9 @@ html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-pa
 html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-system"] #spinner.ytd-multi-page-menu-renderer {
   height: var(--ytho-system-menu-h, 273px) !important;
 }
+
+/* 8. Keep Shorts Fullscreen Button Visible Above 100% Browser Zoom (overrides YouTube's max-height: 723px / max-width: 552px hide rule) */
+html[data-ytho-enabled="1"] .ytdShortsPlayerControlsHost:not(.ytdShortsPlayerControlsIsAdsOverlay) .ytdShortsPlayerControlsFullscreenButtonShape:not([hidden]),
+html[data-ytho-enabled="1"] :is(ytd-shorts-player-controls, desktop-shorts-player-controls):not(.ytdShortsPlayerControlsIsAdsOverlay) #fullscreen-button-shape:not([hidden]) {
+  display: block !important;
+}
