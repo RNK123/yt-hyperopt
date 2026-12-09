@@ -72,6 +72,29 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       ctx.onShieldPrefetchClaimed?.(targetVideoId);
     }
     emitRecordOrigins(scannerApi, rec);
+    if (rec.splitChunks && isFn(win.ReadableStream) && isFn(win.Response)) {
+      const { pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix } = rec.splitChunks;
+      const stream = new win.ReadableStream({
+        start(controller) {
+          controller.enqueue(pPrefix);
+          controller.enqueue(pBytes);
+          controller.enqueue(pSuffix);
+          (ctx.natives?.setTimeout || setTimeout)(() => {
+            try {
+              controller.enqueue(nPrefix);
+              controller.enqueue(nBytes);
+              controller.enqueue(nSuffix);
+              controller.close();
+            } catch {}
+          }, 0);
+        },
+      });
+      return new win.Response(stream, {
+        status: 200,
+        statusText: rec.statusText || 'OK',
+        headers: { 'Content-Type': rec.contentType || 'application/json; charset=UTF-8' },
+      });
+    }
     if (rec.chunk1Bytes && rec.chunk2Bytes && isFn(win.ReadableStream) && isFn(win.Response)) {
       const stream = new win.ReadableStream({
         start(controller) {

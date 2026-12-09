@@ -22,8 +22,15 @@ const SPLIT_NEXT_PREFIX = ',{"responseContext":{},"watchNextResponse":';
 const SPLIT_NEXT_SUFFIX =
   ',"responseType":"STREAMING_WATCH_RESPONSE_TYPE_WATCH_NEXT_RESPONSE","subStreamResponseCompleted":true}]';
 
+const firefoxEnvCache = new WeakMap();
 function isFirefoxEnv(win) {
-  return /Firefox\//i.test(String(win?.navigator?.userAgent || ''));
+  if (!win || typeof win !== 'object') return false;
+  let cached = firefoxEnvCache.get(win);
+  if (cached === undefined) {
+    cached = /Firefox\//i.test(String(win.navigator?.userAgent || ''));
+    firefoxEnvCache.set(win, cached);
+  }
+  return cached;
 }
 
 export function canUseSplitWatch(win, rt) {
@@ -427,16 +434,32 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
           const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
           const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
           if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
-            const bytes = concatUint8Chunks([pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix], totalLen);
             const rec = makeGetWatchRecord(
-              bytes,
+              null,
               'OK',
               'application/json; charset=UTF-8',
               splitState.gvOrigins,
               shieldPatched
             );
-            rec.chunk1Bytes = bytes.subarray(0, c1Len);
-            rec.chunk2Bytes = bytes.subarray(c1Len);
+            rec.byteLength = totalLen;
+            rec.splitChunks = { pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix };
+            let materialized = null;
+            const materialize = () => {
+              if (!materialized) {
+                const bytes = concatUint8Chunks([pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix], totalLen);
+                materialized = {
+                  bytes,
+                  chunk1Bytes: bytes.subarray(0, c1Len),
+                  chunk2Bytes: bytes.subarray(c1Len),
+                };
+              }
+              return materialized;
+            };
+            Object.defineProperties(rec, {
+              bytes: { get: () => materialize().bytes, configurable: true, enumerable: true },
+              chunk1Bytes: { get: () => materialize().chunk1Bytes, configurable: true, enumerable: true },
+              chunk2Bytes: { get: () => materialize().chunk2Bytes, configurable: true, enumerable: true },
+            });
             splitState.playerRes = null;
             splitState.rec = rec;
             splitState.done = true;

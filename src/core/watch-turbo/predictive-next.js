@@ -25,10 +25,10 @@ const SPEC_NEXT_SIDEBAR_SETTLE_MS = 450;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
 const SPEC_NEXT_SIDEBAR_TOP_N = 2;
 
-function specNextFindWatchAnchor(target) {
-  const el = target && target.nodeType === 3 ? target.parentElement : target;
+function specNextFindWatchAnchor(target, preEl = undefined, preDirect = undefined) {
+  const el = preEl !== undefined ? preEl : target && target.nodeType === 3 ? target.parentElement : target;
   if (!el || !isFn(el.closest)) return null;
-  const direct = el.closest('a[href]');
+  const direct = preDirect !== undefined ? preDirect : el.closest('a[href]');
   if (direct) return direct;
   if (el.closest(WT_CARD_ACTION_BLOCK_SELECTOR)) return null;
   const card = el.closest(WT_VIDEO_CARD_SELECTOR);
@@ -389,8 +389,8 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     cooldownMs: SPEC_NEXT_SCROLL_COOLDOWN_MS,
     isEnabled: () => Boolean(config.enabled && config.warpWatchPrefetch && config.predictiveWatchUi),
     allowPointer: (ev) => !ev.pointerType || ev.pointerType === 'mouse' || ev.pointerType === 'pen',
-    resolve(ev) {
-      const anchor = specNextFindWatchAnchor(ev.target);
+    resolve(ev, el, directAnchor) {
+      const anchor = specNextFindWatchAnchor(ev.target, el, directAnchor);
       if (!anchor || !anchor.href) return null;
       if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
       if (hasLinkedCommentParam(win, anchor.href)) return null;

@@ -4,6 +4,7 @@ import {
   LOCAL_ONLY_BROWSE_IDS,
   getBrowseCacheKey,
   parseOriginUrl,
+  wtFindSameOriginPathStart,
   wtIsWatchOrLivePath,
 } from './constants.js';
 import {
@@ -40,15 +41,44 @@ export function hasFreshHomeRec(rt, authKey) {
 }
 
 function wtIsSameCurrentBrowseRoute(win, target, anchorHref) {
-  if (anchorHref && win.location?.href) {
-    const dest = parseOriginUrl(anchorHref, win.location.origin);
-    const cur = parseOriginUrl(win.location.href, win.location.origin);
-    if (dest && cur && dest.pathname === cur.pathname && dest.search === cur.search) {
-      return true;
+  const curHref = win.location?.href;
+  if (anchorHref && curHref) {
+    const origin = win.location.origin;
+    const dStart = wtFindSameOriginPathStart(anchorHref, origin);
+    const cStart = wtFindSameOriginPathStart(curHref, origin);
+    if (dStart !== -1 && cStart !== -1 && !anchorHref.includes('/.', dStart) && !curHref.includes('/.', cStart)) {
+      const dHash = anchorHref.indexOf('#', dStart);
+      const cHash = curHref.indexOf('#', cStart);
+      const dEnd = dHash === -1 ? anchorHref.length : dHash;
+      const cEnd = cHash === -1 ? curHref.length : cHash;
+      const dLen = dEnd - dStart;
+      const cLen = cEnd - cStart;
+      if (dLen === cLen) {
+        if (dLen === 0) return true;
+        let same = true;
+        for (let i = 0; i < dLen; i++) {
+          if (anchorHref.charCodeAt(dStart + i) !== curHref.charCodeAt(cStart + i)) {
+            same = false;
+            break;
+          }
+        }
+        if (same) return true;
+      } else if (
+        (dLen === 0 && cLen === 1 && curHref.charCodeAt(cStart) === 47) ||
+        (cLen === 0 && dLen === 1 && anchorHref.charCodeAt(dStart) === 47)
+      ) {
+        return true;
+      }
+    } else {
+      const dest = parseOriginUrl(anchorHref, origin);
+      const cur = parseOriginUrl(curHref, origin);
+      if (dest && cur && dest.pathname === cur.pathname && dest.search === cur.search) {
+        return true;
+      }
     }
   }
   if (!target.params) {
-    const curBrowse = extractBrowseTarget(win.location?.href, win.location?.origin);
+    const curBrowse = extractBrowseTarget(curHref, win.location?.origin);
     if (curBrowse && curBrowse.browseId === target.browseId) return true;
   }
   return false;
@@ -323,29 +353,30 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
     cooldownMs: PRED_BROWSE_SCROLL_COOLDOWN_MS,
     isEnabled: () => Boolean(config.enabled && config.warpBrowsePrefetch && config.predictiveWatchUi),
     allowPointer: (ev) => ev.pointerType !== 'touch',
-    resolve(ev) {
+    resolve(ev, preEl, preDirect) {
       let target = null;
       let anchorHref = null;
       let host = null;
 
-      const anchor = wtClosestAnchor(ev.target, false);
+      const anchor = preDirect || wtClosestAnchor(ev.target, false, preDirect !== undefined ? preDirect : undefined);
       if (anchor) {
         if (!anchor.href) return null;
         if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
         target = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
+        if (!target || !target.browseId || LOCAL_ONLY_BROWSE_IDS.has(target.browseId)) return null;
         anchorHref = anchor.href;
         host = isFn(anchor.closest)
           ? anchor.closest('ytd-topbar-logo-renderer, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer') || anchor
           : anchor;
       } else {
-        const el = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
+        const el = preEl !== undefined ? preEl : ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
         target = extractBrowseTargetFromInteractive(el);
+        if (!target || !target.browseId || LOCAL_ONLY_BROWSE_IDS.has(target.browseId)) return null;
         host = isFn(el?.closest)
           ? el.closest('yt-tab-shape, yt-chip-cloud-chip-renderer') || el
           : el;
       }
 
-      if (!target || !target.browseId || LOCAL_ONLY_BROWSE_IDS.has(target.browseId)) return null;
       const key = getBrowseCacheKey(target.browseId, target.params);
       if (!key || wtIsSameCurrentBrowseRoute(win, target, anchorHref) || hasBrowseCacheOrFlight(key)) return null;
       return { key, host, target, anchorHref };

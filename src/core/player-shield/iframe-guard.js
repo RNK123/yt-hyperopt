@@ -187,18 +187,23 @@ export function installShieldIframeGuard(win, config, hooks = null) {
   }
 
   function finishPotentialIframeInsert(node, nt, target, rawFn, hasRef, ref) {
-    const callRaw = () => (hasRef ? rawFn(target, node, ref) : rawFn(target, node));
-    if (nt !== 11 && nt !== 1 && (nt !== undefined || node.tagName !== 'IFRAME')) return callRaw();
-    if (target && target.isConnected === false) return callRaw();
+    if (nt !== 11 && nt !== 1 && (nt !== undefined || node.tagName !== 'IFRAME')) {
+      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
+    }
+    if (target && target.isConnected === false) {
+      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
+    }
     if (nt === 11 && hasNativeFrames) {
-      if (node.firstElementChild === null) return callRaw();
+      if (node.firstElementChild === null) {
+        return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
+      }
       const beforeCount = win.frames.length;
-      const res = callRaw();
+      const res = hasRef ? rawFn(target, node, ref) : rawFn(target, node);
       if (win.frames.length > beforeCount) patchNewFrames();
       return res;
     }
     const pending = nt === 11 ? collectFragmentIframes(node, null) : null;
-    const res = callRaw();
+    const res = hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     if (nt === 11) {
       if (pending) for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);
     } else {

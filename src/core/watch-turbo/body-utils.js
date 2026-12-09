@@ -106,20 +106,20 @@ export function storeBoundedGetWatch(
   maxTotalBytes = MAX_GET_WATCH_TOTAL_CACHE_BYTES
 ) {
   if (map.has(key)) map.delete(key);
-  const recBytes = rec?.bytes?.byteLength || 0;
+  const recBytes = rec?.byteLength || rec?.bytes?.byteLength || 0;
   let totalBytes = recBytes;
   const now = Date.now();
   for (const [k, existing] of map.entries()) {
     if (!existing || existing.expiresAt <= now) {
       map.delete(k);
     } else {
-      totalBytes += existing.bytes?.byteLength || 0;
+      totalBytes += existing.byteLength || existing.bytes?.byteLength || 0;
     }
   }
   while (map.size >= maxEntries || (map.size > 0 && totalBytes > maxTotalBytes)) {
     const oldestKey = map.keys().next().value;
     const oldest = map.get(oldestKey);
-    totalBytes -= oldest?.bytes?.byteLength || 0;
+    totalBytes -= oldest?.byteLength || oldest?.bytes?.byteLength || 0;
     map.delete(oldestKey);
   }
   map.set(key, rec);
@@ -336,7 +336,28 @@ export async function readRequestBodyJson(win, getTextDecoder, input, init) {
 
 export function hasLinkedCommentParam(win, rawUrl) {
   if (!rawUrl || !isStr(rawUrl)) return false;
-  if (!rawUrl.includes('lc') && !rawUrl.includes('%6c') && !rawUrl.includes('%6C')) return false;
+  const q = rawUrl.indexOf('?');
+  if (q === -1) return false;
+  const h = rawUrl.indexOf('#', q + 1);
+  const sEnd = h === -1 ? rawUrl.length : h;
+  const pct = rawUrl.indexOf('%', q + 1);
+  if (pct === -1 || pct >= sEnd) {
+    let pos = q + 1;
+    while (pos < sEnd) {
+      if (
+        pos + 1 < sEnd &&
+        rawUrl.charCodeAt(pos) === 108 &&
+        rawUrl.charCodeAt(pos + 1) === 99
+      ) {
+        const next = pos + 2 < sEnd ? rawUrl.charCodeAt(pos + 2) : 38;
+        if (next === 61 || next === 38) return true;
+      }
+      const amp = rawUrl.indexOf('&', pos);
+      if (amp === -1 || amp >= sEnd) break;
+      pos = amp + 1;
+    }
+    return false;
+  }
   try {
     return new URL(rawUrl, win.location?.origin || 'https://www.youtube.com').searchParams.has('lc');
   } catch {
@@ -512,10 +533,10 @@ export function wtBuildWatchContext(baseCtx, videoId) {
   );
 }
 
-export function wtClosestAnchor(target, includePreview = false) {
+export function wtClosestAnchor(target, includePreview = false, preResolvedDirect = undefined) {
   const el = target && target.nodeType === 3 ? target.parentElement : target;
   if (!el || !isFn(el.closest)) return null;
-  const direct = el.closest('a[href]');
+  const direct = preResolvedDirect !== undefined ? preResolvedDirect : el.closest('a[href]');
   if (direct) return direct;
   if (includePreview) {
     const preview = el.closest('ytd-video-preview');
@@ -534,6 +555,55 @@ export function wtClosestAnchor(target, includePreview = false) {
   return null;
 }
 
+const wtHoverDispatchers = new WeakMap();
+
+function getSharedHoverDispatcher(doc) {
+  let state = wtHoverDispatchers.get(doc);
+  if (state) return state;
+  state = { entries: [], lastTarget: null };
+  wtHoverDispatchers.set(doc, state);
+
+  doc.addEventListener(
+    'pointerover',
+    (ev) => {
+      if (doc.hidden === true) return;
+      const target = ev.target;
+      if (target && target === state.lastTarget) return;
+      const entries = state.entries;
+      const now = Date.now();
+      let anyEligible = false;
+      for (let i = 0; i < entries.length; i++) {
+        if (entries[i].isEligible(ev, now)) {
+          anyEligible = true;
+          break;
+        }
+      }
+      if (!anyEligible) return;
+      state.lastTarget = target || null;
+      const el = target && target.nodeType === 3 ? target.parentElement : target;
+      const directAnchor = el && isFn(el.closest) ? el.closest('a[href]') : null;
+      for (let i = 0; i < entries.length; i++) {
+        entries[i].onOver(ev, now, el, directAnchor);
+      }
+    },
+    { passive: true, capture: true }
+  );
+
+  doc.addEventListener(
+    'pointerout',
+    (ev) => {
+      state.lastTarget = null;
+      const entries = state.entries;
+      for (let i = 0; i < entries.length; i++) {
+        entries[i].onOut(ev);
+      }
+    },
+    { passive: true, capture: true }
+  );
+
+  return state;
+}
+
 export function wtCreateHoverDwell(ctx, opts) {
   const { doc, natives } = ctx;
   const schedTimeout = natives?.setTimeout || setTimeout;
@@ -544,11 +614,17 @@ export function wtCreateHoverDwell(ctx, opts) {
   let hoveredKey = null;
   let hoveredHost = null;
   let scrollCooldownUntil = 0;
+  let dispatcher = null;
 
-  function clear() {
+  function clearHoverState() {
     hoverTimer = clearTimer(natives, hoverTimer);
     hoveredKey = null;
     hoveredHost = null;
+  }
+
+  function clear() {
+    clearHoverState();
+    if (dispatcher) dispatcher.lastTarget = null;
   }
 
   function bumpCooldown() {
@@ -568,15 +644,17 @@ export function wtCreateHoverDwell(ctx, opts) {
     onSharedEvent(doc, 'scroll', onScrollOrWheel, { passive: true, capture: true });
     onSharedEvent(doc, 'wheel', onScrollOrWheel, { passive: true, capture: true });
 
-    doc.addEventListener(
-      'pointerover',
-      (ev) => {
-        if (!opts.isEnabled() || !opts.allowPointer(ev)) return;
-        if (Date.now() < scrollCooldownUntil || doc.hidden === true) return;
-        const resolved = opts.resolve(ev);
+    dispatcher = getSharedHoverDispatcher(doc);
+    dispatcher.entries.push({
+      isEligible(ev, now) {
+        return now >= scrollCooldownUntil && opts.isEnabled() && opts.allowPointer(ev);
+      },
+      onOver(ev, now, el, directAnchor) {
+        if (now < scrollCooldownUntil || !opts.isEnabled() || !opts.allowPointer(ev)) return;
+        const resolved = opts.resolve(ev, el, directAnchor);
         if (!resolved || !resolved.key) return;
         if (resolved.key === hoveredKey && hoverTimer !== null) return;
-        clear();
+        clearHoverState();
         hoveredKey = resolved.key;
         hoveredHost = resolved.host;
         hoverTimer = schedTimeout(() => {
@@ -585,19 +663,13 @@ export function wtCreateHoverDwell(ctx, opts) {
           opts.onDwell(resolved);
         }, dwellMs);
       },
-      { passive: true, capture: true }
-    );
-
-    doc.addEventListener(
-      'pointerout',
-      (ev) => {
+      onOut(ev) {
         if (hoveredKey === null && hoverTimer === null) return;
         const rel = ev.relatedTarget;
         if (rel && hoveredHost && isFn(hoveredHost.contains) && hoveredHost.contains(rel)) return;
         clear();
       },
-      { passive: true, capture: true }
-    );
+    });
   }
 
   runWhenDomReady(ctx, attach);

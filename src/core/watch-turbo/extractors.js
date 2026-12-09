@@ -344,6 +344,10 @@ function normalizePathname(p) {
 }
 
 function urlMatchesTarget(rawUrl, targetPath, targetSearch, origin) {
+  if (targetSearch === '' && rawUrl === targetPath) return true;
+  if (targetSearch !== '' && rawUrl.length === targetPath.length + targetSearch.length && rawUrl.startsWith(targetPath) && rawUrl.endsWith(targetSearch)) {
+    return true;
+  }
   try {
     const epUrl = new URL(rawUrl, origin);
     return normalizePathname(epUrl.pathname) === targetPath && epUrl.search === targetSearch;
@@ -402,12 +406,38 @@ export function extractBrowseTargetFromInteractive(targetEl) {
 }
 
 export function extractBrowseTargetFromAnchor(anchor, origin = 'https://www.youtube.com') {
-  const url = parseOriginUrl(anchor?.href, origin);
-  if (!url) return null;
-  if (url.pathname === '/watch' || url.pathname.startsWith('/shorts/')) return null;
+  const rawHref = anchor?.href;
+  if (!isStr(rawHref) || !rawHref) return null;
 
-  const targetPath = normalizePathname(url.pathname);
-  const targetSearch = url.search;
+  let url = null;
+  let targetPath = '';
+  let targetSearch = '';
+  const bounds = parseWatchPathBounds(rawHref, origin);
+  if (bounds) {
+    const { pathStart, pathEnd, q, h, len } = bounds;
+    const pLen = pathEnd - pathStart;
+    if (
+      (pLen === 6 && rawHref.startsWith('/watch', pathStart)) ||
+      (pLen >= 8 && rawHref.startsWith('/shorts/', pathStart))
+    ) {
+      return null;
+    }
+    const rawPath = pLen === 0 ? '/' : rawHref.slice(pathStart, pathEnd);
+    targetPath = rawPath.includes('%')
+      ? normalizePathname(rawPath)
+      : rawPath.length > 1 && rawPath.charCodeAt(rawPath.length - 1) === 47
+        ? rawPath.replace(/\/+$/, '') || '/'
+        : rawPath;
+    const sEnd = h !== -1 ? h : len;
+    targetSearch = q !== -1 && (h === -1 || q < h) && sEnd > q + 1 ? rawHref.slice(q, sEnd) : '';
+  } else {
+    url = parseOriginUrl(rawHref, origin);
+    if (!url) return null;
+    if (url.pathname === '/watch' || url.pathname.startsWith('/shorts/')) return null;
+    targetPath = normalizePathname(url.pathname);
+    targetSearch = url.search;
+  }
+
   const acceptEp = (ep, requireCanonicalMatch, navEp = null) => {
     const target = formatBrowseTarget(ep);
     if (!target) return null;
@@ -463,5 +493,5 @@ export function extractBrowseTargetFromAnchor(anchor, origin = 'https://www.yout
     if (lockupTarget) return lockupTarget;
   }
 
-  return extractBrowseTargetFromUrl(url);
+  return url ? extractBrowseTargetFromUrl(url) : extractBrowseTarget(rawHref, origin);
 }

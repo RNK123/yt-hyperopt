@@ -5,6 +5,7 @@ const OPT_UI_TITLE_SELECTORS =
 const OPT_UI_CHANNEL_SELECTORS =
   'yt-content-metadata-view-model span, ytd-channel-name #text, ytd-channel-name a, #channel-name yt-formatted-string, #byline-container #text';
 const OPT_UI_DURATION_RE = /^\d{1,2}(?::\d{2}){1,2}$/;
+const OPT_UI_META_STATS_RE = /^\d[\d\s.,]*[KMBkmb]?\s*(views?|vues?|ago|il y a)/i;
 const OPT_UI_CAPTURE_TTL_MS = 3000;
 const OPT_UI_FAILSAFE_MS = 4500;
 
@@ -48,7 +49,7 @@ function optUiExtractCardMeta(anchor, videoId) {
       const el = chCandidates[i];
       if (isFn(el.closest) && el.closest('h3, #video-title, .yt-badge-shape, badge-shape')) continue;
       const t = optUiCleanText(el.textContent);
-      if (t && t !== title && !/^\d[\d\s.,]*[KMBkmb]?\s*(views?|vues?|ago|il y a)/i.test(t) && t !== '•') {
+      if (t && t !== title && !OPT_UI_META_STATS_RE.test(t) && t !== '•') {
         channel = t;
         break;
       }

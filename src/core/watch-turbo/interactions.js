@@ -30,12 +30,15 @@ function isSeedlessShortsHref(href, origin) {
   return Boolean(u && (u.pathname === '/shorts' || u.pathname === '/shorts/'));
 }
 
-function closestCardAnchor(target) {
-  const direct = wtClosestAnchor(target, true);
-  if (direct) return direct;
-  if (!target || !isFn(target.closest)) return null;
-  if (target.closest(WT_CARD_ACTION_BLOCK_SELECTOR)) return null;
-  const card = target.closest(CARD_FALLBACK_SELECTOR);
+function closestCardAnchor(target, skipDirect = false) {
+  if (!skipDirect) {
+    const direct = wtClosestAnchor(target, true);
+    if (direct) return direct;
+  }
+  const el = target && target.nodeType === 3 ? target.parentElement : target;
+  if (!el || !isFn(el.closest)) return null;
+  if (el.closest(WT_CARD_ACTION_BLOCK_SELECTOR)) return null;
+  const card = el.closest(CARD_FALLBACK_SELECTOR);
   if (card && isFn(card.querySelector)) {
     return card.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
   }
@@ -146,7 +149,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     (ev) => {
       if (!config.enabled) return;
       const directAnchor = wtClosestAnchor(ev.target, true);
-      const anchor = directAnchor || (isPrimaryUnmodifiedClick(ev) ? closestCardAnchor(ev.target) : null);
+      const anchor = directAnchor || (isPrimaryUnmodifiedClick(ev) ? closestCardAnchor(ev.target, true) : null);
       if (!anchor) {
         if (
           ev.target?.closest?.(
@@ -216,7 +219,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     'pointerup',
     (ev) => {
       if (!lastPointerDownAnchor) return;
-      const upAnchor = wtClosestAnchor(ev.target, true) || closestCardAnchor(ev.target);
+      const upAnchor = wtClosestAnchor(ev.target, true) || closestCardAnchor(ev.target, true);
       const upVid = upAnchor?.href ? rt.navVid(upAnchor.href) : null;
       if (
         upAnchor !== lastPointerDownAnchor &&
@@ -358,16 +361,16 @@ function findNextWatchTarget(win, doc) {
   if (!isFn(doc?.querySelector)) return null;
   const origin = win?.location?.origin || 'https://www.youtube.com';
   const curVid = extractCurrentVideoId(win?.location?.href);
-  const candidates = [
-    win?.location?.search?.includes('list=') ? findNextPlaylistAnchor(doc) : null,
-    doc.querySelector('.ytp-autonav-endscreen-link-container[href*="/watch?v="]'),
-    doc.querySelector('.ytp-next-button[href*="/watch?v="]'),
-  ];
-  for (let i = 0; i < candidates.length; i++) {
-    const target = candidates[i] && extractWatchTargetFromAnchor(candidates[i], origin);
-    if (target?.videoId && target.videoId !== curVid) return target;
-  }
-  return null;
+  const tryAnchor = (a) => {
+    const target = a && extractWatchTargetFromAnchor(a, origin);
+    return target?.videoId && target.videoId !== curVid ? target : null;
+  };
+  return (
+    (win?.location?.search?.includes('list=') && tryAnchor(findNextPlaylistAnchor(doc))) ||
+    tryAnchor(doc.querySelector('.ytp-autonav-endscreen-link-container[href*="/watch?v="]')) ||
+    tryAnchor(doc.querySelector('.ytp-next-button[href*="/watch?v="]')) ||
+    null
+  );
 }
 
 export function attachAutoplayPrefetch(ctx, rt, pf) {

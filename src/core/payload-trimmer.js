@@ -1,5 +1,6 @@
-import { filterLazy, isObj, isStr } from './dom-helpers.js';
+import { isObj, isStr } from './dom-helpers.js';
 import {
+  FEED_AD_OR_AMBIENT_SUBSTRING_RE,
   FEED_AD_SUBSTRING_RE,
   hasAnyProp,
   ptTrimJsonPayload,
@@ -19,41 +20,40 @@ const COMMERCIAL_SHELF_KEYS = ['merchandiseShelfRenderer', 'ticketShelfRenderer'
 const isPromotedItem = (item) => hasAnyProp(item, PROMOTED_ITEM_KEYS);
 const hasWatchNextMarker = (s) => s.includes('twoColumnWatchNextResults') || s.includes('singleColumnWatchNextResults');
 
-function trimList(arr, budget) {
-  let kept = null;
+function trimListInPlace(arr, budget) {
+  let w = 0;
   let continuations = null;
   let keptCount = 0;
   let dropped = 0;
+  const len = arr.length;
 
-  const ensureCopy = (idx) => {
-    if (kept) return;
-    kept = [];
-    continuations = [];
-    for (let j = 0; j < idx; j++) {
-      if (arr[j].continuationItemRenderer !== undefined) continuations.push(arr[j]);
-      else kept.push(arr[j]);
-    }
-  };
-
-  for (let i = 0; i < arr.length; i++) {
+  for (let i = 0; i < len; i++) {
     const item = arr[i];
-    if (!isObj(item)) { ensureCopy(i); continue; }
+    if (!isObj(item)) continue;
     if (item.continuationItemRenderer !== undefined) {
-      if (continuations) continuations.push(item);
+      if (!continuations) continuations = [item];
+      else continuations.push(item);
       continue;
     }
     if (isPromotedItem(item) || keptCount >= budget) {
-      ensureCopy(i);
       dropped += 1;
       continue;
     }
     keptCount += 1;
-    if (kept) kept.push(item);
+    if (w !== i) arr[w] = item;
+    w += 1;
   }
 
-  if (dropped === 0) return { list: arr, dropped: 0, used: keptCount };
-  for (let i = 0; i < continuations.length; i++) kept.push(continuations[i]);
-  return { list: kept, dropped, used: keptCount };
+  if (!continuations && w === len) {
+    return { dropped: 0, used: keptCount };
+  }
+  if (continuations) {
+    for (let i = 0; i < continuations.length; i++) {
+      arr[w++] = continuations[i];
+    }
+  }
+  arr.length = w;
+  return { dropped, used: keptCount };
 }
 
 function getWatchNextContainer(data) {
@@ -87,10 +87,18 @@ export function trimWatchNextObject(data, config) {
   const primaryResults = wnContainer?.results?.results;
   if (primaryResults && Array.isArray(primaryResults.contents)) {
     const pArr = primaryResults.contents;
-    const pKept = filterLazy(pArr, (item) => !hasAnyProp(item, COMMERCIAL_SHELF_KEYS));
-    if (pKept !== pArr) {
-      primaryResults.contents = pKept;
-      uiTrimmed += pArr.length - pKept.length;
+    let pw = 0;
+    const pLen = pArr.length;
+    for (let i = 0; i < pLen; i++) {
+      const item = pArr[i];
+      if (!hasAnyProp(item, COMMERCIAL_SHELF_KEYS)) {
+        if (pw !== i) pArr[pw] = item;
+        pw += 1;
+      }
+    }
+    if (pw !== pLen) {
+      pArr.length = pw;
+      uiTrimmed += pLen - pw;
     }
   }
   const overlayRenderer = data.playerOverlays?.playerOverlayRenderer;
@@ -115,35 +123,27 @@ export function trimWatchNextObject(data, config) {
 
     if (hasNestedSections) {
       let remainingBudget = maxItems;
-      let nextResults = null;
-      for (let i = 0; i < results.length; i++) {
+      let rw = 0;
+      const rLen = results.length;
+      for (let i = 0; i < rLen; i++) {
         const item = results[i];
-        if (!isObj(item)) {
-          if (!nextResults) nextResults = results.slice(0, i);
-          continue;
-        }
+        if (!isObj(item)) continue;
         if (isPromotedItem(item)) {
-          if (!nextResults) nextResults = results.slice(0, i);
           uiTrimmed += 1;
           continue;
         }
         if (Array.isArray(item.itemSectionRenderer?.contents)) {
-          const res = trimList(item.itemSectionRenderer.contents, remainingBudget);
-          if (res.dropped > 0) {
-            item.itemSectionRenderer.contents = res.list;
-            uiTrimmed += res.dropped;
-          }
+          const res = trimListInPlace(item.itemSectionRenderer.contents, remainingBudget);
+          if (res.dropped > 0) uiTrimmed += res.dropped;
           remainingBudget = Math.max(0, remainingBudget - res.used);
         }
-        if (nextResults) nextResults.push(item);
+        if (rw !== i) results[rw] = item;
+        rw += 1;
       }
-      if (nextResults) secObj.results = nextResults;
+      if (rw !== rLen) results.length = rw;
     } else {
-      const res = trimList(results, maxItems);
-      if (res.dropped > 0) {
-        secObj.results = res.list;
-        uiTrimmed += res.dropped;
-      }
+      const res = trimListInPlace(results, maxItems);
+      if (res.dropped > 0) uiTrimmed += res.dropped;
     }
   }
 
@@ -187,11 +187,12 @@ export function trimInitialDataObject(data, config) {
 }
 
 export function trimBrowseOrSearchPayload(rawJsonText, config) {
+  const re = config?.disableAmbientMode ? FEED_AD_OR_AMBIENT_SUBSTRING_RE : FEED_AD_SUBSTRING_RE;
   return ptTrimJsonPayload(
     rawJsonText,
     config,
     'trimWatchPayload',
-    (s) => FEED_AD_SUBSTRING_RE.test(s),
+    (s) => re.test(s),
     (data) => (isObj(data) ? stripAdsFromFeedData(data, config) : null)
   );
 }

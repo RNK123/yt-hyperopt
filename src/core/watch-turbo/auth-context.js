@@ -1,6 +1,12 @@
 import { SAFE_YTI_HEADERS, forEachHeader, getYtcfgValue, isFn, isObj, isStr } from '../dom-helpers.js';
 import { sanitizeCapturedApiUrl } from './body-utils.js';
 
+const SAPISID_COOKIE_SPECS = [
+  ['SAPISIDHASH', /(?:^|;\s*)SAPISID=([^;]+)/],
+  ['SAPISID1PHASH', /(?:^|;\s*)__Secure-1PAPISID=([^;]+)/],
+  ['SAPISID3PHASH', /(?:^|;\s*)__Secure-3PAPISID=([^;]+)/],
+];
+
 export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
   const { win, doc, config } = ctx;
 
@@ -210,8 +216,9 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     try { cookieStr = isStr(doc?.cookie) ? doc.cookie : ''; } catch { return null; }
     if (!cookieStr) return null;
     const entries = [];
-    for (const [scheme, cname] of [['SAPISIDHASH', 'SAPISID'], ['SAPISID1PHASH', '__Secure-1PAPISID'], ['SAPISID3PHASH', '__Secure-3PAPISID']]) {
-      const m = cookieStr.match(new RegExp(`(?:^|;\\s*)${cname}=([^;]+)`));
+    for (let i = 0; i < SAPISID_COOKIE_SPECS.length; i++) {
+      const [scheme, re] = SAPISID_COOKIE_SPECS[i];
+      const m = re.exec(cookieStr);
       if (m?.[1]) entries.push([scheme, m[1]]);
     }
     if (entries.length === 0) return null;

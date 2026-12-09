@@ -10,87 +10,199 @@ const EMPTY_204_PATH_RE =
 
 const TELEMETRY_HINT_RE = /log_event|log_interaction|play\.google\.com\/log|stats\/|ptracking|get_midroll_info|activeview|pagead\/|_204/;
 
+const YTI_PRESERVE_PREFIXES = 'att/ get_watch reel/ player next browse search feedback comment live_chat'.split(' ');
+const YTI_JSON200_PREFIXES = 'log_event log_interaction pcs/activeview error_204'.split(' ');
+const STATS_EMPTY204_PREFIXES = 'qoe atr delayplay ads'.split(' ');
+const PAGEAD_EMPTY204_PREFIXES = 'interaction adview paralleladview viewthroughconversion conversion gen_204 1p-user-list/ lvz ad_status'.split(' ');
+
+const SPOOF_GET_HEADER_JSON = (name) =>
+  String(name).toLowerCase() === 'content-type' ? 'application/json' : null;
+const SPOOF_GET_HEADER_EMPTY = () => null;
+const SPOOF_GET_ALL_HEADERS_JSON = () => 'content-type: application/json\r\n';
+const SPOOF_GET_ALL_HEADERS_EMPTY = () => '';
+
+function defineConfigurableProp(obj, prop, value) {
+  Object.defineProperty(obj, prop, { value, configurable: true });
+}
+
 function isMediaCdnHost(hostname) {
   return isGooglevideoHost(hostname) || hostname.endsWith('.c.youtube.com');
 }
 
-function fastExtractHostAndPath(rawUrl) {
+function isMediaCdnHostRange(rawUrl, hs, he, hasUpper) {
+  const len = he - hs;
+  if (!hasUpper) {
+    return (
+      (len === 15 && rawUrl.startsWith('googlevideo.com', hs)) ||
+      (len > 16 && rawUrl.startsWith('.googlevideo.com', he - 16)) ||
+      (len > 14 && rawUrl.startsWith('.c.youtube.com', he - 14))
+    );
+  }
+  return isMediaCdnHost(rawUrl.slice(hs, he).toLowerCase());
+}
+
+function startsWithAnyAt(str, pos, list) {
+  for (let i = 0; i < list.length; i++) {
+    if (str.startsWith(list[i], pos)) return true;
+  }
+  return false;
+}
+
+function hasNoOverride(rawUrl, start, end) {
+  const a = rawUrl.indexOf('/api/', start);
+  if (a !== -1 && a < end) return false;
+  const y = rawUrl.indexOf('/youtubei/v1/', start);
+  return y === -1 || y >= end;
+}
+
+// Reusable scratch range (sync single-threaded only; zero heap allocation per call)
+const tsRange = { hs: 0, he: 0, ps: -1, pe: 0, up: false };
+
+function scanHostPathRange(rawUrl) {
   const len = rawUrl.length;
-  if (len === 0 || rawUrl.includes('\\')) return null;
+  if (len === 0 || rawUrl.includes('\\')) return false;
   const c0 = rawUrl.charCodeAt(0);
   const q = rawUrl.indexOf('?');
   const h = rawUrl.indexOf('#');
   const end = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
 
+  let hs = 0;
+  let he = 0;
+  let ps = -1;
+  let up = false;
+
   if (c0 === 47 && rawUrl.charCodeAt(1) !== 47) {
-    const path = end === len ? rawUrl : rawUrl.slice(0, end);
-    return path.includes('/.') ? null : { hostname: '', path };
+    ps = 0;
+  } else {
+    let start = -1;
+    if (c0 === 47 && rawUrl.charCodeAt(1) === 47) start = 2;
+    else if (c0 === 104 || c0 === 72) {
+      const sep = rawUrl.indexOf('://');
+      if (sep === 4 || sep === 5) start = sep + 3;
+    }
+    if (start === -1) return false;
+    hs = start;
+    he = end;
+    let lastAt = -1;
+    for (let i = start; i < end; i++) {
+      const c = rawUrl.charCodeAt(i);
+      if (c === 47) { he = i; ps = i; break; }
+      if (c === 58) {
+        he = i;
+        ps = rawUrl.indexOf('/', i + 1);
+        if (ps >= end) ps = -1;
+        break;
+      }
+      if (c === 64) { lastAt = i; up = false; }
+      else if (c >= 65 && c <= 90) up = true;
+    }
+    if (lastAt >= hs) hs = lastAt + 1;
   }
 
-  let hostStart = -1;
-  if (c0 === 47 && rawUrl.charCodeAt(1) === 47) {
-    hostStart = 2;
-  } else if (c0 === 104 || c0 === 72) {
-    const sep = rawUrl.indexOf('://');
-    if (sep === 4 || sep === 5) hostStart = sep + 3;
+  if (ps !== -1) {
+    const dot = rawUrl.indexOf('/.', ps);
+    if (dot !== -1 && dot < end) return false;
   }
-  if (hostStart === -1) return null;
-
-  let hostEnd = end;
-  let pathStart = -1;
-  let hasUpper = false;
-  let lastAt = -1;
-  for (let i = hostStart; i < end; i++) {
-    const c = rawUrl.charCodeAt(i);
-    if (c === 47) {
-      hostEnd = i;
-      pathStart = i;
-      break;
-    }
-    if (c === 58) {
-      hostEnd = i;
-      pathStart = rawUrl.indexOf('/', i + 1);
-      if (pathStart >= end) pathStart = -1;
-      break;
-    }
-    if (c === 64) {
-      lastAt = i;
-      hasUpper = false;
-    } else if (c >= 65 && c <= 90) {
-      hasUpper = true;
-    }
-  }
-  if (lastAt >= hostStart) hostStart = lastAt + 1;
-  const rawHost = rawUrl.slice(hostStart, hostEnd);
-  const hostname = hasUpper ? rawHost.toLowerCase() : rawHost;
-  const path = pathStart === -1 ? '/' : rawUrl.slice(pathStart, end);
-  return path.includes('/.') ? null : { hostname, path };
+  tsRange.hs = hs;
+  tsRange.he = he;
+  tsRange.ps = ps;
+  tsRange.pe = end;
+  tsRange.up = up;
+  return true;
 }
 
-function tsExtractHostAndPath(rawUrl, baseHref = 'https://www.youtube.com/') {
-  const fast = fastExtractHostAndPath(rawUrl);
-  if (fast) return fast;
+function classifyTelemetryFallback(rawUrl, baseHref) {
+  let hostname;
+  let path;
   try {
     const url = new URL(rawUrl, baseHref);
-    return { hostname: url.hostname, path: url.pathname };
+    hostname = url.hostname;
+    path = url.pathname;
   } catch {
     return null;
   }
-}
-
-export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
-  if (!rawUrl || !isStr(rawUrl)) return null;
-  if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
-
-  const parsed = tsExtractHostAndPath(rawUrl, baseHref);
-  if (!parsed) return null;
-  const { hostname, path } = parsed;
   if (hostname && isMediaCdnHost(hostname)) return null;
   if (hostname === 'play.google.com' && path === '/log') return 'json200';
   if (PRESERVE_PATH_RE.test(path)) return null;
   if (JSON_200_PATH_RE.test(path)) return 'json200';
   if (EMPTY_204_PATH_RE.test(path)) return 'empty204';
   return null;
+}
+
+export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
+  if (!rawUrl || !isStr(rawUrl) || !TELEMETRY_HINT_RE.test(rawUrl)) return null;
+  if (!scanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
+
+  const { hs, he, ps, pe, up } = tsRange;
+  if (he > hs) {
+    if (isMediaCdnHostRange(rawUrl, hs, he, up)) return null;
+    if (
+      he - hs === 15 &&
+      ps !== -1 &&
+      pe - ps === 4 &&
+      rawUrl.startsWith('/log', ps) &&
+      (!up ? rawUrl.startsWith('play.google.com', hs) : rawUrl.slice(hs, he).toLowerCase() === 'play.google.com')
+    ) {
+      return 'json200';
+    }
+  }
+
+  if (ps === -1) return null;
+
+  const pLen = pe - ps;
+  if (pLen > 1) {
+    const c1 = rawUrl.charCodeAt(ps + 1);
+    if (c1 === 121 && pLen > 13 && rawUrl.startsWith('/youtubei/v1/', ps)) {
+      const p = ps + 13;
+      if (startsWithAnyAt(rawUrl, p, YTI_PRESERVE_PREFIXES)) return null;
+      if (startsWithAnyAt(rawUrl, p, YTI_JSON200_PREFIXES) && hasNoOverride(rawUrl, p, pe)) return 'json200';
+    } else if (c1 === 97 && pLen > 5 && rawUrl.startsWith('/api/', ps)) {
+      const p = ps + 5;
+      if (rawUrl.startsWith('stats/', p)) {
+        const s = p + 6;
+        if (rawUrl.startsWith('watchtime', s) || rawUrl.startsWith('playback', s)) return null;
+        if (startsWithAnyAt(rawUrl, s, STATS_EMPTY204_PREFIXES) && hasNoOverride(rawUrl, s, pe)) return 'empty204';
+      } else if (rawUrl.startsWith('timedtext', p) || rawUrl.startsWith('jnn/', p) || rawUrl.startsWith('drm/', p)) {
+        return null;
+      }
+    } else if (c1 === 112) {
+      if (
+        (rawUrl.startsWith('/ptracking', ps) && hasNoOverride(rawUrl, ps + 10, pe)) ||
+        (rawUrl.startsWith('/pcs/activeview', ps) && hasNoOverride(rawUrl, ps + 15, pe)) ||
+        (rawUrl.startsWith('/pagead/', ps) && startsWithAnyAt(rawUrl, ps + 8, PAGEAD_EMPTY204_PREFIXES) && hasNoOverride(rawUrl, ps + 8, pe))
+      ) {
+        return 'empty204';
+      }
+    } else if (c1 === 103) {
+      if (
+        (rawUrl.startsWith('/generate_204', ps) && hasNoOverride(rawUrl, ps + 13, pe)) ||
+        (rawUrl.startsWith('/get_midroll_info', ps) && hasNoOverride(rawUrl, ps + 17, pe))
+      ) {
+        return 'empty204';
+      }
+    } else if (c1 === 99 && rawUrl.startsWith('/csi_204', ps) && hasNoOverride(rawUrl, ps + 8, pe)) {
+      return 'empty204';
+    } else if (c1 === 101 && rawUrl.startsWith('/error_204', ps) && hasNoOverride(rawUrl, ps + 10, pe)) {
+      return 'empty204';
+    }
+  }
+
+  const path = rawUrl.slice(ps, pe);
+  if (PRESERVE_PATH_RE.test(path)) return null;
+  if (JSON_200_PATH_RE.test(path)) return 'json200';
+  if (EMPTY_204_PATH_RE.test(path)) return 'empty204';
+  return null;
+}
+
+function pathEndsWithGenerate204(urlStr, baseHref) {
+  if (scanHostPathRange(urlStr)) {
+    return tsRange.ps !== -1 && tsRange.pe - tsRange.ps >= 13 && urlStr.startsWith('/generate_204', tsRange.pe - 13);
+  }
+  try {
+    return new URL(urlStr, baseHref).pathname.endsWith('/generate_204');
+  } catch {
+    return false;
+  }
 }
 
 export function installTelemetrySilencer(ctx) {
@@ -102,7 +214,7 @@ export function installTelemetrySilencer(ctx) {
       win.navigator?.onLine === false &&
       isStr(urlStr) &&
       urlStr.includes('/generate_204') &&
-      tsExtractHostAndPath(urlStr, win.location?.href || 'https://www.youtube.com/')?.path.endsWith('/generate_204')
+      pathEndsWithGenerate204(urlStr, win.location?.href || 'https://www.youtube.com/')
     ) {
       return null;
     }
@@ -267,29 +379,27 @@ export function installTelemetrySilencer(ctx) {
         const isAsync = st.async !== false;
         const completeSpoof = () => {
           if (st.gen !== sendGen) return;
-          const defineProp = (prop, value) => Object.defineProperty(xhr, prop, { value, configurable: true });
           try {
             st.spoofed = true;
-            for (const [k, v] of Object.entries({
-              readyState: 4,
-              status,
-              statusText,
-              getResponseHeader: (name) => (isJson && String(name).toLowerCase() === 'content-type' ? 'application/json' : null),
-              getAllResponseHeaders: () => (isJson ? 'content-type: application/json\r\n' : ''),
-            })) defineProp(k, v);
+            defineConfigurableProp(xhr, 'readyState', 4);
+            defineConfigurableProp(xhr, 'status', status);
+            defineConfigurableProp(xhr, 'statusText', statusText);
+            defineConfigurableProp(xhr, 'getResponseHeader', isJson ? SPOOF_GET_HEADER_JSON : SPOOF_GET_HEADER_EMPTY);
+            defineConfigurableProp(xhr, 'getAllResponseHeaders', isJson ? SPOOF_GET_ALL_HEADERS_JSON : SPOOF_GET_ALL_HEADERS_EMPTY);
             const rt = xhr.responseType;
             if (rt === 'json') {
-              defineProp('response', isJson ? {} : null);
+              defineConfigurableProp(xhr, 'response', isJson ? {} : null);
             } else if (rt === 'arraybuffer') {
-              defineProp('response', isJson ? new Uint8Array([123, 125]).buffer : new ArrayBuffer(0));
+              defineConfigurableProp(xhr, 'response', isJson ? new Uint8Array([123, 125]).buffer : new ArrayBuffer(0));
             } else if (rt === 'blob' && isFn(win.Blob)) {
-              defineProp(
+              defineConfigurableProp(
+                xhr,
                 'response',
                 new win.Blob(isJson ? ['{}'] : [], { type: isJson ? 'application/json' : '' })
               );
             } else {
-              defineProp('responseText', body);
-              defineProp('response', body);
+              defineConfigurableProp(xhr, 'responseText', body);
+              defineConfigurableProp(xhr, 'response', body);
             }
           } catch {
             // Ignore if properties are non-configurable in mock/env

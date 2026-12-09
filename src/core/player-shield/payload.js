@@ -178,9 +178,8 @@ function cloneClientStrippingInstallData(client, overrideClientScreen, hasInstal
 
 function isOwnAdPlaybackContext(adCtx) {
   if (!isObj(adCtx)) return false;
-  const keys = Object.keys(adCtx);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
+  for (const k in adCtx) {
+    if (!Object.hasOwn(adCtx, k)) continue;
     if ((k === 'pyv' && adCtx.pyv === true) || (k === 'adType' && adCtx.adType === 'AD_TYPE_INSTREAM')) continue;
     return false;
   }
@@ -203,7 +202,14 @@ function errorRunsContainUrl(runs, needle) {
 
 const isOwnShieldParam = (val) => val === SHIELD_PARAM_FIRST || val === SHIELD_PARAM_SECOND;
 const makeNoChange = (payload, videoId, usedMode) => ({ payload, modified: false, videoId, usedMode });
-const hasOnlyAdField = (pb, key, val) => pb.adPlaybackContext?.[key] === val && Object.keys(pb.adPlaybackContext).length === 1;
+function hasOnlyAdField(pb, key, val) {
+  const adCtx = pb.adPlaybackContext;
+  if (!adCtx || adCtx[key] !== val) return false;
+  for (const k in adCtx) {
+    if (k !== key && Object.hasOwn(adCtx, k)) return false;
+  }
+  return true;
+}
 
 function applyLact(pb, nowStr) {
   const cpc = pb.contentPlaybackContext;

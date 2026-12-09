@@ -1,4 +1,4 @@
-import { filterLazy, isObj, isStr } from '../dom-helpers.js';
+import { isObj, isStr } from '../dom-helpers.js';
 import { ptMkSet, ptTrimJsonPayload, stripServiceTrackingParams } from './feed-ads.js';
 
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
@@ -129,27 +129,35 @@ export function trimAccountMenuObject(data, config) {
       actions[i]?.openPopupAction?.popup?.multiPageMenuRenderer ||
       actions[i]?.updateMultiPageMenuAction?.menu?.multiPageMenuRenderer;
     if (!mpm || !Array.isArray(mpm.sections)) continue;
-    let nextSections = null;
-    for (let s = 0; s < mpm.sections.length; s++) {
+    let sw = 0;
+    const sLen = mpm.sections.length;
+    for (let s = 0; s < sLen; s++) {
       const sec = mpm.sections[s];
       const mpmSec = sec?.multiPageMenuSectionRenderer;
       if (!mpmSec || !Array.isArray(mpmSec.items)) {
-        if (nextSections) nextSections.push(sec);
+        if (sw !== s) mpm.sections[sw] = sec;
+        sw += 1;
         continue;
       }
       const items = mpmSec.items;
-      const kept = filterLazy(items, (it) => !isHiddenAccountMenuItem(it));
-      if (kept !== items) {
-        uiTrimmed += items.length - kept.length;
-        if (kept.length === 0) {
-          if (!nextSections) nextSections = mpm.sections.slice(0, s);
-          continue;
+      let iw = 0;
+      const iLen = items.length;
+      for (let k = 0; k < iLen; k++) {
+        const it = items[k];
+        if (!isHiddenAccountMenuItem(it)) {
+          if (iw !== k) items[iw] = it;
+          iw += 1;
         }
-        mpmSec.items = kept;
       }
-      if (nextSections) nextSections.push(sec);
+      if (iw !== iLen) {
+        uiTrimmed += iLen - iw;
+        if (iw === 0) continue;
+        items.length = iw;
+      }
+      if (sw !== s) mpm.sections[sw] = sec;
+      sw += 1;
     }
-    if (nextSections) mpm.sections = nextSections;
+    if (sw !== sLen) mpm.sections.length = sw;
     if (!menuStyle) {
       if (mpm.style === 'MULTI_PAGE_MENU_STYLE_TYPE_ACCOUNT' || mpm.header?.activeAccountHeaderRenderer) {
         menuStyle = 'account';
@@ -203,38 +211,40 @@ function hasReportHistoryUrl(cmd) {
 function isHiddenGuideSection(sec) {
   if (!sec || !Array.isArray(sec.items) || sec.items.length === 0 || !hasGuideFormattedTitle(sec)) return false;
 
-  const entries = [];
+  let entryCount = 0;
+  let exploreHits = 0;
+  let moreYtHits = 0;
+
+  const inspectEntry = (e) => {
+    if (e.thumbnail) return false;
+    const nav = e.navigationEndpoint;
+    const bid = getCommandBrowseId(nav);
+    if (bid && (GUIDE_CORE_BROWSE_IDS.has(bid) || bid.startsWith('VL'))) return false;
+    entryCount += 1;
+    const icon = normalizeIconType(e.icon?.iconType);
+    if (GUIDE_EXPLORE_BROWSE_IDS.has(bid) || GUIDE_EXPLORE_ICONS.has(icon)) exploreHits += 1;
+    if (GUIDE_MORE_YT_BROWSE_IDS.has(bid) || GUIDE_MORE_YT_ICONS.has(icon) || hasMoreYtHostUrl(nav)) moreYtHits += 1;
+    return true;
+  };
+
   for (let i = 0; i < sec.items.length; i++) {
     const it = sec.items[i];
     if (!isObj(it)) continue;
     if (it.guideCollapsibleSectionEntryRenderer) return false;
     if (it.guideEntryRenderer) {
-      entries.push(it.guideEntryRenderer);
+      if (!inspectEntry(it.guideEntryRenderer)) return false;
     } else if (Array.isArray(it.guideCollapsibleEntryRenderer?.expandableItems)) {
       const exp = it.guideCollapsibleEntryRenderer.expandableItems;
       for (let j = 0; j < exp.length; j++) {
-        if (exp[j]?.guideEntryRenderer) entries.push(exp[j].guideEntryRenderer);
+        if (exp[j]?.guideEntryRenderer && !inspectEntry(exp[j].guideEntryRenderer)) return false;
       }
     }
   }
-  if (entries.length < 2) return false;
-
-  let exploreHits = 0;
-  let moreYtHits = 0;
-  for (let i = 0; i < entries.length; i++) {
-    const e = entries[i];
-    if (e.thumbnail) return false;
-    const nav = e.navigationEndpoint;
-    const bid = getCommandBrowseId(nav);
-    if (bid && (GUIDE_CORE_BROWSE_IDS.has(bid) || bid.startsWith('VL'))) return false;
-    const icon = normalizeIconType(e.icon?.iconType);
-    if (GUIDE_EXPLORE_BROWSE_IDS.has(bid) || GUIDE_EXPLORE_ICONS.has(icon)) exploreHits += 1;
-    if (GUIDE_MORE_YT_BROWSE_IDS.has(bid) || GUIDE_MORE_YT_ICONS.has(icon) || hasMoreYtHostUrl(nav)) moreYtHits += 1;
-  }
+  if (entryCount < 2) return false;
 
   return (
-    (exploreHits >= 2 && exploreHits * 2 >= entries.length) ||
-    (moreYtHits >= 2 && moreYtHits * 2 >= entries.length)
+    (exploreHits >= 2 && exploreHits * 2 >= entryCount) ||
+    (moreYtHits >= 2 && moreYtHits * 2 >= entryCount)
   );
 }
 
@@ -250,33 +260,40 @@ export function trimGuideObject(data, config) {
   }
 
   let uiTrimmed = 0;
-  let nextItems = null;
-  for (let i = 0; i < data.items.length; i++) {
+  let dw = 0;
+  const dLen = data.items.length;
+  for (let i = 0; i < dLen; i++) {
     const item = data.items[i];
     const sec = item?.guideSectionRenderer;
     if (!sec || !Array.isArray(sec.items)) {
-      if (nextItems) nextItems.push(item);
+      if (dw !== i) data.items[dw] = item;
+      dw += 1;
       continue;
     }
     if (isHiddenGuideSection(sec)) {
       uiTrimmed += sec.items.length;
-      if (!nextItems) nextItems = data.items.slice(0, i);
       continue;
     }
     const items = sec.items;
-    const kept = filterLazy(items, (entry) => !(entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer)));
-    if (kept !== items) {
-      uiTrimmed += items.length - kept.length;
-      if (kept.length === 0) {
-        if (!nextItems) nextItems = data.items.slice(0, i);
-        continue;
+    let iw = 0;
+    const iLen = items.length;
+    for (let k = 0; k < iLen; k++) {
+      const entry = items[k];
+      if (!(entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer))) {
+        if (iw !== k) items[iw] = entry;
+        iw += 1;
       }
-      sec.items = kept;
     }
-    if (nextItems) nextItems.push(item);
+    if (iw !== iLen) {
+      uiTrimmed += iLen - iw;
+      if (iw === 0) continue;
+      items.length = iw;
+    }
+    if (dw !== i) data.items[dw] = item;
+    dw += 1;
   }
 
-  if (nextItems) data.items = nextItems;
+  if (dw !== dLen) data.items.length = dw;
   const stpTrimmed = stripServiceTrackingParams(data, config);
   return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed };
 }
