@@ -7,6 +7,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   let navCleanupTimer = null;
   let cachedDomCount = 0;
   let cachedDomAt = 0;
+  let domSampleScheduled = false;
   let lastNavPathname = win.location?.pathname || '';
   let shortsSwipeNavs = 0;
 
@@ -16,6 +17,21 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       cachedDomCount = list.length;
       cachedDomAt = Date.now();
     }
+  }
+
+  function scheduleDomSample(timeout = 1000) {
+    if (domSampleScheduled) return;
+    domSampleScheduled = true;
+    scheduleIdle(
+      natives,
+      () => {
+        domSampleScheduled = false;
+        sampleDomCount();
+      },
+      timeout,
+      0,
+      win
+    );
   }
 
   function onNavFinish() {
@@ -84,7 +100,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   }
 
   if (isFn(natives.requestIdleCallback)) {
-    natives.requestIdleCallback(sampleDomCount, { timeout: 2000 });
+    scheduleDomSample(2000);
   }
 
   function isThresholdReached() {
@@ -95,10 +111,11 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (config.domNodeResetThreshold > 0) {
       const now = Date.now();
       if (cachedDomAt === 0) {
-        sampleDomCount();
-      } else if (now - cachedDomAt > 30000) {
-        cachedDomAt = now;
-        scheduleIdle(natives, sampleDomCount, 1000, 0, win);
+        scheduleDomSample(1000);
+        return false;
+      }
+      if (now - cachedDomAt > 30000) {
+        scheduleDomSample(1000);
       }
       if (cachedDomCount >= config.domNodeResetThreshold) return true;
     }
@@ -145,8 +162,16 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     win.location.replace(url.href);
   }
 
-  ctx.getCachedDomCount = () =>
-    cachedDomAt > 0 && Date.now() - cachedDomAt < 45_000 ? cachedDomCount : null;
+  ctx.getCachedDomCount = (maxAgeMs = 180_000) => {
+    if (cachedDomAt <= 0) {
+      scheduleDomSample(2000);
+      return null;
+    }
+    if (Date.now() - cachedDomAt >= maxAgeMs) {
+      scheduleDomSample(2000);
+    }
+    return cachedDomCount;
+  };
 
   return {
     hardReloadPreservingTime,

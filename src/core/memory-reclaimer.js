@@ -75,6 +75,10 @@ export function installMemoryReclaimer(ctx) {
   let scrollReclaimTimer = null;
   let scrollReclaimDueAt = 0;
   let scrollIdleHandle = null;
+  let lastScrollScanAt = 0;
+  let lastScrollScanPage = null;
+  let lastScrollScanHeight = 0;
+  const SCROLL_SCAN_COOLDOWN_MS = 20_000;
   let seekPauseUntil = 0;
   let cachedChatItems = null;
   let cachedChatScroller = null;
@@ -162,6 +166,9 @@ export function installMemoryReclaimer(ctx) {
       io = null;
     }
     observedImages = new WeakSet();
+    lastScrollScanAt = 0;
+    lastScrollScanPage = null;
+    lastScrollScanHeight = 0;
     if (!config.enabled || !config.offloadOffscreenImages) {
       restoreAllOffloaded();
       return;
@@ -618,7 +625,19 @@ export function installMemoryReclaimer(ctx) {
     scrollIdleHandle = null;
     if (!config.enabled || doc.hidden) return;
     const activePage = doc.querySelector?.('ytd-page-manager > :not([hidden])') || doc;
-    scanImages(activePage);
+    const now = Date.now();
+    const pageHeight = activePage?.scrollHeight || 0;
+    const pageChanged = activePage !== lastScrollScanPage;
+    const heightGrew = pageHeight === 0 || pageHeight !== lastScrollScanHeight;
+    if (
+      lastScrollScanAt === 0 ||
+      (now - lastScrollScanAt >= SCROLL_SCAN_COOLDOWN_MS && (pageChanged || heightGrew))
+    ) {
+      lastScrollScanAt = now;
+      lastScrollScanPage = activePage;
+      lastScrollScanHeight = pageHeight;
+      scanImages(activePage);
+    }
     if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) {
       cleanPreviewPlayers();
     }
@@ -648,13 +667,19 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
+  let hiddenPurgeTimer = null;
   let hiddenVisibleOffloadTimer = null;
   onSharedEvent(doc, 'visibilitychange', () => {
     const root = doc?.documentElement;
     if (doc.hidden) {
       root?.setAttribute?.('data-ytho-hidden', '1');
       cancelScrollReclaim();
-      if (config.enabled) purgeNow();
+      if (config.enabled && hiddenPurgeTimer === null) {
+        hiddenPurgeTimer = natives.setTimeout?.call(win, () => {
+          hiddenPurgeTimer = null;
+          if (doc.hidden && config.enabled) purgeNow();
+        }, 0);
+      }
       if (config.enabled && config.offloadOffscreenImages && hiddenVisibleOffloadTimer === null) {
         hiddenVisibleOffloadTimer = natives.setTimeout?.call(win, () => {
           hiddenVisibleOffloadTimer = null;
@@ -668,6 +693,7 @@ export function installMemoryReclaimer(ctx) {
       }
     } else {
       root?.removeAttribute?.('data-ytho-hidden');
+      hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer, win);
       hiddenVisibleOffloadTimer = clearTimer(natives, hiddenVisibleOffloadTimer, win);
       if (config.enabled && config.offloadOffscreenImages) {
         restoreVisibleOffloaded();
@@ -698,6 +724,9 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function onNavigate() {
+    lastScrollScanAt = 0;
+    lastScrollScanPage = null;
+    lastScrollScanHeight = 0;
     releaseStaleInitialGlobals();
     purgeNow();
   }

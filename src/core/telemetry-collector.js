@@ -1,6 +1,7 @@
 import { isFn, isStr, monoNow } from './dom-helpers.js';
 
 const TELEMETRY_FLUSH_INTERVAL_MS = 60_000;
+const TELEMETRY_DOM_SAMPLE_INTERVAL_MS = 180_000;
 const TELEMETRY_MAX_PENDING_SAMPLES = 30;
 const TELEMETRY_MAX_PENDING_EVENTS = 20;
 const TELEMETRY_MAX_NAV_MS = 30_000;
@@ -58,6 +59,9 @@ export function installTelemetryCollector(ctx) {
   let pendingLongTasks = 0;
   let pendingMaxLongTaskMs = 0;
   let pendingIdleFlushId = null;
+  let domSampleIdleId = null;
+  let lastDomNodes = null;
+  let lastDomSampleAt = 0;
   let flushTimerId = null;
   let longTaskObserver = null;
   let paintObserver = null;
@@ -238,14 +242,14 @@ export function installTelemetryCollector(ctx) {
       const cached = ctx.getCachedDomCount?.();
       if (Number.isFinite(cached) && cached > 0) {
         domNodes = cached;
+        lastDomNodes = cached;
+        lastDomSampleAt = Date.now();
       } else {
-        const list = doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*');
-        if (list && Number.isFinite(list.length)) {
-          domNodes = list.length;
-        }
+        domNodes = lastDomNodes;
+        scheduleIdleDomSample();
       }
     } catch {
-      domNodes = null;
+      domNodes = lastDomNodes;
     }
 
     const batch = {
@@ -287,6 +291,30 @@ export function installTelemetryCollector(ctx) {
       // Ignore dispatch failures in restricted sandboxes
     }
     return false;
+  }
+
+  function scheduleIdleDomSample() {
+    if (destroyed || doc.hidden || domSampleIdleId !== null) return;
+    if (isFn(ctx.getCachedDomCount)) return;
+    const now = Date.now();
+    if (lastDomSampleAt > 0 && now - lastDomSampleAt < TELEMETRY_DOM_SAMPLE_INTERVAL_MS) return;
+    if (!isFn(natives?.requestIdleCallback)) return;
+    domSampleIdleId = natives.requestIdleCallback(
+      () => {
+        domSampleIdleId = null;
+        if (destroyed || doc.hidden) return;
+        try {
+          const list = doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*');
+          if (list && Number.isFinite(list.length)) {
+            lastDomNodes = list.length;
+            lastDomSampleAt = Date.now();
+          }
+        } catch {
+          // Ignore sampling errors
+        }
+      },
+      { timeout: 2000 }
+    );
   }
 
   function scheduleIdleFlush() {
@@ -415,6 +443,10 @@ export function installTelemetryCollector(ctx) {
     if (pendingIdleFlushId !== null && isFn(natives?.cancelIdleCallback)) {
       natives.cancelIdleCallback(pendingIdleFlushId);
       pendingIdleFlushId = null;
+    }
+    if (domSampleIdleId !== null && isFn(natives?.cancelIdleCallback)) {
+      natives.cancelIdleCallback(domSampleIdleId);
+      domSampleIdleId = null;
     }
     if (longTaskObserver) {
       try {

@@ -21,6 +21,10 @@
   let domObserver = null;
   let observedItemsContainer = null;
   let pruneTimer = null;
+  let imgHintTimer = null;
+  let imgHintIsIdle = false;
+  const MAX_IMG_HINT_QUEUE = 120;
+  const pendingImgHintNodes = [];
   let retryTimer = null;
   let periodicTimer = null;
   let cachedItemsContainer = null;
@@ -150,6 +154,65 @@
     return pruned;
   }
 
+  function hintImage(img) {
+    if (!img) return;
+    if (!img.decoding || img.decoding === 'auto') img.decoding = 'async';
+    if (!img.loading || img.loading === 'auto') img.loading = 'lazy';
+  }
+
+  function flushPendingImgHints() {
+    imgHintTimer = null;
+    imgHintIsIdle = false;
+    if (!enabled || pendingImgHintNodes.length === 0) {
+      pendingImgHintNodes.length = 0;
+      return;
+    }
+    const batch = pendingImgHintNodes.splice(0, pendingImgHintNodes.length);
+    for (let i = 0; i < batch.length; i++) {
+      const node = batch[i];
+      if (!node || node.isConnected === false) continue;
+      if (node.tagName === 'IMG') {
+        hintImage(node);
+        continue;
+      }
+      if (node.childElementCount === 0) continue;
+      const imgs =
+        typeof node.getElementsByTagName === 'function'
+          ? node.getElementsByTagName('img')
+          : typeof node.querySelectorAll === 'function'
+            ? node.querySelectorAll('img')
+            : null;
+      if (!imgs || imgs.length === 0) continue;
+      for (let k = 0; k < imgs.length; k++) {
+        hintImage(imgs[k]);
+      }
+    }
+  }
+
+  function scheduleImgHints() {
+    if (imgHintTimer !== null) return;
+    if (typeof requestIdleCallback === 'function') {
+      imgHintIsIdle = true;
+      imgHintTimer = requestIdleCallback(flushPendingImgHints, { timeout: 250 });
+    } else {
+      imgHintIsIdle = false;
+      imgHintTimer = setTimeout(flushPendingImgHints, 50);
+    }
+  }
+
+  function clearImgHintQueue() {
+    pendingImgHintNodes.length = 0;
+    if (imgHintTimer !== null) {
+      if (imgHintIsIdle && typeof cancelIdleCallback === 'function') {
+        cancelIdleCallback(imgHintTimer);
+      } else {
+        clearTimeout(imgHintTimer);
+      }
+      imgHintTimer = null;
+      imgHintIsIdle = false;
+    }
+  }
+
   function schedulePrune() {
     if (pruneTimer !== null) return;
     pruneTimer = setTimeout(() => {
@@ -207,34 +270,23 @@
       }
       if (Array.isArray(mutations)) {
         let added = false;
+        let queuedHints = false;
         for (let i = 0; i < mutations.length; i++) {
           const addedNodes = mutations[i]?.addedNodes;
           if (addedNodes?.length > 0) {
             added = true;
             for (let j = 0; j < addedNodes.length; j++) {
+              if (pendingImgHintNodes.length >= MAX_IMG_HINT_QUEUE) break;
               const node = addedNodes[j];
               if (!node || node.nodeType !== 1) continue;
-              if (node.tagName === 'IMG') {
-                if (!node.decoding || node.decoding === 'auto') node.decoding = 'async';
-                if (!node.loading || node.loading === 'auto') node.loading = 'lazy';
-              } else {
-                const imgs =
-                  typeof node.querySelectorAll === 'function'
-                    ? node.querySelectorAll('img')
-                    : typeof node.getElementsByTagName === 'function'
-                      ? node.getElementsByTagName('img')
-                      : null;
-                if (imgs) {
-                  for (let k = 0; k < imgs.length; k++) {
-                    if (!imgs[k].decoding || imgs[k].decoding === 'auto') imgs[k].decoding = 'async';
-                    if (!imgs[k].loading || imgs[k].loading === 'auto') imgs[k].loading = 'lazy';
-                  }
-                }
-              }
+              if (node.tagName !== 'IMG' && node.childElementCount === 0) continue;
+              pendingImgHintNodes.push(node);
+              queuedHints = true;
             }
           }
         }
         if (!added) return;
+        if (queuedHints) scheduleImgHints();
       }
       schedulePrune();
     });
@@ -276,6 +328,7 @@
 
   function stopWatching() {
     clearDomRefs();
+    clearImgHintQueue();
     if (pruneTimer !== null) {
       clearTimeout(pruneTimer);
       pruneTimer = null;
