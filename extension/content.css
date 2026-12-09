@@ -19,11 +19,6 @@ html[data-ytho-fb="1"] .ytdShortsCarouselThumbnail,
 html[data-ytho-fb="1"] #shorts-player .ytp-cued-thumbnail-overlay-image,
 html[data-ytho-fb="1"] .html5-video-player .ytp-cued-thumbnail-overlay-image,
 html[data-ytho-fb="1"] #movie_player .ytp-cued-thumbnail-overlay-image {
-  opacity: var(--ytho-fb-bright, 0.55) !important;
-  filter: none !important;
-}
-html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] :is(.reel-video-in-sequence-thumbnail, .ytdShortsCarouselThumbnail, #shorts-player .ytp-cued-thumbnail-overlay-image, .html5-video-player .ytp-cued-thumbnail-overlay-image, #movie_player .ytp-cued-thumbnail-overlay-image) {
-  opacity: 1 !important;
   filter: var(--ytho-fb-filter, brightness(var(--ytho-fb-bright, 0.55))) !important;
 }
 html[data-ytho-fb="1"][dark],

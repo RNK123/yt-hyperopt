@@ -107,6 +107,10 @@ test('flashbang-defender uses pure-CSS fixed dimming (0% CPU, no canvas/setInter
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"] .ytdShortsCarouselThumbnail'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"] #shorts-player .ytp-cued-thumbnail-overlay-image'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"] .html5-video-player .ytp-cued-thumbnail-overlay-image'));
+  assert.ok(
+    !CONTENT_CSS.match(/html\[data-ytho-fb="1"\][^{]*\.reel-video-in-sequence-thumbnail[^{]*\{[^}]*opacity\s*:/i),
+    'Shorts thumbnail must use filter (not opacity !important) so YouTube opacity:0 hides it during comments panel transitions'
+  );
   assert.ok(CONTENT_CSS.includes('var(--ytho-fb-bright, 0.55)'));
   assert.ok(CONTENT_CSS.includes('var(--ytho-fb-contrast, 1)'));
   assert.equal(rootAttrs.get('data-ytho-fb'), '1');

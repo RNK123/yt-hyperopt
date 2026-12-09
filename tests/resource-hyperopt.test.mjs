@@ -30,7 +30,8 @@ test('content.css eliminates 2026 will-change layers, blur washes, FlashBang thu
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] .contribYtLightShapeStaticWashLight {\n  bottom: 0 !important;\n  filter: none !important;\n  -webkit-mask-image: radial-gradient('));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] .contribYtLightShapeDynamicWashLight {\n  filter: none !important;'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] .player-container-background-image {\n  display: none !important;'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] :is(.reel-video-in-sequence-thumbnail'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] :is(#movie_player, #shorts-player'));
+  assert.ok(!CONTENT_CSS.match(/\.reel-video-in-sequence-thumbnail[^{]*\{[^}]*opacity\s*:/i), 'Shorts sequence thumbnail must not override native opacity: 0 during panel transitions');
   assert.ok(CONTENT_CSS.includes('html[data-ytho-hidden="1"] :is(ytd-ghost-grid-renderer .ghost-card'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-watch-flexy :is(#below, #secondary)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(yt-live-chat-text-message-renderer'));
