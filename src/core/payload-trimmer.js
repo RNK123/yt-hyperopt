@@ -1,6 +1,7 @@
 import { NATIVE_JSON_STRINGIFY, filterLazy, isFn, isObj, isStr } from './dom-helpers.js';
 import {
   FEED_AD_SUBSTRING_RE,
+  stripAdEngagementPanels,
   stripCinematicEffects,
   stripServiceTrackingParams,
   stripTopLevelAds,
@@ -10,8 +11,6 @@ import {
 
 export * from './payload-trimmer/feed-ads.js';
 export * from './payload-trimmer/menus.js';
-
-const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
 
 const PROMOTED_ITEM_KEYS = ['adSlotRenderer', 'promotedSparklesWebRenderer', 'compactPromotedVideoRenderer', 'compactPromotedItemRenderer'];
 const COMMERCIAL_SHELF_KEYS = ['merchandiseShelfRenderer', 'ticketShelfRenderer', 'brandVideoShelfRenderer', 'mealbarPromoRenderer'];
@@ -149,18 +148,7 @@ export function trimWatchNextObject(data, config) {
   }
 
   // 2. Commercial/shopping engagement panels (keep description, chapters, transcript, comments, chat)
-  if (Array.isArray(data.engagementPanels)) {
-    const panels = data.engagementPanels;
-    const kept = filterLazy(panels, (panel) => {
-      const r = panel?.engagementPanelSectionListRenderer;
-      const id = r ? r.panelIdentifier || r.targetId || '' : '';
-      return !(id && AD_PANEL_RE.test(id));
-    });
-    if (kept !== panels) {
-      data.engagementPanels = kept;
-      trimmedItems += panels.length - kept.length;
-    }
-  }
+  trimmedItems += stripAdEngagementPanels(data);
 
   // 3. Cap initial sidebar recommendations (nested itemSectionRenderer.contents and flat results)
   const secObj = data?.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults;

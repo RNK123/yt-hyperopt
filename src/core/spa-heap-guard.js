@@ -11,8 +11,9 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   let shortsSwipeNavs = 0;
 
   function sampleDomCount() {
-    if (doc && isFn(doc.getElementsByTagName)) {
-      cachedDomCount = doc.getElementsByTagName('*').length;
+    const list = doc?.querySelectorAll?.('*') || doc?.getElementsByTagName?.('*');
+    if (list && Number.isFinite(list.length)) {
+      cachedDomCount = list.length;
       cachedDomAt = Date.now();
     }
   }
@@ -23,11 +24,18 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     lastNavAt = now;
     stats.spaNavCount += 1;
     const curPath = win.location?.pathname || '';
-    if (lastNavPathname.startsWith('/shorts/') && curPath.startsWith('/shorts/')) {
+    const isShortsSwipe = lastNavPathname.startsWith('/shorts/') && curPath.startsWith('/shorts/');
+    if (isShortsSwipe) {
       shortsSwipeNavs += 1;
     }
     lastNavPathname = curPath;
     cancelPendingNavCleanup();
+    if (isShortsSwipe) {
+      if (shortsSwipeNavs % 10 === 0) {
+        scheduleIdle(natives, sampleDomCount, 1000, null);
+      }
+      return;
+    }
     const runIdleCleanup = () => {
       if (isFn(reclaimer?.onNavigate)) reclaimer.onNavigate();
       sampleDomCount();

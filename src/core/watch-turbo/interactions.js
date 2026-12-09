@@ -306,6 +306,7 @@ export function attachWatchTurboInteractions(ctx, rt, com, pf, boost) {
         () => {
           if (!config.enabled) return;
           armStationaryHoverGuard();
+          if (win.location?.pathname?.startsWith('/shorts/')) return;
           // After scroll settles (120ms), prefetch the card resting under a stationary cursor on ANY route
           if (
             Number.isFinite(lastPointerX) &&

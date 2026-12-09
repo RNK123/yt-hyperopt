@@ -266,15 +266,26 @@ export function createShieldDomRecovery(ctx, env) {
     }
   }
 
+  function isToastRelevantMutation(m) {
+    if (m.addedNodes?.length > 0) return true;
+    const t = m.target;
+    if (!t) return false;
+    const tag = String(t.tagName || '').toLowerCase();
+    if (tag.includes('snackbar') || tag.includes('toast') || tag.includes('notification')) return true;
+    const cls = isStr(t.className) ? t.className : '';
+    return cls.includes('Snackbar') || cls.includes('snackbar') || cls.includes('toast');
+  }
+
   function observeToastContainer(host, prevObs, setObs) {
     prevObs?.disconnect?.();
     let scanQueued = false;
-    const obs = new win.MutationObserver(() => {
-      if (!env.isOn() || scanQueued) return;
+    const obs = new win.MutationObserver((mutations) => {
+      if (!env.isActive() || scanQueued) return;
+      if (Array.isArray(mutations) && mutations.length > 0 && !mutations.some(isToastRelevantMutation)) return;
       scanQueued = true;
       const run = () => {
         scanQueued = false;
-        if (env.isOn()) scanSnackbars(host);
+        if (env.isActive()) scanSnackbars(host);
       };
       if (isFn(queueMicrotask)) queueMicrotask(run);
       else run();

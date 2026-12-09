@@ -518,7 +518,18 @@ export function installFlashbangDefender(ctx) {
 
   function findShortsActionsContainer() {
     if (!isFn(doc.querySelector)) return null;
-    for (let i = 0; i < SHORTS_ACTIONS_SELECTORS.length; i++) {
+    const fast = doc.querySelector('ytd-reel-video-renderer[is-active] reel-action-bar-view-model');
+    if (fast) return fast;
+    const shortsRoot = doc.querySelector('ytd-shorts');
+    if (shortsRoot && isFn(shortsRoot.querySelector)) {
+      const activeReel = shortsRoot.querySelector('ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active]');
+      if (activeReel && isFn(activeReel.querySelector)) {
+        const bar = activeReel.querySelector('reel-action-bar-view-model, #actions.ytd-reel-player-overlay-renderer, #actions');
+        if (bar) return bar;
+      }
+      return shortsRoot.querySelector('reel-action-bar-view-model, #actions.ytd-reel-player-overlay-renderer, #actions');
+    }
+    for (let i = 1; i < SHORTS_ACTIONS_SELECTORS.length; i++) {
       const el = doc.querySelector(SHORTS_ACTIONS_SELECTORS[i]);
       if (el) return el;
     }
@@ -597,7 +608,7 @@ export function installFlashbangDefender(ctx) {
     retryTimer = natives.setTimeout(() => {
       retryTimer = null;
       mountButtonWithRetry(attempt + 1);
-    }, 300);
+    }, attempt < 3 ? 120 : 300);
   }
 
   const syncAndMount = () => {
@@ -670,10 +681,7 @@ export function installFlashbangDefender(ctx) {
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     clearFsRefreshTimers();
-    if (shortsRelocateTimer !== null) {
-      natives.clearTimeout?.(shortsRelocateTimer);
-      shortsRelocateTimer = null;
-    }
+    shortsRelocateTimer = clearTimer(natives, shortsRelocateTimer);
     hideWheelBadges();
     closePopover();
     if (btnEl && btnEl.isConnected === false) {

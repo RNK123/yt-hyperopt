@@ -259,7 +259,7 @@ test('font-defer: disconnects on DOMContentLoaded and defers dynamic Google Font
   assert.equal(disconnected, true);
 });
 
-test('ytcfg-patcher: applies cold-load defer_menus, wil_icon_render_when_idle, and web_player_defer_modules', () => {
+test('ytcfg-patcher: disables UI deferral flags (defer_menus, defer_overlays, wil_icon_render_when_idle, stop_scheduler) and sets web_player_defer_modules', () => {
   const store = {
     EXPERIMENT_FLAGS: {},
     WEB_PLAYER_CONTEXT_CONFIGS: {
@@ -269,9 +269,10 @@ test('ytcfg-patcher: applies cold-load defer_menus, wil_icon_render_when_idle, a
   };
   const win = { ytcfg: { data_: store, d: () => store, get: (k) => store[k], set() {} } };
   installYtcfgPatcher({ win, config: { ...DEFAULT_CONFIG }, stats: createStats() });
-  assert.equal(store.EXPERIMENT_FLAGS.defer_menus, true);
-  assert.equal(store.EXPERIMENT_FLAGS.wil_icon_render_when_idle, true);
-  assert.equal(store.EXPERIMENT_FLAGS.web_watch_stop_scheduler_on_player_response, true);
+  assert.equal(store.EXPERIMENT_FLAGS.defer_menus, false);
+  assert.equal(store.EXPERIMENT_FLAGS.defer_overlays, false);
+  assert.equal(store.EXPERIMENT_FLAGS.wil_icon_render_when_idle, false);
+  assert.equal(store.EXPERIMENT_FLAGS.web_watch_stop_scheduler_on_player_response, false);
   assert.ok(store.WEB_PLAYER_CONTEXT_CONFIGS.A.serializedExperimentFlags.includes('web_player_defer_modules=true'));
   assert.equal(store.WEB_PLAYER_CONTEXT_CONFIGS.A.serializedExperimentFlags, store.WEB_PLAYER_CONTEXT_CONFIGS.B.serializedExperimentFlags);
 });
@@ -338,4 +339,62 @@ test('idle-scheduler: isVideoLoading() is true on cold /watch and /shorts/ while
     boost.markNavPlaying();
     assert.equal(boost.isVideoLoading(), false, `${pathname} should be ready after markNavPlaying()`);
   }
+});
+
+test('cold-preload: on /shorts/ preloads spf.js, network.js, and m=late,app without low-priority downgrade', async () => {
+  const appended = [];
+  const headChildren = [];
+  const headObsCbs = [];
+  const doc = {
+    readyState: 'loading',
+    head: {
+      children: headChildren,
+      appendChild(el) {
+        appended.push(el);
+        headChildren.push(el);
+        return el;
+      },
+    },
+    createElement(tag) {
+      const attrs = {};
+      return {
+        tagName: tag.toUpperCase(),
+        attrs,
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k] ?? null; },
+      };
+    },
+    addEventListener() {},
+  };
+  const win = {
+    location: { pathname: '/shorts/abc12345678', href: 'https://www.youtube.com/shorts/abc12345678' },
+    navigator: { connection: { saveData: false } },
+    MutationObserver: class {
+      constructor(cb) { headObsCbs.push(cb); }
+      observe() {}
+      disconnect() {}
+    },
+  };
+  createColdLoadPreloader({ win, doc, config: { ...DEFAULT_CONFIG } }).initHead();
+  const mBaseLink = {
+    tagName: 'LINK',
+    rel: 'preload',
+    as: 'script',
+    href: 'https://www.youtube.com/s/_/ytmainappweb/_/js/k=ytmainappweb.base_module_set.en_US.Test.2021.O/am=AAAA/d=1/br=1/rs=AGKMywTest/m=base',
+    getAttribute(k) { return k === 'href' ? this.href : null; },
+  };
+  const schedScript = {
+    tagName: 'SCRIPT',
+    src: 'https://www.youtube.com/s/desktop/f20cf4c8/jsbin/scheduler.vflset/scheduler.js',
+    getAttribute(k) { return k === 'src' ? this.src : null; },
+  };
+  headChildren.push(mBaseLink, schedScript);
+  headObsCbs[0]([{ addedNodes: [mBaseLink, schedScript] }]);
+  await Promise.resolve();
+
+  const lateLink = appended.find((el) => el.href.endsWith('/m=late,app'));
+  assert.ok(lateLink, 'm=late,app should be preloaded on /shorts/');
+  assert.equal(lateLink.fetchPriority, undefined, 'm=late,app should not be downgraded to low on /shorts/');
+  assert.ok(appended.some((el) => el.href.endsWith('/jsbin/spf.vflset/spf.js')));
+  assert.ok(appended.some((el) => el.href.endsWith('/jsbin/network.vflset/network.js')));
 });

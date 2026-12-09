@@ -194,7 +194,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   function warmPlayerAssets() {
     if (!config.enabled || !config.cdnPreconnect) return;
     const p = win.location?.pathname;
-    if (p === '/watch' || (isStr(p) && p.startsWith('/live/'))) return;
+    if (isMediaPath(p || '')) return;
     if (win.navigator?.connection?.saveData === true) return;
     const head = doc.head || doc.documentElement;
     if (!head || !isFn(doc.createElement)) return;

@@ -393,3 +393,114 @@ test('SPA Home yt-page-data-fetched stages grid to 8 cards, memory-reclaimer res
   assert.equal(guardStats.spaNavCount, 4);
   assert.equal(guard.isResetArmed(), false, 'Consecutive Shorts swipes must not arm hard reset');
 });
+
+test('shorts-turbo: reel_item_watch metadata-only hits cache when playerRequest.params is omitted, and sequence prefetches 2 upcoming Shorts', async () => {
+  const networkCalls = [];
+  const win = {
+    location: { href: 'https://www.youtube.com/shorts/curShort001', origin: 'https://www.youtube.com', pathname: '/shorts/curShort001', search: '' },
+    ytcfg: {
+      data_: {
+        LOGGED_IN: false,
+        INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.20261208' } },
+      },
+      d() { return this.data_; },
+    },
+    Response: globalThis.Response,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const doc = { hidden: false, addEventListener: () => {}, removeEventListener: () => {} };
+  const baseFetch = async (url, init) => {
+    const urlStr = typeof url === 'string' ? url : url.url;
+    const body = typeof init?.body === 'string' ? init.body : '';
+    networkCalls.push({ url: urlStr, body });
+    if (urlStr.includes('reel_watch_sequence')) {
+      return new Response(JSON.stringify({
+        entries: [
+          { command: { reelWatchEndpoint: { videoId: 'seqShort001', params: 'P1', playerParams: '8AEB' } } },
+          { command: { reelWatchEndpoint: { videoId: 'seqShort002', params: 'P2', playerParams: '8AEB' } } },
+          { command: { reelWatchEndpoint: { videoId: 'seqShort003', params: 'P3', playerParams: '8AEB' } } },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (urlStr.includes('/youtubei/v1/player')) {
+      return new Response(JSON.stringify({ playabilityStatus: { status: 'OK' }, streamingData: { formats: [] } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+  const fastTimeout = (fn, ms) => globalThis.setTimeout(fn, Math.min(ms, 20));
+  const handle = installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: { setTimeout: fastTimeout, clearTimeout: globalThis.clearTimeout, fetch: baseFetch },
+    useUnifiedFetch: true,
+    useUnifiedPointer: false,
+  });
+
+  // Capture shortsDefaultPlayerParams='8AEB' from /player
+  await handle.handleFetch('/youtubei/v1/player', {
+    method: 'POST',
+    body: JSON.stringify({ videoId: 'curShort001', params: '8AEB' }),
+  }, '/youtubei/v1/player', baseFetch, win, ['/youtubei/v1/player', { method: 'POST', body: JSON.stringify({ videoId: 'curShort001', params: '8AEB' }) }]);
+
+  // Trigger reel_watch_sequence -> should prefetch seqShort001 AND seqShort002 (not seqShort003)
+  await handle.handleFetch('/youtubei/v1/reel/reel_watch_sequence', {
+    method: 'POST',
+    body: '{}',
+  }, '/youtubei/v1/reel/reel_watch_sequence', baseFetch, win, ['/youtubei/v1/reel/reel_watch_sequence', { method: 'POST', body: '{}' }]);
+  await wait(80);
+
+  const prefetchedReels = networkCalls.filter((c) => c.url.includes('reel_item_watch')).map((c) => JSON.parse(c.body).playerRequest.videoId);
+  assert.ok(prefetchedReels.includes('seqShort001'), 'Should prefetch Short #1');
+  assert.ok(prefetchedReels.includes('seqShort002'), 'Should prefetch Short #2 concurrently');
+  assert.equal(prefetchedReels.includes('seqShort003'), false, 'Should stop at 2-Short lookahead window');
+
+  // Real reel_item_watch with disablePlayerResponse:true and OMITTED playerRequest.params must still hit 0ms cache
+  const callsBeforeHit = networkCalls.length;
+  const hitRes = await handle.handleFetch('/youtubei/v1/reel/reel_item_watch', {
+    method: 'POST',
+    body: JSON.stringify({ playerRequest: { videoId: 'seqShort001' }, params: 'P1', disablePlayerResponse: true }),
+  }, '/youtubei/v1/reel/reel_item_watch', baseFetch, win, ['/youtubei/v1/reel/reel_item_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'seqShort001' }, params: 'P1', disablePlayerResponse: true }) }]);
+  assert.equal(hitRes.status, 200);
+  assert.equal(networkCalls.length, callsBeforeHit, 'reel_item_watch metadata-only must hit 0ms cache even without playerRequest.params');
+});
+
+test('spa-heap-guard: skips reclaimer.onNavigate() on consecutive Shorts swipes and prefers querySelectorAll(*)', async () => {
+  const winListeners = new Map();
+  let qsaCalls = 0;
+  let gtnCalls = 0;
+  let reclaimCalls = 0;
+  const win = {
+    location: { href: 'https://www.youtube.com/shorts/s1', origin: 'https://www.youtube.com', pathname: '/shorts/s1', search: '', assign: () => {} },
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+  };
+  const doc = {
+    addEventListener: () => {},
+    querySelector: () => null,
+    querySelectorAll: (sel) => { if (sel === '*') qsaCalls += 1; return { length: 100 }; },
+    getElementsByTagName: () => { gtnCalls += 1; return { length: 100 }; },
+  };
+  const natives = {
+    setTimeout: (fn) => globalThis.setTimeout(fn, 5),
+    clearTimeout: globalThis.clearTimeout,
+    requestIdleCallback: (fn) => globalThis.setTimeout(fn, 0),
+  };
+  const guard = installSpaHeapGuard(
+    { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives },
+    { onNavigate: () => { reclaimCalls += 1; } }
+  );
+  await wait(10);
+  assert.equal(qsaCalls, 1);
+  assert.equal(gtnCalls, 0);
+
+  win.location.pathname = '/shorts/s2';
+  for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
+  await wait(20);
+  assert.equal(reclaimCalls, 0, 'Consecutive Shorts swipe must skip reclaimer.onNavigate()');
+  assert.equal(guard.isResetArmed(), false);
+});

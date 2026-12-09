@@ -224,12 +224,12 @@ export function createColdLoadPreloader(ctx) {
       queueMicrotask(() => {
         if (stopped || !config.enabled || !config.cdnPreconnect) return;
         if (headHasUrlSubstring('/m=late')) return;
-        injectPreloadLink(lateUrl, 'script', 'low', nonce);
+        injectPreloadLink(lateUrl, 'script', win.location?.pathname?.startsWith('/shorts/') ? '' : 'low', nonce);
       });
       return;
     }
 
-    if (tag === 'SCRIPT' && win.location?.pathname === '/watch') {
+    if (tag === 'SCRIPT' && isMediaPath(win.location?.pathname || '')) {
       const src = node.getAttribute?.('src') || node.src || '';
       if (!isStr(src)) return;
       const m = src.match(COLD_DESKTOP_JSBIN_RE);

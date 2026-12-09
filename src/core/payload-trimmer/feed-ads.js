@@ -1,6 +1,7 @@
 import { NATIVE_JSON_PARSE, filterLazy, isObj } from '../dom-helpers.js';
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
+const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
 
 export const FEED_AD_SUBSTRING_RE =
   /adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|cinematicContainerRenderer|serviceTrackingParams/;
@@ -177,6 +178,21 @@ export function stripServiceTrackingParams(data, config) {
   return 0;
 }
 
+export function stripAdEngagementPanels(data) {
+  if (!Array.isArray(data?.engagementPanels)) return 0;
+  const panels = data.engagementPanels;
+  const kept = filterLazy(panels, (panel) => {
+    const r = panel?.engagementPanelSectionListRenderer;
+    const id = r ? r.panelIdentifier || r.targetId || '' : '';
+    return !(id && AD_PANEL_RE.test(id));
+  });
+  if (kept !== panels) {
+    data.engagementPanels = kept;
+    return panels.length - kept.length;
+  }
+  return 0;
+}
+
 export function stripTopLevelAds(data) {
   let removed = 0;
   for (let i = 0; i < WATCH_NEXT_AD_KEYS.length; i++) {
@@ -225,6 +241,7 @@ export function stripAdsFromFeedData(data, config, stageGrid, stageInitialCount)
   trimmedItems += stripTopLevelAds(data);
   trimmedItems += stripCinematicEffects(data, config);
   trimmedItems += stripServiceTrackingParams(data, config);
+  trimmedItems += stripAdEngagementPanels(data);
 
   const stripListProp = (owner, prop, fn) => {
     if (owner && Array.isArray(owner[prop])) {

@@ -1,4 +1,4 @@
-import { addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import {
   buildYtiContext,
@@ -48,13 +48,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
 
   function prefetchShorts(targetOrVideoId, paramsArg = null, opts = {}) {
     if (!config.enabled || !config.warpWatchPrefetch || !targetOrVideoId) return false;
-    const isObj = typeof targetOrVideoId === 'object';
-    const videoId = isObj ? targetOrVideoId.videoId : targetOrVideoId;
+    const isTargetObj = isObj(targetOrVideoId);
+    const videoId = isTargetObj ? targetOrVideoId.videoId : targetOrVideoId;
     if (!videoId || !isStr(videoId)) return false;
     if (videoId === extractCurrentVideoId(win.location?.href)) return false;
 
-    const rawParams = isObj ? targetOrVideoId.params : paramsArg;
-    const rawPlayerParams = isObj ? targetOrVideoId.playerParams : opts?.playerParams;
+    const rawParams = isTargetObj ? targetOrVideoId.params : paramsArg;
+    const rawPlayerParams = isTargetObj ? targetOrVideoId.playerParams : opts?.playerParams;
     const cleanParams = isStr(rawParams) && rawParams ? rawParams : null;
     const cleanPlayerParams = isStr(rawPlayerParams) && rawPlayerParams ? rawPlayerParams : null;
     const urgent = Boolean(opts?.urgent);
@@ -68,12 +68,12 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       for (const ex of rt.gwF.values()) {
         if (!ex.lowPriority) return false;
       }
-      if (rt.actPf >= 2) return false;
+      if (rt.actPf >= 4) return false;
     } else if (rt.actPf >= 2) {
       rt.abortHover(null, { includeUrgent: false, lowPriorityOnly: true });
     }
 
-    if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return false;
+    if (!rt.canStart(lowPriority ? 4 : 3, urgent)) return false;
 
     const baseCtx = rt.ctx();
     if (!baseCtx) return false;
@@ -114,6 +114,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           rt.actPf = Math.max(0, rt.actPf - 1);
           if (flightMap.get(videoId) === flightEntry) flightMap.delete(videoId);
           rt.onSlotFreed?.();
+          if (seqQueue.length > 0 && seqTimer === null && win.location?.pathname?.startsWith('/shorts/')) {
+            scheduleSequencePrefetch(80);
+          }
         });
       flightMap.set(videoId, flightEntry);
     };
@@ -124,14 +127,14 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       cachedMeta &&
         (!cachedMeta.disablePlayerResponse || disablePlayerResponse) &&
         (cachedMeta.params || null) === cleanParams &&
-        (cachedMeta.playerParams || null) === effectivePlayerParams
+        (disablePlayerResponse || (cachedMeta.playerParams || null) === effectivePlayerParams)
     );
     const flightMeta = rt.shF.get(videoId);
     const metaFlightHit = Boolean(
       flightMeta &&
         (!flightMeta.disablePlayerResponse || disablePlayerResponse) &&
         (flightMeta.params || null) === cleanParams &&
-        (flightMeta.playerParams || null) === effectivePlayerParams
+        (disablePlayerResponse || (flightMeta.playerParams || null) === effectivePlayerParams)
     );
 
     if (!(lowPriority && rt.shSeenMeta.has(videoId)) && !metaCacheHit && !metaFlightHit) {
@@ -224,7 +227,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       return { videoId: null, requirePlayerResponse: false, params: null, playerParams: null };
     }
     rt.capCtx(parsed);
-    const vid = parsed.playerRequest?.videoId || parsed.input?.videoId;
+    const vid = parsed.playerRequest?.videoId || parsed.input?.videoId || parsed.videoId;
     const videoId = isStr(vid) && vid ? vid : null;
     const params = isStr(parsed.params) && parsed.params ? parsed.params : null;
     const playerParams =
@@ -267,7 +270,8 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const normPlayerParams = reqPlayerParams || null;
     const paramsMismatch = (entry) =>
       checkParams &&
-      ((entry.params || null) !== normReqParams || (entry.playerParams || null) !== normPlayerParams);
+      ((entry.params || null) !== normReqParams ||
+        (requirePlayerResponse && (entry.playerParams || null) !== normPlayerParams));
 
     const cached = getFreshCache(rt.shC, videoId);
     if (cached) {
@@ -476,13 +480,18 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const p = win.location?.pathname || '';
     if (!p.startsWith('/shorts/')) return;
     const curVid = extractCurrentVideoId(win.location?.href);
-    let started = 0;
-    for (let i = 0; i < seqQueue.length && started < SHORTS_SEQ_PREFETCH_COUNT; i++) {
+    let ready = 0;
+    for (let i = 0; i < seqQueue.length && ready < SHORTS_SEQ_PREFETCH_COUNT; i++) {
       const item = seqQueue[i];
       if (!item || !item.videoId || item.videoId === curVid) continue;
-      if (getFreshCache(rt.shC, item.videoId) || rt.shF.has(item.videoId)) continue;
+      if (getFreshCache(rt.shC, item.videoId) || rt.shF.has(item.videoId)) {
+        ready += 1;
+        continue;
+      }
       if (prefetchShorts(item, null, { urgent: false, lowPriority: true })) {
-        started += 1;
+        ready += 1;
+      } else {
+        break;
       }
     }
   }
@@ -517,7 +526,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
               if (!text || !text.includes('"reelWatchEndpoint"')) return;
               let data;
               try {
-                data = JSON.parse(text);
+                data = NATIVE_JSON_PARSE(text);
               } catch {
                 return;
               }
@@ -525,7 +534,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
               if (!entries || entries.length === 0) return;
               const seen = new Set(seqQueue.map((x) => x.videoId));
               for (let i = 0; i < entries.length; i++) {
-                const ep = entries[i]?.command?.reelWatchEndpoint;
+                const ep = entries[i]?.command?.reelWatchEndpoint || entries[i]?.reelWatchEndpoint;
                 if (!ep || !isStr(ep.videoId) || !ep.videoId) continue;
                 markShortId(ep.videoId);
                 if (!seen.has(ep.videoId) && seqQueue.length < SHORTS_SEQ_QUEUE_CAP) {
@@ -537,7 +546,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
                   });
                 }
               }
-              scheduleSequencePrefetch(600);
+              scheduleSequencePrefetch(120);
             })
             .catch(() => {});
         } catch {
@@ -555,7 +564,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     handlePlayer: handlePlayerFetch,
     handleSequence: handleSequenceFetch,
     onShortsPlaying() {
-      scheduleSequencePrefetch(200);
+      scheduleSequencePrefetch(50);
     },
     onShortsNavFinish(curVid) {
       if (curVid) {
@@ -563,7 +572,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         seqQueue = seqQueue.filter((item) => item.videoId !== curVid);
       }
       if (seqQueue.length > 0) {
-        scheduleSequencePrefetch(600);
+        scheduleSequencePrefetch(120);
       }
     },
     resetSequence() {

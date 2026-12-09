@@ -1,4 +1,4 @@
-import { callFetch, clearTimer, extractOriginFast, getApiEndpoint, getRequestUrl, getYtcfgValue, hasAnyKey, isFn, isGooglevideoHost, isJsonContentType, isObj, isStr, makeJsonResponse, onSharedEvent, parseNavigableSameOriginUrl, readJsonStorage, runWhenDomReady, scheduleIdle, setBounded, whenDocRootReady, writeJsonStorage } from './dom-helpers.js';
+import { callFetch, clearTimer, extractOriginFast, getApiEndpoint, getRequestUrl, getYtcfgValue, isFn, isGooglevideoHost, isJsonContentType, isMediaPath, isObj, isStr, makeJsonResponse, onSharedEvent, parseNavigableSameOriginUrl, readJsonStorage, runWhenDomReady, scheduleIdle, setBounded, whenDocRootReady, writeJsonStorage } from './dom-helpers.js';
 import { createMenuHeightManager } from './page-load-accelerator/menu-heights.js';
 import { createColdLoadPreloader } from './page-load-accelerator/cold-preload.js';
 import { createPageLoadWarmups } from './page-load-accelerator/warmups.js';
@@ -167,11 +167,12 @@ export function installPageLoadAccelerator(ctx, getSpaGuard) {
   let lastGvPersistAt = 0;
   const parsedGv = readJsonStorage(win.localStorage, GV_CACHE_KEY);
   if (parsedGv && typeof parsedGv.ts === 'number' && Date.now() - parsedGv.ts < 1800_000 && Array.isArray(parsedGv.origins)) {
+    const isMedia = isMediaPath(win.location?.pathname || '');
     for (let i = 0; i < parsedGv.origins.length && i < 2; i++) {
       const o = parsedGv.origins[i];
       if (isStr(o) && o.startsWith('https://')) {
         recentMediaOrigins.push(o);
-        attachPreconnect(o, true, true, i === 0);
+        if (isMedia) attachPreconnect(o, true, true, i === 0);
       }
     }
   }

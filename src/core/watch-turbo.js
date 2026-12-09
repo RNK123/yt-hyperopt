@@ -726,6 +726,7 @@ export function installWatchTurbo(ctx) {
         sidebarPrefetch.onVideoPlaying();
       }
     } else if (curPath.startsWith('/shorts/')) {
+      boost.boost(2500);
       const curShortVid = extractCurrentVideoId(win.location?.href);
       if (curShortVid) shorts.markId(curShortVid);
       shorts.onShortsNavFinish(curShortVid);

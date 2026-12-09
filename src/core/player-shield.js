@@ -487,12 +487,14 @@ export function installPlayerShield(ctx) {
   const trimmedFeedObjs = new WeakSet();
 
   function maybeTrimFeedInPlace(res) {
-    if (!isObj(res) || trimmedFeedObjs.has(res)) return;
+    if (!isObj(res)) return;
     if (
       res.contents?.twoColumnBrowseResultsRenderer !== undefined ||
       res.contents?.twoColumnSearchResultsRenderer !== undefined ||
-      res.onResponseReceivedActions !== undefined
+      res.onResponseReceivedActions !== undefined ||
+      res.overlay?.reelPlayerOverlayRenderer !== undefined
     ) {
+      if (trimmedFeedObjs.has(res)) return;
       trimmedFeedObjs.add(res);
       ctx.onFeedParsed(res);
     }
