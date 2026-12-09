@@ -85,6 +85,9 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
       const now = Date.now();
       if (now - lastCheckAt < AUTOPLAY_CHECK_INTERVAL_MS) return;
       lastCheckAt = now;
+      if (rt.isAuthStale?.()) {
+        rt.refreshAuth?.({ force: true });
+      }
       const video = ev?.target;
       if (
         !video ||

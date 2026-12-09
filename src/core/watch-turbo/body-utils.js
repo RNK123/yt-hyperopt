@@ -399,3 +399,31 @@ export function tapResponseClone(ctx, com, promise, videoId, reqSignal, shouldTa
     return res;
   });
 }
+
+export function sanitizeCapturedApiUrl(rawUrl) {
+  if (!isStr(rawUrl) || !rawUrl) return null;
+  const qIdx = rawUrl.indexOf('?');
+  if (qIdx === -1) return rawUrl;
+  const search = rawUrl.slice(qIdx + 1);
+  if (
+    !search.includes('&t=') &&
+    !search.startsWith('t=') &&
+    !search.includes('&id=') &&
+    !search.startsWith('id=') &&
+    !search.includes('&cpn=') &&
+    !search.startsWith('cpn=')
+  ) {
+    return rawUrl;
+  }
+  const parts = search.split('&');
+  const kept = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    const k = eq === -1 ? part : part.slice(0, eq);
+    if (k === 'key' || k === 'prettyPrint') kept.push(part);
+  }
+  const base = rawUrl.slice(0, qIdx);
+  return kept.length > 0 ? `${base}?${kept.join('&')}` : base;
+}

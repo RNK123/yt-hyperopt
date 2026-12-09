@@ -220,16 +220,20 @@ export function createWatchTurboPrefetcher(ctx, rt, com) {
 
     if (urgent && rt.isAuthStale?.() && rt.nf && rt.ctx() && !win.navigator?.connection?.saveData) {
       const authP = rt.refreshAuth?.({ force: true });
-      if (authP) {
-        const startGen = rt.wGen;
-        authP.then((ok) => {
-          if (ok && rt.wGen === startGen && !rt.navPending) {
-            prefetchGetWatch(target, { urgent, priority, lowPriority });
-          }
-        });
-        return true;
+      if (rt.isAuthExpired?.()) {
+        if (authP) {
+          const startGen = rt.wGen;
+          authP.then((ok) => {
+            const samePendingNav = rt.navW?.target?.videoId === target.videoId;
+            if (ok && rt.wGen === startGen && (!rt.navPending || samePendingNav)) {
+              prefetchGetWatch(target, { urgent, priority, lowPriority });
+            }
+          });
+          return true;
+        }
+        return false;
       }
-      if (rt.isAuthExpired?.()) return false;
+      // Auth is 180-300s old (still valid): background refresh is kicked off above, proceed immediately!
     }
 
     if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return false;

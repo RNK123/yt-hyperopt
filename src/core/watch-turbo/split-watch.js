@@ -275,6 +275,7 @@ function splitWatchBuildStreamResponse(
           const hasNextBytes = Boolean(nextRes && splitWatchIsJsonObjectBytes(nextRes.bodyBytes));
           const hasNextText = Boolean(nextRes && splitWatchIsJsonObjectText(nextRes.bodyText));
           if (!hasNextBytes && !hasNextText) {
+            if (opts.isSpeculative && videoId) rt.ytSpecGw?.delete(videoId);
             try {
               ctrl.error(new Error('Split watch next failed'));
             } catch {
@@ -310,6 +311,7 @@ function splitWatchBuildStreamResponse(
         })
         .catch((err) => {
           detachAbort();
+          if (opts.isSpeculative && videoId) rt.ytSpecGw?.delete(videoId);
           if (cancelled || reqSignal?.aborted) return;
           try {
             ctrl.error(err || new Error('Split watch next failed'));

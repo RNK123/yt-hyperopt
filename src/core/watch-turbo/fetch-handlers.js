@@ -749,6 +749,13 @@ export function createWatchTurboFetchHandlers(ctx, rt, com, hist, boost, shorts)
           findMatchingWatchKey(rt.gwC, freshNav.target, hintStartTimeSecs, true) ||
           findMatchingWatchKey(rt.gwF, freshNav.target, hintStartTimeSecs, false)
         ) {
+          if (rt.isPoTokenAging?.()) {
+            readRequestBodyJson(win, rt.dec, input, init)
+              .then((parsed) => {
+                if (parsed) extractTargetFromGetWatchBody(parsed);
+              })
+              .catch(() => {});
+          }
           rt.navW = null;
           return lookupGetWatchCacheOrInFlight(freshNav.target, reqSignal, baseFetch, thisArg, args, {
             hintStartTimeSecs,

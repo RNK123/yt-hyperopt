@@ -122,6 +122,7 @@ export function bootHyperOpt(win = globalThis) {
     onWarmMediaOrigin: null,
     onPlayerAssetsDiscovered: null,
     onAuthConfigReady: null,
+    onPoTokenCaptured: null,
     onWarmPlayerAssets: null,
     onWatchNextParsed: null,
     patchPlaybackPayload: null,
@@ -164,6 +165,7 @@ export function bootHyperOpt(win = globalThis) {
     installPolymerOptimizer(ctx);
     watchTurboHandle = installWatchTurbo(ctx);
     ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
+    ctx.onPoTokenCaptured = (sid) => watchTurboHandle?.capturePoToken?.(sid);
     watchTurboHandle.warmAuth?.();
     ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);
     ctx.isWatchNavActive = () => watchTurboHandle.isWatchNavActive();

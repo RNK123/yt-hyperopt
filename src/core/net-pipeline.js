@@ -38,7 +38,60 @@ export function installNetPipeline(ctx, handlers) {
   const onShieldOut = isFn(playerShield?.handleOutboundFetch) ? playerShield.handleOutboundFetch : null;
   const onShieldRes = isFn(playerShield?.handleFetchResponse) ? playerShield.handleFetchResponse : null;
 
-  win.fetch = function hyperUnifiedFetch(input, init) {
+  // Keep hyperUnifiedFetch outermost even if another extension (e.g. uBlock Origin's
+  // json-prune-fetch-response) wraps window.fetch later at document_start, while still
+  // running downstream wrappers on non-intercepted requests without buffering split /get_watch streams.
+  const downstreamWrappers = [];
+  const activeAsyncWrappers = new Set();
+  let chainDepth = 0;
+  let chainCursor = 0;
+  let sawSyncReentry = false;
+
+  function callDownstream(thisArg, input, init, args) {
+    if (downstreamWrappers.length === 0) {
+      return callFetch(nativeFetch, thisArg, input, init, args);
+    }
+    let idx = chainDepth > 0 ? chainCursor - 1 : downstreamWrappers.length - 1;
+    while (idx >= 0 && activeAsyncWrappers.has(downstreamWrappers[idx])) {
+      idx -= 1;
+    }
+    if (idx < 0) {
+      return callFetch(nativeFetch, thisArg, input, init, args);
+    }
+    const wrapper = downstreamWrappers[idx];
+    const prevCursor = chainCursor;
+    const prevSaw = sawSyncReentry;
+    chainDepth += 1;
+    chainCursor = idx;
+    sawSyncReentry = false;
+    let res;
+    let reentered = false;
+    try {
+      res = callFetch(wrapper, thisArg, input, init, args);
+      reentered = sawSyncReentry;
+    } finally {
+      chainDepth -= 1;
+      chainCursor = prevCursor;
+      sawSyncReentry = prevSaw;
+    }
+    if (!reentered && res && isFn(res.then)) {
+      activeAsyncWrappers.add(wrapper);
+      const release = () => activeAsyncWrappers.delete(wrapper);
+      res.then(release, release);
+    }
+    return res;
+  }
+
+  function downstreamBaseFetch(input, init) {
+    return callDownstream(this, input, init, arguments);
+  }
+
+  function hyperUnifiedFetch(input, init) {
+    if (chainDepth > 0) {
+      sawSyncReentry = true;
+      return callDownstream(this, input, init, arguments);
+    }
+
     const urlStr = getRequestUrl(input);
 
     if (!isSameOriginYoutubeUrl(urlStr)) {
@@ -55,7 +108,7 @@ export function installNetPipeline(ctx, handlers) {
     }
 
     const endpoint = getApiEndpoint(urlStr);
-    if (!endpoint) return callFetch(nativeFetch, this, input, init);
+    if (!endpoint) return callDownstream(this, input, init, arguments);
 
     const isPlayerEp = endpoint === 'player' || endpoint === 'get_watch';
     let effInput = input;
@@ -70,16 +123,49 @@ export function installNetPipeline(ctx, handlers) {
 
     if (onCapture) onCapture(effInput, effInit);
 
+    const baseFetch = downstreamWrappers.length > 0 ? downstreamBaseFetch : nativeFetch;
+
     if (onPageLoad) {
-      const cached = onPageLoad(effInput, effInit, urlStr, nativeFetch, this, null, endpoint);
+      const cached = onPageLoad(effInput, effInit, urlStr, baseFetch, this, null, endpoint);
       if (cached) return onShieldRes && isPlayerEp ? onShieldRes(urlStr, cached, endpoint) : cached;
     }
 
     const res = onWatchTurbo
-      ? onWatchTurbo(effInput, effInit, urlStr, nativeFetch, this, null, endpoint)
-      : callFetch(nativeFetch, this, effInput, effInit);
+      ? onWatchTurbo(effInput, effInit, urlStr, baseFetch, this, null, endpoint)
+      : callFetch(baseFetch, this, effInput, effInit);
     return onShieldRes && isPlayerEp ? onShieldRes(urlStr, res, endpoint) : res;
-  };
+  }
+
+  let installedViaAccessor = false;
+  try {
+    const desc = Object.getOwnPropertyDescriptor(win, 'fetch');
+    if (!desc || desc.configurable) {
+      Object.defineProperty(win, 'fetch', {
+        configurable: true,
+        enumerable: desc ? desc.enumerable : true,
+        get() {
+          return hyperUnifiedFetch;
+        },
+        set(nextFetch) {
+          if (!isFn(nextFetch) || nextFetch === hyperUnifiedFetch) return;
+          if (nextFetch === nativeFetch) {
+            downstreamWrappers.length = 0;
+            activeAsyncWrappers.clear();
+            return;
+          }
+          if (!downstreamWrappers.includes(nextFetch) && downstreamWrappers.length < 8) {
+            downstreamWrappers.push(nextFetch);
+          }
+        },
+      });
+      installedViaAccessor = true;
+    }
+  } catch {
+    installedViaAccessor = false;
+  }
+  if (!installedViaAccessor) {
+    win.fetch = hyperUnifiedFetch;
+  }
 
   return {};
 }

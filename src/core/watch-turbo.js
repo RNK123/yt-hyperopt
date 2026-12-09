@@ -13,6 +13,7 @@ import {
   cancelStreamState,
   getWatchLookupKeys,
   hasLinkedCommentParam,
+  sanitizeCapturedApiUrl,
 } from './watch-turbo/body-utils.js';
 import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
 import { createCommentsAndScanner } from './watch-turbo/comments-scanner.js';
@@ -87,7 +88,8 @@ export function installWatchTurbo(ctx) {
   }
 
   function getApiUrl(endpoint, capturedUrl) {
-    if (capturedUrl) return capturedUrl;
+    const cleanCaptured = sanitizeCapturedApiUrl(capturedUrl);
+    if (cleanCaptured) return cleanCaptured;
     const key = getYtcfgValue(win, 'INNERTUBE_API_KEY');
     return key
       ? `/youtubei/v1/${endpoint}?key=${encodeURIComponent(key)}&prettyPrint=false`
@@ -198,6 +200,7 @@ export function installWatchTurbo(ctx) {
   let lastHeaderCaptureAt = 0;
   let authGeneratedAt = 0;
   let authSource = '';
+  let authGeneratedWithUid = false;
   let generatedAuthBackoffUntil = 0;
   let lastHistoryAuthKey = '';
   let com = null;
@@ -285,6 +288,7 @@ export function installWatchTurbo(ctx) {
     },
     capPoToken: capturePoToken,
     getPoToken: getFreshPoToken,
+    isPoTokenAging: () => Boolean(captured.poToken && Date.now() - captured.poTokenAt >= 300_000),
   };
 
   function setPendingNav(url, videoId = null, ttlMs = 10_000, hasLcOverride = null) {
@@ -489,6 +493,7 @@ export function installWatchTurbo(ctx) {
       captured.hasAuth = false;
       authGeneratedAt = 0;
       authSource = '';
+      authGeneratedWithUid = false;
       if (captured.headers) delete captured.headers.authorization;
       generatedAuthBackoffUntil = Date.now() + 60_000;
     }
@@ -503,24 +508,12 @@ export function installWatchTurbo(ctx) {
     const subtle = win.crypto?.subtle || globalThis.crypto?.subtle;
     if (!subtle || !isFn(subtle.digest)) return null;
     let cookieStr = '';
-    try {
-      cookieStr = isStr(doc?.cookie) ? doc.cookie : '';
-    } catch {
-      return null;
-    }
+    try { cookieStr = isStr(doc?.cookie) ? doc.cookie : ''; } catch { return null; }
     if (!cookieStr) return null;
-    const readCookie = (name) => {
-      const m = cookieStr.match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
-      return m ? m[1] : null;
-    };
     const entries = [];
-    for (const [scheme, cname] of [
-      ['SAPISIDHASH', 'SAPISID'],
-      ['SAPISID1PHASH', '__Secure-1PAPISID'],
-      ['SAPISID3PHASH', '__Secure-3PAPISID'],
-    ]) {
-      const val = readCookie(cname);
-      if (val) entries.push([scheme, val]);
+    for (const [scheme, cname] of [['SAPISIDHASH', 'SAPISID'], ['SAPISID1PHASH', '__Secure-1PAPISID'], ['SAPISID3PHASH', '__Secure-3PAPISID']]) {
+      const m = cookieStr.match(new RegExp(`(?:^|;\\s*)${cname}=([^;]+)`));
+      if (m?.[1]) entries.push([scheme, m[1]]);
     }
     if (entries.length === 0) return null;
     const encoder = getTextEncoder();
@@ -552,6 +545,7 @@ export function installWatchTurbo(ctx) {
         captured.headers = out;
         captured.hasAuth = true;
         authSource = 'generated';
+        authGeneratedWithUid = Boolean(uid);
         authGeneratedAt = Date.now();
         com?.flushIfReady?.();
         return true;
@@ -851,6 +845,9 @@ export function installWatchTurbo(ctx) {
       }
     } else {
       hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer);
+      if (config.enabled && isAuthStale()) {
+        refreshSapisidAuth({ force: true });
+      }
       sidebarPrefetch.onVisible?.();
     }
   }, { passive: true });
@@ -880,10 +877,18 @@ export function installWatchTurbo(ctx) {
   }
 
   function warmAuth() {
-    if (!config.enabled || captured.hasAuth || !isLoggedIn()) return;
-    if (getYtcfgValue(win, 'USER_SESSION_ID') !== undefined || getYtcfgValue(win, 'INNERTUBE_CONTEXT') !== undefined) {
+    if (!config.enabled || !isLoggedIn()) return;
+    const rawUid = getYtcfgValue(win, 'USER_SESSION_ID');
+    const hasUid = rawUid !== undefined && rawUid !== null && String(rawUid).trim().length > 0;
+    if (captured.hasAuth) {
+      if (hasUid && authSource === 'generated' && !authGeneratedWithUid) {
+        refreshSapisidAuth({ force: true });
+      }
+      return;
+    }
+    if (hasUid || (doc?.readyState !== 'loading' && getYtcfgValue(win, 'INNERTUBE_CONTEXT') !== undefined)) {
       refreshSapisidAuth();
     }
   }
-  return { handleFetch, captureFromFetch, captureHeaders, warmAuth, isWatchNavActive, isShortsNavActive, updateConfig, pruneExpiredCaches };
+  return { handleFetch, captureFromFetch, captureHeaders, capturePoToken, warmAuth, isWatchNavActive, isShortsNavActive, updateConfig, pruneExpiredCaches };
 }

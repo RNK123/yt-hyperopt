@@ -467,15 +467,22 @@ export function installPlayerShield(ctx) {
           value !== null &&
           !Array.isArray(value) &&
           config.enabled &&
-          config.proactiveAdShield &&
           value.context !== undefined &&
-          (value.playbackContext !== undefined || value.playerRequest !== undefined) &&
-          value.context?.client !== undefined &&
-          !patchedObjects.has(value)
+          (value.playbackContext !== undefined || value.playerRequest !== undefined)
         ) {
-          const patched = maybePatchObject(value);
-          if (patched !== value) {
-            return rememberPatchedJson(nativeStringify(patched, replacer, space));
+          if (ctx.onPoTokenCaptured) {
+            const sid = value.serviceIntegrityDimensions || value.playerRequest?.serviceIntegrityDimensions;
+            if (sid) ctx.onPoTokenCaptured(sid);
+          }
+          if (
+            config.proactiveAdShield &&
+            value.context?.client !== undefined &&
+            !patchedObjects.has(value)
+          ) {
+            const patched = maybePatchObject(value);
+            if (patched !== value) {
+              return rememberPatchedJson(nativeStringify(patched, replacer, space));
+            }
           }
         }
         return nativeStringify(value, replacer, space);
