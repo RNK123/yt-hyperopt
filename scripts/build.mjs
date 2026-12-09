@@ -124,7 +124,7 @@ function zipDirectory(srcDir, outZip) {
       '-c',
       `import os, zipfile, sys
 src, out = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
+with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
     for root, dirs, files in os.walk(src):
         dirs.sort()
         for f in sorted(files):

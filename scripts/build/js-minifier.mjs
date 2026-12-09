@@ -22,6 +22,136 @@ const UNSAFE_BOOL_NEXT = new Set(['=', '.', '?.', '[', '**', '(']);
 const UNSAFE_UNDEF_NEXT = new Set(['=', ':', '.', '?.', '[', '**', '(']);
 const METHOD_PREFIX_PUNCTS = new Set(['{', ',', ';', '}', '*']);
 const METHOD_PREFIX_WORDS = new Set(['async', 'static', 'get', 'set']);
+const PURE_IDENT_LITERALS = new Set(['true', 'false', 'null', 'undefined', 'NaN', 'Infinity']);
+const PURE_UNARY_OPS = new Set(['+', '-', '!', '~']);
+const PURE_NEW_CTORS = new Set(['Set', 'Map', 'RegExp']);
+
+function isPureExpr(tokens, start, end, matchEnd) {
+  let s = start;
+  let e = end;
+  while (s <= e && tokens[s].type === 'punct' && tokens[s].value === '(' && matchEnd[s] === e) {
+    s += 1;
+    e -= 1;
+  }
+  if (s > e) return false;
+  const first = tokens[s];
+  if (s === e) {
+    return (
+      first.type === 'num' ||
+      first.type === 'str' ||
+      first.type === 'regex' ||
+      first.type === 'tpl' ||
+      (first.type === 'ident' && PURE_IDENT_LITERALS.has(first.value))
+    );
+  }
+  if (first.type === 'punct' && PURE_UNARY_OPS.has(first.value)) {
+    return isPureExpr(tokens, s + 1, e, matchEnd);
+  }
+  // Arrow function: (async)? ident => ... | (async)? (...) => ...
+  {
+    let p = s;
+    if (tokens[p].type === 'ident' && tokens[p].value === 'async' && p + 1 <= e) p += 1;
+    if (tokens[p].type === 'ident' && p + 1 <= e && tokens[p + 1].type === 'punct' && tokens[p + 1].value === '=>') {
+      return true;
+    }
+    if (
+      tokens[p].type === 'punct' &&
+      tokens[p].value === '(' &&
+      matchEnd[p] !== -1 &&
+      matchEnd[p] < e &&
+      tokens[matchEnd[p] + 1].type === 'punct' &&
+      tokens[matchEnd[p] + 1].value === '=>'
+    ) {
+      return true;
+    }
+    // Function expression: (async)? function (*)? (ident)? (...) { ... }
+    if (tokens[p].type === 'ident' && tokens[p].value === 'function') {
+      let q = p + 1;
+      if (q <= e && tokens[q].type === 'punct' && tokens[q].value === '*') q += 1;
+      if (q <= e && tokens[q].type === 'ident') q += 1;
+      if (q <= e && tokens[q].type === 'punct' && tokens[q].value === '(') {
+        const cp = matchEnd[q];
+        if (cp !== -1 && cp + 1 <= e && tokens[cp + 1].type === 'punct' && tokens[cp + 1].value === '{' && matchEnd[cp + 1] === e) {
+          return true;
+        }
+      }
+    }
+  }
+  // Array literal: [ item, ... ]
+  if (first.type === 'punct' && first.value === '[' && matchEnd[s] === e) {
+    let itemStart = s + 1;
+    for (let i = s + 1; i <= e; i++) {
+      const t = tokens[i];
+      if (i < e && t.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{') && matchEnd[i] !== -1) {
+        i = matchEnd[i];
+        continue;
+      }
+      if (i === e || (t.type === 'punct' && t.value === ',')) {
+        if (itemStart <= i - 1 && !isPureExpr(tokens, itemStart, i - 1, matchEnd)) return false;
+        itemStart = i + 1;
+      }
+    }
+    return true;
+  }
+  // Object literal: { key: val, ... }
+  if (first.type === 'punct' && first.value === '{' && matchEnd[s] === e) {
+    let i = s + 1;
+    while (i < e) {
+      const kt = tokens[i];
+      if (kt.type !== 'ident' && kt.type !== 'str' && kt.type !== 'num') return false;
+      if (i + 1 >= e || tokens[i + 1].type !== 'punct' || tokens[i + 1].value !== ':') return false;
+      const valStart = i + 2;
+      let valEnd = valStart;
+      while (valEnd < e) {
+        const vt = tokens[valEnd];
+        if (vt.type === 'punct' && vt.value === ',') break;
+        if (vt.type === 'punct' && (vt.value === '(' || vt.value === '[' || vt.value === '{') && matchEnd[valEnd] !== -1) {
+          valEnd = matchEnd[valEnd] + 1;
+          continue;
+        }
+        valEnd += 1;
+      }
+      if (!isPureExpr(tokens, valStart, valEnd - 1, matchEnd)) return false;
+      i = valEnd < e && tokens[valEnd].value === ',' ? valEnd + 1 : valEnd;
+    }
+    return true;
+  }
+  // Object.freeze(pure)
+  if (
+    s + 4 <= e &&
+    first.type === 'ident' && first.value === 'Object' &&
+    tokens[s + 1].type === 'punct' && tokens[s + 1].value === '.' &&
+    tokens[s + 2].type === 'ident' && tokens[s + 2].value === 'freeze' &&
+    tokens[s + 3].type === 'punct' && tokens[s + 3].value === '(' &&
+    matchEnd[s + 3] === e
+  ) {
+    return isPureExpr(tokens, s + 4, e - 1, matchEnd);
+  }
+  // new Set/Map/RegExp(pureArgs...)
+  if (
+    s + 3 <= e &&
+    first.type === 'ident' && first.value === 'new' &&
+    tokens[s + 1].type === 'ident' && PURE_NEW_CTORS.has(tokens[s + 1].value) &&
+    tokens[s + 2].type === 'punct' && tokens[s + 2].value === '(' &&
+    matchEnd[s + 2] === e
+  ) {
+    if (s + 3 === e) return true;
+    let argStart = s + 3;
+    for (let i = s + 3; i <= e; i++) {
+      const t = tokens[i];
+      if (i < e && t.type === 'punct' && (t.value === '(' || t.value === '[' || t.value === '{') && matchEnd[i] !== -1) {
+        i = matchEnd[i];
+        continue;
+      }
+      if (i === e || (t.type === 'punct' && t.value === ',')) {
+        if (argStart > i - 1 || !isPureExpr(tokens, argStart, i - 1, matchEnd)) return false;
+        argStart = i + 1;
+      }
+    }
+    return true;
+  }
+  return false;
+}
 
 const MANGLE_HEAD = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$';
 const MANGLE_TAIL = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$';
@@ -419,7 +549,12 @@ function mangleIifeTokens(tokens) {
         if (v === ';' && classHeaderDepth === delimStack.length) classHeaderDepth = -1;
         if (v !== '*' && pendingFunc) pendingFunc = null;
         if (top.declActive) {
-          if (v === ';') resetDecl(top);
+          if (v === ';') {
+            if (top.kind === 'block' && (top.declKind === 'const' || top.declKind === 'let')) {
+              tok.declEndKind = top.declKind;
+            }
+            resetDecl(top);
+          }
           else if (v === '=') top.declInInit = true;
           else if (v === ',') top.declInInit = false;
         }
@@ -465,7 +600,11 @@ function mangleIifeTokens(tokens) {
           !(beforeFn.type === 'punct' && SAFE_NEWLINE_AFTER_TOK.has(beforeFn.value)) &&
           !(beforeFn.type === 'ident' && (OBJ_PREFIX_KEYWORDS.has(beforeFn.value) || NON_ASI_PREV_KEYWORDS.has(beforeFn.value))));
       const isFuncDecl = top.kind === 'block' && hasName && isStmtBoundary;
-      pendingFunc = { isFuncDecl, scope: isFuncDecl ? null : createScope(currentScope, 'fn') };
+      pendingFunc = {
+        isFuncDecl,
+        declStartIdx: isFuncDecl ? fnStartIdx : -1,
+        scope: isFuncDecl ? null : createScope(currentScope, 'fn'),
+      };
       continue;
     }
 
@@ -562,7 +701,18 @@ function mangleIifeTokens(tokens) {
         (prev && prev.type === 'punct' && prev.value === '*' && prev2 && prev2.type === 'ident' && prev2.value === 'function'))
     ) {
       const fnNameScope = pendingFunc.isFuncDecl ? currentScope : pendingFunc.scope;
-      declareBinding(fnNameScope, name, false);
+      const fnBinding = declareBinding(fnNameScope, name, false);
+      if (fnBinding && pendingFunc.isFuncDecl && pendingFunc.declStartIdx >= 0 && fnNameScope.parent === rootScope) {
+        const openP = k + 1 < n && tokens[k + 1].type === 'punct' && tokens[k + 1].value === '(' ? k + 1 : -1;
+        const closeP = openP !== -1 ? matchEnd[openP] : -1;
+        const openB = closeP !== -1 && closeP + 1 < n && tokens[closeP + 1].type === 'punct' && tokens[closeP + 1].value === '{' ? closeP + 1 : -1;
+        const closeB = openB !== -1 ? matchEnd[openB] : -1;
+        if (closeB !== -1) {
+          fnBinding.deadFnSpan = fnBinding.deadFnSpan === undefined ? { start: pendingFunc.declStartIdx, end: closeB } : null;
+        } else {
+          fnBinding.deadFnSpan = null;
+        }
+      }
       refs.push({ k, scope: fnNameScope, pos: 1 });
       continue;
     }
@@ -571,7 +721,40 @@ function mangleIifeTokens(tokens) {
     refs.push({ k, scope: currentScope, pos: 1 });
     if (currentScope.kind !== 'root') {
       if (prev && prev.type === 'ident' && (DECL_KEYWORDS.has(prev.value) || prev.value === 'class')) {
-        declareBinding(currentScope, name, prev.value === 'var');
+        const declBinding = declareBinding(currentScope, name, prev.value === 'var');
+        if (
+          declBinding &&
+          prev.value === 'const' &&
+          top.kind === 'block' &&
+          currentScope.parent === rootScope &&
+          next && next.type === 'punct' && next.value === '='
+        ) {
+          // Check single-declarator `const NAME = <pure>;`
+          let semiIdx = -1;
+          let multiDecl = false;
+          for (let j = k + 2; j < n; j++) {
+            const tj = tokens[j];
+            if (tj.type === 'punct') {
+              if (tj.value === ';') { semiIdx = j; break; }
+              if (tj.value === ',') { multiDecl = true; break; }
+              if (tj.value === '}') break;
+              if ((tj.value === '(' || tj.value === '[' || tj.value === '{') && matchEnd[j] !== -1) {
+                j = matchEnd[j];
+              }
+            } else if (tj.type === 'tpl_head') {
+              for (let d = 1; j + 1 < n && d > 0; ) {
+                j += 1;
+                if (tokens[j].type === 'tpl_head') d += 1;
+                else if (tokens[j].type === 'tpl_tail') d -= 1;
+              }
+            }
+          }
+          if (!multiDecl && semiIdx > k + 2 && isPureExpr(tokens, k + 2, semiIdx - 1, matchEnd)) {
+            declBinding.deadFnSpan = declBinding.deadFnSpan === undefined ? { start: k - 1, end: semiIdx } : null;
+          } else {
+            declBinding.deadFnSpan = null;
+          }
+        }
       } else if (
         top.kind === 'paren' &&
         (top.pKind === 'funcParams' || top.pKind === 'arrowParams') &&
@@ -624,12 +807,64 @@ function mangleIifeTokens(tokens) {
     }
   }
 
+  // Pass 2.2: Strip unreferenced top-level IIFE function declarations (fixed-point)
+  if (rootScope.children.length === 1 && rootScope.children[0].kind === 'fn' && !rootScope.children[0].unsafe) {
+    const iifeScope = rootScope.children[0];
+    const deadMask = new Uint8Array(n);
+    let anyStripped = false;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const b of iifeScope.bindings.values()) {
+        if (!b.deadFnSpan || b.stripped) continue;
+        const { start, end } = b.deadFnSpan;
+        let hasExternalRef = false;
+        for (let j = 0; j < b.refTokens.length; j++) {
+          const idx = b.refTokens[j];
+          if (!deadMask[idx] && (idx < start || idx > end)) {
+            hasExternalRef = true;
+            break;
+          }
+        }
+        if (!hasExternalRef) {
+          for (let j = 0; j < b.shTokens.length; j++) {
+            const idx = b.shTokens[j];
+            if (!deadMask[idx] && (idx < start || idx > end)) {
+              hasExternalRef = true;
+              break;
+            }
+          }
+        }
+        if (!hasExternalRef) {
+          b.stripped = true;
+          b.skipMangle = true;
+          for (let idx = start; idx <= end; idx++) deadMask[idx] = 1;
+          anyStripped = true;
+          changed = true;
+        }
+      }
+    }
+    if (anyStripped) {
+      let pendingNl = false;
+      for (let idx = 0; idx < n; idx++) {
+        if (deadMask[idx]) {
+          if (tokens[idx].nlBefore) pendingNl = true;
+          tokens[idx].stripped = true;
+        } else if (pendingNl) {
+          tokens[idx].nlBefore = true;
+          pendingNl = false;
+        }
+      }
+    }
+  }
+
   // Pass 2.5: Collect fixed (unmangled) names per scope and propagate to captured outer bindings
   const allScopes = [];
   function collectScopes(scope) {
     allScopes.push(scope);
     const fixed = new Set(scope.blockedNames);
     for (const b of scope.bindings.values()) {
+      if (b.stripped) continue;
       const count = b.refTokens.length;
       b.estSaved = (b.origName.length - 1) * count - 2 * b.shTokens.length;
       if (scope.unsafe || b.origName.length <= 1 || RESERVED_GLOBALS.has(b.origName) || globalBlocked.has(b.origName) || count === 0 || b.estSaved <= 0) {
@@ -663,9 +898,7 @@ function mangleIifeTokens(tokens) {
     if (candidates.length === 0) continue;
     candidates.sort((a, c) => c.estSaved - a.estSaved);
 
-    const scopeForbidden = new Set(RESERVED_GLOBALS);
-    for (const g of globalBlocked) scopeForbidden.add(g);
-    for (const fnName of scope.fixedNames) scopeForbidden.add(fnName);
+    const scopeForbidden = new Set(scope.fixedNames);
     for (const outer of scope.capturedOuterBindings) scopeForbidden.add(outer.renamed || outer.origName);
 
     let nextIdx = 0;
@@ -675,13 +908,13 @@ function mangleIifeTokens(tokens) {
       let short = '';
       while (true) {
         const candName = indexToName(probeIdx++);
-        if (scopeForbidden.has(candName)) continue;
+        if (RESERVED_GLOBALS.has(candName) || globalBlocked.has(candName) || scopeForbidden.has(candName)) continue;
         if (b.forbidden && b.forbidden.has(candName)) continue;
         short = candName;
         break;
       }
       const netSaved = (b.origName.length - short.length) * b.refTokens.length - (short.length + 1) * b.shTokens.length;
-      if ((short.length < b.origName.length && netSaved > 0) || scopeForbidden.has(b.origName)) {
+      if ((short.length < b.origName.length && netSaved > 0) || RESERVED_GLOBALS.has(b.origName) || globalBlocked.has(b.origName) || scopeForbidden.has(b.origName)) {
         b.renamed = short;
         scopeForbidden.add(short);
         if (!b.forbidden) nextIdx = probeIdx;
@@ -711,10 +944,24 @@ function emitMinifiedTokens(tokens, mangled) {
   const out = [];
   let lastTok = null;
   let lastChar = '';
+  const len = tokens.length;
 
-  for (let k = 0; k < tokens.length; k++) {
+  for (let k = 0; k < len; k++) {
     const tok = tokens[k];
-    const next = k + 1 < tokens.length ? tokens[k + 1] : null;
+    if (tok.stripped) continue;
+    let nextIdx = k + 1;
+    while (nextIdx < len && tokens[nextIdx].stripped) nextIdx += 1;
+    const next = nextIdx < len ? tokens[nextIdx] : null;
+    if (
+      tok.declEndKind &&
+      next && next.type === 'ident' && next.value === tok.declEndKind
+    ) {
+      out.push(',');
+      lastChar = ',';
+      lastTok = { type: 'punct', value: ',' };
+      k = nextIdx;
+      continue;
+    }
     if (
       tok.type === 'punct' && tok.value === ';' &&
       next && next.type === 'punct' && next.value === '}' &&

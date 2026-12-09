@@ -288,6 +288,7 @@ try {
 
   let hydratePromise = null;
   function hydrateOnWakeup() {
+    if (hydrated) return Promise.resolve();
     if (hydratePromise) return hydratePromise;
     hydratePromise = (async () => {
       try {
@@ -384,9 +385,12 @@ try {
   if (ext?.tabs?.onUpdated?.addListener) {
     ext.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       if (hydrated && !autoDiscardEnabled) return;
+      const isAudibleChange = typeof changeInfo?.audible === 'boolean';
+      const isComplete = changeInfo?.status === 'complete';
+      if (!isAudibleChange && !isComplete) return;
       const tabUrl = tab?.url || changeInfo?.url;
       if (tabUrl && !isSupportedYouTubeUrl(tabUrl)) return;
-      if (typeof changeInfo?.audible === 'boolean' || (changeInfo?.status === 'complete' && isSupportedYouTubeUrl(tabUrl))) {
+      if (isAudibleChange || isSupportedYouTubeUrl(tabUrl)) {
         onAutoDiscardTabEvent(tabId, () => markTabActivity(tabId));
       }
     });
@@ -395,6 +399,7 @@ try {
   if (ext?.tabs?.onRemoved?.addListener) {
     ext.tabs.onRemoved.addListener((tabId) => {
       if (typeof tabId !== 'number') return;
+      if (hydrated && !autoDiscardEnabled && activeTabByWindow.size === 0 && !tabActivityCache) return;
       for (const [winKey, activeId] of activeTabByWindow.entries()) {
         if (activeId === tabId) activeTabByWindow.delete(winKey);
       }
@@ -593,6 +598,7 @@ try {
     ext.runtime.onSuspend.addListener(() => {
       if (typeof telemetryStore?.flush === 'function') Promise.resolve(telemetryStore.flush()).catch(() => {});
       flushTabActivityPersist().catch(() => {});
+      sbL2Writer.flush().catch(() => {});
     });
   }
 

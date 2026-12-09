@@ -54,10 +54,24 @@ const MULTI_CHAR_PUNCTS = [
   '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
 ];
 
-const isIdentStart = (ch) => /[A-Za-z_$]/.test(ch);
-const isIdentPart = (ch) => /[A-Za-z0-9_$]/.test(ch);
-const isDigit = (ch) => ch >= '0' && ch <= '9';
-const isHexDigit = (ch) => /[0-9A-Fa-f]/.test(ch);
+const MULTI_CHAR_BY_FIRST = new Map();
+for (const p of MULTI_CHAR_PUNCTS) {
+  const first = p[0];
+  let list = MULTI_CHAR_BY_FIRST.get(first);
+  if (!list) {
+    list = [];
+    MULTI_CHAR_BY_FIRST.set(first, list);
+  }
+  list.push(p);
+}
+
+const isIdentStartCode = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+const isIdentPartCode = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95 || c === 36;
+const isDigitCode = (c) => c >= 48 && c <= 57;
+const isHexDigitCode = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+const isAlphaCode = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+const isIdentPart = (ch) => isIdentPartCode(ch.charCodeAt(0));
+const isDigit = (ch) => isDigitCode(ch.charCodeAt(0));
 
 export function needsSpaceBetween(prev, next) {
   if (!prev || !next) return false;
@@ -182,7 +196,7 @@ export function tokenizeJs(source) {
           }
           i += 1;
         }
-        while (i < len && /[a-zA-Z]/.test(source[i])) i += 1;
+        while (i < len && isAlphaCode(source.charCodeAt(i))) i += 1;
         pushTok('regex', source.slice(start, i), false);
         continue;
       }
@@ -219,10 +233,11 @@ export function tokenizeJs(source) {
       continue;
     }
 
-    if (isIdentStart(ch)) {
+    const chCode = ch.charCodeAt(0);
+    if (isIdentStartCode(chCode)) {
       const start = i;
       i += 1;
-      while (i < len && isIdentPart(source[i])) i += 1;
+      while (i < len && isIdentPartCode(source.charCodeAt(i))) i += 1;
       const word = source.slice(start, i);
       pushTok('ident', word);
       if (prevWasDot) {
@@ -237,37 +252,69 @@ export function tokenizeJs(source) {
       continue;
     }
 
-    if (isDigit(ch)) {
+    if (isDigitCode(chCode)) {
       const start = i;
-      const basePred = ch === '0' && i + 1 < len && {
-        x: isHexDigit,
-        b: (c) => c === '0' || c === '1',
-        o: (c) => c >= '0' && c <= '7',
-      }[source[i + 1].toLowerCase()];
-      if (basePred) {
+      let baseKind = 0;
+      if (chCode === 48 && i + 1 < len) {
+        const c2 = source.charCodeAt(i + 1);
+        if (c2 === 120 || c2 === 88) baseKind = 16;
+        else if (c2 === 98 || c2 === 66) baseKind = 2;
+        else if (c2 === 111 || c2 === 79) baseKind = 8;
+      }
+      if (baseKind !== 0) {
         i += 2;
-        while (i < len && (basePred(source[i]) || source[i] === '_')) i += 1;
-        if (i < len && source[i] === 'n') i += 1;
+        while (i < len) {
+          const nc = source.charCodeAt(i);
+          const ok =
+            nc === 95 ||
+            (baseKind === 16 ? isHexDigitCode(nc) : baseKind === 2 ? nc === 48 || nc === 49 : nc >= 48 && nc <= 55);
+          if (!ok) break;
+          i += 1;
+        }
+        if (i < len && source.charCodeAt(i) === 110) i += 1;
       } else {
         i += 1;
-        while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
+        while (i < len) {
+          const nc = source.charCodeAt(i);
+          if (!isDigitCode(nc) && nc !== 95) break;
+          i += 1;
+        }
         let hasDot = false;
-        if (i < len && source[i] === '.' && source[i + 1] !== '.' && (i + 1 >= len || !isIdentStart(source[i + 1]))) {
+        if (
+          i < len &&
+          source.charCodeAt(i) === 46 &&
+          source.charCodeAt(i + 1) !== 46 &&
+          (i + 1 >= len || !isIdentStartCode(source.charCodeAt(i + 1)))
+        ) {
           hasDot = true;
           i += 1;
-          while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
-        }
-        let hasExp = false;
-        if (i < len && (source[i] === 'e' || source[i] === 'E')) {
-          let ePos = i + 1;
-          if (ePos < len && (source[ePos] === '+' || source[ePos] === '-')) ePos += 1;
-          if (ePos < len && isDigit(source[ePos])) {
-            hasExp = true;
-            i = ePos + 1;
-            while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
+          while (i < len) {
+            const nc = source.charCodeAt(i);
+            if (!isDigitCode(nc) && nc !== 95) break;
+            i += 1;
           }
         }
-        if (!hasDot && !hasExp && i < len && source[i] === 'n') i += 1;
+        let hasExp = false;
+        if (i < len) {
+          const ec = source.charCodeAt(i);
+          if (ec === 101 || ec === 69) {
+            let ePos = i + 1;
+            if (ePos < len) {
+              const sc = source.charCodeAt(ePos);
+              if (sc === 43 || sc === 45) ePos += 1;
+            }
+            if (ePos < len && isDigitCode(source.charCodeAt(ePos))) {
+              hasExp = true;
+              i = ePos + 1;
+              while (i < len) {
+                const nc = source.charCodeAt(i);
+                if (!isDigitCode(nc) && nc !== 95) break;
+                i += 1;
+              }
+            }
+          }
+        }
+        if (!hasDot && !hasExp && i < len && source.charCodeAt(i) === 110) i += 1;
       }
       const numRaw = source.slice(start, i);
       pushTok('num', numRaw.includes('_') ? numRaw.replace(/_/g, '') : numRaw, false);
@@ -322,12 +369,15 @@ export function tokenizeJs(source) {
     }
 
     let matchedPunct = null;
-    for (let p = 0; p < MULTI_CHAR_PUNCTS.length; p++) {
-      const cand = MULTI_CHAR_PUNCTS[p];
-      if (source.startsWith(cand, i)) {
-        if (cand === '?.' && i + 2 < len && isDigit(source[i + 2])) continue;
-        matchedPunct = cand;
-        break;
+    const cands = MULTI_CHAR_BY_FIRST.get(ch);
+    if (cands) {
+      for (let p = 0; p < cands.length; p++) {
+        const cand = cands[p];
+        if (source.startsWith(cand, i)) {
+          if (cand === '?.' && i + 2 < len && isDigitCode(source.charCodeAt(i + 2))) continue;
+          matchedPunct = cand;
+          break;
+        }
       }
     }
     const punct = matchedPunct || ch;

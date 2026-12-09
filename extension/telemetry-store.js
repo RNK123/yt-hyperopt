@@ -322,7 +322,7 @@
     return true;
   }
 
-  const PERSIST_DEBOUNCE_MS = 1500;
+  const PERSIST_DEBOUNCE_MS = 6000;
 
   function createTelemetryStore(ext) {
     let cachedState = null;

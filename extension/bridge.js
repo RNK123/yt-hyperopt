@@ -7,6 +7,25 @@
   let nextId = 1;
   let applyingDepth = 0;
   let storageWriteChain = Promise.resolve();
+  let lastAppliedConfig = null;
+  const cloneCfg = (c) => (Array.isArray(c.sponsorBlockCategories) ? { ...c, sponsorBlockCategories: [...c.sponsorBlockCategories] } : { ...c });
+
+  function sameCfg(a, b) {
+    if (a === b) return true;
+    if (!a || !b) return false;
+    let na = 0;
+    let nb = 0;
+    for (const k in a) {
+      if (!Object.hasOwn(a, k)) continue;
+      na += 1;
+      if (!Object.hasOwn(b, k)) return false;
+      const va = a[k];
+      const vb = b[k];
+      if (va !== vb && (!Array.isArray(va) || !Array.isArray(vb) || va.length !== vb.length || va.some((x, i) => x !== vb[i]))) return false;
+    }
+    for (const k in b) if (Object.hasOwn(b, k)) nb += 1;
+    return na === nb;
+  }
 
   const parseDetail = (detail) => {
     if (typeof detail === 'string') {
@@ -111,10 +130,13 @@
   }
 
   async function applyStoredConfigToMain(storedCfg) {
-    if (!storedCfg || typeof storedCfg !== 'object') return null;
+    if (!storedCfg || typeof storedCfg !== 'object' || sameCfg(lastAppliedConfig, storedCfg)) return null;
+    lastAppliedConfig = cloneCfg(storedCfg);
     applyingDepth += 1;
     try {
-      return await sendToMain('SYNC_STORED_CONFIG', storedCfg);
+      const res = await sendToMain('SYNC_STORED_CONFIG', storedCfg);
+      if (res === null) lastAppliedConfig = null;
+      return res;
     } finally {
       applyingDepth -= 1;
     }
@@ -150,6 +172,9 @@
     ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || !msg.type) return undefined;
       sendToMain(msg.type, msg.payload).then((res) => {
+        if (msg.type === 'UPDATE_CONFIG' && res?.config && typeof res.config === 'object') {
+          lastAppliedConfig = cloneCfg(res.config);
+        }
         if (typeof sendResponse === 'function') sendResponse(res);
       });
       return true;

@@ -1,4 +1,7 @@
 const CSS_NESTED_ATRULE_RE = /^@(?:media|supports|container|layer|document|scope|starting-style)\b/i;
+const CSS_KEYFRAMES_RE = /^@(?:-webkit-)?keyframes/i;
+const CSS_MATH_FUNC_RE = /(?:^|[\s:,(-])(?:calc|min|max|clamp)$/i;
+const CSS_ZERO_LEN_RE = /^0+(?:px|em|rem|pt|pc|in|cm|mm|ex|ch|vw|vh|vmin|vmax)(?=[\s;,})!]|$)/i;
 
 export function minifyCss(source) {
   const len = source.length;
@@ -6,9 +9,12 @@ export function minifyCss(source) {
   const braceStack = [];
   let i = 0;
   let parenDepth = 0;
+  let mathParenDepth = 0;
   let pendingSpace = false;
   let lastChar = '';
   let rulePrelude = '';
+  let declProp = '';
+  let inDeclVal = false;
 
   function emit(str) {
     if (!str) return;
@@ -24,7 +30,8 @@ export function minifyCss(source) {
 
   while (i < len) {
     const ch = source[i];
-    const inDecl = braceStack.length > 0 && braceStack[braceStack.length - 1] === 'decl';
+    const topBrace = braceStack.length > 0 ? braceStack[braceStack.length - 1] : '';
+    const inDecl = topBrace === 'decl' || topBrace === 'kf-decl';
     const inSelector = !inDecl;
 
     if (ch === '/' && source[i + 1] === '*') {
@@ -66,8 +73,20 @@ export function minifyCss(source) {
       continue;
     }
 
-    if (ch === '(') parenDepth += 1;
-    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    if (ch === '(') {
+      parenDepth += 1;
+      if (inDeclVal) {
+        if (mathParenDepth > 0) {
+          mathParenDepth += 1;
+        } else {
+          const tail = out.slice(-6).join('');
+          if (CSS_MATH_FUNC_RE.test(tail)) mathParenDepth = 1;
+        }
+      }
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth -= 1;
+      if (mathParenDepth > 0) mathParenDepth -= 1;
+    }
 
     if (
       ch === '{' ||
@@ -84,13 +103,31 @@ export function minifyCss(source) {
         lastChar = out.length > 0 ? out[out.length - 1].slice(-1) : '';
       }
       if (ch === '{') {
-        braceStack.push(CSS_NESTED_ATRULE_RE.test(rulePrelude) ? 'atrule' : 'decl');
+        const nextKind = CSS_NESTED_ATRULE_RE.test(rulePrelude)
+          ? 'atrule'
+          : CSS_KEYFRAMES_RE.test(rulePrelude)
+            ? 'keyframes'
+            : topBrace === 'keyframes'
+              ? 'kf-decl'
+              : 'decl';
+        braceStack.push(nextKind);
         rulePrelude = '';
+        declProp = '';
+        inDeclVal = false;
+        mathParenDepth = 0;
       } else if (ch === '}') {
         if (braceStack.length > 0) braceStack.pop();
         rulePrelude = '';
+        declProp = '';
+        inDeclVal = false;
+        mathParenDepth = 0;
       } else if (ch === ';') {
         rulePrelude = '';
+        declProp = '';
+        inDeclVal = false;
+        mathParenDepth = 0;
+      } else if (ch === ':' && inDecl && !inDeclVal) {
+        inDeclVal = true;
       }
       emit(ch);
       i += 1;
@@ -102,7 +139,25 @@ export function minifyCss(source) {
       pendingSpace = false;
     }
 
-    if (rulePrelude.length < 32) {
+    if (
+      ch === '0' &&
+      inDeclVal &&
+      topBrace === 'decl' &&
+      mathParenDepth === 0 &&
+      !declProp.startsWith('--') &&
+      (lastChar === ':' || lastChar === ' ' || lastChar === ',' || lastChar === '(')
+    ) {
+      const m = CSS_ZERO_LEN_RE.exec(source.slice(i, i + 12));
+      if (m) {
+        emit('0');
+        i += m[0].length;
+        continue;
+      }
+    }
+
+    if (inDecl && !inDeclVal && declProp.length < 32) {
+      declProp += ch;
+    } else if (rulePrelude.length < 32) {
       rulePrelude += ch;
     }
     emit(ch);

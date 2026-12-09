@@ -137,6 +137,12 @@ function selectTab(targetTab, shouldFocus) {
   setClass(panelAdvanced, 'hidden', isEssential);
   if (mainContent) mainContent.scrollTop = 0;
 
+  if (isLiveStatsVisible()) {
+    startLiveStatsPolling();
+  } else {
+    stopLiveStatsPolling();
+  }
+
   if (!isEssential) {
     if (hasLiveSnapshot && lastStats) {
       renderTechnicalStats(lastStats);
@@ -195,8 +201,13 @@ function showTemporaryFeedback(btn, feedbackText, durationMs) {
   );
 }
 
+function isLiveStatsVisible() {
+  const essentialVisible = !panelEssential?.classList?.contains?.('hidden');
+  return essentialVisible || Boolean(statsDetails?.open);
+}
+
 async function pollLiveStats() {
-  if (activeTabId === null || livePollInFlight || document?.hidden) return;
+  if (activeTabId === null || livePollInFlight || document?.hidden || !isLiveStatsVisible()) return;
   livePollInFlight = true;
   try {
     const snap = await sendToTab('GET_SNAPSHOT');
@@ -209,7 +220,7 @@ async function pollLiveStats() {
 }
 
 function startLiveStatsPolling() {
-  if (activeTabId === null || liveStatsTimer !== null || document?.hidden) return;
+  if (activeTabId === null || liveStatsTimer !== null || document?.hidden || !isLiveStatsVisible()) return;
   if (typeof setInterval !== 'function') return;
   liveStatsTimer = setInterval(pollLiveStats, LIVE_POLL_INTERVAL_MS);
 }
@@ -224,7 +235,7 @@ function stopLiveStatsPolling() {
 function handleVisibilityChange() {
   if (document?.hidden) {
     stopLiveStatsPolling();
-  } else if (activeTabId !== null) {
+  } else if (activeTabId !== null && isLiveStatsVisible()) {
     startLiveStatsPolling();
     pollLiveStats();
   }
@@ -347,7 +358,10 @@ async function copyTextToClipboard(text) {
 if (statsDetails) {
   statsDetails.addEventListener('toggle', () => {
     if (statsDetails.open) {
+      startLiveStatsPolling();
       refreshTelemetryReport(true).catch(() => {});
+    } else if (!isLiveStatsVisible()) {
+      stopLiveStatsPolling();
     }
   });
 }
