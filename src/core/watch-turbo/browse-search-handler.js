@@ -148,6 +148,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     const authKey = rt.authKey();
     const histKey = `browse:${browseId}::${authKey}`;
     if (isHomeSelfRefresh) {
+      rt.hiC.delete(histKey);
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
     }
     if (

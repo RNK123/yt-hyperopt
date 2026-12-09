@@ -1,4 +1,4 @@
-import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, isFn, isStr, onSharedEvent } from '../dom-helpers.js';
+import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, isFn, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
 import {
   SEARCH_FORM_SELECTOR,
   getBrowseCacheKey,
@@ -152,10 +152,112 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     }
   );
 
-  let interactiveAttached = false;
-  const attachInteractiveListeners = () => {
-    if (interactiveAttached) return;
-    interactiveAttached = true;
+  // Keep pointer/click capture listeners immediate so early clicks during HTML stream still trigger urgent prefetch.
+  onSharedEvent(
+    doc,
+    'pointerdown',
+    (ev) => {
+      if (!config.enabled) return;
+      const directAnchor = closestAnchor(ev.target);
+      const anchor = directAnchor || (isPrimaryUnmodifiedClick(ev) ? closestCardAnchor(ev.target) : null);
+      if (!anchor) {
+        if (
+          ev.target?.closest?.(
+            '.ytp-progress-bar-container, .ytp-progress-bar, .ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape'
+          )
+        ) {
+          rt.seekBoost(1500);
+          return;
+        }
+        if (isPrimaryUnmodifiedClick(ev)) {
+          const interactiveTarget = extractBrowseTargetFromInteractive(ev.target);
+          if (interactiveTarget) {
+            activateBrowseNav(interactiveTarget);
+          }
+        }
+        return;
+      }
+      const staysInTab =
+        (!anchor.target || anchor.target === '_self') && !anchor.hasAttribute?.('download');
+      if (!isPrimaryUnmodifiedClick(ev) || !staysInTab) return;
+
+      lastPointerDownAnchor = anchor;
+      const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
+      const sbVid = target?.videoId || rt.navVid(anchor.href);
+      lastPointerDownVid = target?.videoId || sbVid || null;
+      if (target) {
+        beginMediaNav(anchor.href, target.videoId, { withBoost: true });
+        rt.navW = { target, ts: Date.now(), confirmed: false };
+        if (config.warpWatchPrefetch) {
+          if (rt.isStream()) pf.getWatch(target, { urgent: true });
+          else pf.next(target, { urgent: true });
+        }
+      } else if (isSameOriginWatchUrl(win, anchor.href) && hasLinkedCommentParam(win, anchor.href)) {
+        rt.clrNav();
+        rt.setPend(anchor.href, sbVid, 2500);
+      } else {
+        const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
+        if (shortsTarget) {
+          beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true });
+          rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
+          if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
+        } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
+          beginMediaNav(anchor.href, null, { clearPending: true, withBoost: true });
+          rt.abortHover?.(null, { includeUrgent: true });
+        } else {
+          const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
+          if (browseTarget) activateBrowseNav(browseTarget, anchor.href);
+        }
+      }
+      if (sbVid) ctx.onWatchTargetHint?.(sbVid);
+    },
+    { passive: true, capture: true }
+  );
+
+  doc.addEventListener(
+    'pointercancel',
+    () => {
+      lastPointerDownAnchor = null;
+      lastPointerDownVid = null;
+      if (rt.navW && !rt.navW.confirmed) rt.navW = null;
+    },
+    { passive: true, capture: true }
+  );
+
+  doc.addEventListener(
+    'pointerup',
+    (ev) => {
+      if (!lastPointerDownAnchor) return;
+      const upAnchor = closestAnchor(ev.target) || closestCardAnchor(ev.target);
+      const upVid = upAnchor?.href ? rt.navVid(upAnchor.href) : null;
+      if (
+        upAnchor !== lastPointerDownAnchor &&
+        (!lastPointerDownVid || upVid !== lastPointerDownVid) &&
+        rt.navW &&
+        !rt.navW.confirmed
+      ) {
+        rt.navW = null;
+      }
+      lastPointerDownAnchor = null;
+      lastPointerDownVid = null;
+    },
+    { passive: true, capture: true }
+  );
+
+  doc.addEventListener(
+    'click',
+    () => {
+      if (rt.navW && !rt.navW.confirmed && Date.now() - rt.navW.ts < 2000) {
+        rt.navW.confirmed = true;
+      }
+    },
+    { passive: true, capture: true }
+  );
+
+  let deferredInteractiveAttached = false;
+  const attachDeferredInteractiveListeners = () => {
+    if (deferredInteractiveAttached) return;
+    deferredInteractiveAttached = true;
 
     let focusTimer = null;
     doc.addEventListener(
@@ -242,108 +344,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         }
       }
     }, { passive: true, capture: true });
-
-    onSharedEvent(
-      doc,
-      'pointerdown',
-      (ev) => {
-        if (!config.enabled) return;
-        const directAnchor = closestAnchor(ev.target);
-        const anchor = directAnchor || (isPrimaryUnmodifiedClick(ev) ? closestCardAnchor(ev.target) : null);
-        if (!anchor) {
-          if (
-            ev.target?.closest?.(
-              '.ytp-progress-bar-container, .ytp-progress-bar, .ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape'
-            )
-          ) {
-            rt.seekBoost(1500);
-            return;
-          }
-          if (isPrimaryUnmodifiedClick(ev)) {
-            const interactiveTarget = extractBrowseTargetFromInteractive(ev.target);
-            if (interactiveTarget) {
-              activateBrowseNav(interactiveTarget);
-            }
-          }
-          return;
-        }
-        const staysInTab =
-          (!anchor.target || anchor.target === '_self') && !anchor.hasAttribute?.('download');
-        if (!isPrimaryUnmodifiedClick(ev) || !staysInTab) return;
-
-        lastPointerDownAnchor = anchor;
-        const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
-        const sbVid = target?.videoId || rt.navVid(anchor.href);
-        lastPointerDownVid = target?.videoId || sbVid || null;
-        if (target) {
-          beginMediaNav(anchor.href, target.videoId, { withBoost: true });
-          rt.navW = { target, ts: Date.now(), confirmed: false };
-          if (config.warpWatchPrefetch) {
-            if (rt.isStream()) pf.getWatch(target, { urgent: true });
-            else pf.next(target, { urgent: true });
-          }
-        } else if (isSameOriginWatchUrl(win, anchor.href) && hasLinkedCommentParam(win, anchor.href)) {
-          rt.clrNav();
-          rt.setPend(anchor.href, sbVid, 2500);
-        } else {
-          const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
-          if (shortsTarget) {
-            beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true });
-            rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
-            if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
-          } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
-            beginMediaNav(anchor.href, null, { clearPending: true, withBoost: true });
-            rt.abortHover?.(null, { includeUrgent: true });
-          } else {
-            const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
-            if (browseTarget) activateBrowseNav(browseTarget, anchor.href);
-          }
-        }
-        if (sbVid) ctx.onWatchTargetHint?.(sbVid);
-      },
-      { passive: true, capture: true }
-    );
-
-    doc.addEventListener(
-      'pointercancel',
-      () => {
-        lastPointerDownAnchor = null;
-        lastPointerDownVid = null;
-        if (rt.navW && !rt.navW.confirmed) rt.navW = null;
-      },
-      { passive: true, capture: true }
-    );
-
-    doc.addEventListener(
-      'pointerup',
-      (ev) => {
-        if (!lastPointerDownAnchor) return;
-        const upAnchor = closestAnchor(ev.target) || closestCardAnchor(ev.target);
-        const upVid = upAnchor?.href ? rt.navVid(upAnchor.href) : null;
-        if (
-          upAnchor !== lastPointerDownAnchor &&
-          (!lastPointerDownVid || upVid !== lastPointerDownVid) &&
-          rt.navW &&
-          !rt.navW.confirmed
-        ) {
-          rt.navW = null;
-        }
-        lastPointerDownAnchor = null;
-        lastPointerDownVid = null;
-      },
-      { passive: true, capture: true }
-    );
-
-    doc.addEventListener(
-      'click',
-      () => {
-        if (rt.navW && !rt.navW.confirmed && Date.now() - rt.navW.ts < 2000) {
-          rt.navW.confirmed = true;
-        }
-      },
-      { passive: true, capture: true }
-    );
   };
 
-  attachInteractiveListeners();
+  runWhenDomReady(ctx, attachDeferredInteractiveListeners);
 }

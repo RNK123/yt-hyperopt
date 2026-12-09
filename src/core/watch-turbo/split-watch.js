@@ -3,6 +3,7 @@ import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError } from '..
 import { MAX_GET_WATCH_CACHE_BYTES } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { makeGetWatchRecord, storeBoundedGetWatch } from './body-utils.js';
+import { extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
 
 const SPLIT_PLAYER_PREFIX = '[{"responseContext":{},"playerResponse":';
 const SPLIT_PLAYER_SUFFIX =
@@ -51,84 +52,6 @@ function getSplitNextFramingBytes(encoder) {
   if (!cachedNextPrefixBytes) cachedNextPrefixBytes = encoder.encode(SPLIT_NEXT_PREFIX);
   if (!cachedNextSuffixBytes) cachedNextSuffixBytes = encoder.encode(SPLIT_NEXT_SUFFIX);
   return { prefix: cachedNextPrefixBytes, suffix: cachedNextSuffixBytes };
-}
-
-// ASCII byte codes for '.googlevideo.com' (16 bytes)
-const GV_BYTES = [46, 103, 111, 111, 103, 108, 101, 118, 105, 100, 101, 111, 46, 99, 111, 109];
-const GV_BYTES_LEN = GV_BYTES.length;
-
-function isAsciiHostByte(b) {
-  return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b === 45 || b === 46;
-}
-
-function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
-  if (!bytes || bytes.byteLength < 24 || limit <= 0) return [];
-  const len = bytes.byteLength;
-  const out = [];
-  let first = null;
-  let i = 8;
-  const maxI = len - GV_BYTES_LEN;
-  while (i <= maxI && out.length < limit) {
-    // Fast check: '.' followed by 'g'/'G' and trailing 'm'/'M'
-    if (
-      bytes[i] === 46 &&
-      (bytes[i + 1] | 32) === 103 &&
-      (bytes[i + GV_BYTES_LEN - 1] | 32) === 109
-    ) {
-      let match = true;
-      for (let j = 2; j < GV_BYTES_LEN - 1; j++) {
-        const expected = GV_BYTES[j];
-        const actual = bytes[i + j];
-        if (actual !== expected && (expected < 97 || (actual | 32) !== expected)) {
-          match = false;
-          break;
-        }
-      }
-      if (match) {
-        let start = i;
-        const minStart = i > 80 ? i - 80 : 0;
-        while (start > minStart && isAsciiHostByte(bytes[start - 1])) start -= 1;
-        if (i - start >= 3 && (bytes[start] | 32) === 114 && (bytes[start + 1] | 32) === 114) {
-          let p = start;
-          if (p >= 8 && bytes[p - 1] === 47) {
-            p -= 1;
-            if (p > 0 && bytes[p - 1] === 92) p -= 1;
-            if (p > 0 && bytes[p - 1] === 47) {
-              p -= 1;
-              if (p > 0 && bytes[p - 1] === 92) p -= 1;
-              if (
-                p >= 6 &&
-                bytes[p - 1] === 58 &&
-                (bytes[p - 6] | 32) === 104 &&
-                (bytes[p - 5] | 32) === 116 &&
-                (bytes[p - 4] | 32) === 116 &&
-                (bytes[p - 3] | 32) === 112 &&
-                (bytes[p - 2] | 32) === 115
-              ) {
-                let host = '';
-                const end = i + GV_BYTES_LEN;
-                for (let k = start; k < end; k++) {
-                  const c = bytes[k];
-                  host += String.fromCharCode(c >= 65 && c <= 90 ? c | 32 : c);
-                }
-                const origin = `https://${host}`;
-                if (first === null) {
-                  first = origin;
-                  out.push(origin);
-                } else if (origin !== first && !out.includes(origin)) {
-                  out.push(origin);
-                }
-              }
-            }
-          }
-        }
-        i += GV_BYTES_LEN;
-        continue;
-      }
-    }
-    i += 1;
-  }
-  return out;
 }
 
 function extractCleanSplitHeaders(input, init, rt) {
@@ -541,14 +464,32 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       ) {
         const encoder = rt.enc();
         if (encoder) {
-          const c1 = splitWatchBuildChunk1(encoder, pText);
-          const c2 = splitWatchBuildChunk2(encoder, nRes);
-          const totalLen = c1.byteLength + c2.byteLength;
+          const { prefix: pPrefix, suffix: pSuffix } = getSplitPlayerFramingBytes(encoder);
+          const { prefix: nPrefix, suffix: nSuffix } = getSplitNextFramingBytes(encoder);
+          const pBytes =
+            pText instanceof Uint8Array
+              ? pText
+              : encoder.encode(isStr(pText) ? pText : pText?.bodyText || '');
+          const nBytes =
+            nRes.bodyBytes instanceof Uint8Array
+              ? nRes.bodyBytes
+              : encoder.encode(nRes.bodyText || '');
+          const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
+          const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
           if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
-            const c1Len = c1.byteLength;
             const bytes = new Uint8Array(totalLen);
-            bytes.set(c1, 0);
-            bytes.set(c2, c1Len);
+            let off = 0;
+            bytes.set(pPrefix, off);
+            off += pPrefix.byteLength;
+            bytes.set(pBytes, off);
+            off += pBytes.byteLength;
+            bytes.set(pSuffix, off);
+            off += pSuffix.byteLength;
+            bytes.set(nPrefix, off);
+            off += nPrefix.byteLength;
+            bytes.set(nBytes, off);
+            off += nBytes.byteLength;
+            bytes.set(nSuffix, off);
             const rec = makeGetWatchRecord(
               bytes,
               'OK',
@@ -686,9 +627,10 @@ export function synthesizeColdSplitWatch(
   );
 
   const startGen = rt.wGen;
-  const fetchNext = (prio = 'low') =>
+  const nextPriority = isSpeculative ? 'low' : 'auto';
+  const fetchNext = (prio = nextPriority) =>
     splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyStr, prio, signal, startGen, () => true);
-  const nextPromise = fetchNext('low');
+  const nextPromise = fetchNext(nextPriority);
 
   const fallbackMiss = () => {
     detachReqAbort();

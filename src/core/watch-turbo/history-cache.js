@@ -3,7 +3,7 @@ import { isFn, isJsonContentType, isObj, isStr, makeBytesResponse, makeJsonRespo
 import { getFreshCache, isJsonResponse, makeTextRecord } from './body-utils.js';
 
 export function createHistoryCache(ctx, rt) {
-  const { win, config, stats } = ctx;
+  const { win, doc, config, stats } = ctx;
   const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
 
   function getHistoryTtl(histKey) {
@@ -26,7 +26,8 @@ export function createHistoryCache(ctx, rt) {
   }
 
   function storeHistory(histKey, rec) {
-    setBounded(rt.hiC, histKey, { ...rec, expiresAt: Date.now() + getHistoryTtl(histKey) }, 3);
+    const now = Date.now();
+    setBounded(rt.hiC, histKey, { ...rec, storedAt: now, expiresAt: now + getHistoryTtl(histKey) }, 3);
   }
 
   function recordHistoryTextEntry(histKey, rec) {
@@ -54,6 +55,12 @@ export function createHistoryCache(ctx, rt) {
   function recordHistoryEntry(histKey, res) {
     if (!histKey || res?.status !== 200 || !isFn(res.clone)) return;
     if (!config.enabled || !config.warpBrowsePrefetch) return;
+    if (doc?.hidden === true || rt.isVideoLoading?.()) return;
+    const existing = rt.hiC.get(histKey);
+    const now = Date.now();
+    if (existing && existing.expiresAt > now && existing.storedAt && now - existing.storedAt < 15_000) {
+      return;
+    }
     const ct = res.headers?.get?.('Content-Type') || 'application/json';
     if (!isJsonContentType(ct)) return;
     const cl = Number(res.headers?.get?.('Content-Length'));

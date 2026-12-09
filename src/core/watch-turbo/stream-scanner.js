@@ -3,6 +3,105 @@ import { MAX_GET_WATCH_SCAN_BYTES } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { cancelReader, hasLinkedCommentParam, toUint8Array } from './body-utils.js';
 
+// ASCII byte codes for '.googlevideo.com' (16 bytes)
+const GV_BYTES = [46, 103, 111, 111, 103, 108, 101, 118, 105, 100, 101, 111, 46, 99, 111, 109];
+const GV_BYTES_LEN = GV_BYTES.length;
+const GV_TAIL_BYTES = 96;
+
+function isAsciiHostByte(b) {
+  return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b === 45 || b === 46;
+}
+
+export function bytesIncludesAscii(bytes, needle) {
+  if (!bytes || !needle) return false;
+  const nLen = needle.length;
+  const bLen = bytes.byteLength;
+  if (nLen === 0) return true;
+  if (bLen < nLen) return false;
+  const first = needle[0];
+  const lastOff = nLen - 1;
+  const last = needle[lastOff];
+  const maxI = bLen - nLen;
+  for (let i = 0; i <= maxI; i++) {
+    if (bytes[i] === first && bytes[i + lastOff] === last) {
+      let j = 1;
+      while (j < lastOff && bytes[i + j] === needle[j]) j += 1;
+      if (j === lastOff) return true;
+    }
+  }
+  return false;
+}
+
+export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
+  if (!bytes || bytes.byteLength < 24 || limit <= 0) return [];
+  const len = bytes.byteLength;
+  const out = [];
+  let first = null;
+  let i = 8;
+  const maxI = len - GV_BYTES_LEN;
+  while (i <= maxI && out.length < limit) {
+    // Fast check: '.' followed by 'g'/'G' and trailing 'm'/'M'
+    if (
+      bytes[i] === 46 &&
+      (bytes[i + 1] | 32) === 103 &&
+      (bytes[i + GV_BYTES_LEN - 1] | 32) === 109
+    ) {
+      let match = true;
+      for (let j = 2; j < GV_BYTES_LEN - 1; j++) {
+        const expected = GV_BYTES[j];
+        const actual = bytes[i + j];
+        if (actual !== expected && (expected < 97 || (actual | 32) !== expected)) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        let start = i;
+        const minStart = i > 80 ? i - 80 : 0;
+        while (start > minStart && isAsciiHostByte(bytes[start - 1])) start -= 1;
+        if (i - start >= 3 && (bytes[start] | 32) === 114 && (bytes[start + 1] | 32) === 114) {
+          let p = start;
+          if (p >= 8 && bytes[p - 1] === 47) {
+            p -= 1;
+            if (p > 0 && bytes[p - 1] === 92) p -= 1;
+            if (p > 0 && bytes[p - 1] === 47) {
+              p -= 1;
+              if (p > 0 && bytes[p - 1] === 92) p -= 1;
+              if (
+                p >= 6 &&
+                bytes[p - 1] === 58 &&
+                (bytes[p - 6] | 32) === 104 &&
+                (bytes[p - 5] | 32) === 116 &&
+                (bytes[p - 4] | 32) === 116 &&
+                (bytes[p - 3] | 32) === 112 &&
+                (bytes[p - 2] | 32) === 115
+              ) {
+                let host = '';
+                const end = i + GV_BYTES_LEN;
+                for (let k = start; k < end; k++) {
+                  const c = bytes[k];
+                  host += String.fromCharCode(c >= 65 && c <= 90 ? c | 32 : c);
+                }
+                const origin = `https://${host}`;
+                if (first === null) {
+                  first = origin;
+                  out.push(origin);
+                } else if (origin !== first && !out.includes(origin)) {
+                  out.push(origin);
+                }
+              }
+            }
+          }
+        }
+        i += GV_BYTES_LEN;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
 export function createStreamScanner(ctx, rt) {
   const { win, config } = ctx;
 
@@ -42,33 +141,56 @@ export function createStreamScanner(ctx, rt) {
   }
 
   function createGetWatchScanner(onOrigin, maxScanBytes = 131_072) {
-    const TD = win.TextDecoder || globalThis.TextDecoder;
-    let decoder = null;
-    if (typeof TD === 'function') {
-      try {
-        decoder = new TD();
-      } catch {
-        decoder = null;
-      }
-    }
     const gvOrigins = new Set();
-    let gvTail = '';
+    const tailBuf = new Uint8Array(GV_TAIL_BYTES);
+    let bridgeBuf = null;
+    let tailLen = 0;
     let totalBytes = 0;
 
     const originsComplete = () => !onOrigin || gvOrigins.size >= 2 || (gvOrigins.size >= 1 && totalBytes > 65_536);
-    const isDone = () => !decoder || totalBytes >= maxScanBytes || originsComplete();
+    const isDone = () => totalBytes >= maxScanBytes || originsComplete();
 
-    const inspectText = (text) => {
-      if (!text || originsComplete()) return;
-      const gvBuf = gvTail + text;
-      const found = extractGooglevideoOrigins(gvBuf, 2);
+    const emitFound = (found) => {
       for (let i = 0; i < found.length && gvOrigins.size < 2; i++) {
         if (!gvOrigins.has(found[i])) {
           gvOrigins.add(found[i]);
           onOrigin?.(found[i]);
         }
       }
-      gvTail = !originsComplete() ? gvBuf.slice(-96) : '';
+    };
+
+    const inspectBytes = (slice) => {
+      if (!slice || !slice.byteLength || originsComplete()) return;
+      const sliceLen = slice.byteLength;
+      if (tailLen > 0) {
+        const headLen = sliceLen < GV_TAIL_BYTES ? sliceLen : GV_TAIL_BYTES;
+        if (!bridgeBuf) bridgeBuf = new Uint8Array(GV_TAIL_BYTES * 2);
+        bridgeBuf.set(tailBuf.subarray(0, tailLen), 0);
+        bridgeBuf.set(slice.subarray(0, headLen), tailLen);
+        emitFound(extractGooglevideoOriginsFromBytes(bridgeBuf.subarray(0, tailLen + headLen), 2));
+      }
+      if (!originsComplete() && sliceLen >= 24) {
+        emitFound(extractGooglevideoOriginsFromBytes(slice, 2));
+      }
+      if (originsComplete() || totalBytes >= maxScanBytes) {
+        tailLen = 0;
+        return;
+      }
+      if (sliceLen >= GV_TAIL_BYTES) {
+        tailBuf.set(slice.subarray(sliceLen - GV_TAIL_BYTES), 0);
+        tailLen = GV_TAIL_BYTES;
+      } else {
+        const combined = tailLen + sliceLen;
+        if (combined <= GV_TAIL_BYTES) {
+          tailBuf.set(slice, tailLen);
+          tailLen = combined;
+        } else {
+          const keep = GV_TAIL_BYTES - sliceLen;
+          tailBuf.copyWithin(0, tailLen - keep, tailLen);
+          tailBuf.set(slice, keep);
+          tailLen = GV_TAIL_BYTES;
+        }
+      }
     };
 
     return {
@@ -79,25 +201,13 @@ export function createStreamScanner(ctx, rt) {
         const remaining = maxScanBytes - totalBytes;
         const slice = u8.byteLength > remaining ? u8.subarray(0, remaining) : u8;
         totalBytes += slice.byteLength;
-        try {
-          inspectText(decoder.decode(slice, { stream: true }));
-        } catch {
-          decoder = null;
-        }
+        inspectBytes(slice);
         if (totalBytes >= maxScanBytes) {
-          gvTail = '';
-          decoder = null;
+          tailLen = 0;
         }
       },
       finish() {
-        if (decoder && totalBytes < maxScanBytes && !originsComplete()) {
-          try {
-            inspectText(decoder.decode());
-          } catch {
-            // Ignore malformed trailing UTF-8
-          }
-        }
-        gvTail = '';
+        tailLen = 0;
       },
     };
   }
@@ -105,13 +215,6 @@ export function createStreamScanner(ctx, rt) {
   function tapGetWatchClone(res) {
     if (!res || !isFn(res.clone) || !config.cdnPreconnect || !ctx.onPreconnectOrigin) return;
     const startWatchGen = rt.wGen;
-    if (
-      res.body &&
-      isFn(res.body.getReader) &&
-      typeof (win.TextDecoder || globalThis.TextDecoder) !== 'function'
-    ) {
-      return;
-    }
     let cloned;
     try {
       cloned = res.clone();
@@ -120,6 +223,10 @@ export function createStreamScanner(ctx, rt) {
     }
     if (cloned?.body && isFn(cloned.body.getReader)) {
       const reader = cloned.body.getReader();
+      if (typeof (win.TextDecoder || globalThis.TextDecoder) !== 'function') {
+        cancelReader(reader);
+        return;
+      }
       const scanner = createGetWatchScanner((origin) => {
         if (config.enabled && rt.wGen === startWatchGen) ctx.onPreconnectOrigin?.(origin);
       }, 131_072);
@@ -142,6 +249,17 @@ export function createStreamScanner(ctx, rt) {
           // Ignore clone read failures
         }
       })();
+      return;
+    }
+    if (isFn(cloned.arrayBuffer)) {
+      cloned
+        .arrayBuffer()
+        .then((buf) => {
+          if (!config.enabled || rt.wGen !== startWatchGen || !buf || !buf.byteLength) return;
+          const scanLen = buf.byteLength > MAX_GET_WATCH_SCAN_BYTES ? MAX_GET_WATCH_SCAN_BYTES : buf.byteLength;
+          emitGooglevideoOrigins(extractGooglevideoOriginsFromBytes(new Uint8Array(buf, 0, scanLen), 2));
+        })
+        .catch(() => {});
       return;
     }
     cloned

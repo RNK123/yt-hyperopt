@@ -135,7 +135,12 @@ export function bootHyperOpt(win = globalThis) {
   const timerHandle = installTimerScheduler(ctx);
   if (!isBlankSubFrame) installDomWriteDedup(ctx);
   const telemetryHandle = installTelemetrySilencer(ctx);
-  const reclaimerHandle = isBlankSubFrame ? null : installMemoryReclaimer(ctx);
+  let reclaimerHandle = null;
+  if (!isBlankSubFrame) {
+    onDomReady(() => {
+      reclaimerHandle = installMemoryReclaimer(ctx);
+    });
+  }
 
   let ytcfgHandle = null;
   let playerShieldHandle = null;
@@ -170,7 +175,20 @@ export function bootHyperOpt(win = globalThis) {
       watchTurbo: watchTurboHandle,
       playerShield: playerShieldHandle,
     });
-    mediaHandle = installMediaOptimizer(ctx);
+    const pathname = win.location?.pathname || '';
+    const isMediaRoute =
+      Boolean(extractCurrentVideoId(win.location?.href)) ||
+      pathname === '/watch' ||
+      pathname.startsWith('/shorts') ||
+      pathname.startsWith('/live') ||
+      pathname.startsWith('/embed');
+    if (domReadyFlushed || isMediaRoute) {
+      mediaHandle = installMediaOptimizer(ctx);
+    } else {
+      onDomReady(() => {
+        mediaHandle = installMediaOptimizer(ctx);
+      });
+    }
     const ensureSponsorBlock = () => {
       if (!sbHandle) sbHandle = installSponsorBlock(ctx);
       return sbHandle;

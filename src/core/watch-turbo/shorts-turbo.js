@@ -1,5 +1,6 @@
-import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { extractGooglevideoOrigins } from './extractors.js';
+import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
 import {
   buildYtiContext,
   canInspectOpaqueBody,
@@ -18,6 +19,20 @@ const SHORTS_CACHE_TTL_MS = 90_000;
 const SHORTS_MAX_TRACKED_IDS = 128;
 const SHORTS_SEQ_QUEUE_CAP = 12;
 const SHORTS_SEQ_PREFETCH_COUNT = 1;
+const SHORTS_BYTES_STREAMING_DATA = [34, 115, 116, 114, 101, 97, 109, 105, 110, 103, 68, 97, 116, 97, 34]; // "streamingData"
+const SHORTS_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
+const SHORTS_BYTES_LOGIN_REQUIRED = [34, 76, 79, 71, 73, 78, 95, 82, 69, 81, 85, 73, 82, 69, 68, 34]; // "LOGIN_REQUIRED"
+
+function makeShortsBytesRecord(res, bytes, ttlMs, extra = null) {
+  const rec = {
+    bytes,
+    status: res.status,
+    statusText: res.statusText || 'OK',
+    contentType: res.headers?.get?.('Content-Type') || 'application/json',
+    expiresAt: Date.now() + ttlMs,
+  };
+  return extra ? Object.assign(rec, extra) : rec;
+}
 
 export function createShortsTurbo(ctx, rt, com, boost) {
   const { win, doc, config, stats, natives } = ctx;
@@ -112,9 +127,18 @@ export function createShortsTurbo(ctx, rt, com, boost) {
             if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
             return null;
           }
+          if (isFn(res.arrayBuffer)) {
+            return res.arrayBuffer().then((buf) => {
+              if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return null;
+              const bytes = buf ? new Uint8Array(buf) : null;
+              const rec = handleBody(res, bytes, null);
+              if (rec) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
+              return rec;
+            });
+          }
           return res.text().then((bodyText) => {
             if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return null;
-            const rec = handleBody(res, bodyText);
+            const rec = handleBody(res, null, bodyText);
             if (rec) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
             return rec;
           });
@@ -161,16 +185,21 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           rt.shC,
           rt.shF,
           { promise: null, disablePlayerResponse, params: cleanParams, playerParams: effectivePlayerParams },
-          (res, bodyText) => {
-            const origins = extractGooglevideoOrigins(bodyText, 2);
+          (res, bytes, bodyText) => {
+            const origins = bytes
+              ? extractGooglevideoOriginsFromBytes(bytes, 2)
+              : extractGooglevideoOrigins(bodyText, 2);
             if (origins.length > 0) com.emitGv(origins);
             stats.getWatchPrefetched += 1;
-            return makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, {
+            const meta = {
               googlevideoOrigins: origins,
               disablePlayerResponse,
               params: cleanParams,
               playerParams: effectivePlayerParams,
-            });
+            };
+            return bytes
+              ? makeShortsBytesRecord(res, bytes, SHORTS_CACHE_TTL_MS, meta)
+              : makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, meta);
           }
         );
       }
@@ -212,16 +241,32 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           rt.shPC,
           rt.shPF,
           { promise: null, playerParams: effectivePlayerParams },
-          (res, bodyText) => {
-            if (!bodyText || !bodyText.includes('"streamingData"') || bodyText.includes('"UNPLAYABLE"') || bodyText.includes('"LOGIN_REQUIRED"')) {
+          (res, bytes, bodyText) => {
+            if (bytes) {
+              if (
+                bytes.byteLength === 0 ||
+                !bytesIncludesAscii(bytes, SHORTS_BYTES_STREAMING_DATA) ||
+                bytesIncludesAscii(bytes, SHORTS_BYTES_UNPLAYABLE) ||
+                bytesIncludesAscii(bytes, SHORTS_BYTES_LOGIN_REQUIRED)
+              ) {
+                return null;
+              }
+            } else if (
+              !bodyText ||
+              !bodyText.includes('"streamingData"') ||
+              bodyText.includes('"UNPLAYABLE"') ||
+              bodyText.includes('"LOGIN_REQUIRED"')
+            ) {
               return null;
             }
-            const origins = extractGooglevideoOrigins(bodyText, 2);
+            const origins = bytes
+              ? extractGooglevideoOriginsFromBytes(bytes, 2)
+              : extractGooglevideoOrigins(bodyText, 2);
             if (origins.length > 0) com.emitGv(origins);
-            return makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, {
-              googlevideoOrigins: origins,
-              playerParams: effectivePlayerParams,
-            });
+            const meta = { googlevideoOrigins: origins, playerParams: effectivePlayerParams };
+            return bytes
+              ? makeShortsBytesRecord(res, bytes, SHORTS_CACHE_TTL_MS, meta)
+              : makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, meta);
           }
         );
       }
@@ -257,7 +302,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     stats.getWatchHits += 1;
     boost.boost(2500);
     emitRecordOrigins(com, rec);
-    return makeJsonResponse(win, rec);
+    return rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec);
   }
 
   function lookupShortsCacheOrInFlight(
