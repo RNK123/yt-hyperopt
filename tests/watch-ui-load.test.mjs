@@ -700,15 +700,15 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
     return a;
   };
 
-  // 1. Hover canceled before 16ms dwell -> 0 requests
+  // 1. Hover canceled before 52ms dwell -> 0 requests
   const aQuick = makeCardAnchor('quickVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aQuick });
-  await new Promise((r) => setTimeout(r, 4));
+  await new Promise((r) => setTimeout(r, 15));
   emitDoc('pointerout', { relatedTarget: null });
-  await new Promise((r) => setTimeout(r, 40));
+  await new Promise((r) => setTimeout(r, 70));
   assert.equal(netCalls.length, 0);
 
-  // 2. Stabilized hover >= 16ms -> warms BOTH /next (auto) and /player (high) into gwC
+  // 2. Stabilized hover >= 52ms -> warms BOTH /next (auto) and /player (high) into gwC
   const aHover = makeCardAnchor('hoverVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aHover });
   await new Promise((r) => setTimeout(r, 90));

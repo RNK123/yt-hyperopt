@@ -285,7 +285,15 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
 
     // On media routes, stage SponsorBlock once video data actually loads/plays so cold-watch boot stays lean;
     // heavy Phase B modules (reclaimer, heap guard, telemetry, menu heights, dom recovery) are 100% event-driven.
-    if (isMediaRoute && ctx.config?.enabled && ctx.config?.sponsorBlock && doc && isFn(doc.addEventListener)) {
+    // In eager mode (Node ESM bootHyperOpt), preserve immediate DOM-idle SponsorBlock & complete-at-boot Phase B.
+    if (eager) {
+      if (isMediaRoute) {
+        scheduleAfterDomIdle(() => ensureSponsorBlock(), 1500);
+      }
+      if (boot.wasCompleteAtBoot) {
+        scheduleIdleTask(ensurePhaseB, 1500);
+      }
+    } else if (isMediaRoute && ctx.config?.enabled && ctx.config?.sponsorBlock && doc && isFn(doc.addEventListener)) {
       let sbArmed = false;
       const onMediaReady = (ev) => {
         if (sbArmed) return;
