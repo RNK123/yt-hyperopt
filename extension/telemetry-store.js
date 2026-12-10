@@ -4,10 +4,13 @@
   const TELEMETRY_STORAGE_KEY = 'ytHyperOptTelemetry';
   const SCHEMA_VERSION = 1;
   const MAX_TIMING_SAMPLES = 200;
+  const MAX_VERSION_TIMING_SAMPLES = 100;
+  const MAX_VERSIONS = 5;
   const MAX_DAILY_DAYS = 14;
   const MAX_RECENT_EVENTS = 40;
   const TIMING_BUCKETS = [
     'coldLoadFcpMs',
+    'coldLoadLcpMs',
     'coldLoadToFinishMs',
     'coldLoadToPlayingMs',
     'spaNavToFinishMs',
@@ -15,13 +18,43 @@
     'spaNavToShortsPlayingMs',
     'fullscreenEnterMs',
     'fullscreenExitMs',
+    'seekMs',
+    'rebufferMs',
+    'interactionMs',
   ];
   const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
-  const DAILY_FIELDS = ['sessions', 'spaNavs', 'boostHits', 'sponsorsSkipped', 'recoveries', 'longTasks'];
+  const DAILY_FIELDS = [
+    'sessions',
+    'spaNavs',
+    'boostHits',
+    'sponsorsSkipped',
+    'recoveries',
+    'longTasks',
+    'slowInteractions',
+    'rebuffers',
+    'coldPlaySum',
+    'coldPlayN',
+    'spaFinSum',
+    'spaFinN',
+    'fsEnterSum',
+    'fsEnterN',
+    'interSum',
+    'interN',
+  ];
+  const DAILY_TIMING_ACC = [
+    ['coldLoadToPlayingMs', 'coldPlaySum', 'coldPlayN'],
+    ['spaNavToFinishMs', 'spaFinSum', 'spaFinN'],
+    ['fullscreenEnterMs', 'fsEnterSum', 'fsEnterN'],
+    ['interactionMs', 'interSum', 'interN'],
+  ];
   const ALLOWED_TOTAL_KEYS = new Set([
     'sessions',
     'flushes',
     'longTasks',
+    'slowInteractions',
+    'rebuffers',
+    'totalVideoFrames',
+    'droppedVideoFrames',
     'ytcfgFlagsPatched',
     'backgroundTimersThrottled',
     'dampenedResizeLoops',
@@ -87,27 +120,56 @@
     return d.toISOString().slice(0, 10);
   }
 
-  const RESOURCE_KEYS = ['peakJsHeapMB', 'lastJsHeapMB', 'peakDomNodes', 'lastDomNodes', 'maxLongTaskMs'];
+  const RESOURCE_KEYS = ['peakJsHeapMB', 'lastJsHeapMB', 'peakDomNodes', 'lastDomNodes', 'maxLongTaskMs', 'maxInteractionMs'];
   const HIT_RATE_SPECS = [
     ['getWatchPct', 'getWatchHits', 'getWatchPrefetched'],
     ['watchNextPct', 'watchNextHits', 'watchNextPrefetched'],
     ['browsePct', 'browseHits', 'browsePrefetched'],
   ];
 
-  function createEmptyState(ext) {
-    const now = Date.now();
+  function createEmptyTimings() {
     const timings = {};
     for (const bucket of TIMING_BUCKETS) timings[bucket] = [];
+    return timings;
+  }
+
+  function createEmptyVersionEntry(ts) {
+    return {
+      firstSeen: ts,
+      lastSeen: ts,
+      sessions: 0,
+      spaNavs: 0,
+      slowInteractions: 0,
+      rebuffers: 0,
+      totalVideoFrames: 0,
+      droppedVideoFrames: 0,
+      timings: createEmptyTimings(),
+    };
+  }
+
+  function pruneVersionMap(byVersion) {
+    const entries = Object.entries(byVersion);
+    if (entries.length <= MAX_VERSIONS) return;
+    entries.sort((a, b) => (a[1]?.lastSeen || 0) - (b[1]?.lastSeen || 0));
+    while (entries.length > MAX_VERSIONS) {
+      const [oldest] = entries.shift();
+      delete byVersion[oldest];
+    }
+  }
+
+  function createEmptyState(ext) {
+    const now = Date.now();
     return {
       schemaVersion: SCHEMA_VERSION,
       extensionVersion: getExtensionVersion(ext),
       browser: detectBrowser(ext),
       createdAt: now,
       updatedAt: now,
-      totals: { sessions: 0, flushes: 0, longTasks: 0 },
-      timings,
-      resources: { peakJsHeapMB: null, lastJsHeapMB: null, peakDomNodes: 0, lastDomNodes: 0, maxLongTaskMs: 0 },
+      totals: { sessions: 0, flushes: 0, longTasks: 0, slowInteractions: 0, rebuffers: 0, totalVideoFrames: 0, droppedVideoFrames: 0 },
+      timings: createEmptyTimings(),
+      resources: { peakJsHeapMB: null, lastJsHeapMB: null, peakDomNodes: 0, lastDomNodes: 0, maxLongTaskMs: 0, maxInteractionMs: 0 },
       daily: {},
+      byVersion: {},
       recentEvents: [],
     };
   }
@@ -154,6 +216,28 @@
       }
       base.daily = cleanDaily;
       pruneDailyMap(base.daily);
+    }
+
+    if (raw.byVersion && typeof raw.byVersion === 'object') {
+      const cleanVersions = {};
+      for (const [verKey, entry] of Object.entries(raw.byVersion)) {
+        if (!verKey || verKey.length > 32 || !entry || typeof entry !== 'object') continue;
+        const clean = createEmptyVersionEntry(Number.isFinite(entry.firstSeen) ? entry.firstSeen : base.createdAt);
+        clean.lastSeen = Number.isFinite(entry.lastSeen) ? entry.lastSeen : clean.firstSeen;
+        for (const f of ['sessions', 'spaNavs', 'slowInteractions', 'rebuffers', 'totalVideoFrames', 'droppedVideoFrames']) {
+          const val = Number(entry[f]);
+          clean[f] = Number.isFinite(val) && val >= 0 ? Math.round(val) : 0;
+        }
+        if (entry.timings && typeof entry.timings === 'object') {
+          for (const bucket of TIMING_BUCKETS) {
+            const arr = entry.timings[bucket];
+            if (Array.isArray(arr)) clean.timings[bucket] = arr.filter(isNonNegNum).slice(-MAX_VERSION_TIMING_SAMPLES);
+          }
+        }
+        cleanVersions[verKey] = clean;
+      }
+      base.byVersion = cleanVersions;
+      pruneVersionMap(base.byVersion);
     }
 
     if (Array.isArray(raw.recentEvents)) {
@@ -214,6 +298,33 @@
     }
     prefetchHitRates.overallPct = computeHitRate(totalHits, totalPrefetched);
 
+    const totalFrames = t.totalVideoFrames || 0;
+    const droppedFrames = t.droppedVideoFrames || 0;
+    const videoQuality = {
+      totalFrames,
+      droppedFrames,
+      droppedPct: totalFrames > 0 ? +((droppedFrames / totalFrames) * 100).toFixed(2) : null,
+    };
+
+    const byVersionSummary = {};
+    for (const [verKey, entry] of Object.entries(state.byVersion || {})) {
+      const verTimings = {};
+      for (const bucket of TIMING_BUCKETS) {
+        const p = computePercentiles(entry.timings?.[bucket]);
+        if (p) verTimings[bucket] = p;
+      }
+      byVersionSummary[verKey] = {
+        firstSeen: entry.firstSeen,
+        lastSeen: entry.lastSeen,
+        sessions: entry.sessions || 0,
+        spaNavs: entry.spaNavs || 0,
+        slowInteractions: entry.slowInteractions || 0,
+        rebuffers: entry.rebuffers || 0,
+        droppedPct: entry.totalVideoFrames > 0 ? +((entry.droppedVideoFrames / entry.totalVideoFrames) * 100).toFixed(2) : null,
+        timings: verTimings,
+      };
+    }
+
     return {
       schemaVersion: state.schemaVersion,
       generatedAt: new Date().toISOString(),
@@ -226,9 +337,11 @@
       flushes: t.flushes || 0,
       timings: timingSummary,
       prefetchHitRates,
+      videoQuality,
       resources: { ...state.resources },
       totals: { ...t },
       daily: { ...state.daily },
+      byVersion: byVersionSummary,
       recentEvents: [...(state.recentEvents || [])],
     };
   }
@@ -254,6 +367,12 @@
     const day = state.daily[dayKey];
     if (batch.newSession) day.sessions += 1;
 
+    if (!state.byVersion || typeof state.byVersion !== 'object') state.byVersion = {};
+    if (!state.byVersion[ver]) state.byVersion[ver] = createEmptyVersionEntry(ts);
+    const verEntry = state.byVersion[ver];
+    verEntry.lastSeen = ts;
+    if (batch.newSession) verEntry.sessions += 1;
+
     if (batch.deltas && typeof batch.deltas === 'object') {
       const posInt = (k) => Math.max(0, Math.round(Number(batch.deltas[k]) || 0));
       for (const [key, rawVal] of Object.entries(batch.deltas)) {
@@ -264,7 +383,9 @@
         const prev = Object.hasOwn(state.totals, key) ? state.totals[key] : 0;
         state.totals[key] = prev + rounded;
       }
-      day.spaNavs += posInt('spaNavCount');
+      const spaDelta = posInt('spaNavCount');
+      day.spaNavs += spaDelta;
+      verEntry.spaNavs += spaDelta;
       day.boostHits += posInt('getWatchHits') + posInt('browseHits');
       day.sponsorsSkipped += posInt('sponsorsSkipped');
       day.recoveries += posInt('playerShieldRecoveries');
@@ -275,11 +396,28 @@
         const incoming = batch.timings[bucket];
         if (!Array.isArray(incoming) || incoming.length === 0) continue;
         const target = state.timings[bucket];
+        const verTarget = verEntry.timings[bucket];
         for (let i = 0; i < incoming.length; i += 1) {
           const v = Number(incoming[i]);
-          if (Number.isFinite(v) && v >= 0) target.push(Math.round(v));
+          if (Number.isFinite(v) && v >= 0) {
+            const rounded = Math.round(v);
+            target.push(rounded);
+            verTarget.push(rounded);
+          }
         }
         capArray(target, MAX_TIMING_SAMPLES);
+        capArray(verTarget, MAX_VERSION_TIMING_SAMPLES);
+      }
+      for (const [bucket, sumKey, nKey] of DAILY_TIMING_ACC) {
+        const incoming = batch.timings[bucket];
+        if (!Array.isArray(incoming) || incoming.length === 0) continue;
+        for (let i = 0; i < incoming.length; i += 1) {
+          const v = Number(incoming[i]);
+          if (Number.isFinite(v) && v >= 0) {
+            day[sumKey] = (day[sumKey] || 0) + Math.round(v);
+            day[nKey] = (day[nKey] || 0) + 1;
+          }
+        }
       }
     }
 
@@ -303,6 +441,31 @@
       if (isPosNum(r.maxLongTaskMs) && r.maxLongTaskMs > state.resources.maxLongTaskMs) {
         state.resources.maxLongTaskMs = Math.round(r.maxLongTaskMs);
       }
+      if (isPosNum(r.slowInteractions)) {
+        const si = Math.round(r.slowInteractions);
+        state.totals.slowInteractions = (state.totals.slowInteractions || 0) + si;
+        day.slowInteractions = (day.slowInteractions || 0) + si;
+        verEntry.slowInteractions += si;
+      }
+      if (isPosNum(r.maxInteractionMs) && r.maxInteractionMs > state.resources.maxInteractionMs) {
+        state.resources.maxInteractionMs = Math.round(r.maxInteractionMs);
+      }
+      if (isPosNum(r.rebuffers)) {
+        const rb = Math.round(r.rebuffers);
+        state.totals.rebuffers = (state.totals.rebuffers || 0) + rb;
+        day.rebuffers = (day.rebuffers || 0) + rb;
+        verEntry.rebuffers += rb;
+      }
+      if (isPosNum(r.totalVideoFrames)) {
+        const tf = Math.round(r.totalVideoFrames);
+        state.totals.totalVideoFrames = (state.totals.totalVideoFrames || 0) + tf;
+        verEntry.totalVideoFrames += tf;
+      }
+      if (isPosNum(r.droppedVideoFrames)) {
+        const df = Math.round(r.droppedVideoFrames);
+        state.totals.droppedVideoFrames = (state.totals.droppedVideoFrames || 0) + df;
+        verEntry.droppedVideoFrames += df;
+      }
     }
 
     if (Array.isArray(batch.events) && batch.events.length > 0) {
@@ -321,6 +484,7 @@
     }
 
     pruneDailyMap(state.daily);
+    pruneVersionMap(state.byVersion);
     return true;
   }
 

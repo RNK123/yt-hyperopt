@@ -8,6 +8,12 @@ const TELEMETRY_MAX_NAV_MS = 30_000;
 const TELEMETRY_MAX_COLD_LOAD_MS = 60_000;
 const TELEMETRY_MAX_FS_MS = 5_000;
 const TELEMETRY_FS_INTENT_WINDOW_MS = 1_500;
+const TELEMETRY_MAX_SEEK_MS = 15_000;
+const TELEMETRY_MAX_REBUFFER_MS = 30_000;
+const TELEMETRY_MIN_REBUFFER_MS = 150;
+const TELEMETRY_MAX_INTERACTION_MS = 10_000;
+const TELEMETRY_EVENT_TIMING_THRESHOLD_MS = 40;
+const TELEMETRY_SLOW_INTERACTION_MS = 100;
 const NON_DELTA_STAT_KEYS = new Set(['startedAt', 'bucketedIntervalsActive', 'currentlyOffloadedImages', 'fbEnabled', 'fbBrightnessPct']);
 
 function telemetryClassifyPath(pathname) {
@@ -35,6 +41,8 @@ export function installTelemetryCollector(ctx) {
   let sessionSent = false;
   let coldLoadCaptured = false;
   let coldLoadFcpCaptured = false;
+  let coldLoadLcpFinalized = false;
+  let lastLcpMs = null;
   let coldLoadFinishCaptured = false;
   let coldLoadInvalidated = Boolean(doc.hidden);
   let activeNavStartMs = null;
@@ -43,6 +51,16 @@ export function installTelemetryCollector(ctx) {
   let activeNavPlayRecorded = false;
   let pendingLongTasks = 0;
   let pendingMaxLongTaskMs = 0;
+  let pendingSlowInteractions = 0;
+  let pendingMaxInteractionMs = 0;
+  let lastInteractionId = 0;
+  let lastInteractionDur = 0;
+  let lastInteractionCountedSlow = false;
+  let pendingRebuffers = 0;
+  let pendingTotalFrames = 0;
+  let pendingDroppedFrames = 0;
+  let lastTrackedVideo = null;
+  const videoStates = new WeakMap();
   let pendingIdleFlushId = null;
   let domSampleIdleId = null;
   let lastDomNodes = null;
@@ -50,12 +68,15 @@ export function installTelemetryCollector(ctx) {
   let flushTimerId = null;
   let longTaskObserver = null;
   let paintObserver = null;
+  let lcpObserver = null;
+  let eventTimingObserver = null;
   let lastFsIntentAt = null;
   let fsRafId = null;
   let destroyed = false;
 
   const pendingTimings = {
     coldLoadFcpMs: [],
+    coldLoadLcpMs: [],
     coldLoadToFinishMs: [],
     coldLoadToPlayingMs: [],
     spaNavToFinishMs: [],
@@ -63,18 +84,29 @@ export function installTelemetryCollector(ctx) {
     spaNavToShortsPlayingMs: [],
     fullscreenEnterMs: [],
     fullscreenExitMs: [],
+    seekMs: [],
+    rebufferMs: [],
+    interactionMs: [],
   };
 
   const sessionSummary = {
     coldLoadFcpMs: null,
+    coldLoadLcpMs: null,
     coldLoadToFinishMs: null,
     coldLoadToPlayingMs: null,
     lastSpaNavFinishMs: null,
     lastSpaNavPlayingMs: null,
     lastFullscreenEnterMs: null,
     lastFullscreenExitMs: null,
+    lastSeekMs: null,
+    lastRebufferMs: null,
     longTasks: 0,
     maxLongTaskMs: 0,
+    slowInteractions: 0,
+    maxInteractionMs: 0,
+    rebuffers: 0,
+    totalVideoFrames: 0,
+    droppedVideoFrames: 0,
     flushesSent: 0,
   };
 
@@ -108,7 +140,81 @@ export function installTelemetryCollector(ctx) {
     }
   }
 
+  function finalizeColdLcp() {
+    if (coldLoadLcpFinalized) return;
+    coldLoadLcpFinalized = true;
+    if (lcpObserver) {
+      try { lcpObserver.disconnect(); } catch {}
+      lcpObserver = null;
+    }
+    if (!coldLoadInvalidated && lastLcpMs !== null) {
+      tcRecordTiming(pendingTimings.coldLoadLcpMs, 'coldLoadLcpMs', lastLcpMs, TELEMETRY_MAX_COLD_LOAD_MS);
+    }
+  }
+
+  function getVideoState(video) {
+    let st = videoStates.get(video);
+    if (!st) {
+      st = {
+        seekStartMs: null,
+        rebufferStartMs: null,
+        seeking: false,
+        hasPlayed: false,
+        lastTotalFrames: 0,
+        lastDroppedFrames: 0,
+      };
+      videoStates.set(video, st);
+    }
+    return st;
+  }
+
+  function isMainVideoTarget(target) {
+    if (!target || target.tagName !== 'VIDEO') return false;
+    if (isFn(target.closest)) {
+      if (target.closest('#inline-preview-player')) return false;
+      const kind = telemetryClassifyPath(win.location?.pathname || '');
+      if (kind === 'shorts' && target.closest('#movie_player')) return false;
+      if (kind === 'watch' && target.closest('#shorts-player')) return false;
+    }
+    return true;
+  }
+
+  function sampleVideoQuality(video) {
+    if (!video || !isFn(video.getVideoPlaybackQuality)) return;
+    try {
+      const q = video.getVideoPlaybackQuality();
+      const total = Number(q?.totalVideoFrames);
+      const dropped = Number(q?.droppedVideoFrames);
+      if (!Number.isFinite(total) || total < 0 || !Number.isFinite(dropped) || dropped < 0) return;
+      const st = getVideoState(video);
+      if (total < st.lastTotalFrames || dropped < st.lastDroppedFrames) {
+        st.lastTotalFrames = 0;
+        st.lastDroppedFrames = 0;
+      }
+      const dTotal = Math.round(total - st.lastTotalFrames);
+      const dDropped = Math.round(dropped - st.lastDroppedFrames);
+      st.lastTotalFrames = total;
+      st.lastDroppedFrames = dropped;
+      if (dTotal > 0) {
+        pendingTotalFrames += dTotal;
+        sessionSummary.totalVideoFrames += dTotal;
+      }
+      if (dDropped > 0) {
+        pendingDroppedFrames += dDropped;
+        sessionSummary.droppedVideoFrames += dDropped;
+      }
+    } catch {}
+  }
+
   function onNavigateStart() {
+    finalizeColdLcp();
+    sampleVideoQuality(lastTrackedVideo);
+    if (lastTrackedVideo) {
+      const st = getVideoState(lastTrackedVideo);
+      st.seekStartMs = null;
+      st.rebufferStartMs = null;
+      st.seeking = false;
+    }
     activeNavStartMs = monoNow(win);
     activeNavInvalidated = Boolean(doc.hidden);
     activeNavFinishRecorded = false;
@@ -131,14 +237,22 @@ export function installTelemetryCollector(ctx) {
 
   function onMediaPlaying(ev) {
     const target = ev?.target;
-    if (!target || target.tagName !== 'VIDEO') return;
-    if (isFn(target.closest) && target.closest('#inline-preview-player')) return;
+    if (!isMainVideoTarget(target)) return;
     const nowMs = monoNow(win);
-    const kind = telemetryClassifyPath(win.location?.pathname || '');
-    if (isFn(target.closest)) {
-      if (kind === 'shorts' && target.closest('#movie_player')) return;
-      if (kind === 'watch' && target.closest('#shorts-player')) return;
+    lastTrackedVideo = target;
+    const st = getVideoState(target);
+    st.hasPlayed = true;
+    st.seeking = false;
+    if (st.rebufferStartMs !== null) {
+      const rebufDur = nowMs - st.rebufferStartMs;
+      st.rebufferStartMs = null;
+      if (!doc.hidden && rebufDur >= TELEMETRY_MIN_REBUFFER_MS && rebufDur <= TELEMETRY_MAX_REBUFFER_MS) {
+        tcRecordTiming(pendingTimings.rebufferMs, 'lastRebufferMs', rebufDur, TELEMETRY_MAX_REBUFFER_MS);
+        pendingRebuffers += 1;
+        sessionSummary.rebuffers += 1;
+      }
     }
+    const kind = telemetryClassifyPath(win.location?.pathname || '');
 
     if (activeNavStartMs !== null && !activeNavPlayRecorded) {
       if (activeNavInvalidated) {
@@ -158,6 +272,48 @@ export function installTelemetryCollector(ctx) {
     }
   }
 
+  function onMediaSeeking(ev) {
+    const target = ev?.target;
+    if (!isMainVideoTarget(target)) return;
+    lastTrackedVideo = target;
+    const st = getVideoState(target);
+    st.seeking = true;
+    st.rebufferStartMs = null;
+    st.seekStartMs = doc.hidden ? null : monoNow(win);
+  }
+
+  function onMediaSeeked(ev) {
+    const target = ev?.target;
+    if (!isMainVideoTarget(target)) return;
+    const st = getVideoState(target);
+    const startMs = st.seekStartMs;
+    st.seekStartMs = null;
+    st.seeking = false;
+    if (startMs !== null && !doc.hidden) {
+      tcRecordTiming(pendingTimings.seekMs, 'lastSeekMs', monoNow(win) - startMs, TELEMETRY_MAX_SEEK_MS);
+    }
+  }
+
+  function onMediaWaiting(ev) {
+    const target = ev?.target;
+    if (!isMainVideoTarget(target)) return;
+    const st = getVideoState(target);
+    if (!st.hasPlayed || st.seeking || target.paused || target.ended || doc.hidden) return;
+    if (st.rebufferStartMs === null) {
+      st.rebufferStartMs = monoNow(win);
+    }
+  }
+
+  function onMediaPauseOrEnded(ev) {
+    const target = ev?.target;
+    if (!isMainVideoTarget(target)) return;
+    const st = getVideoState(target);
+    st.rebufferStartMs = null;
+    st.seekStartMs = null;
+    st.seeking = false;
+    sampleVideoQuality(target);
+  }
+
   function cancelPendingFsRaf() {
     if (fsRafId === null) return;
     const cancelRaf = isFn(natives?.cancelAnimationFrame)
@@ -173,6 +329,7 @@ export function installTelemetryCollector(ctx) {
 
   function onFsPointerIntent(ev) {
     if (!ev?.isTrusted) return;
+    finalizeColdLcp();
     const target = ev.target;
     if (!target || !isFn(target.closest) || !target.closest('#movie_player')) return;
     lastFsIntentAt = monoNow(win);
@@ -180,6 +337,7 @@ export function installTelemetryCollector(ctx) {
 
   function onFsKeyIntent(ev) {
     if (!ev?.isTrusted) return;
+    finalizeColdLcp();
     const key = ev.key;
     if (key === 'f' || key === 'F' || key === 'Escape') {
       lastFsIntentAt = monoNow(win);
@@ -219,6 +377,10 @@ export function installTelemetryCollector(ctx) {
   }
 
   function buildAndDrainBatch() {
+    if (lastLcpMs !== null && !coldLoadLcpFinalized) {
+      finalizeColdLcp();
+    }
+    sampleVideoQuality(lastTrackedVideo);
     const deltas = Object.create(null);
     let hasData = !sessionSent;
 
@@ -261,7 +423,7 @@ export function installTelemetryCollector(ctx) {
       hasData = true;
     }
 
-    if (pendingLongTasks > 0) {
+    if (pendingLongTasks > 0 || pendingSlowInteractions > 0 || pendingRebuffers > 0 || pendingTotalFrames > 0 || pendingDroppedFrames > 0) {
       hasData = true;
     }
 
@@ -304,6 +466,11 @@ export function installTelemetryCollector(ctx) {
         domNodes,
         longTasks: pendingLongTasks,
         maxLongTaskMs: Math.round(pendingMaxLongTaskMs),
+        slowInteractions: pendingSlowInteractions,
+        maxInteractionMs: Math.round(pendingMaxInteractionMs),
+        rebuffers: pendingRebuffers,
+        totalVideoFrames: pendingTotalFrames,
+        droppedVideoFrames: pendingDroppedFrames,
       },
       events,
     };
@@ -311,6 +478,11 @@ export function installTelemetryCollector(ctx) {
     sessionSent = true;
     pendingLongTasks = 0;
     pendingMaxLongTaskMs = 0;
+    pendingSlowInteractions = 0;
+    pendingMaxInteractionMs = 0;
+    pendingRebuffers = 0;
+    pendingTotalFrames = 0;
+    pendingDroppedFrames = 0;
     return batch;
   }
 
@@ -376,6 +548,7 @@ export function installTelemetryCollector(ctx) {
 
   function onVisibilityChange() {
     if (doc.hidden) {
+      finalizeColdLcp();
       coldLoadInvalidated = true;
       activeNavInvalidated = true;
       stopFlushTimer();
@@ -386,6 +559,7 @@ export function installTelemetryCollector(ctx) {
   }
 
   function onPageHide() {
+    finalizeColdLcp();
     flushNow();
   }
 
@@ -411,6 +585,11 @@ export function installTelemetryCollector(ctx) {
     [win, 'error', onRuntimeError, { passive: true }],
     [win, 'unhandledrejection', onUnhandledRejection, { passive: true }],
     [doc, 'playing', onMediaPlaying, { capture: true, passive: true }],
+    [doc, 'seeking', onMediaSeeking, { capture: true, passive: true }],
+    [doc, 'seeked', onMediaSeeked, { capture: true, passive: true }],
+    [doc, 'waiting', onMediaWaiting, { capture: true, passive: true }],
+    [doc, 'pause', onMediaPauseOrEnded, { capture: true, passive: true }],
+    [doc, 'ended', onMediaPauseOrEnded, { capture: true, passive: true }],
     [doc, 'click', onFsPointerIntent, { capture: true, passive: true }],
     [doc, 'keydown', onFsKeyIntent, { capture: true, passive: true }],
     [doc, 'fullscreenchange', onFullscreenChange, { passive: true }],
@@ -466,6 +645,58 @@ export function installTelemetryCollector(ctx) {
     }
   });
 
+  lcpObserver = attachPerfObserver('largest-contentful-paint', { type: 'largest-contentful-paint', buffered: true }, (entries, obs) => {
+    if (coldLoadLcpFinalized || coldLoadInvalidated) {
+      try { obs.disconnect(); } catch {}
+      lcpObserver = null;
+      return;
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const t = entries[i]?.startTime;
+      if (Number.isFinite(t) && t >= 0 && t <= TELEMETRY_MAX_COLD_LOAD_MS) {
+        lastLcpMs = t;
+      }
+    }
+  });
+
+  eventTimingObserver = attachPerfObserver(
+    'event',
+    { type: 'event', durationThreshold: TELEMETRY_EVENT_TIMING_THRESHOLD_MS, buffered: true },
+    (entries) => {
+      for (let i = 0; i < entries.length; i += 1) {
+        const e = entries[i];
+        const iid = Number(e?.interactionId) || 0;
+        if (iid <= 0) continue;
+        const dur = Number(e?.duration);
+        if (!Number.isFinite(dur) || dur < TELEMETRY_EVENT_TIMING_THRESHOLD_MS || dur > TELEMETRY_MAX_INTERACTION_MS) continue;
+        const rounded = Math.round(dur);
+        if (iid === lastInteractionId) {
+          if (rounded > lastInteractionDur) {
+            lastInteractionDur = rounded;
+            const arr = pendingTimings.interactionMs;
+            if (arr.length > 0) arr[arr.length - 1] = rounded;
+            if (!lastInteractionCountedSlow && rounded >= TELEMETRY_SLOW_INTERACTION_MS) {
+              lastInteractionCountedSlow = true;
+              pendingSlowInteractions += 1;
+              sessionSummary.slowInteractions += 1;
+            }
+          }
+        } else {
+          lastInteractionId = iid;
+          lastInteractionDur = rounded;
+          lastInteractionCountedSlow = rounded >= TELEMETRY_SLOW_INTERACTION_MS;
+          telemetryPushBounded(pendingTimings.interactionMs, rounded, TELEMETRY_MAX_PENDING_SAMPLES);
+          if (lastInteractionCountedSlow) {
+            pendingSlowInteractions += 1;
+            sessionSummary.slowInteractions += 1;
+          }
+        }
+        if (rounded > pendingMaxInteractionMs) pendingMaxInteractionMs = rounded;
+        if (rounded > sessionSummary.maxInteractionMs) sessionSummary.maxInteractionMs = rounded;
+      }
+    }
+  );
+
   startFlushTimer();
 
   function destroy() {
@@ -479,11 +710,14 @@ export function installTelemetryCollector(ctx) {
     }
     pendingIdleFlushId = null;
     domSampleIdleId = null;
-    for (const obs of [longTaskObserver, paintObserver]) {
+    for (const obs of [longTaskObserver, paintObserver, lcpObserver, eventTimingObserver]) {
       try { obs?.disconnect(); } catch {}
     }
     longTaskObserver = null;
     paintObserver = null;
+    lcpObserver = null;
+    eventTimingObserver = null;
+    lastTrackedVideo = null;
     for (const [target, ev, fn, opts] of listeners) {
       try { target.removeEventListener?.(ev, fn, opts?.capture ? { capture: true } : undefined); } catch {}
     }

@@ -439,3 +439,196 @@ test('installTelemetryCollector records real-world fullscreen enter/exit paint l
   assert.equal(docListeners.get('click')?.size || 0, 0);
   assert.equal(docListeners.get('keydown')?.size || 0, 0);
 });
+
+test('telemetry-collector + store capture LCP, INP event timing, seek, rebuffer, video frame drops, and per-version/daily summaries', async () => {
+  let perfNow = 200;
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const dispatched = [];
+  const observers = new Map();
+
+  class FakePerfObserver {
+    static supportedEntryTypes = ['longtask', 'paint', 'largest-contentful-paint', 'event'];
+    constructor(cb) {
+      this.cb = cb;
+      this.disconnected = false;
+    }
+    observe(opts) {
+      const key = opts.type || opts.entryTypes?.[0];
+      observers.set(key, this);
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+    emit(entries) {
+      if (!this.disconnected) this.cb({ getEntries: () => entries });
+    }
+  }
+
+  const doc = {
+    hidden: false,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    getElementsByTagName: () => ({ length: 1500 }),
+  };
+
+  const win = {
+    document: doc,
+    location: { pathname: '/watch' },
+    performance: { now: () => perfNow },
+    PerformanceObserver: FakePerfObserver,
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+    },
+  };
+  win.top = win;
+
+  const emitDoc = (type, ev = {}) => {
+    for (const fn of docListeners.get(type) || []) fn(ev);
+  };
+  const emitWin = (type, ev = {}) => {
+    for (const fn of winListeners.get(type) || []) fn(ev);
+  };
+
+  let totalFrames = 0;
+  let droppedFrames = 0;
+  const mainVideo = {
+    tagName: 'VIDEO',
+    paused: false,
+    ended: false,
+    closest: (sel) => (sel === '#movie_player' ? {} : null),
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: totalFrames, droppedVideoFrames: droppedFrames }),
+  };
+  const previewVideo = {
+    tagName: 'VIDEO',
+    paused: false,
+    ended: false,
+    closest: (sel) => (sel === '#inline-preview-player' ? {} : null),
+  };
+
+  const collector = installTelemetryCollector({
+    win,
+    doc,
+    stats: createStats(),
+    natives: {},
+  });
+
+  // 1) LCP emits two candidates, then finalizes on first trusted keydown
+  observers.get('largest-contentful-paint').emit([{ startTime: 620 }, { startTime: 890 }]);
+  emitDoc('keydown', { isTrusted: true, key: 'k' });
+  assert.equal(observers.get('largest-contentful-paint').disconnected, true);
+
+  // 2) Event Timing (INP): hover (interactionId=0) ignored; duplicate interactionId=7 upgrades 64 -> 144ms once
+  observers.get('event').emit([
+    { interactionId: 0, duration: 120 },
+    { interactionId: 7, duration: 64 },
+    { interactionId: 7, duration: 144 },
+    { interactionId: 8, duration: 52 },
+  ]);
+
+  // 3) Playback starts, preview seek ignored, main video seek measured, waiting during seek ignored, real rebuffer measured
+  perfNow = 1000;
+  emitDoc('playing', { target: mainVideo });
+
+  emitDoc('seeking', { target: previewVideo });
+  perfNow = 1200;
+  emitDoc('seeked', { target: previewVideo });
+
+  perfNow = 2000;
+  emitDoc('seeking', { target: mainVideo });
+  perfNow = 2050;
+  emitDoc('waiting', { target: mainVideo }); // must NOT count as rebuffer while seeking
+  perfNow = 2180;
+  emitDoc('seeked', { target: mainVideo });
+
+  // Sub-150ms waiting jitter must be ignored
+  perfNow = 3000;
+  emitDoc('waiting', { target: mainVideo });
+  perfNow = 3080;
+  emitDoc('playing', { target: mainVideo });
+
+  // Real 420ms mid-playback rebuffer must be recorded
+  perfNow = 4000;
+  emitDoc('waiting', { target: mainVideo });
+  perfNow = 4420;
+  emitDoc('playing', { target: mainVideo });
+
+  // 4) Video playback quality delta + MediaSource counter reset across SPA nav
+  totalFrames = 1000;
+  droppedFrames = 5;
+  emitWin('yt-navigate-start');
+  // Next video resets counters to smaller values; new delta should still be captured cleanly
+  totalFrames = 500;
+  droppedFrames = 2;
+
+  collector.flush();
+  assert.equal(dispatched.length, 1);
+  const batch = JSON.parse(dispatched[0].detail);
+
+  assert.deepEqual(batch.timings.coldLoadLcpMs, [890]);
+  assert.deepEqual(batch.timings.interactionMs, [144, 52]);
+  assert.deepEqual(batch.timings.seekMs, [180]);
+  assert.deepEqual(batch.timings.rebufferMs, [420]);
+  assert.equal(batch.resources.slowInteractions, 1);
+  assert.equal(batch.resources.maxInteractionMs, 144);
+  assert.equal(batch.resources.rebuffers, 1);
+  assert.equal(batch.resources.totalVideoFrames, 1500);
+  assert.equal(batch.resources.droppedVideoFrames, 7);
+
+  // Verify telemetry-store aggregates videoQuality, daily averages, and byVersion split
+  const storeCode = fs.readFileSync(path.join(ROOT, 'extension', 'telemetry-store.js'), 'utf8');
+  const sandbox = { globalThis: {}, navigator: { userAgent: 'Firefox/135.0' } };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(storeCode, sandbox);
+
+  let currentVersion = '9.9.1';
+  const store = sandbox.__YTHO_TELEMETRY_STORE__.createTelemetryStore({
+    runtime: { getManifest: () => ({ version: currentVersion }) },
+    storage: { local: { async get() { return {}; }, async set() {} } },
+  });
+  await store.ingest(batch);
+
+  currentVersion = '9.9.2';
+  await store.ingest({
+    ts: Date.now(),
+    newSession: true,
+    deltas: { spaNavCount: 3 },
+    timings: { coldLoadLcpMs: [610], seekMs: [95], interactionMs: [48] },
+    resources: { slowInteractions: 0, maxInteractionMs: 48, rebuffers: 0, totalVideoFrames: 500, droppedVideoFrames: 1 },
+  });
+
+  const report = await store.getReport();
+  assert.equal(report.timings.coldLoadLcpMs.count, 2);
+  assert.equal(report.timings.seekMs.p50Ms, 95);
+  assert.equal(report.timings.rebufferMs.p50Ms, 420);
+  assert.equal(report.timings.interactionMs.maxMs, 144);
+  assert.equal(report.videoQuality.totalFrames, 2000);
+  assert.equal(report.videoQuality.droppedFrames, 8);
+  assert.equal(report.videoQuality.droppedPct, 0.4);
+  assert.equal(report.byVersion['9.9.1'].timings.coldLoadLcpMs.p50Ms, 890);
+  assert.equal(report.byVersion['9.9.2'].timings.coldLoadLcpMs.p50Ms, 610);
+  assert.equal(report.byVersion['9.9.2'].droppedPct, 0.2);
+
+  collector.destroy();
+  assert.equal(observers.get('event').disconnected, true);
+  assert.equal(docListeners.get('seeking')?.size || 0, 0);
+  assert.equal(docListeners.get('waiting')?.size || 0, 0);
+});

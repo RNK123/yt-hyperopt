@@ -220,8 +220,8 @@ test('telemetry-collector: captures coldLoadFcpMs and coldLoadToFinishMs', () =>
     location: { pathname: '/watch' },
     performance: { now: () => 420 },
     PerformanceObserver: class {
-      constructor(cb) { paintCb = cb; }
-      observe() {}
+      constructor(cb) { this.cb = cb; }
+      observe(opts) { if (opts?.type === 'paint') paintCb = this.cb; }
       disconnect() {}
     },
     addEventListener(t, fn) { winListeners.set(t, fn); },

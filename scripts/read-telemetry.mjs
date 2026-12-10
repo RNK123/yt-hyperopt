@@ -373,22 +373,54 @@ function percentile(arr, p) {
   return Math.round(sorted[idx]);
 }
 
+function sampleCount(arr) {
+  if (!Array.isArray(arr)) return 0;
+  let n = 0;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (typeof arr[i] === 'number' && Number.isFinite(arr[i])) n += 1;
+  }
+  return n;
+}
+
+function fmtDuration(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m${String(s % 60).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h${String(m % 60).padStart(2, '0')}m`;
+}
+
 function summarize(raw) {
   const totals = raw?.totals || {};
   const timings = raw?.timings || {};
   const resources = raw?.resources || {};
   const events = Array.isArray(raw?.recentEvents) ? raw.recentEvents : [];
   const pct = (hits, pref) => (pref > 0 ? Math.round((hits / pref) * 100) : null);
+  const avg = (sum, n) => (n > 0 ? Math.round(sum / n) : null);
 
   const out = {
     extensionVersion: raw?.extensionVersion || 'unknown',
     updatedAt: raw?.updatedAt ? new Date(raw.updatedAt).toISOString() : null,
   };
-  for (const k of ['sessions', 'flushes', 'longTasks', 'spaNavCount', 'telemetrySilenced', 'payloadItemsTrimmed', 'playerShieldRecoveries', 'hardResetsTriggered']) {
+  for (const k of [
+    'sessions',
+    'flushes',
+    'longTasks',
+    'slowInteractions',
+    'rebuffers',
+    'spaNavCount',
+    'telemetrySilenced',
+    'payloadItemsTrimmed',
+    'playerShieldRecoveries',
+    'hardResetsTriggered',
+  ]) {
     out[k] = totals[k] || 0;
   }
   out.latenciesMs = Object.fromEntries([
     ['coldFcpP50', 'coldLoadFcpMs', 50],
+    ['coldLcpP50', 'coldLoadLcpMs', 50],
+    ['coldLcpP95', 'coldLoadLcpMs', 95],
     ['coldFinishP50', 'coldLoadToFinishMs', 50],
     ['coldLoadP50', 'coldLoadToPlayingMs', 50],
     ['coldLoadP95', 'coldLoadToPlayingMs', 95],
@@ -400,7 +432,26 @@ function summarize(raw) {
     ['fsEnterP95', 'fullscreenEnterMs', 95],
     ['fsExitP50', 'fullscreenExitMs', 50],
     ['fsExitP95', 'fullscreenExitMs', 95],
+    ['seekP50', 'seekMs', 50],
+    ['seekP95', 'seekMs', 95],
+    ['rebufferP50', 'rebufferMs', 50],
+    ['interactionP50', 'interactionMs', 50],
+    ['interactionP95', 'interactionMs', 95],
   ].map(([k, src, p]) => [k, percentile(timings[src], p)]));
+  out.sampleCounts = Object.fromEntries([
+    ['coldFcp', 'coldLoadFcpMs'],
+    ['coldLcp', 'coldLoadLcpMs'],
+    ['coldFinish', 'coldLoadToFinishMs'],
+    ['coldLoad', 'coldLoadToPlayingMs'],
+    ['spaFinish', 'spaNavToFinishMs'],
+    ['watchPlay', 'spaNavToWatchPlayingMs'],
+    ['shortsPlay', 'spaNavToShortsPlayingMs'],
+    ['fsEnter', 'fullscreenEnterMs'],
+    ['fsExit', 'fullscreenExitMs'],
+    ['seek', 'seekMs'],
+    ['rebuffer', 'rebufferMs'],
+    ['interaction', 'interactionMs'],
+  ].map(([k, src]) => [k, sampleCount(timings[src])]));
   out.prefetchHitPct = {};
   for (const [k, h, p] of [
     ['getWatch', 'getWatchHits', 'getWatchPrefetched'],
@@ -414,21 +465,94 @@ function summarize(raw) {
     splitFastPaths: totals.getWatchSplitFastPaths || 0,
     misses: totals.getWatchMisses || 0,
   };
+  const totalFrames = totals.totalVideoFrames || 0;
+  const droppedFrames = totals.droppedVideoFrames || 0;
+  out.playback = {
+    rebuffers: totals.rebuffers || 0,
+    rebufferP50Ms: out.latenciesMs.rebufferP50,
+    totalVideoFrames: totalFrames,
+    droppedVideoFrames: droppedFrames,
+    droppedPct: totalFrames > 0 ? +((droppedFrames / totalFrames) * 100).toFixed(2) : null,
+  };
+  out.interactivity = {
+    slowInteractions: totals.slowInteractions || 0,
+    maxInteractionMs: resources.maxInteractionMs ?? 0,
+    longTasks: totals.longTasks || 0,
+    maxLongTaskMs: resources.maxLongTaskMs ?? 0,
+  };
+  out.savings = {
+    sponsorsSkipped: totals.sponsorsSkipped || 0,
+    sponsorSecondsSaved: totals.sponsorSecondsSaved || 0,
+    imagesOffloaded: totals.imagesOffloaded || 0,
+    imagesRestored: totals.imagesRestored || 0,
+    mseTrimsPerformed: totals.mseTrimsPerformed || 0,
+    mseSecondsFreed: totals.mseSecondsFreed || 0,
+    backgroundTimersThrottled: totals.backgroundTimersThrottled || 0,
+    dampenedResizeLoops: totals.dampenedResizeLoops || 0,
+    telemetrySilenced: totals.telemetrySilenced || 0,
+    payloadItemsTrimmed: totals.payloadItemsTrimmed || 0,
+  };
   out.resources = {
     peakJsHeapMB: resources.peakJsHeapMB ?? null,
     peakDomNodes: resources.peakDomNodes ?? 0,
     maxLongTaskMs: resources.maxLongTaskMs ?? 0,
+    maxInteractionMs: resources.maxInteractionMs ?? 0,
   };
+  const rawDaily = raw?.daily && typeof raw.daily === 'object' ? raw.daily : {};
+  out.daily = Object.keys(rawDaily)
+    .sort()
+    .map((day) => {
+      const d = rawDaily[day] || {};
+      return {
+        day,
+        sessions: d.sessions || 0,
+        spaNavs: d.spaNavs || 0,
+        boostHits: d.boostHits || 0,
+        sponsorsSkipped: d.sponsorsSkipped || 0,
+        recoveries: d.recoveries || 0,
+        longTasks: d.longTasks || 0,
+        slowInteractions: d.slowInteractions || 0,
+        rebuffers: d.rebuffers || 0,
+        coldPlayAvgMs: avg(d.coldPlaySum || 0, d.coldPlayN || 0),
+        spaFinAvgMs: avg(d.spaFinSum || 0, d.spaFinN || 0),
+        fsEnterAvgMs: avg(d.fsEnterSum || 0, d.fsEnterN || 0),
+        interAvgMs: avg(d.interSum || 0, d.interN || 0),
+      };
+    });
+  const rawByVer = raw?.byVersion && typeof raw.byVersion === 'object' ? raw.byVersion : {};
+  out.byVersion = Object.entries(rawByVer)
+    .sort((a, b) => (a[1]?.lastSeen || 0) - (b[1]?.lastSeen || 0))
+    .map(([ver, v]) => {
+      const vt = v?.timings || {};
+      const tf = v?.totalVideoFrames || 0;
+      const df = v?.droppedVideoFrames || 0;
+      return {
+        version: ver,
+        sessions: v?.sessions || 0,
+        spaNavs: v?.spaNavs || 0,
+        slowInteractions: v?.slowInteractions || 0,
+        rebuffers: v?.rebuffers || 0,
+        droppedPct: tf > 0 ? +((df / tf) * 100).toFixed(2) : null,
+        coldLcpP50: percentile(vt.coldLoadLcpMs, 50),
+        coldLoadP50: percentile(vt.coldLoadToPlayingMs, 50),
+        spaFinishP50: percentile(vt.spaNavToFinishMs, 50),
+        fsEnterP50: percentile(vt.fullscreenEnterMs, 50),
+        seekP50: percentile(vt.seekMs, 50),
+        interactionP95: percentile(vt.interactionMs, 95),
+      };
+    });
   out.recentEvents = events;
   out.errorEvents = events.filter((e) => e?.mod === 'background' || e?.mod === 'runtime' || /error|reject/i.test(e?.code || ''));
   return out;
 }
 
 function parseArgs(argv) {
-  const opts = { browser: 'all', json: false, raw: false };
+  const opts = { browser: 'all', json: false, raw: false, versions: false, days: 7 };
   for (const arg of argv) {
     if (arg === '--json') opts.json = true;
     else if (arg === '--raw') opts.raw = true;
+    else if (arg === '--versions') opts.versions = true;
+    else if (arg.startsWith('--days=')) opts.days = Math.max(0, Number(arg.split('=')[1]) || 0);
     else if (arg.startsWith('--browser=')) opts.browser = arg.split('=')[1].toLowerCase();
   }
   return opts;
@@ -470,23 +594,55 @@ function main() {
 
   for (const entry of reports) {
     const s = entry.summary;
-    const { latenciesMs: l, prefetchHitPct: h, watchBreakdown: wb, resources: r } = s;
+    const { latenciesMs: l, sampleCounts: n, prefetchHitPct: h, watchBreakdown: wb, playback: pb, interactivity: ia, savings: sv, resources: r } = s;
+    const fmtMetric = (p50, p95, count) => {
+      if (p50 == null) return '-';
+      const body = p95 != null ? `${p50}/${p95}` : `${p50}`;
+      return count > 0 ? `${body}(n=${count})` : body;
+    };
     const lines = [
       `\n=== yt-hyperopt Telemetry [${entry.browser} / ${entry.profile}] (${entry.extId}) v${s.extensionVersion} ===`,
       `  Sessions: ${s.sessions} | SPA navs: ${s.spaNavCount} | Updated: ${s.updatedAt || '-'}`,
-      `  Latencies (ms): coldFcp=${l.coldFcpP50 ?? '-'} | coldFinish=${l.coldFinishP50 ?? '-'} | coldLoad p50=${l.coldLoadP50 ?? '-'}/p95=${l.coldLoadP95 ?? '-'} | spaFinish p50=${l.spaFinishP50 ?? '-'}/p95=${l.spaFinishP95 ?? '-'} | watchPlay p50=${l.watchPlayP50 ?? '-'} | shortsPlay p50=${l.shortsPlayP50 ?? '-'}`,
-      ...(l.fsEnterP50 != null || l.fsExitP50 != null
-        ? [`  Fullscreen (ms): enter p50=${l.fsEnterP50 ?? '-'}/p95=${l.fsEnterP95 ?? '-'} | exit p50=${l.fsExitP50 ?? '-'}/p95=${l.fsExitP95 ?? '-'}`]
+      `  Cold load (ms): FCP=${fmtMetric(l.coldFcpP50, null, n.coldFcp)} | LCP=${fmtMetric(l.coldLcpP50, l.coldLcpP95, n.coldLcp)} | finish=${fmtMetric(l.coldFinishP50, null, n.coldFinish)} | play p50/p95=${fmtMetric(l.coldLoadP50, l.coldLoadP95, n.coldLoad)}`,
+      `  SPA nav (ms): finish p50/p95=${fmtMetric(l.spaFinishP50, l.spaFinishP95, n.spaFinish)} | watchPlay=${fmtMetric(l.watchPlayP50, null, n.watchPlay)} | shortsPlay=${fmtMetric(l.shortsPlayP50, null, n.shortsPlay)}`,
+      ...(n.fsEnter > 0 || n.fsExit > 0 || n.seek > 0
+        ? [`  Player UX (ms): fsEnter=${fmtMetric(l.fsEnterP50, l.fsEnterP95, n.fsEnter)} | fsExit=${fmtMetric(l.fsExitP50, l.fsExitP95, n.fsExit)} | seek=${fmtMetric(l.seekP50, l.seekP95, n.seek)}`]
         : []),
-      `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}%`,
-      ...(wb ? [`  Watch breakdown: cacheHits=${wb.cacheHits} | splitFastPaths=${wb.splitFastPaths} | misses=${wb.misses}`] : []),
-      `  Resources: peakHeap=${r.peakJsHeapMB ?? '-'}MB | peakDOM=${r.peakDomNodes} | longTasks=${s.longTasks} (max ${r.maxLongTaskMs}ms)`,
-      `  Shield/Resets: recoveries=${s.playerShieldRecoveries} | hardResets=${s.hardResetsTriggered} | errorEvents=${s.errorEvents.length}`,
+      `  Interactivity: INP p50/p95=${fmtMetric(l.interactionP50, l.interactionP95, n.interaction)}ms (max ${ia.maxInteractionMs}ms, slow>100ms=${ia.slowInteractions}) | longTasks=${ia.longTasks} (max ${ia.maxLongTaskMs}ms)`,
+      `  Playback quality: rebuffers=${pb.rebuffers}${pb.rebufferP50Ms != null ? ` (p50=${pb.rebufferP50Ms}ms)` : ''} | frames dropped=${pb.droppedVideoFrames}/${pb.totalVideoFrames} (${pb.droppedPct != null ? `${pb.droppedPct}%` : '-'})`,
+      `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}% | watch(cache=${wb.cacheHits}, split=${wb.splitFastPaths}, miss=${wb.misses})`,
+      `  Savings: sponsors=${sv.sponsorsSkipped} (${fmtDuration(sv.sponsorSecondsSaved)}) | imgsOffload=${sv.imagesOffloaded} | mseTrims=${sv.mseTrimsPerformed} (${fmtDuration(sv.mseSecondsFreed)}) | timers=${sv.backgroundTimersThrottled} | resizes=${sv.dampenedResizeLoops} | telemetryBlocked=${sv.telemetrySilenced} | itemsTrimmed=${sv.payloadItemsTrimmed}`,
+      `  Resources & Shield: peakHeap=${r.peakJsHeapMB ?? '-'}MB | peakDOM=${r.peakDomNodes} | recoveries=${s.playerShieldRecoveries} | hardResets=${s.hardResetsTriggered} | errorEvents=${s.errorEvents.length}`,
+    ];
+    if (opts.days > 0 && s.daily.length > 0) {
+      const recentDays = s.daily.slice(-opts.days);
+      lines.push(`  Daily trend (last ${recentDays.length}d):`);
+      for (const d of recentDays) {
+        const avgBits = [
+          d.coldPlayAvgMs != null ? `cold=${d.coldPlayAvgMs}ms` : null,
+          d.spaFinAvgMs != null ? `spa=${d.spaFinAvgMs}ms` : null,
+          d.fsEnterAvgMs != null ? `fs=${d.fsEnterAvgMs}ms` : null,
+          d.interAvgMs != null ? `inp=${d.interAvgMs}ms` : null,
+        ].filter(Boolean);
+        lines.push(
+          `    ${d.day}: sess=${d.sessions} spa=${d.spaNavs} hits=${d.boostHits} sb=${d.sponsorsSkipped} slowINP=${d.slowInteractions} rebuf=${d.rebuffers} rec=${d.recoveries}${avgBits.length > 0 ? ` | avg ${avgBits.join(' ')}` : ''}`
+        );
+      }
+    }
+    if ((opts.versions || s.byVersion.length > 1) && s.byVersion.length > 0) {
+      lines.push('  By version:');
+      for (const v of s.byVersion) {
+        lines.push(
+          `    v${v.version}: sess=${v.sessions} spa=${v.spaNavs} | LCP=${v.coldLcpP50 ?? '-'} cold=${v.coldLoadP50 ?? '-'} spaFin=${v.spaFinishP50 ?? '-'} fs=${v.fsEnterP50 ?? '-'} seek=${v.seekP50 ?? '-'} INPp95=${v.interactionP95 ?? '-'}ms | drop=${v.droppedPct != null ? `${v.droppedPct}%` : '-'} rebuf=${v.rebuffers}`
+        );
+      }
+    }
+    lines.push(
       s.recentEvents.length > 0
         ? `  Recent diagnostic events (${s.recentEvents.length}):\n` +
           s.recentEvents.slice(-10).reverse().map((ev) => `    - [${ev.ts ? new Date(ev.ts).toISOString() : ''}] ${ev.mod}.${ev.code}: ${ev.msg}`).join('\n')
-        : '  Recent diagnostic events: 0',
-    ];
+        : '  Recent diagnostic events: 0'
+    );
     console.log(lines.join('\n'));
   }
 }
