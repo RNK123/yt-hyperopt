@@ -106,11 +106,12 @@ export function psWrapJsonStringify(jsonObj, config, { onPoToken, patchedObjects
   return psTryWrapProp(jsonObj, 'stringify', (nativeStringify) =>
     function hyperShieldStringify(value, replacer, space) {
       if (
-        config.enabled &&
-        isObj(value) &&
-        !Array.isArray(value) &&
+        value !== null &&
+        typeof value === 'object' &&
         value.context !== undefined &&
-        (value.playbackContext !== undefined || value.playerRequest !== undefined)
+        (value.playbackContext !== undefined || value.playerRequest !== undefined) &&
+        config.enabled &&
+        !Array.isArray(value)
       ) {
         if (onPoToken) {
           const sid = value.serviceIntegrityDimensions || value.playerRequest?.serviceIntegrityDimensions;
@@ -128,7 +129,7 @@ export function psWrapJsonStringify(jsonObj, config, { onPoToken, patchedObjects
           }
         }
       }
-      return nativeStringify.apply(this, arguments);
+      return arguments.length <= 1 ? nativeStringify.call(this, value) : nativeStringify.call(this, value, replacer, space);
     }
   );
 }
