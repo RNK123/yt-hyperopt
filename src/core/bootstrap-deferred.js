@@ -157,26 +157,22 @@ export function bootHyperOptDeferred(win = globalThis) {
       pathname.startsWith('/shorts') ||
       pathname.startsWith('/live') ||
       pathname.startsWith('/embed');
-    if (isMediaRoute) {
+    if (domReadyFlushed() || isMediaRoute) {
       ensureMediaOptimizer();
-    } else if (doc) {
-      onSharedEvent(
-        doc,
-        'playing',
-        (ev) => {
-          if (!mediaHandle && ev?.target?.tagName === 'VIDEO') ensureMediaOptimizer();
-        },
-        { passive: true, capture: true }
-      );
+    } else {
+      onDomReady(() => {
+        ensureMediaOptimizer();
+      });
     }
 
     fbHandle = installFlashbangDefender(ctx);
 
-    if (typeof installDeferredWatchUi === 'function') {
-      installDeferredWatchUi(ctx);
-    }
+    // Install fullscreen before watch-ui so watch-ui's !ctx.__ythoFsInstalled listener dedup triggers.
     if (typeof installDeferredFullscreen === 'function') {
       installDeferredFullscreen(ctx);
+    }
+    if (typeof installDeferredWatchUi === 'function') {
+      installDeferredWatchUi(ctx);
     }
     if (typeof installDeferredShortsSnap === 'function') {
       installDeferredShortsSnap(ctx);

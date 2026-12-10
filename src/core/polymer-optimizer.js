@@ -271,9 +271,12 @@ export function installPolymerOptimizer(ctx) {
     }
   }
 
+  let extraFlushed = false;
+
   // Extra tags not yet defined when the define hook is removed are patched on
   // definition via whenDefined instead of keeping customElements.define hooked.
   function patchExtraTagsWhenDefined() {
+    extraFlushed = true;
     if (extraTagPatches.size === 0 || !isFn(ce.whenDefined)) return;
     for (const [tag, patch] of extraTagPatches) {
       try {
@@ -284,6 +287,36 @@ export function installPolymerOptimizer(ctx) {
       } catch {}
     }
     extraTagPatches.clear();
+  }
+
+  ctx.__ythoRegPolyTag = (tag, patch, isPending = false) => {
+    if (isFn(ce.get)) {
+      const existing = ce.get(tag);
+      if (existing) {
+        patch(existing);
+        return;
+      }
+    }
+    if (!hasWhenDefined && isPending) {
+      pendingTags.set(tag, patch);
+      return;
+    }
+    if (extraFlushed && hasWhenDefined) {
+      try {
+        ce.whenDefined(tag).then(() => {
+          const ctor = ce.get?.(tag);
+          if (ctor) patch(ctor);
+        }, () => {});
+      } catch {}
+      return;
+    }
+    extraTagPatches.set(tag, patch);
+  };
+
+  // In bundled core.js, shorts-snap.js lives in core-deferred.js so typeof is 'undefined';
+  // in Node ESM unit tests, it is imported and registers onto the single pendingTags/extraTagPatches maps before hyperDefine installs.
+  if (typeof installDeferredShortsSnap === 'function') {
+    installDeferredShortsSnap(ctx);
   }
 
   if (pendingTags.size === 0) patchExtraTagsWhenDefined();
@@ -328,11 +361,5 @@ export function installPolymerOptimizer(ctx) {
     }
 
     ce.define = hyperDefine;
-  }
-
-  // In bundled core.js, shorts-snap.js lives in core-deferred.js so typeof is 'undefined';
-  // in Node ESM unit tests, it is imported and runs here automatically.
-  if (typeof installDeferredShortsSnap === 'function') {
-    installDeferredShortsSnap(ctx);
   }
 }

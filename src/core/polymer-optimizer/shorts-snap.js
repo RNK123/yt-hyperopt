@@ -389,6 +389,7 @@ export function installDeferredShortsSnap(ctx) {
 
   const ce = win.customElements;
   const hasWhenDefined = isFn(ce.whenDefined);
+  const isInitialShorts = isStr(initPath) && initPath.startsWith('/shorts/');
   const patchShortsCtor = (ctor) => {
     ssPatchPolymerTarget(ctor, applyShortsMethods);
     if (doc && doc.readyState !== 'loading' && isFn(doc.querySelector)) {
@@ -400,12 +401,34 @@ export function installDeferredShortsSnap(ctx) {
     }
   };
 
-  const tagPatches = new Map();
-  tagPatches.set('ytd-shorts', patchShortsCtor);
-  tagPatches.set('ytd-reel-video-renderer', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView'));
-  tagPatches.set('ytd-shorts-carousel', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo'));
+  const shortsEntries = [
+    ['ytd-shorts', patchShortsCtor, isInitialShorts],
+    ['ytd-reel-video-renderer', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView'), isInitialShorts],
+    ['ytd-shorts-carousel', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo'), isInitialShorts],
+  ];
   for (let i = 0; i < POLYMER_OVERLAY_TAGS.length; i++) {
-    tagPatches.set(POLYMER_OVERLAY_TAGS[i], (ctor) => ssPatchPolymerTarget(ctor, applyOverlayMethods));
+    shortsEntries.push([POLYMER_OVERLAY_TAGS[i], (ctor) => ssPatchPolymerTarget(ctor, applyOverlayMethods), false]);
+  }
+
+  // Share installPolymerOptimizer's single self-unwrapping customElements hook when available
+  // so we never stack a second ce.define wrapper when ce.whenDefined is absent.
+  if (isFn(ctx.__ythoRegPolyTag)) {
+    for (let i = 0; i < shortsEntries.length; i++) {
+      ctx.__ythoRegPolyTag(shortsEntries[i][0], shortsEntries[i][1], shortsEntries[i][2]);
+    }
+    if (isFn(ce.get) && doc?.readyState !== 'loading' && isInitialShorts) {
+      const mountedShorts = doc?.querySelector?.('ytd-shorts');
+      if (mountedShorts) {
+        wrapShortsScrollThrottle(mountedShorts);
+        attachShortsWheelSnap(mountedShorts);
+      }
+    }
+    return;
+  }
+
+  const tagPatches = new Map();
+  for (let i = 0; i < shortsEntries.length; i++) {
+    tagPatches.set(shortsEntries[i][0], shortsEntries[i][1]);
   }
 
   if (isFn(ce.get)) {
@@ -416,7 +439,7 @@ export function installDeferredShortsSnap(ctx) {
         tagPatches.delete(tag);
       }
     }
-    if (doc?.readyState !== 'loading' && isStr(initPath) && initPath.startsWith('/shorts/')) {
+    if (doc?.readyState !== 'loading' && isInitialShorts) {
       const mountedShorts = doc?.querySelector?.('ytd-shorts');
       if (mountedShorts) {
         wrapShortsScrollThrottle(mountedShorts);
@@ -440,7 +463,7 @@ export function installDeferredShortsSnap(ctx) {
     return;
   }
 
-  // Fallback for minimal environments without customElements.whenDefined (e.g. unit test mocks)
+  // Standalone fallback when called without installPolymerOptimizer and without ce.whenDefined
   const rawDefine = ce.define;
   const nativeDefine =
     isFn(rawDefine.bind)
