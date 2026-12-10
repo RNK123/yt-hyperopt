@@ -449,7 +449,15 @@ export function installWatchTurbo(ctx) {
     predNext.onPointerDown(target);
     predBrowse.onPointerDown(null);
     optUi.captureFromCard(anchor, target);
+    if (target?.videoId && wtIsWatchOrLivePath(win)) {
+      optUi.activate(target.videoId, { failsafeMs: 600 });
+    }
   };
+  if (doc && isFn(doc.addEventListener)) {
+    onSharedEvent(doc, 'pointercancel', () => {
+      if (!rt.navPending && optUi.isActive()) optUi.clear();
+    }, { passive: true, capture: true });
+  }
   let pendingCommentsToken = null;
   let pendingCommentsGen = 0;
   let commentsDeferTimer = null;
@@ -555,7 +563,7 @@ export function installWatchTurbo(ctx) {
       }
       predNext.onNavStart(rt.navW?.target || null);
       const destWatchVid = rt.navW?.target?.videoId || extractNavVideoId(navUrl);
-      if (destWatchVid) optUi.activate(destWatchVid);
+      if (destWatchVid) optUi.activate(destWatchVid, { fromNavStart: true });
       else optUi.clear();
       hist.invFeed();
     } else {

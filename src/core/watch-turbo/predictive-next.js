@@ -34,12 +34,12 @@ const SPEC_NEXT_HOVER_DWELL_MS = 20;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 110;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 400;
-const SPEC_NEXT_FEED_SETTLE_MS = 100;
+const SPEC_NEXT_FEED_SETTLE_MS = 350;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
 const SPEC_NEXT_SIDEBAR_TOP_N = 3;
 const SPEC_NEXT_FEED_TOP_N = 4;
 const SPEC_NEXT_FEED_SELECTOR =
-  'ytd-video-renderer a[href*="/watch?v="], ytd-rich-item-renderer a[href*="/watch?v="], yt-lockup-view-model a[href*="/watch?v="]';
+  'ytd-video-renderer a[href*="/watch?v="], ytd-rich-item-renderer a[href*="/watch?v="], yt-lockup-view-model a[href*="/watch?v="], .ytLockupViewModelHost a[href*="/watch?v="], .yt-lockup-view-model a[href*="/watch?v="], a.ytLockupViewModelContentImage[href*="/watch?v="], a.ytLockupMetadataViewModelTitle[href*="/watch?v="]';
 
 function isFeedPrewarmPath(p) {
   return (
@@ -397,7 +397,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     const origin = win.location?.origin || 'https://www.youtube.com';
     const curVid = getCachedCurVid();
     const links = doc.querySelectorAll(
-      '#secondary yt-lockup-view-model a[href*="/watch?v="], #secondary ytd-compact-video-renderer a[href*="/watch?v="]'
+      '#secondary yt-lockup-view-model a[href*="/watch?v="], #secondary .ytLockupViewModelHost a[href*="/watch?v="], #secondary .yt-lockup-view-model a[href*="/watch?v="], #secondary a.ytLockupViewModelContentImage[href*="/watch?v="], #secondary a.ytLockupMetadataViewModelTitle[href*="/watch?v="], #secondary ytd-compact-video-renderer a[href*="/watch?v="]'
     );
     const out = [];
     const seen = new Set();
@@ -482,19 +482,19 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     }
   }
 
-  let feedLoadWaitBound = false;
+  let feedDclWaitBound = false;
 
   function maybeScheduleFeedPrefetch() {
     if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
     const p = win.location?.pathname || '';
     if (!isFeedPrewarmPath(p) || doc?.hidden === true) return;
-    if (doc?.readyState && doc.readyState !== 'complete' && isFn(win?.addEventListener)) {
-      if (!feedLoadWaitBound) {
-        feedLoadWaitBound = true;
-        win.addEventListener(
-          'load',
+    if (doc?.readyState === 'loading' && isFn(doc.addEventListener)) {
+      if (!feedDclWaitBound) {
+        feedDclWaitBound = true;
+        doc.addEventListener(
+          'DOMContentLoaded',
           () => {
-            feedLoadWaitBound = false;
+            feedDclWaitBound = false;
             maybeScheduleFeedPrefetch();
           },
           { once: true, passive: true }
@@ -518,8 +518,8 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
         if (targets.length > 0) runFeedSequence(seqId, targets, 0);
       };
       const ric = natives?.requestIdleCallback || win.requestIdleCallback;
-      if (doc?.readyState !== 'complete' && isFn(ric)) {
-        ric(runStart, { timeout: 350 });
+      if (isFn(ric)) {
+        ric(runStart, { timeout: 600 });
       } else {
         runStart();
       }

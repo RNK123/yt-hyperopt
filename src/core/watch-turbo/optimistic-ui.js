@@ -89,9 +89,19 @@ export function createOptimisticWatchUi(ctx) {
   let failsafeTimer = null;
   let postNavTimer = null;
   let postNavRaf = null;
+  let pendingMountRaf = null;
+  let pendingMountTimer = null;
   let titleObserver = null;
   let cachedH1 = null;
   let cachedChBox = null;
+
+  function cancelPendingMountRetry() {
+    if (pendingMountRaf !== null) {
+      try { (natives?.cancelAnimationFrame || win.cancelAnimationFrame)?.(pendingMountRaf); } catch {}
+      pendingMountRaf = null;
+    }
+    pendingMountTimer = clearTimer(natives, pendingMountTimer);
+  }
 
   function disconnectTitleWatch() {
     if (titleObserver) {
@@ -175,6 +185,7 @@ export function createOptimisticWatchUi(ctx) {
     pendingActivationVid = null;
     activeTitle = '';
     prevTitle = '';
+    cancelPendingMountRetry();
     disconnectTitleWatch();
     failsafeTimer = clearTimer(natives, failsafeTimer);
     if (!active) return;
@@ -196,10 +207,19 @@ export function createOptimisticWatchUi(ctx) {
     if (meta) captured = meta;
   }
 
-  function activate(destVideoId) {
+  function activate(destVideoId, opts = null) {
     if (!config.enabled || !config.predictiveWatchUi || !destVideoId) {
       clear();
       return false;
+    }
+    if (active && activeTitle && !captured && opts?.fromNavStart) {
+      // Already activated on pointerdown: extend failsafe to full nav window
+      failsafeTimer = clearTimer(natives, failsafeTimer);
+      failsafeTimer = schedTimeout(() => {
+        failsafeTimer = null;
+        clear();
+      }, OPT_UI_FAILSAFE_MS);
+      return true;
     }
     if (!captured || captured.videoId !== destVideoId || Date.now() - captured.ts > OPT_UI_CAPTURE_TTL_MS) {
       clear();
@@ -261,22 +281,53 @@ export function createOptimisticWatchUi(ctx) {
 
     html.setAttribute('data-ytho-opt-pending', '1');
     active = true;
+    const timeoutMs = typeof opts?.failsafeMs === 'number' && opts.failsafeMs > 0 ? opts.failsafeMs : OPT_UI_FAILSAFE_MS;
     failsafeTimer = clearTimer(natives, failsafeTimer);
     failsafeTimer = schedTimeout(() => {
       failsafeTimer = null;
       clear();
-    }, OPT_UI_FAILSAFE_MS);
+    }, timeoutMs);
     return true;
   }
 
   function onNavReady() {
     if (!active) {
       if (pendingActivationVid && win.location?.pathname === '/watch') {
-        const activated = activate(pendingActivationVid);
-        if (activated) {
-          const h1 = getWatchH1();
-          if (!h1 || isRealTitleStamped(h1)) clear();
-          else armPostNavTitleWatch(h1);
+        const tryMountActivate = () => {
+          const vid = pendingActivationVid;
+          if (!vid || win.location?.pathname !== '/watch') {
+            cancelPendingMountRetry();
+            return true;
+          }
+          const activated = activate(vid);
+          if (activated) {
+            cancelPendingMountRetry();
+            const h1 = getWatchH1();
+            if (!h1 || isRealTitleStamped(h1)) clear();
+            else armPostNavTitleWatch(h1);
+            return true;
+          }
+          return false;
+        };
+        if (!tryMountActivate() && pendingActivationVid && pendingMountRaf === null) {
+          const raf = natives?.requestAnimationFrame || win.requestAnimationFrame;
+          if (isFn(raf)) {
+            let frames = 0;
+            const retryTick = () => {
+              pendingMountRaf = null;
+              frames += 1;
+              if (tryMountActivate() || !pendingActivationVid || frames >= 25) {
+                cancelPendingMountRetry();
+                return;
+              }
+              pendingMountRaf = raf(retryTick);
+            };
+            pendingMountRaf = raf(retryTick);
+            pendingMountTimer = schedTimeout(() => {
+              pendingMountTimer = null;
+              cancelPendingMountRetry();
+            }, 450);
+          }
         }
       }
       return;

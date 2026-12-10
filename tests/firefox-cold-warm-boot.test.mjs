@@ -250,12 +250,12 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
   homeHandle.onPlayerAssetsDiscovered('/s/player/new999/base.js', '/s/player/new999/www-player.css');
   assert.equal(homeAppended.filter((el) => el.rel === 'preload').length, 0, 'Must not preload player assets before window.load on /');
 
-  // Trigger window.load -> 700ms delay -> rIC
-  for (const fn of winListeners.get('load') || []) fn();
-  assert.equal(idleCbs.length, 0, 'Must delay 700ms after window.load before arming idle player warmup');
-  const postLoadTimer = delayTimers.find((t) => t.ms === 700);
-  assert.ok(postLoadTimer, 'Must schedule 700ms post-load delay timer');
-  postLoadTimer.fn();
+  // Trigger DOMContentLoaded -> 450ms delay -> rIC (+ polymerJs scanned & persisted)
+  for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
+  assert.equal(idleCbs.length, 0, 'Must delay 450ms after DOMContentLoaded before arming idle player warmup');
+  const postDclTimer = delayTimers.find((t) => t.ms === 450);
+  assert.ok(postDclTimer, 'Must schedule 450ms post-DCL delay timer');
+  postDclTimer.fn();
   assert.equal(idleCbs.length, 1);
   idleCbs[0]();
 
@@ -265,8 +265,6 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
   assert.equal(homePreloads[0].fetchPriority, '');
   assert.equal(homePreloads[1].href, '/s/player/new999/www-player.css');
 
-  // Trigger DOMContentLoaded -> polymerJs scanned & persisted
-  for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
   const saved = JSON.parse(lsStore.get('ytho:static_assets_v1'));
   assert.equal(saved.playerJs, '/s/player/new999/base.js');
   assert.equal(saved.playerCss, '/s/player/new999/www-player.css');

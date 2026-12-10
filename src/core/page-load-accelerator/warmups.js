@@ -21,7 +21,7 @@ const COMMENTS_HINT_RETRY_MS = 1000;
 const COMMENTS_HINT_MAX_RETRIES = 3;
 const STATIC_ASSETS_LS_KEY = 'ytho:static_assets_v1';
 const STATIC_ASSETS_TTL_MS = 24 * 60 * 60 * 1000;
-const POST_LOAD_PLAYER_WARMUP_DELAY_MS = 700;
+const POST_DCL_PLAYER_WARMUP_DELAY_MS = 450;
 
 export function createPageLoadWarmups(
   ctx,
@@ -53,7 +53,7 @@ export function createPageLoadWarmups(
     const ls = getLocalStorage();
     const raw = ls ? readJsonStorage(ls, STATIC_ASSETS_LS_KEY) : null;
     const now = Date.now();
-    const out = { playerJs: null, playerCss: null, polymerJs: null, ts: 0 };
+    const out = { playerJs: null, playerCss: null, polymerJs: null, desktopCss: null, schedulerJs: null, ts: 0 };
     if (isObj(raw)) {
       const ts = Number(raw.ts) || 0;
       if (ts > 0 && now - ts < STATIC_ASSETS_TTL_MS) {
@@ -61,6 +61,8 @@ export function createPageLoadWarmups(
         if (plaIsSafeStaticAssetUrl(raw.playerJs, '/s/player/', '.js')) out.playerJs = raw.playerJs;
         if (plaIsSafeStaticAssetUrl(raw.playerCss, '/s/player/', '.css')) out.playerCss = raw.playerCss;
         if (plaIsSafeStaticAssetUrl(raw.polymerJs, '/s/desktop/', '.js')) out.polymerJs = raw.polymerJs;
+        if (plaIsSafeStaticAssetUrl(raw.desktopCss, '/s/desktop/', '.css')) out.desktopCss = raw.desktopCss;
+        if (plaIsSafeStaticAssetUrl(raw.schedulerJs, '/s/desktop/', '.js')) out.schedulerJs = raw.schedulerJs;
       }
     }
     persistedAssets = out;
@@ -80,6 +82,14 @@ export function createPageLoadWarmups(
     }
     if (patch.polymerJs && plaIsSafeStaticAssetUrl(patch.polymerJs, '/s/desktop/', '.js') && cur.polymerJs !== patch.polymerJs) {
       cur.polymerJs = patch.polymerJs;
+      changed = true;
+    }
+    if (patch.desktopCss && plaIsSafeStaticAssetUrl(patch.desktopCss, '/s/desktop/', '.css') && cur.desktopCss !== patch.desktopCss) {
+      cur.desktopCss = patch.desktopCss;
+      changed = true;
+    }
+    if (patch.schedulerJs && plaIsSafeStaticAssetUrl(patch.schedulerJs, '/s/desktop/', '.js') && cur.schedulerJs !== patch.schedulerJs) {
+      cur.schedulerJs = patch.schedulerJs;
       changed = true;
     }
     if (!changed) return;
@@ -110,6 +120,8 @@ export function createPageLoadWarmups(
     }
     const cached = readStaticAssetsCache();
     if (cached.polymerJs) injectStaticPreload('script', cached.polymerJs, true);
+    if (cached.desktopCss) injectStaticPreload('style', cached.desktopCss, true);
+    if (cached.schedulerJs) injectStaticPreload('script', cached.schedulerJs, false);
     if (isMediaPath(win.location?.pathname || '')) {
       if (cached.playerJs) injectStaticPreload('script', cached.playerJs, true);
       if (cached.playerCss) injectStaticPreload('style', cached.playerCss, true);
@@ -133,14 +145,14 @@ export function createPageLoadWarmups(
       if (!canPreloadStatic()) return;
       if (isFn(natives.requestIdleCallback)) {
         try {
-          postLoadIdleId = natives.requestIdleCallback(runPostLoadPlayerAssetWarmup, { timeout: 1200 });
+          postLoadIdleId = natives.requestIdleCallback(runPostLoadPlayerAssetWarmup, { timeout: 800 });
           return;
         } catch {}
       }
       runPostLoadPlayerAssetWarmup();
     };
     if (isFn(natives.setTimeout)) {
-      postLoadTimerId = natives.setTimeout(armIdle, POST_LOAD_PLAYER_WARMUP_DELAY_MS);
+      postLoadTimerId = natives.setTimeout(armIdle, POST_DCL_PLAYER_WARMUP_DELAY_MS);
     } else {
       armIdle();
     }
@@ -149,8 +161,11 @@ export function createPageLoadWarmups(
   function schedulePostLoadPlayerWarmup() {
     if (postLoadWarmupScheduled || !canPreloadStatic()) return;
     postLoadWarmupScheduled = true;
-    if (doc?.readyState === 'complete') {
+    if (doc?.readyState && doc.readyState !== 'loading') {
       scheduleIdlePlayerWarmup();
+    } else if (!postLoadListenerBound && isFn(doc?.addEventListener)) {
+      postLoadListenerBound = true;
+      doc.addEventListener('DOMContentLoaded', scheduleIdlePlayerWarmup, { once: true, passive: true });
     } else if (!postLoadListenerBound && isFn(win?.addEventListener)) {
       postLoadListenerBound = true;
       win.addEventListener('load', scheduleIdlePlayerWarmup, { once: true, passive: true });
@@ -175,28 +190,52 @@ export function createPageLoadWarmups(
   }
 
   function scanPolymerScript() {
-    if (!doc?.scripts || typeof doc.scripts.length !== 'number') return null;
-    try {
-      for (let i = 0; i < doc.scripts.length; i++) {
-        const s = doc.scripts[i];
-        const raw = s?.getAttribute?.('src') || s?.src || '';
-        if (!raw || !raw.includes('desktop_polymer')) continue;
-        let candidate = raw;
-        if (!candidate.startsWith('/')) {
-          try {
-            const u = new URL(raw, win.location?.href || 'https://www.youtube.com/');
-            candidate = `${u.pathname}${u.search}`;
-          } catch {
-            continue;
+    const patch = {};
+    const toRelDesktop = (raw) => {
+      if (!raw) return null;
+      if (raw.startsWith('/')) return raw;
+      try {
+        const u = new URL(raw, win.location?.href || 'https://www.youtube.com/');
+        return `${u.pathname}${u.search}`;
+      } catch {
+        return null;
+      }
+    };
+    if (doc?.scripts && typeof doc.scripts.length === 'number') {
+      try {
+        for (let i = 0; i < doc.scripts.length; i++) {
+          const s = doc.scripts[i];
+          const raw = s?.getAttribute?.('src') || s?.src || '';
+          if (!raw) continue;
+          if (!patch.polymerJs && raw.includes('desktop_polymer')) {
+            const c = toRelDesktop(raw);
+            if (plaIsSafeStaticAssetUrl(c, '/s/desktop/', '.js')) patch.polymerJs = c;
+          } else if (!patch.schedulerJs && raw.includes('scheduler')) {
+            const c = toRelDesktop(raw);
+            if (plaIsSafeStaticAssetUrl(c, '/s/desktop/', '.js')) patch.schedulerJs = c;
+          }
+          if (patch.polymerJs && patch.schedulerJs) break;
+        }
+      } catch {}
+    }
+    if (doc?.head && isFn(doc.head.querySelectorAll)) {
+      try {
+        const links = doc.head.querySelectorAll('link[rel="stylesheet"][href*="/s/desktop/"]');
+        for (let i = 0; i < links.length; i++) {
+          const raw = links[i]?.getAttribute?.('href') || links[i]?.href || '';
+          if (!raw || !raw.includes('www-main-desktop')) continue;
+          const c = toRelDesktop(raw);
+          if (plaIsSafeStaticAssetUrl(c, '/s/desktop/', '.css')) {
+            patch.desktopCss = c;
+            break;
           }
         }
-        if (plaIsSafeStaticAssetUrl(candidate, '/s/desktop/', '.js')) {
-          persistStaticAssets({ polymerJs: candidate });
-          return candidate;
-        }
-      }
-    } catch {}
-    return null;
+      } catch {}
+    }
+    if (patch.polymerJs || patch.schedulerJs || patch.desktopCss) {
+      persistStaticAssets(patch);
+    }
+    return patch.polymerJs || null;
   }
 
   function getDiscoveredAssets() {

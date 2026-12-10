@@ -172,7 +172,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (host && host.isConnected === false) continue;
       try { origFn.call(inst); } catch {}
       processed += 1;
-      if (processed >= 6 || (processed >= 4 && nowFn() - startMs >= 3.5)) break;
+      if (processed >= 2 || (processed >= 1 && nowFn() - startMs >= 1.5)) break;
     }
     if (pendingExpanders.size > 0 && isFn(win?.requestAnimationFrame)) {
       expanderRafScheduled = true;
@@ -322,6 +322,14 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   function applyWatchFlexyProto(target) {
     wrapStampDomArray(target, true);
+    for (const m of ['pageDataChanged', 'watchNextDataChanged_', 'videoDataChanged_']) {
+      wrapMethod(target, m, (orig) => function hyperFlexyDataUpdate() {
+        if (config.enabled && (config.instantWatchPaint || config.warpHydrationBoost) && isFn(ctx?.runWithWatchPageDataUpdate)) {
+          return ctx.runWithWatchPageDataUpdate(() => orig.apply(this, arguments));
+        }
+        return orig.apply(this, arguments);
+      });
+    }
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperFlexyStamper(prop, cid, rec) {
       if (!this.__ythoOrigStamperApply) this.__ythoOrigStamperApply = origApply;
       activeFlexyCtrl = this;
@@ -734,6 +742,8 @@ export function installDeferredWatchUi(ctx) {
   const { win, doc, config } = ctx || {};
   const ce = win?.customElements;
   if (!ce) return;
+  if (ctx.__ythoWatchUiInstalled) return;
+  ctx.__ythoWatchUiInstalled = true;
 
   let localFsPolishUntil = 0;
   const getFsPolishUntil = () => (isObj(ctx) && typeof ctx.fsPolishUntil === 'number' ? ctx.fsPolishUntil : localFsPolishUntil);
