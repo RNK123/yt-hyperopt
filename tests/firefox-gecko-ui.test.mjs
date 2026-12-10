@@ -8,6 +8,8 @@ import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
 import { installDeferredWatchUi, installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
 import { installFlashbangDefender } from '../src/core/flashbang-defender.js';
+import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
+import { installYtcfgPatcher } from '../src/core/ytcfg-patcher.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -458,4 +460,290 @@ test('watch-comments: capture-phase yt-action slices 20-item comments continuati
   }
   assert.equal(delivered, 12, 'all 12 comments delivered without loss');
   assert.equal(sawCont, true, 'continuationItemRenderer preserved at tail');
+});
+
+test('idle-scheduler: pre-DCL yt.scheduler.instance setter trap + 96-job priority 1-3 micro-flush & cancelJob', async () => {
+  const microtasks = [];
+  const win = {
+    location: { pathname: '/watch' },
+    queueMicrotask: (fn) => microtasks.push(fn),
+  };
+  const stats = { schedulerJobsPromoted: 0, ytcfgFlagsPatched: 0 };
+  const config = { enabled: true, instantWatchPaint: true, warpHydrationBoost: true, patchYtcfg: true };
+  const ctx = { win, doc: { readyState: 'loading' }, config, stats };
+
+  installYtcfgPatcher(ctx);
+  const idle = createIdleSchedulerBoost(ctx);
+
+  // Simulate desktop_polymer.js creating win.yt -> yt.scheduler -> scheduler.instance BEFORE DCL
+  const nativeCalls = [];
+  const canceledNative = [];
+  const schedulerInst = {
+    addJob(fn, prio, delay) {
+      nativeCalls.push({ fn, prio, delay });
+      return nativeCalls.length;
+    },
+    cancelJob(id) {
+      canceledNative.push(id);
+    },
+  };
+  win.yt = {};
+  win.yt.scheduler = {};
+  win.yt.scheduler.instance = schedulerInst;
+
+  assert.equal(schedulerInst.__ytHyperOptWrapped, true, 'scheduler.instance must be wrapped immediately on assignment');
+
+  // Verify 96 priority 1-3 jobs are promoted during watchPageDataUpdateDepth > 0 and 97th falls through to native
+  const ran = [];
+  let canceledId = null;
+  idle.runWithWatchPageDataUpdate(() => {
+    for (let i = 0; i < 96; i++) {
+      const prio = (i % 3) + 1; // 1, 2, 3
+      const id = schedulerInst.addJob(() => ran.push(i), prio, 0);
+      assert.ok(id < 0, `job ${i} (prio ${prio}) must be promoted with negative synthetic id`);
+      if (i === 5) canceledId = id;
+    }
+    // 97th job exceeds 96-job cap -> native addJob
+    const overflowId = schedulerInst.addJob(() => ran.push(96), 2, 0);
+    assert.ok(overflowId > 0, '97th job should fall back to native addJob');
+    // Cancel synthetic job #5 before microtask flush
+    schedulerInst.cancelJob(canceledId);
+  });
+
+  assert.equal(nativeCalls.length, 1, 'only 97th overflow job should hit native addJob');
+  assert.equal(canceledNative.length, 0, 'canceling synthetic id must not hit native cancelJob');
+  assert.equal(microtasks.length, 1);
+  microtasks.shift()();
+  assert.equal(ran.length, 95, '95 non-canceled promoted jobs should execute');
+  assert.equal(ran.includes(5), false, 'canceled synthetic job must not execute');
+
+  // Verify ytcfg.set invokes ctx.wrapYtScheduler when a new instance appears
+  let wrapCalls = 0;
+  const origWrap = ctx.wrapYtScheduler;
+  ctx.wrapYtScheduler = () => { wrapCalls += 1; origWrap(); };
+  win.ytcfg = { data_: {}, set(k, v) { this.data_[k] = v; } };
+  win.ytcfg.set({ INNERTUBE_CLIENT_NAME: 'WEB' });
+  assert.ok(wrapCalls >= 1, 'ytcfg.set must invoke ctx.wrapYtScheduler');
+});
+
+test('watch-ui: 2026 ytd-watch-metadata & ytd-watch-flexy slot promotion/deferral and page-manager hooks', () => {
+  let depthCalls = 0;
+  const defined = new Map();
+  const win = {
+    ...makeEventTarget(),
+    location: { pathname: '/watch' },
+    customElements: {
+      get: (t) => defined.get(t),
+      define(name, ctor) { defined.set(name, ctor); },
+    },
+  };
+  const doc = { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] };
+  const ctx = {
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true, warpHydrationBoost: true, trimPayloads: true },
+    runWithWatchPageDataUpdate(fn) { depthCalls += 1; return fn(); },
+  };
+  installDeferredWatchUi(ctx);
+
+  class FakePageManager {
+    setPageData() {}
+    attachPage() {}
+    updatePageData() {}
+  }
+  class FakeFlexy {
+    dataChanged() {}
+    rendererStamperApplyChangeRecord_() {}
+  }
+  class FakeWatchMeta {
+    dataChanged() {}
+    rendererStamperApplyChangeRecord_() {}
+  }
+  win.customElements.define('ytd-page-manager', FakePageManager);
+  win.customElements.define('ytd-watch-flexy', FakeFlexy);
+  win.customElements.define('ytd-watch-metadata', FakeWatchMeta);
+
+  const pm = new FakePageManager();
+  pm.setPageData({ page: 'watch' });
+  pm.attachPage({ tagName: 'YTD-WATCH-FLEXY' });
+  assert.equal(depthCalls, 2, 'setPageData and attachPage on /watch must run inside runWithWatchPageDataUpdate');
+
+  const flexy = new FakeFlexy();
+  flexy.stampDom = {
+    playerAds: { id: 'player-ads', initialRenderPriority: 3, renderPriority: 3 },
+    'data.survey': { id: 'survey', initialRenderPriority: 3, renderPriority: 3 },
+  };
+  flexy.dataChanged();
+  flexy.rendererStamperApplyChangeRecord_('playerAds', 'player-ads', { path: 'playerAds' });
+  flexy.rendererStamperApplyChangeRecord_('data.survey', 'survey', { path: 'data.survey' });
+  assert.equal(depthCalls, 3, 'flexy.dataChanged must run inside runWithWatchPageDataUpdate');
+  assert.equal(flexy.stampDom.playerAds.initialRenderPriority, 0);
+  assert.equal(flexy.stampDom.playerAds.renderPriority, 0);
+  assert.equal(flexy.stampDom['data.survey'].initialRenderPriority, 0);
+  assert.equal(flexy.stampDom['data.survey'].renderPriority, 0);
+
+  const meta = new FakeWatchMeta();
+  meta.stampDom = {
+    'videoPrimaryInfoRenderer.videoActions': { id: 'menu' },
+    'videoSecondaryInfoRenderer.subscribeButton': { id: 'subscribe-button' },
+    'videoPrimaryInfoRenderer.videoActionsDuringAds': { id: 'menu-during-ads', initialRenderPriority: 3, renderPriority: 3 },
+  };
+  meta.rendererStamperApplyChangeRecord_('videoPrimaryInfoRenderer.videoActions', 'menu', {});
+  meta.rendererStamperApplyChangeRecord_('videoSecondaryInfoRenderer.subscribeButton', 'subscribe-button', {});
+  meta.rendererStamperApplyChangeRecord_('videoPrimaryInfoRenderer.videoActionsDuringAds', 'menu-during-ads', {});
+  assert.equal(depthCalls, 5, 'promoted watch-metadata slots must run inside runWithWatchPageDataUpdate');
+  assert.equal(meta.stampDom['videoPrimaryInfoRenderer.videoActions'].initialRenderPriority, 4);
+  assert.equal(meta.stampDom['videoPrimaryInfoRenderer.videoActions'].renderPriority, 4);
+  assert.equal(meta.stampDom['videoSecondaryInfoRenderer.subscribeButton'].initialRenderPriority, 4);
+  assert.equal(meta.stampDom['videoSecondaryInfoRenderer.subscribeButton'].renderPriority, 4);
+  assert.equal(meta.stampDom['videoPrimaryInfoRenderer.videoActionsDuringAds'].renderPriority, 0);
+});
+
+test('cold-feed: ytd-rich-grid-renderer cold 8-card slice, lossless rAF continuation append, scroll defer, and nav cancel', () => {
+  const rafs = [];
+  const timers = [];
+  const defined = new Map();
+  const win = {
+    ...makeEventTarget(),
+    location: { pathname: '/' },
+    customElements: {
+      get: (t) => defined.get(t),
+      define(name, ctor) { defined.set(name, ctor); },
+    },
+    requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame() {},
+  };
+  const doc = { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] };
+  installDeferredWatchUi({
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true, trimPayloads: true },
+    natives: {
+      requestAnimationFrame: win.requestAnimationFrame,
+      cancelAnimationFrame() {},
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout() {},
+    },
+  });
+
+  class FakeBrowse {
+    rendererStamperApplyChangeRecord_() {}
+  }
+  const appended = [];
+  const stampedInitialCounts = [];
+  class FakeRichGrid {
+    constructor() {
+      this.isConnected = true;
+      this.stampDom = { mastheadData: { id: 'masthead-ad', initialRenderPriority: 3, renderPriority: 3 } };
+    }
+    rendererStamperApplyChangeRecord_() {}
+    dataChanged(d) {
+      stampedInitialCounts.push((d || this.data).contents.length);
+    }
+    handleAppendContinuationItemsAction(cmd) {
+      appended.push(cmd);
+    }
+  }
+  win.customElements.define('ytd-browse', FakeBrowse);
+  win.customElements.define('ytd-rich-grid-renderer', FakeRichGrid);
+
+  const browse = new FakeBrowse();
+  browse.stampDom = { 'data.survey': { id: 'survey', initialRenderPriority: 3, renderPriority: 3 } };
+  browse.rendererStamperApplyChangeRecord_('data.survey', 'survey', {});
+  assert.equal(browse.stampDom['data.survey'].initialRenderPriority, 0);
+  assert.equal(browse.stampDom['data.survey'].renderPriority, 0);
+
+  const grid = new FakeRichGrid();
+  grid.rendererStamperApplyChangeRecord_('mastheadData', 'masthead-ad', {});
+  assert.equal(grid.stampDom.mastheadData.initialRenderPriority, 0);
+  assert.equal(grid.stampDom.mastheadData.renderPriority, 0);
+
+  // Build 20 richItemRenderer cards + 1 trailing continuationItemRenderer
+  const origContents = Array.from({ length: 20 }, (_, i) => ({ richItemRenderer: { id: i } }));
+  origContents.push({ continuationItemRenderer: { token: 'home-next' } });
+  const origData = { targetId: 'home-grid', contents: origContents };
+  grid.data = origData;
+  grid.dataChanged(origData);
+
+  // Original ytInitialData object must NOT be mutated; initial stamp gets 8 cards
+  assert.equal(origData.contents.length, 21, 'original data.contents must remain untouched');
+  assert.deepEqual(stampedInitialCounts, [8], 'initial cold dataChanged must stamp exactly 8 cards');
+  assert.equal(rafs.length, 1, 'should schedule first-paint rAF');
+
+  // Step 1st rAF -> queues 2nd rAF (post first paint)
+  rafs.shift()();
+  assert.equal(appended.length, 0);
+  assert.equal(rafs.length, 1);
+
+  // Active scroll defers pump by <=120ms
+  win.dispatch('scroll');
+  rafs.shift()();
+  assert.equal(appended.length, 0);
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms > 0 && timers[0].ms <= 120);
+
+  // Drain all remaining slices after scroll window expires
+  const realNow = Date.now;
+  Date.now = () => realNow() + 200;
+  try {
+    timers.shift().fn();
+    let guard = 0;
+    while (rafs.length > 0 && guard++ < 10) rafs.shift()();
+  } finally {
+    Date.now = realNow;
+  }
+
+  let totalCards = 8;
+  let sawCont = false;
+  for (const cmd of appended) {
+    assert.equal(cmd.targetId, 'home-grid');
+    for (const it of cmd.continuationItems) {
+      if (it.continuationItemRenderer) sawCont = true;
+      else totalCards += 1;
+    }
+  }
+  assert.equal(totalCards, 20, 'all 20 home cards delivered losslessly');
+  assert.equal(sawCont, true, 'continuationItemRenderer preserved at tail');
+
+  // Verify yt-navigate-start cancels any in-flight cold slice pump
+  const grid2 = new FakeRichGrid();
+  grid2.data = origData;
+  // Reset via fresh install on /feed/subscriptions to test cancellation cleanly
+  const rafs2 = [];
+  const appended2 = [];
+  const defined2 = new Map();
+  const win2 = {
+    ...makeEventTarget(),
+    location: { pathname: '/feed/subscriptions' },
+    customElements: { get: (t) => defined2.get(t), define(n, c) { defined2.set(n, c); } },
+    requestAnimationFrame: (fn) => { rafs2.push(fn); return rafs2.length; },
+    cancelAnimationFrame() {},
+  };
+  installDeferredWatchUi({
+    win: win2,
+    doc: { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] },
+    config: { enabled: true, instantWatchPaint: true },
+    natives: { requestAnimationFrame: win2.requestAnimationFrame, cancelAnimationFrame() {}, setTimeout, clearTimeout },
+  });
+  class FakeSubGrid {
+    dataChanged() {}
+    handleAppendContinuationItemsAction(cmd) { appended2.push(cmd); }
+  }
+  win2.customElements.define('ytd-rich-grid-renderer', FakeSubGrid);
+  const subGrid = new FakeSubGrid();
+  subGrid.data = origData;
+  subGrid.dataChanged(origData);
+  assert.equal(rafs2.length, 1);
+  win2.dispatch('yt-navigate-start');
+  while (rafs2.length > 0) rafs2.shift()();
+  assert.equal(appended2.length, 0, 'yt-navigate-start must cancel pending cold feed slice appends');
+});
+
+test('extension/content.css: Gecko cold containment thresholds (rich-item n+9, all rich-section, guide-entry n+9)', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
+  assert.ok(css.includes('ytd-rich-item-renderer:nth-child(n+9)'));
+  assert.equal(css.includes('ytd-rich-item-renderer:nth-child(n+5)'), false);
+  assert.match(css, /html\[data-ytho-contain="1"\]\s+ytd-rich-section-renderer\s*\{/);
+  assert.ok(css.includes('ytd-guide-entry-renderer:nth-child(n+9)'));
+  assert.equal(css.includes('ytd-guide-entry-renderer:nth-child(n+15)'), false);
 });
