@@ -9,7 +9,8 @@ export function installTimerScheduler(ctx) {
 
   const COLD_BOOT_GRACE_MS = 5000;
   const bootMonoMs = monoNow(win);
-  let hasBeenVisible = !Boolean(doc.hidden);
+  const isColdBoot = doc.readyState === 'loading' || doc.readyState === 'interactive';
+  let hasBeenVisible = !Boolean(doc.hidden) || !isColdBoot;
   let coldGraceTimer = null;
 
   function isBackgroundThrottleActive() {

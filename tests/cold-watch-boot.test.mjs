@@ -273,6 +273,7 @@ test('timer-scheduler: skips background interval flooring during 5s cold-boot gr
   const timeouts = [];
   const docListeners = new Map();
   const doc = {
+    readyState: 'loading',
     hidden: true,
     addEventListener: (t, fn) => {
       const list = docListeners.get(t) || [];
@@ -310,17 +311,16 @@ test('timer-scheduler: skips background interval flooring during 5s cold-boot gr
   assert.equal(stats.backgroundTimersThrottled, 1);
 });
 
-test('spa-heap-guard: defers initial DOM sample until load+idle and prefers getElementsByTagName', () => {
+test('spa-heap-guard: defers initial DOM sample until load+idle', () => {
   const winListeners = new Map();
   const idleCallbacks = [];
   let qsaCalls = 0;
-  let gtnCalls = 0;
   const doc = {
     readyState: 'interactive',
     addEventListener() {},
     querySelector: () => null,
-    querySelectorAll: () => { qsaCalls += 1; return { length: 999 }; },
-    getElementsByTagName: () => { gtnCalls += 1; return { length: 123 }; },
+    querySelectorAll: () => { qsaCalls += 1; return { length: 123 }; },
+    getElementsByTagName: () => ({ length: 999 }),
   };
   const win = {
     location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' },
@@ -344,14 +344,12 @@ test('spa-heap-guard: defers initial DOM sample until load+idle and prefers getE
 
   installSpaHeapGuard(ctx, null);
   assert.equal(idleCallbacks.length, 0);
-  assert.equal(gtnCalls, 0);
   assert.equal(qsaCalls, 0);
 
   for (const fn of winListeners.get('load') || []) fn();
   assert.equal(idleCallbacks.length, 1);
 
   idleCallbacks[0]();
-  assert.equal(gtnCalls, 1);
-  assert.equal(qsaCalls, 0);
+  assert.equal(qsaCalls, 1);
   assert.equal(ctx.getCachedDomCount(), 123);
 });

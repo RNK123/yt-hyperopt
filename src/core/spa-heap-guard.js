@@ -12,7 +12,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   let shortsSwipeNavs = 0;
 
   function sampleDomCount() {
-    const list = doc?.getElementsByTagName?.('*') || doc?.querySelectorAll?.('*');
+    const list = doc?.querySelectorAll?.('*') || doc?.getElementsByTagName?.('*');
     if (list && Number.isFinite(list.length)) {
       cachedDomCount = list.length;
       cachedDomAt = Date.now();
@@ -101,7 +101,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
 
   if (isFn(natives.requestIdleCallback)) {
     const scheduleInitialDomSample = () => scheduleDomSample(2000);
-    if (!doc || doc.readyState === 'complete' || !isFn(win.addEventListener)) {
+    if (!doc || !doc.readyState || doc.readyState === 'complete' || !isFn(win.addEventListener)) {
       scheduleInitialDomSample();
     } else {
       win.addEventListener('load', scheduleInitialDomSample, { once: true, passive: true });
