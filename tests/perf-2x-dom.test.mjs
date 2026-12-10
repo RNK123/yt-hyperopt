@@ -51,6 +51,20 @@ test('sponsorblock findActiveSegment binary search matches linear scan on sorted
   const unsorted = [...sorted].reverse();
   assert.equal(findActiveSegment(unsorted, 40, skipped, extra)?.UUID, 'u-1');
   assert.equal(findActiveSegment(unsorted, 885, skipped, extra)?.UUID, 'u-29');
+
+  // 4. Non-finite bounds (NaN / undefined) in >=8-item list fall back safely to linear scan
+  const withNaN = [
+    { UUID: 'n-0', segment: [NaN, 20] },
+    { UUID: 'n-1', segment: [10, 20] },
+    { UUID: 'n-2', segment: [30, 40] },
+    { UUID: 'n-3', segment: [50, 60] },
+    { UUID: 'n-4', segment: [70, 80] },
+    { UUID: 'n-5', segment: [90, 100] },
+    { UUID: 'n-6', segment: [110, 120] },
+    { UUID: 'n-7', segment: [130, 140] },
+  ];
+  assert.equal(findActiveSegment(withNaN, 15, new Set())?.UUID, 'n-1');
+  assert.equal(findActiveSegment(withNaN, 135, new Set())?.UUID, 'n-7');
 });
 
 test('memory-reclaimer ancestor walk classifies feed vs excluded images and restores string/srcset', () => {
@@ -87,6 +101,11 @@ test('memory-reclaimer ancestor walk classifies feed vs excluded images and rest
   const mastImg = makeEl('img', '', '', masthead);
   mastImg.setAttribute('src', 'https://yt3.ggpht.com/avatar=s32');
   assert.equal(isOffloadableImage(mastImg), false);
+
+  // Excluded class on img itself (.ytp-cued-thumbnail-overlay-image)
+  const selfExclImg = makeEl('img', '', 'ytp-cued-thumbnail-overlay-image', richItem);
+  selfExclImg.setAttribute('src', 'https://i.ytimg.com/vi/self/hqdefault.jpg');
+  assert.equal(isOffloadableImage(selfExclImg), false);
 
   // Offload & restore both without srcset (string storage) and with srcset (object storage)
   let ioCb = null;
@@ -275,6 +294,8 @@ test('dom-helpers fast paths preserve exact URL and videoId semantics', () => {
   assert.equal(isNonNavigableRawHref('#top'), true);
   assert.equal(isNonNavigableRawHref('  javascript:void(0)'), true);
   assert.equal(isNonNavigableRawHref('JAVASCRIPT:alert(1)'), true);
+  assert.equal(isNonNavigableRawHref('\u00a0#top'), true);
+  assert.equal(isNonNavigableRawHref('\u00a0javascript:void(0)'), true);
   assert.equal(isNonNavigableRawHref(''), true);
   assert.equal(isNonNavigableRawHref(null), false);
 });

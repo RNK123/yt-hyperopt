@@ -51,7 +51,7 @@ export function isNonNavigableRawHref(rawHref) {
   if (rawHref === null || rawHref === undefined) return false;
   if (isStr(rawHref) && rawHref.length > 0) {
     const c0 = rawHref.charCodeAt(0);
-    if (c0 > 32 && c0 !== 35 && c0 !== 106 && c0 !== 74) return false;
+    if (c0 > 32 && c0 < 127 && c0 !== 35 && c0 !== 106 && c0 !== 74) return false;
   }
   const trimmed = String(rawHref).trim();
   return !trimmed || trimmed.charCodeAt(0) === 35 || /^javascript:/i.test(trimmed);

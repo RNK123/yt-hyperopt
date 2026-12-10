@@ -87,8 +87,12 @@ export function installDomWriteDedup(ctx) {
       }
 
       _clearDebounce() {
-        this._debounceTimer = clearTimer(natives, this._debounceTimer);
-        if (this._pendingEntries) this._pendingEntries.clear();
+        if (this._debounceTimer !== null) {
+          this._debounceTimer = clearTimer(natives, this._debounceTimer);
+        }
+        if (this._pendingEntries !== null && this._pendingEntries.size > 0) {
+          this._pendingEntries.clear();
+        }
         this._pendingFallback = null;
       }
 

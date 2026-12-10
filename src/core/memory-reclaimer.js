@@ -7,7 +7,7 @@ const IMG_SELECTOR = 'img[src]';
 const IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
 
 function dom2IsExcludedImgAncestor(img) {
-  let el = img.parentElement;
+  let el = img;
   let sawPlayerWrapper = false;
   while (el) {
     const id = el.id;

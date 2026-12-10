@@ -46,7 +46,7 @@ function dom2GetSbSortedMeta(segments) {
     }
     const start = bounds[0];
     const end = bounds[1];
-    if (start < prevStart) {
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < prevStart) {
       sorted = false;
       break;
     }

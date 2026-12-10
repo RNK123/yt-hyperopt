@@ -569,7 +569,7 @@ export async function run() {
         }
         return hits;
       },
-      { warmup: 20, runs: 11, opsPerRun: 500 }
+      { warmup: 20, runs: 11, opsPerRun: 2500 }
     ));
   }
 
@@ -598,7 +598,7 @@ export async function run() {
         }
         return iter;
       },
-      { warmup: 10, runs: 11, opsPerRun: 40 }
+      { warmup: 10, runs: 11, opsPerRun: 2000 }
     ));
   }
 
@@ -638,7 +638,7 @@ export async function run() {
           win.clearInterval(tmp[i]);
         }
       },
-      { warmup: 15, runs: 11, opsPerRun: 100 }
+      { warmup: 15, runs: 11, opsPerRun: 800 }
     ));
   }
 
@@ -667,7 +667,7 @@ export async function run() {
         }
         return cbCount;
       },
-      { warmup: 20, runs: 11, opsPerRun: 200 }
+      { warmup: 20, runs: 11, opsPerRun: 4000 }
     ));
   }
 
@@ -689,7 +689,7 @@ export async function run() {
           fb.updateConfig?.(['flashbangBrightness', 'flashbangContrast']);
         }
       },
-      { warmup: 20, runs: 11, opsPerRun: 200 }
+      { warmup: 20, runs: 11, opsPerRun: 1500 }
     ));
   }
 
@@ -723,7 +723,7 @@ export async function run() {
         }
         return acc;
       },
-      { warmup: 30, runs: 11, opsPerRun: 500 }
+      { warmup: 30, runs: 11, opsPerRun: 2000 }
     ));
   }
 
@@ -760,7 +760,7 @@ export async function run() {
         }
         return iter;
       },
-      { warmup: 10, runs: 11, opsPerRun: 40 }
+      { warmup: 10, runs: 11, opsPerRun: 2000 }
     ));
   }
 
