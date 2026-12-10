@@ -51,8 +51,8 @@ export function buildExperimentFlags(config) {
   if (config.instantWatchPaint || config.warpHydrationBoost) {
     ytcfgSetFlags(flags, 0, 'exit_ms wait_ms enter_ms enter_fast_ms watch_exit_ms watch_wait_ms watch_enter_ms watch_next_delay_ms watch_next_enter_ms watch_next_enter_fast_ms watch_next_exit_ms watch_next_wait_ms', 'web_page_transition_');
     ytcfgSetFlags(flags, 0, 'swatcheroo_provide_all_data_delay_ms web_browse_page_transition_delay_ms mweb_delay_response_received_actions web_shorts_cow_overlay_defer_max_ms web_cold_open_animation_initial_delay web_cold_open_animation_min_play_ms');
-    ytcfgSetFlags(flags, false, 'streaming_watch_delay_400 thumbnail_to_watch_transition thumbnail_to_watch_transition_continuous delay_scroll_to_top_during_transition prefetch_preload_video watch_stop_scheduler_on_player_response shorts_stop_scheduler_on_player_response shorts_cow_defer_overlay_until_playback seeded_shorts_idle_initial_data shorts_show_overlay_when_rendering_finished shorts_fade_overlay', 'web_');
-    ytcfgSetFlags(flags, false, 'defer_menus defer_overlays wil_icon_render_when_idle mweb_watch_stop_scheduler_on_player_response mweb_shorts_stop_scheduler_on_player_response service_worker_push_home_page_prompt service_worker_push_watch_page_prompt');
+    ytcfgSetFlags(flags, false, 'streaming_watch_delay_400 thumbnail_to_watch_transition thumbnail_to_watch_transition_continuous delay_scroll_to_top_during_transition prefetch_preload_video shorts_stop_scheduler_on_player_response shorts_cow_defer_overlay_until_playback seeded_shorts_idle_initial_data shorts_show_overlay_when_rendering_finished shorts_fade_overlay', 'web_');
+    ytcfgSetFlags(flags, false, 'mweb_shorts_stop_scheduler_on_player_response service_worker_push_home_page_prompt service_worker_push_watch_page_prompt');
     ytcfgSetFlags(flags, true, 'web_shorts_prefetch_service_enabled kevlar_enable_shorts_prefetch_in_sequence web_shorts_early_continuation kevlar_home_skeleton kevlar_prevent_polymer_dynamic_font_load');
     Object.assign(flags, {
       web_page_transition_type: 'none',

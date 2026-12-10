@@ -66,10 +66,10 @@ test('ytcfg-patcher patches 2026 EXPERIMENT_FLAGS, top-level caps, ytcfg.d(), an
   assert.equal(store.EXPERIMENT_FLAGS.compress_gel, false);
   assert.equal(store.EXPERIMENT_FLAGS.logging_avoid_blocking_during_navigation, true);
   assert.equal(store.EXPERIMENT_FLAGS.wil_icon_load_immediately, undefined);
-  assert.equal(store.EXPERIMENT_FLAGS.wil_icon_render_when_idle, false);
-  assert.equal(store.EXPERIMENT_FLAGS.defer_overlays, false);
-  assert.equal(store.EXPERIMENT_FLAGS.defer_menus, false);
-  assert.equal(store.EXPERIMENT_FLAGS.web_watch_stop_scheduler_on_player_response, false);
+  assert.equal(store.EXPERIMENT_FLAGS.wil_icon_render_when_idle, true);
+  assert.equal(store.EXPERIMENT_FLAGS.defer_overlays, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.defer_menus, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.web_watch_stop_scheduler_on_player_response, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_shorts_stop_scheduler_on_player_response, false);
   assert.equal(store.EXPERIMENT_FLAGS.mweb_shorts_stop_scheduler_on_player_response, false);
   assert.equal(store.EXPERIMENT_FLAGS.web_shorts_overlay_render_priority, 'IMMEDIATE');

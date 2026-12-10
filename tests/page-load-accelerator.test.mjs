@@ -277,13 +277,18 @@ test('page-load-accelerator records loaded Google Font in ytho:fonts_warm and sk
   assert.equal(linkNew.media, 'print');
 });
 
-test('page-load-accelerator preconnects 4 static CDN origins on /watch and adds yt3.googleusercontent.com on /@YouTube', () => {
+test('page-load-accelerator preconnects i.ytimg.com at document_start on /watch, defers remaining 3 to DCL, and adds yt3.googleusercontent.com on /@YouTube', () => {
   const appendedWatch = [];
+  const watchDocListeners = new Map();
   const docWatch = {
     readyState: 'loading',
     head: { appendChild: (el) => appendedWatch.push(el.href) },
     createElement: () => ({ rel: '', href: '', setAttribute() {}, addEventListener() {} }),
-    addEventListener() {},
+    addEventListener: (t, fn) => {
+      const list = watchDocListeners.get(t) || [];
+      list.push(fn);
+      watchDocListeners.set(t, list);
+    },
     querySelectorAll: () => [],
   };
   const winWatch = {
@@ -292,6 +297,9 @@ test('page-load-accelerator preconnects 4 static CDN origins on /watch and adds 
   };
   const natives = { fetch: () => Promise.resolve({ ok: true }), setTimeout: () => 1, clearTimeout() {}, requestIdleCallback: null };
   installPageLoadAccelerator({ win: winWatch, doc: docWatch, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
+  assert.deepEqual(appendedWatch, ['https://i.ytimg.com']);
+  docWatch.readyState = 'interactive';
+  for (const fn of watchDocListeners.get('DOMContentLoaded') || []) fn();
   assert.equal(appendedWatch.includes('https://yt3.googleusercontent.com'), false);
   assert.equal(appendedWatch.includes('https://www.gstatic.com'), true);
   assert.equal(appendedWatch.length, 4);
