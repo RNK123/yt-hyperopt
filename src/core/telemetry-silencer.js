@@ -144,10 +144,8 @@ function classifyTelemetryFallback(rawUrl, baseHref) {
 }
 
 export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
-  if (!rawUrl || !isStr(rawUrl)) return null;
-  if (!scanHostPathRange(rawUrl)) {
-    return TELEMETRY_HINT_RE.test(rawUrl) ? classifyTelemetryFallback(rawUrl, baseHref) : null;
-  }
+  if (!rawUrl || !isStr(rawUrl) || !TELEMETRY_HINT_RE.test(rawUrl)) return null;
+  if (!scanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
 
   const { hs, he, ps, pe, up } = tsRange;
   if (he > hs) {
@@ -215,7 +213,6 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
     }
   }
 
-  if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
   const path = rawUrl.slice(ps, pe);
   if (PRESERVE_PATH_RE.test(path)) return null;
   if (JSON_200_PATH_RE.test(path)) return 'json200';

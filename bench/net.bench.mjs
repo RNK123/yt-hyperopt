@@ -433,7 +433,7 @@ export async function run() {
         const tok = extractCommentsTokenFromWatchNext(watchNextObjs[i & 3]);
         if (!tok) throw new Error('Expected comments token');
       },
-      { warmup: 20, samples: 9, itersPerSample: 500 }
+      { warmup: 20, samples: 9, itersPerSample: 5000 }
     )
   );
 
@@ -491,7 +491,7 @@ export async function run() {
         const ok = bytesIncludesAscii(streamBytesPool[i & 3], asciiNeedle);
         if (!ok) throw new Error('Expected needle found');
       },
-      { warmup: 15, samples: 9, itersPerSample: 200 }
+      { warmup: 15, samples: 9, itersPerSample: 5000 }
     )
   );
 
