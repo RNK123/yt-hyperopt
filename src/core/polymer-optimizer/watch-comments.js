@@ -8,7 +8,7 @@ export const WATCH_UI_COMMENTS_ANCESTOR = 'ytd-comments, #comments';
 const WATCH_UI_GHOST_FN_SYM = Symbol('ythoGhostFn');
 
 export function createWatchCommentsHelpers(ctx, deps) {
-  const { win, config } = ctx || {};
+  const { win, doc, config } = ctx || {};
   const { wrapMethod, markWrapped, markOwn, hasOwnMarker, setSidebarInitialCount } = deps;
 
   const pendingExpanders = new Map();
@@ -133,20 +133,105 @@ export function createWatchCommentsHelpers(ctx, deps) {
 
   let commentsSliceGen = 0;
   let commentsSliceRaf = null;
+  let commentsSliceDelayTimer = null;
+  let commentsScrollActiveUntil = 0;
   const cancelCommentsSlice = () => {
     commentsSliceGen += 1;
     if (commentsSliceRaf !== null) {
       try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(commentsSliceRaf); } catch {}
       commentsSliceRaf = null;
     }
+    if (commentsSliceDelayTimer !== null) {
+      try { (ctx?.natives?.clearTimeout || clearTimeout)(commentsSliceDelayTimer); } catch {}
+      commentsSliceDelayTimer = null;
+    }
   };
-  if (isFn(win?.addEventListener)) onSharedEvent(win, 'yt-navigate-start', cancelCommentsSlice, { passive: true });
+  const onCommentsScrollBurst = () => {
+    commentsScrollActiveUntil = Date.now() + 140;
+  };
+  if (isFn(win?.addEventListener)) {
+    onSharedEvent(win, 'yt-navigate-start', cancelCommentsSlice, { passive: true });
+    onSharedEvent(win, 'scroll', onCommentsScrollBurst, { passive: true });
+    onSharedEvent(win, 'wheel', onCommentsScrollBurst, { passive: true });
+  }
 
   function isCommentsContinuationCmd(host, cmd) {
     if (!cmd || !Array.isArray(cmd.continuationItems) || cmd.continuationItems.length <= 5) return false;
+    const hasCommentThread = cmd.continuationItems.some((it) => it?.commentThreadRenderer !== undefined);
+    if (!hasCommentThread) return false;
     const tid = cmd.targetId;
-    if (tid !== 'comments-section' && tid !== 'engagement-panel-comments-section' && !(isFn(host?.closest) && host.closest(WATCH_UI_COMMENTS_ANCESTOR))) return false;
-    return cmd.continuationItems.some((it) => it?.commentThreadRenderer !== undefined);
+    if (tid === 'comments-section' || tid === 'engagement-panel-comments-section' || cmd.slot === 'RELOAD_CONTINUATION_SLOT_BODY') {
+      return true;
+    }
+    return Boolean(isFn(host?.closest) && host.closest(WATCH_UI_COMMENTS_ANCESTOR));
+  }
+
+  function scheduleCommentsSlicePump(queue, targetId, myGen, dispatchChunk) {
+    const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
+    if (!isFn(raf)) return;
+    const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+    const pumpNext = () => {
+      commentsSliceRaf = null;
+      if (myGen !== commentsSliceGen || !config.enabled || queue.length === 0) return;
+      const scrollRem = commentsScrollActiveUntil - Date.now();
+      if (scrollRem > 0 && isFn(st)) {
+        commentsSliceDelayTimer = st(() => {
+          commentsSliceDelayTimer = null;
+          if (myGen === commentsSliceGen && queue.length > 0) commentsSliceRaf = raf(pumpNext);
+        }, Math.min(140, scrollRem));
+        return;
+      }
+      const chunk = queue.splice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
+      if (queue.length === 1 && queue[0]?.continuationItemRenderer !== undefined) chunk.push(queue.shift());
+      const appendCmd = { targetId, continuationItems: chunk, __ythoSliced: true };
+      try { dispatchChunk(appendCmd); } catch {}
+      if (queue.length > 0 && myGen === commentsSliceGen) commentsSliceRaf = raf(pumpNext);
+    };
+    commentsSliceRaf = raf(pumpNext);
+  }
+
+  if (isFn(win?.addEventListener)) {
+    onSharedEvent(win, 'yt-action', (ev) => {
+      if (!config.enabled || !config.instantWatchPaint) return;
+      const detail = ev?.detail;
+      const actionName = detail?.actionName;
+      if (actionName !== 'yt-reload-continuation-items-command' && actionName !== 'yt-append-continuation-items-action') return;
+      const arg0 = Array.isArray(detail.args) ? detail.args[0] : null;
+      const cmd = arg0?.reloadContinuationItemsCommand || arg0?.appendContinuationItemsAction || arg0;
+      if (!cmd || cmd.__ythoSliced) return;
+      const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
+      if (!isFn(raf) || !isCommentsContinuationCmd(ev.target, cmd)) return;
+      const regular = [];
+      const contTail = [];
+      for (let i = 0; i < cmd.continuationItems.length; i++) {
+        const it = cmd.continuationItems[i];
+        (it?.continuationItemRenderer !== undefined ? contTail : regular).push(it);
+      }
+      if (regular.length <= WATCH_UI_COMMENTS_SLICE_SIZE) return;
+      if (actionName === 'yt-reload-continuation-items-command') cancelCommentsSlice();
+      cmd.__ythoSliced = true;
+      cmd.continuationItems = regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
+      const queue = regular.slice(WATCH_UI_COMMENTS_SLICE_SIZE);
+      if (contTail.length > 0) queue.push(...contTail);
+      const myGen = commentsSliceGen;
+      const targetId = cmd.targetId || 'comments-section';
+      const origTarget = ev.target;
+      scheduleCommentsSlicePump(queue, targetId, myGen, (appendCmd) => {
+        const dispatchTarget =
+          (origTarget && origTarget.isConnected !== false ? origTarget : null) ||
+          doc?.querySelector?.('ytd-comments ytd-item-section-renderer#sections, ytd-comments');
+        if (dispatchTarget && isFn(dispatchTarget.dispatchEvent) && isFn(win?.CustomEvent)) {
+          dispatchTarget.dispatchEvent(new win.CustomEvent('yt-action', {
+            bubbles: true,
+            composed: true,
+            detail: {
+              actionName: 'yt-append-continuation-items-action',
+              args: [{ appendContinuationItemsAction: appendCmd }, dispatchTarget],
+            },
+          }));
+        }
+      });
+    }, { capture: true });
   }
 
   function applyItemSectionProto(target) {
@@ -189,21 +274,13 @@ export function createWatchCommentsHelpers(ctx, deps) {
       const self = this;
       const targetId = cmd.targetId || 'comments-section';
       const res = orig.call(self, { ...cmd, continuationItems: regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE), __ythoSliced: true });
-      const pumpNext = () => {
-        commentsSliceRaf = null;
-        if (myGen !== commentsSliceGen || !config.enabled || host?.isConnected === false || queue.length === 0) return;
-        const chunk = queue.splice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
-        if (queue.length === 1 && queue[0]?.continuationItemRenderer !== undefined) chunk.push(queue.shift());
-        const appendCmd = { targetId, continuationItems: chunk, __ythoSliced: true };
-        try {
-          if (isFn(self.handleAppendContinuationItemsAction)) self.handleAppendContinuationItemsAction(appendCmd);
-          else if (isFn(host?.dispatchEvent) && isFn(win?.CustomEvent)) {
-            host.dispatchEvent(new win.CustomEvent('yt-action', { bubbles: true, composed: true, detail: { actionName: 'yt-append-continuation-items-action', args: [{ appendContinuationItemsAction: appendCmd }] } }));
-          }
-        } catch {}
-        if (queue.length > 0 && myGen === commentsSliceGen) commentsSliceRaf = raf(pumpNext);
-      };
-      commentsSliceRaf = raf(pumpNext);
+      scheduleCommentsSlicePump(queue, targetId, myGen, (appendCmd) => {
+        if (host?.isConnected === false) return;
+        if (isFn(self.handleAppendContinuationItemsAction)) self.handleAppendContinuationItemsAction(appendCmd);
+        else if (isFn(host?.dispatchEvent) && isFn(win?.CustomEvent)) {
+          host.dispatchEvent(new win.CustomEvent('yt-action', { bubbles: true, composed: true, detail: { actionName: 'yt-append-continuation-items-action', args: [{ appendContinuationItemsAction: appendCmd }, host] } }));
+        }
+      });
       return res;
     });
     wrapCont('handleReloadContinuationItemsCommand', true);

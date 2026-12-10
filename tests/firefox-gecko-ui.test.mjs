@@ -5,7 +5,7 @@ import path from 'node:path';
 import { installDomWriteDedup } from '../src/core/dom-write-dedup.js';
 import { installSpaHeapGuard } from '../src/core/spa-heap-guard.js';
 import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
-import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
+import { installDeferredWatchUi, installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
 import { installFlashbangDefender } from '../src/core/flashbang-defender.js';
 
@@ -369,4 +369,93 @@ test('popup/lifecycle.js: no redundant unload listener', () => {
   const src = fs.readFileSync(path.join(ROOT, 'src/popup/lifecycle.js'), 'utf8');
   assert.ok(src.includes("addEventListener('pagehide'"));
   assert.equal(src.includes("addEventListener('unload'"), false);
+});
+
+test('watch-comments: capture-phase yt-action slices 20-item comments continuation into 4-item rAF chunks and defers during active scroll', () => {
+  const rafs = [];
+  const timers = [];
+  const dispatched = [];
+  const win = {
+    ...makeEventTarget(),
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    customElements: { get: () => null, define() {} },
+    requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame() {},
+  };
+  const target = {
+    isConnected: true,
+    closest: () => null,
+    dispatchEvent(ev) { dispatched.push(ev); },
+  };
+  const doc = {
+    readyState: 'complete',
+    querySelector: () => target,
+    addEventListener() {},
+  };
+  installDeferredWatchUi({
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true },
+    natives: {
+      requestAnimationFrame: win.requestAnimationFrame,
+      cancelAnimationFrame() {},
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout() {},
+    },
+  });
+
+  const items = Array.from({ length: 12 }, (_, i) => ({ commentThreadRenderer: { id: i } }));
+  items.push({ continuationItemRenderer: { token: 'next' } });
+  const cmd = { targetId: 'comments-section', continuationItems: items };
+
+  win.dispatch('yt-action', {
+    target,
+    detail: {
+      actionName: 'yt-reload-continuation-items-command',
+      args: [{ reloadContinuationItemsCommand: cmd }],
+    },
+  });
+
+  // Synchronously mutated in-place to 4 items
+  assert.equal(cmd.continuationItems.length, 4);
+  assert.equal(cmd.__ythoSliced, true);
+  assert.equal(rafs.length, 1);
+
+  // Active scroll defers pumping by up to 140ms
+  win.dispatch('scroll');
+  rafs.shift()();
+  assert.equal(dispatched.length, 0, 'must defer chunk pump while scroll is active');
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms > 0 && timers[0].ms <= 140);
+
+  // Once scroll settles (simulate scroll burst expired), drain remaining chunks (4 + 4 + continuation)
+  // Fast-forward by calling pump without active scroll
+  let delivered = 4;
+  let sawCont = false;
+  // Wait for timers/rafs after scroll window expires
+  const origNow = Date.now;
+  Date.now = () => origNow() + 200;
+  try {
+    timers.shift().fn();
+    let guard = 0;
+    while (rafs.length > 0 && guard++ < 10) {
+      rafs.shift()();
+    }
+  } finally {
+    Date.now = origNow;
+  }
+  for (const ev of dispatched) {
+    const chunk = ev.detail.args[0].appendContinuationItemsAction.continuationItems;
+    for (const it of chunk) {
+      if (it.continuationItemRenderer) sawCont = true;
+      else delivered += 1;
+    }
+  }
+  assert.equal(delivered, 12, 'all 12 comments delivered without loss');
+  assert.equal(sawCont, true, 'continuationItemRenderer preserved at tail');
 });
