@@ -233,3 +233,18 @@ export function getCachedPlayerFlagOverrideMap(config) {
   }
   return map;
 }
+
+const ytcfgTopCache = new Map();
+export function getCachedTopLevelPlan(config) {
+  const cap = config && config.enabled && config.patchYtcfg && config.elementPoolCap > 0 && config.elementPoolCap < 75
+    ? config.elementPoolCap
+    : 0;
+  let plan = ytcfgTopCache.get(cap);
+  if (!plan) {
+    const top = buildTopLevelOverrides(config);
+    plan = { top, entries: Object.entries(top) };
+    if (ytcfgTopCache.size >= 4) ytcfgTopCache.clear();
+    ytcfgTopCache.set(cap, plan);
+  }
+  return plan;
+}

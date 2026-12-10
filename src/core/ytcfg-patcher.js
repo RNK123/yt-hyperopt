@@ -1,9 +1,9 @@
 import { isFn, isObj, isStr, setBounded } from './dom-helpers.js';
 import {
   EMPTY_PING_URLS,
-  buildTopLevelOverrides,
   getCachedExperimentFlagEntries,
   getCachedPlayerFlagOverrideMap,
+  getCachedTopLevelPlan,
 } from './ytcfg-patcher/flags.js';
 
 const ytcfgOverridePlans = new WeakMap();
@@ -62,7 +62,7 @@ function ytcfgCompileOverridePlan(source) {
     }
   }
 
-  return { map, vals, kvPairs, count: vals.length, minLen, maxLen, lenMask, lenLastMask, lenMidMask };
+  return { map, vals, kvPairs, allKvJoined: kvPairs.join('&'), count: vals.length, minLen, maxLen, lenMask, lenLastMask, lenMidMask };
 }
 
 export function patchSerializedPlayerFlags(serialized, overrides) {
@@ -81,7 +81,7 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
     plan = ytcfgCompileOverridePlan(overrides);
   }
 
-  const { map: overrideMap, vals, kvPairs, count, minLen, maxLen, lenMask, lenLastMask, lenMidMask } = plan;
+  const { map: overrideMap, vals, kvPairs, allKvJoined, count, minLen, maxLen, lenMask, lenLastMask, lenMidMask } = plan;
   if (count === 0) return { text: serialized, changed: 0 };
 
   const len = serialized.length;
@@ -145,15 +145,19 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
     pos = segEnd + 1;
   }
 
-  let appends = null;
-  if (matchedCount < count) {
-    appends = [];
+  let appendJoined = null;
+  if (matchedCount === 0) {
+    appendJoined = allKvJoined;
+    changedCount += count;
+  } else if (matchedCount < count) {
+    const appends = [];
     for (let i = 0; i < count; i++) {
       if ((state[i] & 1) === 0) {
         appends.push(kvPairs[i]);
         changedCount += 1;
       }
     }
+    appendJoined = appends.join('&');
   }
 
   if (changedCount === 0) return { text: serialized, changed: 0 };
@@ -171,9 +175,8 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
     out = serialized;
   }
 
-  if (appends !== null) {
-    const joined = appends.join('&');
-    out = out.length === 0 ? joined : out.charCodeAt(out.length - 1) === 38 ? out + joined : `${out}&${joined}`;
+  if (appendJoined !== null) {
+    out = out.length === 0 ? appendJoined : out.charCodeAt(out.length - 1) === 38 ? out + appendJoined : `${out}&${appendJoined}`;
   }
 
   return { text: out, changed: changedCount };
@@ -212,8 +215,9 @@ export function installYtcfgPatcher(ctx) {
 
   const getFlagEntries = () =>
     cache.flagEntries || (cache.flagEntries = getCachedExperimentFlagEntries(config));
-  const getTop = () => cache.top || (cache.top = buildTopLevelOverrides(config));
-  const getTopEntries = () => cache.topEntries || (cache.topEntries = Object.entries(getTop()));
+  const getTopPlan = () => cache.topPlan || (cache.topPlan = getCachedTopLevelPlan(config));
+  const getTop = () => getTopPlan().top;
+  const getTopEntries = () => getTopPlan().entries;
   const getPlayerMap = () => cache.playerMap || (cache.playerMap = getCachedPlayerFlagOverrideMap(config));
 
   function trySetFlag(target, key, val, delta = 1) {
