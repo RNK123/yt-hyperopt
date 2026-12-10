@@ -18,15 +18,23 @@ import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
 import { stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
 
-const YTCFG_KEYS = new Set([
-  'enabled', 'patchYtcfg', 'disableAmbientMode', 'disableLottieAnimations', 'silenceTelemetry',
-  'instantWatchPaint', 'disableHeavyTransitions', 'fastFullscreen', 'reduceBlurFilters',
-  'trimWatchPayload', 'warpHydrationBoost', 'warpWatchPrefetch', 'elementPoolCap', 'maxInlinePreviewPlayers',
-]);
-const WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']);
-const TIMER_KEYS = new Set(['enabled', 'timerScheduler', 'backgroundIntervalFloorMs']);
-const CONFIG_KEYS = Object.freeze(Object.keys(DEFAULT_CONFIG));
-const SHIELD_KEYS = new Set(['enabled', 'proactiveAdShield']);
+let boot2KeySets = null;
+function boot2GetKeySets() {
+  if (!boot2KeySets) {
+    boot2KeySets = {
+      ytcfg: new Set([
+        'enabled', 'patchYtcfg', 'disableAmbientMode', 'disableLottieAnimations', 'silenceTelemetry',
+        'instantWatchPaint', 'disableHeavyTransitions', 'fastFullscreen', 'reduceBlurFilters',
+        'trimWatchPayload', 'warpHydrationBoost', 'warpWatchPrefetch', 'elementPoolCap', 'maxInlinePreviewPlayers',
+      ]),
+      watchTurbo: new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']),
+      timer: new Set(['enabled', 'timerScheduler', 'backgroundIntervalFloorMs']),
+      shield: new Set(['enabled', 'proactiveAdShield']),
+      configKeys: Object.freeze(Object.keys(DEFAULT_CONFIG)),
+    };
+  }
+  return boot2KeySets;
+}
 
 export function bootHyperOpt(win = globalThis) {
   if (win.__YT_HYPEROPT_BOOTED__) {
@@ -225,8 +233,10 @@ export function bootHyperOpt(win = globalThis) {
     const next = sanitizeConfig({ ...config, ...(partial || {}) });
     const changedKeys = new Set();
     const changedPartial = {};
-    for (let i = 0; i < CONFIG_KEYS.length; i++) {
-      const k = CONFIG_KEYS[i];
+    const keySets = boot2GetKeySets();
+    const configKeys = keySets.configKeys;
+    for (let i = 0; i < configKeys.length; i++) {
+      const k = configKeys[i];
       if (k === 'sponsorBlockCategories') {
         const a = next[k];
         const b = config[k];
@@ -246,12 +256,12 @@ export function bootHyperOpt(win = globalThis) {
     Object.assign(config, next);
     saveConfig(config, storage);
 
-    if (hasAnyKey(changedKeys, YTCFG_KEYS)) ytcfgHandle?.updateConfig();
-    if (hasAnyKey(changedKeys, SHIELD_KEYS)) playerShieldHandle?.updateConfig();
-    if (hasAnyKey(changedKeys, WATCH_TURBO_KEYS)) watchTurboHandle?.updateConfig?.();
+    if (hasAnyKey(changedKeys, keySets.ytcfg)) ytcfgHandle?.updateConfig();
+    if (hasAnyKey(changedKeys, keySets.shield)) playerShieldHandle?.updateConfig();
+    if (hasAnyKey(changedKeys, keySets.watchTurbo)) watchTurboHandle?.updateConfig?.();
     pageLoadHandle?.updateConfig?.(changedKeys);
     mediaHandle?.updateConfig?.(changedKeys);
-    if (hasAnyKey(changedKeys, TIMER_KEYS)) timerHandle.updateConfig();
+    if (hasAnyKey(changedKeys, keySets.timer)) timerHandle.updateConfig();
     reclaimerHandle?.updateConfig(changedKeys);
     sbHandle?.updateConfig(changedKeys);
     fbHandle?.updateConfig(changedKeys);
