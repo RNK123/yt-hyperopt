@@ -261,6 +261,27 @@ export function createColdLoadPreloader(ctx) {
     return count;
   }
 
+  function hasHeadWatchPosterPreload(vid) {
+    const children = doc?.head?.children || doc?.head?.childNodes;
+    if (!children || typeof children.length !== 'number') return false;
+    const vidNeedle = isStr(vid) && vid ? `/vi/${vid}/` : null;
+    for (let i = 0; i < children.length; i++) {
+      const el = children[i];
+      if (!el) continue;
+      const rel = String(el.rel || el.getAttribute?.('rel') || '').toLowerCase();
+      if (rel !== 'preload') continue;
+      const asAttr = String(el.as || el.getAttribute?.('as') || '').toLowerCase();
+      if (asAttr !== 'image') continue;
+      const href = el.getAttribute?.('href') || el.href || '';
+      if (!isStr(href) || !href) continue;
+      if ((vidNeedle && href.includes(vidNeedle)) || href.includes('i.ytimg.com/vi/')) {
+        preloadedUrls.add(href);
+        return true;
+      }
+    }
+    return false;
+  }
+
   function preloadWatchPoster(playerResp) {
     if (!canPreload() || !isObj(playerResp)) return false;
     if (doc?.readyState !== 'loading') {
@@ -271,6 +292,7 @@ export function createColdLoadPreloader(ctx) {
         }
       } catch {}
     }
+    if (hasHeadWatchPosterPreload(playerResp.videoDetails?.videoId)) return false;
     const thumbs = playerResp.videoDetails?.thumbnail?.thumbnails;
     if (!Array.isArray(thumbs) || thumbs.length === 0) return false;
     const dpr = Math.max(1, Number(win.devicePixelRatio) || 1);

@@ -23,7 +23,7 @@ const STATIC_ASSETS_LS_KEY = 'ytho:static_assets_v1';
 const STATIC_ASSETS_TTL_MS = 24 * 60 * 60 * 1000;
 const POST_DCL_PLAYER_WARMUP_DELAY_MS = 260;
 const POST_DCL_PLAYER_WARMUP_POLL_MS = 80;
-const POST_DCL_PLAYER_WARMUP_CAP_MS = 520;
+const POST_DCL_PLAYER_WARMUP_CAP_MS = 1400;
 
 export function createPageLoadWarmups(
   ctx,
@@ -125,7 +125,7 @@ export function createPageLoadWarmups(
     if (cached.desktopCss) injectStaticPreload('style', cached.desktopCss, true);
     if (cached.schedulerJs) injectStaticPreload('script', cached.schedulerJs, false);
     if (isMediaPath(win.location?.pathname || '')) {
-      if (cached.playerJs) injectStaticPreload('script', cached.playerJs, true);
+      if (cached.playerJs) injectStaticPreload('script', cached.playerJs, false);
       if (cached.playerCss) injectStaticPreload('style', cached.playerCss, true);
     }
   }
@@ -144,7 +144,12 @@ export function createPageLoadWarmups(
     if (!doc || !isFn(doc.querySelector)) return true;
     try {
       const img = doc.querySelector('ytd-rich-item-renderer img, ytd-video-renderer img');
-      if (!img) return true;
+      if (!img) {
+        return Boolean(
+          doc.readyState === 'complete' &&
+          (!isFn(doc.querySelectorAll) || doc.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer').length === 0)
+        );
+      }
       return Boolean(img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
     } catch {
       return true;
@@ -206,7 +211,7 @@ export function createPageLoadWarmups(
     if (!canPreloadStatic()) return;
     const p = win.location?.pathname || '';
     if (isMediaPath(p)) {
-      if (validJs) injectStaticPreload('script', validJs, true);
+      if (validJs) injectStaticPreload('script', validJs, false);
       if (validCss) injectStaticPreload('style', validCss, true);
     } else {
       schedulePostLoadPlayerWarmup();
@@ -290,6 +295,14 @@ export function createPageLoadWarmups(
       const fmts = sd.adaptiveFormats;
       const firstUrl = fmts[0]?.url;
       if (isStr(firstUrl) && firstUrl) rawUrls.push(firstUrl);
+      for (let i = 0; i < fmts.length; i++) {
+        const fmt = fmts[i];
+        const h = Number(fmt?.height) || 0;
+        if (h >= 360 && h <= 720 && isStr(fmt?.url) && fmt.url) {
+          rawUrls.push(fmt.url);
+          break;
+        }
+      }
       let lastAudioUrl = null;
       for (let i = fmts.length - 1; i >= 0; i--) {
         const fmt = fmts[i];
@@ -305,7 +318,7 @@ export function createPageLoadWarmups(
       if (lastAudioUrl) rawUrls.push(lastAudioUrl);
     }
     const warmedOrigins = new Set();
-    for (let i = 0; i < rawUrls.length && warmedOrigins.size < 2; i++) {
+    for (let i = 0; i < rawUrls.length && warmedOrigins.size < 3; i++) {
       try {
         const u = new URL(rawUrls[i]);
         if (u.protocol === 'https:' && isGooglevideoHost(u.hostname) && !warmedOrigins.has(u.origin)) {

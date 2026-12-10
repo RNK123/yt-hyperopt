@@ -19,6 +19,7 @@ import { plaIsSafeStaticAssetUrl } from '../src/core/page-load-accelerator/cold-
 import { installTelemetrySilencer } from '../src/core/telemetry-silencer.js';
 import { installShieldRequestHooks } from '../src/core/player-shield/request-hooks.js';
 import { bootHyperOpt } from '../src/core/bootstrap.js';
+import { bootHyperOptDeferred } from '../src/core/bootstrap-deferred.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -189,7 +190,7 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
   assert.equal(preloads[0].fetchPriority, 'high');
   assert.equal(preloads[1].as, 'script');
   assert.equal(preloads[1].href, '/s/player/aa11bb22/player_ias.vflset/en_US/base.js');
-  assert.equal(preloads[1].fetchPriority, 'high');
+  assert.equal(preloads[1].fetchPriority, '');
   assert.equal(preloads[2].as, 'style');
   assert.equal(preloads[2].href, '/s/player/aa11bb22/www-player.css');
   assert.equal(preloads[2].fetchPriority, 'high');
@@ -530,4 +531,225 @@ test('D7: SpiderMonkey hot-paths (enqueueMicrotask, forEachHeader, hyperShieldPa
   vm.runInNewContext(bridgeSrc, bridgeSandbox);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(syncedToMain, false, 'bridge.js digest must match bootstrap.js digest and skip redundant SYNC_STORED_CONFIG');
+});
+
+test('D8: cold Home isFeedHeroImgReady waits when !img until hero loads or 1400ms cap, and allows empty complete feed', () => {
+  const appended = [];
+  const docListeners = new Map();
+  const timers = [];
+  const idleCbs = [];
+  let heroImg = null;
+  let cards = [{ tagName: 'YTD-RICH-ITEM-RENDERER' }];
+  const doc = {
+    readyState: 'loading',
+    head: { children: [], appendChild: (el) => appended.push(el) },
+    scripts: [],
+    querySelector: (sel) => (sel.includes('img') ? heroImg : null),
+    querySelectorAll: () => cards,
+    createElement: () => ({ rel: '', as: '', href: '', fetchPriority: '', setAttribute() {} }),
+    addEventListener(t, fn) {
+      const list = docListeners.get(t) || [];
+      list.push(fn);
+      docListeners.set(t, list);
+    },
+  };
+  const win = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', protocol: 'https:' },
+    addEventListener() {},
+  };
+  const pla = installPageLoadAccelerator({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: {
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout() {},
+      requestIdleCallback: (cb) => { idleCbs.push(cb); return idleCbs.length; },
+      cancelIdleCallback() {},
+    },
+  });
+
+  pla.onPlayerAssetsDiscovered('/s/player/cold1/base.js', '/s/player/cold1/www-player.css');
+  doc.readyState = 'interactive';
+  for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 260);
+
+  // !img while interactive must NOT fire idle warmup yet (re-polls at 80ms)
+  timers[0].fn();
+  assert.equal(idleCbs.length, 0, 'must not preload base.js when !img before complete/cap');
+  assert.equal(timers[timers.length - 1].ms, 80);
+
+  // Empty feed after doc.readyState === complete unlocks warmup immediately
+  doc.readyState = 'complete';
+  cards = [];
+  timers[timers.length - 1].fn();
+  assert.equal(idleCbs.length, 1, 'empty complete feed unlocks idle player warmup');
+});
+
+test('D9: preloadWatchPoster skips duplicate when SSR <head> already preloads Watch poster image', () => {
+  const appended = [];
+  const doc = {
+    readyState: 'loading',
+    head: {
+      children: [
+        { rel: 'preload', as: 'image', href: 'https://i.ytimg.com/vi/dupVid12345/hqdefault.jpg' },
+      ],
+      appendChild: (el) => appended.push(el),
+    },
+    createElement: () => ({ rel: '', as: '', href: '', fetchPriority: '', setAttribute() {} }),
+    addEventListener() {},
+  };
+  const win = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/watch?v=dupVid12345', pathname: '/watch', protocol: 'https:' },
+    addEventListener() {},
+  };
+  const pla = installPageLoadAccelerator({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: { setTimeout: () => 1, clearTimeout() {} },
+  });
+
+  const injected = pla.preloadWatchPoster({
+    videoDetails: {
+      videoId: 'dupVid12345',
+      thumbnail: {
+        thumbnails: [
+          { url: 'https://i.ytimg.com/vi/dupVid12345/hqdefault.jpg?sqp=abc', width: 480 },
+        ],
+      },
+    },
+  });
+  assert.equal(injected, false, 'must not inject duplicate Watch poster preload');
+  assert.equal(appended.filter((el) => el.rel === 'preload' && el.as === 'image').length, 0);
+});
+
+test('D10: warmMediaOriginFromResp warms up to 3 distinct googlevideo origins (fmts[0], mid-res 360-720p, audio)', () => {
+  const fetchUrls = [];
+  const pla = installPageLoadAccelerator({
+    win: {
+      location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/watch?v=abc', pathname: '/watch', protocol: 'https:' },
+      navigator: { connection: { saveData: false } },
+      addEventListener() {},
+    },
+    doc: {
+      readyState: 'complete',
+      head: { appendChild() {}, children: [] },
+      createElement: () => ({ rel: '', href: '', setAttribute() {} }),
+      addEventListener() {},
+    },
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: {
+      fetch: (url) => { fetchUrls.push(url); return Promise.resolve(); },
+      setTimeout: () => 1,
+      clearTimeout() {},
+    },
+  });
+
+  pla.warmMediaFromResp({
+    streamingData: {
+      adaptiveFormats: [
+        { url: 'https://rr1---sn-a.googlevideo.com/videoplayback?itag=399', height: 2160, mimeType: 'video/mp4' },
+        { url: 'https://rr2---sn-b.googlevideo.com/videoplayback?itag=135', height: 480, mimeType: 'video/mp4' },
+        { url: 'https://rr3---sn-c.googlevideo.com/videoplayback?itag=251', mimeType: 'audio/webm' },
+      ],
+    },
+  });
+
+  assert.deepEqual(fetchUrls, [
+    'https://rr1---sn-a.googlevideo.com/generate_204',
+    'https://rr2---sn-b.googlevideo.com/generate_204',
+    'https://rr3---sn-c.googlevideo.com/generate_204',
+  ]);
+});
+
+test('D11: font-defer skips MutationObserver at document_start when patchYtcfg + instantWatchPaint is enabled', () => {
+  let moConstructed = 0;
+  const deferrer = createGoogleFontDeferrer({
+    win: {
+      location: { href: 'https://www.youtube.com/' },
+      MutationObserver: class {
+        constructor() { moConstructed += 1; }
+        observe() {}
+        disconnect() {}
+      },
+    },
+    doc: { readyState: 'loading', head: { children: [] }, addEventListener() {} },
+    config: { ...DEFAULT_CONFIG, patchYtcfg: true, instantWatchPaint: true },
+    natives: { setTimeout: () => 1, clearTimeout() {} },
+  });
+  deferrer.init();
+  assert.equal(moConstructed, 0, 'must skip MutationObserver when flags.js already disables dynamic Polymer fonts');
+});
+
+test('D12: bootstrap-deferred schedules Phase B off input frame (60ms + rIC) and registers mozfullscreenchange wakeup', () => {
+  const winListeners = new Map();
+  const timers = [];
+  const idleCbs = [];
+  let menuAttached = false;
+  const win = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', protocol: 'https:' },
+    addEventListener(t, fn) {
+      const list = winListeners.get(t) || [];
+      list.push(fn);
+      winListeners.set(t, list);
+    },
+    removeEventListener(t, fn) {
+      const list = winListeners.get(t);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx !== -1) list.splice(idx, 1);
+    },
+  };
+  const doc = {
+    readyState: 'interactive',
+    documentElement: { style: { setProperty() {}, removeProperty() {} }, setAttribute() {}, removeAttribute() {} },
+    head: { children: [], appendChild() {} },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const ctx = {
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: {
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout() {},
+      requestIdleCallback: (cb) => { idleCbs.push(cb); return idleCbs.length; },
+      cancelIdleCallback() {},
+    },
+    onDomReady(fn) { fn(); },
+  };
+  win[Symbol.for('ytho.boot.v1')] = {
+    deferredBooted: false,
+    wasCompleteAtBoot: false,
+    ctx,
+    isSubFrame: false,
+    isBlankSubFrame: false,
+    domReadyFlushed: () => true,
+    pageLoad: { attachMenuHeightManager: () => { menuAttached = true; } },
+    registerDeferred() {},
+  };
+
+  bootHyperOptDeferred(win, { eager: false });
+  assert.ok(winListeners.has('mozfullscreenchange'), 'must bind mozfullscreenchange wakeup');
+
+  // First click must NOT run Phase B synchronously inside the input event handler
+  const clickListeners = [...(winListeners.get('click') || [])];
+  for (const fn of clickListeners) fn();
+  assert.equal(menuAttached, false, 'Phase B must not run synchronously inside click handler');
+
+  const phaseBTimer = timers.find((t) => t.ms === 60);
+  assert.ok(phaseBTimer, 'must schedule Phase B 60ms off the input frame');
+  phaseBTimer.fn();
+  assert.ok(idleCbs.length >= 1, 'Phase B timer must schedule rIC');
+  idleCbs[idleCbs.length - 1]();
+  assert.equal(menuAttached, true, 'Phase B runs once idle callback fires');
 });

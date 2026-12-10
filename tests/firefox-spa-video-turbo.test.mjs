@@ -316,13 +316,16 @@ test('4a. bootstrap-deferred: arms card-aware watch-turbo at 100ms post-DCL with
   };
   ctx.win[Symbol.for('ytho.boot.v1')] = boot;
 
-  // Scheduled a 10ms timer right after DCL to launch watch-turbo + ctx.installWatchUi
+  // Cold load defers watch-turbo to window load (or 900ms fallback) + rIC instead of DCL+10ms
   let watchUiBridgeCalled = 0;
   ctx.installWatchUi = () => { watchUiBridgeCalled += 1; ctx.__ythoWatchUiInstalled = true; };
   bootHyperOptDeferred(ctx.win, { eager: false });
-  const cardTimer = timers.find((t) => t.ms === 10);
-  assert.ok(cardTimer, 'expected 10ms post-DCL timer');
-  cardTimer.fn();
+  assert.equal(wtInstalled, false, 'cold load must not install watch-turbo synchronously');
+  const fallbackTimer = timers.find((t) => t.ms === 900);
+  assert.ok(fallbackTimer, 'expected 900ms cold-load fallback timer');
+  fallbackTimer.fn();
+  assert.equal(idleCalls.length, 1, 'expected rIC after load/fallback');
+  idleCalls[0].fn();
   assert.equal(wtInstalled, true);
   assert.equal(watchUiBridgeCalled, 1, 'Home -> Watch SPA must install watch-ui via ctx.installWatchUi bridge');
 });
