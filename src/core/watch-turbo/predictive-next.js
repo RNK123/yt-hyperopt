@@ -23,6 +23,7 @@ const SPEC_NEXT_TTL_MS = 90_000;
 const SPEC_NEXT_HOVER_DWELL_MS = 135;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 450;
+const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 1500;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
 const SPEC_NEXT_SIDEBAR_TOP_N = 2;
 
@@ -49,6 +50,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   let sidebarSeqGen = 0;
   let videoPlayedForNav = false;
   let pageDataUpdatedForNav = win.location?.pathname === '/watch';
+  let isColdWatchLoad = win.location?.pathname === '/watch';
   let lastCurHref = '';
   let lastCurVid = null;
 
@@ -381,12 +383,13 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     if (win.location?.pathname !== '/watch' || doc?.hidden === true) return;
     if (sidebarTimer !== null) clearSchedTimeout(sidebarTimer);
     const seqId = ++sidebarSeqGen;
+    const settleMs = isColdWatchLoad ? SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS : SPEC_NEXT_SIDEBAR_SETTLE_MS;
     sidebarTimer = schedTimeout(() => {
       sidebarTimer = null;
       if (seqId !== sidebarSeqGen || win.location?.pathname !== '/watch' || !canRunSpeculative()) return;
       const targets = collectTopSidebarTargets(SPEC_NEXT_SIDEBAR_TOP_N);
       if (targets.length > 0) runSidebarSequence(seqId, targets, 0);
-    }, SPEC_NEXT_SIDEBAR_SETTLE_MS);
+    }, settleMs);
   }
 
   // Option 1: Stabilized mouse hover /next-only prefetch (zero pointermove overhead)
@@ -439,6 +442,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       sidebarSeqGen += 1;
       videoPlayedForNav = false;
       pageDataUpdatedForNav = false;
+      isColdWatchLoad = false;
       if (specNextF.size > 0) {
         const keepKey = keepTarget?.videoId ? getNextCacheKey(keepTarget.videoId, keepTarget.playlistId, keepTarget.playlistIndex) : null;
         abortUnclaimedInFlight(keepKey);
@@ -449,7 +453,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       if (win.location?.pathname !== '/watch') return;
       pageDataUpdatedForNav = true;
       const v = doc?.querySelector?.('#movie_player video');
-      if (v && (v.paused || v.readyState >= 3)) {
+      if (v && !v.paused && v.readyState >= 3) {
         videoPlayedForNav = true;
       }
       maybeScheduleSidebarPrefetch();

@@ -88,7 +88,8 @@ export function createIdleSchedulerBoost(ctx) {
       if (isMediaPath(ctx.win?.location?.pathname || '')) {
         if (ctx.doc?.readyState && ctx.doc.readyState !== 'complete') return true;
         const v = getActiveVideo();
-        if (v && !v.paused && v.readyState < 3) return true;
+        if (!v) return isFn(ctx.doc?.querySelector) && Date.now() < boostUntil;
+        if (v.readyState < 2 || (!v.paused && v.readyState < 3)) return true;
       }
       return false;
     }
@@ -144,10 +145,13 @@ export function createIdleSchedulerBoost(ctx) {
           Date.now() < boostUntil &&
           win.location?.pathname === '/watch'
         ) {
+          const activeVideo = getActiveVideo();
+          if (navStartedAt === 0 && (!activeVideo || activeVideo.readyState < 2)) {
+            return origAddJob.call(this, fn, priority, delayMs);
+          }
           let videoReady = !isVideoLoading();
           if (videoReady) {
-            const activeVideo = getActiveVideo();
-            videoReady = !activeVideo || activeVideo.readyState >= 2 || activeVideo.paused;
+            videoReady = Boolean(activeVideo && activeVideo.readyState >= 2);
           }
           stats.schedulerJobsPromoted += 1;
           // Player holds priority < 4 via setPriorityThreshold(4) during startup, so priority 3 never stalls playback.
