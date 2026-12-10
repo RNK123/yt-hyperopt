@@ -18,7 +18,7 @@ export function createIdleSchedulerBoost(ctx) {
   const microFns = [];
   let microFlushScheduled = false;
   let microFlushPromotedCount = 0;
-  const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 24;
+  const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
 
   const enqueueMicrotask =
     typeof win.queueMicrotask === 'function'
@@ -161,10 +161,10 @@ export function createIdleSchedulerBoost(ctx) {
           const nextPrio = typeof priority === 'number' && priority > 3 ? priority : 3;
           return origAddJob.call(this, fn, nextPrio, 0);
         }
-        // Bypass priority-2/3 freeze for ytd-page-manager.updatePageData & ytd-watch-metadata/flexy updates via cancelable microtask
+        // Bypass priority-1/2/3 freeze for ytd-page-manager & ytd-watch-metadata/flexy updates via cancelable microtask
         if (
           watchPageDataUpdateDepth > 0 &&
-          (priority === 2 || priority === 3) &&
+          (priority === 1 || priority === 2 || priority === 3) &&
           (delayMs === undefined || delayMs === 0) &&
           microFlushPromotedCount < MAX_PROMOTED_MICRO_JOBS_PER_FLUSH &&
           config.enabled &&
@@ -251,6 +251,63 @@ export function createIdleSchedulerBoost(ctx) {
       };
     }
   }
+
+  const hookedContainers = new WeakSet();
+
+  function hookNestedProp(obj, prop, onValue) {
+    if (!obj || (typeof obj !== 'object' && typeof obj !== 'function')) return;
+    const existing = obj[prop];
+    if (existing !== undefined && existing !== null) onValue(existing);
+    const desc = Object.getOwnPropertyDescriptor(obj, prop);
+    if (desc && (!desc.configurable || !('value' in desc))) return;
+    let current = existing;
+    try {
+      Object.defineProperty(obj, prop, {
+        configurable: true,
+        enumerable: desc ? desc.enumerable : true,
+        get() {
+          return current;
+        },
+        set(val) {
+          current = val;
+          if (val !== undefined && val !== null) onValue(val);
+        },
+      });
+    } catch {
+      // Ignore non-configurable / frozen properties
+    }
+  }
+
+  function hookSchedulerObj(schedObj) {
+    if (!schedObj || (typeof schedObj !== 'object' && typeof schedObj !== 'function')) return;
+    if (hookedContainers.has(schedObj)) {
+      if (schedObj.instance) tryWrapYtScheduler();
+      return;
+    }
+    hookedContainers.add(schedObj);
+    hookNestedProp(schedObj, 'instance', () => {
+      tryWrapYtScheduler();
+    });
+  }
+
+  function hookYtObj(ytObj) {
+    if (!ytObj || (typeof ytObj !== 'object' && typeof ytObj !== 'function')) return;
+    if (hookedContainers.has(ytObj)) {
+      if (ytObj.scheduler) hookSchedulerObj(ytObj.scheduler);
+      return;
+    }
+    hookedContainers.add(ytObj);
+    hookNestedProp(ytObj, 'scheduler', (schedVal) => {
+      hookSchedulerObj(schedVal);
+    });
+  }
+
+  if (win) {
+    hookNestedProp(win, 'yt', (ytVal) => {
+      hookYtObj(ytVal);
+    });
+  }
+  ctx.wrapYtScheduler = tryWrapYtScheduler;
 
   return {
     boost: activateBoost,

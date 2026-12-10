@@ -2,6 +2,7 @@ import { PLAYER_EXCLUDE_SELECTOR, isFn, isMediaPath, isObj, isStr, onSharedEvent
 import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
 
 export * from './polymer-optimizer/watch-comments.js';
+export * from './polymer-optimizer/cold-feed.js';
 export * from './polymer-optimizer/watch-ui.js';
 export * from './polymer-optimizer/fullscreen.js';
 export * from './polymer-optimizer/shorts-snap.js';
@@ -188,7 +189,7 @@ export function installPolymerOptimizer(ctx) {
       if (idx >= 6 && (!img.loading || img.loading === 'auto')) {
         dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
       }
-      if (idx < 3 && !cachedIsMediaRoute) {
+      if (idx < 4 && !cachedIsMediaRoute) {
         dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'high');
       } else if (idx >= 6 && !img.complete) {
         dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');

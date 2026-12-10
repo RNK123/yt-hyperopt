@@ -344,6 +344,7 @@ export function installYtcfgPatcher(ctx) {
           patchConfigObject(arg1, true, false);
           const res = origSet.apply(this, arguments);
           notifyAuthIfPresent(arg1);
+          ctx.wrapYtScheduler?.();
           return res;
         }
 
@@ -354,13 +355,16 @@ export function installYtcfgPatcher(ctx) {
             const res = origSet.apply(this, arguments);
             const storeFlags = getStore(this)?.EXPERIMENT_FLAGS;
             if (storeFlags && storeFlags !== arg2) applyOverrideEntriesToObject(storeFlags, flagEntries);
+            ctx.wrapYtScheduler?.();
             return res;
           }
           if (arg1 === 'WEB_PLAYER_CONTEXT_CONFIGS' && isObj(arg2)) {
             applyPlayerContextOverrides(arg2);
             const wpccAssets = extractPlayerAssetsFromWpcc(arg2);
             if (wpccAssets.jsUrl || wpccAssets.cssUrl) notifyPlayerAssets(wpccAssets.jsUrl, wpccAssets.cssUrl);
-            return origSet.apply(this, arguments);
+            const res = origSet.apply(this, arguments);
+            ctx.wrapYtScheduler?.();
+            return res;
           }
           if (arg1 === 'PLAYER_JS_URL' && isStr(arg2) && arg2) notifyPlayerAssets(arg2, null);
           else if (arg1 === 'PLAYER_CSS_URL' && isStr(arg2) && arg2) notifyPlayerAssets(null, arg2);
@@ -381,6 +385,7 @@ export function installYtcfgPatcher(ctx) {
           ) {
             const res = origSet.apply(this, arguments);
             try { ctx.onAuthConfigReady(); } catch {}
+            ctx.wrapYtScheduler?.();
             return res;
           }
           const top = getTop();
@@ -389,7 +394,9 @@ export function installYtcfgPatcher(ctx) {
             stats.ytcfgFlagsPatched += 1;
           }
         }
-        return origSet.apply(this, arguments);
+        const res = origSet.apply(this, arguments);
+        ctx.wrapYtScheduler?.();
+        return res;
       };
     } else {
       try {

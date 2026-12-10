@@ -25,6 +25,7 @@ export const CORE_BOOT_FILES = [
   'src/core/ytcfg-patcher/flags.js',
   'src/core/ytcfg-patcher.js',
   'src/core/polymer-optimizer/watch-comments.js',
+  'src/core/polymer-optimizer/cold-feed.js',
   'src/core/polymer-optimizer/watch-ui.js',
   'src/core/polymer-optimizer.js',
   'src/core/telemetry-silencer.js',
