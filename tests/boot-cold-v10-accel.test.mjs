@@ -13,6 +13,10 @@ import { createHeadNodeObserver } from '../src/core/page-load-accelerator/cold-p
 import { createPageLoadWarmups } from '../src/core/page-load-accelerator/warmups.js';
 import { installDomWriteDedup } from '../src/core/dom-write-dedup.js';
 import { bootHyperOpt } from '../src/core/bootstrap.js';
+import { bootHyperOptDeferred } from '../src/core/bootstrap-deferred.js';
+import { installTimerScheduler } from '../src/core/timer-scheduler.js';
+import { onSharedEvent } from '../src/core/dom-helpers/events.js';
+import { isMobileYoutubeHost, psWrapTextEncode } from '../src/core/player-shield/payload.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -328,4 +332,226 @@ test('bootstrap + bootstrap-deferred: default FlashBang skips inline style write
   // Fire settle timer -> schedules requestIdleCallback
   settleTimer.fn();
   assert.equal(idleCbs2.length, 1);
+});
+
+test('bootstrap-deferred (non-eager): cold Home defers interaction Phase A until window capture wakeup with zero-drop delivery and ignores cold yt-navigate-start', () => {
+  const winCapture = new Map();
+  const winBubble = new Map();
+  const docCapture = new Map();
+  const docBubble = new Map();
+  const timers = [];
+  const idleCbs = [];
+  const ceDefined = [];
+
+  const addTo = (capMap, bubMap, type, fn, opts) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    const targetMap = capture ? capMap : bubMap;
+    if (!targetMap.has(type)) targetMap.set(type, []);
+    targetMap.get(type).push(fn);
+  };
+  const removeFrom = (capMap, bubMap, type, fn, opts) => {
+    const capture = typeof opts === 'boolean' ? opts : Boolean(opts && opts.capture);
+    const targetMap = capture ? capMap : bubMap;
+    const list = targetMap.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx !== -1) list.splice(idx, 1);
+  };
+
+  const doc = {
+    readyState: 'loading',
+    hidden: false,
+    head: { children: [], appendChild() {} },
+    documentElement: {
+      style: { setProperty() {}, removeProperty() {} },
+      setAttribute() {},
+      getAttribute: () => null,
+      removeAttribute() {},
+    },
+    createElement: () => ({ rel: '', href: '', style: {}, setAttribute() {}, addEventListener() {} }),
+    addEventListener: (t, fn, o) => addTo(docCapture, docBubble, t, fn, o),
+    removeEventListener: (t, fn, o) => removeFrom(docCapture, docBubble, t, fn, o),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementsByTagName: () => ({ length: 10 }),
+  };
+  const win = {
+    document: doc,
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', search: '' },
+    customElements: {
+      define() {},
+      get: () => undefined,
+      whenDefined: (tag) => { ceDefined.push(tag); return Promise.resolve(); },
+    },
+    setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    requestIdleCallback(fn) { idleCbs.push(fn); return idleCbs.length; },
+    cancelIdleCallback() {},
+    addEventListener: (t, fn, o) => addTo(winCapture, winBubble, t, fn, o),
+    removeEventListener: (t, fn, o) => removeFrom(winCapture, winBubble, t, fn, o),
+    dispatchEvent: () => true,
+  };
+  win.top = win;
+
+  bootHyperOpt(win, { skipDeferred: true });
+  const boot = win[Symbol.for('ytho.boot.v1')];
+  // In bundled browser core.js, polymer-optimizer strips installDeferredShortsSnap; reset ESM flag to simulate browser core.js
+  delete boot.ctx.__ythoShortsSnapInstalled;
+  let watchTurboRegistered = 0;
+  const origRegWt = boot.netPipeline?.registerWatchTurbo;
+  boot.netPipeline = {
+    ...(boot.netPipeline || {}),
+    registerWatchTurbo(wt) {
+      watchTurboRegistered += 1;
+      return origRegWt?.call(this, wt);
+    },
+  };
+  bootHyperOptDeferred(win);
+
+  // At document_idle on cold Home: WatchTurbo, Fullscreen, ShortsSnap, WatchUi are NOT installed yet
+  assert.equal(boot.ctx.__ythoFsInstalled, undefined);
+  assert.equal(boot.ctx.__ythoShortsSnapInstalled, undefined);
+  assert.equal(watchTurboRegistered, 0);
+  assert.equal(ceDefined.includes('ytd-watch-flexy'), false);
+  assert.ok((winCapture.get('keydown') || []).length >= 1, 'window capture wakeup must be registered');
+
+  // Cold yt-navigate-start during initial hydration MUST be ignored (no Phase A or Phase B leak)
+  for (const fn of [...(winBubble.get('yt-navigate-start') || [])]) fn();
+  assert.equal(boot.ctx.__ythoFsInstalled, undefined, 'cold yt-navigate-start must not trigger Phase A/B');
+  assert.equal(watchTurboRegistered, 0);
+
+  // Dispatch fullscreenchange in W3C capture order (window capture -> document capture):
+  // window capture installs Phase A, cleans up wakeup listeners, and the SAME event reaches document listeners!
+  const fsEv = { type: 'fullscreenchange', target: doc.documentElement };
+  for (const fn of [...(winCapture.get('fullscreenchange') || [])]) fn(fsEv);
+  assert.equal((winCapture.get('fullscreenchange') || []).length, 0, 'window capture wakeups must self-dispose on first interaction');
+  assert.equal((winCapture.get('pointerdown') || []).length, 0, 'all window capture wakeups must self-dispose');
+  assert.equal(boot.ctx.__ythoFsInstalled, true);
+  assert.equal(boot.ctx.__ythoShortsSnapInstalled, true);
+  assert.equal(watchTurboRegistered, 1);
+  assert.ok((docCapture.get('fullscreenchange') || []).length >= 1, 'Fullscreen must attach to document during window capture');
+  for (const fn of [...(docCapture.get('fullscreenchange') || [])]) fn(fsEv);
+  assert.ok(boot.ctx.fsPolishUntil > 0, 'same first fullscreenchange event must be delivered to newly attached document listeners with zero drop');
+
+  // Post-initial yt-navigate-finish + yt-navigate-start triggers Phase B
+  let phaseBTriggered = false;
+  boot.pageLoad.attachMenuHeightManager = () => { phaseBTriggered = true; };
+  for (const fn of [...(winBubble.get('yt-navigate-finish') || [])]) fn();
+  for (const fn of [...(winBubble.get('yt-navigate-start') || [])]) fn();
+  assert.equal(phaseBTriggered, true, 'post-initial yt-navigate-start must trigger Phase B');
+});
+
+test('timer-scheduler: foreground setInterval passes fn directly to nativeSetInterval without wrapper and reconciles on visibility flip', () => {
+  const docListeners = new Map();
+  const nativeCalls = new Map();
+  let nextId = 1;
+  const win = {
+    setTimeout: () => nextId++,
+    clearTimeout() {},
+    setInterval(fn, delay) {
+      const id = nextId++;
+      nativeCalls.set(id, { fn, delay });
+      return id;
+    },
+    clearInterval(id) {
+      nativeCalls.delete(id);
+    },
+    console,
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    addEventListener(t, fn) { docListeners.set(t, fn); },
+    removeEventListener() {},
+  };
+  const natives = {
+    setTimeout: win.setTimeout,
+    clearTimeout: win.clearTimeout,
+    setInterval: win.setInterval,
+    clearInterval: win.clearInterval,
+  };
+  const stats = createStats();
+  installTimerScheduler({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+
+  const userFn = () => {};
+  const synthId = win.setInterval(userFn, 100);
+  assert.equal(nativeCalls.size, 1);
+  const firstEntry = [...nativeCalls.values()][0];
+  assert.equal(firstEntry.fn, userFn, 'unbucketed foreground setInterval with 0 extra args must pass userFn directly');
+  assert.equal(firstEntry.delay, 100);
+
+  // Background -> switches to bucketed master ticker
+  doc.hidden = true;
+  docListeners.get('visibilitychange')();
+  assert.equal(stats.bucketedIntervalsActive, 1);
+  assert.notEqual([...nativeCalls.values()][0].fn, userFn);
+
+  // Foreground -> restores direct userFn fast-path
+  doc.hidden = false;
+  docListeners.get('visibilitychange')();
+  assert.equal(stats.bucketedIntervalsActive, 0);
+  assert.equal([...nativeCalls.values()][0].fn, userFn);
+
+  // clearInterval(synthId) cleans up native interval
+  win.clearInterval(synthId);
+  assert.equal(nativeCalls.size, 0);
+});
+
+test('onSharedEvent: zero-allocation array dispatcher handles single-listener fast path and copy-on-write mid-dispatch removal', () => {
+  const listeners = new Map();
+  let removeCalls = 0;
+  const target = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); removeCalls += 1; },
+  };
+  const order = [];
+  let d1;
+  let d2;
+  d1 = onSharedEvent(target, 'click', () => {
+    order.push('a');
+    d1();
+    d2();
+  });
+  d2 = onSharedEvent(target, 'click', () => {
+    order.push('b');
+  });
+  const d3 = onSharedEvent(target, 'click', () => {
+    order.push('c');
+  });
+
+  listeners.get('click')({ type: 'click' });
+  assert.deepEqual(order, ['a', 'b', 'c'], 'copy-on-write snapshot must deliver to all listeners present at dispatch start');
+
+  // Next dispatch only hits 'c' (single-listener fast path)
+  order.length = 0;
+  listeners.get('click')({ type: 'click' });
+  assert.deepEqual(order, ['c']);
+
+  d3();
+  assert.equal(removeCalls, 1);
+});
+
+test('player-shield/payload: fast prefix exits in psWrapTextEncode and isMobileYoutubeHost', () => {
+  assert.equal(isMobileYoutubeHost('https://www.youtube.com/watch?v=abc12345678'), false);
+  assert.equal(isMobileYoutubeHost('https://m.youtube.com/watch?v=abc12345678'), true);
+
+  let isActiveCalls = 0;
+  const teProto = {
+    encode(str) { return new Uint8Array(String(str).length); },
+  };
+  const config = { enabled: true, proactiveAdShield: true };
+  psWrapTextEncode(teProto, config, {
+    isActive: () => { isActiveCalls += 1; return true; },
+    patchJsonStringBody: (s) => s,
+    hasRecentJson: () => false,
+    onEncoded: (b) => b,
+  });
+
+  teProto.encode('short');
+  teProto.encode('not-json-string-longer-than-48-characters-12345678901234567890');
+  config.proactiveAdShield = false;
+  teProto.encode('{"contentPlaybackContext":{"html5Preference":"HTML5_PREF_WANTS"}}');
+  assert.equal(isActiveCalls, 0, 'fast exits must skip isActive() on short, non-JSON, or disabled calls');
 });

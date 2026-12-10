@@ -200,9 +200,12 @@ export function installTimerScheduler(ctx) {
     }
     const delay = effectiveIntervalDelay(entry);
     entry.activeDelay = delay;
-    entry.nativeId = nativeSetInterval.call(win, () => {
-      safeInvoke(entry.fn, entry.args);
-    }, delay);
+    entry.nativeId =
+      entry.args.length === 0 && isFn(entry.fn)
+        ? nativeSetInterval.call(win, entry.fn, delay)
+        : nativeSetInterval.call(win, () => {
+            safeInvoke(entry.fn, entry.args);
+          }, delay);
   }
 
   win.setInterval = function hyperSetInterval(fn, delay = 0) {

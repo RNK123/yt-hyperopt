@@ -435,7 +435,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   }
 
   /* @ytho-strip-start */
-  if (!bootOpts?.skipDeferred) bootHyperOptDeferred(win);
+  if (!bootOpts?.skipDeferred) bootHyperOptDeferred(win, { eager: true });
   /* @ytho-strip-end */
 
   const markReady = () => {

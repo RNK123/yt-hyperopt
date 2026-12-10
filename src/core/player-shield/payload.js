@@ -65,7 +65,10 @@ export function isPreservedPlayerResponse(pr) {
 }
 
 export const isShieldExcludedHref = (href) => isStr(href) && SHIELD_EXCLUDED_RE.test(href);
-export const isMobileYoutubeHost = (href) => getUrlHostname(href) === 'm.youtube.com';
+export const isMobileYoutubeHost = (href) =>
+  typeof href === 'string' && href.startsWith('https://www.youtube.com/')
+    ? false
+    : getUrlHostname(href) === 'm.youtube.com';
 export const isPlayerApiUrl = (urlStr) => hasApiEndpoint(urlStr, 'player') || hasApiEndpoint(urlStr, 'get_watch');
 export const isInterruptionSnackbarText = (text) => isStr(text) && SHIELD_INTERRUPTION_RE.test(text.trim());
 
@@ -137,30 +140,30 @@ export function psWrapJsonStringify(jsonObj, config, { onPoToken, patchedObjects
 export function psWrapTextEncode(teProto, config, { isActive, patchJsonStringBody, hasRecentJson, onEncoded }) {
   return psTryWrapProp(teProto, 'encode', (nativeEncode) =>
     function hyperShieldTextEncode(input) {
-      if (typeof input === 'string') {
-        const len = input.length;
-        if (
-          len >= 48 &&
-          len <= 131_072 &&
-          input.charCodeAt(0) === 123 &&
-          input.charCodeAt(len - 1) === 125 &&
-          config.enabled &&
-          config.proactiveAdShield
-        ) {
-          if (hasRecentJson?.(input)) {
-            const out = nativeEncode.call(this, input);
+      if (
+        !config.enabled ||
+        !config.proactiveAdShield ||
+        typeof input !== 'string' ||
+        input.length < 48 ||
+        input.charCodeAt(0) !== 123
+      ) {
+        return nativeEncode.call(this, input);
+      }
+      const len = input.length;
+      if (len <= 131_072 && input.charCodeAt(len - 1) === 125) {
+        if (hasRecentJson?.(input)) {
+          const out = nativeEncode.call(this, input);
+          return onEncoded ? onEncoded(out) : out;
+        }
+        if (isActive() && (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))) {
+          const next = patchJsonStringBody(input, true);
+          if (next !== input) {
+            const out = nativeEncode.call(this, next);
             return onEncoded ? onEncoded(out) : out;
-          }
-          if (isActive() && (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))) {
-            const next = patchJsonStringBody(input, true);
-            if (next !== input) {
-              const out = nativeEncode.call(this, next);
-              return onEncoded ? onEncoded(out) : out;
-            }
           }
         }
       }
-      return nativeEncode.apply(this, arguments);
+      return nativeEncode.call(this, input);
     }
   );
 }

@@ -40,25 +40,53 @@ export function onSharedEvent(target, type, fn, opts) {
   }
   let entry = map.get(key);
   if (!entry) {
-    const listeners = new Set();
+    const entryObj = {
+      listeners: [],
+      dispatching: 0,
+      dispatcher: null,
+      nativeOpts: typeof opts === 'boolean' ? opts : { capture, passive },
+    };
     const dispatcher = (ev) => {
-      for (const listener of listeners) {
-        try { listener(ev); } catch {}
+      const list = entryObj.listeners;
+      const len = list.length;
+      if (len === 1) {
+        try { list[0](ev); } catch {}
+        return;
+      }
+      entryObj.dispatching += 1;
+      try {
+        for (let i = 0; i < len; i++) {
+          try { list[i](ev); } catch {}
+        }
+      } finally {
+        entryObj.dispatching -= 1;
       }
     };
-    const nativeOpts = typeof opts === 'boolean' ? opts : { capture, passive };
-    target.addEventListener(type, dispatcher, nativeOpts);
-    entry = { listeners, dispatcher, nativeOpts };
+    entryObj.dispatcher = dispatcher;
+    target.addEventListener(type, dispatcher, entryObj.nativeOpts);
+    entry = entryObj;
     map.set(key, entry);
   }
-  entry.listeners.add(fn);
+  if (!entry.listeners.includes(fn)) {
+    if (entry.dispatching > 0) entry.listeners = entry.listeners.slice();
+    entry.listeners.push(fn);
+  }
 
   let disposed = false;
   return function disposeSharedEvent() {
     if (disposed) return;
     disposed = true;
-    entry.listeners.delete(fn);
-    if (entry.listeners.size === 0 && map.get(key) === entry) {
+    const idx = entry.listeners.indexOf(fn);
+    if (idx !== -1) {
+      if (entry.dispatching > 0) {
+        const next = entry.listeners.slice();
+        next.splice(idx, 1);
+        entry.listeners = next;
+      } else {
+        entry.listeners.splice(idx, 1);
+      }
+    }
+    if (entry.listeners.length === 0 && map.get(key) === entry) {
       map.delete(key);
       target.removeEventListener?.(type, entry.dispatcher, entry.nativeOpts);
     }

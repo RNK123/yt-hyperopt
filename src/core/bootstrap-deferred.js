@@ -16,11 +16,17 @@ import { installTelemetryCollector } from './telemetry-collector.js';
 
 const BOOT_DEF_WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']);
 const PHASE_B_SETTLE_MS = 3200;
+const INTERACTION_WAKEUP_EVENTS = [
+  'pointerover', 'mouseover', 'pointerdown', 'mousedown',
+  'touchstart', 'keydown', 'wheel', 'click', 'submit',
+  'fullscreenchange', 'webkitfullscreenchange',
+];
 
-export function bootHyperOptDeferred(win = globalThis) {
+export function bootHyperOptDeferred(win = globalThis, opts = null) {
   const boot = win?.[Symbol.for('ytho.boot.v1')];
   if (!boot || boot.deferredBooted) return false;
   boot.deferredBooted = true;
+  const eager = Boolean(opts?.eager);
 
   const { ctx, isSubFrame, isBlankSubFrame, domReadyFlushed, playerShield, pageLoad, netPipeline } = boot;
   const { doc, natives, onDomReady } = ctx;
@@ -98,31 +104,6 @@ export function bootHyperOptDeferred(win = globalThis) {
       }
     };
 
-    // Phase A (immediate): critical SPA interceptors + FlashBang + media optimizer
-    watchTurboHandle = installWatchTurbo(ctx);
-    ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
-    ctx.onWatchCommentsHint = (wnObj) => watchTurboHandle?.prefetchWatchComments?.(wnObj);
-    ctx.onPoTokenCaptured = (sid) => watchTurboHandle?.capturePoToken?.(sid);
-    watchTurboHandle.warmAuth?.();
-    ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);
-    ctx.isWatchNavActive = () => watchTurboHandle.isWatchNavActive();
-    ctx.isShortsNavActive = (videoId) => watchTurboHandle.isShortsNavActive(videoId);
-    netPipeline?.registerWatchTurbo?.(watchTurboHandle);
-
-    const earlyHints = boot.drainEarlyHints?.();
-    if (earlyHints) {
-      if (earlyHints.xhrHeaders) watchTurboHandle.captureHeaders?.(earlyHints.xhrHeaders);
-      if (earlyHints.poToken) watchTurboHandle.capturePoToken?.(earlyHints.poToken);
-      if (earlyHints.commentsHint) {
-        // Never fire /next synchronously at document_idle; gate on load + flexy visible + idle
-        if (isFn(pageLoad?.deferWatchCommentsHint)) {
-          pageLoad.deferWatchCommentsHint(earlyHints.commentsHint);
-        } else {
-          scheduleAfterDomIdle(() => watchTurboHandle?.prefetchWatchComments?.(earlyHints.commentsHint), 2500);
-        }
-      }
-    }
-
     const ensureMediaOptimizer = () => {
       if (!mediaHandle) mediaHandle = installMediaOptimizer(ctx);
       return mediaHandle;
@@ -133,10 +114,65 @@ export function bootHyperOptDeferred(win = globalThis) {
       return sbHandle;
     };
 
+    let interactionPhaseAInstalled = false;
+    let watchUiInstalled = false;
+    let disposeInteractionWakeups = null;
+
+    const ensureInteractionPhaseA = () => {
+      if (interactionPhaseAInstalled) return;
+      interactionPhaseAInstalled = true;
+      if (disposeInteractionWakeups) {
+        disposeInteractionWakeups();
+        disposeInteractionWakeups = null;
+      }
+
+      watchTurboHandle = installWatchTurbo(ctx);
+      ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
+      ctx.onWatchCommentsHint = (wnObj) => watchTurboHandle?.prefetchWatchComments?.(wnObj);
+      ctx.onPoTokenCaptured = (sid) => watchTurboHandle?.capturePoToken?.(sid);
+      watchTurboHandle.warmAuth?.();
+      ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);
+      ctx.isWatchNavActive = () => watchTurboHandle.isWatchNavActive();
+      ctx.isShortsNavActive = (videoId) => watchTurboHandle.isShortsNavActive(videoId);
+      netPipeline?.registerWatchTurbo?.(watchTurboHandle);
+
+      const earlyHints = boot.drainEarlyHints?.();
+      if (earlyHints) {
+        if (earlyHints.xhrHeaders) watchTurboHandle.captureHeaders?.(earlyHints.xhrHeaders);
+        if (earlyHints.poToken) watchTurboHandle.capturePoToken?.(earlyHints.poToken);
+        if (earlyHints.commentsHint) {
+          // Never fire /next synchronously at document_idle; gate on load + flexy visible + idle
+          if (isFn(pageLoad?.deferWatchCommentsHint)) {
+            pageLoad.deferWatchCommentsHint(earlyHints.commentsHint);
+          } else {
+            scheduleAfterDomIdle(() => watchTurboHandle?.prefetchWatchComments?.(earlyHints.commentsHint), 2500);
+          }
+        }
+        if (earlyHints.watchTargetHint) {
+          ensureSponsorBlock().prefetchForVideo(earlyHints.watchTargetHint);
+        }
+      }
+
+      fbHandle = installFlashbangDefender(ctx);
+
+      // Install fullscreen before watch-ui so watch-ui's !ctx.__ythoFsInstalled listener dedup triggers.
+      if (typeof installDeferredFullscreen === 'function') {
+        installDeferredFullscreen(ctx);
+      }
+      if (!watchUiInstalled && typeof installDeferredWatchUi === 'function') {
+        watchUiInstalled = true;
+        installDeferredWatchUi(ctx);
+      }
+      if (typeof installDeferredShortsSnap === 'function') {
+        installDeferredShortsSnap(ctx);
+      }
+    };
+
     let phaseBInstalled = false;
     const ensurePhaseB = () => {
       if (phaseBInstalled) return;
       phaseBInstalled = true;
+      ensureInteractionPhaseA();
       ensureMediaOptimizer();
       pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
       playerShield?.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
@@ -165,26 +201,57 @@ export function bootHyperOptDeferred(win = globalThis) {
       });
     }
 
-    fbHandle = installFlashbangDefender(ctx);
-
-    // Install fullscreen before watch-ui so watch-ui's !ctx.__ythoFsInstalled listener dedup triggers.
-    if (typeof installDeferredFullscreen === 'function') {
-      installDeferredFullscreen(ctx);
-    }
-    if (typeof installDeferredWatchUi === 'function') {
-      installDeferredWatchUi(ctx);
-    }
-    if (typeof installDeferredShortsSnap === 'function') {
-      installDeferredShortsSnap(ctx);
-    }
-
     ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
     ctx.onBeforeReset = () => watchTurboHandle?.pruneExpiredCaches?.(true);
-    if (earlyHints?.watchTargetHint) {
-      ensureSponsorBlock().prefetchForVideo(earlyHints.watchTargetHint);
+
+    if (eager) {
+      ensureInteractionPhaseA();
+    } else {
+      if (isMediaRoute && !watchUiInstalled && typeof installDeferredWatchUi === 'function') {
+        if (ctx.fsPolishUntil === undefined) ctx.fsPolishUntil = 0;
+        watchUiInstalled = true;
+        installDeferredWatchUi(ctx);
+      }
+      if (isFn(win?.addEventListener)) {
+        const captureOpts = { capture: true, passive: true };
+        const onFirstInteraction = () => {
+          ensureInteractionPhaseA();
+        };
+        for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
+          win.addEventListener(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts);
+        }
+        disposeInteractionWakeups = () => {
+          for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
+            try { win.removeEventListener?.(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts); } catch {}
+          }
+        };
+      }
     }
 
+    const deferredBootAt = Date.now();
+    let initialNavDone = Boolean(boot.wasCompleteAtBoot);
+    const markInitialNavDone = () => {
+      initialNavDone = true;
+    };
+    onSharedEvent(win, 'yt-navigate-finish', markInitialNavDone, { passive: true });
+    if (!initialNavDone) {
+      const armInitialNavTimer = () => {
+        if (isFn(natives.setTimeout)) {
+          natives.setTimeout(markInitialNavDone, 500);
+        } else {
+          markInitialNavDone();
+        }
+      };
+      if (doc?.readyState === 'complete') {
+        armInitialNavTimer();
+      } else if (isFn(win?.addEventListener)) {
+        win.addEventListener('load', armInitialNavTimer, { once: true, passive: true });
+      }
+    }
     onSharedEvent(win, 'yt-navigate-start', () => {
+      if (!initialNavDone && Date.now() - deferredBootAt <= 3000) return;
+      initialNavDone = true;
+      ensureInteractionPhaseA();
       ensurePhaseB();
     }, { passive: true });
 
