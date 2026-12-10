@@ -55,7 +55,7 @@ const ADVANCED_GROUPS = [
     ['warpBrowsePrefetch', 'Navigation rapide des pages', 'Prépare chaînes et flux dès le clic'],
     ['instantWatchPaint', 'Rendu immédiat de la page', 'Affiche l’interface vidéo sans délai inutile'],
     ['predictiveWatchUi', 'Interface vidéo instantanée (survol + aperçu)', 'Pré-charge /next, cache Accueil/Abos et survol pages/chaînes'],
-    ['fastFullscreen', 'Plein écran direct', 'Lecteur seul : masque chapitres, commentaires et chat en plein écran'],
+    ['fastFullscreen', 'Plein écran direct', 'Lecteur seul rapide ; chapitres et commentaires accessibles via le bouton dédié (P)'],
     ['trimWatchPayload', 'Allègement des réponses vidéo', 'Filtre les données superflues avant affichage'],
   ]],
   ['ui', 'Interface & Effets', false, [
