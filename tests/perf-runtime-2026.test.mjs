@@ -491,6 +491,13 @@ test('RT-08: content.css adds layout+style containment for feed cards without pa
   assert.equal(CONTENT_CSS.includes('html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7)'), false);
 });
 
+test('RT-08b: content.css drops content-visibility paint clipping on hovered/focused feed cards & shelves', () => {
+  assert.match(
+    CONTENT_CSS,
+    /html\[data-ytho-contain="1"\]\s*:is\([^)]*ytd-rich-item-renderer[^)]*yt-lockup-view-model[^)]*\):is\(:hover,\s*:focus-within\)\s*\{\s*content-visibility:\s*visible\s*!important;\s*\}/
+  );
+});
+
 test('RT-09: polymer-optimizer skips redundant setAttribute when reflected property matches and early-exits on feed grid container', () => {
   let setAttrCalls = 0;
   const attrs = new Map();
