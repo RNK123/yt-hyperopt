@@ -12,6 +12,9 @@ import {
   wtIsAsciiHostByte,
 } from './constants.js';
 
+// Reusable scratch bounds (sync single-threaded only; zero heap allocation per call)
+const wtPathBounds = { pathStart: 0, pathEnd: 0, q: -1, h: -1, len: 0 };
+
 function parseWatchPathBounds(rawHref, origin) {
   const pathStart = wtFindSameOriginPathStart(rawHref, origin);
   if (pathStart === -1 || rawHref.includes('/.', pathStart)) return null;
@@ -19,7 +22,22 @@ function parseWatchPathBounds(rawHref, origin) {
   const q = rawHref.indexOf('?', pathStart);
   const h = rawHref.indexOf('#', pathStart);
   const pathEnd = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
-  return { pathStart, pathEnd, q, h, len };
+  wtPathBounds.pathStart = pathStart;
+  wtPathBounds.pathEnd = pathEnd;
+  wtPathBounds.q = q;
+  wtPathBounds.h = h;
+  wtPathBounds.len = len;
+  return wtPathBounds;
+}
+
+function wtIsShortsIdByte(c) {
+  return (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    (c >= 48 && c <= 57) ||
+    c === 45 ||
+    c === 95
+  );
 }
 
 function buildWatchTarget(videoId, playlistId, idxRaw, tRaw) {
@@ -44,45 +62,41 @@ export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') 
 
     // Single-pass query scan for v, list, index, t, lc (fallback to URL only on % or +)
     const sEnd = h !== -1 ? h : len;
-    let videoId = null;
-    let playlistId = null;
-    let idxRaw = null;
-    let tRaw = null;
-    let needFallback = false;
-    let pos = q + 1;
-    const slicePlainParam = (eq, amp) => {
-      const val = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
-      if (val.includes('%') || val.includes('+')) { needFallback = true; return null; }
-      return val;
-    };
-    while (pos <= sEnd) {
-      let amp = rawHref.indexOf('&', pos);
-      if (amp === -1 || amp > sEnd) amp = sEnd;
-      if (amp > pos) {
-        const eq = rawHref.indexOf('=', pos);
-        const keyEnd = eq !== -1 && eq < amp ? eq : amp;
-        const kLen = keyEnd - pos;
-        if (kLen === 1) {
-          const kc = rawHref.charCodeAt(pos);
-          if (kc === 118 && videoId === null) {
-            if ((videoId = slicePlainParam(eq, amp)) === null) break;
-          } else if (kc === 116 && tRaw === null) {
-            if ((tRaw = slicePlainParam(eq, amp)) === null) break;
+    const pctIdx = rawHref.indexOf('%', q + 1);
+    const plusIdx = rawHref.indexOf('+', q + 1);
+    const hasEncoded = (pctIdx !== -1 && pctIdx < sEnd) || (plusIdx !== -1 && plusIdx < sEnd);
+    if (!hasEncoded) {
+      let videoId = null;
+      let playlistId = null;
+      let idxRaw = null;
+      let tRaw = null;
+      let pos = q + 1;
+      while (pos <= sEnd) {
+        let amp = rawHref.indexOf('&', pos);
+        if (amp === -1 || amp > sEnd) amp = sEnd;
+        if (amp > pos) {
+          const eq = rawHref.indexOf('=', pos);
+          const keyEnd = eq !== -1 && eq < amp ? eq : amp;
+          const kLen = keyEnd - pos;
+          if (kLen === 1) {
+            const kc = rawHref.charCodeAt(pos);
+            if (kc === 118 && videoId === null) {
+              videoId = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
+            } else if (kc === 116 && tRaw === null) {
+              tRaw = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
+            }
+          } else if (kLen === 2 && rawHref.charCodeAt(pos) === 108 && rawHref.charCodeAt(pos + 1) === 99) {
+            return null; // ?lc=
+          } else if (kLen === 4 && playlistId === null && rawHref.startsWith('list', pos)) {
+            playlistId = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
+          } else if (kLen === 5 && idxRaw === null && rawHref.startsWith('index', pos)) {
+            idxRaw = eq !== -1 && eq < amp ? rawHref.slice(eq + 1, amp) : '';
           }
-        } else if (kLen === 2 && rawHref.charCodeAt(pos) === 108 && rawHref.charCodeAt(pos + 1) === 99) {
-          return null; // ?lc=
-        } else if (kLen === 4 && playlistId === null && rawHref.startsWith('list', pos)) {
-          if ((playlistId = slicePlainParam(eq, amp)) === null) break;
-        } else if (kLen === 5 && idxRaw === null && rawHref.startsWith('index', pos)) {
-          if ((idxRaw = slicePlainParam(eq, amp)) === null) break;
-        } else if (rawHref.includes('%', pos) && rawHref.indexOf('%', pos) < keyEnd) {
-          needFallback = true;
-          break;
         }
+        pos = amp + 1;
       }
-      pos = amp + 1;
+      return buildWatchTarget(videoId, playlistId, idxRaw, tRaw);
     }
-    if (!needFallback) return buildWatchTarget(videoId, playlistId, idxRaw, tRaw);
   }
 
   const url = parseOriginUrl(rawHref, origin);
@@ -154,8 +168,13 @@ export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {
   if (bounds) {
     const { pathStart, pathEnd } = bounds;
     if (pathEnd - pathStart >= 19 && rawHref.startsWith('/shorts/', pathStart)) {
-      const m = SHORTS_PATH_RE.exec(rawHref.slice(pathStart, pathEnd));
-      return m ? m[1] : null;
+      const idStart = pathStart + 8;
+      let idEnd = idStart;
+      while (idEnd < pathEnd && wtIsShortsIdByte(rawHref.charCodeAt(idEnd))) idEnd += 1;
+      const idLen = idEnd - idStart;
+      if (idLen === 11 && (idEnd === pathEnd || rawHref.charCodeAt(idEnd) === 47)) {
+        return rawHref.slice(idStart, idEnd);
+      }
     }
     return null;
   }

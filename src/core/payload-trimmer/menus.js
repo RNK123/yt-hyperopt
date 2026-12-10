@@ -4,7 +4,7 @@ import { ptMkSet, ptTrimJsonPayload, stripServiceTrackingParams } from './feed-a
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
 
 const ACCOUNT_MENU_HIDDEN_ICONS = ptMkSet(
-  'YOUTUBE_STUDIO CREATOR_STUDIO MONOCHROME_YOUTUBE_STUDIO YOUTUBE_STUDIO_LOGO YOUTUBE_STUDIO_OUTLINE SHIELD_WITH_AVATAR PRIVACY_INFO MENU_YOUR_DATA HELP HELP_OUTLINE FEEDBACK FEEDBACK_OUTLINE'
+  'YOUTUBE_STUDIO CREATOR_STUDIO MONOCHROME_YOUTUBE_STUDIO YOUTUBE_STUDIO_LOGO YOUTUBE_STUDIO_OUTLINE SHIELD_WITH_AVATAR PRIVACY_INFO MENU_YOUR_DATA HELP HELP_OUTLINE FEEDBACK FEEDBACK_OUTLINE YOUTUBE_STUDIO_CAIRO CREATOR_STUDIO_CAIRO MONOCHROME_YOUTUBE_STUDIO_CAIRO YOUTUBE_STUDIO_LOGO_CAIRO YOUTUBE_STUDIO_OUTLINE_CAIRO SHIELD_WITH_AVATAR_CAIRO PRIVACY_INFO_CAIRO MENU_YOUR_DATA_CAIRO HELP_CAIRO HELP_OUTLINE_CAIRO FEEDBACK_CAIRO FEEDBACK_OUTLINE_CAIRO'
 );
 const GUIDE_CORE_BROWSE_IDS = ptMkSet(
   'FEwhat_to_watch FEsubscriptions FElibrary FEhistory FEplaylist_aggregation FEchannels FEclips FEdownloads FEmy_videos SPaccount_overview VLWL VLLL'
@@ -77,17 +77,18 @@ function isHiddenAccountMenuItem(item) {
   if (!isObj(item)) return false;
   const link = item.compactLinkRenderer;
   if (isObj(link)) {
+    const iconType = link.icon?.iconType;
     return (
-      ACCOUNT_MENU_HIDDEN_ICONS.has(normalizeIconType(link.icon?.iconType)) ||
+      (isStr(iconType) && ACCOUNT_MENU_HIDDEN_ICONS.has(iconType)) ||
       isHiddenAccountMenuCommand(link.navigationEndpoint) ||
       isHiddenAccountMenuCommand(link.serviceEndpoint)
     );
   }
   const vm = item.listItemViewModel;
   if (isObj(vm)) {
-    const icon = normalizeIconType(vm.leadingImage?.sources?.[0]?.clientResource?.imageName);
+    const icon = vm.leadingImage?.sources?.[0]?.clientResource?.imageName;
     return (
-      ACCOUNT_MENU_HIDDEN_ICONS.has(icon) ||
+      (isStr(icon) && ACCOUNT_MENU_HIDDEN_ICONS.has(icon)) ||
       isHiddenAccountMenuCommand(vm.rendererContext?.commandContext?.onTap?.innertubeCommand)
     );
   }

@@ -285,26 +285,39 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
     !isOwnShieldParam(sourcePb.params);
   const prPb = hasPrPb ? payload.playerRequest.playbackContext : null;
 
-  const matchesParam = (p) => baseClean && payload.params === p && (!hasPrPb || payload.playerRequest.params === p);
-  const matchesAdField = (k, v) => baseClean && hasNoOwnParams && hasOnlyAdField(sourcePb, k, v) && (!prPb || hasOnlyAdField(prPb, k, v));
-
   let setParams = null;
   let setAdPlayback = null;
   let overrideScreen = null;
 
   if (mode === 'param_first') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN || hasSkipPrefix || matchesParam(SHIELD_PARAM_FIRST)) {
+    if (
+      clientScreen === SHIELD_CHANNEL_SCREEN ||
+      hasSkipPrefix ||
+      (baseClean && payload.params === SHIELD_PARAM_FIRST && (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_FIRST))
+    ) {
       return makeNoChange(payload, videoId, mode);
     }
     setParams = SHIELD_PARAM_FIRST;
   } else if (mode === 'param_second') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN || hasSkipPrefix || (matchesParam(SHIELD_PARAM_SECOND) && (hasPlaylist || clientName !== 'WEB'))) {
+    if (
+      clientScreen === SHIELD_CHANNEL_SCREEN ||
+      hasSkipPrefix ||
+      (baseClean &&
+        payload.params === SHIELD_PARAM_SECOND &&
+        (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_SECOND) &&
+        (hasPlaylist || clientName !== 'WEB'))
+    ) {
       return makeNoChange(payload, videoId, mode);
     }
     setParams = SHIELD_PARAM_SECOND;
     if (!hasPlaylist && clientName === 'WEB') overrideScreen = SHIELD_CHANNEL_SCREEN;
   } else if (mode === 'pyv') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN || matchesAdField('pyv', true)) return makeNoChange(payload, videoId, mode);
+    if (
+      clientScreen === SHIELD_CHANNEL_SCREEN ||
+      (baseClean && hasNoOwnParams && hasOnlyAdField(sourcePb, 'pyv', true) && (!prPb || hasOnlyAdField(prPb, 'pyv', true)))
+    ) {
+      return makeNoChange(payload, videoId, mode);
+    }
     setAdPlayback = { pyv: true };
   } else if (mode === 'client_screen') {
     if (clientName !== 'WEB') return makeNoChange(payload, videoId, mode);
@@ -316,7 +329,14 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
     }
     overrideScreen = SHIELD_CHANNEL_SCREEN;
   } else if (mode === 'ad_type') {
-    if (matchesAdField('adType', 'AD_TYPE_INSTREAM')) return makeNoChange(payload, videoId, mode);
+    if (
+      baseClean &&
+      hasNoOwnParams &&
+      hasOnlyAdField(sourcePb, 'adType', 'AD_TYPE_INSTREAM') &&
+      (!prPb || hasOnlyAdField(prPb, 'adType', 'AD_TYPE_INSTREAM'))
+    ) {
+      return makeNoChange(payload, videoId, mode);
+    }
     setAdPlayback = { adType: 'AD_TYPE_INSTREAM' };
   } else {
     return makeNoChange(payload, videoId, mode);
@@ -370,18 +390,24 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
   let cleaned = false;
 
   // Strip ad containers O(1) — protects /get_watch prefetches (natives.fetch) and Chromium (no filterResponseData)
-  for (let i = 0; i < SHIELD_AD_KEYS.length; i++) {
-    const adKey = SHIELD_AD_KEYS[i];
-    if (adKey in pr && pr[adKey] !== undefined) {
-      try { delete pr[adKey]; cleaned = true; } catch {}
-    }
-  }
+  if (pr.adPlacements !== undefined) { try { delete pr.adPlacements; cleaned = true; } catch {} }
+  if (pr.adSlots !== undefined) { try { delete pr.adSlots; cleaned = true; } catch {} }
+  if (pr.playerAds !== undefined) { try { delete pr.playerAds; cleaned = true; } catch {} }
   try {
     const pt = pr.playbackTracking;
-    if (isObj(pt)) for (const k of PT_TRACKING_KEYS) delete pt[k];
-    if ('adBreakHeartbeatParams' in pr) delete pr.adBreakHeartbeatParams;
-    if ('adThrottlingParameters' in pr) delete pr.adThrottlingParameters;
-    if (pr.responseContext && 'serviceTrackingParams' in pr.responseContext) delete pr.responseContext.serviceTrackingParams;
+    if (isObj(pt)) {
+      if (pt.qoeUrl !== undefined) delete pt.qoeUrl;
+      if (pt.atrUrl !== undefined) delete pt.atrUrl;
+      if (pt.ptrackingUrl !== undefined) delete pt.ptrackingUrl;
+      if (pt.videostatsDelayplayUrl !== undefined) delete pt.videostatsDelayplayUrl;
+      if (pt.youtubeRemarketingUrl !== undefined) delete pt.youtubeRemarketingUrl;
+      if (pt.googleRemarketingUrl !== undefined) delete pt.googleRemarketingUrl;
+    }
+    if (pr.adBreakHeartbeatParams !== undefined) delete pr.adBreakHeartbeatParams;
+    if (pr.adThrottlingParameters !== undefined) delete pr.adThrottlingParameters;
+    if (pr.responseContext && pr.responseContext.serviceTrackingParams !== undefined) {
+      delete pr.responseContext.serviceTrackingParams;
+    }
   } catch {}
 
   // Clean side effects introduced by params="eAFgAQ" (muted inline start + idle prompt)

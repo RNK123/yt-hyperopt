@@ -49,8 +49,10 @@ function startsWithAnyAt(str, pos, list) {
 }
 
 function hasNoOverride(rawUrl, start, end) {
+  if (end - start < 5) return true;
   const a = rawUrl.indexOf('/api/', start);
   if (a !== -1 && a < end) return false;
+  if (end - start < 13) return true;
   const y = rawUrl.indexOf('/youtubei/v1/', start);
   return y === -1 || y >= end;
 }
@@ -60,11 +62,8 @@ const tsRange = { hs: 0, he: 0, ps: -1, pe: 0, up: false };
 
 function scanHostPathRange(rawUrl) {
   const len = rawUrl.length;
-  if (len === 0 || rawUrl.includes('\\')) return false;
+  if (len === 0) return false;
   const c0 = rawUrl.charCodeAt(0);
-  const q = rawUrl.indexOf('?');
-  const h = rawUrl.indexOf('#');
-  const end = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
 
   let hs = 0;
   let he = 0;
@@ -73,6 +72,10 @@ function scanHostPathRange(rawUrl) {
 
   if (c0 === 47 && rawUrl.charCodeAt(1) !== 47) {
     ps = 0;
+  } else if (c0 === 104 && len > 24 && rawUrl.startsWith('https://www.youtube.com/')) {
+    hs = 8;
+    he = 23;
+    ps = 23;
   } else {
     let start = -1;
     if (c0 === 47 && rawUrl.charCodeAt(1) === 47) start = 2;
@@ -82,15 +85,21 @@ function scanHostPathRange(rawUrl) {
     }
     if (start === -1) return false;
     hs = start;
-    he = end;
+    he = len;
     let lastAt = -1;
-    for (let i = start; i < end; i++) {
+    for (let i = start; i < len; i++) {
       const c = rawUrl.charCodeAt(i);
       if (c === 47) { he = i; ps = i; break; }
+      if (c === 63 || c === 35) { he = i; break; }
+      if (c === 92) return false;
       if (c === 58) {
         he = i;
-        ps = rawUrl.indexOf('/', i + 1);
-        if (ps >= end) ps = -1;
+        for (let j = i + 1; j < len; j++) {
+          const cj = rawUrl.charCodeAt(j);
+          if (cj === 47) { ps = j; break; }
+          if (cj === 63 || cj === 35) break;
+          if (cj === 92) return false;
+        }
         break;
       }
       if (c === 64) { lastAt = i; up = false; }
@@ -99,9 +108,14 @@ function scanHostPathRange(rawUrl) {
     if (lastAt >= hs) hs = lastAt + 1;
   }
 
+  let end = ps === -1 ? he : len;
   if (ps !== -1) {
-    const dot = rawUrl.indexOf('/.', ps);
-    if (dot !== -1 && dot < end) return false;
+    for (let i = ps; i < len; i++) {
+      const c = rawUrl.charCodeAt(i);
+      if (c === 63 || c === 35) { end = i; break; }
+      if (c === 92) return false;
+      if (c === 46 && i > ps && rawUrl.charCodeAt(i - 1) === 47) return false;
+    }
   }
   tsRange.hs = hs;
   tsRange.he = he;
@@ -130,8 +144,10 @@ function classifyTelemetryFallback(rawUrl, baseHref) {
 }
 
 export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
-  if (!rawUrl || !isStr(rawUrl) || !TELEMETRY_HINT_RE.test(rawUrl)) return null;
-  if (!scanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
+  if (!rawUrl || !isStr(rawUrl)) return null;
+  if (!scanHostPathRange(rawUrl)) {
+    return TELEMETRY_HINT_RE.test(rawUrl) ? classifyTelemetryFallback(rawUrl, baseHref) : null;
+  }
 
   const { hs, he, ps, pe, up } = tsRange;
   if (he > hs) {
@@ -154,8 +170,20 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
     const c1 = rawUrl.charCodeAt(ps + 1);
     if (c1 === 121 && pLen > 13 && rawUrl.startsWith('/youtubei/v1/', ps)) {
       const p = ps + 13;
-      if (startsWithAnyAt(rawUrl, p, YTI_PRESERVE_PREFIXES)) return null;
-      if (startsWithAnyAt(rawUrl, p, YTI_JSON200_PREFIXES) && hasNoOverride(rawUrl, p, pe)) return 'json200';
+      const c2 = rawUrl.charCodeAt(p);
+      if (c2 === 108) { // 'l'
+        if (rawUrl.startsWith('live_chat', p)) return null;
+        if ((rawUrl.startsWith('log_event', p) || rawUrl.startsWith('log_interaction', p)) && hasNoOverride(rawUrl, p + 9, pe)) {
+          return 'json200';
+        }
+      } else if (c2 === 112) { // 'p'
+        if (rawUrl.startsWith('player', p)) return null;
+        if (rawUrl.startsWith('pcs/activeview', p) && hasNoOverride(rawUrl, p + 14, pe)) return 'json200';
+      } else if (c2 === 101) { // 'e'
+        if (rawUrl.startsWith('error_204', p) && hasNoOverride(rawUrl, p + 9, pe)) return 'json200';
+      } else if (startsWithAnyAt(rawUrl, p, YTI_PRESERVE_PREFIXES)) {
+        return null;
+      }
     } else if (c1 === 97 && pLen > 5 && rawUrl.startsWith('/api/', ps)) {
       const p = ps + 5;
       if (rawUrl.startsWith('stats/', p)) {
@@ -187,6 +215,7 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
     }
   }
 
+  if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
   const path = rawUrl.slice(ps, pe);
   if (PRESERVE_PATH_RE.test(path)) return null;
   if (JSON_200_PATH_RE.test(path)) return 'json200';
