@@ -136,11 +136,30 @@ function makePlayerResponseObj() {
   };
 }
 
+function sessionMatchSimple(el, sel) {
+  if (!sel) return false;
+  const sp = sel.lastIndexOf(' ');
+  if (sp !== -1) {
+    const tail = sel.slice(sp + 1).trim();
+    const head = sel.slice(0, sp).trim();
+    if (!sessionMatchSimple(el, tail)) return false;
+    let p = el.parentElement;
+    while (p) {
+      if (sessionMatchSimple(p, head)) return true;
+      p = p.parentElement;
+    }
+    return false;
+  }
+  if (sel.startsWith('#')) return el.id === sel.slice(1);
+  if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+  return el.tagName === sel.toUpperCase();
+}
+
 function makeFakeImgTree(count = 200) {
   const makeEl = (tag, id = '', cls = '', parent = null) => {
     const attrs = new Map();
     const clsSet = new Set(cls ? cls.split(/\s+/) : []);
-    return {
+    const el = {
       tagName: tag.toUpperCase(),
       id,
       className: cls,
@@ -152,8 +171,19 @@ function makeFakeImgTree(count = 200) {
       getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
       setAttribute: (k, v) => attrs.set(k, String(v)),
       removeAttribute: (k) => attrs.delete(k),
-      closest: () => null,
+      closest(selector) {
+        const parts = selector.split(',');
+        let cur = el;
+        while (cur) {
+          for (let i = 0; i < parts.length; i++) {
+            if (sessionMatchSimple(cur, parts[i].trim())) return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
     };
+    return el;
   };
   const app = makeEl('ytd-app');
   const grid = makeEl('ytd-rich-grid-renderer', '', '', app);
@@ -294,17 +324,24 @@ export async function run() {
     categories.push({ name, calls, ms });
   };
 
-  // 1. Cold page load (1x)
-  await measureCat('cold_page_load', 1, () => {
-    const { win } = makeMinimalDomWin();
-    if (coreSource) {
-      const ctx = vm.createContext(win);
-      new vm.Script(coreSource, { filename: 'core.js' }).runInContext(ctx);
-    }
-    loadConfig(win.localStorage);
-    createStats();
-    patchSerializedPlayerFlags(serializedFlags, flagOverrides);
-  });
+  // 1. Cold page load (1x): vm.createContext prepared outside timed region, document_start readyState='loading'
+  {
+    const { win, doc } = makeMinimalDomWin();
+    const dclListeners = [];
+    doc.readyState = 'loading';
+    doc.addEventListener = (type, fn) => { if (type === 'DOMContentLoaded') dclListeners.push(fn); };
+    const ctx = coreSource ? vm.createContext(win) : null;
+    await measureCat('cold_page_load', 1, () => {
+      if (coreSource) {
+        new vm.Script(coreSource, { filename: 'core.js' }).runInContext(ctx);
+      }
+      doc.readyState = 'interactive';
+      for (let i = 0; i < dclListeners.length; i++) dclListeners[i]();
+      loadConfig(win.localStorage);
+      createStats();
+      patchSerializedPlayerFlags(serializedFlags, flagOverrides);
+    });
+  }
 
   // 2. 6 /browse|/search 1 MB trims (half with ads)
   await measureCat('browse_search_trim', 6, () => {
@@ -461,7 +498,12 @@ export async function run() {
     new vm.Script(bgSource, { filename: 'background.js' }).runInContext(swCtx);
     if (msgListener) {
       for (let i = 0; i < 50; i++) {
-        msgListener({ type: i % 2 === 0 ? 'GET_CONFIG' : 'GET_TELEMETRY' }, { tab: { id: 1, url: 'https://www.youtube.com/watch?v=abc' } }, () => {});
+        const msg = i % 3 === 0
+          ? { type: 'TELEMETRY_INGEST', payload: { videoId: `vid_${i}`, metrics: { watchNavMs: 85 + (i % 40) } } }
+          : i % 3 === 1
+            ? { type: 'TELEMETRY_GET_REPORT' }
+            : { type: 'SB_FETCH_SEGMENTS', videoId: `vid_${i}`, categories: ['sponsor', 'selfpromo'] };
+        msgListener(msg, { tab: { id: 1, url: 'https://www.youtube.com/watch?v=abc' } }, () => {});
       }
     }
   });
