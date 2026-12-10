@@ -59,10 +59,20 @@ export function findMatchingWatchKey(
     if (!val) return false;
     return predicate ? Boolean(predicate(val)) : true;
   };
-  const lookupKeys = getWatchLookupKeys(target, hintStartTimeSecs);
-  for (let i = 0; i < lookupKeys.length; i++) {
-    const k = lookupKeys[i];
-    if (k && matches(k)) return k;
+  if (
+    !target.playlistId &&
+    (target.playlistIndex === null || target.playlistIndex === undefined) &&
+    !target.startTimeSecs &&
+    !hintStartTimeSecs
+  ) {
+    const fastKey = `gw:${target.videoId}:::`;
+    if (matches(fastKey)) return fastKey;
+  } else {
+    const lookupKeys = getWatchLookupKeys(target, hintStartTimeSecs);
+    for (let i = 0; i < lookupKeys.length; i++) {
+      const k = lookupKeys[i];
+      if (k && matches(k)) return k;
+    }
   }
 
   // Fallback for logged-in resume progress & inline-preview &t= drift on the same (videoId, playlistId)

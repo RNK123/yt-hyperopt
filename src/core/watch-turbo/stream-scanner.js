@@ -158,10 +158,60 @@ export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
   return out;
 }
 
+export function extractOriginsFromPlayerObj(playerObj, limit = 2) {
+  const sd = playerObj?.streamingData;
+  if (!sd || typeof sd !== 'object' || limit <= 0) return [];
+  const out = [];
+  const tryUrl = (rawUrl) => {
+    if (!isStr(rawUrl) || out.length >= limit) return;
+    if (!rawUrl.startsWith('https://')) return;
+    const slash = rawUrl.indexOf('/', 8);
+    if (slash <= 10) return;
+    const host = rawUrl.slice(8, slash).toLowerCase();
+    if (!host.startsWith('rr') || !host.endsWith('.googlevideo.com')) return;
+    const origin = `https://${host}`;
+    if (!out.includes(origin)) out.push(origin);
+  };
+  if (sd.serverAbrStreamingUrl) tryUrl(sd.serverAbrStreamingUrl);
+  const adaptive = sd.adaptiveFormats;
+  if (Array.isArray(adaptive) && out.length < limit) {
+    let sawVideo = false;
+    let sawAudio = false;
+    for (let i = 0; i < adaptive.length && out.length < limit; i++) {
+      const f = adaptive[i];
+      if (!f || !isStr(f.url)) continue;
+      const mime = isStr(f.mimeType) ? f.mimeType : '';
+      if (!sawVideo && mime.startsWith('video/')) {
+        sawVideo = true;
+        tryUrl(f.url);
+      } else if (!sawAudio && mime.startsWith('audio/')) {
+        sawAudio = true;
+        tryUrl(f.url);
+      } else if (!mime) {
+        tryUrl(f.url);
+      }
+      if (sawVideo && sawAudio) break;
+    }
+    if (out.length === 0) {
+      for (let i = 0; i < adaptive.length && out.length < limit; i++) {
+        if (adaptive[i]?.url) tryUrl(adaptive[i].url);
+      }
+    }
+  }
+  const formats = sd.formats;
+  if (Array.isArray(formats) && out.length < limit) {
+    for (let i = 0; i < formats.length && out.length < limit; i++) {
+      if (formats[i]?.url) tryUrl(formats[i].url);
+    }
+  }
+  return out;
+}
+
 export function createStreamScanner(ctx, rt) {
   const { win, config } = ctx;
   const recentGvOrigins = [];
   let lastKnownGvWarmAt = 0;
+  const getWarmOriginFn = () => ctx.onWarmMediaOrigin || ctx.onPreconnectOrigin || null;
 
   function rememberGvOrigin(origin) {
     if (!origin || !isStr(origin)) return;
@@ -173,13 +223,14 @@ export function createStreamScanner(ctx, rt) {
   }
 
   function warmKnownGooglevideoOrigins() {
-    if (!config.enabled || !config.cdnPreconnect || !ctx.onPreconnectOrigin) return false;
+    const warmOrigin = getWarmOriginFn();
+    if (!config.enabled || !config.cdnPreconnect || !warmOrigin) return false;
     if (recentGvOrigins.length === 0) return false;
     const now = Date.now();
     if (now - lastKnownGvWarmAt < 2_000) return false;
     lastKnownGvWarmAt = now;
     for (let i = 0; i < recentGvOrigins.length; i++) {
-      ctx.onPreconnectOrigin(recentGvOrigins[i]);
+      warmOrigin(recentGvOrigins[i]);
     }
     return true;
   }
@@ -214,12 +265,23 @@ export function createStreamScanner(ctx, rt) {
 
   function emitGooglevideoOrigins(origins) {
     if (!origins) return;
+    const warmOrigin = getWarmOriginFn();
     for (let i = 0; i < origins.length; i++) {
       const origin = origins[i];
       if (!origin) continue;
       rememberGvOrigin(origin);
-      if (ctx.onPreconnectOrigin) ctx.onPreconnectOrigin(origin);
+      if (warmOrigin) warmOrigin(origin);
     }
+  }
+
+  function warmFromInitialPlayerResponse() {
+    if (!config.enabled || !config.cdnPreconnect) return false;
+    const pr = win.ytInitialPlayerResponse;
+    if (!pr || typeof pr !== 'object') return false;
+    const origins = extractOriginsFromPlayerObj(pr, 2);
+    if (origins.length === 0) return false;
+    emitGooglevideoOrigins(origins);
+    return true;
   }
 
   function createGetWatchScanner(onOrigin, maxScanBytes = 131_072) {
@@ -295,7 +357,8 @@ export function createStreamScanner(ctx, rt) {
   }
 
   function tapGetWatchClone(res) {
-    if (!res || !isFn(res.clone) || !config.cdnPreconnect || !ctx.onPreconnectOrigin) return;
+    const warmOrigin = getWarmOriginFn();
+    if (!res || !isFn(res.clone) || !config.cdnPreconnect || !warmOrigin) return;
     const startWatchGen = rt.wGen;
     let cloned;
     try {
@@ -307,7 +370,7 @@ export function createStreamScanner(ctx, rt) {
       const reader = cloned.body.getReader();
       const scanner = createGetWatchScanner((origin) => {
         rememberGvOrigin(origin);
-        if (config.enabled && rt.wGen === startWatchGen) ctx.onPreconnectOrigin?.(origin);
+        if (config.enabled && rt.wGen === startWatchGen) (getWarmOriginFn())?.(origin);
       }, 131_072);
       const shouldStop = () => !config.enabled || rt.wGen !== startWatchGen || scanner.isDone();
       if (shouldStop()) {
@@ -355,6 +418,7 @@ export function createStreamScanner(ctx, rt) {
     isLcFor: isLinkedCommentForTarget,
     emitGv: emitGooglevideoOrigins,
     warmKnownGv: warmKnownGooglevideoOrigins,
+    warmInitialPlayer: warmFromInitialPlayerResponse,
     makeScanner: createGetWatchScanner,
     tapClone: tapGetWatchClone,
   };

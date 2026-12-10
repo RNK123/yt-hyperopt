@@ -17,6 +17,8 @@ export function createIdleSchedulerBoost(ctx) {
   const microIds = [];
   const microFns = [];
   let microFlushScheduled = false;
+  let microFlushPromotedCount = 0;
+  const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 24;
 
   const enqueueMicrotask =
     typeof win.queueMicrotask === 'function'
@@ -26,22 +28,28 @@ export function createIdleSchedulerBoost(ctx) {
         : (fn) => Promise.resolve().then(fn);
 
   function flushMicroJobs() {
-    microFlushScheduled = false;
-    let i = 0;
-    while (i < microFns.length) {
-      const cb = microFns[i];
-      microFns[i] = null;
-      microIds[i] = 0;
-      i++;
-      if (!cb) continue;
-      try {
-        cb();
-      } catch (err) {
-        win.yt?.logging?.errors?.log?.(err);
+    watchPageDataUpdateDepth += 1;
+    try {
+      let i = 0;
+      while (i < microFns.length) {
+        const cb = microFns[i];
+        microFns[i] = null;
+        microIds[i] = 0;
+        i++;
+        if (!cb) continue;
+        try {
+          cb();
+        } catch (err) {
+          win.yt?.logging?.errors?.log?.(err);
+        }
       }
+    } finally {
+      watchPageDataUpdateDepth -= 1;
+      microFlushScheduled = false;
+      microFlushPromotedCount = 0;
+      microIds.length = 0;
+      microFns.length = 0;
     }
-    microIds.length = 0;
-    microFns.length = 0;
   }
 
   function activateBoost(ms = 2500) {
@@ -153,15 +161,17 @@ export function createIdleSchedulerBoost(ctx) {
           const nextPrio = typeof priority === 'number' && priority > 3 ? priority : 3;
           return origAddJob.call(this, fn, nextPrio, 0);
         }
-        // Bypass priority-2 freeze for ytd-page-manager.updatePageData on /watch via cancelable microtask
+        // Bypass priority-2 freeze for ytd-page-manager.updatePageData (and nested watch-flexy/metadata jobs) via cancelable microtask
         if (
           watchPageDataUpdateDepth > 0 &&
           priority === 2 &&
-          delayMs === undefined &&
+          (delayMs === undefined || delayMs === 0) &&
+          microFlushPromotedCount < MAX_PROMOTED_MICRO_JOBS_PER_FLUSH &&
           config.enabled &&
           (config.instantWatchPaint || config.warpHydrationBoost) &&
           isFn(fn)
         ) {
+          microFlushPromotedCount += 1;
           const jobId = --syntheticJobSeq;
           microIds.push(jobId);
           microFns.push(fn);
@@ -236,6 +246,7 @@ export function createIdleSchedulerBoost(ctx) {
       inst.cancelAllJobs = function hyperCancelAllJobs() {
         microIds.length = 0;
         microFns.length = 0;
+        microFlushPromotedCount = 0;
         return origCancelAll.apply(this, arguments);
       };
     }

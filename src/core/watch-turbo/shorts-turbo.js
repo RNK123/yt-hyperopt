@@ -1,5 +1,5 @@
 import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
-import { wt2ReadJsonBool, wt2ReadJsonStr } from './constants.js';
+import { wt2ReadJsonBool, wt2ReadJsonStr, wtMakeFastCachedResponse, wtPreparseJson } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
 import {
@@ -99,12 +99,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const effectivePlayerParams = cleanPlayerParams || rt.cap.shortsDefaultPlayerParams || null;
 
     let launched = false;
-    const buildShortsRecord = (res, bytes, bodyText, extraMeta) => {
+    const buildShortsRecord = (res, bytes, bodyText, extraMeta, preparse = true) => {
       const origins = bytes
         ? extractGooglevideoOriginsFromBytes(bytes, 2)
         : extractGooglevideoOrigins(bodyText, 2);
       if (origins.length > 0) com.emitGv(origins);
-      const meta = { googlevideoOrigins: origins, ...extraMeta };
+      const parsedObj = preparse ? wtPreparseJson(ctx, rt, bytes || bodyText) : null;
+      const meta = { googlevideoOrigins: origins, parsedObj, ...extraMeta };
       return bytes
         ? wtMakeBytesRecord(res, bytes, SHORTS_CACHE_TTL_MS, meta)
         : makeTextRecord(res, bodyText, SHORTS_CACHE_TTL_MS, meta);
@@ -133,7 +134,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           const isBin = isFn(res.arrayBuffer);
           return (isBin ? res.arrayBuffer() : res.text()).then((raw) => {
             if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return null;
-            const rec = handleBody(res, isBin ? (raw ? new Uint8Array(raw) : null) : null, isBin ? null : raw);
+            const rec = handleBody(res, isBin ? (raw ? new Uint8Array(raw) : null) : null, isBin ? null : raw, !flightEntry.claimed);
             if (rec) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
             return rec;
           });
@@ -177,13 +178,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           rt.shC,
           rt.shF,
           { promise: null, disablePlayerResponse, params: cleanParams, playerParams: effectivePlayerParams },
-          (res, bytes, bodyText) => {
+          (res, bytes, bodyText, preparse) => {
             stats.getWatchPrefetched += 1;
             return buildShortsRecord(res, bytes, bodyText, {
               disablePlayerResponse,
               params: cleanParams,
               playerParams: effectivePlayerParams,
-            });
+            }, preparse);
           }
         );
       }
@@ -225,7 +226,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           rt.shPC,
           rt.shPF,
           { promise: null, playerParams: effectivePlayerParams },
-          (res, bytes, bodyText) => {
+          (res, bytes, bodyText, preparse) => {
             if (bytes) {
               if (
                 bytes.byteLength === 0 ||
@@ -243,7 +244,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
             ) {
               return null;
             }
-            return buildShortsRecord(res, bytes, bodyText, { playerParams: effectivePlayerParams });
+            return buildShortsRecord(res, bytes, bodyText, { playerParams: effectivePlayerParams }, preparse);
           }
         );
       }
@@ -279,7 +280,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     stats.getWatchHits += 1;
     boost.boost(2500);
     emitRecordOrigins(com, rec);
-    return rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec);
+    return wtMakeFastCachedResponse(win, rec);
   }
 
   function shortsParamsMismatch(entry, checkParams, normReqParams, requirePlayerResponse, normPlayerParams) {

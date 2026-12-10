@@ -195,7 +195,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     return bytes;
   }
 
-  function prefetchGetWatch(target, { urgent = false, priority = null, lowPriority = false } = {}) {
+  function prefetchGetWatch(target, { urgent = false, priority = null, lowPriority = false, preferSplit = false, nextPriority = null } = {}) {
     if (!config.enabled || !config.warpWatchPrefetch || !target) return false;
     if (target.videoId === (rt.curVid ? rt.curVid() : extractCurrentVideoId(win.location?.href))) return false;
     const specExp = rt.ytSpecGw?.get(target.videoId);
@@ -308,7 +308,12 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     const preloadedNextPromise = canUseSplitWatch(win, rt)
       ? rt.claimSpecNext?.(target, abortController?.signal || null, { countHit: !lowPriority })
       : null;
-    if (shouldUseSplitWatch(win, rt) || preloadedNextPromise || (!rt.isStream?.() && canUseSplitWatch(win, rt))) {
+    if (
+      shouldUseSplitWatch(win, rt) ||
+      preloadedNextPromise ||
+      (preferSplit && canUseSplitWatch(win, rt)) ||
+      (!rt.isStream?.() && canUseSplitWatch(win, rt))
+    ) {
       startSplitWatchPrefetch(
         ctx,
         rt,
@@ -316,7 +321,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
         target,
         key,
         { context, playerRequest, watchNextRequest },
-        { urgent, priority, lowPriority, startGen, abortController, entry, releaseSlot, preloadedNextPromise }
+        { urgent, priority, lowPriority, startGen, abortController, entry, releaseSlot, preloadedNextPromise, nextPriority }
       );
       rt.gwF.set(key, entry);
       return true;

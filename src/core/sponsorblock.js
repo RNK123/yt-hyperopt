@@ -124,6 +124,7 @@ export function installSponsorBlock(ctx) {
 
   let activeVideoId = null;
   let activeSegments = [];
+  let activeMaxEnds = [];
   let userUnskipped = new Set();
   let autoSkippedUUIDs = new Set();
   let attachedVideo = null;
@@ -144,8 +145,35 @@ export function installSponsorBlock(ctx) {
     nextTriggerTime = -Infinity;
   }
 
+  function setActiveSegments(segments) {
+    activeSegments = segments;
+    const len = segments.length;
+    if (len === 0) {
+      activeMaxEnds = [];
+      return;
+    }
+    const maxEnds = new Array(len);
+    let maxEnd = -Infinity;
+    for (let i = 0; i < len; i++) {
+      const end = segments[i]?.segment?.[1];
+      if (typeof end === 'number' && end > maxEnd) maxEnd = end;
+      maxEnds[i] = maxEnd;
+    }
+    activeMaxEnds = maxEnds;
+  }
+
   function computeNextTriggerTime(currentTime) {
-    for (let i = 0; i < activeSegments.length; i++) {
+    const len = activeSegments.length;
+    if (len === 0) return Infinity;
+    const threshold = currentTime + 0.15;
+    let lo = 0;
+    let hi = len;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (activeMaxEnds[mid] > threshold) hi = mid;
+      else lo = mid + 1;
+    }
+    for (let i = lo; i < len; i++) {
       const seg = activeSegments[i];
       if (!seg || !Array.isArray(seg.segment)) continue;
       if (isSkipped(seg)) continue;
@@ -663,7 +691,7 @@ export function installSponsorBlock(ctx) {
   function resetActivePlayback() {
     clearActiveUiAndTimers();
     activeVideoId = null;
-    activeSegments = [];
+    setActiveSegments([]);
     lastNavHandledVid = null;
     lastNavHandledAt = 0;
     resetTimeTracking();
@@ -709,7 +737,7 @@ export function installSponsorBlock(ctx) {
 
     if (vid !== activeVideoId) {
       activeVideoId = vid;
-      activeSegments = [];
+      setActiveSegments([]);
       userUnskipped = new Set();
       autoSkippedUUIDs = new Set();
       resetTimeTracking();
@@ -722,7 +750,7 @@ export function installSponsorBlock(ctx) {
 
     const segments = await fetchSegments(vid);
     if (!config.enabled || !config.sponsorBlock || activeVideoId !== vid) return;
-    activeSegments = segments;
+    setActiveSegments(segments);
     lastNavHandledVid = vid;
     lastNavHandledAt = Date.now();
     resetTimeTracking();
