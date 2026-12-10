@@ -1,20 +1,22 @@
 # HANDOFF — yt-hyperopt
 
 ## Done
-- **Zero-Compromise >=5x Site & A-to-Z Codebase Acceleration Sweep (Waves 1–4b, 521/521 tests, 0 lint warnings)**:
-  - **SPA Watch-Turbo & Predictive Pre-Warm (`5.23x–6.14x` apples-to-apples, `7.81x–10.57x` vs pre-consent W1)**:
-    - Bridged split-watch `gwC`/`gwF` two-half claiming (`claimedPlayer`/`claimedNext`) to standalone `/player` & `/next`, `52 ms` active hover split-watch + `onWarmPlayerAssets()` (`base.js`/`www-player.css` high-priority preload), Top-2 feed/search viewport split-watch pre-warm (`400 ms` + rIC) & `320 ms` SPA `#0` sidebar split-warm, cross-route `markNavPlaying(true)` scheduler unfreeze.
-    - Results: `spa-watch-watch` `navFinishMs` `779.5 -> 149 ms` (`5.23x`; `122 ms` / `6.14x` in W4; `-26%` heap), `spa-home-watch` `777 -> 198 ms` (`3.92x`; `2.23x` fewer long-task ms).
-  - **Boot, Hot Hooks & Bundle Split (`cold-home` `coreSelf` `-42%` / `1.74x`; `core.js` `116.8 KB` / `39.8 KB` gzip)**:
-    - Moved `shorts-snap.js` to `CORE_DEFERRED_FILES`, zero-helper `hyperUnifiedFetch` passthrough for string & `Request` static Google/YT CDNs (87 SVG icon fetches), single-pass `charCodeAt` `ytcfgDec`, regex-free `hyperShieldParse` with non-API fast-exit, `HyperResizeObserver` cached `isDocFs`, zero-wrapper foreground `setInterval`, CoW `onSharedEvent`, card-aware `ensureWatchTurbo` & event-driven `ensurePhaseB`.
-  - **Polymer Watch-UI, CSS Containment & Memory (`scroll-inp` `-37%` script CPU, `-46%` DOM node delta, `32 ms` INP)**:
-    - Pre-mount `polymerController`/`inst` prototype setter traps + own-method wrapping (`updatePageData`, `0` ghost comments `orig(0)`, FIFO time-sliced `flushPendingExpanders`), batched 14-tag DOM scan, scoped `:hover` containment off `/watch`, `Win.chrome` O(1) `getElementsByTagName('*')`, hidden `ytd-shorts`/`ytd-channel-page` pruning.
-- **Previous milestones**: Phases 1–4 (`494/494`), two-phase MV3 split, fullscreen `[fullscreen]` fix, telemetry LCP/INP/seek/rebuffer tracking.
+- **Firefox 161 A-to-Z Acceleration Sweep (Waves 1–8, `547/547` unit tests, `0` lint warnings)**:
+  - **SPA Navigation & Video Startup**:
+    - `spa-watch-home`: **12.30x** `navFinishMs` (`1599 -> 130 ms`), **8.90x** `clickToFeedVisibleMs` (`1683 -> 189 ms`), **5.64x** fewer jank ms (`536 -> 95 ms`).
+    - `spa-home-watch`: **6.55x** `navFinishMs` (`950 -> 145 ms`; **9.70x** `clickToVideoReadyMs` vs `no-ext`: `2755 -> 284 ms`).
+    - `spa-watch-watch`: **4.50x–5.30x** `navFinishMs` (`557 -> 105 ms`), **1.97x–2.93x** `clickToUiMs`, **-43%** DOM nodes.
+    - Key mechanisms: O(1) lazy `ytInitialData` Home snapshot, `wtScheduleIdlePreparse` (`rIC(1200)` + on-demand resolve), `loadeddata`+`playing` dedup, zero-rIC SPA sidebar prewarm, 2026 Wiz `.ytLockupViewModel` selectors + `pointerdown` optimistic UI, live `googlevideo.com/generate_204` warmup, and `core-deferred.js` at `document_end` with hero-image-gated feed/player prewarm.
+  - **Cold/Warm Boot & Gecko UI Responsiveness**:
+    - `ui-responsiveness`: **6.00x** `uiToggleMs` (`132 -> 22 ms`), **2.56x** Theater `layoutToggleMs` (`164 -> 64 ms`), **-28%** DOM nodes.
+    - `warm-home` **1.81x** DCL, `cold-home` **1.41x** DCL, `warm-watch` **1.37x** FCP, `cold-watch` **1.22x** less jank / **-21%** DOM nodes.
+    - Key mechanisms: `watch-ui.js` + split `watch-comments.js` promoted to `CORE_BOOT_FILES` (`document_start`) with sync pre-upgrade `ce.define` hook, `watchMetadata` (`above-the-fold`) priority-4 stamper promotion, capture-phase `yt-action` 4-item rAF comments continuation slicing with active-scroll deferral, `live-chat.css` isolation, 32-rule `urlFilter` DNR, O(1) `getElementsByTagName('*')`, and `dom-write-dedup` player resize bypass.
+  - **Firefox E2E Bench Harness**: Added modular `tests/e2e/firefox-perf-bench.mjs` + `tests/e2e/firefox-bench-driver.mjs` (both `< 550` lines) supporting interleaved A/B and `no-ext` vs `ext` runs.
 
 ## Current state
-- **Lint**: `0 errors, 0 warnings` (`142` JS/MJS, `4` JSON, all files `< 800` lines).
-- **Build**: `core.js` `116.8 KB` (`39.8 KB` gz), `core-deferred.js` `271.4 KB` (`84.6 KB` gz), `.xpi` `159.2 KB`, `.zip` `159.1 KB`.
-- **Unit tests**: `521/521 passing` (`node --test tests/*.test.mjs`).
+- **Lint**: `0 errors, 0 warnings` (`150` JS/MJS, `4` JSON; all modified/new files `< 800` lines).
+- **Build**: `core.js` `145.5 KB`, `core-deferred.js` `255.7 KB`, `content.css` `17.8 KB`, `yt-hyperopt-firefox.xpi` `166.4 KB`, `yt-hyperopt-chromium.zip` `166.3 KB`.
+- **Unit tests**: `547/547 passing` (`node --test tests/*.test.mjs`).
 - **E2E (`chromium-logs.mjs`)**: `PASS` (SW=0, popup=0, telemetry=0).
 
 ## Next

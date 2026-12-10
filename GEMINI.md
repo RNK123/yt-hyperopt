@@ -7,7 +7,8 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
 - Lint: `node scripts/lint.mjs` (syntax, JSON, relative imports, MV3-unsafe/bug patterns)
 - Full test suite: `bg-build node --test tests/*.test.mjs`
 - E2E Chromium log/SW/telemetry check: `bg-build node tests/e2e/chromium-logs.mjs`
-- E2E multi-scenario site perf bench: `bench-run node tests/e2e/site-perf-bench.mjs`
+- E2E multi-scenario site perf bench (Chromium): `bench-run node tests/e2e/site-perf-bench.mjs`
+- E2E multi-scenario site perf bench (Firefox): `bench-run node tests/e2e/firefox-perf-bench.mjs`
 - Live browser telemetry (Firefox/Brave/Helium): `node scripts/read-telemetry.mjs [--browser=all|firefox|brave|helium] [--json]`
 - Build + lint + test: `bg-build bash -c 'node scripts/lint.mjs && node scripts/build.mjs && node --test tests/*.test.mjs'`
 - Targeted test: `node --test tests/<name>.test.mjs`
@@ -20,7 +21,7 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
   - `player-shield.js` + `player-shield/` (`payload`, `iframe-guard`, `dom-recovery`, `request-hooks`).
   - `page-load-accelerator.js` + `page-load-accelerator/` (`cold-preload`, `warmups`, `deferred-warmups`, `font-defer`, `menu-height`).
   - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`, `raw-json`).
-  - `polymer-optimizer.js` + `polymer-optimizer/` (`watch-ui`, `fullscreen`, `shorts-snap`).
+  - `polymer-optimizer.js` + `polymer-optimizer/` (`watch-comments`, `watch-ui`, `fullscreen`, `shorts-snap`).
   - Standalone modules: `sponsorblock.js`, `flashbang-defender.js`, `memory-reclaimer.js`, `telemetry-silencer.js`, `telemetry-collector.js`, `bootstrap.js`, `bootstrap-deferred.js`, `timer-scheduler.js`, `media-optimizer.js`, `config.js`, `spa-heap-guard.js`, `net-pipeline.js`, `dom-write-dedup.js`, `stats.js`.
 - `src/popup/`: `files.mjs` manifest + JS (`schema`, `controls`, `render`, `lifecycle`) + `styles/` (`base.css`, `controls.css`, `advanced.css`) — bundled into `dist/*/popup.{js,css}`.
 - `scripts/`: `build.mjs` + `build/` (`js-tokenizer`, `js-minifier`, `css-minifier`), `lint.mjs`, `read-telemetry.mjs`.
