@@ -596,7 +596,7 @@ export function claimSplitWatchPlayer(
 
   const now = Date.now();
   const hitKey =
-    rt.gwC.size > 0
+    rt.gwC?.size > 0
       ? findMatchingWatchKey(
           rt.gwC,
           target,
@@ -623,7 +623,7 @@ export function claimSplitWatchPlayer(
   }
 
   const inFlightKey =
-    rt.gwF.size > 0
+    rt.gwF?.size > 0
       ? findMatchingWatchKey(
           rt.gwF,
           target,

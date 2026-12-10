@@ -217,7 +217,7 @@ export function installWatchTurbo(ctx) {
     },
     getPoToken: auth.getFreshPoToken,
     needsPoTokenCapture: () =>
-      (!auth.captured.poToken && poTokenProbeMisses < 1) ||
+      (!auth.captured.poToken && poTokenProbeMisses < 3) ||
       Boolean(auth.captured.poToken && Date.now() - auth.captured.poTokenAt >= 300_000),
     notePoTokenProbeMiss: () => {
       if (!auth.captured.poToken) poTokenProbeMisses += 1;

@@ -424,37 +424,37 @@ test('v10-accel: opaque Request fast-path hits standalone /player + /next via co
   assert.ok(playerCloneCalls <= 1);
 });
 
-test('v10-accel: opaque Request /get_watch probes poToken once on cold miss then unblocks sync fast-path on nav 2 without waiting for clone()', async () => {
+test('v10-accel: opaque Request /get_watch records poToken probe misses on cold misses and unblocks sync fast-path without waiting for clone()', async () => {
   // Firefox UA enables shouldUseSplitWatch(win, rt) on cold /get_watch
   const h = makeWatchTurboV10Harness({
     streaming: true,
     userAgent: 'Mozilla/5.0 Gecko/20100101 Firefox/135.0',
   });
 
-  // Nav 1: cold miss without poToken -> reads body once and records poTokenProbeMiss
-  h.emitWin('yt-navigate-start', {
-    detail: {
-      url: '/watch?v=coldNav0001',
-      endpoint: { watchEndpoint: { videoId: 'coldNav0001' } },
-    },
-  });
-  const nav1Req = new Request('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      context: { client: { clientName: 'WEB' } },
-      playerRequest: { videoId: 'coldNav0001' },
-      watchNextRequest: { videoId: 'coldNav0001' },
-    }),
-  });
-  const gw1 = await h.win.fetch(nav1Req);
-  assert.ok((await gw1.text()).includes('"videoId":"coldNav0001"'));
+  // Navs 1-3: cold misses without poToken -> record poTokenProbeMiss (threshold = 3)
+  for (let i = 1; i <= 3; i++) {
+    const vid = `coldNav000${i}`;
+    h.emitWin('yt-navigate-start', {
+      detail: { url: `/watch?v=${vid}`, endpoint: { watchEndpoint: { videoId: vid } } },
+    });
+    const req = new Request('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        context: { client: { clientName: 'WEB' } },
+        playerRequest: { videoId: vid },
+        watchNextRequest: { videoId: vid },
+      }),
+    });
+    const gw = await h.win.fetch(req);
+    assert.ok((await gw.text()).includes(`"videoId":"${vid}"`));
+  }
 
-  // Nav 2: needsPoTokenCapture() is now false after single probe miss -> sync fast-path does NOT wait for clone()!
+  // Nav 4: needsPoTokenCapture() is now false -> sync fast-path does NOT wait for clone()!
   h.emitWin('yt-navigate-start', {
     detail: {
-      url: '/watch?v=coldNav0002',
-      endpoint: { watchEndpoint: { videoId: 'coldNav0002' } },
+      url: '/watch?v=coldNav0004',
+      endpoint: { watchEndpoint: { videoId: 'coldNav0004' } },
     },
   });
 
@@ -472,10 +472,10 @@ test('v10-accel: opaque Request /get_watch probes poToken once on cold miss then
 
   const gwRes = await h.win.fetch(opaqueGetWatchReq);
   const gwText = await gwRes.text();
-  assert.equal(cloneCalled, false, 'Nav 2 cold split-watch fast-path must skip Request.clone() completely');
-  assert.ok(gwText.includes('"videoId":"coldNav0002"'), 'Cold split-watch fast-path must serve playerResponse');
-  assert.ok(gwText.includes('"v10NextVid":"coldNav0002"'), 'Cold split-watch fast-path must stream watchNextResponse');
-  assert.equal(h.stats.getWatchColdSplits, 2);
+  assert.equal(cloneCalled, false, 'Post-probe cold split-watch fast-path must skip Request.clone() completely');
+  assert.ok(gwText.includes('"videoId":"coldNav0004"'), 'Cold split-watch fast-path must serve playerResponse');
+  assert.ok(gwText.includes('"v10NextVid":"coldNav0004"'), 'Cold split-watch fast-path must stream watchNextResponse');
+  assert.equal(h.stats.getWatchColdSplits, 4);
 });
 
 test('v10-accel: desktop keydown Enter, :focus-visible focusin, and autoplay Shift+N use split-watch prefetch when isStream() is false', async () => {

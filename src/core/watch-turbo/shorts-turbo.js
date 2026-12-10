@@ -476,7 +476,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     rt.cap.playerUrl = urlStr;
     const reqSignal = getRequestSignal(input, init);
     const onShortsRoute = Boolean(win.location?.pathname?.startsWith('/shorts/'));
-    const hasWatchPlayerCache = Boolean(config.warpWatchPrefetch && (rt.gwC.size > 0 || rt.gwF.size > 0));
+    const hasWatchPlayerCache = Boolean(config.warpWatchPrefetch && (rt.gwC?.size > 0 || rt.gwF?.size > 0));
     const navNow = rt.navW ? Date.now() : 0;
     const hintStartTimeSecs =
       rt.navW && navNow - rt.navW.ts < 2000
