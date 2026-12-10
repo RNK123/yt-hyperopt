@@ -206,9 +206,9 @@ export function installYtcfgPatcher(ctx) {
   const { win, config, stats } = ctx;
 
   let cache = {};
-  const serializedMemo = new Map();
+  let serializedMemo = null;
   let patchedSerialized = new WeakMap();
-  const origExternalFullscreen = new WeakMap();
+  let origExternalFullscreen = null;
 
   const getFlagEntries = () =>
     cache.flagEntries || (cache.flagEntries = getCachedExperimentFlagEntries(config));
@@ -253,7 +253,7 @@ export function installYtcfgPatcher(ctx) {
   }
 
   function restoreExternalFullscreen(cfg) {
-    if (origExternalFullscreen.get(cfg) === true && cfg.externalFullscreen === false) {
+    if (origExternalFullscreen && origExternalFullscreen.get(cfg) === true && cfg.externalFullscreen === false) {
       try {
         cfg.externalFullscreen = true;
         origExternalFullscreen.delete(cfg);
@@ -278,15 +278,19 @@ export function installYtcfgPatcher(ctx) {
       if (config.silenceTelemetry && cfg.enableCsiLogging !== false) trySetFlag(cfg, 'enableCsiLogging', false);
       if (config.disableAmbientMode && cfg.cinematicSettingsAvailable) trySetFlag(cfg, 'cinematicSettingsAvailable', false);
       if (config.fastFullscreen && cfg.externalFullscreen === true) {
-        if (trySetFlag(cfg, 'externalFullscreen', false)) origExternalFullscreen.set(cfg, true);
+        if (trySetFlag(cfg, 'externalFullscreen', false)) {
+          if (!origExternalFullscreen) origExternalFullscreen = new WeakMap();
+          origExternalFullscreen.set(cfg, true);
+        }
       } else if (!config.fastFullscreen) {
         restoreExternalFullscreen(cfg);
       }
       const raw = cfg.serializedExperimentFlags;
       if (isStr(raw) && patchedSerialized.get(cfg) !== raw) {
-        let res = raw === lastRaw ? lastRes : serializedMemo.get(raw);
+        let res = raw === lastRaw ? lastRes : serializedMemo?.get(raw);
         if (!res) {
           res = patchSerializedPlayerFlags(raw, playerMap);
+          if (!serializedMemo) serializedMemo = new Map();
           setBounded(serializedMemo, raw, res, 8);
         }
         lastRaw = raw;
@@ -440,7 +444,7 @@ export function installYtcfgPatcher(ctx) {
   return {
     updateConfig() {
       cache = {};
-      serializedMemo.clear();
+      serializedMemo?.clear();
       patchedSerialized = new WeakMap();
       if (win.ytcfg) {
         wrapYtcfg(win.ytcfg);
