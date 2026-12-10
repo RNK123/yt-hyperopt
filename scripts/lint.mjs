@@ -117,6 +117,13 @@ for (const rel of files) {
         errors.push(`${rel}:${t.line}: MV3-unsafe dynamic code execution (eval / new Function)`);
       } else if (t.value === 'document' && next?.type === 'punct' && next.value === '.' && tokens[i + 2]?.type === 'ident' && tokens[i + 2].value === 'write' && tokens[i + 3]?.type === 'punct' && tokens[i + 3].value === '(') {
         errors.push(`${rel}:${t.line}: unsafe document.write()`);
+      } else if (
+        rel.replace(/\\/g, '/').startsWith('src/core/') &&
+        (t.value === 'win' || t.value === 'window' || t.value === 'globalThis') &&
+        next?.type === 'punct' && (next.value === '.' || next.value === '?.') &&
+        tokens[i + 2]?.type === 'ident' && tokens[i + 2].value === 'chrome'
+      ) {
+        errors.push(`${rel}:${t.line}: Chromium-only chrome global check in src/core/ (breaks Firefox parity)`);
       }
     }
   }

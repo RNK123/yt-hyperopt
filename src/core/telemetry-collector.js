@@ -363,7 +363,7 @@ export function installTelemetryCollector(ctx) {
     if (destroyed || doc.hidden) return;
     cancelPendingFsRaf();
     const fsChangeAt = monoNow(win);
-    const entering = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+    const entering = isDocumentFullscreen(doc);
     const intentDelta = lastFsIntentAt !== null ? fsChangeAt - lastFsIntentAt : -1;
     const t0 = intentDelta >= 0 && intentDelta <= TELEMETRY_FS_INTENT_WINDOW_MS ? lastFsIntentAt : fsChangeAt;
     lastFsIntentAt = null;
@@ -520,9 +520,9 @@ export function installTelemetryCollector(ctx) {
         domSampleIdleId = null;
         if (destroyed || doc.hidden) return;
         try {
-          const list = win?.chrome
-            ? (doc.getElementsByTagName?.('*') || doc.querySelectorAll?.('*'))
-            : (doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*'));
+          const list = isFn(doc?.getElementsByTagName)
+            ? doc.getElementsByTagName('*')
+            : (isFn(doc?.querySelectorAll) ? doc.querySelectorAll('*') : null);
           if (list && Number.isFinite(list.length)) {
             lastDomNodes = list.length;
             lastDomSampleAt = Date.now();

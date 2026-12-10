@@ -313,8 +313,11 @@ export function installMemoryReclaimer(ctx) {
       const img = imgs[i];
       if (!img || observedImages.has(img)) continue;
       if (usedTagName && (isFn(img.hasAttribute) ? !img.hasAttribute('src') : !img.getAttribute?.('src'))) continue;
-      if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto') && !img.closest?.(PLAYER_EXCLUDE_SELECTOR)) {
-        img.decoding = 'async';
+      if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto')) {
+        const excluded = img.parentElement !== undefined
+          ? dom2IsExcludedImgAncestor(img)
+          : Boolean(img.closest?.(PLAYER_EXCLUDE_SELECTOR));
+        if (!excluded) img.decoding = 'async';
       }
       observedImages.add(img);
       io.observe(img);
@@ -806,6 +809,8 @@ export function installMemoryReclaimer(ctx) {
     }
   }, { passive: true });
 
+  let resourceTimingCheckNavs = 0;
+  let lastResourceTimingCheckAt = 0;
   function releaseStaleInitialGlobals() {
     if (!initialGlobalsReleased && config.enabled && initialHref && win.location?.href && win.location.href !== initialHref) {
       initialGlobalsReleased = true;
@@ -819,8 +824,17 @@ export function installMemoryReclaimer(ctx) {
         }
       } catch {}
     }
-    if (isFn(win.performance?.clearResourceTimings) && (win.performance.getEntriesByType?.('resource')?.length || 0) > 150) {
-      try { win.performance.clearResourceTimings(); win.performance.clearMarks?.(); win.performance.clearMeasures?.(); } catch {}
+    resourceTimingCheckNavs += 1;
+    const now = Date.now();
+    if (
+      isFn(win.performance?.clearResourceTimings) &&
+      (resourceTimingCheckNavs >= 3 || (lastResourceTimingCheckAt > 0 && now - lastResourceTimingCheckAt >= 60_000))
+    ) {
+      resourceTimingCheckNavs = 0;
+      lastResourceTimingCheckAt = now;
+      if ((win.performance.getEntriesByType?.('resource')?.length || 0) > 150) {
+        try { win.performance.clearResourceTimings(); win.performance.clearMarks?.(); win.performance.clearMeasures?.(); } catch {}
+      }
     }
   }
 

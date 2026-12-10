@@ -50,6 +50,7 @@ export function installFlashbangDefender(ctx) {
 
   const watchBtn = fbMakeBtnState();
   const shortsBtn = fbMakeBtnState();
+  const isGecko = /Gecko\/\d|Firefox\//i.test(String(win.navigator?.userAgent || ''));
   let popoverEl = null;
   let popoverControls = null;
   let retryTimer = null;
@@ -421,6 +422,10 @@ export function installFlashbangDefender(ctx) {
   function ensurePlayerButton() {
     if (win !== win.top) return null;
     syncFilterState();
+    if (watchBtn.btn?.isConnected === true && watchBtn.btn.parentNode?.isConnected === true) {
+      updateButtonVisual();
+      return watchBtn.btn;
+    }
     const moviePlayer = doc.getElementById?.('movie_player') || doc.querySelector?.('#movie_player');
     const controls =
       moviePlayer?.querySelector?.('.ytp-right-controls') ||
@@ -573,7 +578,7 @@ export function installFlashbangDefender(ctx) {
   };
 
   function isGeckoEngine() {
-    return /Gecko\/\d|Firefox\//i.test(String(win.navigator?.userAgent || ''));
+    return isGecko;
   }
 
   function hasActiveVideoFilter() {

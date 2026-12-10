@@ -66,6 +66,15 @@ function dwdIsBatchNonPlayer(entries, doc) {
   return sawElement;
 }
 
+function dwdBatchHasPlayerTarget(entries, doc) {
+  if (!Array.isArray(entries) || entries.length === 0) return false;
+  for (let i = 0; i < entries.length; i++) {
+    const t = entries[i]?.target;
+    if (dwdHasElementInfo(t) && dwdIsPlayerTarget(t, doc)) return true;
+  }
+  return false;
+}
+
 export function installDomWriteDedup(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
@@ -207,6 +216,10 @@ export function installDomWriteDedup(ctx) {
             return;
           }
           if (now < navBypassUntil) {
+            deliverNow(entries);
+            return;
+          }
+          if (dwdBatchHasPlayerTarget(entries, doc)) {
             deliverNow(entries);
             return;
           }

@@ -431,7 +431,6 @@ if (mainContent && typeof mainContent.addEventListener === 'function' && typeof 
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('pagehide', cleanupLifecycle);
-  window.addEventListener('unload', cleanupLifecycle);
 }
 
 async function init() {

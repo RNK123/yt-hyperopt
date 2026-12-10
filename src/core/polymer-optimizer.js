@@ -15,8 +15,32 @@ const THUMB_IMAGE_METHODS = ['render', 'connectedCallback', 'attached', 'onDataC
 const THUMB_SECONDARY_SELECTOR = '#secondary, ytd-watch-next-secondary-results-renderer, ytd-comments, #comments';
 
 export function installPolymerOptimizer(ctx) {
-  const { win, config, stats } = ctx;
+  const { win, doc, config, stats, natives } = ctx;
   if (!win.customElements || !isFn(win.customElements.define)) return;
+
+  let isScrolling = false;
+  let scrollIdleTimer = null;
+  const setScrollTimer = isFn(natives?.setTimeout) ? natives.setTimeout : setTimeout;
+  const clearScrollTimer = isFn(natives?.clearTimeout) ? natives.clearTimeout : clearTimeout;
+  function onScrollActivity() {
+    if (!config.enabled || !config.cssContainment) return;
+    const root = doc?.documentElement;
+    if (!root) return;
+    if (!isScrolling) {
+      isScrolling = true;
+      root.setAttribute?.('data-ytho-scrolling', '1');
+    }
+    if (scrollIdleTimer !== null) {
+      clearScrollTimer(scrollIdleTimer);
+    }
+    scrollIdleTimer = setScrollTimer(() => {
+      scrollIdleTimer = null;
+      isScrolling = false;
+      doc?.documentElement?.removeAttribute?.('data-ytho-scrolling');
+    }, 140);
+  }
+  onSharedEvent(win, 'scroll', onScrollActivity, { passive: true });
+  onSharedEvent(win, 'wheel', onScrollActivity, { passive: true });
 
   let feedThumbCount = 0;
   let secondaryThumbCount = 0;

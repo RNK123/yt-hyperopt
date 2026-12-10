@@ -26,8 +26,14 @@ function watchUiMarkWrapped(fn) {
 }
 function watchUiFindPanelByTargetId(host, doc, targetId) {
   if (!targetId) return null;
-  const root = isFn(host?.querySelectorAll) ? host : (isFn(doc?.querySelectorAll) ? doc : null);
+  const root = isFn(host?.querySelector) || isFn(host?.querySelectorAll)
+    ? host
+    : (isFn(doc?.querySelector) || isFn(doc?.querySelectorAll) ? doc : null);
   if (!root) return null;
+  if (isFn(root.querySelector) && /^[\w-]+$/.test(targetId)) {
+    return root.querySelector(`ytd-engagement-panel-section-list-renderer[target-id="${targetId}"]`) || null;
+  }
+  if (!isFn(root.querySelectorAll)) return null;
   const panels = root.querySelectorAll('ytd-engagement-panel-section-list-renderer');
   for (let i = 0; i < panels.length; i++) if (panels[i]?.getAttribute?.('target-id') === targetId) return panels[i];
   return null;
