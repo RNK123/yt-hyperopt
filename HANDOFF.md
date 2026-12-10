@@ -1,6 +1,7 @@
 # HANDOFF — yt-hyperopt
 
 ## Done
+- **Cold new-tab `/watch` speed (`d859e1e`)**: ytcfg no longer forces eager Polymer UI (`watch_stop_scheduler_on_player_response`, `defer_menus/overlays`, `wil_icon_render_when_idle`); cold `/watch` skips sidebar image preloads, defers comments prefetch to `canplay` (`priority:'low'`), SponsorBlock to DOM-ready+idle, 3 of 4 preconnects to DCL; fonts-warm flag in `localStorage` (24h); player-shield stall reload only after load+visible (5000 ms); O(1) fast-exits in iframe-guard / JSON.stringify / TextEncoder wrappers. Measured with `node tests/e2e/cold-watch-timing.mjs [--ext-dir=…]` (5 Brave runs vs no-ext): DCL +126→−18 ms, video playing −705→−872 ms, LCP +428→+328 ms, long tasks +19→−120 ms.
 - **Slow fullscreen enter/exit fix (`0fec56e`..`2a6d572`)**: removed `[fullscreen]` `content-visibility:auto` toggle on `#below/#secondary` (`content.css`); flashbang compositor nudge now 1 rAF, Gecko + active filter only (was 32ms+180ms timers on all engines); `memory-reclaimer` defers image restores until ~250ms after the transition; `dom-write-dedup` resize guard resets dampening on fullscreen flips. Tests in `tests/fullscreen-perf.test.mjs` (427/427). Residual speculative suspect: `content.css` `transition-duration:0s` on `#full-bleed-container`.
 - **2x Performance Swarm Sweep (`8c80fa7` → `882b6b2`)**:
   - **DOM (`e96610f` + `8b1f195`, 3.50x microbench)**: Binary-search SponsorBlock segments (`2.96x` session), WeakSet `verifiedNonExcluded` + ancestor walk in `memory-reclaimer`, fast `dom-helpers` URL/time parsing, `dom-write-dedup`, `flashbang-defender` (`1.96x`), `polymer-optimizer`, `timer-scheduler`.
@@ -11,12 +12,13 @@
 - **Earlier milestones (`1598e97`..`83c92a4`)**: uBlock-grade full-stack sweep, `about:blank` WebPO/auto-translate captions fix, predictive browse/Home cache reuse & Watch UI `< 100ms` render.
 
 ## Current state
-- **Branch**: `main` at `882b6b2` (+ this `HANDOFF.md` commit).
-- **Lint (`node scripts/lint.mjs`)**: 0 errors, 0 warnings (118 JS/MJS, 4 JSON).
-- **Build (`bg-build node scripts/build.mjs`)**: `dist/*/core.js` **313.6 KB**, `dist/yt-hyperopt-firefox.xpi` **137.0 KB**, `dist/yt-hyperopt-chromium.zip` **136.9 KB**.
-- **Unit tests (`bg-build node --test tests/*.test.mjs`)**: **412/412 passing**, 0 failed (+27 new perf regression tests across `tests/perf-2x-{dom,net,turbo,startup}.test.mjs`).
+- **Branch**: `main` at `d859e1e` (+ this `HANDOFF.md` commit).
+- **Lint**: 0 errors, 0 warnings (126 JS/MJS, 4 JSON).
+- **Build**: `dist/*/core.js` **317.9 KB**, `.xpi` **138.2 KB**, `.zip` **138.1 KB**.
+- **Unit tests**: **442/442 passing**.
 - **E2E (`bg-build node tests/e2e/chromium-logs.mjs`)**: **PASS** (SW=0, popup=0, telemetry=0).
 
 ## Next
+- Cold `/watch` residual gap: LCP still +328 ms and `ytd-watch-flexy` +176 ms vs no-ext; bisect showed watch-turbo (−522 ms flexy) and ytcfg-patcher as next targets; `core.js` parse ≈41 ms even when disabled.
 - Reload `dist/yt-hyperopt-firefox.xpi` / `dist/yt-hyperopt-chromium.zip` in Firefox/Brave/Helium and verify live CPU/RAM telemetry (`node scripts/read-telemetry.mjs`).
-- Note: 5 uncommitted foreign edits in the main worktree (`src/core/player-shield.js`, `src/core/player-shield/dom-recovery.js`, `src/core/spa-heap-guard.js`, `src/core/watch-turbo/body-utils.js`, `src/core/watch-turbo/prefetch.js`) belong to another session — left untouched.
+
