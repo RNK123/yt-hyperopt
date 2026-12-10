@@ -99,9 +99,12 @@ export function createIdleSchedulerBoost(ctx) {
     return Boolean(getActiveVideo());
   }
 
+  let wrappedInst = null;
+
   function tryWrapYtScheduler() {
     const inst = win.yt?.scheduler?.instance;
-    if (!inst || inst.__ytHyperOptWrapped) return;
+    if (!inst || inst === wrappedInst || inst.__ytHyperOptWrapped) return;
+    wrappedInst = inst;
     try {
       Object.defineProperty(inst, '__ytHyperOptWrapped', { value: true, configurable: true });
     } catch {

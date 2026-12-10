@@ -554,8 +554,27 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       : tapResponseClone(ctx, scannerApi, baseFetch.apply(thisArg, args), reqSignal, true);
   }
 
+  function wt2FastApiEndpoint(urlStr) {
+    if (!urlStr || typeof urlStr !== 'string') return null;
+    const ytIdx = urlStr.indexOf('/youtubei/v1/');
+    if (ytIdx === -1) return null;
+    if (ytIdx === 0 || (ytIdx === 23 && urlStr.startsWith('https://www.youtube.com'))) {
+      const start = ytIdx + 13;
+      const qIdx = urlStr.indexOf('?', start);
+      const hIdx = urlStr.indexOf('#', start);
+      let end = urlStr.length;
+      if (qIdx !== -1 && qIdx < end) end = qIdx;
+      if (hIdx !== -1 && hIdx < end) end = hIdx;
+      if (end > start) {
+        while (end > start && urlStr.charCodeAt(end - 1) === 47) end--;
+        return urlStr.slice(start, end);
+      }
+    }
+    return getApiEndpoint(urlStr);
+  }
+
   function handleFetch(input, init, urlStr, baseFetch, thisArg, args, precomputedEndpoint = null) {
-    const ep = precomputedEndpoint !== null ? precomputedEndpoint : getApiEndpoint(urlStr);
+    const ep = precomputedEndpoint !== null ? precomputedEndpoint : wt2FastApiEndpoint(urlStr);
     if (!ep) {
       return callFetch(baseFetch, thisArg, input, init, args);
     }
