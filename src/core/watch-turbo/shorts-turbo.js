@@ -589,15 +589,15 @@ export function createShortsTurbo(ctx, rt, com, boost) {
 
   function flushPendingSequenceDelivery() {
     if (!pendingSeqDelivery) return false;
-    if (
-      pendingSeqDelivery.token !== seqNavToken ||
-      !config.enabled ||
-      !win.location?.pathname?.startsWith('/shorts/')
-    ) {
+    const onShorts = Boolean(win.location?.pathname?.startsWith('/shorts/'));
+    // Home/Watch -> Shorts: the decoupled response can land before pushState updates the URL.
+    const enteringShorts = !onShorts && Boolean(rt.navS?.videoId && Date.now() - rt.navS.ts < 2500);
+    if (pendingSeqDelivery.token !== seqNavToken || !config.enabled || (!onShorts && !enteringShorts)) {
       pendingSeqDelivery = null;
       clearSeqDeliverTimer();
       return false;
     }
+    if (!onShorts) return false;
     const sh = doc?.querySelector?.('ytd-shorts');
     if (sh && sh.firstShortsData) {
       const data = pendingSeqDelivery.data;
@@ -677,6 +677,17 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     });
   }
 
+  // ytd-shorts may need well over 150ms to get firstShortsData: retry (bounded, ~3s) instead of once,
+  // otherwise the decoupled sequence is never delivered and swiping to the next Short breaks.
+  function scheduleSeqDeliveryRetry(attempt) {
+    if (flushPendingSequenceDelivery() || !pendingSeqDelivery || attempt >= 20 || !isFn(natives.setTimeout)) return;
+    clearSeqDeliverTimer();
+    seqDeliverTimer = natives.setTimeout.call(win, () => {
+      seqDeliverTimer = null;
+      scheduleSeqDeliveryRetry(attempt + 1);
+    }, 150);
+  }
+
   function launchDecoupledSequence(baseFetch, thisArg, args) {
     const startGen = rt.wGen;
     const startToken = ++seqNavToken;
@@ -702,12 +713,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
               return;
             }
             pendingSeqDelivery = { token: startToken, data };
-            if (!flushPendingSequenceDelivery() && isFn(natives.setTimeout)) {
-              seqDeliverTimer = natives.setTimeout.call(win, () => {
-                seqDeliverTimer = null;
-                flushPendingSequenceDelivery();
-              }, 150);
-            }
+            scheduleSeqDeliveryRetry(0);
             ingestSequenceEntries(data);
           });
         })
@@ -809,6 +815,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         seqNavToken += 1;
         pendingSeqDelivery = null;
         clearSeqDeliverTimer();
+        // Leaving Shorts: the previous feed's queue must not be prefetched on the next Shorts visit.
+        clearSeqTimer();
+        seqQueue.length = 0;
       }
     },
     onShortsPlaying() {

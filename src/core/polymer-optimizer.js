@@ -655,6 +655,23 @@ export function installPolymerOptimizer(ctx) {
     }
   }
 
+  // Extra avatar/shadow image tags not yet defined when the define hook is removed are patched on
+  // definition via whenDefined instead of being silently skipped.
+  function patchExtraImageTagsWhenDefined() {
+    if (extraImageTags.size === 0 || !isFn(ce.whenDefined)) return;
+    for (const tag of extraImageTags) {
+      try {
+        ce.whenDefined(tag).then(() => {
+          const ctor = ce.get?.(tag);
+          if (ctor) patchPolymerTarget(ctor, applyAvatarImageMethods);
+        }, () => {});
+      } catch {}
+    }
+    extraImageTags.clear();
+  }
+
+  if (pendingCount === 0) patchExtraImageTagsWhenDefined();
+
   if (pendingCount > 0) {
     const rawDefine = ce.define;
     const nativeDefine =
@@ -663,25 +680,30 @@ export function installPolymerOptimizer(ctx) {
         : (n, c, o) => (o !== undefined ? rawDefine.call(ce, n, c, o) : rawDefine.call(ce, n, c));
     const hadOwnDefine = Object.prototype.hasOwnProperty.call(ce, 'define');
 
+    function maybeRestoreDefine() {
+      if (pendingCount > 0 || ce.define !== hyperDefine) return;
+      try {
+        if (hadOwnDefine) {
+          ce.define = rawDefine;
+        } else {
+          delete ce.define;
+          if (ce.define !== rawDefine) {
+            ce.define = rawDefine;
+          }
+        }
+      } catch {
+        // Ignore read-only define property
+      }
+      patchExtraImageTagsWhenDefined();
+    }
+
     function hyperDefine(name, ctor, options) {
       const patch = pendingTags[name];
       if (patch !== undefined) {
         patch(ctor);
         delete pendingTags[name];
-        if (--pendingCount === 0 && ce.define === hyperDefine) {
-          try {
-            if (hadOwnDefine) {
-              ce.define = rawDefine;
-            } else {
-              delete ce.define;
-              if (ce.define !== rawDefine) {
-                ce.define = rawDefine;
-              }
-            }
-          } catch {
-            // Ignore read-only define property
-          }
-        }
+        pendingCount -= 1;
+        maybeRestoreDefine();
       } else if (extraImageTags.has(name)) {
         patchPolymerTarget(ctor, applyAvatarImageMethods);
         extraImageTags.delete(name);

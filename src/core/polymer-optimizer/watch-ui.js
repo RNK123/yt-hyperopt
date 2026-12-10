@@ -314,23 +314,36 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     }
   }
 
+  // Override initialCount for the watch sidebar, remembering the original so it is restored when the
+  // feature is disabled or a reused item-section is no longer inside #secondary.
+  function setSidebarInitialCount(inst, apply) {
+    if (apply) {
+      if (!inst.__ythoInitCountSaved) {
+        inst.__ythoInitCountSaved = true;
+        inst.__ythoOrigInitialCount = inst.initialCount;
+      }
+      inst.initialCount = getTargetSidebarInitialCount();
+    } else if (inst.__ythoInitCountSaved) {
+      inst.initialCount = inst.__ythoOrigInitialCount;
+      inst.__ythoInitCountSaved = false;
+    }
+  }
+
   function applySecondaryResultsProto(target) {
     wrapMethod(target, 'setInitialItemsOnDataChanged', (orig) => function hyperSecInitCount() {
-      if (config.enabled && config.instantWatchPaint) {
-        this.initialCount = getTargetSidebarInitialCount();
-      }
+      setSidebarInitialCount(this, Boolean(config.enabled && config.instantWatchPaint));
       return orig.apply(this, arguments);
     });
   }
 
   function applyItemSectionProto(target) {
     wrapMethod(target, 'setInitialItemsOnDataChanged', (orig) => function hyperSecIsrInitCount() {
+      let apply = false;
       if (config.enabled && config.instantWatchPaint) {
         const host = this.hostElement || this;
-        if (isFn(host?.closest) && host.closest(WATCH_UI_SECONDARY_ANCESTOR)) {
-          this.initialCount = getTargetSidebarInitialCount();
-        }
+        apply = Boolean(isFn(host?.closest) && host.closest(WATCH_UI_SECONDARY_ANCESTOR));
       }
+      setSidebarInitialCount(this, apply);
       return orig.apply(this, arguments);
     });
   }
