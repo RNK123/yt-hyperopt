@@ -233,7 +233,7 @@ test('dom-write-dedup: O(1) fast-path uses cached isDocFs without reading doc.fu
   assert.equal(fsReads, readsAfterInit, 'RO fast-path must not cross C++ doc.fullscreenElement binding');
 });
 
-test('bootstrap + bootstrap-deferred: default FlashBang skips inline style writes and cold Home defers Phase B until load+3200ms+idle or yt-navigate-start', () => {
+test('bootstrap + bootstrap-deferred: default FlashBang skips inline style writes and cold Home uses event-driven Phase B with no 3200ms dead timer', () => {
   const winListeners = new Map();
   const docListeners = new Map();
   const timers = [];
@@ -317,21 +317,24 @@ test('bootstrap + bootstrap-deferred: default FlashBang skips inline style write
   win2.top = win2;
 
   bootHyperOpt(win2);
-  // Fire DOMContentLoaded: Phase B must NOT schedule yet on cold Home (waits for window.load + 3200ms)
+  // Fire DOMContentLoaded: Phase B must NOT schedule on cold Home
   doc2.readyState = 'interactive';
   for (const fn of docListeners2.get('DOMContentLoaded') || []) fn();
   assert.equal(idleCbs2.length, 0, 'cold Home must not schedule Phase B idle work at DOMContentLoaded');
 
-  // Fire window.load: schedules 3200ms settle timer
+  // Fire window.load: no 3200ms dead Phase B timer on untouched static Home!
   doc2.readyState = 'complete';
   for (const fn of winListeners2.get('load') || []) fn();
-  const settleTimer = timers2.find((t) => t.ms === 3200);
-  assert.ok(settleTimer, 'Phase B must wait for 3200ms post-load settle timer');
+  assert.equal(timers2.find((t) => t.ms === 3200), undefined, 'Phase B must not arm a 3200ms dead timer on untouched cold Home');
   assert.equal(idleCbs2.length, 0);
 
-  // Fire settle timer -> schedules requestIdleCallback
-  settleTimer.fn();
-  assert.equal(idleCbs2.length, 1);
+  // Triggering visibilitychange (hidden) wakes Phase B (telemetry flush on tab hide)
+  let phaseBTriggered = false;
+  const boot2 = win2[Symbol.for('ytho.boot.v1')];
+  boot2.pageLoad.attachMenuHeightManager = () => { phaseBTriggered = true; };
+  doc2.hidden = true;
+  for (const fn of docListeners2.get('visibilitychange') || []) fn();
+  assert.equal(phaseBTriggered, true, 'Phase B must wake on visibilitychange when doc.hidden === true');
 });
 
 test('bootstrap-deferred (non-eager): cold Home defers interaction Phase A until window capture wakeup with zero-drop delivery and ignores cold yt-navigate-start', () => {
@@ -554,4 +557,81 @@ test('player-shield/payload: fast prefix exits in psWrapTextEncode and isMobileY
   config.proactiveAdShield = false;
   teProto.encode('{"contentPlaybackContext":{"html5Preference":"HTML5_PREF_WANTS"}}');
   assert.equal(isActiveCalls, 0, 'fast exits must skip isActive() on short, non-JSON, or disabled calls');
+});
+
+test('wave3: PolySi host own-method wrapping + single-scan DOM batch + cross-route playing scheduler unfreeze + card-aware WatchTurbo', async () => {
+  const { installDeferredWatchUi } = await import('../src/core/polymer-optimizer/watch-ui.js');
+  const { createIdleSchedulerBoost } = await import('../src/core/watch-turbo/idle-scheduler.js');
+
+  // 1) PolySi own-method wrapping on pre-mounted ytd-page-manager & single combined querySelectorAll
+  let updatePageDataCalls = 0;
+  let runWithWatchCalls = 0;
+  class PageMgr {
+    constructor() {
+      this.tagName = 'YTD-PAGE-MANAGER';
+      // Own bound method copied onto host element by Kevlar PolySi
+      this.updatePageData = (data) => {
+        updatePageDataCalls += 1;
+        return data;
+      };
+    }
+  }
+  class Flexy {
+    constructor() {
+      this.tagName = 'YTD-WATCH-FLEXY';
+    }
+  }
+  const mountedPm = new PageMgr();
+  const mountedFlexy = new Flexy();
+  const qsaCalls = [];
+  const registry = new Map([
+    ['ytd-page-manager', PageMgr],
+    ['ytd-watch-flexy', Flexy],
+  ]);
+  const uiDoc = {
+    readyState: 'complete',
+    querySelectorAll(sel) {
+      qsaCalls.push(sel);
+      return [mountedPm, mountedFlexy];
+    },
+    addEventListener() {},
+  };
+  const uiWin = {
+    location: { pathname: '/watch' },
+    customElements: {
+      get: (t) => registry.get(t),
+      whenDefined: () => new Promise(() => {}),
+    },
+    addEventListener() {},
+  };
+  installDeferredWatchUi({
+    win: uiWin,
+    doc: uiDoc,
+    config: { ...DEFAULT_CONFIG, enabled: true, instantWatchPaint: true },
+    runWithWatchPageDataUpdate(fn) {
+      runWithWatchCalls += 1;
+      return fn();
+    },
+  });
+  assert.equal(qsaCalls.length, 1, 'Sync ce.get loop must batch all mounted tags into a single querySelectorAll scan');
+  assert.equal(mountedPm.updatePageData.__ytHyperOptWrapped, true, 'Own bound host.updatePageData must be wrapped');
+  mountedPm.updatePageData({ page: 'watch', filler: false });
+  assert.equal(updatePageDataCalls, 1);
+  assert.equal(runWithWatchCalls, 1, 'Wrapped own host.updatePageData must invoke runWithWatchPageDataUpdate');
+
+  // 2) Cross-route playing unfreezes scheduler even while pathname is still /results
+  let cleared = 0;
+  const idleBoost = createIdleSchedulerBoost({
+    win: {
+      location: { pathname: '/results' },
+      yt: { scheduler: { instance: { clearPriorityThreshold: () => { cleared += 1; } } } },
+    },
+    doc: { readyState: 'complete' },
+    config: { ...DEFAULT_CONFIG, enabled: true, warpHydrationBoost: true },
+    stats: createStats(),
+    isWatchNavActive: () => false,
+  });
+  idleBoost.markNavStart();
+  idleBoost.markNavPlaying(true);
+  assert.equal(cleared, 1, 'Cross-route playing during active nav must unfreeze YouTube scheduler');
 });

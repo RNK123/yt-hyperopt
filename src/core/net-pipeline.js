@@ -92,6 +92,17 @@ export function installNetPipeline(ctx, handlers) {
       return callDownstream(this, input, init, arguments);
     }
 
+    if (
+      typeof input === 'string' &&
+      input.charCodeAt(0) === 104 &&
+      (input.startsWith('https://fonts.gstatic.com/') ||
+        input.startsWith('https://i.ytimg.com/') ||
+        input.startsWith('https://www.gstatic.com/') ||
+        input.startsWith('https://yt3.ggpht.com/'))
+    ) {
+      return init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init);
+    }
+
     const urlStr = getRequestUrl(input);
 
     if (!isSameOriginYoutubeUrl(urlStr)) {

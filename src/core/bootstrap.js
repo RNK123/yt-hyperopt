@@ -203,7 +203,9 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
         doc,
         'playing',
         (ev) => {
-          if (ev?.target?.tagName === 'VIDEO') idleBoost.markNavPlaying(true);
+          if (ev?.target?.tagName === 'VIDEO' && !ev.target.closest?.('#inline-preview-player')) {
+            idleBoost.markNavPlaying(true);
+          }
         },
         { passive: true, capture: true }
       );

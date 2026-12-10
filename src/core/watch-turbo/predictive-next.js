@@ -29,12 +29,25 @@ const SPEC_NEXT_MAX_ENTRIES = 5;
 const SPEC_NEXT_MAX_TOTAL_BYTES = 3 * 1024 * 1024;
 const SPEC_NEXT_MAX_ENTRY_BYTES = 1.5 * 1024 * 1024;
 const SPEC_NEXT_TTL_MS = 90_000;
-const SPEC_NEXT_HOVER_DWELL_MS = 40;
+const SPEC_NEXT_HOVER_DWELL_MS = 16;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 1500;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 3500;
+const SPEC_NEXT_FEED_SETTLE_MS = 400;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
 const SPEC_NEXT_SIDEBAR_TOP_N = 2;
+const SPEC_NEXT_FEED_SELECTOR =
+  'ytd-video-renderer a[href*="/watch?v="], ytd-rich-item-renderer a[href*="/watch?v="], yt-lockup-view-model a[href*="/watch?v="]';
+
+function isFeedPrewarmPath(p) {
+  return (
+    p === '/' ||
+    p === '/results' ||
+    p === '/feed/subscriptions' ||
+    p.startsWith('/@') ||
+    p.startsWith('/channel/')
+  );
+}
 
 function specNextFindWatchAnchor(target, preEl = undefined, preDirect = undefined) {
   const el = preEl !== undefined ? preEl : target && target.nodeType === 3 ? target.parentElement : target;
@@ -182,16 +195,16 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     totalCachedBytes = 0;
   }
 
-  function canRunSpeculative() {
+  function canRunSpeculative(isUserHover = false) {
     if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return false;
     if (!rt.nf || doc?.hidden === true || win.navigator?.connection?.saveData === true) return false;
-    if (rt.navPending || rt.isVideoLoading?.()) return false;
+    if (rt.navPending || (!isUserHover && rt.isVideoLoading?.())) return false;
     if (!rt.canPf?.(false)) return false;
     return true;
   }
 
   function prefetchSpeculativeNext(target, { source = 'hover' } = {}) {
-    if (!target || !target.videoId || !canRunSpeculative()) return null;
+    if (!target || !target.videoId || !canRunSpeculative(source === 'hover')) return null;
     if (target.videoId === getCachedCurVid()) return null;
     if (scannerApi.isLcFor(target.videoId)) return null;
 
@@ -397,9 +410,104 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     return out;
   }
 
+  function canSplitWarmTarget() {
+    return Boolean(pf && (rt.isStream?.() || (!rt.isMob?.() && canUseSplitWatch(win, rt))));
+  }
+
+  function collectTopFeedTargets(maxCount = SPEC_NEXT_SIDEBAR_TOP_N) {
+    if (!doc || !isFn(doc.querySelectorAll)) return [];
+    const origin = win.location?.origin || 'https://www.youtube.com';
+    const curVid = getCachedCurVid();
+    const vh = win.innerHeight || 900;
+    const links = doc.querySelectorAll(SPEC_NEXT_FEED_SELECTOR);
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < links.length && out.length < maxCount; i++) {
+      const a = links[i];
+      if (!a?.href || hasLinkedCommentParam(win, a.href)) continue;
+      if (isFn(a.getBoundingClientRect)) {
+        const r = a.getBoundingClientRect();
+        if (!r || r.width < 40 || r.top < 0 || r.top >= vh) continue;
+      }
+      const target = extractWatchTargetFromAnchor(a, origin);
+      if (!target || !target.videoId || target.videoId === curVid || seen.has(target.videoId)) {
+        continue;
+      }
+      seen.add(target.videoId);
+      out.push(target);
+    }
+    return out;
+  }
+
+  function runFeedSequence(seqId, targets, idx) {
+    if (seqId !== sidebarSeqGen || idx >= targets.length) return;
+    if (!isFeedPrewarmPath(win.location?.pathname || '') || !canRunSpeculative(false)) return;
+
+    const target = targets[idx];
+    const nextStep = () => {
+      if (seqId !== sidebarSeqGen || idx + 1 >= targets.length) return;
+      sidebarTimer = schedTimeout(() => {
+        sidebarTimer = null;
+        runFeedSequence(seqId, targets, idx + 1);
+      }, SPEC_NEXT_SIDEBAR_GAP_MS);
+    };
+
+    if (idx === 0 && canSplitWarmTarget()) {
+      scannerApi.warmKnownGv?.();
+      const started = pf.getWatch(target, { lowPriority: true });
+      if (started) {
+        const gwEntry = rt.gwF?.size > 0 ? Array.from(rt.gwF.values()).pop() : null;
+        if (gwEntry?.promise && isFn(gwEntry.promise.finally)) {
+          gwEntry.promise.finally(nextStep);
+        } else {
+          nextStep();
+        }
+        return;
+      }
+    }
+    if (findFreshCacheKey(target)) {
+      nextStep();
+      return;
+    }
+    const p = prefetchSpeculativeNext(target, { source: 'sidebar' });
+    if (p) {
+      p.finally(nextStep);
+    } else {
+      nextStep();
+    }
+  }
+
+  function maybeScheduleFeedPrefetch() {
+    if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
+    const p = win.location?.pathname || '';
+    if (!isFeedPrewarmPath(p) || doc?.hidden === true) return;
+    if (sidebarTimer !== null) clearSchedTimeout(sidebarTimer);
+    const seqId = ++sidebarSeqGen;
+    sidebarTimer = schedTimeout(() => {
+      sidebarTimer = null;
+      const runStart = () => {
+        if (
+          seqId !== sidebarSeqGen ||
+          !isFeedPrewarmPath(win.location?.pathname || '') ||
+          !canRunSpeculative(false)
+        ) {
+          return;
+        }
+        const targets = collectTopFeedTargets(SPEC_NEXT_SIDEBAR_TOP_N);
+        if (targets.length > 0) runFeedSequence(seqId, targets, 0);
+      };
+      const ric = natives?.requestIdleCallback || win.requestIdleCallback;
+      if (isFn(ric)) {
+        ric(runStart, { timeout: 1500 });
+      } else {
+        runStart();
+      }
+    }, SPEC_NEXT_FEED_SETTLE_MS);
+  }
+
   function runSidebarSequence(seqId, targets, idx) {
     if (seqId !== sidebarSeqGen || idx >= targets.length) return;
-    if (win.location?.pathname !== '/watch' || !canRunSpeculative()) return;
+    if (win.location?.pathname !== '/watch' || !canRunSpeculative(false)) return;
 
     const target = targets[idx];
     const nextStep = () => {
@@ -415,6 +523,10 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       return;
     }
     const p = prefetchSpeculativeNext(target, { source: 'sidebar' });
+    if (idx === 0 && canSplitWarmTarget() && !rt.gwC?.size && !rt.gwF?.size) {
+      scannerApi.warmKnownGv?.();
+      pf.getWatch(target, { lowPriority: true });
+    }
     if (p) {
       p.finally(nextStep);
     }
@@ -486,7 +598,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       rt.lastHoverW = { target: enriched, anchor, ts: Date.now() };
       scannerApi.warmKnownGv?.();
       prefetchSpeculativeNext(enriched, { source: 'hover' });
-      if (pf && canRunSpeculative() && (rt.isStream?.() || (!rt.isMob?.() && canUseSplitWatch(win, rt)))) {
+      if (pf && canRunSpeculative(true) && (rt.isStream?.() || (!rt.isMob?.() && canUseSplitWatch(win, rt)))) {
         pf.getWatch(enriched, { lowPriority: true });
       }
     },
@@ -495,6 +607,10 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       rt.abortHover?.(null, { includeUrgent: false, lowPriorityOnly: true });
     },
   });
+
+  if (isFeedPrewarmPath(win.location?.pathname || '')) {
+    maybeScheduleFeedPrefetch();
+  }
 
   return {
     hasSpecNext,
@@ -530,7 +646,12 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     },
     onPageDataUpdated() {
       hover.bumpCooldown(80);
-      if (win.location?.pathname !== '/watch') return;
+      const p = win.location?.pathname || '';
+      if (isFeedPrewarmPath(p)) {
+        maybeScheduleFeedPrefetch();
+        return;
+      }
+      if (p !== '/watch') return;
       pageDataUpdatedForNav = true;
       if (isWatchVideoReadyForSidebar()) {
         videoPlayedForNav = true;

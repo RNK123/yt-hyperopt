@@ -700,15 +700,15 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
     return a;
   };
 
-  // 1. Hover canceled before 40ms dwell -> 0 requests
+  // 1. Hover canceled before 16ms dwell -> 0 requests
   const aQuick = makeCardAnchor('quickVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aQuick });
-  await new Promise((r) => setTimeout(r, 15));
+  await new Promise((r) => setTimeout(r, 4));
   emitDoc('pointerout', { relatedTarget: null });
-  await new Promise((r) => setTimeout(r, 70));
+  await new Promise((r) => setTimeout(r, 40));
   assert.equal(netCalls.length, 0);
 
-  // 2. Stabilized hover >= 40ms -> warms BOTH /next (auto) and /player (high) into gwC
+  // 2. Stabilized hover >= 16ms -> warms BOTH /next (auto) and /player (high) into gwC
   const aHover = makeCardAnchor('hoverVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aHover });
   await new Promise((r) => setTimeout(r, 90));
@@ -805,12 +805,18 @@ test('watch-ui-load: Option 2 Top-2 sidebar /next prefetch runs sequentially onl
     fn({ target: { tagName: 'VIDEO', closest: () => null } });
   }
   await new Promise((r) => setTimeout(r, 1650));
-  assert.deepEqual(
-    netCalls.map((c) => c.videoId),
-    ['topOne00001'],
-    'Must prefetch Top 1 distinct non-?lc sidebar video via /next'
+  assert.ok(
+    netCalls.every((c) => c.videoId === 'topOne00001'),
+    'Must prefetch Top 1 distinct non-?lc sidebar video'
   );
-  assert.ok(netCalls.every((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'low'));
+  assert.ok(
+    netCalls.some((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'low'),
+    'Must prefetch Top 1 sidebar /next at low priority'
+  );
+  assert.ok(
+    netCalls.some((c) => c.url.includes('/youtubei/v1/player')),
+    'Must also split-watch pre-warm Top 1 sidebar /player'
+  );
 });
 
 test('watch-ui-load: Option 3 optimistic Watch UI shows clicked card title/channel immediately on nav-start and cleans up cleanly on yt-page-data-updated', () => {

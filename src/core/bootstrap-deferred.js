@@ -15,12 +15,12 @@ import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
 
 const BOOT_DEF_WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']);
-const PHASE_B_SETTLE_MS = 3200;
 const INTERACTION_WAKEUP_EVENTS = [
   'pointerover', 'mouseover', 'pointerdown', 'mousedown',
   'touchstart', 'keydown', 'wheel', 'click', 'submit',
   'fullscreenchange', 'webkitfullscreenchange',
 ];
+const PHASE_B_WAKEUP_EVENTS = ['scroll', 'wheel', 'click', 'keydown', 'touchstart'];
 
 export function bootHyperOptDeferred(win = globalThis, opts = null) {
   const boot = win?.[Symbol.for('ytho.boot.v1')];
@@ -46,27 +46,6 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       scheduleIdleTask(fn, timeoutMs);
     } else {
       onDomReady(() => scheduleIdleTask(fn, timeoutMs));
-    }
-  }
-
-  function scheduleAfterLoadSettleIdle(fn, settleMs = PHASE_B_SETTLE_MS, idleTimeoutMs = 1500) {
-    if (boot.wasCompleteAtBoot) {
-      scheduleIdleTask(fn, idleTimeoutMs);
-      return;
-    }
-    const armSettle = () => {
-      if (isFn(natives.setTimeout)) {
-        natives.setTimeout(() => scheduleIdleTask(fn, idleTimeoutMs), settleMs);
-      } else {
-        scheduleIdleTask(fn, idleTimeoutMs);
-      }
-    };
-    if (doc?.readyState === 'complete') {
-      armSettle();
-    } else if (isFn(win?.addEventListener)) {
-      win.addEventListener('load', armSettle, { once: true, passive: true });
-    } else {
-      scheduleAfterDomIdle(fn, idleTimeoutMs);
     }
   }
 
@@ -114,18 +93,15 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       return sbHandle;
     };
 
+    let watchTurboInstalled = false;
     let interactionPhaseAInstalled = false;
     let watchUiInstalled = false;
     let disposeInteractionWakeups = null;
+    let disposePhaseBWakeups = null;
 
-    const ensureInteractionPhaseA = () => {
-      if (interactionPhaseAInstalled) return;
-      interactionPhaseAInstalled = true;
-      if (disposeInteractionWakeups) {
-        disposeInteractionWakeups();
-        disposeInteractionWakeups = null;
-      }
-
+    const ensureWatchTurbo = () => {
+      if (watchTurboInstalled) return;
+      watchTurboInstalled = true;
       watchTurboHandle = installWatchTurbo(ctx);
       ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
       ctx.onWatchCommentsHint = (wnObj) => watchTurboHandle?.prefetchWatchComments?.(wnObj);
@@ -152,6 +128,17 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           ensureSponsorBlock().prefetchForVideo(earlyHints.watchTargetHint);
         }
       }
+    };
+
+    const ensureInteractionPhaseA = () => {
+      if (interactionPhaseAInstalled) return;
+      interactionPhaseAInstalled = true;
+      if (disposeInteractionWakeups) {
+        disposeInteractionWakeups();
+        disposeInteractionWakeups = null;
+      }
+
+      ensureWatchTurbo();
 
       fbHandle = installFlashbangDefender(ctx);
 
@@ -172,6 +159,10 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     const ensurePhaseB = () => {
       if (phaseBInstalled) return;
       phaseBInstalled = true;
+      if (disposePhaseBWakeups) {
+        disposePhaseBWakeups();
+        disposePhaseBWakeups = null;
+      }
       ensureInteractionPhaseA();
       ensureMediaOptimizer();
       pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
@@ -226,6 +217,43 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           }
         };
       }
+      const checkCardsForWatchTurbo = () => {
+        if (watchTurboInstalled) return;
+        if (doc?.querySelector?.('a[href*="/watch?v="], a[href*="/shorts/"]')) {
+          ensureWatchTurbo();
+        }
+      };
+      const armCardAwareWatchTurbo = () => {
+        if (isFn(natives.setTimeout)) {
+          natives.setTimeout(() => scheduleIdleTask(checkCardsForWatchTurbo, 1500), 350);
+        } else {
+          scheduleIdleTask(checkCardsForWatchTurbo, 1500);
+        }
+      };
+      if (boot.wasCompleteAtBoot || doc?.readyState === 'complete') {
+        armCardAwareWatchTurbo();
+      } else if (isFn(win?.addEventListener)) {
+        win.addEventListener('load', armCardAwareWatchTurbo, { once: true, passive: true });
+      }
+    }
+
+    if (isFn(win?.addEventListener)) {
+      const phaseBOpts = { capture: true, passive: true };
+      const onPhaseBWakeup = () => ensurePhaseB();
+      for (let i = 0; i < PHASE_B_WAKEUP_EVENTS.length; i++) {
+        win.addEventListener(PHASE_B_WAKEUP_EVENTS[i], onPhaseBWakeup, phaseBOpts);
+      }
+      disposePhaseBWakeups = () => {
+        for (let i = 0; i < PHASE_B_WAKEUP_EVENTS.length; i++) {
+          try { win.removeEventListener?.(PHASE_B_WAKEUP_EVENTS[i], onPhaseBWakeup, phaseBOpts); } catch {}
+        }
+      };
+      onSharedEvent(win, 'pagehide', () => ensurePhaseB(), { passive: true });
+    }
+    if (doc && isFn(doc.addEventListener)) {
+      onSharedEvent(doc, 'visibilitychange', () => {
+        if (doc.hidden === true) ensurePhaseB();
+      }, { passive: true });
     }
 
     const deferredBootAt = Date.now();
@@ -255,14 +283,21 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       ensurePhaseB();
     }, { passive: true });
 
-    // On media routes, stage SponsorBlock on DOMContentLoaded + idle so skip segments arrive in time for playback;
-    // heavy Phase B modules (reclaimer, heap guard, telemetry, menu heights, dom recovery) wait for window.load + 3200ms + idle.
-    if (isMediaRoute) {
-      scheduleAfterDomIdle(() => {
-        ensureSponsorBlock();
-      }, 1500);
+    // On media routes, stage SponsorBlock once video data actually loads/plays so cold-watch boot stays lean;
+    // heavy Phase B modules (reclaimer, heap guard, telemetry, menu heights, dom recovery) are 100% event-driven.
+    if (isMediaRoute && ctx.config?.enabled && ctx.config?.sponsorBlock && doc && isFn(doc.addEventListener)) {
+      let sbArmed = false;
+      const onMediaReady = (ev) => {
+        if (sbArmed) return;
+        if (ev?.target?.tagName && ev.target.tagName !== 'VIDEO') return;
+        sbArmed = true;
+        try { doc.removeEventListener('playing', onMediaReady, true); } catch {}
+        try { doc.removeEventListener('loadeddata', onMediaReady, true); } catch {}
+        scheduleIdleTask(() => ensureSponsorBlock(), 800);
+      };
+      doc.addEventListener('playing', onMediaReady, { capture: true, passive: true });
+      doc.addEventListener('loadeddata', onMediaReady, { capture: true, passive: true });
     }
-    scheduleAfterLoadSettleIdle(ensurePhaseB);
 
     boot.registerDeferred({
       onConfigUpdate(changedKeys) {
@@ -303,7 +338,14 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         reclaimerHandle = installMemoryReclaimer(ctx);
       }
     };
-    scheduleAfterLoadSettleIdle(ensureSubPhaseB);
+    if (isFn(win?.addEventListener)) {
+      onSharedEvent(win, 'pagehide', () => ensureSubPhaseB(), { passive: true });
+    }
+    if (doc && isFn(doc.addEventListener)) {
+      onSharedEvent(doc, 'visibilitychange', () => {
+        if (doc.hidden === true) ensureSubPhaseB();
+      }, { passive: true });
+    }
 
     boot.registerDeferred({
       onConfigUpdate(changedKeys) {

@@ -204,7 +204,9 @@ export function installPolymerOptimizer(ctx) {
     const orig = target[method];
     if (!isFn(orig) || orig.__ytHyperOptWrapped) return;
     const wrapped = buildWrapper(orig);
-    try { Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true }); } catch {}
+    try { wrapped.__ytHyperOptWrapped = true; } catch {
+      try { Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true }); } catch {}
+    }
     try { target[method] = wrapped; } catch {}
   }
 

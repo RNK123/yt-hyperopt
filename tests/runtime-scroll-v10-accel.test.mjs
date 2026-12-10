@@ -125,8 +125,8 @@ test('watch-ui PolySi first-mount interception clamps numberOfGhostCommentsChang
 
   assert.deepEqual(
     ghostCalls,
-    [[3, 3]],
-    'First-ever PolySi mount must clamp numberOfGhostCommentsChanged(20) to 3 before initial property flush'
+    [[0, 0]],
+    'First-ever PolySi mount must clamp numberOfGhostCommentsChanged(20) to 0 before initial property flush'
   );
 
   // Also test connectedCallback pre-orig discovery when controller is created in constructor
@@ -156,7 +156,7 @@ test('watch-ui PolySi first-mount interception clamps numberOfGhostCommentsChang
   header.connectedCallback();
   assert.deepEqual(
     headerGhostCalls,
-    [[3, 3]],
+    [[0, 0]],
     'connectedCallback must patch existing host.inst BEFORE orig connectedCallback flushes initial properties'
   );
 });
@@ -185,8 +185,8 @@ test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own
   contEl.numberOfGhostCommentsChanged(20);
   assert.deepEqual(
     contCalls,
-    [[3, 3]],
-    'Prototype setter trap on ytd-continuation-item-renderer must wrap own-property assignment and clamp 20 to 3'
+    [[0, 0]],
+    'Prototype setter trap on ytd-continuation-item-renderer must wrap own-property assignment and clamp 20 to 0'
   );
 
   // Verify Object.defineProperty still works (configurable: true)
@@ -232,13 +232,13 @@ test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own
   repliesEl.connectedCallback();
   assert.deepEqual(
     repliesContCalls,
-    [[3, 3]],
-    'ytd-comment-replies-renderer.continuationItemRenderer.numberOfGhostCommentsChanged must be wrapped and clamped to 3'
+    [[0, 0]],
+    'ytd-comment-replies-renderer.continuationItemRenderer.numberOfGhostCommentsChanged must be wrapped and clamped to 0'
   );
   assert.deepEqual(
     hostElCalls,
-    [[3, 3]],
-    'hostElement.numberOfGhostCommentsChanged must be wrapped and clamped to 3'
+    [[0, 0]],
+    'hostElement.numberOfGhostCommentsChanged must be wrapped and clamped to 0'
   );
 });
 

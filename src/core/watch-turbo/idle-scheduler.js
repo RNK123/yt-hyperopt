@@ -63,7 +63,7 @@ export function createIdleSchedulerBoost(ctx) {
       (config.warpHydrationBoost || config.instantWatchPaint)
     ) {
       const p = win.location?.pathname || '';
-      if (p === '/watch' || p.startsWith('/live')) {
+      if (p === '/watch' || p.startsWith('/live') || navStartedAt > 0 || Boolean(ctx.isWatchNavActive?.())) {
         try {
           win.yt?.scheduler?.instance?.clearPriorityThreshold?.();
         } catch {
