@@ -408,11 +408,16 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       const anchor = specNextFindWatchAnchor(ev.target, el, directAnchor);
       if (!anchor) return null;
       const href = anchor.href;
-      if (!href || (!href.includes('/watch') && !href.includes('/live/'))) return null;
+      if (!href) return null;
       if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
-      if ((href.includes('lc') || href.includes('%')) && hasLinkedCommentParam(win, href)) return null;
-      const target = wt2FastPlainWatchTarget(href, win.location?.origin) || extractWatchTargetFromAnchor(anchor, win.location?.origin);
-      if (!target || !target.videoId) return null;
+      const origin = win.location?.origin;
+      let target = wt2FastPlainWatchTarget(href, origin);
+      if (!target) {
+        if (!href.includes('/watch') && !href.includes('/live/')) return null;
+        if ((href.includes('lc') || href.includes('%')) && hasLinkedCommentParam(win, href)) return null;
+        target = extractWatchTargetFromAnchor(anchor, origin);
+        if (!target || !target.videoId) return null;
+      }
       if (target.videoId === getCachedCurVid()) return null;
       const host = isFn(anchor.closest) ? anchor.closest(WT_VIDEO_CARD_SELECTOR) || anchor : anchor;
       return { key: target.videoId, host, target };

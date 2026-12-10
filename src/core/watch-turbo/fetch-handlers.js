@@ -427,7 +427,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       if (rt.cap.context && !body.includes('"continuation"') && !body.includes('"playlist')) {
         const videoId = wt2ReadJsonStr(body, '"videoId"');
         if (videoId) {
-          hist.invFeed();
+          if (rt.hiC.size > 0) hist.invFeed();
           if (config.warpWatchPrefetch && !scannerApi.isLcFor(videoId)) {
             if (rt.nextC.size > 0 || rt.nextF.size > 0 || rt.hasSpecNext?.()) {
               return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
@@ -436,7 +436,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
           if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
             return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
           }
-          return baseFetch.apply(thisArg, args);
+          return baseFetch.call(thisArg, input, init);
         }
       }
       return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
