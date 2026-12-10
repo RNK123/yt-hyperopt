@@ -2,6 +2,7 @@ import { attachFullscreenListeners, bumpDeadline, isFn, isObj, onSharedEvent } f
 
 const WATCH_UI_FS_POLISH_WINDOW_MS = 32;
 const WATCH_UI_MAX_GHOST_COMMENTS = 3;
+const WATCH_UI_GHOST_FN_SYM = Symbol('ythoGhostFn');
 
 const WATCH_UI_PANEL_SLOTS = new Set(['engagementPanels', 'inlineEngagementPanels']);
 const WATCH_UI_HIDDEN_FLEXY_SLOTS = new Set(['info', 'meta', 'fixedSideMenu']);
@@ -598,8 +599,9 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     });
   }
 
-  function applyGhostCommentsProto(target) {
-    wrapMethod(target, 'numberOfGhostCommentsChanged', (orig) => function hyperClampGhostComments(n) {
+  function buildGhostCommentsWrapper(orig) {
+    if (!isFn(orig) || orig.__ytHyperOptWrapped) return orig;
+    const wrapped = function hyperClampGhostComments(n) {
       if (config.enabled && (config.instantWatchPaint || config.disableHeavyTransitions)) {
         const clamped = typeof n === 'number' && n > WATCH_UI_MAX_GHOST_COMMENTS ? WATCH_UI_MAX_GHOST_COMMENTS : n;
         if (typeof this.numberOfGhostComments === 'number' && this.numberOfGhostComments > WATCH_UI_MAX_GHOST_COMMENTS) {
@@ -612,7 +614,81 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         }
       }
       return orig.apply(this, arguments);
-    });
+    };
+    try { Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true }); } catch {}
+    return wrapped;
+  }
+
+  function applyGhostCommentsProto(target) {
+    wrapMethod(target, 'numberOfGhostCommentsChanged', buildGhostCommentsWrapper);
+  }
+
+  function installGhostCommentsProtoTrap(proto) {
+    if (!isObj(proto) || watchUiHasOwnMarker(proto, '__ythoGhostTrap')) return;
+    const ownDesc = Object.getOwnPropertyDescriptor(proto, 'numberOfGhostCommentsChanged');
+    if (ownDesc && (!('value' in ownDesc) || ownDesc.configurable === false)) {
+      if (isFn(proto.numberOfGhostCommentsChanged)) applyGhostCommentsProto(proto);
+      return;
+    }
+    let hasOwn = Boolean(ownDesc);
+    let protoDefault = hasOwn
+      ? (isFn(ownDesc.value) ? buildGhostCommentsWrapper(ownDesc.value) : ownDesc.value)
+      : undefined;
+    try {
+      Object.defineProperty(proto, 'numberOfGhostCommentsChanged', {
+        configurable: true,
+        enumerable: ownDesc ? Boolean(ownDesc.enumerable) : false,
+        get() {
+          if (this && Object.prototype.hasOwnProperty.call(this, WATCH_UI_GHOST_FN_SYM)) {
+            return this[WATCH_UI_GHOST_FN_SYM];
+          }
+          if (hasOwn) return protoDefault;
+          const superProto = Object.getPrototypeOf(proto);
+          const inherited = superProto ? superProto.numberOfGhostCommentsChanged : undefined;
+          return isFn(inherited) ? buildGhostCommentsWrapper(inherited) : inherited;
+        },
+        set(v) {
+          const val = isFn(v) ? buildGhostCommentsWrapper(v) : v;
+          if (this === proto) {
+            protoDefault = val;
+            hasOwn = true;
+            return;
+          }
+          try {
+            Object.defineProperty(this, WATCH_UI_GHOST_FN_SYM, {
+              value: val,
+              writable: true,
+              configurable: true,
+            });
+          } catch {
+            try { this[WATCH_UI_GHOST_FN_SYM] = val; } catch {}
+          }
+        },
+      });
+      watchUiMarkOwn(proto, '__ythoGhostTrap');
+    } catch {}
+  }
+
+  function patchOwnWatchMethods(obj, depth = 0) {
+    if (!isObj(obj) || depth > 2) return false;
+    let patched = false;
+    const ghostFn = obj.numberOfGhostCommentsChanged;
+    if (isFn(ghostFn) && !ghostFn.__ytHyperOptWrapped) {
+      applyGhostCommentsProto(obj);
+      patched = true;
+    }
+    const collapseFn = obj.calculateCanCollapse;
+    if (isFn(collapseFn) && !collapseFn.__ytHyperOptWrapped) {
+      applyExpanderProto(obj);
+      patched = true;
+    }
+    if (isObj(obj.hostElement) && obj.hostElement !== obj) {
+      if (patchOwnWatchMethods(obj.hostElement, depth + 1)) patched = true;
+    }
+    if (isObj(obj.continuationItemRenderer) && obj.continuationItemRenderer !== obj) {
+      if (patchOwnWatchMethods(obj.continuationItemRenderer, depth + 1)) patched = true;
+    }
+    return patched;
   }
 
   function applyExpanderProto(target) {
@@ -653,6 +729,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   }
 
   function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false, hookControllerDiscovery = false) {
+    const installGhostTrap = applyCtrlProto === applyGhostCommentsProto || applyCtrlProto === applyItemSectionProto;
     const registerPatch = (ctor) => {
       const proto = ctor?.prototype;
       const isPolySiWrapper = isObj(proto) && (isFn(proto.mountComponent) || isFn(proto.createElement));
@@ -671,8 +748,14 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       const syncHostController = (host) => {
         if (!host) return false;
         const ctrl = host.polymerController || host.inst || host.__dataHost || (isPolySiWrapper ? null : host);
-        if (!ctrl) return false;
-        return patchCtrlObj(ctrl, host) || (hookControllerDiscovery && unwrapAndPatchCtrl(host));
+        let ctrlProtoPatched = false;
+        if (ctrl) {
+          if (patchCtrlObj(ctrl, host)) ctrlProtoPatched = true;
+          if (hookControllerDiscovery && unwrapAndPatchCtrl(host)) ctrlProtoPatched = true;
+          patchOwnWatchMethods(ctrl);
+        }
+        patchOwnWatchMethods(host);
+        return ctrlProtoPatched;
       };
 
       patchPolymerTarget(ctor, (target) => {
@@ -688,21 +771,30 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         }
       });
 
+      if (installGhostTrap && isObj(proto)) {
+        installGhostCommentsProtoTrap(proto);
+      }
+
       if (isObj(proto)) {
         if (isFn(proto.createElement)) {
           wrapMethod(proto, 'createElement', (orig) => function hyperWatchUiCreateEl() {
             const res = orig.apply(this, arguments);
             const patched = isObj(res) && patchCtrlObj(res, this);
+            if (isObj(res)) patchOwnWatchMethods(res);
             if (!patched || (this.polymerController !== res && this.inst !== res && this.__dataHost !== res)) syncHostController(this);
+            else patchOwnWatchMethods(this);
             return res;
           });
         }
         if (isFn(proto.mountComponent)) {
           wrapMethod(proto, 'mountComponent', (orig) => function hyperWatchUiMount() {
-            const prePatched = syncHostController(this);
+            syncHostController(this);
             const res = orig.apply(this, arguments);
-            if (!prePatched) syncHostController(this);
-            if (isObj(res) && res !== this.polymerController && res !== this.inst && res !== this.__dataHost) patchCtrlObj(res, this);
+            syncHostController(this);
+            if (isObj(res) && res !== this.polymerController && res !== this.inst && res !== this.__dataHost) {
+              patchCtrlObj(res, this);
+              patchOwnWatchMethods(res);
+            }
             return res;
           });
         }
@@ -722,9 +814,9 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
             originals.push([h, origFn]);
             wrapMethod(proto, h, (orig) => function hyperCtrlDiscover() {
               const prePatched = syncHostController(this);
-              if (prePatched) restoreHooks();
               const res = orig.apply(this, arguments);
-              if (!prePatched && syncHostController(this)) restoreHooks();
+              const postPatched = syncHostController(this);
+              if (prePatched || postPatched) restoreHooks();
               return res;
             });
           }

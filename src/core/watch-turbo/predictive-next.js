@@ -34,7 +34,7 @@ const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 1500;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 3500;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
-const SPEC_NEXT_SIDEBAR_TOP_N = 1;
+const SPEC_NEXT_SIDEBAR_TOP_N = 2;
 
 function specNextFindWatchAnchor(target, preEl = undefined, preDirect = undefined) {
   const el = preEl !== undefined ? preEl : target && target.nodeType === 3 ? target.parentElement : target;
@@ -71,11 +71,19 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
   let lastCurHref = '';
   let lastCurVid = null;
 
+  function isWatchVideoReadyForSidebar() {
+    const v = doc?.querySelector?.('#movie_player video');
+    return Boolean(v && (v.readyState >= 3 || (!v.paused && v.readyState >= 2) || v.currentTime > 0));
+  }
+
   if (isColdWatchLoad && !coldPageLoaded && isFn(win.addEventListener)) {
     win.addEventListener(
       'load',
       () => {
         coldPageLoaded = true;
+        if (!videoPlayedForNav && isWatchVideoReadyForSidebar()) {
+          videoPlayedForNav = true;
+        }
         maybeScheduleSidebarPrefetch();
       },
       { once: true, passive: true }
@@ -524,8 +532,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       hover.bumpCooldown(80);
       if (win.location?.pathname !== '/watch') return;
       pageDataUpdatedForNav = true;
-      const v = doc?.querySelector?.('#movie_player video');
-      if (v && !v.paused && v.readyState >= 3) {
+      if (isWatchVideoReadyForSidebar()) {
         videoPlayedForNav = true;
       }
       maybeScheduleSidebarPrefetch();

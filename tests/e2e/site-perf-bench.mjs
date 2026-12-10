@@ -473,7 +473,8 @@ async function measureSpaClick(cdp, sessionId, selector) {
       fallbackClicked = true;
       await cdp.send('Runtime.evaluate', {
         expression: `(() => {
-          const a = document.querySelector(${JSON.stringify(selector)});
+          const links = Array.from(document.querySelectorAll(${JSON.stringify(selector)}));
+          const a = links.find((el) => (el.getAttribute('href') || '') === ${JSON.stringify(pt.href)}) || links[0];
           if (a) a.click();
         })()`,
       }, sessionId);
@@ -562,10 +563,45 @@ async function measureScrollAndInp(cdp, sessionId) {
 async function warmupBaseProfile(bin, baseProfileDir) {
   const { proc, cdp } = await launchBrowser(bin, baseProfileDir, null);
   try {
-    const { targetId } = await cdp.send('Target.createTarget', { url: HOME_URL });
+    const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
     await cdp.send('Page.enable', {}, sessionId);
-    await sleep(4500);
+    await cdp.send('Network.enable', {}, sessionId);
+    await cdp.send('Runtime.enable', {}, sessionId);
+    const expires = Math.floor(Date.now() / 1000) + 365 * 86400;
+    await cdp.send('Network.setCookie', {
+      name: 'SOCS',
+      value: 'CAISHAgBEhJnd3NfMjAyNDAxMDItMF9SQzIaAmVuIAEaBgiA_LyuBg',
+      domain: '.youtube.com',
+      path: '/',
+      secure: true,
+      expires,
+    }, sessionId);
+    await cdp.send('Network.setCookie', {
+      name: 'CONSENT',
+      value: 'YES+cb.20240101-00-p0.en+FX+999',
+      domain: '.youtube.com',
+      path: '/',
+      secure: true,
+      expires,
+    }, sessionId);
+    await cdp.send('Page.navigate', { url: HOME_URL }, sessionId);
+    await sleep(3500);
+    await cdp.send('Runtime.evaluate', {
+      expression: `(() => {
+        const btns = Array.from(document.querySelectorAll('ytd-consent-bump-v2-lightbox button, form[action*="consent.youtube.com"] button'));
+        const visible = btns.filter((b) => {
+          const r = b.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        const target =
+          visible.find((b) => /reject all|refuse|decline|tout refuser/i.test(b.textContent || b.getAttribute('aria-label') || '')) ||
+          visible.find((b) => /accept all|agree|tout accepter/i.test(b.textContent || b.getAttribute('aria-label') || '')) ||
+          visible[0];
+        if (target) target.click();
+      })()`,
+    }, sessionId);
+    await sleep(1500);
   } finally {
     await closeBrowser(proc, cdp);
   }

@@ -7,6 +7,7 @@ import { installDeferredFullscreen } from '../src/core/polymer-optimizer/fullscr
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
 import { installSpaHeapGuard } from '../src/core/spa-heap-guard.js';
 import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
+import { createPredictiveNextPrefetcher } from '../src/core/watch-turbo/predictive-next.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 
@@ -157,6 +158,87 @@ test('watch-ui PolySi first-mount interception clamps numberOfGhostCommentsChang
     headerGhostCalls,
     [[3, 3]],
     'connectedCallback must patch existing host.inst BEFORE orig connectedCallback flushes initial properties'
+  );
+});
+
+test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own-property numberOfGhostCommentsChanged on continuation & replies renderers', async () => {
+  const env = makeCustomElementsEnv('/watch');
+  const config = { ...DEFAULT_CONFIG, enabled: true, instantWatchPaint: true };
+  installDeferredWatchUi({ win: env.win, doc: env.doc, config });
+
+  // 1) Kevlar copies/assigns numberOfGhostCommentsChanged directly onto ytd-continuation-item-renderer instance during constructor/mount
+  const contCalls = [];
+  class ContinuationItemRenderer {
+    constructor() {
+      this.numberOfGhostComments = 20;
+      this.numberOfGhostCommentsChanged = function (n) {
+        contCalls.push([n, this.numberOfGhostComments]);
+      };
+    }
+  }
+
+  env.win.customElements.define('ytd-continuation-item-renderer', ContinuationItemRenderer);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const contEl = new ContinuationItemRenderer();
+  contEl.numberOfGhostCommentsChanged(20);
+  assert.deepEqual(
+    contCalls,
+    [[3, 3]],
+    'Prototype setter trap on ytd-continuation-item-renderer must wrap own-property assignment and clamp 20 to 3'
+  );
+
+  // Verify Object.defineProperty still works (configurable: true)
+  const defCalls = [];
+  Object.defineProperty(contEl, 'numberOfGhostCommentsChanged', {
+    value(n) { defCalls.push(n); },
+    writable: true,
+    configurable: true,
+  });
+  assert.equal(typeof contEl.numberOfGhostCommentsChanged, 'function');
+
+  // 2) ytd-comment-replies-renderer with pre-existing own numberOfGhostCommentsChanged on continuationItemRenderer and hostElement
+  const repliesContCalls = [];
+  const hostElCalls = [];
+  const rawChildCont = {
+    numberOfGhostComments: 20,
+    numberOfGhostCommentsChanged(n) {
+      repliesContCalls.push([n, this.numberOfGhostComments]);
+    },
+  };
+  const rawHostEl = {
+    numberOfGhostComments: 20,
+    numberOfGhostCommentsChanged(n) {
+      hostElCalls.push([n, this.numberOfGhostComments]);
+    },
+  };
+  class CommentRepliesRenderer {
+    constructor() {
+      this.continuationItemRenderer = rawChildCont;
+      this.hostElement = rawHostEl;
+    }
+    connectedCallback() {
+      this.continuationItemRenderer.numberOfGhostCommentsChanged(20);
+      this.hostElement.numberOfGhostCommentsChanged(20);
+    }
+  }
+
+  env.win.customElements.define('ytd-comment-replies-renderer', CommentRepliesRenderer);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const repliesEl = new CommentRepliesRenderer();
+  repliesEl.connectedCallback();
+  assert.deepEqual(
+    repliesContCalls,
+    [[3, 3]],
+    'ytd-comment-replies-renderer.continuationItemRenderer.numberOfGhostCommentsChanged must be wrapped and clamped to 3'
+  );
+  assert.deepEqual(
+    hostElCalls,
+    [[3, 3]],
+    'hostElement.numberOfGhostCommentsChanged must be wrapped and clamped to 3'
   );
 });
 
@@ -441,4 +523,101 @@ test('spa-heap-guard & telemetry-collector use O(1) getElementsByTagName(*) on C
   idles.shift()();
   assert.equal(qsaCalls, 1, 'Gecko spa-heap-guard must preserve querySelectorAll(*)');
   assert.equal(gebtCalls, 2);
+});
+
+test('predictive-next warms top-2 sidebar cards even when buffered watch video is paused (readyState >= 3)', async () => {
+  const timers = [];
+  const winListeners = new Map();
+  const fetchedBodies = [];
+  const sidebarLinks = [
+    { href: 'https://www.youtube.com/watch?v=sideVid0001' },
+    { href: 'https://www.youtube.com/watch?v=sideVid0002' },
+    { href: 'https://www.youtube.com/watch?v=sideVid0003' },
+  ];
+  const doc = {
+    readyState: 'loading',
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: (sel) => (sel === '#movie_player video' ? { paused: true, readyState: 3, currentTime: 0 } : null),
+    querySelectorAll: (sel) => (sel.includes('#secondary') ? sidebarLinks : []),
+  };
+  const win = {
+    document: doc,
+    location: { origin: 'https://www.youtube.com', pathname: '/watch', href: 'https://www.youtube.com/watch?v=curVideo000' },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+  };
+  const natives = {
+    setTimeout(fn, ms) {
+      const id = timers.length + 1;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+    requestIdleCallback(fn) {
+      fn({ didTimeout: false, timeRemaining: () => 50 });
+      return 1;
+    },
+    cancelIdleCallback() {},
+  };
+  const stats = createStats();
+  const rt = {
+    nf: async (_url, opts) => {
+      fetchedBodies.push(JSON.parse(opts.body).videoId);
+      return {
+        status: 200,
+        statusText: 'OK',
+        headers: { get: () => 'application/json' },
+        text: async () => '{"ok":true}',
+      };
+    },
+    wGen: 1,
+    navPending: false,
+    isVideoLoading: () => false,
+    canPf: () => true,
+    nextC: new Map(),
+    nextF: new Map(),
+    gwC: new Map(),
+    gwF: new Map(),
+    actPf: 0,
+    ctx: () => ({ client: { clientName: 'WEB' } }),
+    cap: { apiUrl: 'https://www.youtube.com/youtubei/v1/next' },
+    apiUrl: () => 'https://www.youtube.com/youtubei/v1/next',
+    authHdr: () => ({}),
+  };
+
+  createPredictiveNextPrefetcher(
+    { win, doc, config: { ...DEFAULT_CONFIG, enabled: true, warpWatchPrefetch: true, predictiveWatchUi: true }, stats, natives },
+    rt,
+    { isLcFor: () => false }
+  );
+
+  // Fire cold window load while video is paused with readyState >= 3
+  doc.readyState = 'complete';
+  const loadHandlers = winListeners.get('load') || [];
+  assert.equal(loadHandlers.length, 1);
+  loadHandlers[0]();
+
+  // Drain sidebar settle timer and gap timer sequentially
+  let safety = 0;
+  while (timers.some((t) => !t.cleared) && safety++ < 10) {
+    const next = timers.find((t) => !t.cleared);
+    next.cleared = true;
+    next.fn();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+
+  assert.deepEqual(
+    fetchedBodies,
+    ['sideVid0001', 'sideVid0002'],
+    'Paused buffered video (readyState >= 3) must allow warming top-2 sidebar cards'
+  );
+  assert.equal(stats.watchNextPrefetched, 2);
 });
