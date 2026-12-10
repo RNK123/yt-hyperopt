@@ -309,7 +309,8 @@ export function installPageLoadAccelerator(ctx) {
     attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);
   }
 
-  const menuHeights = plaCreateMenuHeightManager(ctx);
+  let menuHeightsInst = null;
+  const getMenuHeights = () => menuHeightsInst || (menuHeightsInst = plaCreateMenuHeightManager(ctx));
   const coldPreload = createColdLoadPreloader(ctx);
   const fonts = createGoogleFontDeferrer(ctx);
   const stopSharedHeadObserver = () => { coldPreload.stop(); fonts.stop(); };
@@ -347,7 +348,7 @@ export function installPageLoadAccelerator(ctx) {
         try {
           res.json = function hyperTrimmedMenuJson() {
             return origJson().then((obj) => {
-              if (isObj(obj)) menuHeights.trimObj(obj, menuKey);
+              if (isObj(obj)) getMenuHeights().trimObj(obj, menuKey);
               return obj;
             });
           };
@@ -358,7 +359,7 @@ export function installPageLoadAccelerator(ctx) {
       if (isFn(res.text) && isFn(win.Response)) {
         return res.text().then((bodyText) =>
           makeJsonResponse(win, {
-            bodyText: menuHeights.trim(menuKey, bodyText),
+            bodyText: getMenuHeights().trim(menuKey, bodyText),
             status: res.status,
             statusText: res.statusText || 'OK',
             contentType,
@@ -387,7 +388,7 @@ export function installPageLoadAccelerator(ctx) {
     runWhenDomReady(ctx, () => {
       stopSharedHeadObserver();
       warmups.warmMedia();
-      menuHeights.restore();
+      getMenuHeights().restore();
     });
     onSharedEvent(win, 'yt-navigate-start', () => coldPreload.clearSpaPreloads(), { passive: true });
     onSharedEvent(
@@ -412,7 +413,7 @@ export function installPageLoadAccelerator(ctx) {
     );
     onSharedEvent(win, 'yt-navigate-finish', () => {
       warmups.warmAvatar();
-      menuHeights.restore();
+      getMenuHeights().restore();
     }, { passive: true });
   }
 
@@ -426,11 +427,11 @@ export function installPageLoadAccelerator(ctx) {
     warmInitialMediaOrigin: warmups.warmMedia,
     preloadSpaThumbs: coldPreload.preloadSpaThumbs,
     preloadWatchHero: coldPreload.preloadWatch,
-    trimMenuObject: menuHeights.trimObj,
+    trimMenuObject: (obj, key) => getMenuHeights().trimObj(obj, key),
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {
-        if (!config.enabled || !config.cleanMenus) menuHeights.clear();
-        else menuHeights.restore();
+        if (!config.enabled || !config.cleanMenus) menuHeightsInst?.clear();
+        else getMenuHeights().restore();
       }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('instantWatchPaint')) {
         if (!config.enabled || !config.instantWatchPaint) {

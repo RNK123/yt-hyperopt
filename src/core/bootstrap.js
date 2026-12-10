@@ -42,10 +42,12 @@ export function bootHyperOpt(win = globalThis) {
     clearTimeout: win.clearTimeout.bind(win),
     setInterval: win.setInterval.bind(win),
     clearInterval: win.clearInterval.bind(win),
+    fetch: isFn(win.fetch) ? win.fetch.bind(win) : null,
+    requestAnimationFrame: isFn(win.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : null,
+    cancelAnimationFrame: isFn(win.cancelAnimationFrame) ? win.cancelAnimationFrame.bind(win) : null,
+    requestIdleCallback: isFn(win.requestIdleCallback) ? win.requestIdleCallback.bind(win) : null,
+    cancelIdleCallback: isFn(win.cancelIdleCallback) ? win.cancelIdleCallback.bind(win) : null,
   };
-  for (const k of ['fetch', 'requestAnimationFrame', 'cancelAnimationFrame', 'requestIdleCallback', 'cancelIdleCallback']) {
-    natives[k] = isFn(win[k]) ? win[k].bind(win) : null;
-  }
 
   let storage = null;
   try {
@@ -115,9 +117,34 @@ export function bootHyperOpt(win = globalThis) {
   let fbHandle = null;
   let telemetryCollectorHandle = null;
 
+  let ensureTelemetryCollector = () => telemetryCollectorHandle;
   if (!isSubFrame) {
-    telemetryCollectorHandle = installTelemetryCollector(ctx);
-    ctx.recordDiagEvent = (mod, code, msg) => telemetryCollectorHandle.recordEvent(mod, code, msg);
+    let earlyDiagEvents = null;
+    ensureTelemetryCollector = () => {
+      if (!telemetryCollectorHandle) {
+        telemetryCollectorHandle = installTelemetryCollector(ctx);
+        if (earlyDiagEvents) {
+          for (let i = 0; i < earlyDiagEvents.length; i += 3) {
+            telemetryCollectorHandle.recordEvent(earlyDiagEvents[i], earlyDiagEvents[i + 1], earlyDiagEvents[i + 2]);
+          }
+          earlyDiagEvents = null;
+        }
+      }
+      return telemetryCollectorHandle;
+    };
+    ctx.recordDiagEvent = (mod, code, msg) => {
+      if (telemetryCollectorHandle) {
+        telemetryCollectorHandle.recordEvent(mod, code, msg);
+      } else {
+        if (!earlyDiagEvents) earlyDiagEvents = [];
+        if (earlyDiagEvents.length < 60) earlyDiagEvents.push(mod, code, msg);
+      }
+    };
+    if (domReadyFlushed) {
+      ensureTelemetryCollector();
+    } else {
+      onDomReady(ensureTelemetryCollector);
+    }
     ytcfgHandle = installYtcfgPatcher(ctx);
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
@@ -157,7 +184,7 @@ export function bootHyperOpt(win = globalThis) {
       if (!sbHandle) sbHandle = installSponsorBlock(ctx);
       return sbHandle;
     };
-    if (domReadyFlushed || extractCurrentVideoId(win.location?.href)) {
+    if (domReadyFlushed) {
       ensureSponsorBlock();
     } else {
       onDomReady(ensureSponsorBlock);
@@ -271,7 +298,8 @@ export function bootHyperOpt(win = globalThis) {
       return spaHandle ? spaHandle.isResetArmed() : false;
     },
     getTelemetrySession() {
-      return telemetryCollectorHandle ? telemetryCollectorHandle.getSessionMetrics() : null;
+      const handle = !isSubFrame ? ensureTelemetryCollector() : null;
+      return handle ? handle.getSessionMetrics() : null;
     },
   };
 
@@ -279,18 +307,6 @@ export function bootHyperOpt(win = globalThis) {
   win.__YT_HYPEROPT__ = api;
 
   // Bridge for MV3 extension (Firefox & Chromium) ISOLATED <-> MAIN world (JSON string detail avoids Xray errors)
-  const cmdHandlers = {
-    GET_SNAPSHOT: () => ({ stats: api.getStats(), config: api.getConfig() }),
-    UPDATE_CONFIG: (req) => {
-      const nextCfg = applyConfigUpdate(req.payload, { fromBridge: true });
-      return { stats: api.getStats(), config: nextCfg };
-    },
-    SYNC_STORED_CONFIG: (req) => (applyConfigUpdate(migrateConfig(req.payload), { fromBridge: true }), { ok: true }),
-    PURGE_NOW: () => ({ stats: api.purgeNow(), config: api.getConfig() }),
-    HARD_RELOAD_KEEP_TIME: () => (api.hardReloadPreservingTime(), { ok: true }),
-    FLUSH_TELEMETRY: () => ({ flushed: Boolean(telemetryCollectorHandle?.flush?.()) }),
-  };
-
   win.addEventListener('yt-hyperopt:cmd', (ev) => {
     let req;
     try {
@@ -299,7 +315,31 @@ export function bootHyperOpt(win = globalThis) {
       return;
     }
     if (!req || !req.id) return;
-    const result = cmdHandlers[req.type] ? cmdHandlers[req.type](req) : null;
+    let result = null;
+    switch (req.type) {
+      case 'GET_SNAPSHOT':
+        result = { stats: api.getStats(), config: api.getConfig() };
+        break;
+      case 'UPDATE_CONFIG': {
+        const nextCfg = applyConfigUpdate(req.payload, { fromBridge: true });
+        result = { stats: api.getStats(), config: nextCfg };
+        break;
+      }
+      case 'SYNC_STORED_CONFIG':
+        applyConfigUpdate(migrateConfig(req.payload), { fromBridge: true });
+        result = { ok: true };
+        break;
+      case 'PURGE_NOW':
+        result = { stats: api.purgeNow(), config: api.getConfig() };
+        break;
+      case 'HARD_RELOAD_KEEP_TIME':
+        api.hardReloadPreservingTime();
+        result = { ok: true };
+        break;
+      case 'FLUSH_TELEMETRY':
+        result = { flushed: Boolean((!isSubFrame ? ensureTelemetryCollector() : null)?.flush?.()) };
+        break;
+    }
     dispatchJsonEvent(win, 'yt-hyperopt:res', { id: req.id, result });
   });
 

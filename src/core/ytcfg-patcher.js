@@ -1,9 +1,9 @@
 import { isFn, isObj, isStr, setBounded } from './dom-helpers.js';
 import {
   EMPTY_PING_URLS,
-  buildExperimentFlags,
-  buildPlayerFlagOverrideMap,
   buildTopLevelOverrides,
+  getCachedExperimentFlagEntries,
+  getCachedPlayerFlagOverrideMap,
 } from './ytcfg-patcher/flags.js';
 
 const ytcfgOverridePlans = new WeakMap();
@@ -11,11 +11,23 @@ const ytcfgCharBit = (c) => (c >= 97 && c <= 122 ? 1 << (c - 97) : 1 << 26);
 
 function ytcfgCompileOverridePlan(source) {
   const map = new Map();
+  const vals = [];
+  const kvPairs = [];
   let minLen = Infinity;
   let maxLen = 0;
 
   const addEntry = (k, rawVal) => {
-    map.set(k, String(rawVal));
+    const v = String(rawVal);
+    const existing = map.get(k);
+    if (existing !== undefined) {
+      vals[existing] = v;
+      kvPairs[existing] = `${k}=${v}`;
+      return;
+    }
+    const idx = vals.length;
+    map.set(k, idx);
+    vals.push(v);
+    kvPairs.push(`${k}=${v}`);
     const kl = k.length;
     if (kl < minLen) minLen = kl;
     if (kl > maxLen) maxLen = kl;
@@ -49,7 +61,7 @@ function ytcfgCompileOverridePlan(source) {
     }
   }
 
-  return { map, minLen, maxLen, lenMask, lenLastMask, lenMidMask };
+  return { map, vals, kvPairs, count: vals.length, minLen, maxLen, lenMask, lenLastMask, lenMidMask };
 }
 
 export function patchSerializedPlayerFlags(serialized, overrides) {
@@ -68,23 +80,38 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
     plan = ytcfgCompileOverridePlan(overrides);
   }
 
-  const { map: overrideMap, minLen, maxLen, lenMask, lenLastMask, lenMidMask } = plan;
-  if (overrideMap.size === 0) return { text: serialized, changed: 0 };
+  const { map: overrideMap, vals, kvPairs, count, minLen, maxLen, lenMask, lenLastMask, lenMidMask } = plan;
+  if (count === 0) return { text: serialized, changed: 0 };
 
   const len = serialized.length;
-  const matched = new Set();
-  const changedKeys = new Set();
+  const state = new Uint8Array(count); // bit 1 = matched, bit 2 = changed
+  let matchedCount = 0;
+  let changedCount = 0;
   const replacements = [];
   let pos = 0;
 
+  let nextEq = serialized.indexOf('=', 0);
   while (pos < len) {
-    let segEnd = serialized.indexOf('&', pos);
-    if (segEnd === -1) segEnd = len;
+    let segEnd;
+    let isValued = false;
+    let keyEnd;
+    if (nextEq !== -1 && nextEq < pos) nextEq = serialized.indexOf('=', pos);
+    if (nextEq !== -1) {
+      segEnd = serialized.indexOf('&', pos);
+      if (segEnd === -1) segEnd = len;
+      if (nextEq < segEnd) {
+        isValued = true;
+        keyEnd = nextEq;
+      } else {
+        keyEnd = segEnd;
+      }
+    } else {
+      segEnd = serialized.indexOf('&', pos);
+      if (segEnd === -1) segEnd = len;
+      keyEnd = segEnd;
+    }
 
     if (segEnd > pos) {
-      const eq = serialized.indexOf('=', pos);
-      const isValued = eq !== -1 && eq < segEnd;
-      const keyEnd = isValued ? eq : segEnd;
       const kLen = keyEnd - pos;
 
       if (kLen >= minLen && kLen <= maxLen) {
@@ -95,19 +122,28 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
           (lenLastMask[kLen] & ytcfgCharBit(serialized.charCodeAt(keyEnd - 1))) !== 0 &&
           (lenMidMask[kLen] & ytcfgCharBit(serialized.charCodeAt(pos + (kLen >>> 1)))) !== 0
         ) {
-          const k = serialized.slice(pos, keyEnd);
-          const targetVal = overrideMap.get(k);
-          if (targetVal !== undefined) {
-            matched.add(k);
+          const idx = overrideMap.get(serialized.slice(pos, keyEnd));
+          if (idx !== undefined) {
+            if ((state[idx] & 1) === 0) {
+              state[idx] |= 1;
+              matchedCount += 1;
+            }
+            const targetVal = vals[idx];
             if (isValued) {
-              const valStart = eq + 1;
+              const valStart = keyEnd + 1;
               if (segEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
-                replacements.push({ start: valStart, end: segEnd, val: targetVal });
-                changedKeys.add(k);
+                replacements.push(valStart, segEnd, targetVal);
+                if ((state[idx] & 2) === 0) {
+                  state[idx] |= 2;
+                  changedCount += 1;
+                }
               }
             } else if (targetVal !== '') {
-              replacements.push({ start: pos, end: segEnd, val: `${k}=${targetVal}` });
-              changedKeys.add(k);
+              replacements.push(pos, segEnd, kvPairs[idx]);
+              if ((state[idx] & 2) === 0) {
+                state[idx] |= 2;
+                changedCount += 1;
+              }
             }
           }
         }
@@ -116,39 +152,38 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
     pos = segEnd + 1;
   }
 
-  const appends = [];
-  if (matched.size < overrideMap.size) {
-    for (const [k, v] of overrideMap) {
-      if (!matched.has(k)) {
-        appends.push(`${k}=${v}`);
-        changedKeys.add(k);
+  let appends = null;
+  if (matchedCount < count) {
+    appends = [];
+    for (let i = 0; i < count; i++) {
+      if ((state[i] & 1) === 0) {
+        appends.push(kvPairs[i]);
+        changedCount += 1;
       }
     }
   }
 
-  const changed = changedKeys.size;
-  if (changed === 0) return { text: serialized, changed: 0 };
+  if (changedCount === 0) return { text: serialized, changed: 0 };
 
   let out;
   if (replacements.length > 0) {
     let built = '';
     let cursor = 0;
-    for (let i = 0; i < replacements.length; i++) {
-      const r = replacements[i];
-      built += serialized.slice(cursor, r.start) + r.val;
-      cursor = r.end;
+    for (let i = 0; i < replacements.length; i += 3) {
+      built += serialized.slice(cursor, replacements[i]) + replacements[i + 2];
+      cursor = replacements[i + 1];
     }
     out = built + serialized.slice(cursor);
   } else {
     out = serialized;
   }
 
-  if (appends.length > 0) {
+  if (appends !== null) {
     const joined = appends.join('&');
     out = out.length === 0 ? joined : out.charCodeAt(out.length - 1) === 38 ? out + joined : `${out}&${joined}`;
   }
 
-  return { text: out, changed };
+  return { text: out, changed: changedCount };
 }
 
 export function extractPlayerAssetsFromWpcc(wpcc) {
@@ -183,10 +218,10 @@ export function installYtcfgPatcher(ctx) {
   const origExternalFullscreen = new WeakMap();
 
   const getFlagEntries = () =>
-    cache.flagEntries || (cache.flagEntries = Object.entries(buildExperimentFlags(config)));
+    cache.flagEntries || (cache.flagEntries = getCachedExperimentFlagEntries(config));
   const getTop = () => cache.top || (cache.top = buildTopLevelOverrides(config));
   const getTopEntries = () => cache.topEntries || (cache.topEntries = Object.entries(getTop()));
-  const getPlayerMap = () => cache.playerMap || (cache.playerMap = buildPlayerFlagOverrideMap(config));
+  const getPlayerMap = () => cache.playerMap || (cache.playerMap = getCachedPlayerFlagOverrideMap(config));
 
   function trySetFlag(target, key, val, delta = 1) {
     try {
@@ -200,10 +235,28 @@ export function installYtcfgPatcher(ctx) {
 
   function applyOverrideEntriesToObject(target, entries) {
     if (!isObj(target) || !entries || entries.length === 0) return;
-    for (let i = 0; i < entries.length; i++) {
-      const [k, v] = entries[i];
-      if (target[k] !== v) trySetFlag(target, k, v);
+    let patched = 0;
+    let i = 0;
+    const len = entries.length;
+    try {
+      for (; i < len; i++) {
+        const entry = entries[i];
+        const k = entry[0];
+        const v = entry[1];
+        if (target[k] !== v) {
+          target[k] = v;
+          patched += 1;
+        }
+      }
+    } catch {
+      for (i += 1; i < len; i++) {
+        const entry = entries[i];
+        if (target[entry[0]] !== entry[1] && trySetFlag(target, entry[0], entry[1], 0)) {
+          patched += 1;
+        }
+      }
     }
+    if (patched > 0) stats.ytcfgFlagsPatched += patched;
   }
 
   function restoreExternalFullscreen(cfg) {

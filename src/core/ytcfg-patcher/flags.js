@@ -187,3 +187,43 @@ export function buildPlayerFlagOverrideMap(config) {
   }
   return map;
 }
+
+const ytcfgExpEntriesCache = new Map();
+const ytcfgPlayerMapCache = new Map();
+
+function ytcfgFlagsSignature(config) {
+  if (!config || !config.enabled || !config.patchYtcfg) return 'off';
+  const bits =
+    (config.instantWatchPaint ? 1 : 0) |
+    (config.warpHydrationBoost ? 2 : 0) |
+    (config.warpWatchPrefetch ? 4 : 0) |
+    (config.disableAmbientMode ? 8 : 0) |
+    (config.disableLottieAnimations ? 16 : 0) |
+    (config.trimWatchPayload ? 32 : 0) |
+    (config.silenceTelemetry ? 64 : 0) |
+    (config.reduceBlurFilters ? 128 : 0) |
+    (config.disableHeavyTransitions ? 256 : 0);
+  return `${bits}|${config.maxInlinePreviewPlayers ?? 1}|${config.maxInitialSidebarItems ?? 12}`;
+}
+
+export function getCachedExperimentFlagEntries(config) {
+  const sig = ytcfgFlagsSignature(config);
+  let entries = ytcfgExpEntriesCache.get(sig);
+  if (!entries) {
+    entries = Object.entries(buildExperimentFlags(config));
+    if (ytcfgExpEntriesCache.size >= 4) ytcfgExpEntriesCache.clear();
+    ytcfgExpEntriesCache.set(sig, entries);
+  }
+  return entries;
+}
+
+export function getCachedPlayerFlagOverrideMap(config) {
+  const sig = ytcfgFlagsSignature(config);
+  let map = ytcfgPlayerMapCache.get(sig);
+  if (!map) {
+    map = buildPlayerFlagOverrideMap(config);
+    if (ytcfgPlayerMapCache.size >= 4) ytcfgPlayerMapCache.clear();
+    ytcfgPlayerMapCache.set(sig, map);
+  }
+  return map;
+}
