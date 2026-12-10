@@ -9,6 +9,7 @@ import {
   isObj,
   isStr,
   readJsonStorage,
+  runWhenDomReady,
   whenDocRootReady,
   writeJsonStorage,
 } from '../dom-helpers.js';
@@ -317,14 +318,25 @@ export function createPageLoadWarmups(
       }
       if (lastAudioUrl) rawUrls.push(lastAudioUrl);
     }
+    const isColdPreDcl = !fromSpa && doc?.readyState === 'loading';
+    const maxOrigins = isColdPreDcl ? 1 : 3;
     const warmedOrigins = new Set();
-    for (let i = 0; i < rawUrls.length && warmedOrigins.size < 3; i++) {
+    for (let i = 0; i < rawUrls.length && warmedOrigins.size < maxOrigins; i++) {
       try {
         const u = new URL(rawUrls[i]);
         if (u.protocol === 'https:' && isGooglevideoHost(u.hostname) && !warmedOrigins.has(u.origin)) {
           warmedOrigins.add(u.origin);
-          if (isFn(warmMediaOrigin)) warmMediaOrigin(u.origin);
-          else attachPreconnect(u.origin, true, true);
+          if (isColdPreDcl) {
+            attachPreconnect(u.origin, true, true);
+            if (isFn(warmMediaOrigin)) {
+              const origin = u.origin;
+              runWhenDomReady(ctx, () => warmMediaOrigin(origin));
+            }
+          } else if (isFn(warmMediaOrigin)) {
+            warmMediaOrigin(u.origin);
+          } else {
+            attachPreconnect(u.origin, true, true);
+          }
         }
       } catch {}
     }

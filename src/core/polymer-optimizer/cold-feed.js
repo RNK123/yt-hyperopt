@@ -3,6 +3,8 @@ import { isFn, isMediaPath, isObj, onSharedEvent } from '../dom-helpers.js';
 export const COLD_FEED_INITIAL_ITEMS = 8;
 export const COLD_FEED_SLICE_SIZE = 8;
 const COLD_FEED_SCROLL_DEFER_MS = 120;
+const COLD_FEED_HERO_POLL_MS = 50;
+const COLD_FEED_HERO_CAP_MS = 280;
 const COLD_FEED_PATHS = new Set(['/', '/feed/subscriptions']);
 
 function coldFeedHasOwn(obj, key) {
@@ -143,12 +145,50 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod) {
       }
     };
 
-    // Wait two animation frames so initial 8-card cold paint completes first.
+    const hasHeroQuery = Boolean(isFn(host?.querySelector) && isFn(host?.querySelectorAll) && isFn(st));
+    if (!hasHeroQuery) {
+      // Wait two animation frames so initial 8-card cold paint completes first.
+      coldFeedSliceRaf = raf(() => {
+        coldFeedSliceRaf = null;
+        if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
+        if (host && host.isConnected === false) return;
+        coldFeedSliceRaf = raf(pumpNext);
+      });
+      return;
+    }
+
+    const startedAt = Date.now();
+    const isHeroReady = () => {
+      if ((Number(win?.scrollY) || 0) > 40) return true;
+      if (Date.now() - startedAt >= COLD_FEED_HERO_CAP_MS) return true;
+      try {
+        if (host.querySelectorAll('ytd-rich-item-renderer').length < 6) return false;
+        const img = host.querySelector('ytd-rich-item-renderer img');
+        return Boolean(img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
+      } catch {
+        return true;
+      }
+    };
+    const waitHeroOrCap = () => {
+      coldFeedSliceTimer = null;
+      if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
+      if (host && host.isConnected === false) return;
+      if (isHeroReady()) {
+        coldFeedSliceRaf = raf(pumpNext);
+        return;
+      }
+      const rem = COLD_FEED_HERO_CAP_MS - (Date.now() - startedAt);
+      coldFeedSliceTimer = st(waitHeroOrCap, Math.max(16, Math.min(COLD_FEED_HERO_POLL_MS, rem)));
+    };
     coldFeedSliceRaf = raf(() => {
       coldFeedSliceRaf = null;
       if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
       if (host && host.isConnected === false) return;
-      coldFeedSliceRaf = raf(pumpNext);
+      if (isHeroReady()) {
+        coldFeedSliceRaf = raf(pumpNext);
+      } else {
+        coldFeedSliceTimer = st(waitHeroOrCap, COLD_FEED_HERO_POLL_MS);
+      }
     });
   }
 
