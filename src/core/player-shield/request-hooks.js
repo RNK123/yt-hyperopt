@@ -1,7 +1,6 @@
 import { isFn, isObj, isStr } from '../dom-helpers.js';
 import {
   psTryWrapProp,
-  psWrapJsonStringify,
   psWrapRequestCtor,
   psWrapTextEncode,
 } from './payload.js';
@@ -70,12 +69,16 @@ export function installShieldRequestHooks(ctx, env) {
   }
 
   function patchJsonStringBody(rawBody, skipRecentCheck = false) {
-    if (!isStr(rawBody) || rawBody.length < 20) return rawBody;
+    if (!isStr(rawBody)) return rawBody;
+    const len = rawBody.length;
+    if (len < 48 || rawBody.charCodeAt(0) !== 123 || rawBody.charCodeAt(len - 1) !== 125) return rawBody;
     if (!skipRecentCheck && hasRecentPatchedJson(rawBody)) return rawBody;
     if (!rawBody.includes('"playbackContext"') && !rawBody.includes('"playerRequest"')) return rawBody;
     if (!isActiveForCurrentPage()) return rawBody;
     let parsed;
     try { parsed = nativeParse(rawBody); } catch { return rawBody; }
+    const sid = parsed?.serviceIntegrityDimensions || parsed?.playerRequest?.serviceIntegrityDimensions;
+    if (sid) ctx.onPoTokenCaptured?.(sid);
     const patched = maybePatchObject(parsed);
     if (patched === parsed) return rawBody;
     try { return rememberPatchedJson(nativeStringify(patched)); } catch { return rawBody; }
@@ -94,7 +97,8 @@ export function installShieldRequestHooks(ctx, env) {
       const matchesU8 = (ref) =>
         ref && u8.buffer === ref.buffer && u8.byteOffset === ref.byteOffset && u8.byteLength === ref.byteLength;
       if (matchesU8(recentPatchedU8_0) || matchesU8(recentPatchedU8_1)) return body;
-      if (u8.byteLength < 20 || (u8[0] === 0x1f && u8[1] === 0x8b)) return body;
+      const blen = u8.byteLength;
+      if (blen < 48 || u8[0] !== 123 || u8[blen - 1] !== 125) return body;
       const text = decodeUtf8Native(u8);
       if (!text) return body;
       const next = patchJsonStringBody(text);
@@ -105,13 +109,8 @@ export function installShieldRequestHooks(ctx, env) {
     return body;
   }
 
-  // 1a. JSON.stringify wrapper (poToken capture + outbound player payload patching)
-  psWrapJsonStringify(jsonObj, config, {
-    onPoToken: (sid) => ctx.onPoTokenCaptured?.(sid),
-    patchedObjects,
-    maybePatchObject,
-    onPatchedStr: rememberPatchedJson,
-  });
+  // Note: win.JSON.stringify is intentionally NOT wrapped (avoids V8 builtin deopt on every YouTube JSON.stringify);
+  // outbound /player & /get_watch bodies are patched at fetch/Request/XHR.send & TextEncoder.encode boundaries.
 
   const trimmedWatchNextObjs = new WeakSet();
   const trimmedFeedObjs = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
@@ -145,12 +144,15 @@ export function installShieldRequestHooks(ctx, env) {
   psTryWrapProp(jsonObj, 'parse', () => {
     ctx.hasJsonParseHook = true;
     return function hyperShieldParse(text, reviver) {
-      const res = nativeParse(text, reviver);
+      const res = arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
       if (res === null || typeof res !== 'object' || !config.enabled) return res;
       if (typeof text === 'string' && text.length < 20) return res;
       if (Array.isArray(res)) {
         const len = res.length;
-        if (len === 0 || (!config.proactiveAdShield && !(config.trimWatchPayload && ctx.onWatchNextParsed))) {
+        if (len === 0) return res;
+        const first = res[0];
+        if (first === null || typeof first !== 'object') return res;
+        if (!config.proactiveAdShield && !(config.trimWatchPayload && ctx.onWatchNextParsed)) {
           return res;
         }
         const lim = len < 8 ? len : 8;
@@ -168,23 +170,42 @@ export function installShieldRequestHooks(ctx, env) {
           for (let i = 0; i < lim; i++) trimWnOnce(res[i]?.watchNextResponse);
         }
       } else {
-        if (config.proactiveAdShield && (res.playabilityStatus !== undefined || res.playerResponse !== undefined)) {
+        const ps = res.playabilityStatus;
+        const pr = res.playerResponse;
+        const contents = res.contents;
+        const wnResp = res.watchNextResponse;
+        const actions = res.actions;
+        const items = res.items;
+        const rra = res.onResponseReceivedActions;
+        const overlay = res.overlay;
+        if (
+          ps === undefined &&
+          pr === undefined &&
+          contents === undefined &&
+          wnResp === undefined &&
+          actions === undefined &&
+          items === undefined &&
+          rra === undefined &&
+          overlay === undefined
+        ) {
+          return res;
+        }
+        if (config.proactiveAdShield && (ps !== undefined || pr !== undefined)) {
           handleParsedResponse(res);
         }
         if (config.trimWatchPayload) {
-          const contents = res.contents;
           if (
             ctx.onWatchNextParsed &&
-            (res.watchNextResponse !== undefined ||
+            (wnResp !== undefined ||
               (contents !== undefined &&
                 contents !== null &&
                 typeof contents === 'object' &&
                 (contents.twoColumnWatchNextResults !== undefined || contents.singleColumnWatchNextResults !== undefined)))
           ) {
-            if (!trimWnOnce(res)) trimWnOnce(res.watchNextResponse);
+            if (!trimWnOnce(res)) trimWnOnce(wnResp);
           } else if (
             ctx.onFeedParsed &&
-            (contents !== undefined || res.onResponseReceivedActions !== undefined || res.overlay !== undefined)
+            (contents !== undefined || rra !== undefined || overlay !== undefined)
           ) {
             maybeTrimFeedInPlace(res, contents);
           }
@@ -192,8 +213,8 @@ export function installShieldRequestHooks(ctx, env) {
         if (
           config.cleanMenus &&
           ctx.onMenuParsed &&
-          ((res.actions !== undefined && Array.isArray(res.actions)) ||
-            (res.items !== undefined && Array.isArray(res.items)))
+          ((actions !== undefined && Array.isArray(actions)) ||
+            (items !== undefined && Array.isArray(items)))
         ) {
           ctx.onMenuParsed(res);
         }

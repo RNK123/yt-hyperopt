@@ -161,6 +161,9 @@ test('warmups isAssetAlreadyLoaded skips doc.querySelector for .js when doc.scri
   const warmups = createPageLoadWarmups(ctx, () => {});
 
   warmups.onAssetsDiscovered('/s/player/abc123/player_ias.vflset/en_US/base.js', '/s/player/abc123/www-player.css');
+  assert.equal(docQsCalls, 0, 'must not call doc.querySelector during ytcfg.set');
+  assert.equal(headQsCalls, 0, 'must not call doc.head.querySelector during ytcfg.set on cold /watch');
+  warmups.warmAssetsForIntent();
   assert.equal(docQsCalls, 0, 'must not call full-document doc.querySelector when doc.scripts and doc.head.querySelector exist');
   assert.equal(headQsCalls, 1, 'must scope .css lookup to doc.head.querySelector');
   assert.equal(appended.length, 0, 'already-loaded assets must not be preloaded');
@@ -202,15 +205,15 @@ test('head observer reads sessionStorage lazily, defers multiple Google Font lin
   const fonts = createGoogleFontDeferrer(ctx);
   fonts.init();
 
-  assert.equal(ssReads, 0, 'sessionStorage must not be read before a Google Font link is seen');
+  assert.equal(ssReads, 1, 'sessionStorage read once in init() to check warm fonts and cached in memory');
   assert.equal(disconnected, 0);
 
-  // Non-font node does not read sessionStorage or disconnect
+  // Non-font node does not re-read sessionStorage or disconnect
   obsCb([{ addedNodes: [{ tagName: 'META' }] }]);
-  assert.equal(ssReads, 0);
+  assert.equal(ssReads, 1);
   assert.equal(disconnected, 0);
 
-  // First Google Font link triggers lazy read and stays attached for potential second font link
+  // First Google Font link reuses cached warm-font set (no extra storage read) and stays attached for potential second font link
   const makeLink = (href) => ({
     tagName: 'LINK',
     rel: 'stylesheet',
@@ -222,7 +225,7 @@ test('head observer reads sessionStorage lazily, defers multiple Google Font lin
   });
   const fontLink1 = makeLink('https://fonts.googleapis.com/css2?family=Roboto:wght@400&display=swap');
   obsCb([{ addedNodes: [fontLink1] }]);
-  assert.equal(ssReads, 1, 'sessionStorage read lazily once Google Font link is seen');
+  assert.equal(ssReads, 1, 'sessionStorage remains cached after single read');
   assert.equal(fontLink1.media, 'print', 'first Google Font link must be deferred');
   assert.equal(disconnected, 0, 'observer must remain attached until doc.body appears');
 

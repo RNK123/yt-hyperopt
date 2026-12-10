@@ -510,6 +510,7 @@ export function claimSplitWatch(
   const serveSplit = (pRes) => {
     stats.getWatchHits += 1;
     stats.getWatchSplitFastPaths = (stats.getWatchSplitFastPaths || 0) + 1;
+    stats.getWatchSplitInFlightHits = (stats.getWatchSplitInFlightHits || 0) + 1;
     return splitWatchBuildStreamResponse(win, ctx, rt, com, vid, pRes, st.nextPromise, st.retryNextFn, {
       reqSignal,
       abortController: st.abortController,
@@ -613,6 +614,7 @@ export function synthesizeColdSplitWatch(
       detachReqAbort();
       if (!isSpeculative) {
         stats.getWatchSplitFastPaths = (stats.getWatchSplitFastPaths || 0) + 1;
+        stats.getWatchColdSplits = (stats.getWatchColdSplits || 0) + 1;
         boost.boost(2500);
       }
       return splitWatchBuildStreamResponse(

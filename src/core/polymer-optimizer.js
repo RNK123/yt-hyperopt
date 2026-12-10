@@ -77,11 +77,37 @@ export function installPolymerOptimizer(ctx) {
   const boundShortsScrollers = new WeakSet();
   let feedThumbCount = 0;
   let secondaryThumbCount = 0;
+  let cachedIsMediaRoute = isMediaPath(win.location?.pathname || '');
   let fsTransitionUntil = 0;
   let fsPolishUntil = 0;
+  let fsTransAttrUntil = 0;
+  let fsTransAttrTimer = null;
   let shortsNavGen = 0;
 
-  const markFsTransition = (ms) => { fsTransitionUntil = bumpDeadline(fsTransitionUntil, ms); };
+  const pulseFsTransAttr = () => {
+    if (!config.enabled || !config.disableHeavyTransitions) return;
+    const root = doc?.documentElement;
+    if (!root || !isFn(root.setAttribute)) return;
+    root.setAttribute('data-ytho-fs-trans', '1');
+    fsTransAttrUntil = bumpDeadline(fsTransAttrUntil, FS_POLISH_WINDOW_MS);
+    if (fsTransAttrTimer !== null) return;
+    const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
+    const checkClear = () => {
+      fsTransAttrTimer = null;
+      const rem = fsTransAttrUntil - Date.now();
+      if (rem > 0) {
+        fsTransAttrTimer = scheduleTimer(checkClear, rem);
+        return;
+      }
+      root.removeAttribute?.('data-ytho-fs-trans');
+    };
+    fsTransAttrTimer = scheduleTimer(checkClear, FS_POLISH_WINDOW_MS);
+  };
+
+  const markFsTransition = (ms) => {
+    fsTransitionUntil = bumpDeadline(fsTransitionUntil, ms);
+    pulseFsTransAttr();
+  };
   const onFsChange = (ms) => {
     markFsTransition(ms);
     fsPolishUntil = bumpDeadline(fsPolishUntil, FS_POLISH_WINDOW_MS);
@@ -175,7 +201,11 @@ export function installPolymerOptimizer(ctx) {
   onSharedEvent(win, 'yt-navigate-start', () => {
     feedThumbCount = 0;
     secondaryThumbCount = 0;
+    cachedIsMediaRoute = isMediaPath(win.location?.pathname || '');
     shortsNavGen += 1;
+  }, { passive: true });
+  onSharedEvent(win, 'yt-navigate-finish', () => {
+    cachedIsMediaRoute = isMediaPath(win.location?.pathname || '');
   }, { passive: true });
 
   // Single-pass ancestor classification: 0 = feed, 1 = secondary, 2 = excluded (player)
@@ -184,33 +214,38 @@ export function installPolymerOptimizer(ctx) {
       let el = img;
       let seenHost = el === hostEl;
       let sawPlayerWrapper = false;
-      let isSecondary = false;
       while (el) {
         if (el === hostEl) seenHost = true;
         const id = el.id;
         if (id) {
           if (id === 'movie_player' || id === 'shorts-player') return 2;
-          if (id === 'secondary' || id === 'comments') isSecondary = true;
+          if (id === 'secondary' || id === 'comments') return 1;
         }
         const tag = el.tagName;
-        if (tag === 'YTD-APP' || tag === 'BODY' || tag === 'HTML') break;
+        if (tag === 'YTD-WATCH-NEXT-SECONDARY-RESULTS-RENDERER' || tag === 'YTD-COMMENTS') {
+          return 1;
+        }
         if (
-          !isSecondary &&
-          (tag === 'YTD-RICH-ITEM-RENDERER' || tag === 'YTD-RICH-GRID-ROW' || tag === 'YTD-RICH-GRID-RENDERER')
+          tag === 'YTD-RICH-ITEM-RENDERER' ||
+          tag === 'YTD-RICH-GRID-ROW' ||
+          tag === 'YTD-RICH-GRID-RENDERER' ||
+          tag === 'YTD-VIDEO-RENDERER' ||
+          tag === 'YTD-WATCH-METADATA' ||
+          tag === 'YTD-APP' ||
+          tag === 'BODY' ||
+          tag === 'HTML'
         ) {
           return 0;
         }
-        if (tag === 'YTD-WATCH-NEXT-SECONDARY-RESULTS-RENDERER' || tag === 'YTD-COMMENTS') {
-          isSecondary = true;
-        } else if (
+        if (
           sawPlayerWrapper &&
           (tag === 'YTD-REEL-VIDEO-RENDERER' || tag === 'YTD-REEL-VIDEO-RENDERER-COW')
         ) {
           return 2;
         }
-        const cls = el.className;
-        if (isStr(cls) && cls.length > 0) {
-          if (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video')) {
+        if (tag === 'DIV' || !tag) {
+          const cls = el.className;
+          if (isStr(cls) && cls.length > 0 && (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video'))) {
             const cl = el.classList;
             if (cl) {
               if (
@@ -235,7 +270,7 @@ export function installPolymerOptimizer(ctx) {
         }
         el = next;
       }
-      return isSecondary ? 1 : 0;
+      return 0;
     }
     const excludeEl = isFn(img.closest) ? img : hostEl;
     if (isFn(excludeEl.closest) && excludeEl.closest(PLAYER_EXCLUDE_SELECTOR)) {
@@ -303,11 +338,10 @@ export function installPolymerOptimizer(ctx) {
       }
     } else {
       const idx = feedThumbCount++;
-      const isMediaRoute = isMediaPath(win.location?.pathname || '');
       if (idx >= 8 && (!img.loading || img.loading === 'auto')) {
         dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
       }
-      if (idx < 4 && !isMediaRoute) {
+      if (idx < 4 && !cachedIsMediaRoute) {
         dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'high');
       } else if (idx >= 8 && !img.complete) {
         dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
@@ -683,15 +717,34 @@ export function installPolymerOptimizer(ctx) {
     });
   }
 
+  const initPath = win.location?.pathname;
+  const isInitialShorts = isStr(initPath) && initPath.startsWith('/shorts/');
+  const patchShortsCtor = (ctor) => {
+    patchPolymerTarget(ctor, applyShortsMethods);
+    if (doc && doc.readyState !== 'loading' && isFn(doc.querySelector)) {
+      const mounted = doc.querySelector('ytd-shorts');
+      if (mounted) {
+        wrapShortsScrollThrottle(mounted);
+        attachShortsWheelSnap(mounted);
+      }
+    }
+  };
+
   const pendingTags = Object.create(null);
   pendingTags['tp-yt-paper-ripple'] = (ctor) => patchPolymerTarget(ctor, applyRippleMethods);
-  pendingTags['ytd-shorts'] = (ctor) => patchPolymerTarget(ctor, applyShortsMethods);
-  pendingTags['ytd-reel-video-renderer'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView');
-  pendingTags['ytd-shorts-carousel'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo');
   pendingTags['yt-image'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
   pendingTags['yt-thumbnail-view-model'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
 
   const extraTagPatches = new Map();
+  if (isInitialShorts) {
+    pendingTags['ytd-shorts'] = patchShortsCtor;
+    pendingTags['ytd-reel-video-renderer'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView');
+    pendingTags['ytd-shorts-carousel'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo');
+  } else {
+    extraTagPatches.set('ytd-shorts', patchShortsCtor);
+    extraTagPatches.set('ytd-reel-video-renderer', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView'));
+    extraTagPatches.set('ytd-shorts-carousel', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo'));
+  }
   for (const tag of ['yt-img-shadow', 'yt-avatar-shape', 'yt-decorated-avatar-view-model']) {
     extraTagPatches.set(tag, (ctor) => patchPolymerTarget(ctor, applyAvatarImageMethods));
   }

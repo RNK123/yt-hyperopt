@@ -157,7 +157,6 @@ html[data-ytho-contain="1"] ytd-transcript-segment-renderer:nth-child(n+25) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 44px;
 }
-html[data-ytho-contain="1"] ytd-macro-markers-list-item-renderer:nth-child(n+15),
 html[data-ytho-contain="1"] ytd-notification-renderer:nth-child(n+10) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 72px;
@@ -191,8 +190,8 @@ html[data-ytho-contain="1"] ytd-rich-grid-slim-media:nth-child(n+7) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 320px;
 }
-/* Drop implicit paint containment on hovered/focused cards & shelves so YouTube hover bleed, focus rings & 3-dot button ripples are never clipped */
-html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-rich-grid-row, ytd-rich-section-renderer, ytd-rich-grid-slim-media, yt-lockup-view-model, ytd-compact-video-renderer, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-shelf-renderer, grid-shelf-view-model, ytd-shelf-renderer, ytd-horizontal-card-list-renderer, ytd-item-section-renderer, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-channel-renderer, ytd-playlist-renderer, ytd-notification-renderer, ytd-backstage-post-thread-renderer, ytd-comment-thread-renderer, ytd-comment-replies-renderer, ytd-comment-view-model, ytd-comment-renderer, ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-comment-thread-renderer):is(:hover, :focus-within) {
+/* Drop implicit paint containment on hovered/focused leaf cards so YouTube hover bleed, focus rings & 3-dot button ripples are never clipped */
+html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-rich-grid-slim-media, yt-lockup-view-model, ytd-compact-video-renderer, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-shelf-renderer, grid-shelf-view-model, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-channel-renderer, ytd-playlist-renderer, ytd-notification-renderer, ytd-backstage-post-thread-renderer, ytd-comment-thread-renderer, ytd-comment-replies-renderer, ytd-comment-view-model, ytd-comment-renderer, ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-comment-thread-renderer):is(:hover, :focus-within) {
   content-visibility: visible !important;
 }
 html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-thumbnail, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-comment-thread-renderer, ytd-grid-video-renderer, yt-touch-feedback-shape, yt-interaction, .ytSpecTouchFeedbackShapeFill, .ytSpecTouchFeedbackShapeStroke, .ytSpecTouchFeedbackShapeHoverEffect, .ytp-modern-videowall-still-info-content, .ytdVideoPreviewPlayerContainerWrapper),
@@ -259,6 +258,13 @@ html[data-ytho-notrans="1"] .ytp-fullscreen-metadata,
 html[data-ytho-notrans="1"] :is(.ytp-fullscreen-quick-actions, .ytp-fullscreen-grid, .ytp-playlist-menu-button, .ytp-big-mode :is(.ytp-title-channel, .ytp-title-expanded-overlay), #full-bleed-container, #player-full-bleed-container, #masthead-container) {
   transition-duration: 0s !important;
   animation-duration: 0s !important;
+}
+html[data-ytho-fs-trans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player, .ytp-chrome-bottom) {
+  transition-duration: 0s !important;
+  animation-duration: 0s !important;
+}
+html[data-ytho-fs-trans="1"] :is(ytd-watch-flexy, ytd-watch-grid) :is(#below, #secondary) {
+  contain: layout style !important;
 }
 
 /* 5. Reduce Blur Filters (reduceBlurFilters) */

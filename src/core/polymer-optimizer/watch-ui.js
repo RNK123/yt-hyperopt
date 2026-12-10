@@ -27,6 +27,8 @@ const WATCH_UI_PANEL_CIDS = new Set(['panels', 'inline-panels']);
 const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
 const WATCH_UI_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
 const WATCH_UI_SECONDARY_ANCESTOR = '#secondary, ytd-watch-next-secondary-results-renderer';
+const WATCH_UI_COMMENTS_ANCESTOR = 'ytd-comments, #comments';
+const WATCH_UI_COMMENTS_INITIAL_COUNT = 6;
 
 function watchUiFindPanelByTargetId(host, doc, targetId) {
   if (!targetId) return null;
@@ -197,6 +199,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   const pendingActivePanelItems = new Map();
   let activeFlexyCtrl = null;
+  let awaitingPanelsStamp = false;
   let replayingActivePanelItem = false;
   let replayScheduled = false;
 
@@ -275,7 +278,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         if (!panelTargetId) return;
         const host = activeFlexyCtrl?.hostElement || activeFlexyCtrl;
         const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
-        if (hasPendingDeferredPanels() || !isPanelContentReady(panel)) {
+        if (awaitingPanelsStamp || hasPendingDeferredPanels() || !isPanelContentReady(panel)) {
           pendingActivePanelItems.set(panelTargetId, { detail, target: ev.target || null });
         } else {
           pendingActivePanelItems.delete(panelTargetId);
@@ -288,6 +291,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       'yt-navigate-start',
       () => {
         pendingActivePanelItems.clear();
+        awaitingPanelsStamp = true;
       },
       { passive: true }
     );
@@ -332,8 +336,11 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     wrapMethod(target, 'stampDomArray_', (orig) => function hyperStampDone(_arr, cid) {
       if (cid) this.__ythoPendingStamp?.delete(cid);
       const res = orig.apply(this, arguments);
-      if (isFlexy && cid && WATCH_UI_PANEL_CIDS.has(cid) && pendingActivePanelItems.size > 0) {
-        scheduleActivePanelItemReplay(this.hostElement || this);
+      if (isFlexy && cid && WATCH_UI_PANEL_CIDS.has(cid)) {
+        awaitingPanelsStamp = false;
+        if (pendingActivePanelItems.size > 0) {
+          scheduleActivePanelItemReplay(this.hostElement || this);
+        }
       }
       return res;
     });
@@ -611,15 +618,15 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     }
   }
 
-  // Override initialCount for the watch sidebar, remembering the original so it is restored when the
-  // feature is disabled or a reused item-section is no longer inside #secondary.
-  function setSidebarInitialCount(inst, apply) {
+  // Override initialCount for the watch sidebar and cap watch comments initial stamping,
+  // remembering the original so it is restored when disabled or reused elsewhere.
+  function setSidebarInitialCount(inst, apply, targetCount = null) {
     if (apply) {
       if (!inst.__ythoInitCountSaved) {
         inst.__ythoInitCountSaved = true;
         inst.__ythoOrigInitialCount = inst.initialCount;
       }
-      inst.initialCount = getTargetSidebarInitialCount();
+      inst.initialCount = targetCount !== null ? targetCount : getTargetSidebarInitialCount();
     } else if (inst.__ythoInitCountSaved) {
       inst.initialCount = inst.__ythoOrigInitialCount;
       inst.__ythoInitCountSaved = false;
@@ -636,11 +643,22 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   function applyItemSectionProto(target) {
     wrapMethod(target, 'setInitialItemsOnDataChanged', (orig) => function hyperSecIsrInitCount() {
       let apply = false;
+      let targetCount = null;
       if (config.enabled && config.instantWatchPaint) {
         const host = this.hostElement || this;
-        apply = Boolean(isFn(host?.closest) && host.closest(WATCH_UI_SECONDARY_ANCESTOR));
+        if (isFn(host?.closest)) {
+          if (host.closest(WATCH_UI_SECONDARY_ANCESTOR)) {
+            apply = true;
+          } else if (host.closest(WATCH_UI_COMMENTS_ANCESTOR)) {
+            const baseCount = this.__ythoInitCountSaved ? this.__ythoOrigInitialCount : this.initialCount;
+            if (!Number.isFinite(baseCount) || baseCount <= 0 || baseCount > WATCH_UI_COMMENTS_INITIAL_COUNT) {
+              apply = true;
+              targetCount = WATCH_UI_COMMENTS_INITIAL_COUNT;
+            }
+          }
+        }
       }
-      setSidebarInitialCount(this, apply);
+      setSidebarInitialCount(this, apply, targetCount);
       return orig.apply(this, arguments);
     });
   }
@@ -685,7 +703,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         }
       }
 
-      if (doc && isFn(doc.querySelectorAll)) {
+      if (doc && doc.readyState !== 'loading' && isFn(doc.querySelectorAll)) {
         const mounted = doc.querySelectorAll(tag);
         for (let i = 0; i < mounted.length; i++) {
           syncHostController(mounted[i]);
@@ -699,15 +717,19 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     }
   }
 
+  const initPath = win?.location?.pathname;
+  const deferWatchTags = typeof initPath === 'string' && !initPath.startsWith('/watch') && !initPath.startsWith('/live/');
+
   patchWatchComponent('ytd-masthead', applyMastheadProto, null, true);
   patchWatchComponent('ytd-app', applyAppProto, null, true);
   patchWatchComponent('ytd-page-manager', applyPageManagerProto);
-  patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance);
+  patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance, deferWatchTags);
   patchWatchComponent(
     'ytd-structured-description-content-renderer',
     applyStructuredDescProto,
-    primeStructuredDescInstance
+    primeStructuredDescInstance,
+    deferWatchTags
   );
-  patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto);
+  patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
   patchWatchComponent('ytd-item-section-renderer', applyItemSectionProto);
 }

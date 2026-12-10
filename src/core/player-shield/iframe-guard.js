@@ -2,7 +2,6 @@ import { getRequestUrl, isFn, isObj, isStr } from '../dom-helpers.js';
 import {
   isPlayerApiUrl,
   psTryWrapProp,
-  psWrapJsonStringify,
   psWrapRequestCtor,
   psWrapTextEncode,
 } from './payload.js';
@@ -77,10 +76,9 @@ export function installShieldIframeGuard(win, config, hooks = null) {
         } catch {}
       }
 
-      // 4. cw.JSON.stringify & cw.JSON.parse: wrap cw's own methods (preserves cw.Object / cw.Array realm)
+      // 4. cw.JSON.parse: wrap cw's own parse (preserves cw.Object / cw.Array realm; cw.JSON.stringify left native)
       const cwJson = cw.JSON;
       if (cwJson) {
-        psWrapJsonStringify(cwJson, config, { onPoToken: onPoTokenCaptured, patchedObjects, maybePatchObject });
         psTryWrapProp(cwJson, 'parse', (nativeCwParse) =>
           function hyperShieldCwParse(text, reviver) {
             const res = nativeCwParse.apply(this, arguments);
@@ -118,16 +116,26 @@ export function installShieldIframeGuard(win, config, hooks = null) {
     }
   }
 
-  function patchIframeWindow(node) {
-    if (!node || node.tagName !== 'IFRAME' || patchedIframes.has(node)) return;
-    if (node.src && node.src !== 'about:blank') return;
+  let origContentWindowGet = null;
+  let origContentDocumentGet = null;
+
+  function patchIframeWindow(node, cwOverride = null) {
+    if (!node || node.tagName !== 'IFRAME') return cwOverride;
+    const src = node.src;
+    if (src && src !== 'about:blank') return cwOverride;
     try {
-      const cw = node.contentWindow;
-      if (cw && cw !== win) {
-        patchWindowContext(cw);
-        patchedIframes.add(node);
+      const cw = cwOverride || (origContentWindowGet ? origContentWindowGet.call(node) : node.contentWindow);
+      if (cw && cw !== win && !patchedWindows.has(cw)) {
+        const href = cw.location?.href;
+        if (!href || href === 'about:blank' || href === 'about:srcdoc') {
+          patchWindowContext(cw);
+        }
       }
-    } catch {}
+      if (cw && patchedWindows.has(cw)) patchedIframes.add(node);
+      return cw;
+    } catch {
+      return cwOverride;
+    }
   }
 
   function patchNewFrames() {
@@ -152,149 +160,97 @@ export function installShieldIframeGuard(win, config, hooks = null) {
     }
   }
 
-  function collectFragmentIframes(node, out) {
-    if (!isObj(node) || node.nodeType !== 11) return out;
-    const first = node.firstElementChild;
-    if (first !== undefined) {
-      if (!first) return out;
-      if (first === node.lastElementChild && !first.firstElementChild) {
-        if (first.tagName === 'IFRAME') (out || (out = [])).push(first);
-        return out;
+  // Zero-overhead iframe-only interception: hook HTMLIFrameElement.prototype.contentWindow / contentDocument
+  // getters so non-iframe DOM insertions (appendChild/insertBefore/append/prepend/replaceWith) pay zero JS cost.
+  const iframeProto = win?.HTMLIFrameElement?.prototype;
+  if (iframeProto) {
+    try {
+      const cwDesc = Object.getOwnPropertyDescriptor(iframeProto, 'contentWindow');
+      if (cwDesc && isFn(cwDesc.get) && cwDesc.configurable) {
+        origContentWindowGet = cwDesc.get;
+        Object.defineProperty(iframeProto, 'contentWindow', {
+          configurable: true,
+          enumerable: cwDesc.enumerable ?? true,
+          get: function hyperShieldContentWindow() {
+            const cw = origContentWindowGet.call(this);
+            if (cw && cw !== win && config.enabled && config.proactiveAdShield && !patchedWindows.has(cw)) {
+              patchIframeWindow(this, cw);
+            }
+            return cw;
+          },
+        });
       }
-    }
-    if (isFn(node.querySelectorAll)) {
-      const list = node.querySelectorAll('iframe');
-      if (list.length > 0) {
-        if (!out) out = [];
-        for (let i = 0; i < list.length; i++) out.push(list[i]);
+    } catch {}
+
+    try {
+      const cdDesc = Object.getOwnPropertyDescriptor(iframeProto, 'contentDocument');
+      if (cdDesc && isFn(cdDesc.get) && cdDesc.configurable) {
+        origContentDocumentGet = cdDesc.get;
+        Object.defineProperty(iframeProto, 'contentDocument', {
+          configurable: true,
+          enumerable: cdDesc.enumerable ?? true,
+          get: function hyperShieldContentDocument() {
+            const cd = origContentDocumentGet.call(this);
+            if (cd && config.enabled && config.proactiveAdShield) {
+              const cw = cd.defaultView;
+              if (cw && cw !== win && !patchedWindows.has(cw)) {
+                patchIframeWindow(this, cw);
+              }
+            }
+            return cd;
+          },
+        });
       }
-      return out;
-    }
-    const kids = node.childNodes || node.children;
-    if (!kids) return out;
-    for (let i = 0; i < kids.length; i++) {
-      if (kids[i]?.tagName === 'IFRAME') (out || (out = [])).push(kids[i]);
-    }
-    return out;
+    } catch {}
   }
 
-  function bindNativeMethod(nativeFn) {
-    return typeof Function.prototype.call?.bind === 'function'
-      ? Function.prototype.call.bind(nativeFn)
-      : function fallbackCall() {
-          return nativeFn.apply(arguments[0], Array.prototype.slice.call(arguments, 1));
-        };
+  function watchCreatedIframe(el) {
+    if (!el || !config.enabled || !config.proactiveAdShield) return;
+    if (isFn(el.addEventListener)) {
+      try {
+        el.addEventListener(
+          'load',
+          () => {
+            if (config.enabled && config.proactiveAdShield) {
+              patchIframeWindow(el);
+              if (hasNativeFrames && win.frames.length > 0) patchNewFrames();
+            }
+          },
+          { once: true, passive: true }
+        );
+      } catch {}
+    }
+    if (typeof queueMicrotask === 'function') {
+      queueMicrotask(() => {
+        if (config.enabled && config.proactiveAdShield) {
+          const cw = patchIframeWindow(el);
+          if (!cw && hasNativeFrames && win.frames.length > 0) patchNewFrames();
+        }
+      });
+    }
   }
 
-  function finishPotentialIframeInsert(node, nt, target, rawFn, hasRef, ref) {
-    if (nt !== 11 && nt !== 1 && (nt !== undefined || node.tagName !== 'IFRAME')) {
-      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-    }
-    if (target && target.isConnected === false) {
-      return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-    }
-    if (nt === 11 && hasNativeFrames) {
-      const first = node.firstElementChild;
-      if (first === null) {
-        return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
+  // Fallback only when HTMLIFrameElement.prototype.contentWindow getter is not configurable:
+  // O(1) Document.prototype.createElement fast-path for 'iframe'/'IFRAME'.
+  const docProto = !origContentWindowGet ? win?.Document?.prototype : null;
+  if (docProto) {
+    psTryWrapProp(docProto, 'createElement', (nativeCreateElement) =>
+      function hyperShieldCreateElement(tagName, options) {
+        const el =
+          arguments.length <= 1
+            ? nativeCreateElement.call(this, tagName)
+            : nativeCreateElement.call(this, tagName, options);
+        if (
+          (tagName === 'iframe' ||
+            tagName === 'IFRAME' ||
+            (isStr(tagName) && tagName.length === 6 && tagName.toLowerCase() === 'iframe')) &&
+          config.enabled &&
+          config.proactiveAdShield
+        ) {
+          watchCreatedIframe(el);
+        }
+        return el;
       }
-      if (first !== undefined && first === node.lastElementChild && !first.firstElementChild && first.tagName !== 'IFRAME') {
-        return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-      }
-      const beforeCount = win.frames.length;
-      const res = hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-      if (win.frames.length > beforeCount) patchNewFrames();
-      return res;
-    }
-    const pending = nt === 11 ? collectFragmentIframes(node, null) : null;
-    const res = hasRef ? rawFn(target, node, ref) : rawFn(target, node);
-    if (nt === 11) {
-      if (pending) for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);
-    } else {
-      patchIframeWindow(node);
-    }
-    return res;
-  }
-
-  function wrapSingleNodeInsert(proto, methodName) {
-    const hasRef = methodName === 'insertBefore';
-    psTryWrapProp(proto, methodName, (nativeFn) => {
-      const rawFn = bindNativeMethod(nativeFn);
-      if (hasRef) {
-        return function hyperShieldInsertBefore(node, ref) {
-          if (!node || (node.tagName !== 'IFRAME' && node.nodeType !== 11)) {
-            return rawFn(this, node, ref);
-          }
-          return config.enabled && config.proactiveAdShield
-            ? finishPotentialIframeInsert(node, node.nodeType, this, rawFn, true, ref)
-            : rawFn(this, node, ref);
-        };
-      }
-      return function hyperShieldAppendChild(node) {
-        if (!node || (node.tagName !== 'IFRAME' && node.nodeType !== 11)) {
-          return rawFn(this, node);
-        }
-        return config.enabled && config.proactiveAdShield
-          ? finishPotentialIframeInsert(node, node.nodeType, this, rawFn, false, undefined)
-          : rawFn(this, node);
-      };
-    });
-  }
-
-  function wrapMultiNodeInsert(proto, methodName) {
-    psTryWrapProp(proto, methodName, (nativeFn) => {
-      const rawFn = bindNativeMethod(nativeFn);
-      return function hyperShieldMultiInsert() {
-        const len = arguments.length;
-        if (len === 0) return rawFn(this);
-        if (len === 1) {
-          const arg = arguments[0];
-          if (!arg || (arg.tagName !== 'IFRAME' && arg.nodeType !== 11)) return rawFn(this, arg);
-          return config.enabled && config.proactiveAdShield
-            ? finishPotentialIframeInsert(arg, arg.nodeType, this, rawFn, false, undefined)
-            : rawFn(this, arg);
-        }
-        let hasCandidate = false;
-        for (let i = 0; i < len; i++) {
-          const arg = arguments[i];
-          if (arg && (arg.tagName === 'IFRAME' || arg.nodeType === 11)) {
-            hasCandidate = true;
-            break;
-          }
-        }
-        if (!hasCandidate || !config.enabled || !config.proactiveAdShield) {
-          return nativeFn.apply(this, arguments);
-        }
-        if (hasNativeFrames) {
-          if (this?.isConnected === false) return nativeFn.apply(this, arguments);
-          if (this?.isConnected === true) {
-            const beforeCount = win.frames.length;
-            const res = nativeFn.apply(this, arguments);
-            if (win.frames.length > beforeCount) patchNewFrames();
-            return res;
-          }
-        }
-        let pending = null;
-        for (let i = 0; i < len; i++) {
-          const arg = arguments[i];
-          if (!arg || typeof arg !== 'object') continue;
-          if (arg.nodeType === 11) pending = collectFragmentIframes(arg, pending);
-          else if (arg.tagName === 'IFRAME') (pending || (pending = [])).push(arg);
-        }
-        const res = nativeFn.apply(this, arguments);
-        if (pending) for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);
-        return res;
-      };
-    });
-  }
-
-  if (win.Node?.prototype) {
-    wrapSingleNodeInsert(win.Node.prototype, 'appendChild');
-    wrapSingleNodeInsert(win.Node.prototype, 'insertBefore');
-  }
-  if (win.Element?.prototype) {
-    wrapMultiNodeInsert(win.Element.prototype, 'append');
-    wrapMultiNodeInsert(win.Element.prototype, 'prepend');
-    wrapMultiNodeInsert(win.Element.prototype, 'replaceWith');
+    );
   }
 }

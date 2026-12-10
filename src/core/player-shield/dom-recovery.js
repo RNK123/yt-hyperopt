@@ -1,8 +1,12 @@
-import { getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
+import { clearTimer, getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
 import {
   SHIELD_GENUINE_ERROR_LINK,
   SHIELD_MODES,
+  SHIELD_POST_PATCH_SEEK_STALL_MS,
   SHIELD_RELOAD_COOLDOWN_MS,
+  SHIELD_SEEK_STALL_MS,
+  SHIELD_STALL_PATCHED_MS,
+  SHIELD_STALL_UNPATCHED_MS,
   SHIELD_UBO_UA_TAG_RE,
   isInterruptionSnackbarText,
   isPreservedPlayerResponse,
@@ -413,4 +417,80 @@ export function createShieldDomRecovery(ctx, env) {
     attachObs: attachScopedObservers,
     detachObs: detachScopedObservers,
   };
+}
+
+export function psCreateStallWatchdog(ctx, env) {
+  const { doc, natives } = ctx;
+  let stallTimer = null;
+  let pendingColdVideo = null;
+
+  function clearStall() {
+    pendingColdVideo = null;
+    stallTimer = clearTimer(natives, stallTimer);
+  }
+
+  function isColdInitialBlocked(st, video) {
+    if (env.hasSpaNav() || st.patchedOnce) return false;
+    if (doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) {
+      pendingColdVideo = video;
+      return true;
+    }
+    return false;
+  }
+
+  function armWait(video) {
+    if (!env.isActive() || stallTimer !== null) return;
+    if (!env.href().watch || video.closest?.('#inline-preview-player')) return;
+    const { player, videoId } = env.watch();
+    if (!videoId) return;
+    const st = env.vidState(videoId);
+    if (st.exhausted) return;
+
+    const isSeeking = Boolean(video.seeking);
+    if (!isSeeking && isColdInitialBlocked(st, video)) return;
+    if (isSeeking && doc?.hidden) {
+      pendingColdVideo = video;
+      return;
+    }
+
+    let delayMs;
+    if (st.patchedOnce) {
+      if (isSeeking) delayMs = SHIELD_POST_PATCH_SEEK_STALL_MS;
+      else if (isPlayerStalledAtStart(player)) delayMs = SHIELD_STALL_PATCHED_MS;
+      else return;
+    } else {
+      delayMs = isSeeking ? SHIELD_SEEK_STALL_MS : SHIELD_STALL_UNPATCHED_MS;
+    }
+
+    stallTimer = natives.setTimeout(() => {
+      stallTimer = null;
+      if (!env.isActive()) return;
+      const cur = env.watch();
+      if (!cur.videoId || cur.videoId !== videoId || !cur.player) return;
+      const curSt = env.vidState(videoId);
+      if (isPlayerStalledAtStart(cur.player)) {
+        if (isColdInitialBlocked(curSt, video)) return;
+        env.reload(videoId, curSt.patchedOnce && curSt.idx === curSt.lastPatchedIdx, 'stall');
+        return;
+      }
+      if (!curSt.patchedOnce) {
+        if (isPlayerBufferingEmpty(cur.player)) {
+          if (!isSeeking && isColdInitialBlocked(curSt, video)) return;
+          env.reload(videoId, false, 'seek_stall');
+        }
+      } else if (isSeeking && video.seeking && isPlayerBufferingEmpty(cur.player)) {
+        env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'seek_stall');
+      }
+    }, delayMs);
+  }
+
+  function rearmPending() {
+    if (!pendingColdVideo || doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) return;
+    const video = pendingColdVideo;
+    pendingColdVideo = null;
+    if (video.isConnected === false || !env.isActive()) return;
+    armWait(video);
+  }
+
+  return { clearStall, armWait, rearmPending };
 }

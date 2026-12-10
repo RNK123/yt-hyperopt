@@ -2,6 +2,7 @@ import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { clearTimer, extractCurrentVideoId, isFn, makeAbortError } from '../dom-helpers.js';
 import { WT_CARD_ACTION_BLOCK_SELECTOR, WT_VIDEO_CARD_SELECTOR, wt2FastPlainWatchTarget } from './constants.js';
 import {
+  getNextCacheKey,
   hasLinkedCommentParam,
   wtBindAbortSignal,
   wtBuildWatchContext,
@@ -25,7 +26,7 @@ const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 450;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 1500;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
-const SPEC_NEXT_SIDEBAR_TOP_N = 2;
+const SPEC_NEXT_SIDEBAR_TOP_N = 1;
 
 function specNextFindWatchAnchor(target, preEl = undefined, preDirect = undefined) {
   const el = preEl !== undefined ? preEl : target && target.nodeType === 3 ? target.parentElement : target;
@@ -51,8 +52,20 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   let videoPlayedForNav = false;
   let pageDataUpdatedForNav = win.location?.pathname === '/watch';
   let isColdWatchLoad = win.location?.pathname === '/watch';
+  let coldPageLoaded = !isColdWatchLoad || !doc?.readyState || doc.readyState === 'complete';
   let lastCurHref = '';
   let lastCurVid = null;
+
+  if (isColdWatchLoad && !coldPageLoaded && isFn(win.addEventListener)) {
+    win.addEventListener(
+      'load',
+      () => {
+        coldPageLoaded = true;
+        maybeScheduleSidebarPrefetch();
+      },
+      { once: true, passive: true }
+    );
+  }
 
   function getCachedCurVid() {
     const href = win.location?.href || '';
@@ -381,14 +394,24 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     if (!videoPlayedForNav || !pageDataUpdatedForNav) return;
     if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
     if (win.location?.pathname !== '/watch' || doc?.hidden === true) return;
+    if (isColdWatchLoad && !coldPageLoaded && doc?.readyState && doc.readyState !== 'complete') return;
     if (sidebarTimer !== null) clearSchedTimeout(sidebarTimer);
     const seqId = ++sidebarSeqGen;
     const settleMs = isColdWatchLoad ? SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS : SPEC_NEXT_SIDEBAR_SETTLE_MS;
+    const coldAtSchedule = isColdWatchLoad;
     sidebarTimer = schedTimeout(() => {
       sidebarTimer = null;
-      if (seqId !== sidebarSeqGen || win.location?.pathname !== '/watch' || !canRunSpeculative()) return;
-      const targets = collectTopSidebarTargets(SPEC_NEXT_SIDEBAR_TOP_N);
-      if (targets.length > 0) runSidebarSequence(seqId, targets, 0);
+      const runStart = () => {
+        if (seqId !== sidebarSeqGen || win.location?.pathname !== '/watch' || !canRunSpeculative()) return;
+        const targets = collectTopSidebarTargets(SPEC_NEXT_SIDEBAR_TOP_N);
+        if (targets.length > 0) runSidebarSequence(seqId, targets, 0);
+      };
+      const ric = coldAtSchedule ? natives?.requestIdleCallback || win.requestIdleCallback : null;
+      if (isFn(ric)) {
+        ric(runStart, { timeout: 1500 });
+      } else {
+        runStart();
+      }
     }, settleMs);
   }
 
@@ -417,6 +440,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       return { key: target.videoId, host, target };
     },
     onDwell({ target }) {
+      scannerApi.warmKnownGv?.();
       prefetchSpeculativeNext(target, { source: 'hover' });
     },
   });
@@ -432,7 +456,9 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       sidebarTimer = clearTimer(natives, sidebarTimer);
       sidebarSeqGen += 1;
       if (specNextF.size > 0) {
-        const keepKey = target?.videoId ? getNextCacheKey(target.videoId, target.playlistId, target.playlistIndex) : null;
+        const keepKey = target?.videoId
+          ? getNextCacheKey(target.videoId, target.playlistId, wtZeroBasedPlaylistIndex(target))
+          : null;
         abortUnclaimedInFlight(keepKey);
       }
     },
@@ -443,8 +469,11 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       videoPlayedForNav = false;
       pageDataUpdatedForNav = false;
       isColdWatchLoad = false;
+      coldPageLoaded = true;
       if (specNextF.size > 0) {
-        const keepKey = keepTarget?.videoId ? getNextCacheKey(keepTarget.videoId, keepTarget.playlistId, keepTarget.playlistIndex) : null;
+        const keepKey = keepTarget?.videoId
+          ? getNextCacheKey(keepTarget.videoId, keepTarget.playlistId, wtZeroBasedPlaylistIndex(keepTarget))
+          : null;
         abortUnclaimedInFlight(keepKey);
       }
     },

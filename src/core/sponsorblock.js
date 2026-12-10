@@ -646,10 +646,15 @@ export function installSponsorBlock(ctx) {
     return p;
   }
 
+  let lastNavHandledVid = null;
+  let lastNavHandledAt = 0;
+
   function resetActivePlayback() {
     clearActiveUiAndTimers();
     activeVideoId = null;
     activeSegments = [];
+    lastNavHandledVid = null;
+    lastNavHandledAt = 0;
     resetTimeTracking();
     detachVideo();
   }
@@ -668,9 +673,18 @@ export function installSponsorBlock(ctx) {
         if (activeShortVideo && activeShortVideo !== attachedVideo) {
           attachVideo(activeShortVideo);
           syncMarkersAndCheck(activeShortVideo, true);
+          lastNavHandledVid = vid;
+          lastNavHandledAt = Date.now();
           return;
         }
       }
+      const now = Date.now();
+      const hasBar = activeSegments.length === 0 || Boolean(doc.getElementById?.('yt-hyperopt-sb-bar'));
+      if (lastNavHandledVid === vid && now - lastNavHandledAt < 500 && hasBar) {
+        return;
+      }
+      lastNavHandledVid = vid;
+      lastNavHandledAt = now;
       if (activeSegments.length > 0) {
         if (!doc.getElementById?.('yt-hyperopt-sb-bar')) {
           renderMarkers(attachedVideo);
@@ -691,11 +705,15 @@ export function installSponsorBlock(ctx) {
       syncTimeUpdateListener();
     }
 
+    lastNavHandledVid = vid;
+    lastNavHandledAt = Date.now();
     ensureVideoAttached(vid, 0);
 
     const segments = await fetchSegments(vid);
     if (!config.enabled || !config.sponsorBlock || activeVideoId !== vid) return;
     activeSegments = segments;
+    lastNavHandledVid = vid;
+    lastNavHandledAt = Date.now();
     resetTimeTracking();
     syncTimeUpdateListener();
     if (attachedVideo && isVideoReadyForActiveId(attachedVideo)) {
@@ -703,7 +721,11 @@ export function installSponsorBlock(ctx) {
     }
   }
 
-  onSharedEvent(win, 'yt-navigate-start', clearActiveUiAndTimers, { passive: true });
+  onSharedEvent(win, 'yt-navigate-start', () => {
+    lastNavHandledVid = null;
+    lastNavHandledAt = 0;
+    clearActiveUiAndTimers();
+  }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavigate, { passive: true });
   onSharedEvent(win, 'yt-page-data-updated', onNavigate, { passive: true });
   onSharedEvent(win, 'popstate', onNavigate, { passive: true });

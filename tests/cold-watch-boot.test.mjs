@@ -158,7 +158,7 @@ test('page-load-accelerator: cold /watch skips sidebar/avatar image preloads whi
 
   const coldPreloads = links.filter((l) => l.rel === 'preload' && l.as === 'image');
   assert.equal(coldPreloads.length, 0);
-  assert.equal(commentsHintCalled, 1);
+  assert.equal(commentsHintCalled, 0, 'cold /watch defers comments hint past HTML parse');
 
   for (const fn of winListeners.get('yt-page-data-fetched') || []) {
     fn({ detail: { pageData: { response: watchData } } });

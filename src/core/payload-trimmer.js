@@ -81,7 +81,7 @@ export function extractCommentsTokenFromWatchNext(data) {
   return null;
 }
 
-export function trimWatchNextObject(data, config) {
+export function trimWatchNextObject(data, config, options = null) {
   let uiTrimmed = stripTopLevelAds(data) + stripCinematicEffects(data, config);
 
   const wnContainer = getWatchNextContainer(data);
@@ -113,7 +113,8 @@ export function trimWatchNextObject(data, config) {
   const secObj = wnContainer?.secondaryResults?.secondaryResults;
   if (secObj && Array.isArray(secObj.results)) {
     const results = secObj.results;
-    const maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
+    let maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
+    if (options?.coldInitial) maxItems = Math.min(maxItems, 8);
     let hasNestedSections = false;
     for (let i = 0; i < results.length; i++) {
       if (Array.isArray(results[i]?.itemSectionRenderer?.contents)) {
@@ -183,7 +184,7 @@ export function trimInitialDataObject(data, config) {
   if (!config?.enabled || !isObj(data)) return { trimmedItems: 0 };
   if (config.trimWatchPayload === false) return { trimmedItems: stripCinematicEffects(data, config) };
   return {
-    trimmedItems: (getWatchNextContainer(data) ? trimWatchNextObject(data, config) : stripAdsFromFeedData(data, config)).trimmedItems,
+    trimmedItems: (getWatchNextContainer(data) ? trimWatchNextObject(data, config, { coldInitial: true }) : stripAdsFromFeedData(data, config)).trimmedItems,
   };
 }
 

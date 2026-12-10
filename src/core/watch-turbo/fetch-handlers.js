@@ -1,5 +1,5 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { callFetch, extractCurrentVideoId, getApiEndpoint, isFn, isObj, isStr, makeAbortError, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { callFetch, extractCurrentVideoId, getApiEndpoint, getYtcfgValue, isFn, isObj, isStr, makeAbortError, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { wt2ReadJsonStr } from './constants.js';
 import {
   canInspectOpaqueBody,
@@ -21,8 +21,10 @@ import {
   tapResponseClone,
   wakeStreamPull,
   wtBindAbortSignal,
+  wtBuildWatchContext,
   wtClaimPrefetchedNext,
   wtTrimPayloadAndCount,
+  wtZeroBasedPlaylistIndex,
 } from './body-utils.js';
 import {
   canUseSplitWatch,
@@ -70,6 +72,68 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     return null;
   }
 
+  const enqueueNextChunk =
+    typeof win.queueMicrotask === 'function'
+      ? (fn) => win.queueMicrotask(fn)
+      : typeof globalThis.queueMicrotask === 'function'
+        ? (fn) => globalThis.queueMicrotask(fn)
+        : (fn) => Promise.resolve().then(fn);
+
+  function buildFreshNavSplitBody(baseCtx, target, hintStartTimeSecs, poToken) {
+    const context = wtBuildWatchContext(baseCtx, target.videoId);
+    const ytData = win.ytcfg?.data_;
+    const sts = (ytData && typeof ytData === 'object' && ytData.STS !== undefined)
+      ? ytData.STS
+      : getYtcfgValue(win, 'STS');
+    const contentPlaybackContext = {
+      html5Preference: 'HTML5_PREF_WANTS',
+      referer: win.location?.href || 'https://www.youtube.com/',
+    };
+    if (sts !== undefined && sts !== null) contentPlaybackContext.signatureTimestamp = sts;
+    if (config.disableAmbientMode) {
+      contentPlaybackContext.watchAmbientModeContext = { watchAmbientModeEnabled: false };
+    }
+    const playerRequest = {
+      videoId: target.videoId,
+      playbackContext: {
+        contentPlaybackContext,
+        devicePlaybackCapabilities: { supportsVp9Encoding: true, supportXhr: true },
+      },
+      racyCheckOk: false,
+      contentCheckOk: false,
+    };
+    const viewerLangs = rt.captionLangs?.();
+    if (viewerLangs) {
+      playerRequest.captionParams = { viewerSelectedCaptionLangs: viewerLangs };
+    }
+    const watchNextRequest = {
+      videoId: target.videoId,
+      autonavState: 'STATE_NONE',
+      racyCheckOk: false,
+      contentCheckOk: false,
+    };
+    if (target.playlistId) {
+      playerRequest.playlistId = target.playlistId;
+      watchNextRequest.playlistId = target.playlistId;
+    }
+    const zeroIdx = wtZeroBasedPlaylistIndex(target);
+    if (zeroIdx !== null) {
+      playerRequest.playlistIndex = zeroIdx + 1;
+      watchNextRequest.playlistIndex = zeroIdx;
+    }
+    const startT = target.startTimeSecs || hintStartTimeSecs || null;
+    if (startT) {
+      playerRequest.startTimeSecs = startT;
+    }
+    if (isStr(target.params) && target.params) {
+      playerRequest.params = target.params;
+    }
+    if (poToken) {
+      playerRequest.serviceIntegrityDimensions = poToken;
+    }
+    return { context, playerRequest, watchNextRequest };
+  }
+
   function serveGetWatchRecord(rec, targetVideoId = null) {
     if (rec.shieldPatched && targetVideoId) {
       ctx.onShieldPrefetchClaimed?.(targetVideoId);
@@ -82,14 +146,14 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
           controller.enqueue(pPrefix);
           controller.enqueue(pBytes);
           controller.enqueue(pSuffix);
-          (ctx.natives?.setTimeout || setTimeout)(() => {
+          enqueueNextChunk(() => {
             try {
               controller.enqueue(nPrefix);
               controller.enqueue(nBytes);
               controller.enqueue(nSuffix);
               controller.close();
             } catch {}
-          }, 0);
+          });
         },
       });
       return new win.Response(stream, {
@@ -102,12 +166,12 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       const stream = new win.ReadableStream({
         start(controller) {
           controller.enqueue(rec.chunk1Bytes);
-          (ctx.natives?.setTimeout || setTimeout)(() => {
+          enqueueNextChunk(() => {
             try {
               controller.enqueue(rec.chunk2Bytes);
               controller.close();
             } catch {}
-          }, 0);
+          });
         },
       });
       return new win.Response(stream, {
@@ -526,6 +590,30 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         ) {
           rt.navW = null;
           return tapResponseClone(ctx, scannerApi, baseFetch.apply(thisArg, args), reqSignal, true);
+        }
+        // Fast-path confirmed freshNav split-watch without waiting for opaque Request clone+gunzip+parse
+        const baseCtx = rt.ctx();
+        const freshPoToken = rt.getPoToken?.() || null;
+        if (
+          baseCtx &&
+          (useSplit || rt.hasSpecNext?.(freshNav.target)) &&
+          (!rt.needsPoTokenCapture?.() || Boolean(freshPoToken)) &&
+          !hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) &&
+          !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)
+        ) {
+          if (rt.needsPoTokenCapture?.()) {
+            readRequestBodyJson(win, rt.dec, input, init)
+              .then((parsed) => {
+                if (parsed) extractTargetFromGetWatchBody(parsed);
+              })
+              .catch(() => {});
+          }
+          const fastTarget = freshNav.target;
+          rt.navW = null;
+          return lookupGetWatchCacheOrInFlight(fastTarget, reqSignal, baseFetch, thisArg, args, {
+            hintStartTimeSecs,
+            parsedBody: buildFreshNavSplitBody(baseCtx, fastTarget, hintStartTimeSecs, freshPoToken),
+          });
         }
       }
       const fallbackNav = rt.navW;

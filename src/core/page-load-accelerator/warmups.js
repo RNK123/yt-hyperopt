@@ -20,7 +20,7 @@ function isSafePlayerAssetUrl(rawUrl, expectedExt) {
   return plaStripQuery(rawUrl).endsWith(expectedExt);
 }
 
-export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null, preloadWatch = null) {
+export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null, preloadWatch = null, preloadWatchPoster = null) {
   const { win, doc, config, stats } = ctx;
 
   // Safe Player Bundle Warmup (base.js + www-player.css)
@@ -65,9 +65,6 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   function onPlayerAssetsDiscovered(jsUrl, cssUrl) {
     if (isStr(jsUrl) && jsUrl) discoveredJsUrl = jsUrl;
     if (isStr(cssUrl) && cssUrl) discoveredCssUrl = cssUrl;
-    if (canWarm() && isMediaPath(win.location?.pathname || '')) {
-      preloadPair(discoveredJsUrl, discoveredCssUrl);
-    }
   }
 
   function warmPlayerAssetsForIntent() {
@@ -161,12 +158,6 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   function schedulePlayerWarmup() {
     if (playerWarmupScheduled) return;
     playerWarmupScheduled = true;
-    if (isMediaPath(win.location?.pathname || '')) {
-      runWhenDomReady(ctx, () => {
-        const { jsUrl } = resolvePlayerAssetUrls();
-        if (jsUrl) preloadPlayerAsset(jsUrl, '.js', 'script', true);
-      });
-    }
   }
 
   const warmedPlayerResps = new WeakSet();
@@ -177,7 +168,11 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (!isObj(playerResp) || warmedPlayerResps.has(playerResp)) return;
     warmedPlayerResps.add(playerResp);
     if (playerResp === win.ytInitialPlayerResponse) lastWarmedInitialPr = playerResp;
-    if (!fromSpa && !isMediaPath(win.location?.pathname || '')) return;
+    const p = win.location?.pathname || '';
+    if (!fromSpa && !isMediaPath(p)) return;
+    if (!fromSpa && p === '/watch') {
+      preloadWatchPoster?.(playerResp);
+    }
     const sd = playerResp.streamingData;
     if (!isObj(sd)) return;
     const rawUrls = [];
@@ -231,6 +226,82 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
 
   // One-Shot window.ytInitialData SSR Trimmer (shares ctx.trimmedFeedObjs to prevent double-trimming SPA feeds)
   const trimmedInitialData = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
+  let pendingCommentsHintCleanup = null;
+
+  function deferWatchCommentsHint(val) {
+    if (!isFn(ctx.onWatchCommentsHint)) return;
+    const isColdLoading = !doc?.readyState || doc.readyState !== 'complete';
+    if (!isColdLoading) {
+      ctx.onWatchCommentsHint(val);
+      return;
+    }
+    if (pendingCommentsHintCleanup) {
+      pendingCommentsHintCleanup();
+      pendingCommentsHintCleanup = null;
+    }
+    let fired = false;
+    let idleId = null;
+    let fallbackTimer = null;
+    const natives = ctx.natives || {};
+    const cleanup = () => {
+      if (idleId != null && isFn(natives.cancelIdleCallback)) {
+        try { natives.cancelIdleCallback(idleId); } catch {}
+        idleId = null;
+      }
+      if (fallbackTimer != null && isFn(natives.clearTimeout)) {
+        try { natives.clearTimeout(fallbackTimer); } catch {}
+        fallbackTimer = null;
+      }
+      try { doc?.removeEventListener?.('playing', onVideoReady, true); } catch {}
+      try { doc?.removeEventListener?.('canplay', onVideoReady, true); } catch {}
+      try { win?.removeEventListener?.('load', onWinLoad); } catch {}
+      try { win?.removeEventListener?.('yt-navigate-start', onNavStart); } catch {}
+      if (pendingCommentsHintCleanup === cleanup) pendingCommentsHintCleanup = null;
+    };
+    const run = () => {
+      if (fired) return;
+      fired = true;
+      cleanup();
+      const curPath = win.location?.pathname || '';
+      if (config.enabled && (curPath === '/watch' || curPath.startsWith('/live/'))) {
+        ctx.onWatchCommentsHint?.(val);
+      }
+    };
+    const scheduleIdle = () => {
+      if (fired || idleId != null || fallbackTimer != null) return;
+      if (isFn(natives.requestIdleCallback)) {
+        try {
+          idleId = natives.requestIdleCallback(run, { timeout: 1500 });
+          return;
+        } catch {}
+      }
+      if (isFn(natives.setTimeout)) {
+        fallbackTimer = natives.setTimeout(run, 200);
+      } else {
+        run();
+      }
+    };
+    const onVideoReady = (ev) => {
+      if (ev?.target?.tagName === 'VIDEO') scheduleIdle();
+    };
+    const onWinLoad = () => scheduleIdle();
+    const onNavStart = () => {
+      fired = true;
+      cleanup();
+    };
+    pendingCommentsHintCleanup = cleanup;
+    try {
+      const video = doc?.querySelector?.('video');
+      if (video && !video.paused && video.readyState >= 3) {
+        scheduleIdle();
+        return;
+      }
+    } catch {}
+    doc?.addEventListener?.('playing', onVideoReady, { capture: true, passive: true });
+    doc?.addEventListener?.('canplay', onVideoReady, { capture: true, passive: true });
+    win?.addEventListener?.('load', onWinLoad, { once: true, passive: true });
+    win?.addEventListener?.('yt-navigate-start', onNavStart, { once: true, passive: true });
+  }
 
   function processInitialData(val) {
     if (!config.enabled || !isObj(val) || trimmedInitialData.has(val)) return;
@@ -241,7 +312,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (!isMediaPath(p)) {
       preloadThumbs?.(val);
     } else if (p === '/watch' || p.startsWith('/live/')) {
-      ctx.onWatchCommentsHint?.(val);
+      deferWatchCommentsHint(val);
     }
   }
 

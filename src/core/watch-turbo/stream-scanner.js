@@ -160,6 +160,29 @@ export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
 
 export function createStreamScanner(ctx, rt) {
   const { win, config } = ctx;
+  const recentGvOrigins = [];
+  let lastKnownGvWarmAt = 0;
+
+  function rememberGvOrigin(origin) {
+    if (!origin || !isStr(origin)) return;
+    const idx = recentGvOrigins.indexOf(origin);
+    if (idx === 0) return;
+    if (idx > 0) recentGvOrigins.splice(idx, 1);
+    recentGvOrigins.unshift(origin);
+    if (recentGvOrigins.length > 2) recentGvOrigins.length = 2;
+  }
+
+  function warmKnownGooglevideoOrigins() {
+    if (!config.enabled || !config.cdnPreconnect || !ctx.onPreconnectOrigin) return false;
+    if (recentGvOrigins.length === 0) return false;
+    const now = Date.now();
+    if (now - lastKnownGvWarmAt < 10_000) return false;
+    lastKnownGvWarmAt = now;
+    for (let i = 0; i < recentGvOrigins.length; i++) {
+      ctx.onPreconnectOrigin(recentGvOrigins[i]);
+    }
+    return true;
+  }
 
   function isCurrentLocationLinkedComment() {
     const href = win.location?.href;
@@ -190,9 +213,12 @@ export function createStreamScanner(ctx, rt) {
   }
 
   function emitGooglevideoOrigins(origins) {
-    if (!origins || !ctx.onPreconnectOrigin) return;
+    if (!origins) return;
     for (let i = 0; i < origins.length; i++) {
-      if (origins[i]) ctx.onPreconnectOrigin(origins[i]);
+      const origin = origins[i];
+      if (!origin) continue;
+      rememberGvOrigin(origin);
+      if (ctx.onPreconnectOrigin) ctx.onPreconnectOrigin(origin);
     }
   }
 
@@ -280,6 +306,7 @@ export function createStreamScanner(ctx, rt) {
     if (cloned?.body && isFn(cloned.body.getReader)) {
       const reader = cloned.body.getReader();
       const scanner = createGetWatchScanner((origin) => {
+        rememberGvOrigin(origin);
         if (config.enabled && rt.wGen === startWatchGen) ctx.onPreconnectOrigin?.(origin);
       }, 131_072);
       const shouldStop = () => !config.enabled || rt.wGen !== startWatchGen || scanner.isDone();
@@ -327,6 +354,7 @@ export function createStreamScanner(ctx, rt) {
   return {
     isLcFor: isLinkedCommentForTarget,
     emitGv: emitGooglevideoOrigins,
+    warmKnownGv: warmKnownGooglevideoOrigins,
     makeScanner: createGetWatchScanner,
     tapClone: tapGetWatchClone,
   };

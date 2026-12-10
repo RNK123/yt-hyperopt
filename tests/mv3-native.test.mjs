@@ -109,6 +109,13 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
   assert.ok(coreEntry);
   assert.equal(coreEntry.world, 'MAIN');
   assert.equal(coreEntry.all_frames, false);
+  assert.equal(coreEntry.run_at, 'document_start');
+
+  const coreDeferredEntry = MANIFEST.content_scripts.find((cs) => Array.isArray(cs.js) && cs.js.includes('core-deferred.js'));
+  assert.ok(coreDeferredEntry, 'Missing core-deferred.js content_scripts entry');
+  assert.equal(coreDeferredEntry.world, 'MAIN');
+  assert.equal(coreDeferredEntry.all_frames, false);
+  assert.equal(coreDeferredEntry.run_at, 'document_idle');
 
   const chatEntry = MANIFEST.content_scripts.find((cs) => Array.isArray(cs.js) && cs.js.includes('live-chat.js'));
   assert.ok(chatEntry);

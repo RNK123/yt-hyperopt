@@ -301,12 +301,31 @@ export function createColdLoadPreloader(ctx) {
     return count;
   }
 
+  function preloadWatchPoster(playerResp) {
+    if (!canPreload() || !isObj(playerResp)) return false;
+    try {
+      const video = doc?.querySelector?.('video');
+      if (video && !video.paused && (video.readyState >= 2 || (Number(video.currentTime) || 0) > 0)) {
+        return false;
+      }
+    } catch {}
+    const thumbs = playerResp.videoDetails?.thumbnail?.thumbnails;
+    if (!Array.isArray(thumbs) || thumbs.length === 0) return false;
+    const dpr = Math.max(1, Number(win.devicePixelRatio) || 1);
+    const viewportW = Number(win.innerWidth) || 0;
+    const wantW = Math.min(1280, Math.round((viewportW > 0 ? Math.min(960, viewportW) : 640) * dpr));
+    const url = plaPickBestUrl(thumbs, wantW, plaIsYtimg);
+    if (!url) return false;
+    return injectPreloadLink(url, false, true);
+  }
+
   return {
     initHead: initHeadPreloads,
     stop: stopHeadPreloads,
     preloadThumbs: preloadHeroThumbnails,
     preloadSpaThumbs: preloadSpaFeedThumbnails,
     preloadWatch: preloadWatchHeroImages,
+    preloadWatchPoster,
     clearSpaPreloads,
   };
 }

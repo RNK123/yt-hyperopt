@@ -1,4 +1,4 @@
-import { clearTimer, extractCurrentVideoId, getRequestUrl, getYtcfgValue, isFn, isObj, isStr, onSharedEvent, runWhenDomReady } from './dom-helpers.js';
+import { clearTimer, extractCurrentVideoId, getRequestUrl, getYtcfgValue, isFn, isObj, isStr, onSharedEvent, runWhenDomReady, scheduleIdle } from './dom-helpers.js';
 import { extractCommentsTokenFromWatchNext } from './payload-trimmer.js';
 import {
   LOCAL_ONLY_BROWSE_IDS,
@@ -36,7 +36,7 @@ export function installWatchTurbo(ctx) {
   const { win, doc, config, natives } = ctx;
 
   // 1. Warp Hydration Boost (Watch QUZ comments scheduler promotion + watch updatePageData unblock)
-  const boost = createIdleSchedulerBoost(ctx);
+  const boost = ctx.idleBoost || createIdleSchedulerBoost(ctx);
   ctx.runWithWatchPageDataUpdate = boost.runWithWatchPageDataUpdate;
 
   // 2. Shared Runtime State (caches, auth/context capture, active SPA navigation targets)
@@ -421,6 +421,7 @@ export function installWatchTurbo(ctx) {
   onSharedEvent(win, 'load', boost.wrapYt, { passive: true });
 
   const scannerApi = createStreamScanner(ctx, rt);
+  rt.warmKnownGv = scannerApi.warmKnownGv;
   const hist = createHistoryCache(ctx, rt);
   const pf = createWatchTurboPrefetcher(ctx, rt, scannerApi);
   shorts = createShortsTurbo(ctx, rt, scannerApi, boost);
@@ -611,7 +612,25 @@ export function installWatchTurbo(ctx) {
 
   // 5. Confirmed-intent navigation listeners (pointerdown, touchstart, focusin, Enter, submit, seek/fullscreen)
   attachWatchTurboInteractions(ctx, rt, pf, boost);
-  runWhenDomReady(ctx, () => auth.refreshSapisidAuth());
+  if (wtIsWatchOrLivePath(win)) {
+    let coldAuthWarmed = false;
+    const warmColdAuth = () => {
+      if (coldAuthWarmed) return;
+      coldAuthWarmed = true;
+      auth.refreshSapisidAuth();
+    };
+    const scheduleColdAuthIdle = () => {
+      if (coldAuthWarmed) return;
+      scheduleIdle(natives, warmColdAuth, 2000, 0, win);
+    };
+    if (!doc || !doc.readyState || doc.readyState === 'complete' || !isFn(win.addEventListener)) {
+      scheduleColdAuthIdle();
+    } else {
+      win.addEventListener('load', scheduleColdAuthIdle, { once: true, passive: true });
+    }
+  } else {
+    runWhenDomReady(ctx, () => auth.refreshSapisidAuth());
+  }
 
   function updateConfig() {
     if (!config.enabled || !config.warpWatchPrefetch) clearWatchCaches();

@@ -7,20 +7,21 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
 - Lint: `node scripts/lint.mjs` (syntax, JSON, relative imports, MV3-unsafe/bug patterns)
 - Full test suite: `bg-build node --test tests/*.test.mjs`
 - E2E Chromium log/SW/telemetry check: `bg-build node tests/e2e/chromium-logs.mjs`
+- E2E multi-scenario site perf bench: `bench-run node tests/e2e/site-perf-bench.mjs`
 - Live browser telemetry (Firefox/Brave/Helium): `node scripts/read-telemetry.mjs [--browser=all|firefox|brave|helium] [--json]`
 - Build + lint + test: `bg-build bash -c 'node scripts/lint.mjs && node scripts/build.mjs && node --test tests/*.test.mjs'`
 - Targeted test: `node --test tests/<name>.test.mjs`
 
 ## Architecture & Module Layout
-- `src/core/` (bundled into `dist/*/core.js` via `CORE_FILES` topological IIFE in `scripts/build.mjs`; no `export { }` blocks or circular imports):
-  - `dom-helpers.js` + `dom-helpers/` (`primitives`, `events`).
+- `src/core/` (bundled into two-phase `dist/*/{core,core-deferred}.js` via `CORE_BOOT_FILES` / `CORE_DEFERRED_FILES` in `scripts/build.mjs`; no `export { }` blocks or circular imports):
+  - `dom-helpers.js` + `dom-helpers/` (`primitives`, `events`, `deferred-utils`).
   - `ytcfg-patcher.js` + `ytcfg-patcher/` (`flags`).
   - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `auth-context`, `idle-scheduler`, `stream-scanner`, `history-cache`, `split-watch`, `shorts-turbo`, `predictive-browse`, `prefetch`, `predictive-next`, `optimistic-ui`, `browse-search-handler`, `fetch-handlers`, `interactions`).
   - `player-shield.js` + `player-shield/` (`payload`, `iframe-guard`, `dom-recovery`, `request-hooks`).
-  - `page-load-accelerator.js` + `page-load-accelerator/` (`cold-preload`, `warmups`, `font-defer`).
+  - `page-load-accelerator.js` + `page-load-accelerator/` (`cold-preload`, `warmups`, `font-defer`, `menu-height`).
   - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`).
   - `polymer-optimizer.js` + `polymer-optimizer/` (`watch-ui`).
-  - Standalone modules: `sponsorblock.js`, `flashbang-defender.js`, `memory-reclaimer.js`, `telemetry-silencer.js`, `telemetry-collector.js`, `bootstrap.js`, `timer-scheduler.js`, `media-optimizer.js`, `config.js`, `spa-heap-guard.js`, `net-pipeline.js`, `dom-write-dedup.js`, `stats.js`.
+  - Standalone modules: `sponsorblock.js`, `flashbang-defender.js`, `memory-reclaimer.js`, `telemetry-silencer.js`, `telemetry-collector.js`, `bootstrap.js`, `bootstrap-deferred.js`, `timer-scheduler.js`, `media-optimizer.js`, `config.js`, `spa-heap-guard.js`, `net-pipeline.js`, `dom-write-dedup.js`, `stats.js`.
 - `src/popup/`: `files.mjs` manifest + JS (`schema`, `controls`, `render`, `lifecycle`) + `styles/` (`base.css`, `controls.css`, `advanced.css`) — bundled into `dist/*/popup.{js,css}`.
 - `scripts/`: `build.mjs` + `build/` (`js-tokenizer`, `js-minifier`, `css-minifier`), `lint.mjs`, `read-telemetry.mjs`.
 - `extension/`: `manifest.json`, `background.js`, `bridge.js`, `live-chat.js`, `telemetry-store.js`, `dnr-telemetry.json`, `content.css`, `popup.html`, `icons/`.

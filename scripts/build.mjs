@@ -16,7 +16,7 @@ const EXT_SRC = path.join(ROOT, 'extension');
 const FIREFOX_DIST = path.join(DIST, 'firefox-extension');
 const CHROMIUM_DIST = path.join(DIST, 'chromium-extension');
 
-const CORE_FILES = [
+export const CORE_BOOT_FILES = [
   'src/core/config.js',
   'src/core/stats.js',
   'src/core/dom-helpers/primitives.js',
@@ -29,17 +29,30 @@ const CORE_FILES = [
   'src/core/telemetry-silencer.js',
   'src/core/player-shield/payload.js',
   'src/core/player-shield/iframe-guard.js',
-  'src/core/player-shield/dom-recovery.js',
   'src/core/player-shield/request-hooks.js',
   'src/core/player-shield.js',
   'src/core/payload-trimmer/feed-ads.js',
   'src/core/payload-trimmer.js',
+  'src/core/page-load-accelerator/cold-preload.js',
+  'src/core/page-load-accelerator/warmups.js',
+  'src/core/page-load-accelerator/font-defer.js',
+  'src/core/page-load-accelerator.js',
+  'src/core/net-pipeline.js',
+  'src/core/timer-scheduler.js',
+  'src/core/dom-write-dedup.js',
+  'src/core/watch-turbo/idle-scheduler.js',
+  'src/core/bootstrap.js',
+];
+
+export const CORE_DEFERRED_FILES = [
+  'src/core/dom-helpers/deferred-utils.js',
+  'src/core/player-shield/dom-recovery.js',
   'src/core/payload-trimmer/menus.js',
+  'src/core/page-load-accelerator/menu-height.js',
   'src/core/watch-turbo/constants.js',
   'src/core/watch-turbo/extractors.js',
   'src/core/watch-turbo/body-utils.js',
   'src/core/watch-turbo/auth-context.js',
-  'src/core/watch-turbo/idle-scheduler.js',
   'src/core/watch-turbo/stream-scanner.js',
   'src/core/watch-turbo/history-cache.js',
   'src/core/watch-turbo/split-watch.js',
@@ -52,21 +65,19 @@ const CORE_FILES = [
   'src/core/watch-turbo/fetch-handlers.js',
   'src/core/watch-turbo/interactions.js',
   'src/core/watch-turbo.js',
-  'src/core/page-load-accelerator/cold-preload.js',
-  'src/core/page-load-accelerator/warmups.js',
-  'src/core/page-load-accelerator/font-defer.js',
-  'src/core/page-load-accelerator.js',
-  'src/core/net-pipeline.js',
-  'src/core/timer-scheduler.js',
-  'src/core/dom-write-dedup.js',
   'src/core/media-optimizer.js',
   'src/core/memory-reclaimer.js',
   'src/core/sponsorblock.js',
   'src/core/flashbang-defender.js',
   'src/core/spa-heap-guard.js',
   'src/core/telemetry-collector.js',
-  'src/core/bootstrap.js',
+  'src/core/bootstrap-deferred.js',
 ];
+
+const ALLOWED_BOOT_TO_DEFERRED = new Set([
+  'src/core/player-shield/dom-recovery.js',
+  'src/core/page-load-accelerator/menu-height.js',
+]);
 
 export function stripModuleSyntax(source) {
   const comments = [];
@@ -91,13 +102,65 @@ function stripBuildBlocks(source) {
   return source.replace(/\/\*\s*@ytho-strip-start\s*\*\/[\s\S]*?\/\*\s*@ytho-strip-end\s*\*\//g, '');
 }
 
-function buildIife(files, footer) {
+function parseNamedImports(rel) {
+  const abs = path.join(ROOT, rel);
+  const raw = stripBuildBlocks(fs.readFileSync(abs, 'utf8')).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+  const out = [];
+  for (const m of raw.matchAll(/^\s*import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/gm)) {
+    const spec = m[2];
+    if (!spec.startsWith('.')) continue;
+    const target = path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec));
+    const syms = m[1]
+      .split(',')
+      .map((s) => s.trim().split(/\s+as\s+/)[0].trim())
+      .filter(Boolean);
+    out.push({ target, syms });
+  }
+  return out;
+}
+
+export function computeBootDeferredBridge(bootFiles = CORE_BOOT_FILES, deferredFiles = CORE_DEFERRED_FILES) {
+  const bootSet = new Set(bootFiles);
+  const deferredSet = new Set(deferredFiles);
+
+  for (const rel of bootFiles) {
+    for (const { target, syms } of parseNamedImports(rel)) {
+      if (deferredSet.has(target) && !ALLOWED_BOOT_TO_DEFERRED.has(target)) {
+        throw new Error(`Boot module ${rel} imports [${syms.join(', ')}] from deferred module ${target}`);
+      }
+    }
+  }
+
+  const deferredDeclared = new Set();
+  for (const rel of deferredFiles) {
+    const abs = path.join(ROOT, rel);
+    const raw = stripBuildBlocks(fs.readFileSync(abs, 'utf8')).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+    for (const m of raw.matchAll(/^\s*export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([$\w]+)/gm)) {
+      deferredDeclared.add(m[1]);
+    }
+  }
+
+  const shared = new Set();
+  for (const rel of deferredFiles) {
+    for (const { target, syms } of parseNamedImports(rel)) {
+      if (bootSet.has(target)) {
+        for (const sym of syms) {
+          if (!deferredDeclared.has(sym)) shared.add(sym);
+        }
+      }
+    }
+  }
+  return [...shared].sort();
+}
+
+function buildIife(files, footer, header = '') {
   const chunks = files.map((rel) => {
     const abs = path.join(ROOT, rel);
     const raw = stripBuildBlocks(fs.readFileSync(abs, 'utf8'));
     return `// --- ${rel} ---\n${stripModuleSyntax(raw).trim()}`;
   });
-  return `(() => {\n  'use strict';\n\n${chunks.join('\n\n')}\n\n${footer}\n})();\n`;
+  const headBlock = header ? `${header}\n\n` : '';
+  return `(() => {\n  'use strict';\n\n${headBlock}${chunks.join('\n\n')}\n\n${footer}\n})();\n`;
 }
 
 function shouldSkipAsset(srcPath) {
@@ -260,8 +323,17 @@ function runBuild() {
   }
   fs.mkdirSync(DIST, { recursive: true });
 
+  const sharedBootSymbols = computeBootDeferredBridge(CORE_BOOT_FILES, CORE_DEFERRED_FILES);
+  const bootFooter = `  bootHyperOpt(globalThis, { exports: { ${sharedBootSymbols.join(', ')} } });`;
+  const deferredHeader = [
+    "  const __ythoBoot = globalThis[Symbol.for('ytho.boot.v1')];",
+    '  if (!__ythoBoot || !__ythoBoot.exports) return;',
+    `  const { ${sharedBootSymbols.join(', ')} } = __ythoBoot.exports;`,
+  ].join('\n');
+
   const filesMap = {
-    'core.js': minifyJs(buildIife(CORE_FILES, '  bootHyperOpt(globalThis);')),
+    'core.js': minifyJs(buildIife(CORE_BOOT_FILES, bootFooter)),
+    'core-deferred.js': minifyJs(buildIife(CORE_DEFERRED_FILES, '  bootHyperOptDeferred(globalThis);', deferredHeader)),
     'config-shared.js': minifyJs(
       buildIife(
         ['src/core/config.js'],
@@ -285,7 +357,7 @@ function runBuild() {
   ];
   for (const [dir, manifest] of targets) writeExtensionTarget(dir, manifest, filesMap);
 
-  for (const name of ['core.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
+  for (const name of ['core.js', 'core-deferred.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
     new vm.Script(filesMap[name], { filename: name });
   }
 
@@ -297,7 +369,9 @@ function runBuild() {
 
   const outputs = [
     path.join(FIREFOX_DIST, 'core.js'),
+    path.join(FIREFOX_DIST, 'core-deferred.js'),
     path.join(CHROMIUM_DIST, 'core.js'),
+    path.join(CHROMIUM_DIST, 'core-deferred.js'),
     path.join(FIREFOX_DIST, 'config-shared.js'),
     path.join(FIREFOX_DIST, 'content.css'),
     xpiPath,

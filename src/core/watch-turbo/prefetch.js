@@ -179,6 +179,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     }
     return langs;
   }
+  rt.captionLangs = readViewerCaptionLangs;
 
   function trimGetWatchBytes(bytes, isJson) {
     if (config.trimWatchPayload && !ctx.hasJsonParseHook && isJson && bytes.byteLength > 0 && bytes.byteLength <= MAX_GET_WATCH_SCAN_BYTES) {

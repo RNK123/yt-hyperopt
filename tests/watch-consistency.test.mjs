@@ -295,14 +295,17 @@ test('hyperShieldStringify + freshNav shortcut continuously capture poToken and 
     { method: 'POST', body: JSON.stringify({ videoId: 'OLD_SHORT_ID', context: env.ytcfgStore.INNERTUBE_CONTEXT }) }
   );
 
-  // Zero-cost synchronous poToken capture through JSON.stringify
-  env.win.JSON.stringify({
-    context: env.ytcfgStore.INNERTUBE_CONTEXT,
-    playerRequest: {
-      videoId: 'anyVid11111',
-      playbackContext: { contentPlaybackContext: {} },
-      serviceIntegrityDimensions: { poToken: 'SYNC_PO_TOKEN_V1' },
-    },
+  // Synchronous poToken capture through outbound /player fetch boundary (without global JSON.stringify wrapper)
+  await env.win.fetch('https://www.youtube.com/youtubei/v1/player?key=CAPTURED_KEY&prettyPrint=false', {
+    method: 'POST',
+    body: JSON.stringify({
+      context: env.ytcfgStore.INNERTUBE_CONTEXT,
+      playerRequest: {
+        videoId: 'anyVid11111',
+        playbackContext: { contentPlaybackContext: {} },
+        serviceIntegrityDimensions: { poToken: 'SYNC_PO_TOKEN_V1' },
+      },
+    }),
   });
 
   sent.length = 0;

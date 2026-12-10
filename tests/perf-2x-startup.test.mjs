@@ -152,14 +152,21 @@ test('perf-2x-startup: page-load-accelerator preloads player assets once and ski
   });
   const before = createCount;
   pla.onPlayerAssetsDiscovered('/s/player/abcdef12/base.js', '/s/player/abcdef12/www-player.css');
-  const afterFirst = createCount;
-  assert.equal(afterFirst - before, 2);
+  assert.equal(createCount, before, 'cold /watch onPlayerAssetsDiscovered must not inject redundant preloads during ytcfg.set');
   pla.warmPlayerAssetsForIntent();
-  assert.equal(createCount, afterFirst, 'second intent warmup should skip already-preloaded assets');
+  const afterIntent = createCount;
+  assert.equal(afterIntent - before, 2);
+  pla.warmPlayerAssetsForIntent();
+  assert.equal(createCount, afterIntent, 'second intent warmup should skip already-preloaded assets');
 });
 
 test('perf-2x-startup: dist bundles exist and parse cleanly in node:vm', () => {
-  for (const rel of ['dist/chromium-extension/core.js', 'dist/firefox-extension/core.js']) {
+  for (const rel of [
+    'dist/chromium-extension/core.js',
+    'dist/chromium-extension/core-deferred.js',
+    'dist/firefox-extension/core.js',
+    'dist/firefox-extension/core-deferred.js',
+  ]) {
     const abs = path.join(ROOT, rel);
     assert.ok(fs.existsSync(abs), `${rel} should exist`);
     const src = fs.readFileSync(abs, 'utf8');

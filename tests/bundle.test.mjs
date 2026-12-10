@@ -52,15 +52,23 @@ function makeSandbox() {
 test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifests, and package cleanly', () => {
   const ffCore = fs.readFileSync(path.join(ROOT, 'dist/firefox-extension/core.js'), 'utf8');
   const crCore = fs.readFileSync(path.join(ROOT, 'dist/chromium-extension/core.js'), 'utf8');
+  const ffDeferred = fs.readFileSync(path.join(ROOT, 'dist/firefox-extension/core-deferred.js'), 'utf8');
+  const crDeferred = fs.readFileSync(path.join(ROOT, 'dist/chromium-extension/core-deferred.js'), 'utf8');
   const ffManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/firefox-extension/manifest.json'), 'utf8'));
   const crManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/chromium-extension/manifest.json'), 'utf8'));
 
   assert.equal(fs.existsSync(path.join(ROOT, 'dist/yt-hyperopt.user.js')), false, 'userscript must not be generated');
   assert.equal(ffCore, crCore, 'Firefox and Chromium core.js must match');
+  assert.equal(ffDeferred, crDeferred, 'Firefox and Chromium core-deferred.js must match');
   assert.equal(ffManifest.manifest_version, 3);
   assert.equal(ffManifest.version, '9.9.1');
   assert.equal(ffManifest.content_scripts[0].world, 'MAIN');
   assert.equal(ffManifest.content_scripts[0].all_frames, false);
+  assert.equal(ffManifest.content_scripts[0].run_at, 'document_start');
+  assert.deepEqual(ffManifest.content_scripts[1].js, ['core-deferred.js']);
+  assert.equal(ffManifest.content_scripts[1].world, 'MAIN');
+  assert.equal(ffManifest.content_scripts[1].all_frames, false);
+  assert.equal(ffManifest.content_scripts[1].run_at, 'document_idle');
   assert.deepEqual(ffManifest.background, { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] });
 
   assert.equal(crManifest.manifest_version, 3);
@@ -70,6 +78,11 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.deepEqual(crManifest.background, { service_worker: 'background.js' });
   assert.equal(crManifest.content_scripts[0].world, 'MAIN');
   assert.equal(crManifest.content_scripts[0].all_frames, false);
+  assert.equal(crManifest.content_scripts[0].run_at, 'document_start');
+  assert.deepEqual(crManifest.content_scripts[1].js, ['core-deferred.js']);
+  assert.equal(crManifest.content_scripts[1].world, 'MAIN');
+  assert.equal(crManifest.content_scripts[1].all_frames, false);
+  assert.equal(crManifest.content_scripts[1].run_at, 'document_idle');
 
   const watchTurboDir = path.join(ROOT, 'src/core/watch-turbo');
   const watchTurboFiles = [
@@ -85,10 +98,14 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   const s1 = vm.createContext(makeSandbox());
   vm.runInContext(ffCore, s1);
   assert.equal(typeof s1.__YT_HYPEROPT__.getStats, 'function');
+  vm.runInContext(ffDeferred, s1);
+  assert.equal(s1[Symbol.for('ytho.boot.v1')].deferredBooted, true);
 
   const s2 = vm.createContext(makeSandbox());
   vm.runInContext(crCore, s2);
   assert.equal(typeof s2.__YT_HYPEROPT__.getStats, 'function');
+  vm.runInContext(crDeferred, s2);
+  assert.equal(s2[Symbol.for('ytho.boot.v1')].deferredBooted, true);
 
   // Verify UPDATE_CONFIG bridge returns fresh stats (not stale)
   const s3Sandbox = makeSandbox();
@@ -151,6 +168,7 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   for (const required of [
     'manifest.json',
     'core.js',
+    'core-deferred.js',
     'bridge.js',
     'background.js',
     'config-shared.js',
@@ -202,7 +220,7 @@ test('extension preflight: manifest schema, PNG icons, and static security', () 
 
   const forbidden = /\b(?:innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\s*\(|new\s+Function)\b/;
   for (const dir of ['dist/firefox-extension', 'dist/chromium-extension']) {
-    for (const name of ['core.js', 'bridge.js', 'background.js', 'live-chat.js', 'config-shared.js', 'popup.js', 'popup.html']) {
+    for (const name of ['core.js', 'core-deferred.js', 'bridge.js', 'background.js', 'live-chat.js', 'config-shared.js', 'popup.js', 'popup.html']) {
       const content = fs.readFileSync(path.join(ROOT, dir, name), 'utf8');
       assert.equal(forbidden.test(content), false, `Forbidden pattern found in ${dir}/${name}`);
     }

@@ -1,22 +1,21 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { dispatchJsonEvent, extractCurrentVideoId, hasAnyKey, isFn, isStr, whenDocRootReady } from './dom-helpers.js';
+import { dispatchJsonEvent, hasAnyKey, isFn, isStr, onSharedEvent, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
 import { installPlayerShield } from './player-shield.js';
-import { installWatchTurbo } from './watch-turbo.js';
+import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
 import { installPageLoadAccelerator } from './page-load-accelerator.js';
 import { installNetPipeline } from './net-pipeline.js';
 import { installTimerScheduler } from './timer-scheduler.js';
 import { installDomWriteDedup } from './dom-write-dedup.js';
-import { installMediaOptimizer } from './media-optimizer.js';
-import { installMemoryReclaimer } from './memory-reclaimer.js';
-import { installSponsorBlock } from './sponsorblock.js';
-import { installFlashbangDefender } from './flashbang-defender.js';
-import { installSpaHeapGuard } from './spa-heap-guard.js';
-import { installTelemetryCollector } from './telemetry-collector.js';
 import { stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
+/* @ytho-strip-start */
+import { bootHyperOptDeferred } from './bootstrap-deferred.js';
+/* @ytho-strip-end */
+
+const BOOT_HANDOFF_SYM = Symbol.for('ytho.boot.v1');
 
 let boot2KeySets = null;
 function boot2GetKeySets() {
@@ -27,16 +26,16 @@ function boot2GetKeySets() {
         'instantWatchPaint', 'disableHeavyTransitions', 'reduceBlurFilters',
         'trimWatchPayload', 'warpHydrationBoost', 'warpWatchPrefetch', 'elementPoolCap', 'maxInlinePreviewPlayers',
       ]),
-      watchTurbo: new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']),
       timer: new Set(['enabled', 'timerScheduler', 'backgroundIntervalFloorMs']),
       shield: new Set(['enabled', 'proactiveAdShield']),
+      flashbang: new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']),
       configKeys: Object.freeze(Object.keys(DEFAULT_CONFIG)),
     };
   }
   return boot2KeySets;
 }
 
-export function bootHyperOpt(win = globalThis) {
+export function bootHyperOpt(win = globalThis, bootOpts = null) {
   if (win.__YT_HYPEROPT_BOOTED__) {
     return win.__YT_HYPEROPT__;
   }
@@ -108,107 +107,102 @@ export function bootHyperOpt(win = globalThis) {
   const timerHandle = installTimerScheduler(ctx);
   if (!isBlankSubFrame) installDomWriteDedup(ctx);
   const telemetryHandle = installTelemetrySilencer(ctx);
-  let reclaimerHandle = null;
-  if (!isBlankSubFrame) {
-    onDomReady(() => {
-      reclaimerHandle = installMemoryReclaimer(ctx);
-    });
-  }
 
   let ytcfgHandle = null;
   let playerShieldHandle = null;
-  let watchTurboHandle = null;
   let pageLoadHandle = null;
-  let mediaHandle = null;
-  let spaHandle = null;
-  let sbHandle = null;
-  let fbHandle = null;
-  let telemetryCollectorHandle = null;
+  let netPipelineHandle = null;
+  let deferredHandlers = null;
+  let earlyDiagEvents = null;
+  let earlyCommentsHint = null;
+  let earlyPoToken = null;
+  let earlyXhrHeaders = null;
+  let earlyWatchTargetHint = null;
 
-  let ensureTelemetryCollector = () => telemetryCollectorHandle;
-  if (!isSubFrame) {
-    let earlyDiagEvents = null;
-    ensureTelemetryCollector = () => {
-      if (!telemetryCollectorHandle) {
-        telemetryCollectorHandle = installTelemetryCollector(ctx);
-        if (earlyDiagEvents) {
-          for (let i = 0; i < earlyDiagEvents.length; i += 3) {
-            telemetryCollectorHandle.recordEvent(earlyDiagEvents[i], earlyDiagEvents[i + 1], earlyDiagEvents[i + 2]);
-          }
-          earlyDiagEvents = null;
-        }
-      }
-      return telemetryCollectorHandle;
-    };
-    ctx.recordDiagEvent = (mod, code, msg) => {
-      if (telemetryCollectorHandle) {
-        telemetryCollectorHandle.recordEvent(mod, code, msg);
-      } else {
-        if (!earlyDiagEvents) earlyDiagEvents = [];
-        if (earlyDiagEvents.length < 60) earlyDiagEvents.push(mod, code, msg);
-      }
-    };
-    if (domReadyFlushed) {
-      ensureTelemetryCollector();
-    } else {
-      onDomReady(ensureTelemetryCollector);
+  function bufferEarlyDiagEvent(mod, code, msg) {
+    if (!earlyDiagEvents) earlyDiagEvents = [];
+    if (earlyDiagEvents.length < 60) earlyDiagEvents.push(mod, code, msg);
+  }
+
+  function syncEarlyFlashbang() {
+    if (doc && !doc.head && !doc.documentElement) {
+      whenDocRootReady(doc, win, syncEarlyFlashbang);
     }
+    const root = doc?.documentElement;
+    const isEnabled = Boolean(config.enabled && config.flashbangDefender);
+    const brightPct = config.flashbangBrightness || 55;
+    const contrastPct = config.flashbangContrast || 100;
+    if (root) {
+      if (isEnabled) {
+        root.setAttribute?.('data-ytho-fb', '1');
+        const bright = (brightPct * 0.01).toFixed(2);
+        const contrast = (contrastPct * 0.01).toFixed(2);
+        const filterVal = contrastPct === 100 ? `brightness(${bright})` : `brightness(${bright}) contrast(${contrast})`;
+        if (contrastPct !== 100) root.setAttribute?.('data-ytho-fb-contrast', '1');
+        else root.removeAttribute?.('data-ytho-fb-contrast');
+        const style = root.style;
+        if (style) {
+          if (isFn(style.setProperty)) {
+            style.setProperty('--ytho-fb-bright', bright);
+            style.setProperty('--ytho-fb-contrast', contrast);
+            style.setProperty('--ytho-fb-filter', filterVal);
+          } else {
+            style['--ytho-fb-bright'] = bright;
+            style['--ytho-fb-contrast'] = contrast;
+            style['--ytho-fb-filter'] = filterVal;
+          }
+        }
+      } else {
+        root.removeAttribute?.('data-ytho-fb');
+        root.removeAttribute?.('data-ytho-fb-contrast');
+      }
+    }
+    stats.fbEnabled = isEnabled;
+    stats.fbBrightnessPct = isEnabled ? brightPct : 100;
+  }
+
+  if (!isSubFrame) {
+    ctx.recordDiagEvent = bufferEarlyDiagEvent;
     ytcfgHandle = installYtcfgPatcher(ctx);
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
     ctx.onShieldPrefetchClaimed = (videoId) => playerShieldHandle.markPrefetchClaimed(videoId);
     ctx.onXhrSend = (urlStr, body) => playerShieldHandle.handleXhrSend(urlStr, body);
+    const idleBoost = createIdleSchedulerBoost(ctx);
+    ctx.idleBoost = idleBoost;
+    ctx.runWithWatchPageDataUpdate = idleBoost.runWithWatchPageDataUpdate;
+    idleBoost.wrapYt();
+    win.addEventListener?.('script-load-dpj', idleBoost.wrapYt);
+    onDomReady(idleBoost.wrapYt);
+    if (doc) {
+      onSharedEvent(
+        doc,
+        'playing',
+        (ev) => {
+          if (ev?.target?.tagName === 'VIDEO') idleBoost.markNavPlaying(true);
+        },
+        { passive: true, capture: true }
+      );
+    }
     installPolymerOptimizer(ctx);
-    watchTurboHandle = installWatchTurbo(ctx);
-    ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
-    ctx.onWatchCommentsHint = (wnObj) => watchTurboHandle?.prefetchWatchComments?.(wnObj);
-    ctx.onPoTokenCaptured = (sid) => watchTurboHandle?.capturePoToken?.(sid);
-    watchTurboHandle.warmAuth?.();
-    ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);
-    ctx.isWatchNavActive = () => watchTurboHandle.isWatchNavActive();
-    ctx.isShortsNavActive = (videoId) => watchTurboHandle.isShortsNavActive(videoId);
+    ctx.onWatchCommentsHint = (wnObj) => { earlyCommentsHint = wnObj; };
+    ctx.onPoTokenCaptured = (sid) => { earlyPoToken = sid; };
+    ctx.onXhrHeader = (name, value) => {
+      if (!earlyXhrHeaders) earlyXhrHeaders = [];
+      if (earlyXhrHeaders.length < 16) earlyXhrHeaders.push([name, value]);
+    };
+    ctx.isWatchNavActive = () => false;
+    ctx.isShortsNavActive = () => false;
+    ctx.onWatchTargetHint = (videoId) => { earlyWatchTargetHint = videoId; };
     pageLoadHandle = installPageLoadAccelerator(ctx);
-    installNetPipeline(ctx, {
+    netPipelineHandle = installNetPipeline(ctx, {
       telemetry: telemetryHandle,
       pageLoad: pageLoadHandle,
-      watchTurbo: watchTurboHandle,
+      watchTurbo: null,
       playerShield: playerShieldHandle,
     });
-    const pathname = win.location?.pathname || '';
-    const isMediaRoute =
-      Boolean(extractCurrentVideoId(win.location?.href)) ||
-      pathname === '/watch' ||
-      pathname.startsWith('/shorts') ||
-      pathname.startsWith('/live') ||
-      pathname.startsWith('/embed');
-    if (domReadyFlushed || isMediaRoute) {
-      mediaHandle = installMediaOptimizer(ctx);
-    } else {
-      onDomReady(() => {
-        mediaHandle = installMediaOptimizer(ctx);
-      });
-    }
-    const ensureSponsorBlock = () => {
-      if (!sbHandle) sbHandle = installSponsorBlock(ctx);
-      return sbHandle;
-    };
-    if (domReadyFlushed) {
-      ensureSponsorBlock();
-    } else {
-      onDomReady(() => {
-        if (isFn(natives.requestIdleCallback)) {
-          natives.requestIdleCallback(() => ensureSponsorBlock(), { timeout: 1500 });
-        } else {
-          ensureSponsorBlock();
-        }
-      });
-    }
-    fbHandle = installFlashbangDefender(ctx);
-    onDomReady(() => {
-      spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
-    });
+    syncEarlyFlashbang();
 
-    ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
     ctx.onPreconnectOrigin = (origin) => pageLoadHandle.injectPreconnect(origin);
     ctx.onPlayerAssetsDiscovered = (jsUrl, cssUrl) =>
       pageLoadHandle.onPlayerAssetsDiscovered(jsUrl, cssUrl);
@@ -264,13 +258,12 @@ export function bootHyperOpt(win = globalThis) {
 
     if (hasAnyKey(changedKeys, keySets.ytcfg)) ytcfgHandle?.updateConfig();
     if (hasAnyKey(changedKeys, keySets.shield)) playerShieldHandle?.updateConfig();
-    if (hasAnyKey(changedKeys, keySets.watchTurbo)) watchTurboHandle?.updateConfig?.();
     pageLoadHandle?.updateConfig?.(changedKeys);
-    mediaHandle?.updateConfig?.(changedKeys);
     if (hasAnyKey(changedKeys, keySets.timer)) timerHandle.updateConfig();
-    reclaimerHandle?.updateConfig(changedKeys);
-    sbHandle?.updateConfig(changedKeys);
-    fbHandle?.updateConfig(changedKeys);
+    if (!isSubFrame && !deferredHandlers?.hasFlashbang?.() && hasAnyKey(changedKeys, keySets.flashbang)) {
+      syncEarlyFlashbang();
+    }
+    deferredHandlers?.onConfigUpdate?.(changedKeys);
 
     const snapshot = snapshotConfig();
     if (!fromBridge) {
@@ -303,18 +296,17 @@ export function bootHyperOpt(win = globalThis) {
       return applyConfigUpdate(partial, { fromBridge: false });
     },
     purgeNow() {
-      reclaimerHandle?.purgeNow();
-      watchTurboHandle?.pruneExpiredCaches?.(true);
+      deferredHandlers?.purgeNow?.();
       return api.getStats();
     },
     hardReloadPreservingTime() {
-      spaHandle?.hardReloadPreservingTime();
+      deferredHandlers?.hardReloadPreservingTime?.();
     },
     isResetArmed() {
-      return spaHandle ? spaHandle.isResetArmed() : false;
+      return deferredHandlers ? deferredHandlers.isResetArmed() : false;
     },
     getTelemetrySession() {
-      const handle = !isSubFrame ? ensureTelemetryCollector() : null;
+      const handle = !isSubFrame ? deferredHandlers?.ensureTelemetryCollector?.() : null;
       return handle ? handle.getSessionMetrics() : null;
     },
   };
@@ -353,11 +345,59 @@ export function bootHyperOpt(win = globalThis) {
         result = { ok: true };
         break;
       case 'FLUSH_TELEMETRY':
-        result = { flushed: Boolean((!isSubFrame ? ensureTelemetryCollector() : null)?.flush?.()) };
+        result = { flushed: Boolean((!isSubFrame ? deferredHandlers?.ensureTelemetryCollector?.() : null)?.flush?.()) };
         break;
     }
     dispatchJsonEvent(win, 'yt-hyperopt:res', { id: req.id, result });
   });
+
+  const bootHandoff = {
+    ctx,
+    isSubFrame,
+    isBlankSubFrame,
+    domReadyFlushed: () => domReadyFlushed,
+    playerShield: playerShieldHandle,
+    pageLoad: pageLoadHandle,
+    netPipeline: netPipelineHandle,
+    exports: bootOpts?.exports || null,
+    bufferEarlyDiagEvent,
+    drainEarlyDiagEvents() {
+      const out = earlyDiagEvents;
+      earlyDiagEvents = null;
+      return out;
+    },
+    drainEarlyHints() {
+      const out = {
+        commentsHint: earlyCommentsHint,
+        poToken: earlyPoToken,
+        xhrHeaders: earlyXhrHeaders,
+        watchTargetHint: earlyWatchTargetHint,
+      };
+      earlyCommentsHint = null;
+      earlyPoToken = null;
+      earlyXhrHeaders = null;
+      earlyWatchTargetHint = null;
+      return out;
+    },
+    registerDeferred(handlers) {
+      deferredHandlers = handlers;
+    },
+    deferredBooted: false,
+  };
+  try {
+    Object.defineProperty(win, BOOT_HANDOFF_SYM, {
+      value: bootHandoff,
+      configurable: true,
+      enumerable: false,
+      writable: true,
+    });
+  } catch {
+    win[BOOT_HANDOFF_SYM] = bootHandoff;
+  }
+
+  /* @ytho-strip-start */
+  if (!bootOpts?.skipDeferred) bootHyperOptDeferred(win);
+  /* @ytho-strip-end */
 
   const markReady = () => {
     try {

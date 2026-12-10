@@ -915,9 +915,9 @@ test('extension/content.css: zero universal * selectors, live-chat containment &
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer'));
 
-  // New content-visibility: auto selectors
+  // New content-visibility: auto selectors (macro-markers excluded: Gecko scrollTop/offsetTop miscalculates active chapter under content-visibility:auto)
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-transcript-segment-renderer:nth-child(n+25)'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-macro-markers-list-item-renderer:nth-child(n+15)'));
+  assert.ok(!CONTENT_CSS.includes('ytd-macro-markers-list-item-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-backstage-post-thread-renderer:nth-child(n+4)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-reel-item-renderer:nth-child(n+7)'));
 });
@@ -1410,8 +1410,8 @@ test('memory-reclaimer & media-optimizer: zero unconditional setInterval wakeups
 
   const ms = new moWin.MediaSource();
   ms.addSourceBuffer('video/mp4');
-  assert.equal(activeIntervals.size, 1, 'media-optimizer starts 15s timer on addSourceBuffer');
-  assert.equal(intervalLog[0].ms, 15000);
+  assert.equal(activeIntervals.size, 1, 'media-optimizer starts 30s timer on addSourceBuffer');
+  assert.equal(intervalLog[0].ms, 30000);
 
   // Pausing playback stops the timer
   playingVideo.paused = true;

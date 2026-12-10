@@ -79,14 +79,18 @@ test('cold /watch preloads base.js at high priority the instant ytcfg.set provid
   });
 
   const preloads = appended.filter((el) => el.rel === 'preload' && el.as === 'script');
-  assert.equal(preloads.length, 1);
-  assert.equal(preloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
-  assert.equal(preloads[0].fetchPriority, 'high');
+  assert.equal(preloads.length, 0, 'cold /watch ytcfg.set must not inject redundant base.js preload');
   assert.equal(store.EXPERIMENT_FLAGS.kevlar_lockup_hover_delay, 32);
   assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, false);
 
-  // Deduplicates repeated ytcfg.set calls
+  // Explicit intent warmup still preloads the discovered base.js once and deduplicates repeats
+  pageLoad.warmPlayerAssetsForIntent();
+  const intentPreloads = appended.filter((el) => el.rel === 'preload' && el.as === 'script');
+  assert.equal(intentPreloads.length, 1);
+  assert.equal(intentPreloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
+  assert.equal(intentPreloads[0].fetchPriority, 'high');
   win.ytcfg.set('PLAYER_JS_URL', '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
+  pageLoad.warmPlayerAssetsForIntent();
   assert.equal(appended.filter((el) => el.rel === 'preload').length, 1);
 });
 
@@ -372,6 +376,17 @@ test('iframe-guard uses O(1) win.frames.length for connected DocumentFragments w
   };
   MockNode.prototype.insertBefore = MockNode.prototype.appendChild;
 
+  class MockHTMLIFrameElement {
+    constructor(src, cw) {
+      this.nodeType = 1;
+      this.tagName = 'IFRAME';
+      this.src = src;
+      this._cw = cw;
+    }
+    get contentWindow() { return this._cw; }
+    get contentDocument() { return { defaultView: this._cw }; }
+  }
+
   const win = {
     frames: frameList,
     document: {
@@ -382,6 +397,7 @@ test('iframe-guard uses O(1) win.frames.length for connected DocumentFragments w
     },
     Node: MockNode,
     Element: { prototype: {} },
+    HTMLIFrameElement: MockHTMLIFrameElement,
     fetch: () => {},
     JSON: { parse: JSON.parse, stringify: JSON.stringify },
   };
@@ -414,16 +430,18 @@ test('iframe-guard uses O(1) win.frames.length for connected DocumentFragments w
   parent.appendChild({ nodeType: 3 });
   assert.equal(qsaCalls, 0);
 
-  // Fragment containing an about:blank iframe: win.frames.length increases -> iframe contentWindow patched!
+  // Fragment containing an about:blank iframe: contentWindow getter patches iframe with zero Node.prototype overhead!
+  const blankIframe = new MockHTMLIFrameElement('about:blank', patchedCw);
   const iframeFrag = {
     nodeType: 11,
-    _children: [{ nodeType: 1, tagName: 'IFRAME', src: 'about:blank', contentWindow: patchedCw }],
+    _children: [blankIframe],
     querySelectorAll() {
       qsaCalls += 1;
       return this._children;
     },
   };
   parent.appendChild(iframeFrag);
+  assert.equal(blankIframe.contentWindow, patchedCw);
   assert.equal(qsaCalls, 0);
   assert.notEqual(patchedCw.fetch, origCwFetch);
   assert.notEqual(patchedCw.fetch, win.fetch);

@@ -1,5 +1,4 @@
 import {
-  clearTimer,
   extractCurrentVideoId,
   extractQueryParamFast,
   hookWindowObjectProp,
@@ -15,11 +14,7 @@ import {
 import {
   SHIELD_MAX_TRACKED_VIDEOS,
   SHIELD_MODES,
-  SHIELD_POST_PATCH_SEEK_STALL_MS,
   SHIELD_PRESERVE_STATUSES,
-  SHIELD_SEEK_STALL_MS,
-  SHIELD_STALL_PATCHED_MS,
-  SHIELD_STALL_UNPATCHED_MS,
   cleanPlayerResponseObject,
   extractVideoIdFromPayload,
   isMobileYoutubeHost,
@@ -28,86 +23,22 @@ import {
   patchPlaybackPayload,
 } from './player-shield/payload.js';
 import { installShieldIframeGuard } from './player-shield/iframe-guard.js';
-import { createShieldDomRecovery, isPlayerBufferingEmpty, isPlayerStalledAtStart } from './player-shield/dom-recovery.js';
+import { createShieldDomRecovery, psCreateStallWatchdog } from './player-shield/dom-recovery.js';
 import { installShieldRequestHooks } from './player-shield/request-hooks.js';
 
 export * from './player-shield/payload.js';
 
-function psCreateStallWatchdog(ctx, env) {
-  const { doc, natives } = ctx;
-  let stallTimer = null;
-  let pendingColdVideo = null;
-
-  function clearStall() {
-    pendingColdVideo = null;
-    stallTimer = clearTimer(natives, stallTimer);
-  }
-
-  function isColdInitialBlocked(st, video) {
-    if (env.hasSpaNav() || st.patchedOnce) return false;
-    if (doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) {
-      pendingColdVideo = video;
-      return true;
-    }
-    return false;
-  }
-
-  function armWait(video) {
-    if (!env.isActive() || stallTimer !== null) return;
-    if (!env.href().watch || video.closest?.('#inline-preview-player')) return;
-    const { player, videoId } = env.watch();
-    if (!videoId) return;
-    const st = env.vidState(videoId);
-    if (st.exhausted) return;
-
-    const isSeeking = Boolean(video.seeking);
-    if (!isSeeking && isColdInitialBlocked(st, video)) return;
-    if (isSeeking && doc?.hidden) {
-      pendingColdVideo = video;
-      return;
-    }
-
-    let delayMs;
-    if (st.patchedOnce) {
-      if (isSeeking) delayMs = SHIELD_POST_PATCH_SEEK_STALL_MS;
-      else if (isPlayerStalledAtStart(player)) delayMs = SHIELD_STALL_PATCHED_MS;
-      else return; // Avoid arming a dead timer on an already-patched playing video
-    } else {
-      delayMs = isSeeking ? SHIELD_SEEK_STALL_MS : SHIELD_STALL_UNPATCHED_MS;
-    }
-
-    stallTimer = natives.setTimeout(() => {
-      stallTimer = null;
-      if (!env.isActive()) return;
-      const cur = env.watch();
-      if (!cur.videoId || cur.videoId !== videoId || !cur.player) return;
-      const curSt = env.vidState(videoId);
-      if (isPlayerStalledAtStart(cur.player)) {
-        if (isColdInitialBlocked(curSt, video)) return;
-        env.reload(videoId, curSt.patchedOnce && curSt.idx === curSt.lastPatchedIdx, 'stall');
-        return;
-      }
-      if (!curSt.patchedOnce) {
-        if (isPlayerBufferingEmpty(cur.player)) {
-          if (!isSeeking && isColdInitialBlocked(curSt, video)) return;
-          env.reload(videoId, false, 'seek_stall');
-        }
-      } else if (isSeeking && video.seeking && isPlayerBufferingEmpty(cur.player)) {
-        env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'seek_stall');
-      }
-    }, delayMs);
-  }
-
-  function rearmPending() {
-    if (!pendingColdVideo || doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) return;
-    const video = pendingColdVideo;
-    pendingColdVideo = null;
-    if (video.isConnected === false || !env.isActive()) return;
-    armWait(video);
-  }
-
-  return { clearStall, armWait, rearmPending };
-}
+const PS_NOOP = () => {};
+const PS_NOOP_RECOVERY = {
+  reload: PS_NOOP,
+  scrubUa: PS_NOOP,
+  showErr: PS_NOOP,
+  attachObs: PS_NOOP,
+  detachObs: PS_NOOP,
+  checkErr: PS_NOOP,
+  scanSnack: PS_NOOP,
+};
+const PS_NOOP_WATCHDOG = { clearStall: PS_NOOP, armWait: PS_NOOP, rearmPending: PS_NOOP };
 
 export function installPlayerShield(ctx) {
   const { win, doc, config, stats } = ctx;
@@ -259,7 +190,9 @@ export function installPlayerShield(ctx) {
     return { player, videoId, startSeconds };
   }
 
-  let watchdog = null;
+  let watchdog = PS_NOOP_WATCHDOG;
+  let recovery = PS_NOOP_RECOVERY;
+  let domRecoveryAttached = false;
   const sharedEnv = {
     isOn: isEnabled,
     isActive: isActiveForCurrentPage,
@@ -270,11 +203,13 @@ export function installPlayerShield(ctx) {
     exhaust: markVideoExhausted,
     setVis: setVisibilityVisible,
     clearStall: () => watchdog.clearStall(),
-    reload: null,
+    reload: (...args) => recovery.reload(...args),
   };
-  const recovery = createShieldDomRecovery(ctx, sharedEnv);
-  sharedEnv.reload = recovery.reload;
-  watchdog = psCreateStallWatchdog(ctx, sharedEnv);
+  if (typeof createShieldDomRecovery === 'function') {
+    recovery = createShieldDomRecovery(ctx, sharedEnv);
+    if (typeof psCreateStallWatchdog === 'function') watchdog = psCreateStallWatchdog(ctx, sharedEnv);
+    domRecoveryAttached = true;
+  }
 
   function maybePatchObject(obj, options) {
     if (!isObj(obj) || patchedObjects.has(obj)) return obj;
@@ -526,6 +461,19 @@ export function installPlayerShield(ctx) {
     }
   }
 
+  function attachDomRecovery(factory, watchdogFactory) {
+    if (domRecoveryAttached || !isFn(factory)) return;
+    recovery = factory(ctx, sharedEnv);
+    if (isFn(watchdogFactory)) watchdog = watchdogFactory(ctx, sharedEnv);
+    domRecoveryAttached = true;
+    if (doc && doc.readyState !== 'loading' && isActiveForCurrentPage()) {
+      recovery.scrubUa();
+      recovery.attachObs();
+      recovery.checkErr();
+      watchdog.rearmPending();
+    }
+  }
+
   return {
     patchPayload: maybePatchObject,
     markPrefetchClaimed,
@@ -534,8 +482,9 @@ export function installPlayerShield(ctx) {
     handleXhrSend,
     getMode: getCurrentMode,
     isExhausted,
-    scanSnackbars: recovery.scanSnack,
-    checkPlayerErrorState: recovery.checkErr,
+    scanSnackbars: (...args) => recovery.scanSnack(...args),
+    checkPlayerErrorState: (...args) => recovery.checkErr(...args),
+    attachDomRecovery,
     updateConfig,
   };
 }

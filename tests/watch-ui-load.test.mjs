@@ -301,11 +301,11 @@ test('watch-ui-load: page-load-accelerator preloads watch owner avatar + top 4 s
     onWatchCommentsHint() { commentHintCalls += 1; },
   });
 
-  // 1. Cold ytInitialData on /watch skips image preloads to avoid competing with player startup, and still fires comments hint
+  // 1. Cold ytInitialData on /watch skips image preloads and defers comments hint during HTML parse to avoid competing with player startup / LCP
   win.ytInitialData = makeWatchNextFixture();
   const coldPreloads = appended.filter((el) => el.rel === 'preload' && el.as === 'image');
   assert.equal(coldPreloads.length, 0, 'Cold /watch must not eagerly preload sidebar/avatar images');
-  assert.equal(commentHintCalls, 1);
+  assert.equal(commentHintCalls, 0, 'Cold /watch must defer comments hint during HTML parse');
 
   // 2. SPA yt-page-data-fetched preloads next watch hero images and removes them on next yt-navigate-start
   appended.length = 0;
@@ -778,8 +778,8 @@ test('watch-ui-load: Option 2 Top-2 sidebar /next prefetch runs sequentially onl
   await new Promise((r) => setTimeout(r, 750));
   assert.deepEqual(
     netCalls.map((c) => c.videoId),
-    ['topOne00001', 'topTwo00002'],
-    'Must sequentially prefetch exactly Top 2 distinct non-?lc sidebar videos via /next'
+    ['topOne00001'],
+    'Must prefetch Top 1 distinct non-?lc sidebar video via /next'
   );
   assert.ok(netCalls.every((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'low'));
 });
@@ -894,4 +894,127 @@ test('watch-ui-load: Option 3 optimistic Watch UI shows clicked card title/chann
   assert.equal(nodesById.has('ytho-opt-channel'), false);
   assert.equal(h1Children.length, 0);
   assert.equal(chChildren.length, 0);
+});
+
+test('watch-ui-load: deferred engagementPanels buffers and replays yt-set-active-panel-item-action once panels stamp', async () => {
+  const registry = new Map();
+  const ce = {
+    get: (t) => registry.get(t),
+    define(t, c) { registry.set(t, c); },
+  };
+  const winListeners = new Map();
+  const dispatched = [];
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.composed = Boolean(init.composed);
+      this.detail = init.detail;
+    }
+  }
+  const win = {
+    customElements: ce,
+    CustomEvent: FakeCustomEvent,
+    queueMicrotask: (fn) => queueMicrotask(fn),
+    addEventListener(t, fn) {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+  };
+  let mountedPanels = [];
+  const doc = {
+    readyState: 'complete',
+    querySelectorAll: (sel) => (sel === 'ytd-engagement-panel-section-list-renderer' ? mountedPanels : []),
+    addEventListener() {},
+  };
+  const config = { ...DEFAULT_CONFIG };
+  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+
+  class FlexyCtor {
+    constructor() {
+      this.renderJobsMap_ = {};
+    }
+    addEventListener() {}
+    querySelector() { return null; }
+    querySelectorAll(sel) {
+      return sel === 'ytd-engagement-panel-section-list-renderer' ? mountedPanels : [];
+    }
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+      for (const fn of winListeners.get(ev.type) || []) fn(ev);
+    }
+    stampDomArray_() {}
+    rendererStamperApplyChangeRecord_() {}
+    updateEngagementPanelExpanded_() {}
+  }
+  FlexyCtor.prototype.stampDom = {
+    engagementPanels: { id: 'panels', initialRenderPriority: 1 },
+  };
+  ce.define('ytd-watch-flexy', FlexyCtor);
+
+  const flexy = new FlexyCtor();
+  const playerTarget = {
+    isConnected: true,
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+      for (const fn of winListeners.get(ev.type) || []) fn(ev);
+    },
+  };
+
+  // 1. engagementPanels is deferred (collapsed) before yt-set-active-panel-item-action arrives
+  const collapsedPanels = [{ engagementPanelSectionListRenderer: { visibility: 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN' } }];
+  flexy.rendererStamperApplyChangeRecord_('engagementPanels', 'panels', { path: 'engagementPanels', value: collapsedPanels });
+
+  const makeActionEv = (itemIndex) => ({
+    target: playerTarget,
+    detail: {
+      actionName: 'yt-set-active-panel-item-action',
+      args: [{
+        setActivePanelItemAction: {
+          panelTargetId: 'engagement-panel-macro-markers-description-chapters',
+          itemIndex,
+        },
+      }],
+    },
+  });
+
+  // Two updates arrive while panels are still deferred -> only the latest (16) should be replayed
+  for (const fn of winListeners.get('yt-action') || []) fn(makeActionEv(4));
+  for (const fn of winListeners.get('yt-action') || []) fn(makeActionEv(16));
+  assert.equal(dispatched.length, 0);
+
+  // 2. Panels stamp into DOM -> microtask replays chapter 16 once (no infinite loop)
+  mountedPanels = [{
+    getAttribute: (a) => (a === 'target-id' ? 'engagement-panel-macro-markers-description-chapters' : null),
+    querySelector: (s) => (s === '#content' ? { childElementCount: 1 } : null),
+    dispatchEvent(ev) { dispatched.push(ev); },
+  }];
+  flexy.stampDomArray_(collapsedPanels, 'panels');
+  await new Promise((r) => queueMicrotask(r));
+
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].type, 'yt-action');
+  assert.equal(dispatched[0].detail.actionName, 'yt-set-active-panel-item-action');
+  assert.equal(dispatched[0].detail.args[0].setActivePanelItemAction.itemIndex, 16);
+
+  // 3. Subsequent yt-set-active-panel-item-action after panels are ready is NOT buffered or replayed
+  dispatched.length = 0;
+  for (const fn of winListeners.get('yt-action') || []) fn(makeActionEv(18));
+  flexy.updateEngagementPanelExpanded_();
+  await new Promise((r) => queueMicrotask(r));
+  assert.equal(dispatched.length, 0);
+
+  // 4. SPA navigation clears stale buffered actions so previous video's chapter never leaks
+  mountedPanels = [];
+  flexy.rendererStamperApplyChangeRecord_('engagementPanels', 'panels', { path: 'engagementPanels', value: collapsedPanels });
+  for (const fn of winListeners.get('yt-action') || []) fn(makeActionEv(22));
+  for (const fn of winListeners.get('yt-navigate-start') || []) fn({});
+  mountedPanels = [{
+    getAttribute: (a) => (a === 'target-id' ? 'engagement-panel-macro-markers-description-chapters' : null),
+    querySelector: (s) => (s === '#content' ? { childElementCount: 1 } : null),
+    dispatchEvent(ev) { dispatched.push(ev); },
+  }];
+  flexy.stampDomArray_(collapsedPanels, 'panels');
+  await new Promise((r) => queueMicrotask(r));
+  assert.equal(dispatched.length, 0);
 });

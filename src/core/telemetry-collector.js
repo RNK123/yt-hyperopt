@@ -1,4 +1,4 @@
-import { dispatchJsonEvent, isFn, isStr, monoNow } from './dom-helpers.js';
+import { dispatchJsonEvent, isDocumentFullscreen, isFn, isMediaPath, isStr, monoNow } from './dom-helpers.js';
 
 const TELEMETRY_FLUSH_INTERVAL_MS = 60_000;
 const TELEMETRY_DOM_SAMPLE_INTERVAL_MS = 180_000;
@@ -330,6 +330,8 @@ export function installTelemetryCollector(ctx) {
   function onFsPointerIntent(ev) {
     if (!ev?.isTrusted) return;
     finalizeColdLcp();
+    const pathname = win.location?.pathname;
+    if (isStr(pathname) && !isMediaPath(pathname) && !isDocumentFullscreen(doc)) return;
     const target = ev.target;
     if (!target || !isFn(target.closest) || !target.closest('#movie_player')) return;
     lastFsIntentAt = monoNow(win);

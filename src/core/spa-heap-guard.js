@@ -110,24 +110,32 @@ export function installSpaHeapGuard(ctx, reclaimer) {
 
   function isThresholdReached() {
     const effectiveSpaNavs = Math.max(0, stats.spaNavCount - shortsSwipeNavs);
-    if (config.spaNavResetThreshold > 0 && effectiveSpaNavs >= config.spaNavResetThreshold) {
+    const usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
+    const heapThresholdBytes = config.jsHeapResetMB > 0 ? config.jsHeapResetMB * 1048576 : 0;
+    if (heapThresholdBytes > 0 && usedHeapBytes >= heapThresholdBytes) {
       return true;
     }
     if (config.domNodeResetThreshold > 0) {
       const now = Date.now();
       if (cachedDomAt === 0) {
-        // No sample yet: fall through to the JS heap check instead of returning early.
+        // No sample yet: fall through to nav count check instead of blocking synchronously.
         scheduleDomSample(1000);
       } else {
         if (now - cachedDomAt > 30000) scheduleDomSample(1000);
         if (cachedDomCount >= config.domNodeResetThreshold) return true;
       }
     }
-    if (
-      config.jsHeapResetMB > 0 &&
-      win.performance?.memory?.usedJSHeapSize >= config.jsHeapResetMB * 1048576
-    ) {
-      return true;
+    if (config.spaNavResetThreshold > 0 && effectiveSpaNavs >= config.spaNavResetThreshold) {
+      // Avoid unnecessary 3s full reloads when DOM and JS heap are both known to be healthy
+      // unless the session has reached 2x the nav threshold.
+      const domKnownHealthy =
+        cachedDomAt > 0 &&
+        config.domNodeResetThreshold > 0 &&
+        cachedDomCount < config.domNodeResetThreshold * 0.65;
+      const heapKnownHealthy = heapThresholdBytes === 0 || usedHeapBytes < heapThresholdBytes * 0.75;
+      if (!domKnownHealthy || !heapKnownHealthy || effectiveSpaNavs >= config.spaNavResetThreshold * 2) {
+        return true;
+      }
     }
     return false;
   }

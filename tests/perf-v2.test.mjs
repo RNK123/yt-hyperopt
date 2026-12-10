@@ -168,6 +168,7 @@ test('built dist Firefox and Chromium scripts execute cleanly in VM with strippe
     const bridgeJs = fs.readFileSync(path.join(dir, 'bridge.js'), 'utf8');
     const liveChatJs = fs.readFileSync(path.join(dir, 'live-chat.js'), 'utf8');
     const coreJs = fs.readFileSync(path.join(dir, 'core.js'), 'utf8');
+    const coreDeferredJs = fs.readFileSync(path.join(dir, 'core-deferred.js'), 'utf8');
 
     // Stripped fallbacks verified
     assert.equal(bgJs.includes('function createFallbackConfigApi'), false);
@@ -308,6 +309,9 @@ test('built dist Firefox and Chromium scripts execute cleanly in VM with strippe
     vm.runInContext(coreJs, coreCtx);
     assert.ok(docL <= 18, `Expected <= 18 document_start doc listeners, got ${docL}`);
     assert.ok(winL <= 12, `Expected <= 12 document_start win listeners, got ${winL}`);
+
+    vm.runInContext(coreDeferredJs, coreCtx);
+    assert.equal(coreSb[Symbol.for('ytho.boot.v1')].deferredBooted, true);
 
     // Verify silenced telemetry vs passthrough fetch on minified core.js
     const silRes = await coreSb.fetch('https://www.youtube.com/youtubei/v1/log_event', { method: 'POST', body: '{}' });

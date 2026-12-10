@@ -7,6 +7,7 @@ export function installMediaOptimizer(ctx) {
   const errorCounts = new WeakMap();
   const msBlobUrls = new WeakMap();
   let fullscreenPauseUntil = 0;
+  let seekCooldownUntil = 0;
   let trimTimer = null;
 
   function isBufferDetached(sb, ms) {
@@ -30,7 +31,7 @@ export function installMediaOptimizer(ctx) {
   function ensureTrimTimer() {
     if (trimTimer !== null) return;
     if (!config.enabled || !config.trimMediaBuffer || trackedBuffers.size === 0) return;
-    trimTimer = natives.setInterval.call(win, trimPastBuffers, 15000);
+    trimTimer = natives.setInterval.call(win, trimPastBuffers, 30000);
   }
 
   function pruneDeadBuffers() {
@@ -179,7 +180,8 @@ export function installMediaOptimizer(ctx) {
       stopTrimTimer();
       return;
     }
-    if (Date.now() < fullscreenPauseUntil) return;
+    const now = Date.now();
+    if (now < fullscreenPauseUntil || now < seekCooldownUntil) return;
     if (trackedBuffers.size === 0) {
       stopTrimTimer();
       return;
@@ -200,8 +202,10 @@ export function installMediaOptimizer(ctx) {
     if (video.seeking || video.readyState < minReadyState || (video.duration !== Infinity && (!Number.isFinite(video.duration) || video.duration <= 0))) return;
 
     const currentTime = video.currentTime;
-    const safeCutoff = currentTime - config.keepPastBufferSeconds;
+    const safeBackMargin = Math.max(config.keepPastBufferSeconds || 30, 30);
+    const safeCutoff = currentTime - safeBackMargin;
     if (safeCutoff <= 0) return;
+    const minForwardBufferSec = allowPausedHidden && doc.hidden ? 5 : 15;
     const videoSrc = video.currentSrc || video.src || '';
     const videoSrcObject = video.srcObject || null;
 
@@ -225,7 +229,7 @@ export function installMediaOptimizer(ctx) {
         if (bLen === 0) continue;
         const start = buffered.start(0);
         const end = buffered.end(bLen - 1);
-        if (start > currentTime || end < currentTime - 5 || safeCutoff >= end - 5) continue;
+        if (start > currentTime || end - currentTime < minForwardBufferSec || safeCutoff >= end - 5) continue;
         let freedSec = 0;
         for (let r = 0; r < bLen; r++) {
           const rStart = buffered.start(r);
@@ -233,7 +237,7 @@ export function installMediaOptimizer(ctx) {
           const rEnd = Math.min(buffered.end(r), safeCutoff);
           if (rEnd > rStart) freedSec += rEnd - rStart;
         }
-        if (freedSec >= 10) {
+        if (freedSec >= 30) {
           sb.remove(start, safeCutoff);
           errorCounts.delete(sb);
           stats.mseTrimsPerformed += 1;
@@ -265,6 +269,11 @@ export function installMediaOptimizer(ctx) {
     deferredMediaStarted = true;
     onSharedEvent(win, 'yt-navigate-start', pruneDeadBuffers, { passive: true });
     onSharedEvent(doc, 'playing', ensureTrimTimer, { capture: true, passive: true });
+    const bumpSeekCooldown = () => {
+      seekCooldownUntil = bumpDeadline(seekCooldownUntil, 5000);
+    };
+    onSharedEvent(doc, 'seeking', bumpSeekCooldown, { capture: true, passive: true });
+    onSharedEvent(doc, 'seeked', bumpSeekCooldown, { capture: true, passive: true });
 
     const onPlaybackStopped = () => {
       if (trimTimer === null) return;

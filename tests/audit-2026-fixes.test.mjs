@@ -159,7 +159,9 @@ test('static hygiene: zero innerHTML/outerHTML/insertAdjacentHTML/document.write
     'extension/bridge.js',
     ...POPUP_JS_FILES,
     'dist/firefox-extension/core.js',
+    'dist/firefox-extension/core-deferred.js',
     'dist/chromium-extension/core.js',
+    'dist/chromium-extension/core-deferred.js',
   ]) {
     const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
     assert.equal(forbiddenSinkRe.test(text), false, `Forbidden DOM sink in ${rel}`);

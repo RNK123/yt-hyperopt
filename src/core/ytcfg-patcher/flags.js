@@ -65,6 +65,10 @@ export function buildExperimentFlags(config) {
     });
   }
 
+  if (config.instantWatchPaint || config.disableHeavyTransitions) {
+    flags.web_watch_dom_mutation_optimization = true;
+  }
+
   if (config.disableAmbientMode) {
     Object.assign(flags, SHARED_AMBIENT_FLAGS);
     ytcfgSetFlags(flags, true, 'invisible invisible_in_fullscreen invisible_in_theater', 'kevlar_watch_cinematics_');

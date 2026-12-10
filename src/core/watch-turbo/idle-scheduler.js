@@ -1,5 +1,4 @@
 import { isFn, isMediaPath } from '../dom-helpers.js';
-import { wtIsWatchOrLivePath } from './constants.js';
 
 export function createIdleSchedulerBoost(ctx) {
   const { win, config, stats } = ctx;
@@ -63,7 +62,8 @@ export function createIdleSchedulerBoost(ctx) {
       config.enabled &&
       (config.warpHydrationBoost || config.instantWatchPaint)
     ) {
-      if (wtIsWatchOrLivePath(win)) {
+      const p = win.location?.pathname || '';
+      if (p === '/watch' || p.startsWith('/live')) {
         try {
           win.yt?.scheduler?.instance?.clearPriorityThreshold?.();
         } catch {
@@ -146,7 +146,7 @@ export function createIdleSchedulerBoost(ctx) {
           win.location?.pathname === '/watch'
         ) {
           const activeVideo = getActiveVideo();
-          if (navStartedAt === 0 && (!activeVideo || activeVideo.readyState < 2)) {
+          if (navStartedAt === 0 && (!activeVideo || activeVideo.readyState < 3 || activeVideo.paused)) {
             return origAddJob.call(this, fn, priority, delayMs);
           }
           let videoReady = !isVideoLoading();

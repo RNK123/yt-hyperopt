@@ -32,9 +32,9 @@ export function installNetPipeline(ctx, handlers) {
 
   const { telemetry, pageLoad, watchTurbo, playerShield } = handlers;
   const onTelemetry = isFn(telemetry?.handleFetch) ? telemetry.handleFetch : null;
-  const onCapture = isFn(watchTurbo?.captureFromFetch) ? watchTurbo.captureFromFetch : null;
+  let onCapture = isFn(watchTurbo?.captureFromFetch) ? watchTurbo.captureFromFetch : null;
   const onPageLoad = isFn(pageLoad?.handleFetch) ? pageLoad.handleFetch : null;
-  const onWatchTurbo = isFn(watchTurbo?.handleFetch) ? watchTurbo.handleFetch : null;
+  let onWatchTurbo = isFn(watchTurbo?.handleFetch) ? watchTurbo.handleFetch : null;
   const onShieldOut = isFn(playerShield?.handleOutboundFetch) ? playerShield.handleOutboundFetch : null;
   const onShieldRes = isFn(playerShield?.handleFetchResponse) ? playerShield.handleFetchResponse : null;
 
@@ -166,4 +166,11 @@ export function installNetPipeline(ctx, handlers) {
   if (!installedViaAccessor) {
     win.fetch = hyperUnifiedFetch;
   }
+
+  return {
+    registerWatchTurbo(nextWatchTurbo) {
+      onCapture = isFn(nextWatchTurbo?.captureFromFetch) ? nextWatchTurbo.captureFromFetch : null;
+      onWatchTurbo = isFn(nextWatchTurbo?.handleFetch) ? nextWatchTurbo.handleFetch : null;
+    },
+  };
 }

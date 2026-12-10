@@ -482,17 +482,30 @@ test('iframe-guard: zero-closure fragment insert preserves about:blank wrapping 
       return node;
     }
   }
+  class MockHTMLIFrameElement {
+    constructor(src, cw) {
+      this.nodeType = 1;
+      this.tagName = 'IFRAME';
+      this.src = src;
+      this._cw = cw;
+    }
+    get contentWindow() { return this._cw; }
+    get contentDocument() { return { defaultView: this._cw }; }
+  }
   const win = {
     frames,
     Node: FakeNode,
+    HTMLIFrameElement: MockHTMLIFrameElement,
     document: {},
   };
   installShieldIframeGuard(win, { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, {});
 
   const parent = new FakeNode();
   parent.isConnected = true;
-  const frag = { nodeType: 11, firstElementChild: { tagName: 'IFRAME' }, _hasIframe: true };
+  const blankIframe = new MockHTMLIFrameElement('about:blank', fakeChildWin);
+  const frag = { nodeType: 11, firstElementChild: blankIframe, _hasIframe: true };
   parent.appendChild(frag);
+  assert.equal(blankIframe.contentWindow, fakeChildWin);
   wrappedFlags.fetchWrapped = fakeChildWin.fetch !== origFetch;
   assert.equal(wrappedFlags.fetchWrapped, true);
 

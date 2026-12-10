@@ -143,6 +143,16 @@ const fullscreenHubs = new WeakMap();
 const BASE_FS_POINTER_SELECTOR =
   '.ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape';
 
+function evIsFsRoutePath(p) {
+  return p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/');
+}
+
+function evCanTriggerFullscreen(doc) {
+  if (isDocumentFullscreen(doc)) return true;
+  const pathname = doc?.defaultView?.location?.pathname ?? doc?.location?.pathname;
+  return typeof pathname !== 'string' || evIsFsRoutePath(pathname);
+}
+
 export function attachFullscreenListeners(doc, config, onChange, onIntent = null, extra = null) {
   if (!doc?.addEventListener) return () => {};
   const sub = {
@@ -177,6 +187,7 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
     };
 
     const handlePointerDown = (ev) => {
+      if (!evCanTriggerFullscreen(doc)) return;
       const target = ev?.target;
       if (!target?.closest) return;
       let hasPointerSub = false;
@@ -233,6 +244,7 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
     };
 
     const handleDblClick = (ev) => {
+      if (!evCanTriggerFullscreen(doc)) return;
       const t = ev?.target;
       if (!t?.closest) return;
       let matched;

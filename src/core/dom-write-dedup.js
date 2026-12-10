@@ -1,20 +1,77 @@
 import { attachFullscreenListeners, bumpDeadline, clearTimer, isDocumentFullscreen, isFn, onSharedEvent } from './dom-helpers.js';
 
+const DWD_FS_POLISH_WINDOW_MS = 250;
+const DWD_PLAYER_IDS = new Set([
+  'movie_player',
+  'shorts-player',
+  'player-container-outer',
+  'player-container-inner',
+  'full-bleed-container',
+  'player-full-bleed-container',
+]);
+const DWD_PLAYER_TAGS = new Set([
+  'YTD-WATCH-FLEXY',
+  'YTD-WATCH-GRID',
+  'YTD-PLAYER',
+  'YTD-SHORTS',
+  'VIDEO',
+]);
+const DWD_PLAYER_ANCESTOR_SEL = '#movie_player, #shorts-player, .html5-video-player';
+
+function dwdHasElementInfo(target) {
+  return Boolean(target && (target.tagName || target.id || isFn(target.closest)));
+}
+
+function dwdIsPlayerTarget(target, doc) {
+  if (!target) return false;
+  const fsEl = doc && (doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement);
+  if (fsEl && (target === fsEl || fsEl.contains?.(target))) return true;
+  if (target.id && DWD_PLAYER_IDS.has(target.id)) return true;
+  if (target.tagName && DWD_PLAYER_TAGS.has(target.tagName)) return true;
+  if (target.classList?.contains?.('html5-video-player')) return true;
+  if (isFn(target.closest) && target.closest(DWD_PLAYER_ANCESTOR_SEL)) return true;
+  return false;
+}
+
+function dwdIsTargetListNonPlayer(targets, doc) {
+  let sawElement = false;
+  for (const t of targets) {
+    if (!dwdHasElementInfo(t)) continue;
+    sawElement = true;
+    if (dwdIsPlayerTarget(t, doc)) return false;
+  }
+  return sawElement;
+}
+
+function dwdIsBatchNonPlayer(entries, doc) {
+  if (!Array.isArray(entries) || entries.length === 0) return false;
+  let sawElement = false;
+  for (let i = 0; i < entries.length; i++) {
+    const t = entries[i]?.target;
+    if (!dwdHasElementInfo(t)) continue;
+    sawElement = true;
+    if (dwdIsPlayerTarget(t, doc)) return false;
+  }
+  return sawElement;
+}
+
 export function installDomWriteDedup(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
-  let fullscreenBypassUntil = Date.now() + 3000;
+  let navBypassUntil = Date.now() + 3000;
+  let fsPolishUntil = 0;
   let fullscreenEpoch = 0;
-  const setFullscreenBypass = (ms) => { fullscreenBypassUntil = bumpDeadline(fullscreenBypassUntil, ms); };
-  const onFullscreenChange = (ms) => {
+  const setNavBypass = (ms) => { navBypassUntil = bumpDeadline(navBypassUntil, ms); };
+  const setFsPolishWindow = () => { fsPolishUntil = bumpDeadline(fsPolishUntil, DWD_FS_POLISH_WINDOW_MS); };
+  const onFullscreenChange = () => {
     fullscreenEpoch += 1;
-    setFullscreenBypass(ms);
+    setFsPolishWindow();
   };
-  const onNavBypass = () => setFullscreenBypass(1500);
+  const onNavBypass = () => setNavBypass(1500);
   onSharedEvent(win, 'yt-navigate-start', onNavBypass, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavBypass, { passive: true });
   onSharedEvent(win, 'popstate', onNavBypass, { passive: true });
-  attachFullscreenListeners(doc, config, onFullscreenChange, setFullscreenBypass);
+  attachFullscreenListeners(doc, config, onFullscreenChange, setFsPolishWindow);
 
   if (isFn(win.ResizeObserver)) {
     const NativeRO = win.ResizeObserver;
@@ -31,9 +88,42 @@ export function installDomWriteDedup(ctx) {
         this._debounceTimer = null;
         this._pendingEntries = null;
         this._pendingFallback = null;
+
+        const queueEntries = (entries) => {
+          if (Array.isArray(entries)) {
+            let map = this._pendingEntries;
+            for (let i = 0; i < entries.length; i++) {
+              const entry = entries[i];
+              if (entry && entry.target) {
+                if (!map) {
+                  map = new Map();
+                  this._pendingEntries = map;
+                }
+                map.set(entry.target, entry);
+              } else {
+                this._pendingFallback = entries;
+              }
+            }
+          } else {
+            this._pendingFallback = entries;
+          }
+        };
+
         this._flushDebounce = () => {
           this._debounceTimer = null;
           if (this._disconnected) return;
+          const now = Date.now();
+          if (
+            config.enabled &&
+            config.resizeLoopGuard &&
+            now < fsPolishUntil &&
+            this._pendingEntries &&
+            this._pendingEntries.size > 0 &&
+            dwdIsTargetListNonPlayer(this._pendingEntries.keys(), doc)
+          ) {
+            this._debounceTimer = natives.setTimeout(this._flushDebounce, Math.max(16, fsPolishUntil - now));
+            return;
+          }
           const map = this._pendingEntries;
           const fb = this._pendingFallback;
           this._pendingFallback = null;
@@ -64,19 +154,35 @@ export function installDomWriteDedup(ctx) {
           const now = Date.now();
           const curFullscreen = isDocumentFullscreen(doc);
           const fsFlipped = curFullscreen !== lastFullscreen;
-          if (seenFsEpoch !== fullscreenEpoch || fsFlipped) {
+          const fsEpochChanged = seenFsEpoch !== fullscreenEpoch;
+          if (fsEpochChanged || fsFlipped) {
             seenFsEpoch = fullscreenEpoch;
             lastFullscreen = curFullscreen;
-            dampenedUntil = 0;
-            callCount = 0;
-            windowStart = 0;
             if (fsFlipped) {
-              setFullscreenBypass(1500);
+              setFsPolishWindow();
             }
+          }
+          if (!config.enabled || !config.resizeLoopGuard) {
             deliverNow(entries);
             return;
           }
-          if (!config.enabled || !config.resizeLoopGuard || now < fullscreenBypassUntil) {
+          const inFsWindow = now < fsPolishUntil || fsEpochChanged || fsFlipped;
+          if (inFsWindow) {
+            if (dwdIsBatchNonPlayer(entries, doc)) {
+              queueEntries(entries);
+              if (this._debounceTimer === null) {
+                const delay = Math.max(16, fsPolishUntil - now);
+                this._debounceTimer = natives.setTimeout(this._flushDebounce, delay);
+              }
+              return;
+            }
+            dampenedUntil = 0;
+            callCount = 0;
+            windowStart = 0;
+            deliverNow(entries);
+            return;
+          }
+          if (now < navBypassUntil) {
             deliverNow(entries);
             return;
           }
@@ -91,23 +197,7 @@ export function installDomWriteDedup(ctx) {
           }
 
           if (now < dampenedUntil) {
-            if (Array.isArray(entries)) {
-              let map = this._pendingEntries;
-              for (let i = 0; i < entries.length; i++) {
-                const entry = entries[i];
-                if (entry && entry.target) {
-                  if (!map) {
-                    map = new Map();
-                    this._pendingEntries = map;
-                  }
-                  map.set(entry.target, entry);
-                } else {
-                  this._pendingFallback = entries;
-                }
-              }
-            } else {
-              this._pendingFallback = entries;
-            }
+            queueEntries(entries);
             stats.dampenedResizeLoops += 1;
             if (this._debounceTimer === null) {
               this._debounceTimer = natives.setTimeout(this._flushDebounce, 120);

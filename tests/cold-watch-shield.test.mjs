@@ -179,14 +179,38 @@ test('iframe-guard: non-iframe insertions exit early without touching win.frames
   FakeElement.prototype.prepend = function prepend() {};
   FakeElement.prototype.replaceWith = function replaceWith() {};
 
+  const origAppendChild = FakeNode.prototype.appendChild;
+  const origInsertBefore = FakeNode.prototype.insertBefore;
+  const origAppend = FakeElement.prototype.append;
+  const origPrepend = FakeElement.prototype.prepend;
+  const origReplaceWith = FakeElement.prototype.replaceWith;
+
+  class MockHTMLIFrameElement {
+    constructor(src, cw) {
+      this.nodeType = 1;
+      this.tagName = 'IFRAME';
+      this.src = src;
+      this._cw = cw;
+    }
+    get contentWindow() { return this._cw; }
+    get contentDocument() { return { defaultView: this._cw }; }
+  }
+
   const win = {
     document: {},
     frames: framesProxy,
     Node: FakeNode,
     Element: FakeElement,
+    HTMLIFrameElement: MockHTMLIFrameElement,
   };
   const config = { enabled: true, proactiveAdShield: true };
   installShieldIframeGuard(win, config);
+
+  assert.equal(FakeNode.prototype.appendChild, origAppendChild, 'Node.prototype.appendChild must not be wrapped');
+  assert.equal(FakeNode.prototype.insertBefore, origInsertBefore, 'Node.prototype.insertBefore must not be wrapped');
+  assert.equal(FakeElement.prototype.append, origAppend, 'Element.prototype.append must not be wrapped');
+  assert.equal(FakeElement.prototype.prepend, origPrepend, 'Element.prototype.prepend must not be wrapped');
+  assert.equal(FakeElement.prototype.replaceWith, origReplaceWith, 'Element.prototype.replaceWith must not be wrapped');
 
   const parent = Object.assign(new FakeElement(), { isConnected: true });
   const div = { nodeType: 1, tagName: 'DIV' };
@@ -209,9 +233,11 @@ test('iframe-guard: non-iframe insertions exit early without touching win.frames
     fetch: () => { cwFetchCalled += 1; return Promise.resolve({}); },
     JSON: { parse: JSON.parse, stringify: JSON.stringify },
   };
-  const iframe = { nodeType: 1, tagName: 'IFRAME', src: 'about:blank', contentWindow: cw };
+  const iframe = new MockHTMLIFrameElement('about:blank', cw);
   const origCwFetch = cw.fetch;
   FakeNode.prototype.appendChild.call(parent, iframe);
+  const accessedCw = iframe.contentWindow;
+  assert.equal(accessedCw, cw);
   assert.notEqual(cw.fetch, origCwFetch, 'about:blank iframe contentWindow.fetch must still be wrapped');
   cw.fetch('https://www.youtube.com/api/timedtext?v=abc');
   assert.equal(cwFetchCalled, 1, 'non-player URLs in about:blank iframe pass through untouched');

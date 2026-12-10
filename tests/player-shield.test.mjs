@@ -319,8 +319,13 @@ test('installPlayerShield tracks per-video modes, avoids double-advance, and res
   const env = makeMockEnv({ player });
   const shield = installPlayerShield(env.ctx);
 
-  // Send patched request for vidA123 via JSON.stringify wrapper
-  const outA = JSON.parse(env.win.JSON.stringify(makeBasePlayerPayload({ videoId: 'vidA123' })));
+  // Send patched request for vidA123 via outbound fetch boundary
+  const reqA = shield.handleOutboundFetch(
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    { method: 'POST', body: JSON.stringify(makeBasePlayerPayload({ videoId: 'vidA123' })) },
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'
+  );
+  const outA = JSON.parse(reqA.init.body);
   assert.equal(outA.params, 'eAFgAQ');
   assert.equal(env.stats.playerShieldPatched, 1);
 
@@ -334,7 +339,12 @@ test('installPlayerShield tracks per-video modes, avoids double-advance, and res
   assert.equal(shield.getMode('vidA123'), 'param_second');
 
   // Hovering/prefetching vidB999 does NOT affect vidA123 mode
-  const outB = JSON.parse(env.win.JSON.stringify(makeBasePlayerPayload({ videoId: 'vidB999' })));
+  const reqB = shield.handleOutboundFetch(
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+    { method: 'POST', body: JSON.stringify(makeBasePlayerPayload({ videoId: 'vidB999' })) },
+    'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'
+  );
+  const outB = JSON.parse(reqB.init.body);
   assert.equal(outB.params, 'eAFgAQ');
   assert.equal(shield.getMode('vidA123'), 'param_second');
   assert.equal(shield.getMode('vidB999'), 'param_first');
@@ -440,8 +450,8 @@ test('installPlayerShield skips YouTube Premium accounts', () => {
       },
     },
   };
-  installPlayerShield(env.ctx);
-  const out = JSON.parse(env.win.JSON.stringify(makeBasePlayerPayload()));
+  const shield = installPlayerShield(env.ctx);
+  const out = shield.patchPayload(makeBasePlayerPayload());
   assert.equal(out.params, undefined);
   assert.equal(env.stats.playerShieldPatched, 0);
 });
@@ -640,10 +650,20 @@ test('installPlayerShield patches TextEncoder, Request, binary fetch/XHR, about:
   MockNode.prototype.appendChild = function appendChild(child) {
     return child;
   };
+  class MockHTMLIFrameElement {
+    constructor(src, cw) {
+      this.tagName = 'IFRAME';
+      this.src = src;
+      this._cw = cw;
+    }
+    get contentWindow() { return this._cw; }
+    get contentDocument() { return { defaultView: this._cw }; }
+  }
   env.win.TextEncoder = MockTextEncoder;
   env.win.TextDecoder = TextDecoder;
   env.win.Request = MockRequest;
   env.win.Node = MockNode;
+  env.win.HTMLIFrameElement = MockHTMLIFrameElement;
   env.win.fetch = () => Promise.resolve({});
 
   const shield = installPlayerShield(env.ctx);
@@ -712,15 +732,16 @@ test('installPlayerShield patches TextEncoder, Request, binary fetch/XHR, about:
     JSON: { stringify: origCwStringify, parse: origCwParse },
     TextEncoder: CleanTE,
   };
-  const iframe = { tagName: 'IFRAME', src: 'about:blank', contentWindow: iframeWin };
+  const iframe = new MockHTMLIFrameElement('about:blank', iframeWin);
   new MockNode().appendChild(iframe);
+  assert.equal(iframe.contentWindow, iframeWin);
   assert.notEqual(iframeWin.fetch, env.win.fetch);
   assert.notEqual(iframeWin.fetch, origCwFetch);
   assert.notEqual(iframeWin.Request, env.win.Request);
   assert.equal(iframeWin.TextEncoder, CleanTE);
   assert.notEqual(iframeWin.TextEncoder.prototype.encode, origCwEncode);
   assert.notEqual(iframeWin.TextEncoder.prototype.encode, env.win.TextEncoder.prototype.encode);
-  assert.notEqual(iframeWin.JSON.stringify, env.win.JSON.stringify);
+  assert.equal(iframeWin.JSON.stringify, origCwStringify);
   assert.notEqual(iframeWin.JSON.parse, env.win.JSON.parse);
 
   // Verify functional shielding inside iframe
@@ -739,9 +760,6 @@ test('installPlayerShield patches TextEncoder, Request, binary fetch/XHR, about:
   assert.equal(cwReq instanceof iframeWin.Request, true);
   assert.equal(cwReq instanceof CleanReq, true);
   assert.equal(JSON.parse(cwReq.body).params, 'eAFgAQ');
-
-  const cwStrOut = iframeWin.JSON.stringify(makeBasePlayerPayload({ videoId: 'vidIframeStr1' }));
-  assert.equal(JSON.parse(cwStrOut).params, 'eAFgAQ');
 
   const cwParsed = iframeWin.JSON.parse(
     JSON.stringify({ videoDetails: { videoId: 'vidIframeParse1' }, playabilityStatus: { status: 'OK' }, adPlacements: [{}] })
@@ -842,7 +860,11 @@ test('player-shield fallback modes (pyv, client_screen, ad_type) are idempotent 
 
   // Advance vidFall1 from param_first -> param_second -> pyv -> client_screen -> ad_type
   const advanceOnce = () => {
-    env.win.JSON.stringify(makeBasePlayerPayload({ videoId: 'vidFall1' }));
+    shield.handleOutboundFetch(
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      { method: 'POST', body: JSON.stringify(makeBasePlayerPayload({ videoId: 'vidFall1' })) },
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'
+    );
     env.win.JSON.parse(JSON.stringify({ videoDetails: { videoId: 'vidFall1' }, playabilityStatus: { status: 'UNPLAYABLE' } }));
   };
   advanceOnce(); // -> param_second
@@ -852,7 +874,12 @@ test('player-shield fallback modes (pyv, client_screen, ad_type) are idempotent 
   for (const expectedMode of ['pyv', 'client_screen', 'ad_type']) {
     assert.equal(shield.getMode('vidFall1'), expectedMode);
     const patchedBefore = env.stats.playerShieldPatched;
-    const body = env.win.JSON.stringify(makeBasePlayerPayload({ videoId: 'vidFall1' }));
+    const firstOut = shield.handleOutboundFetch(
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+      { method: 'POST', body: JSON.stringify(makeBasePlayerPayload({ videoId: 'vidFall1' })) },
+      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false'
+    );
+    const body = firstOut.init.body;
     assert.equal(env.stats.playerShieldPatched, patchedBefore + 1);
 
     const parsesBefore = nativeParseCalls;
@@ -896,7 +923,7 @@ test('installPlayerShield speculative prefetch does not pollute patchedOnce and 
   env.emitDoc('playing', { target: video });
 
   // Now perform a real (non-speculative) patch -> patchedOnce = true
-  env.win.JSON.stringify(makeBasePlayerPayload({ videoId: 'vidSpec1' }));
+  shield.patchPayload(makeBasePlayerPayload({ videoId: 'vidSpec1' }));
 
   // Non-seeking waiting on already-patched playing video must NOT arm any dead timer
   env.emitDoc('waiting', { target: video });
@@ -947,12 +974,23 @@ test('installPlayerShield extends about:blank iframe guard across insertBefore, 
     for (const n of nodes) if (n?.nodeType === 11 && Array.isArray(n.childNodes)) n.childNodes.length = 0;
   };
 
+  class MockHTMLIFrameElement {
+    constructor(src, cw) {
+      this.tagName = 'IFRAME';
+      this.src = src;
+      this._cw = cw;
+    }
+    get contentWindow() { return this._cw; }
+    get contentDocument() { return { defaultView: this._cw }; }
+  }
+
   env.win.TextEncoder = MockTextEncoder;
   env.win.TextDecoder = TextDecoder;
   env.win.Request = MockRequest;
   env.win.XMLHttpRequest = MockXHR;
   env.win.Node = MockNode;
   env.win.Element = MockElement;
+  env.win.HTMLIFrameElement = MockHTMLIFrameElement;
   env.win.fetch = () => Promise.resolve({});
 
   installPlayerShield(env.ctx);
@@ -998,7 +1036,7 @@ test('installPlayerShield extends about:blank iframe guard across insertBefore, 
       _fetchCalls: fetchCalls,
       _xhrCalls: xhrCalls,
     };
-    return { tagName: 'IFRAME', src: 'about:blank', contentWindow: cw };
+    return new MockHTMLIFrameElement('about:blank', cw);
   };
 
   const assertPatched = (iframe, label) => {
@@ -1011,8 +1049,7 @@ test('installPlayerShield extends about:blank iframe guard across insertBefore, 
     assert.notEqual(cw.XMLHttpRequest.prototype.send, o.send, `${label}: XHR.send wrapped`);
     assert.notEqual(cw.Request, env.win.Request, `${label}: Request not cross-realm`);
     assert.notEqual(cw.Request, o.Req, `${label}: Request subclassed`);
-    assert.notEqual(cw.JSON.stringify, env.win.JSON.stringify, `${label}: JSON.stringify not cross-realm`);
-    assert.notEqual(cw.JSON.stringify, o.stringify, `${label}: JSON.stringify wrapped`);
+    assert.equal(cw.JSON.stringify, o.stringify, `${label}: JSON.stringify left native`);
     assert.notEqual(cw.JSON.parse, env.win.JSON.parse, `${label}: JSON.parse not cross-realm`);
     assert.notEqual(cw.JSON.parse, o.parse, `${label}: JSON.parse wrapped`);
     assert.equal(cw.TextEncoder, o.TE, `${label}: TextEncoder constructor preserved`);
@@ -1103,6 +1140,7 @@ test('bootHyperOpt getStats exposes live playerShieldMode and playerShieldExhaus
     MutationObserver: class { observe() {} disconnect() {} },
     MediaSource: class { static isTypeSupported() { return true; } },
     HTMLMediaElement: class { canPlayType() { return 'probably'; } },
+    TextEncoder: class { encode(s) { return new TextEncoder().encode(s); } },
     WeakRef,
     console,
   };
@@ -1114,7 +1152,7 @@ test('bootHyperOpt getStats exposes live playerShieldMode and playerShieldExhaus
   assert.equal(api.getStats().playerShieldExhausted, false);
 
   // Patched request + UNPLAYABLE response advances mode to param_second
-  win.JSON.stringify(makeBasePlayerPayload({ videoId: 'vidDiag1' }));
+  new win.TextEncoder().encode(JSON.stringify(makeBasePlayerPayload({ videoId: 'vidDiag1' })));
   win.JSON.parse(JSON.stringify({ videoDetails: { videoId: 'vidDiag1' }, playabilityStatus: { status: 'UNPLAYABLE' } }));
   assert.equal(api.getStats().playerShieldMode, 'param_second');
   assert.equal(api.getStats().playerShieldExhausted, false);
@@ -1152,11 +1190,21 @@ test('about:blank iframe guard preserves same-realm intrinsics, isolates BotGuar
   MockNode.prototype.appendChild = function appendChild(child) {
     return child;
   };
+  class MockHTMLIFrameElement {
+    constructor(src, cw) {
+      this.tagName = 'IFRAME';
+      this.src = src;
+      this._cw = cw;
+    }
+    get contentWindow() { return this._cw; }
+    get contentDocument() { return { defaultView: this._cw }; }
+  }
   env.win.TextEncoder = TopTextEncoder;
   env.win.TextDecoder = TextDecoder;
   env.win.Request = TopRequest;
   env.win.XMLHttpRequest = TopXHR;
   env.win.Node = MockNode;
+  env.win.HTMLIFrameElement = MockHTMLIFrameElement;
   env.win.fetch = () => {
     topFetchCalls += 1;
     return Promise.resolve({ fromTop: true });
@@ -1223,9 +1271,10 @@ test('about:blank iframe guard preserves same-realm intrinsics, isolates BotGuar
   const origCwXHR = cw.XMLHttpRequest;
   const origCwRequest = cw.Request;
 
-  const iframe = { tagName: 'IFRAME', src: 'about:blank', contentWindow: cw };
+  const iframe = new MockHTMLIFrameElement('about:blank', cw);
   const parent = new MockNode();
   parent.appendChild(iframe);
+  assert.equal(iframe.contentWindow, cw);
 
   // (a) Same-realm preservation
   assert.equal(cw.TextEncoder, origCwTextEncoder, 'cw.TextEncoder constructor must not be overwritten');
@@ -1304,8 +1353,11 @@ test('about:blank iframe guard preserves same-realm intrinsics, isolates BotGuar
     videoId: 'vidRealmStr',
     serviceIntegrityDimensions: { poToken: 'cw_po_tok_1' },
   });
-  const cwStringified = cw.JSON.stringify(poPayload);
-  assert.equal(JSON.parse(cwStringified).params, 'eAFgAQ');
+  const poReq = new cw.Request('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', {
+    method: 'POST',
+    body: JSON.stringify(poPayload),
+  });
+  assert.equal(JSON.parse(poReq.body).params, 'eAFgAQ');
   assert.equal(capturedPoTokens.length, 1);
   assert.equal(capturedPoTokens[0].poToken, 'cw_po_tok_1');
 

@@ -179,6 +179,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       lastPointerDownVid = target?.videoId || sbVid || null;
       if (target) {
         rt.onPredictivePointerDown?.(anchor, target);
+        rt.warmKnownGv?.();
         beginMediaNav(anchor.href, target.videoId, { withBoost: true });
         rt.navW = { target, ts: Date.now(), confirmed: false };
         if (config.warpWatchPrefetch) {
@@ -321,6 +322,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           const watchTarget = extractWatchTargetFromAnchor(anchor, win.location?.origin);
           if (watchTarget && config.warpWatchPrefetch) {
             rt.onPredictivePointerDown?.(anchor, watchTarget);
+            rt.warmKnownGv?.();
             beginMediaNav(anchor.href, watchTarget.videoId);
             rt.navW = { target: watchTarget, ts: Date.now(), confirmed: true };
             ctx.onWatchTargetHint?.(watchTarget.videoId);

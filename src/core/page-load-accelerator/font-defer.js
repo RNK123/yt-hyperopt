@@ -1,4 +1,4 @@
-import { clearTimer, getSafeStorage, isStr, readJsonStorage, writeJsonStorage } from '../dom-helpers.js';
+import { clearTimer, getSafeStorage, getYtcfgValue, isStr, readJsonStorage, writeJsonStorage } from '../dom-helpers.js';
 import { createHeadNodeObserver } from './cold-preload.js';
 
 const FONTS_WARM_KEY = 'ytho:fonts_warm';
@@ -115,11 +115,24 @@ export function createGoogleFontDeferrer(ctx) {
     return true;
   }
 
+  function scanExistingHeadLinks() {
+    const children = doc?.head?.children || doc?.head?.childNodes;
+    if (!children) return;
+    for (let i = 0; i < children.length; i++) deferGoogleFontLink(children[i]);
+  }
+
   let obs = null;
 
   return {
     init() {
       if (!config.enabled || !config.instantWatchPaint) return;
+      const dynamicFontsDisabled = Boolean(
+        getYtcfgValue(win, 'EXPERIMENT_FLAGS')?.kevlar_prevent_polymer_dynamic_font_load === true
+      );
+      if (dynamicFontsDisabled || getWarmFonts().size > 0) {
+        if (!doc?.readyState || doc.readyState === 'loading') scanExistingHeadLinks();
+        return;
+      }
       if (!obs) {
         obs = createHeadNodeObserver(win, doc, (node) => {
           if (config.enabled && config.instantWatchPaint) return deferGoogleFontLink(node);
