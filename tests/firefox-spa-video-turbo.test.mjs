@@ -5,7 +5,7 @@ import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
 import { createOptimisticWatchUi } from '../src/core/watch-turbo/optimistic-ui.js';
-import { wtPreparseJson, wtMakeFastCachedResponse } from '../src/core/watch-turbo/constants.js';
+import { wtPreparseJson, wtScheduleIdlePreparse, wtMakeFastCachedResponse } from '../src/core/watch-turbo/constants.js';
 import { findMatchingWatchKey } from '../src/core/watch-turbo/body-utils.js';
 import { createPredictiveNextPrefetcher } from '../src/core/watch-turbo/predictive-next.js';
 import { createPredictiveBrowsePrefetcher } from '../src/core/watch-turbo/predictive-browse.js';
@@ -646,54 +646,45 @@ test('7. micro-optimizations: media-optimizer fast-path, body-utils fast-path, s
   assert.equal(statsSb.sponsorsSkipped, 1);
 });
 
-test('cross-module: snapshotInitialHome preserves all 31 items while warmups progressive Home hydration keeps 8 live', () => {
-  const allItems = Array.from({ length: 31 }, (_, i) => ({
-    richItemRenderer: { content: { videoRenderer: { videoId: `homeVid${String(i).padStart(4, '0')}` } } },
-  }));
-  const contItem = { continuationItemRenderer: { continuationEndpoint: {} } };
-  const liveContents = [...allItems.slice(0, 8), contItem];
-  const deferred = allItems.slice(8);
-  const ytInitialData = {
-    contents: {
-      twoColumnBrowseResultsRenderer: {
-        tabs: [{ tabRenderer: { content: { richGridRenderer: { contents: liveContents } } } }],
+test('Wave 2: wtScheduleIdlePreparse defers JSON.parse to rIC and resolves once on demand if claimed early', async () => {
+  let parseCalls = 0;
+  let idleCancelled = 0;
+  const idleCbs = [];
+  const win = {
+    JSON: {
+      parse(str) {
+        parseCalls += 1;
+        return JSON.parse(str);
+      },
+    },
+    Response,
+    Headers,
+  };
+  const ctx = {
+    win,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    hasJsonParseHook: true,
+    natives: {
+      requestIdleCallback: (fn) => {
+        idleCbs.push(fn);
+        return idleCbs.length;
+      },
+      cancelIdleCallback: () => {
+        idleCancelled += 1;
       },
     },
   };
-  const win = {
-    location: { pathname: '/', origin: 'https://www.youtube.com', href: 'https://www.youtube.com/' },
-    ytInitialData,
-    navigator: { connection: { saveData: false } },
-    addEventListener() {},
-  };
-  const doc = { hidden: false, addEventListener() {} };
-  const ctx = {
-    win,
-    doc,
-    config: { ...DEFAULT_CONFIG },
-    stats: createStats(),
-    natives: { setTimeout, clearTimeout },
-    homeDeferredPlan: { data: ytInitialData, contents: liveContents, deferred },
-  };
-  const rt = {
-    homeRec: null,
-    homeWarmedAuth: null,
-    hiC: new Map(),
-    brC: new Map(),
-    brF: new Map(),
-    authKey: () => 'auth0',
-    navPending: false,
-    seekUntil: 0,
-    actPf: 0,
-    canStart: () => true,
-  };
-  const predBrowse = createPredictiveBrowsePrefetcher(ctx, rt, { browse() {} });
-  assert.equal(predBrowse.snapshotInitialHome(), true);
-  // Live array remains progressively trimmed (8 items + continuation)
-  assert.equal(liveContents.length, 9);
-  // Snapshot in rt.homeRec contains all 31 items + continuation (32 total) before continuationItemRenderer
-  const snapContents =
-    rt.homeRec.parsedObj.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents;
-  assert.equal(snapContents.length, 32);
-  assert.ok(snapContents[31].continuationItemRenderer !== undefined);
+  const rt = { dec: () => new TextDecoder() };
+  const raw = JSON.stringify({ videoDetails: { videoId: 'lazyVid0001' } });
+  const holder = wtScheduleIdlePreparse(ctx, rt, raw);
+  assert.equal(parseCalls, 0, 'must not synchronously parse during scroll/playback');
+  assert.equal(idleCbs.length, 1);
+
+  // Claim early before idle fires -> parses once on demand and cancels idle callback
+  const res = wtMakeFastCachedResponse(win, { bodyText: raw, parsedObj: holder, status: 200, statusText: 'OK', contentType: 'application/json' });
+  const data = await res.json();
+  assert.equal(data.videoDetails.videoId, 'lazyVid0001');
+  assert.equal(parseCalls, 1);
+  assert.equal(idleCancelled, 1);
 });

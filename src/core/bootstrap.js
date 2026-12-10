@@ -214,16 +214,13 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     win.addEventListener?.('script-load-dpj', idleBoost.wrapYt);
     onDomReady(idleBoost.wrapYt);
     if (doc) {
-      onSharedEvent(
-        doc,
-        'playing',
-        (ev) => {
-          if (ev?.target?.tagName === 'VIDEO' && !ev.target.closest?.('#inline-preview-player')) {
-            idleBoost.markNavPlaying(true);
-          }
-        },
-        { passive: true, capture: true }
-      );
+      const onBootVideoReady = (ev) => {
+        if (ev?.target?.tagName === 'VIDEO' && !ev.target.closest?.('#inline-preview-player')) {
+          idleBoost.markNavPlaying(true);
+        }
+      };
+      onSharedEvent(doc, 'playing', onBootVideoReady, { passive: true, capture: true });
+      onSharedEvent(doc, 'loadeddata', onBootVideoReady, { passive: true, capture: true });
     }
     installPolymerOptimizer(ctx);
     ctx.onWatchCommentsHint = (wnObj) => { earlyCommentsHint = wnObj; };

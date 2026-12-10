@@ -200,17 +200,75 @@ export function wtPreparseJson(ctx, rt, raw) {
   }
 }
 
+// Schedule background pre-parse inside requestIdleCallback (timeout 1200ms) so 400KB JSON.parse never
+// stalls scroll/playback frames. If claimed before idle fires, holder.resolve() cancels idle and parses once on demand.
+export function wtScheduleIdlePreparse(ctx, rt, raw, onParsed = null) {
+  if (!raw) return null;
+  const win = ctx?.win;
+  const natives = ctx?.natives || {};
+  let done = false;
+  let parsed = null;
+  let idleId = null;
+  let timerId = null;
+  let pendingRaw = raw;
+
+  const cancelScheduled = () => {
+    if (idleId !== null) {
+      try { (natives.cancelIdleCallback || win?.cancelIdleCallback)?.(idleId); } catch {}
+      idleId = null;
+    }
+    if (timerId !== null) {
+      try { (natives.clearTimeout || clearTimeout)(timerId); } catch {}
+      timerId = null;
+    }
+  };
+
+  const runParse = () => {
+    if (done) return parsed;
+    done = true;
+    cancelScheduled();
+    const src = pendingRaw;
+    pendingRaw = null;
+    parsed = wtPreparseJson(ctx, rt, src);
+    if (parsed && isFn(onParsed)) {
+      try { onParsed(parsed); } catch {}
+    }
+    return parsed;
+  };
+
+  const ric = natives.requestIdleCallback || win?.requestIdleCallback;
+  if (isFn(ric)) {
+    try {
+      idleId = ric(runParse, { timeout: 1200 });
+    } catch {
+      idleId = null;
+    }
+  } else {
+    const st = natives.setTimeout || win?.setTimeout || setTimeout;
+    if (isFn(st)) {
+      timerId = st(runParse, 60);
+    }
+  }
+
+  return {
+    __ythoLazyPreparse: true,
+    resolve: runParse,
+  };
+}
+
 // Build a synthetic Response for single-use cached entries with a one-shot zero-parse .json() fast path,
 // keeping native bytes/bodyText intact if YouTube calls .text(), .arrayBuffer(), or .clone() instead.
 export function wtMakeFastCachedResponse(win, rec) {
+  const rawParsed = rec.parsedObj;
+  const isLazy = Boolean(rawParsed && rawParsed.__ythoLazyPreparse && isFn(rawParsed.resolve));
   const res = rec.bytes
     ? makeBytesResponse(win, rec)
     : makeJsonResponse(
         win,
-        rec.bodyText != null ? rec : { ...rec, bodyText: JSON.stringify(rec.parsedObj || {}) }
+        rec.bodyText != null ? rec : { ...rec, bodyText: JSON.stringify(isLazy ? (rawParsed.resolve() || {}) : (rawParsed || {})) }
       );
-  if (rec.parsedObj && isObj(rec.parsedObj) && res && typeof res === 'object') {
-    let parsed = rec.parsedObj;
+  if (rawParsed && isObj(rawParsed) && res && typeof res === 'object') {
+    let parsed = rawParsed;
     rec.parsedObj = null;
     const origJson = isFn(res.json) ? res.json : null;
     try {
@@ -219,9 +277,10 @@ export function wtMakeFastCachedResponse(win, rec) {
         writable: true,
         value: function hyperCachedJson() {
           if (parsed !== null) {
-            const obj = parsed;
+            const cur = parsed;
             parsed = null;
-            return Promise.resolve(obj);
+            const obj = cur.__ythoLazyPreparse && isFn(cur.resolve) ? cur.resolve() : cur;
+            if (obj !== null && typeof obj === 'object') return Promise.resolve(obj);
           }
           if (origJson) return origJson.call(this);
           return Promise.reject(new TypeError('Body has already been consumed'));

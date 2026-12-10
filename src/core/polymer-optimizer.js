@@ -44,12 +44,16 @@ export function installPolymerOptimizer(ctx) {
 
   let feedThumbCount = 0;
   let secondaryThumbCount = 0;
+  let feedAvatarCount = 0;
+  let secondaryAvatarCount = 0;
   const initPath = win.location?.pathname;
   let cachedIsMediaRoute = isMediaPath(initPath || '');
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     feedThumbCount = 0;
     secondaryThumbCount = 0;
+    feedAvatarCount = 0;
+    secondaryAvatarCount = 0;
     const p = win.location?.pathname;
     cachedIsMediaRoute = isMediaPath(p || '');
   }, { passive: true });
@@ -173,8 +177,24 @@ export function installPolymerOptimizer(ctx) {
     }
 
     if (isAvatarHost) {
-      if (ctxKind === 1 && !img.complete) {
-        dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
+      if (ctxKind === 1) {
+        const idx = secondaryAvatarCount++;
+        if (idx >= 4 && (!img.loading || img.loading === 'auto')) {
+          dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
+        }
+        if (!img.complete) {
+          dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
+        }
+      } else {
+        const idx = feedAvatarCount++;
+        if (idx >= 6) {
+          if (!img.loading || img.loading === 'auto') {
+            dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
+          }
+          if (!img.complete) {
+            dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
+          }
+        }
       }
     } else if (ctxKind === 1) {
       const idx = secondaryThumbCount++;
@@ -188,12 +208,12 @@ export function installPolymerOptimizer(ctx) {
       }
     } else {
       const idx = feedThumbCount++;
-      if (idx >= 8 && (!img.loading || img.loading === 'auto')) {
+      if (idx >= 6 && (!img.loading || img.loading === 'auto')) {
         dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
       }
-      if (idx < 4 && !cachedIsMediaRoute) {
+      if (idx < 3 && !cachedIsMediaRoute) {
         dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'high');
-      } else if (idx >= 8 && !img.complete) {
+      } else if (idx >= 6 && !img.complete) {
         dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
       }
     }

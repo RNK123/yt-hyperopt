@@ -69,7 +69,7 @@
         "https://m.youtube.com/logout*"
       ],
       "js": ["core-deferred.js"],
-      "run_at": "document_end",
+      "run_at": "document_idle",
       "world": "MAIN",
       "all_frames": false
     },

@@ -1,6 +1,6 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError } from '../dom-helpers.js';
-import { MAX_GET_WATCH_CACHE_BYTES, wtMakeFastCachedResponse, wtPreparseJson } from './constants.js';
+import { MAX_GET_WATCH_CACHE_BYTES, wtMakeFastCachedResponse, wtScheduleIdlePreparse } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import {
   concatUint8Chunks,
@@ -421,15 +421,21 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
         const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
         if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
-          const pParsedObj = wtPreparseJson(ctx, rt, pText instanceof Uint8Array ? pText : isStr(pText) ? pText : pText?.bodyText || pBytes);
-          const nParsedObj = nRes.parsedObj || wtPreparseJson(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes);
-          if (pParsedObj && splitState.gvOrigins.length === 0) {
-            const objOrigins = extractOriginsFromPlayerObj(pParsedObj, 2);
-            if (objOrigins.length > 0) {
-              splitState.gvOrigins = objOrigins;
-              com.emitGv(objOrigins);
+          const pParsedObj = wtScheduleIdlePreparse(
+            ctx,
+            rt,
+            pText instanceof Uint8Array ? pText : isStr(pText) ? pText : pText?.bodyText || pBytes,
+            (obj) => {
+              if (splitState.gvOrigins.length === 0) {
+                const objOrigins = extractOriginsFromPlayerObj(obj, 2);
+                if (objOrigins.length > 0) {
+                  splitState.gvOrigins = objOrigins;
+                  com.emitGv(objOrigins);
+                }
+              }
             }
-          }
+          );
+          const nParsedObj = nRes.parsedObj || wtScheduleIdlePreparse(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes);
           const rec = makeGetWatchRecord(
             null,
             'OK',
@@ -495,8 +501,8 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         rec.byteLength = totalLen;
         rec.claimedPlayer = Boolean(entry.claimedPlayer);
         rec.claimedNext = Boolean(entry.claimedNext);
-        const pParsedObj = pBytes ? wtPreparseJson(ctx, rt, pText instanceof Uint8Array ? pText : isStr(pText) ? pText : pText?.bodyText || pBytes) : null;
-        const nParsedObj = nBytes ? (nRes.parsedObj || wtPreparseJson(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes)) : null;
+        const pParsedObj = pBytes ? wtScheduleIdlePreparse(ctx, rt, pText instanceof Uint8Array ? pText : isStr(pText) ? pText : pText?.bodyText || pBytes) : null;
+        const nParsedObj = nBytes ? (nRes.parsedObj || wtScheduleIdlePreparse(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes)) : null;
         rec.splitChunks = { pPrefix: null, pBytes, pSuffix: null, nPrefix: null, nBytes, nSuffix: null, pParsedObj, nParsedObj };
         splitState.playerRes = null;
         splitState.rec = rec;

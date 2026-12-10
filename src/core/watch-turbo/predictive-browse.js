@@ -8,7 +8,7 @@ import {
   parseOriginUrl,
   wtFindSameOriginPathStart,
   wtIsWatchOrLivePath,
-  wtPreparseJson,
+  wtScheduleIdlePreparse,
 } from './constants.js';
 import {
   extractBrowseTarget,
@@ -174,7 +174,7 @@ export function createBrowsePrefetcher(ctx, rt) {
             return null;
           }
           const bytes = new Uint8Array(buf);
-          rec = wtMakeBytesRecord(res, bytes, ttlMs, !entry.claimed ? { parsedObj: wtPreparseJson(ctx, rt, bytes) } : null);
+          rec = wtMakeBytesRecord(res, bytes, ttlMs, !entry.claimed ? { parsedObj: wtScheduleIdlePreparse(ctx, rt, bytes) } : null);
         } else {
           const rawText = await res.text();
           if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
@@ -183,7 +183,7 @@ export function createBrowsePrefetcher(ctx, rt) {
           const bodyText = ctx.hasJsonParseHook
             ? rawText
             : wtTrimPayloadAndCount(trimBrowseOrSearchPayload, rawText, config, stats).text;
-          rec = makeTextRecord(res, bodyText, ttlMs, !entry.claimed ? { parsedObj: wtPreparseJson(ctx, rt, bodyText) } : null);
+          rec = makeTextRecord(res, bodyText, ttlMs, !entry.claimed ? { parsedObj: wtScheduleIdlePreparse(ctx, rt, bodyText) } : null);
         }
         if (!entry.claimed) {
           setBounded(cacheMap, key, rec, maxEntries);
@@ -424,45 +424,14 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
     if (hasFreshHomeRec(rt, authKey)) return false;
     const initData = win.ytInitialData;
     if (!initData || typeof initData !== 'object' || !hasValidHomeFeedItems(initData)) return false;
-    const plan = ctx.homeDeferredPlan;
-    let restoreContents = null;
-    if (
-      plan &&
-      plan.data === initData &&
-      Array.isArray(plan.contents) &&
-      Array.isArray(plan.deferred) &&
-      plan.deferred.length > 0
-    ) {
-      const orig = plan.contents.slice();
-      let idx = plan.contents.length;
-      for (let i = 0; i < plan.contents.length; i++) {
-        if (plan.contents[i]?.continuationItemRenderer !== undefined) {
-          idx = i;
-          break;
-        }
-      }
-      const extra = [];
-      for (let i = 0; i < plan.deferred.length; i++) {
-        if (!plan.contents.includes(plan.deferred[i])) extra.push(plan.deferred[i]);
-      }
-      if (extra.length > 0) {
-        plan.contents.splice(idx, 0, ...extra);
-        restoreContents = () => {
-          plan.contents.length = 0;
-          plan.contents.push(...orig);
-        };
-      }
-    }
     let bodyText = null;
     try {
       bodyText = JSON.stringify(initData);
     } catch {
       return false;
-    } finally {
-      if (restoreContents) restoreContents();
     }
     if (!bodyText || bodyText.length < 32) return false;
-    const parsedObj = wtPreparseJson(ctx, rt, bodyText);
+    const parsedObj = wtScheduleIdlePreparse(ctx, rt, bodyText);
     rt.homeRec = {
       bodyText,
       parsedObj,

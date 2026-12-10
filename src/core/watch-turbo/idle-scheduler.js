@@ -146,8 +146,19 @@ export function createIdleSchedulerBoost(ctx) {
       return;
     }
 
-    // NOTE: setPriorityThreshold is intentionally left native — YouTube's player calls
-    // setPriorityThreshold(4) during video startup to keep secondary UI off the main thread.
+    // Cap setPriorityThreshold at 2 under instantWatchPaint so priority >= 2 visible Watch UI
+    // (ytd-watch-metadata H1/channel) renders immediately instead of freezing for 865-1800ms,
+    // while keeping priority 0 & 1 (comments, hidden panels, detach) deferred during video startup.
+    if (isFn(inst.setPriorityThreshold)) {
+      const origSetPriorityThreshold = inst.setPriorityThreshold;
+      inst.setPriorityThreshold = function hyperSetPriorityThreshold(threshold) {
+        if (config.enabled && config.instantWatchPaint && typeof threshold === 'number' && threshold > 2) {
+          return origSetPriorityThreshold.call(this, 2);
+        }
+        return origSetPriorityThreshold.apply(this, arguments);
+      };
+    }
+
     if (isFn(inst.addJob)) {
       const origAddJob = inst.addJob;
       inst.addJob = function hyperAddJob(fn, priority, delayMs) {

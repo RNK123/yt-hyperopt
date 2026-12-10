@@ -763,10 +763,10 @@ function getSharedHoverDispatcher(doc) {
 }
 
 export function wtCreateHoverDwell(ctx, opts) {
-  const { doc, natives } = ctx;
+  const { win, doc, natives } = ctx;
   const schedTimeout = natives?.setTimeout || setTimeout;
   const dwellMs = opts.dwellMs ?? 135;
-  const cooldownMs = opts.cooldownMs ?? 250;
+  const cooldownMs = Math.max(200, opts.cooldownMs ?? 250);
 
   let hoverTimer = null;
   let hoveredKey = null;
@@ -801,6 +801,10 @@ export function wtCreateHoverDwell(ctx, opts) {
     };
     onSharedEvent(doc, 'scroll', onScrollOrWheel, { passive: true, capture: true });
     onSharedEvent(doc, 'wheel', onScrollOrWheel, { passive: true, capture: true });
+    if (win && win !== doc && isFn(win.addEventListener)) {
+      onSharedEvent(win, 'scroll', onScrollOrWheel, { passive: true });
+      onSharedEvent(win, 'wheel', onScrollOrWheel, { passive: true });
+    }
 
     dispatcher = getSharedHoverDispatcher(doc);
     dispatcher.entries.push({

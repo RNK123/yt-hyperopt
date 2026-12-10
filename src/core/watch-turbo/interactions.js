@@ -77,19 +77,21 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     rt.seekUntil = 0;
   }, { passive: true, capture: true });
 
-  onSharedEvent(doc, 'playing', (ev) => {
+  const onWatchVideoReady = (ev) => {
     const target = ev?.target;
     if (!target || target.tagName !== 'VIDEO') return;
     if (target.closest?.('#inline-preview-player')) return;
     if (wtIsWatchOrLivePath(win)) {
       boost.markNavPlaying?.(true);
       rt.onPredictiveVideoPlaying?.();
-    } else if ((win.location?.pathname || '').startsWith('/shorts/')) {
+    } else if (ev.type === 'playing' && (win.location?.pathname || '').startsWith('/shorts/')) {
       if (target.closest?.('#movie_player')) return;
       boost.markNavPlaying?.();
       rt.onShortsPlaying?.();
     }
-  }, { passive: true, capture: true });
+  };
+  onSharedEvent(doc, 'playing', onWatchVideoReady, { passive: true, capture: true });
+  onSharedEvent(doc, 'loadeddata', onWatchVideoReady, { passive: true, capture: true });
 
   const prefetchAnchorTarget = (anchor, eagerWatch, allowSplit = true) => {
     const origin = win.location?.origin;

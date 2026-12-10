@@ -13,7 +13,6 @@ import {
   writeJsonStorage,
 } from '../dom-helpers.js';
 import { trimInitialDataObject } from '../payload-trimmer.js';
-import { extractDeferredHomeRichGridItems } from '../payload-trimmer/feed-ads.js';
 import { plaIsSafeStaticAssetUrl } from './cold-preload.js';
 
 const STREAMING_URL_KEYS = ['serverAbrStreamingUrl', 'hlsManifestUrl', 'dashManifestUrl'];
@@ -22,9 +21,7 @@ const COMMENTS_HINT_RETRY_MS = 1000;
 const COMMENTS_HINT_MAX_RETRIES = 3;
 const STATIC_ASSETS_LS_KEY = 'ytho:static_assets_v1';
 const STATIC_ASSETS_TTL_MS = 24 * 60 * 60 * 1000;
-const HOME_INITIAL_KEEP = 8;
-const HOME_FLUSH_CHUNK = 8;
-const HOME_GRID_MAX_RETRIES = 45;
+const POST_LOAD_PLAYER_WARMUP_DELAY_MS = 700;
 
 export function createPageLoadWarmups(
   ctx,
@@ -112,7 +109,7 @@ export function createPageLoadWarmups(
       return;
     }
     const cached = readStaticAssetsCache();
-    if (cached.polymerJs) injectStaticPreload('script', cached.polymerJs, false);
+    if (cached.polymerJs) injectStaticPreload('script', cached.polymerJs, true);
     if (isMediaPath(win.location?.pathname || '')) {
       if (cached.playerJs) injectStaticPreload('script', cached.playerJs, true);
       if (cached.playerCss) injectStaticPreload('style', cached.playerCss, true);
@@ -131,16 +128,21 @@ export function createPageLoadWarmups(
 
   function scheduleIdlePlayerWarmup() {
     if (postLoadIdleId != null || postLoadTimerId != null) return;
-    if (isFn(natives.requestIdleCallback)) {
-      try {
-        postLoadIdleId = natives.requestIdleCallback(runPostLoadPlayerAssetWarmup, { timeout: 1200 });
-        return;
-      } catch {}
-    }
-    if (isFn(natives.setTimeout)) {
-      postLoadTimerId = natives.setTimeout(runPostLoadPlayerAssetWarmup, 200);
-    } else {
+    const armIdle = () => {
+      postLoadTimerId = null;
+      if (!canPreloadStatic()) return;
+      if (isFn(natives.requestIdleCallback)) {
+        try {
+          postLoadIdleId = natives.requestIdleCallback(runPostLoadPlayerAssetWarmup, { timeout: 1200 });
+          return;
+        } catch {}
+      }
       runPostLoadPlayerAssetWarmup();
+    };
+    if (isFn(natives.setTimeout)) {
+      postLoadTimerId = natives.setTimeout(armIdle, POST_LOAD_PLAYER_WARMUP_DELAY_MS);
+    } else {
+      armIdle();
     }
   }
 
@@ -389,185 +391,12 @@ export function createPageLoadWarmups(
     }
   }
 
-  // Progressive viewport-first Home richGridRenderer hydration (live browser DOM only)
-  let pendingHomeHydrationCancel = null;
-
-  function isLiveBrowserDom() {
-    return Boolean(doc?.createElement && win?.customElements && isFn(win?.requestAnimationFrame));
-  }
-
-  function insertBeforeContinuation(arr, items) {
-    if (!Array.isArray(arr) || items.length === 0) return;
-    let idx = arr.length;
-    for (let i = 0; i < arr.length; i++) {
-      if (arr[i]?.continuationItemRenderer !== undefined) {
-        idx = i;
-        break;
-      }
-    }
-    const deduped = [];
-    for (let i = 0; i < items.length; i++) {
-      if (!arr.includes(items[i])) deduped.push(items[i]);
-    }
-    if (deduped.length > 0) arr.splice(idx, 0, ...deduped);
-  }
-
-  function scheduleProgressiveHomeHydration(plan) {
-    if (!plan || !Array.isArray(plan.deferred) || plan.deferred.length === 0) return;
-    if (pendingHomeHydrationCancel) {
-      pendingHomeHydrationCancel();
-      pendingHomeHydrationCancel = null;
-    }
-
-    const raf = natives.requestAnimationFrame || win.requestAnimationFrame?.bind(win);
-    const cancelRaf = natives.cancelAnimationFrame || win.cancelAnimationFrame?.bind(win);
-    if (!isFn(raf)) {
-      insertBeforeContinuation(plan.contents, plan.deferred);
-      plan.deferred.length = 0;
-      return;
-    }
-
-    let cancelled = false;
-    let rafId = null;
-    let retries = 0;
-
-    const cleanup = () => {
-      if (rafId !== null && isFn(cancelRaf)) {
-        try { cancelRaf(rafId); } catch {}
-      }
-      rafId = null;
-      try { win?.removeEventListener?.('yt-navigate-start', onNavCancel); } catch {}
-      if (pendingHomeHydrationCancel === cancel) pendingHomeHydrationCancel = null;
-      if (ctx.homeDeferredPlan === plan && plan.deferred.length === 0) ctx.homeDeferredPlan = null;
-    };
-
-    const cancel = () => {
-      cancelled = true;
-      cleanup();
-    };
-
-    const onNavCancel = () => cancel();
-    pendingHomeHydrationCancel = cancel;
-    ctx.homeDeferredPlan = plan;
-    win?.addEventListener?.('yt-navigate-start', onNavCancel, { once: true, passive: true });
-
-    const flushChunk = () => {
-      rafId = null;
-      if (cancelled || !config.enabled) {
-        cleanup();
-        return;
-      }
-      const p = win.location?.pathname || '';
-      if (p !== '/' && p !== '') {
-        cleanup();
-        return;
-      }
-      const grid =
-        doc.querySelector?.('ytd-browse[page-subtype="home"] ytd-rich-grid-renderer') ||
-        doc.querySelector?.('ytd-rich-grid-renderer') ||
-        null;
-      const ctrl = grid ? (grid.polymerController || grid.inst || grid) : null;
-      let path = null;
-      let targetArr = null;
-      if (ctrl && Array.isArray(ctrl.contents)) {
-        path = 'contents';
-        targetArr = ctrl.contents;
-      } else if (ctrl && Array.isArray(ctrl.data?.contents)) {
-        path = 'data.contents';
-        targetArr = ctrl.data.contents;
-      } else if (grid && Array.isArray(grid.data?.contents)) {
-        path = 'data.contents';
-        targetArr = grid.data.contents;
-      }
-
-      if (!grid || !targetArr) {
-        if (retries < HOME_GRID_MAX_RETRIES) {
-          retries += 1;
-          rafId = raf(flushChunk);
-        } else {
-          insertBeforeContinuation(plan.contents, plan.deferred);
-          plan.deferred.length = 0;
-          cleanup();
-        }
-        return;
-      }
-
-      const batch = plan.deferred.splice(0, HOME_FLUSH_CHUNK);
-      if (targetArr !== plan.contents) {
-        insertBeforeContinuation(plan.contents, batch);
-      }
-      const toInsert = [];
-      for (let i = 0; i < batch.length; i++) {
-        if (!targetArr.includes(batch[i])) toInsert.push(batch[i]);
-      }
-
-      if (toInsert.length > 0) {
-        let insertIdx = targetArr.length;
-        for (let i = 0; i < targetArr.length; i++) {
-          if (targetArr[i]?.continuationItemRenderer !== undefined) {
-            insertIdx = i;
-            break;
-          }
-        }
-        const beforeLen = targetArr.length;
-        let splicedViaPolymer = false;
-        if (isFn(ctrl?.splice) && path) {
-          try {
-            ctrl.splice(path, insertIdx, 0, ...toInsert);
-            splicedViaPolymer = targetArr.length >= beforeLen + toInsert.length;
-          } catch {}
-        }
-        if (!splicedViaPolymer) {
-          if (targetArr.length === beforeLen) {
-            targetArr.splice(insertIdx, 0, ...toInsert);
-          }
-          if (isFn(ctrl?.notifySplices) && path) {
-            try {
-              ctrl.notifySplices(path, [
-                {
-                  index: insertIdx,
-                  removed: [],
-                  addedCount: toInsert.length,
-                  object: targetArr,
-                  type: 'splice',
-                },
-              ]);
-            } catch {}
-          } else if (grid.data && targetArr === grid.data.contents) {
-            try {
-              grid.data = { ...grid.data, contents: targetArr.slice() };
-            } catch {}
-          }
-        }
-      }
-
-      if (plan.deferred.length > 0) {
-        rafId = raf(flushChunk);
-      } else {
-        cleanup();
-      }
-    };
-
-    // Wait for first paint (2 rAF ticks) before progressively stamping deferred cards
-    rafId = raf(() => {
-      if (cancelled) return;
-      rafId = raf(flushChunk);
-    });
-  }
-
   function processInitialData(val) {
     if (!config.enabled || !isObj(val) || trimmedInitialData.has(val)) return;
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
     const res = trimInitialDataObject(val, config);
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
-    if ((p === '/' || p === '') && config.trimWatchPayload !== false && isLiveBrowserDom()) {
-      const plan = extractDeferredHomeRichGridItems(val, HOME_INITIAL_KEEP);
-      if (plan) {
-        plan.data = val;
-        scheduleProgressiveHomeHydration(plan);
-      }
-    }
     if (!isMediaPath(p)) {
       preloadThumbs?.(val);
     } else if (p === '/watch' || p.startsWith('/live/')) {
@@ -593,13 +422,6 @@ export function createPageLoadWarmups(
     trimmedInitialData.add(resp);
     const res = trimInitialDataObject(resp, config);
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
-    if (config.trimWatchPayload !== false && isLiveBrowserDom()) {
-      const plan = extractDeferredHomeRichGridItems(resp, HOME_INITIAL_KEEP);
-      if (plan) {
-        plan.data = resp;
-        scheduleProgressiveHomeHydration(plan);
-      }
-    }
   }
 
   function cancelPostLoadWarmup() {

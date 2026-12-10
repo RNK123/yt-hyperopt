@@ -107,13 +107,13 @@ export function createOptimisticWatchUi(ctx) {
 
   function getWatchH1() {
     if (cachedH1 && cachedH1.isConnected !== false) return cachedH1;
-    cachedH1 = doc?.querySelector?.('ytd-watch-metadata #title h1') || null;
+    cachedH1 = doc?.querySelector?.('ytd-watch-metadata #title h1, ytd-watch-metadata h1, #title h1') || null;
     return cachedH1;
   }
 
   function isRealTitleStamped(h1) {
     const fs = h1?.querySelector?.('yt-formatted-string');
-    if (!fs) return true; // No yt-formatted-string child (minimal DOM / mock): safe to clear immediately
+    if (!fs) return !win?.customElements; // In real DOM wait for Polymer to mount yt-formatted-string; in minimal mock safe to clear
     const cur = optUiCleanText(fs.textContent);
     if (!cur) return false;
     return cur !== prevTitle || (activeTitle !== '' && cur === activeTitle);

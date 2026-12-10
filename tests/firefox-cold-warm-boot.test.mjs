@@ -61,11 +61,11 @@ function makeHomeFeedData(cardCount = 31) {
   };
 }
 
-test('D1: manifest.json uses document_end for core-deferred.js and isolates live-chat.css to live_chat* frames', () => {
+test('D1: manifest.json uses document_idle for core-deferred.js and isolates live-chat.css to live_chat* frames', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8'));
   const deferred = manifest.content_scripts.find((cs) => Array.isArray(cs.js) && cs.js.includes('core-deferred.js'));
   assert.ok(deferred);
-  assert.equal(deferred.run_at, 'document_end');
+  assert.equal(deferred.run_at, 'document_idle');
   assert.equal(deferred.all_frames, false);
 
   const mainCss = manifest.content_scripts.find((cs) => Array.isArray(cs.css) && cs.css.includes('content.css'));
@@ -87,7 +87,7 @@ test('D1: manifest.json uses document_end for core-deferred.js and isolates live
   assert.equal(liveChatCssText.includes('ytd-rich-item-renderer'), false);
 });
 
-test('D2: progressive Home richGrid hydration keeps pure trimmer intact, chunks 31->8 in live DOM, flushes 8/rAF before continuationItemRenderer, and cancels on yt-navigate-start', () => {
+test('D2: Home initialData & SPA trimming strip ads without slicing richGridRenderer.contents in-place (preserves immediate LCP paint)', () => {
   // 1. Pure unit contract unchanged
   const pureData = makeHomeFeedData(31);
   stripAdsFromFeedData(pureData, { ...DEFAULT_CONFIG });
@@ -97,7 +97,7 @@ test('D2: progressive Home richGrid hydration keeps pure trimmer intact, chunks 
   trimInitialDataObject(pureTrimData, { ...DEFAULT_CONFIG });
   assert.equal(pureTrimData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents.length, 32);
 
-  // 2. Opt-in helper slices to 8 + continuation
+  // 2. Opt-in helper still slices cleanly when invoked directly
   const helperData = makeHomeFeedData(31);
   const plan = extractDeferredHomeRichGridItems(helperData, 8);
   assert.ok(plan);
@@ -105,51 +105,24 @@ test('D2: progressive Home richGrid hydration keeps pure trimmer intact, chunks 
   assert.ok(plan.contents[8].continuationItemRenderer);
   assert.equal(plan.deferred.length, 23);
 
-  // 3. Live DOM progressive hydration via Polymer ctrl.splice
-  const rafQueue = [];
-  const winListeners = new Map();
+  // 3. Live DOM processInitialData preserves all 31 cards + continuation without tearing down rows during paint
   const initialData = makeHomeFeedData(31);
   const gridContentsRef = initialData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents;
-
-  const spliceCalls = [];
-  const mockGrid = {
-    polymerController: {
-      contents: gridContentsRef,
-      splice(propPath, start, delCount, ...items) {
-        spliceCalls.push({ propPath, start, delCount, count: items.length });
-        assert.equal(propPath, 'contents');
-        this.contents.splice(start, delCount, ...items);
-      },
-    },
-  };
-
   const doc = {
     readyState: 'loading',
     head: { children: [], appendChild() {} },
     createElement: () => ({ rel: '', href: '', setAttribute() {}, addEventListener() {} }),
     addEventListener() {},
-    querySelector: (sel) => (sel.includes('ytd-rich-grid-renderer') ? mockGrid : null),
+    querySelector: () => null,
     querySelectorAll: () => [],
   };
   const win = {
     location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', protocol: 'https:' },
     customElements: {},
-    requestAnimationFrame: (cb) => {
-      rafQueue.push(cb);
-      return rafQueue.length;
-    },
+    requestAnimationFrame: () => 1,
     cancelAnimationFrame() {},
-    addEventListener(type, fn) {
-      const list = winListeners.get(type) || [];
-      list.push(fn);
-      winListeners.set(type, list);
-    },
-    removeEventListener(type, fn) {
-      const list = winListeners.get(type);
-      if (!list) return;
-      const idx = list.indexOf(fn);
-      if (idx !== -1) list.splice(idx, 1);
-    },
+    addEventListener() {},
+    removeEventListener() {},
   };
   const natives = {
     requestAnimationFrame: win.requestAnimationFrame,
@@ -160,38 +133,8 @@ test('D2: progressive Home richGrid hydration keeps pure trimmer intact, chunks 
 
   installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
   win.ytInitialData = initialData;
-
-  // Immediately after ytInitialData set: only 8 cards + 1 continuation
-  assert.equal(gridContentsRef.length, 9);
-  assert.ok(gridContentsRef[8].continuationItemRenderer);
-
-  // Drain rAFs: 2 paint frames + 3 chunks (8 + 8 + 7 = 23)
-  let guard = 0;
-  while (rafQueue.length > 0 && guard < 20) {
-    const fn = rafQueue.shift();
-    fn();
-    guard += 1;
-  }
-
-  assert.equal(gridContentsRef.length, 32, 'All 31 cards + 1 continuation must be present');
-  assert.ok(gridContentsRef[31].continuationItemRenderer, 'continuationItemRenderer must remain at tail');
-  assert.deepEqual(spliceCalls.map((c) => c.count), [8, 8, 7]);
-  const ids = gridContentsRef.slice(0, 31).map((x) => x.richItemRenderer.content.lockupViewModel.contentId);
-  assert.equal(new Set(ids).size, 31, 'No duplicate cards');
-
-  // 4. yt-navigate-start cancels pending flush cleanly
-  const spaData = makeHomeFeedData(20);
-  const spaContents = spaData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents;
-  mockGrid.polymerController.contents = spaContents;
-  for (const fn of winListeners.get('yt-page-data-fetched') || []) {
-    fn({ detail: { pageData: { url: '/', response: spaData } } });
-  }
-  assert.equal(spaContents.length, 9);
-  for (const fn of [...(winListeners.get('yt-navigate-start') || [])]) {
-    fn();
-  }
-  while (rafQueue.length > 0) rafQueue.shift()();
-  assert.equal(spaContents.length, 9, 'Pending flush cancelled after yt-navigate-start');
+  assert.equal(gridContentsRef.length, 32, 'All 31 cards + 1 continuation remain intact for zero-regression LCP');
+  assert.ok(gridContentsRef[31].continuationItemRenderer);
 });
 
 test('D3: static asset preloader persists ytho:static_assets_v1, preloads at document_start, immediate on /watch, idle post-load on /', () => {
@@ -243,7 +186,7 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
   assert.equal(preloads.length, 3);
   assert.equal(preloads[0].as, 'script');
   assert.equal(preloads[0].href, '/s/desktop/dd33ee44/jsbin/desktop_polymer.vflset/desktop_polymer.js');
-  assert.equal(preloads[0].fetchPriority, '');
+  assert.equal(preloads[0].fetchPriority, 'high');
   assert.equal(preloads[1].as, 'script');
   assert.equal(preloads[1].href, '/s/player/aa11bb22/player_ias.vflset/en_US/base.js');
   assert.equal(preloads[1].fetchPriority, 'high');
@@ -284,6 +227,7 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
       winListeners.set(t, list);
     },
   };
+  const delayTimers = [];
   const homeHandle = installPageLoadAccelerator({
     win: winHome,
     doc: docHome,
@@ -295,7 +239,10 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
         return idleCbs.length;
       },
       cancelIdleCallback() {},
-      setTimeout: () => 1,
+      setTimeout: (fn, ms) => {
+        delayTimers.push({ fn, ms });
+        return delayTimers.length;
+      },
       clearTimeout() {},
     },
   });
@@ -303,8 +250,12 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
   homeHandle.onPlayerAssetsDiscovered('/s/player/new999/base.js', '/s/player/new999/www-player.css');
   assert.equal(homeAppended.filter((el) => el.rel === 'preload').length, 0, 'Must not preload player assets before window.load on /');
 
-  // Trigger window.load -> rIC
+  // Trigger window.load -> 700ms delay -> rIC
   for (const fn of winListeners.get('load') || []) fn();
+  assert.equal(idleCbs.length, 0, 'Must delay 700ms after window.load before arming idle player warmup');
+  const postLoadTimer = delayTimers.find((t) => t.ms === 700);
+  assert.ok(postLoadTimer, 'Must schedule 700ms post-load delay timer');
+  postLoadTimer.fn();
   assert.equal(idleCbs.length, 1);
   idleCbs[0]();
 

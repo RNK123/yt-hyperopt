@@ -1,5 +1,5 @@
 import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
-import { wt2ReadJsonBool, wt2ReadJsonStr, wtMakeFastCachedResponse, wtPreparseJson } from './constants.js';
+import { wt2ReadJsonBool, wt2ReadJsonStr, wtMakeFastCachedResponse, wtScheduleIdlePreparse } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
 import {
@@ -104,7 +104,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         ? extractGooglevideoOriginsFromBytes(bytes, 2)
         : extractGooglevideoOrigins(bodyText, 2);
       if (origins.length > 0) com.emitGv(origins);
-      const parsedObj = preparse ? wtPreparseJson(ctx, rt, bytes || bodyText) : null;
+      const parsedObj = preparse ? wtScheduleIdlePreparse(ctx, rt, bytes || bodyText) : null;
       const meta = { googlevideoOrigins: origins, parsedObj, ...extraMeta };
       return bytes
         ? wtMakeBytesRecord(res, bytes, SHORTS_CACHE_TTL_MS, meta)

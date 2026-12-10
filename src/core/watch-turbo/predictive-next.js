@@ -5,7 +5,7 @@ import {
   WT_VIDEO_CARD_SELECTOR,
   WT_VIDEO_PREVIEW_SELECTOR,
   wt2FastPlainWatchTarget,
-  wtPreparseJson,
+  wtScheduleIdlePreparse,
 } from './constants.js';
 import {
   findMatchingWatchKey,
@@ -297,7 +297,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
           rec = {
             bodyBytes,
             bodyText: null,
-            parsedObj: !entry.claimed ? wtPreparseJson(ctx, rt, bodyBytes) : null,
+            parsedObj: !entry.claimed ? wtScheduleIdlePreparse(ctx, rt, bodyBytes) : null,
             byteLength: bodyBytes.byteLength,
             statusText,
             contentType,
@@ -312,7 +312,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
           rec = {
             bodyBytes: null,
             bodyText,
-            parsedObj: !entry.claimed ? wtPreparseJson(ctx, rt, bodyText) : null,
+            parsedObj: !entry.claimed ? wtScheduleIdlePreparse(ctx, rt, bodyText) : null,
             byteLength: bodyText.length * 2,
             statusText,
             contentType,

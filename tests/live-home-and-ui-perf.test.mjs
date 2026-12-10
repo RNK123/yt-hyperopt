@@ -680,12 +680,12 @@ test('polymer-optimizer: channel avatars do not consume feedThumbCount or downgr
     assert.notEqual(img.fetchPriority, 'high', 'Avatars must not steal fetchpriority=high');
   }
 
-  // First 4 video thumbnails must still get fetchpriority=high and NOT loading=lazy
-  for (let i = 0; i < 4; i++) {
+  // First 3 video thumbnails get fetchpriority=high and first 6 stay eager (not loading=lazy)
+  for (let i = 0; i < 6; i++) {
     const img = { tagName: 'IMG', complete: false, setAttribute(k, v) { this[k] = v; } };
     const host = Object.assign(new FakeThumb(), { isConnected: true, firstElementChild: img });
     host.render();
-    assert.equal(img.fetchPriority, 'high', `Video thumb #${i} must keep fetchpriority=high`);
+    if (i < 3) assert.equal(img.fetchPriority, 'high', `Video thumb #${i} must keep fetchpriority=high`);
     assert.equal(img.loading, undefined, `Video thumb #${i} must not be lazy`);
   }
 });

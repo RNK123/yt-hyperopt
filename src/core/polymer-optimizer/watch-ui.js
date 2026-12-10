@@ -732,6 +732,55 @@ export function installDeferredWatchUi(ctx) {
   }
   const isInFsPolishWindow = () => { const until = getFsPolishUntil(); return until > 0 && Date.now() < until; };
 
+  if (doc && isFn(doc.addEventListener)) {
+    let theaterShiftTimer = null;
+    let theaterShiftRaf = null;
+    let theaterShiftEl = null;
+    const clearTheaterShift = () => {
+      if (theaterShiftTimer !== null) {
+        try { (ctx?.natives?.clearTimeout || clearTimeout)(theaterShiftTimer); } catch {}
+        theaterShiftTimer = null;
+      }
+      if (theaterShiftRaf !== null) {
+        try { (ctx?.natives?.cancelAnimationFrame || win.cancelAnimationFrame)?.(theaterShiftRaf); } catch {}
+        theaterShiftRaf = null;
+      }
+      if (theaterShiftEl) {
+        try { theaterShiftEl.removeAttribute?.('data-ytho-theater-shift'); } catch {}
+        theaterShiftEl = null;
+      }
+    };
+    const armTheaterShift = () => {
+      if (!config?.enabled || !config?.cssContainment) return;
+      const flexy = doc.querySelector?.('ytd-watch-flexy, ytd-watch-grid');
+      if (!flexy || !isFn(flexy.setAttribute)) return;
+      clearTheaterShift();
+      theaterShiftEl = flexy;
+      flexy.setAttribute('data-ytho-theater-shift', '1');
+      const raf = ctx?.natives?.requestAnimationFrame || win.requestAnimationFrame;
+      if (isFn(raf)) {
+        theaterShiftRaf = raf(() => {
+          theaterShiftRaf = null;
+          clearTheaterShift();
+        });
+      }
+      const st = ctx?.natives?.setTimeout || win.setTimeout || setTimeout;
+      if (isFn(st)) {
+        theaterShiftTimer = st(clearTheaterShift, 100);
+      }
+    };
+    const onTheaterPointer = (ev) => {
+      if (ev?.target?.closest?.('button.ytp-size-button')) armTheaterShift();
+    };
+    onSharedEvent(doc, 'pointerdown', onTheaterPointer, { passive: true, capture: true });
+    onSharedEvent(doc, 'click', onTheaterPointer, { passive: true, capture: true });
+    if (isFn(win.addEventListener)) {
+      onSharedEvent(win, 'yt-action', (ev) => {
+        if (ev?.detail?.actionName === 'yt-watch-theater-mode-changed') armTheaterShift();
+      }, { passive: true });
+    }
+  }
+
   function deferAfterFsPolish(instance, slotKey, invoke) {
     let state = instance[slotKey];
     if (!state) {
