@@ -232,7 +232,9 @@ async function measureWatch(tabId, url) {
   });
   const postResponseToUiMs = (watchUiVisibleMs !== null && fin.responseEndMs !== null) ? Math.max(0, watchUiVisibleMs - fin.responseEndMs) : null;
   const postResponseToVideoMs = (videoReadyMs !== null && fin.responseEndMs !== null) ? Math.max(0, videoReadyMs - fin.responseEndMs) : null;
-  return { ...fin, watchUiVisibleMs, postResponseToUiMs, videoReadyMs, postResponseToVideoMs };
+  const postDclToUiMs = (watchUiVisibleMs !== null && fin.dclMs !== null) ? Math.max(0, watchUiVisibleMs - fin.dclMs) : null;
+  const postDclToVideoMs = (videoReadyMs !== null && fin.dclMs !== null) ? Math.max(0, videoReadyMs - fin.dclMs) : null;
+  return { ...fin, watchUiVisibleMs, postResponseToUiMs, postDclToUiMs, videoReadyMs, postResponseToVideoMs, postDclToVideoMs };
 }
 
 async function measureHome(tabId, allowRetry = false) {
@@ -282,7 +284,9 @@ async function measureHome(tabId, allowRetry = false) {
   });
   const postResponseToFirstCardMs = (firstCardVisibleMs !== null && fin.responseEndMs !== null) ? Math.max(0, firstCardVisibleMs - fin.responseEndMs) : null;
   const postResponseToHydratedMs = (feedHydratedMs !== null && fin.responseEndMs !== null) ? Math.max(0, feedHydratedMs - fin.responseEndMs) : null;
-  return { ...fin, firstCardVisibleMs, feedHydratedMs, postResponseToFirstCardMs, postResponseToHydratedMs };
+  const postDclToFirstCardMs = (firstCardVisibleMs !== null && fin.dclMs !== null) ? Math.max(0, firstCardVisibleMs - fin.dclMs) : null;
+  const postDclToHydratedMs = (feedHydratedMs !== null && fin.dclMs !== null) ? Math.max(0, feedHydratedMs - fin.dclMs) : null;
+  return { ...fin, firstCardVisibleMs, feedHydratedMs, postResponseToFirstCardMs, postResponseToHydratedMs, postDclToFirstCardMs, postDclToHydratedMs };
 }
 
 async function measureSpaClickToWatch(tabId, selector, requireTitleChange) {
@@ -468,9 +472,19 @@ async function runAll() {
     await sleep(700);
     const tabId = (await browser.tabs.query({ active: true, currentWindow: true }))[0].id;
 
-    if (SCENARIOS.some((s) => ['cold-watch', 'cold-home', 'warm-home', 'spa-home-watch'].includes(s))) {
+    if (SCENARIOS.some((s) => ['cold-watch', 'cold-ui', 'cold-home', 'warm-home', 'spa-home-watch'].includes(s))) {
       const cw = await measureWatch(tabId, WATCH_URL);
       if (SCENARIOS.includes('cold-watch')) results['cold-watch'] = cw;
+      if (SCENARIOS.includes('cold-ui')) {
+        const cui = await measureUiResponsiveness(tabId);
+        results['cold-ui'] = {
+          coldUiToggleMs: cui.uiToggleMs,
+          coldLayoutToggleMs: cui.layoutToggleMs,
+          coldScrollP95Ms: cui.scrollFrameP95Ms,
+          jankTotalMs: cui.jankTotalMs,
+          domNodes: cui.domNodes,
+        };
+      }
       await sleep(350);
     }
     if (SCENARIOS.includes('cold-home') || SCENARIOS.includes('warm-home') || SCENARIOS.includes('spa-home-watch')) {

@@ -14,7 +14,7 @@
  *   --ext-b=<path>             Extension dir/.xpi B (for A/B mode)
  *   --label-a=<name>           Label for ext-a (default: baseline)
  *   --label-b=<name>           Label for ext-b (default: optimized)
- *   --scenarios=<csv>          cold-watch,cold-home,warm-home,spa-home-watch,spa-watch-watch,ui-responsiveness,spa-watch-home,warm-watch
+ *   --scenarios=<csv>          cold-watch,cold-ui,cold-home,warm-home,spa-home-watch,spa-watch-watch,ui-responsiveness,spa-watch-home,warm-watch
  *   --video=<id>               Watch video ID (default: jNQXAC9IVRw)
  *   --video2=<id>              Warm watch video ID (default: aqz-KE-bpKQ)
  *   --firefox=<path>           Firefox binary path (default: /home/eren/.local/bin/firefox)
@@ -55,6 +55,7 @@ const FIREFOX_BIN = getArg('firefox', '/home/eren/.local/bin/firefox');
 
 const ALL_SCENARIOS = [
   'cold-watch',
+  'cold-ui',
   'cold-home',
   'warm-home',
   'spa-home-watch',
