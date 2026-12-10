@@ -484,7 +484,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
 
   let feedDclWaitBound = false;
 
-  function maybeScheduleFeedPrefetch() {
+  function maybeScheduleFeedPrefetch(allowRetry = true) {
     if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
     const p = win.location?.pathname || '';
     if (!isFeedPrewarmPath(p) || doc?.hidden === true) return;
@@ -495,7 +495,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
           'DOMContentLoaded',
           () => {
             feedDclWaitBound = false;
-            maybeScheduleFeedPrefetch();
+            maybeScheduleFeedPrefetch(true);
           },
           { once: true, passive: true }
         );
@@ -515,7 +515,11 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
           return;
         }
         const targets = collectTopFeedTargets(SPEC_NEXT_FEED_TOP_N);
-        if (targets.length > 0) runFeedSequence(seqId, targets, 0);
+        if (targets.length > 0) {
+          runFeedSequence(seqId, targets, 0);
+        } else if (allowRetry) {
+          maybeScheduleFeedPrefetch(false);
+        }
       };
       const ric = natives?.requestIdleCallback || win.requestIdleCallback;
       if (isFn(ric)) {

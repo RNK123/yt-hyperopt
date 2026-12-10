@@ -25,7 +25,7 @@ export const BROWSE_STATIC_MAP = new Map([
 export const LOCAL_ONLY_BROWSE_IDS = new Set(['FEdownloads', 'FEsmart_downloads']);
 export const SEARCH_FORM_SELECTOR = 'yt-searchbox form, ytd-searchbox form, form[action="/results"]';
 export const WT_VIDEO_CARD_SELECTOR =
-  'yt-lockup-view-model, .ytLockupViewModelHost, .yt-lockup-view-model, .yt-lockup-view-model-wiz, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-rich-grid-media, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer';
+  'yt-lockup-view-model, .ytLockupViewModel, .ytLockupViewModelHost, .yt-lockup-view-model, .yt-lockup-view-model-wiz, ytd-compact-video-renderer, ytd-rich-item-renderer, ytd-rich-grid-media, ytd-video-renderer, ytd-grid-video-renderer, ytd-playlist-panel-video-renderer';
 export const WT_VIDEO_PREVIEW_SELECTOR = 'ytd-video-preview, #inline-preview-player';
 export const WT_CARD_ACTION_BLOCK_SELECTOR =
   'button, yt-icon-button, ytd-menu-renderer, ytd-thumbnail-overlay-toggle-button-renderer, [role="button"]';

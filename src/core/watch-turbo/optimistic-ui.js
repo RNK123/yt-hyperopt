@@ -58,6 +58,40 @@ function optUiExtractCardMeta(anchor, videoId) {
       optUiCleanText(anchor.textContent) ||
       optUiCleanText(anchor.getAttribute?.('aria-label'));
   }
+  if (!title && anchor.parentElement) {
+    let anc = anchor.parentElement;
+    for (let depth = 0; anc && depth < 6 && !title; depth++) {
+      if (isFn(anc.querySelector)) {
+        const h3 = anc.querySelector('h3');
+        if (h3) {
+          const t =
+            optUiCleanText(h3.getAttribute?.('title')) ||
+            optUiCleanText(h3.textContent) ||
+            optUiCleanText(h3.getAttribute?.('aria-label'));
+          if (t && t.length >= 2) {
+            title = t;
+            break;
+          }
+        }
+        if (isFn(anc.querySelectorAll)) {
+          const peers = anc.querySelectorAll(`a[href*="${videoId}"]`);
+          for (let j = 0; j < peers.length; j++) {
+            const p = peers[j];
+            if (p === anchor) continue;
+            const t =
+              optUiCleanText(p.getAttribute?.('title')) ||
+              optUiCleanText(p.textContent) ||
+              optUiCleanText(p.getAttribute?.('aria-label'));
+            if (t && t.length >= 2) {
+              title = t;
+              break;
+            }
+          }
+        }
+      }
+      anc = anc.parentElement;
+    }
+  }
   if (!title) return null;
 
   let channel = '';

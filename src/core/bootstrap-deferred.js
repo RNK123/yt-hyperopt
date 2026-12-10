@@ -217,25 +217,21 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           }
         };
       }
-      const checkCardsForWatchTurbo = () => {
+      const armWatchTurboEarly = () => {
         if (watchTurboInstalled) return;
-        if (doc?.querySelector?.('a[href*="/watch?v="], a[href*="/shorts/"]')) {
-          ensureWatchTurbo();
-        } else if (doc?.readyState !== 'complete' && isFn(win?.addEventListener)) {
-          win.addEventListener('load', () => scheduleIdleTask(checkCardsForWatchTurbo, 350), { once: true, passive: true });
-        }
-      };
-      const armCardAwareWatchTurbo = () => {
+        const launch = () => {
+          if (!watchTurboInstalled) scheduleIdleTask(ensureWatchTurbo, 250);
+        };
         if (isFn(natives.setTimeout)) {
-          natives.setTimeout(() => scheduleIdleTask(checkCardsForWatchTurbo, 350), 100);
+          natives.setTimeout(launch, 60);
         } else {
-          scheduleIdleTask(checkCardsForWatchTurbo, 350);
+          launch();
         }
       };
       if (domReadyFlushed() || boot.wasCompleteAtBoot || doc?.readyState === 'interactive' || doc?.readyState === 'complete') {
-        armCardAwareWatchTurbo();
+        armWatchTurboEarly();
       } else {
-        onDomReady(armCardAwareWatchTurbo);
+        onDomReady(armWatchTurboEarly);
       }
     }
 

@@ -317,12 +317,12 @@ test('4a. bootstrap-deferred: arms card-aware watch-turbo at 100ms post-DCL with
   ctx.win[Symbol.for('ytho.boot.v1')] = boot;
 
   bootHyperOptDeferred(ctx.win, { eager: false });
-  // Scheduled a 100ms timer right after DCL (not 350ms after window.load!)
-  const cardTimer = timers.find((t) => t.ms === 100);
-  assert.ok(cardTimer, 'expected 100ms post-DCL timer');
+  // Scheduled a 60ms timer right after DCL (not 350ms after window.load!)
+  const cardTimer = timers.find((t) => t.ms === 60);
+  assert.ok(cardTimer, 'expected 60ms post-DCL timer');
   cardTimer.fn();
   assert.equal(idleCalls.length, 1);
-  assert.equal(idleCalls[0].opts.timeout, 350);
+  assert.equal(idleCalls[0].opts.timeout, 250);
   idleCalls[0].fn();
   assert.equal(wtInstalled, true);
 });

@@ -413,11 +413,11 @@ test('bootstrap-deferred (non-eager): cold Home defers interaction Phase A until
   };
   bootHyperOptDeferred(win);
 
-  // At document_end on cold Home: WatchTurbo, Fullscreen, ShortsSnap are NOT installed yet (WatchUi runs at document_start)
+  // At document_end on cold Home: WatchTurbo, Fullscreen, ShortsSnap, WatchUi are NOT installed yet (WatchUi runs at document_start only on media routes)
   assert.equal(boot.ctx.__ythoFsInstalled, undefined);
   assert.equal(boot.ctx.__ythoShortsSnapInstalled, undefined);
   assert.equal(watchTurboRegistered, 0);
-  assert.equal(boot.ctx.__ythoWatchUiInstalled, true);
+  assert.equal(boot.ctx.__ythoWatchUiInstalled, undefined);
   assert.ok((winCapture.get('keydown') || []).length >= 1, 'window capture wakeup must be registered');
 
   // Cold yt-navigate-start during initial hydration MUST be ignored (no Phase A or Phase B leak)

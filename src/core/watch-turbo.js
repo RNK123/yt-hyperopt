@@ -445,12 +445,15 @@ export function installWatchTurbo(ctx) {
   }
   rt.hasSpecNext = predNext.hasSpecNext;
   rt.claimSpecNext = predNext.claimSpecNext;
+  let optPointerActivatedAt = 0;
   rt.onPredictivePointerDown = (anchor, target) => {
     predNext.onPointerDown(target);
     predBrowse.onPointerDown(null);
     optUi.captureFromCard(anchor, target);
     if (target?.videoId && wtIsWatchOrLivePath(win)) {
-      optUi.activate(target.videoId, { failsafeMs: 600 });
+      if (optUi.activate(target.videoId, { failsafeMs: 600 })) {
+        optPointerActivatedAt = Date.now();
+      }
     }
   };
   if (doc && isFn(doc.addEventListener)) {
@@ -563,8 +566,11 @@ export function installWatchTurbo(ctx) {
       }
       predNext.onNavStart(rt.navW?.target || null);
       const destWatchVid = rt.navW?.target?.videoId || extractNavVideoId(navUrl);
-      if (destWatchVid) optUi.activate(destWatchVid, { fromNavStart: true });
-      else optUi.clear();
+      if (destWatchVid) {
+        optUi.activate(destWatchVid, { fromNavStart: true });
+      } else if (!(optUi.isActive() && Date.now() - optPointerActivatedAt < 500)) {
+        optUi.clear();
+      }
       hist.invFeed();
     } else {
       abortUnclaimedGetWatchStreams(null, { includeUrgent: true });

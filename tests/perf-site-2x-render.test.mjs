@@ -608,11 +608,11 @@ test('watch-ui: installDeferredWatchUi caps comments initialCount, clamps ghost 
   await Promise.resolve();
   await Promise.resolve();
 
-  // 1) Comments initialCount capped to 6, small counts preserved, restored on disable
+  // 1) Comments initialCount capped to 4, small counts preserved, restored on disable
   const bigComments = new IsrHost('ytd-comments', 20);
   bigComments.mountComponent();
   bigComments.polymerController.setInitialItemsOnDataChanged();
-  assert.equal(bigComments.polymerController.initialCount, 6);
+  assert.equal(bigComments.polymerController.initialCount, 4);
 
   const smallComments = new IsrHost('ytd-comments', 4);
   smallComments.mountComponent();

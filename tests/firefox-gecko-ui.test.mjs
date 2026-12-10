@@ -236,7 +236,7 @@ test('extension/content.css: non-watch hover rule, Theater shift rule, and expan
     /html\[data-ytho-contain="1"\]\s*:is\(ytd-rich-item-renderer, ytd-browse yt-lockup-view-model, ytd-search yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer\):hover\s*\{\s*content-visibility:\s*visible\s*!important;/
   );
   assert.equal(css.includes('data-ytho-scrolling'), false);
-  assert.ok(css.includes('data-ytho-theater-shift="1"'));
+  assert.equal(css.includes('data-ytho-theater-shift'), false);
   for (const sel of ['ytd-guide-renderer', 'ytd-mini-guide-renderer', 'ytd-feed-filter-chip-bar-renderer']) {
     assert.ok(css.includes(sel), `expected ${sel} in content.css`);
   }

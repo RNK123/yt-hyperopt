@@ -161,10 +161,10 @@ export function createIdleSchedulerBoost(ctx) {
           const nextPrio = typeof priority === 'number' && priority > 3 ? priority : 3;
           return origAddJob.call(this, fn, nextPrio, 0);
         }
-        // Bypass priority-2 freeze for ytd-page-manager.updatePageData (and nested watch-flexy/metadata jobs) via cancelable microtask
+        // Bypass priority-2/3 freeze for ytd-page-manager.updatePageData & ytd-watch-metadata/flexy updates via cancelable microtask
         if (
           watchPageDataUpdateDepth > 0 &&
-          priority === 2 &&
+          (priority === 2 || priority === 3) &&
           (delayMs === undefined || delayMs === 0) &&
           microFlushPromotedCount < MAX_PROMOTED_MICRO_JOBS_PER_FLUSH &&
           config.enabled &&

@@ -19,7 +19,8 @@ const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
 const WATCH_UI_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
 const WATCH_UI_SECONDARY_ANCESTOR = '#secondary, ytd-watch-next-secondary-results-renderer';
 const WATCH_UI_COMMENTS_ANCESTOR = 'ytd-comments, #comments';
-const WATCH_UI_COMMENTS_INITIAL_COUNT = 6;
+const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
+const WATCH_UI_COMMENTS_SLICE_SIZE = 4;
 function watchUiMarkWrapped(fn) {
   try { fn.__ytHyperOptWrapped = true; } catch { try { Object.defineProperty(fn, '__ytHyperOptWrapped', { value: true }); } catch {} }
   return fn;
@@ -539,6 +540,24 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     });
   }
 
+  let commentsSliceGen = 0;
+  let commentsSliceRaf = null;
+  const cancelCommentsSlice = () => {
+    commentsSliceGen += 1;
+    if (commentsSliceRaf !== null) {
+      try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(commentsSliceRaf); } catch {}
+      commentsSliceRaf = null;
+    }
+  };
+  if (isFn(win?.addEventListener)) onSharedEvent(win, 'yt-navigate-start', cancelCommentsSlice, { passive: true });
+
+  function isCommentsContinuationCmd(host, cmd) {
+    if (!cmd || !Array.isArray(cmd.continuationItems) || cmd.continuationItems.length <= 5) return false;
+    const tid = cmd.targetId;
+    if (tid !== 'comments-section' && tid !== 'engagement-panel-comments-section' && !(isFn(host?.closest) && host.closest(WATCH_UI_COMMENTS_ANCESTOR))) return false;
+    return cmd.continuationItems.some((it) => it?.commentThreadRenderer !== undefined);
+  }
+
   function applyItemSectionProto(target) {
     applyGhostCommentsProto(target);
     wrapMethod(target, 'setInitialItemsOnDataChanged', (orig) => function hyperSecIsrInitCount() {
@@ -559,6 +578,45 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       setSidebarInitialCount(this, apply, targetCount);
       return orig.apply(this, arguments);
     });
+
+    const wrapCont = (methodName, isReload) => wrapMethod(target, methodName, (orig) => function hyperSliceCommentsCont(cmd) {
+      if (!config.enabled || !config.instantWatchPaint || !cmd || cmd.__ythoSliced) return orig.apply(this, arguments);
+      const host = this.hostElement || this;
+      const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
+      if (!isFn(raf) || !isCommentsContinuationCmd(host, cmd)) return orig.apply(this, arguments);
+      if (isReload) cancelCommentsSlice();
+      const regular = [];
+      const contTail = [];
+      for (let i = 0; i < cmd.continuationItems.length; i++) {
+        const it = cmd.continuationItems[i];
+        (it?.continuationItemRenderer !== undefined ? contTail : regular).push(it);
+      }
+      if (regular.length <= WATCH_UI_COMMENTS_SLICE_SIZE) return orig.apply(this, arguments);
+      const queue = regular.slice(WATCH_UI_COMMENTS_SLICE_SIZE);
+      if (contTail.length > 0) queue.push(...contTail);
+      const myGen = commentsSliceGen;
+      const self = this;
+      const targetId = cmd.targetId || 'comments-section';
+      const res = orig.call(self, { ...cmd, continuationItems: regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE), __ythoSliced: true });
+      const pumpNext = () => {
+        commentsSliceRaf = null;
+        if (myGen !== commentsSliceGen || !config.enabled || host?.isConnected === false || queue.length === 0) return;
+        const chunk = queue.splice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
+        if (queue.length === 1 && queue[0]?.continuationItemRenderer !== undefined) chunk.push(queue.shift());
+        const appendCmd = { targetId, continuationItems: chunk, __ythoSliced: true };
+        try {
+          if (isFn(self.handleAppendContinuationItemsAction)) self.handleAppendContinuationItemsAction(appendCmd);
+          else if (isFn(host?.dispatchEvent) && isFn(win?.CustomEvent)) {
+            host.dispatchEvent(new win.CustomEvent('yt-action', { bubbles: true, composed: true, detail: { actionName: 'yt-append-continuation-items-action', args: [{ appendContinuationItemsAction: appendCmd }] } }));
+          }
+        } catch {}
+        if (queue.length > 0 && myGen === commentsSliceGen) commentsSliceRaf = raf(pumpNext);
+      };
+      commentsSliceRaf = raf(pumpNext);
+      return res;
+    });
+    wrapCont('handleReloadContinuationItemsCommand', true);
+    wrapCont('handleAppendContinuationItemsAction', false);
   }
 
   function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false, hookControllerDiscovery = false) {
@@ -700,10 +758,10 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   patchWatchComponent('ytd-app', applyAppProto, null, true);
   patchWatchComponent('ytd-page-manager', applyPageManagerProto);
   patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance, deferWatchTags);
-  patchWatchComponent('ytd-watch-metadata', applyWatchMetadataProto, null, deferWatchTags, true);
+  patchWatchComponent('ytd-watch-metadata', applyWatchMetadataProto, null, deferWatchTags);
   patchWatchComponent('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
-  patchWatchComponent('ytd-item-section-renderer', applyItemSectionProto, null, false, true);
+  patchWatchComponent('ytd-item-section-renderer', applyItemSectionProto, null, deferWatchTags, true);
   for (const t of ['ytd-continuation-item-renderer', 'ytd-comments-entry-point-header-renderer', 'ytd-comments-header-renderer', 'ytd-comment-replies-renderer', 'ytd-comments']) {
     patchWatchComponent(t, applyGhostCommentsProto, null, true, true);
   }
@@ -755,48 +813,6 @@ export function installDeferredWatchUi(ctx) {
   }
   const isInFsPolishWindow = () => { const until = getFsPolishUntil(); return until > 0 && Date.now() < until; };
 
-  if (doc && isFn(doc.addEventListener)) {
-    let theaterShiftTimer = null;
-    let theaterShiftEl = null;
-    const clearTheaterShift = () => {
-      if (theaterShiftTimer !== null) {
-        try { (ctx?.natives?.clearTimeout || clearTimeout)(theaterShiftTimer); } catch {}
-        theaterShiftTimer = null;
-      }
-      if (theaterShiftEl) {
-        try { theaterShiftEl.removeAttribute?.('data-ytho-theater-shift'); } catch {}
-        theaterShiftEl = null;
-      }
-    };
-    const armTheaterShift = () => {
-      if (!config?.enabled || !config?.cssContainment) return;
-      const flexy = doc.querySelector?.('ytd-watch-flexy, ytd-watch-grid');
-      if (!flexy || !isFn(flexy.setAttribute)) return;
-      clearTheaterShift();
-      theaterShiftEl = flexy;
-      flexy.setAttribute('data-ytho-theater-shift', '1');
-      const st = ctx?.natives?.setTimeout || win.setTimeout || setTimeout;
-      if (isFn(st)) {
-        theaterShiftTimer = st(clearTheaterShift, 220);
-      }
-    };
-    const onTheaterPointer = (ev) => {
-      if (ev?.target?.closest?.('button.ytp-size-button')) armTheaterShift();
-    };
-    onSharedEvent(doc, 'pointerdown', onTheaterPointer, { passive: true, capture: true });
-    onSharedEvent(doc, 'click', onTheaterPointer, { passive: true, capture: true });
-    if (isFn(win.addEventListener)) {
-      const onScrollClearTheater = () => {
-        if (theaterShiftEl !== null) clearTheaterShift();
-      };
-      onSharedEvent(win, 'scroll', onScrollClearTheater, { passive: true });
-      onSharedEvent(win, 'wheel', onScrollClearTheater, { passive: true });
-      onSharedEvent(win, 'yt-action', (ev) => {
-        if (ev?.detail?.actionName === 'yt-watch-theater-mode-changed') armTheaterShift();
-      }, { passive: true });
-    }
-  }
-
   function deferAfterFsPolish(instance, slotKey, invoke) {
     let state = instance[slotKey];
     if (!state) {
@@ -824,11 +840,13 @@ export function installDeferredWatchUi(ctx) {
     isInFsPolishWindow, deferAfterFsPolish, extraTagPatches,
   });
 
-  const allPatches = new Map(extraTagPatches);
-  for (const tag of Object.keys(pendingTags)) allPatches.set(tag, pendingTags[tag]);
+  const pendingMap = new Map();
+  for (const tag of Object.keys(pendingTags)) pendingMap.set(tag, pendingTags[tag]);
+  const extraMap = new Map(extraTagPatches);
   if (isFn(ce.get)) {
     const mountedSyncBatch = new Map();
-    for (const [tag, patch] of allPatches) { const existing = ce.get(tag); if (existing) { patch(existing, mountedSyncBatch); allPatches.delete(tag); } }
+    for (const [tag, patch] of pendingMap) { const existing = ce.get(tag); if (existing) { patch(existing, mountedSyncBatch); pendingMap.delete(tag); } }
+    for (const [tag, patch] of extraMap) { const existing = ce.get(tag); if (existing) { patch(existing, mountedSyncBatch); extraMap.delete(tag); } }
     if (mountedSyncBatch.size === 1) {
       const [[tag, syncFn]] = mountedSyncBatch;
       const mounted = doc.querySelectorAll(tag);
@@ -838,24 +856,31 @@ export function installDeferredWatchUi(ctx) {
       for (let i = 0; i < mounted.length; i++) mountedSyncBatch.get(mounted[i]?.tagName?.toLowerCase?.())?.(mounted[i]);
     }
   }
-  if (allPatches.size === 0) return;
+  if (pendingMap.size === 0 && extraMap.size === 0) return;
+
+  // On loading documents, synchronously hook ce.define for pendingMap ONLY so Polymer constructors
+  // are patched BEFORE customElements.define upgrades initial <ytd-watch-flexy>/<ytd-watch-metadata>.
+  const useSyncDefineForPending = Boolean(doc?.readyState === 'loading' && pendingMap.size > 0 && isFn(ce.define));
+  const whenDefinedTargets = useSyncDefineForPending ? extraMap : new Map([...extraMap, ...pendingMap]);
+
   if (isFn(ce.whenDefined)) {
-    for (const [tag, patch] of allPatches) {
+    for (const [tag, patch] of whenDefinedTargets) {
       try { ce.whenDefined(tag).then(() => { const ctor = ce.get?.(tag); if (ctor) patch(ctor); }, () => {}); } catch {}
     }
-    return;
+    if (!useSyncDefineForPending) return;
   }
 
-  if (isFn(ce.define)) {
+  const defineTargets = isFn(ce.whenDefined) ? pendingMap : new Map([...extraMap, ...pendingMap]);
+  if (defineTargets.size > 0 && isFn(ce.define)) {
     const rawDefine = ce.define;
     const nativeDefine = isFn(rawDefine.bind) ? rawDefine.bind(ce) : (n, c, o) => (o !== undefined ? rawDefine.call(ce, n, c, o) : rawDefine.call(ce, n, c));
     const hadOwnDefine = Object.prototype.hasOwnProperty.call(ce, 'define');
     function deferredDefine(name, ctor, options) {
-      const patch = allPatches.get(name);
+      const patch = defineTargets.get(name);
       if (patch !== undefined) {
         patch(ctor);
-        allPatches.delete(name);
-        if (allPatches.size === 0 && ce.define === deferredDefine) {
+        defineTargets.delete(name);
+        if (defineTargets.size === 0 && ce.define === deferredDefine) {
           try {
             if (hadOwnDefine) ce.define = rawDefine;
             else { delete ce.define; if (ce.define !== rawDefine) ce.define = rawDefine; }
