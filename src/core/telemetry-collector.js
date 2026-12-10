@@ -6,6 +6,8 @@ const TELEMETRY_MAX_PENDING_SAMPLES = 30;
 const TELEMETRY_MAX_PENDING_EVENTS = 20;
 const TELEMETRY_MAX_NAV_MS = 30_000;
 const TELEMETRY_MAX_COLD_LOAD_MS = 60_000;
+const TELEMETRY_MAX_FS_MS = 5_000;
+const TELEMETRY_FS_INTENT_WINDOW_MS = 1_500;
 const NON_DELTA_STAT_KEYS = new Set(['startedAt', 'bucketedIntervalsActive', 'currentlyOffloadedImages', 'fbEnabled', 'fbBrightnessPct']);
 
 function telemetryClassifyPath(pathname) {
@@ -48,6 +50,8 @@ export function installTelemetryCollector(ctx) {
   let flushTimerId = null;
   let longTaskObserver = null;
   let paintObserver = null;
+  let lastFsIntentAt = null;
+  let fsRafId = null;
   let destroyed = false;
 
   const pendingTimings = {
@@ -57,6 +61,8 @@ export function installTelemetryCollector(ctx) {
     spaNavToFinishMs: [],
     spaNavToWatchPlayingMs: [],
     spaNavToShortsPlayingMs: [],
+    fullscreenEnterMs: [],
+    fullscreenExitMs: [],
   };
 
   const sessionSummary = {
@@ -65,6 +71,8 @@ export function installTelemetryCollector(ctx) {
     coldLoadToPlayingMs: null,
     lastSpaNavFinishMs: null,
     lastSpaNavPlayingMs: null,
+    lastFullscreenEnterMs: null,
+    lastFullscreenExitMs: null,
     longTasks: 0,
     maxLongTaskMs: 0,
     flushesSent: 0,
@@ -148,6 +156,66 @@ export function installTelemetryCollector(ctx) {
       coldLoadCaptured = true;
       tcRecordTiming(pendingTimings.coldLoadToPlayingMs, 'coldLoadToPlayingMs', nowMs, TELEMETRY_MAX_COLD_LOAD_MS);
     }
+  }
+
+  function cancelPendingFsRaf() {
+    if (fsRafId === null) return;
+    const cancelRaf = isFn(natives?.cancelAnimationFrame)
+      ? natives.cancelAnimationFrame
+      : isFn(win.cancelAnimationFrame)
+        ? (id) => win.cancelAnimationFrame(id)
+        : null;
+    if (cancelRaf) {
+      try { cancelRaf(fsRafId); } catch {}
+    }
+    fsRafId = null;
+  }
+
+  function onFsPointerIntent(ev) {
+    if (!ev?.isTrusted) return;
+    const target = ev.target;
+    if (!target || !isFn(target.closest) || !target.closest('#movie_player')) return;
+    lastFsIntentAt = monoNow(win);
+  }
+
+  function onFsKeyIntent(ev) {
+    if (!ev?.isTrusted) return;
+    const key = ev.key;
+    if (key === 'f' || key === 'F' || key === 'Escape') {
+      lastFsIntentAt = monoNow(win);
+    }
+  }
+
+  function onFullscreenChange() {
+    if (destroyed || doc.hidden) return;
+    cancelPendingFsRaf();
+    const fsChangeAt = monoNow(win);
+    const entering = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+    const intentDelta = lastFsIntentAt !== null ? fsChangeAt - lastFsIntentAt : -1;
+    const t0 = intentDelta >= 0 && intentDelta <= TELEMETRY_FS_INTENT_WINDOW_MS ? lastFsIntentAt : fsChangeAt;
+    lastFsIntentAt = null;
+    const bucket = entering ? pendingTimings.fullscreenEnterMs : pendingTimings.fullscreenExitMs;
+    const summaryKey = entering ? 'lastFullscreenEnterMs' : 'lastFullscreenExitMs';
+    const raf = isFn(natives?.requestAnimationFrame)
+      ? natives.requestAnimationFrame
+      : isFn(win.requestAnimationFrame)
+        ? (fn) => win.requestAnimationFrame(fn)
+        : null;
+    if (!raf) {
+      if (fsChangeAt > t0) tcRecordTiming(bucket, summaryKey, fsChangeAt - t0, TELEMETRY_MAX_FS_MS);
+      return;
+    }
+    fsRafId = raf(() => {
+      if (destroyed || doc.hidden) {
+        fsRafId = null;
+        return;
+      }
+      fsRafId = raf(() => {
+        fsRafId = null;
+        if (destroyed || doc.hidden) return;
+        tcRecordTiming(bucket, summaryKey, monoNow(win) - t0, TELEMETRY_MAX_FS_MS);
+      });
+    });
   }
 
   function buildAndDrainBatch() {
@@ -343,6 +411,9 @@ export function installTelemetryCollector(ctx) {
     [win, 'error', onRuntimeError, { passive: true }],
     [win, 'unhandledrejection', onUnhandledRejection, { passive: true }],
     [doc, 'playing', onMediaPlaying, { capture: true, passive: true }],
+    [doc, 'click', onFsPointerIntent, { capture: true, passive: true }],
+    [doc, 'keydown', onFsKeyIntent, { capture: true, passive: true }],
+    [doc, 'fullscreenchange', onFullscreenChange, { passive: true }],
     [doc, 'visibilitychange', onVisibilityChange, { passive: true }],
   ];
   for (const [target, ev, fn, opts] of listeners) {
@@ -401,6 +472,7 @@ export function installTelemetryCollector(ctx) {
     if (destroyed) return;
     destroyed = true;
     stopFlushTimer();
+    cancelPendingFsRaf();
     if (isFn(natives?.cancelIdleCallback)) {
       if (pendingIdleFlushId !== null) natives.cancelIdleCallback(pendingIdleFlushId);
       if (domSampleIdleId !== null) natives.cancelIdleCallback(domSampleIdleId);

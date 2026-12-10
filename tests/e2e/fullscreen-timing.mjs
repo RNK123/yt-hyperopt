@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
- * Usage: bench-run node tests/e2e/fullscreen-timing.mjs [--cycles=5] [--warmup=1] [--bisect] [--headless] [--video=<id>] [--xpi=<path>] [--only=<csv>] [--json]
- * Flags: --cycles/--warmup control N enter/exit loops; --bisect toggles individual config features; --xpi tests an alternate build; --only filters configs.
+ * Usage: bench-run node tests/e2e/fullscreen-timing.mjs [--cycles=5] [--warmup=1] [--bisect] [--headed] [--video=<id>] [--xpi=<path>] [--only=<csv>] [--json]
+ * Flags: --cycles/--warmup control N enter/exit loops; --bisect toggles individual config features; --headed shows the Firefox window (headless by default); --xpi tests an alternate build; --only filters configs.
  * Measures: Firefox enter/exit fullscreen latency (t->fullscreenchange, #movie_player/<video> final rect, post-final paint, rAF max delta, and MessageChannel stalls/TBT).
  *
  * Launches real Firefox (/home/eren/.local/bin/firefox) with a clean temporary profile
@@ -31,7 +31,8 @@ const VIDEO_ID = getArg('video', 'aqz-KE-bpKQ');
 const WATCH_URL = `https://www.youtube.com/watch?v=${VIDEO_ID}`;
 const CYCLES = Math.max(1, Number(getArg('cycles', '5')));
 const WARMUP = Math.max(0, Number(getArg('warmup', '1')));
-const HEADLESS = args.includes('--headless');
+const HEADED = args.includes('--headed');
+const HEADLESS = !HEADED;
 const RUN_BISECT = args.includes('--bisect');
 const JSON_OUT = args.includes('--json');
 const ONLY = getArg('only', '');
@@ -545,16 +546,19 @@ async function runFirefoxConfig(bin, tmpRoot, cfg) {
   let stderr = '';
   proc.stderr.on('data', (d) => { stderr += d.toString(); });
 
+  let timeoutId = null;
   try {
-    const timeoutPromise = new Promise((resolve) =>
-      setTimeout(() => resolve({ error: `Timeout after 75s waiting for Firefox result. stderr=${stderr.slice(-400)}` }), 75000)
-    );
+    const timeoutPromise = new Promise((resolve) => {
+      timeoutId = setTimeout(() => resolve({ error: `Timeout after 75s waiting for Firefox result. stderr=${stderr.slice(-400)}` }), 75000);
+    });
     const result = await Promise.race([resultPromise, timeoutPromise]);
     return { name: cfg.name, withExt: cfg.withExt, zeroFade: Boolean(cfg.zeroFade), ...result };
   } finally {
+    if (timeoutId !== null) clearTimeout(timeoutId);
     try { proc.kill('SIGTERM'); } catch {}
     await new Promise((r) => setTimeout(r, 400));
     try { proc.kill('SIGKILL'); } catch {}
+    try { server.closeAllConnections?.(); } catch {}
     server.close();
     fs.rmSync(profDir, { recursive: true, force: true });
   }

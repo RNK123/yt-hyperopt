@@ -13,6 +13,8 @@
     'spaNavToFinishMs',
     'spaNavToWatchPlayingMs',
     'spaNavToShortsPlayingMs',
+    'fullscreenEnterMs',
+    'fullscreenExitMs',
   ];
   const DAY_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
   const DAILY_FIELDS = ['sessions', 'spaNavs', 'boostHits', 'sponsorsSkipped', 'recoveries', 'longTasks'];

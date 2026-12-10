@@ -396,6 +396,10 @@ function summarize(raw) {
     ['spaFinishP95', 'spaNavToFinishMs', 95],
     ['watchPlayP50', 'spaNavToWatchPlayingMs', 50],
     ['shortsPlayP50', 'spaNavToShortsPlayingMs', 50],
+    ['fsEnterP50', 'fullscreenEnterMs', 50],
+    ['fsEnterP95', 'fullscreenEnterMs', 95],
+    ['fsExitP50', 'fullscreenExitMs', 50],
+    ['fsExitP95', 'fullscreenExitMs', 95],
   ].map(([k, src, p]) => [k, percentile(timings[src], p)]));
   out.prefetchHitPct = {};
   for (const [k, h, p] of [
@@ -471,6 +475,9 @@ function main() {
       `\n=== yt-hyperopt Telemetry [${entry.browser} / ${entry.profile}] (${entry.extId}) v${s.extensionVersion} ===`,
       `  Sessions: ${s.sessions} | SPA navs: ${s.spaNavCount} | Updated: ${s.updatedAt || '-'}`,
       `  Latencies (ms): coldFcp=${l.coldFcpP50 ?? '-'} | coldFinish=${l.coldFinishP50 ?? '-'} | coldLoad p50=${l.coldLoadP50 ?? '-'}/p95=${l.coldLoadP95 ?? '-'} | spaFinish p50=${l.spaFinishP50 ?? '-'}/p95=${l.spaFinishP95 ?? '-'} | watchPlay p50=${l.watchPlayP50 ?? '-'} | shortsPlay p50=${l.shortsPlayP50 ?? '-'}`,
+      ...(l.fsEnterP50 != null || l.fsExitP50 != null
+        ? [`  Fullscreen (ms): enter p50=${l.fsEnterP50 ?? '-'}/p95=${l.fsEnterP95 ?? '-'} | exit p50=${l.fsExitP50 ?? '-'}/p95=${l.fsExitP95 ?? '-'}`]
+        : []),
       `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}%`,
       ...(wb ? [`  Watch breakdown: cacheHits=${wb.cacheHits} | splitFastPaths=${wb.splitFastPaths} | misses=${wb.misses}`] : []),
       `  Resources: peakHeap=${r.peakJsHeapMB ?? '-'}MB | peakDOM=${r.peakDomNodes} | longTasks=${s.longTasks} (max ${r.maxLongTaskMs}ms)`,

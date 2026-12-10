@@ -312,3 +312,130 @@ test('telemetry-collector captures extension-scoped runtime errors and ignores t
   assert.equal(winListeners.has('error'), false);
   assert.equal(winListeners.has('unhandledrejection'), false);
 });
+
+test('installTelemetryCollector records real-world fullscreen enter/exit paint latency and cleans up rAF on destroy', async () => {
+  let perfNow = 1000;
+  const rafQueue = new Map();
+  let nextRafId = 1;
+  const docListeners = new Map();
+  const dispatched = [];
+
+  const doc = {
+    hidden: false,
+    fullscreenElement: null,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    getElementsByTagName: () => ({ length: 1200 }),
+  };
+
+  const win = {
+    document: doc,
+    location: { pathname: '/watch' },
+    performance: { now: () => perfNow },
+    CustomEvent: class CustomEvent {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+    },
+  };
+  win.top = win;
+
+  const natives = {
+    requestAnimationFrame(fn) {
+      const id = nextRafId++;
+      rafQueue.set(id, fn);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      rafQueue.delete(id);
+    },
+  };
+
+  const emitDoc = (type, ev = {}) => {
+    for (const fn of docListeners.get(type) || []) fn(ev);
+  };
+  const flushNextRaf = () => {
+    const entries = [...rafQueue.entries()];
+    rafQueue.clear();
+    for (const [, fn] of entries) fn(perfNow);
+  };
+
+  const collector = installTelemetryCollector({
+    win,
+    doc,
+    stats: createStats(),
+    natives,
+  });
+
+  // 1) Enter fullscreen via trusted click inside #movie_player
+  perfNow = 1000;
+  emitDoc('click', {
+    isTrusted: true,
+    target: { closest: (sel) => (sel === '#movie_player' ? {} : null) },
+  });
+  perfNow = 1065;
+  doc.fullscreenElement = { tagName: 'HTML' };
+  emitDoc('fullscreenchange');
+  perfNow = 1120;
+  flushNextRaf();
+  perfNow = 1150;
+  flushNextRaf();
+
+  // 2) Exit fullscreen via trusted Escape key
+  perfNow = 2000;
+  emitDoc('keydown', { isTrusted: true, key: 'Escape' });
+  perfNow = 2040;
+  doc.fullscreenElement = null;
+  emitDoc('fullscreenchange');
+  perfNow = 2090;
+  flushNextRaf();
+  perfNow = 2115;
+  flushNextRaf();
+
+  // 3) Pending fullscreen rAF is cancelled cleanly on destroy()
+  perfNow = 3000;
+  doc.fullscreenElement = { tagName: 'HTML' };
+  emitDoc('fullscreenchange');
+  assert.equal(rafQueue.size, 1);
+
+  collector.flush();
+  assert.equal(dispatched.length, 1);
+  const batch = JSON.parse(dispatched[0].detail);
+  assert.deepEqual(batch.timings.fullscreenEnterMs, [150]);
+  assert.deepEqual(batch.timings.fullscreenExitMs, [115]);
+
+  const summary = collector.getSessionMetrics();
+  assert.equal(summary.lastFullscreenEnterMs, 150);
+  assert.equal(summary.lastFullscreenExitMs, 115);
+
+  // Verify telemetry-store.js accepts & reports the new fullscreen buckets
+  const storeCode = fs.readFileSync(path.join(ROOT, 'extension', 'telemetry-store.js'), 'utf8');
+  const sandbox = { globalThis: {}, navigator: { userAgent: 'Firefox/135.0' } };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(storeCode, sandbox);
+  const store = sandbox.__YTHO_TELEMETRY_STORE__.createTelemetryStore({
+    runtime: { getManifest: () => ({ version: '9.9.1' }) },
+    storage: { local: { async get() { return {}; }, async set() {} } },
+  });
+  await store.ingest(batch);
+  const report = await store.getReport();
+  assert.equal(report.timings.fullscreenEnterMs.p50Ms, 150);
+  assert.equal(report.timings.fullscreenExitMs.p50Ms, 115);
+
+  collector.destroy();
+  assert.equal(rafQueue.size, 0);
+  assert.equal(docListeners.get('fullscreenchange')?.size || 0, 0);
+  assert.equal(docListeners.get('click')?.size || 0, 0);
+  assert.equal(docListeners.get('keydown')?.size || 0, 0);
+});
