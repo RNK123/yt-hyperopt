@@ -157,7 +157,7 @@ test('page-load-accelerator defers fonts.googleapis.com/css2 & /css to print, re
     requestIdleCallback: null,
   };
 
-  installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
+  installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG, patchYtcfg: false }, stats: createStats(), natives });
 
   assert.equal(linkCss2.media, 'print');
   assert.equal(linkKevlar.media, '');
@@ -209,7 +209,7 @@ test('page-load-accelerator defers //fonts.googleapis.com/css2 when doc.head app
     requestIdleCallback: null,
   };
 
-  installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
+  installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG, patchYtcfg: false }, stats: createStats(), natives });
   // fontRootObserver attached to documentElement waiting for doc.head
   assert.equal(observers.length, 1);
 

@@ -15,7 +15,7 @@ import { installMediaOptimizer } from '../src/core/media-optimizer.js';
 import { installSponsorBlock } from '../src/core/sponsorblock.js';
 import { bootHyperOptDeferred } from '../src/core/bootstrap-deferred.js';
 
-test('1. idle-scheduler: nested priority-2 jobs inside flushMicroJobs are promoted and capped at 24', async () => {
+test('1. idle-scheduler: nested priority-2 jobs inside flushMicroJobs are promoted and capped at 96', async () => {
   const nativeCalls = [];
   const win = {
     location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=vid00000001' },
@@ -62,7 +62,7 @@ test('1. idle-scheduler: nested priority-2 jobs inside flushMicroJobs are promot
   assert.equal(nativeCalls.length, 0);
   assert.equal(stats.schedulerJobsPromoted, 3);
 
-  // Verify safety cap of 24 promoted jobs per flush cycle prevents infinite spin
+  // Verify safety cap of 96 promoted jobs per flush cycle prevents infinite spin
   let promotedRuns = 0;
   boost.runWithWatchPageDataUpdate(() => {
     const spawn = () => {
@@ -73,8 +73,8 @@ test('1. idle-scheduler: nested priority-2 jobs inside flushMicroJobs are promot
   });
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(promotedRuns, 24);
-  assert.equal(nativeCalls.length, 1); // 25th fell through to native addJob
+  assert.equal(promotedRuns, 96);
+  assert.equal(nativeCalls.length, 1); // 97th fell through to native addJob
 });
 
 test('2a. optimistic-ui: extracts 2026 yt-lockup-view-model title and avoids blank h1 hole until Polymer stamps real title', () => {

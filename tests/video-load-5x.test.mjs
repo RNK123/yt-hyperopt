@@ -44,7 +44,7 @@ function makeLinkFactory(appended) {
   };
 }
 
-test('cold /watch preloads base.js at high priority the instant ytcfg.set provides PLAYER_JS_URL', () => {
+test('cold /watch preloads base.js at normal priority the instant ytcfg.set provides PLAYER_JS_URL', () => {
   const appended = [];
   const doc = makeLinkFactory(appended);
   doc.readyState = 'loading';
@@ -81,7 +81,7 @@ test('cold /watch preloads base.js at high priority the instant ytcfg.set provid
   const preloads = appended.filter((el) => el.rel === 'preload' && el.as === 'script');
   assert.equal(preloads.length, 1, 'cold /watch ytcfg.set immediately preloads discovered base.js');
   assert.equal(preloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
-  assert.equal(preloads[0].fetchPriority, 'high');
+  assert.equal(preloads[0].fetchPriority, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.kevlar_lockup_hover_delay, 32);
   assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, false);
 

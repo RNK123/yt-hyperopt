@@ -86,7 +86,7 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
   assert.ok(CONTENT_CSS.includes('html[data-ytho-fb="1"][dark]'));
 
   // All 5 memory-reclaimer data-ytho-* blocks
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+5)'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+9)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] ytd-watch-metadata'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] .ytp-scrubber-button'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] ytd-masthead #background'));

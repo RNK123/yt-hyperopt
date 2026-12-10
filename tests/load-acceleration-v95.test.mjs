@@ -240,7 +240,7 @@ test('memory-reclaimer and flashbang-defender set data-ytho-* & dim attributes i
   assert.ok(CONTENT_CSS.includes('ytd-watch-next-secondary-results-renderer :is(#items, #contents) > :is(ytd-compact-video-renderer, yt-lockup-view-model'));
   assert.ok(CONTENT_CSS.includes('contain-intrinsic-block-size: auto 104px'));
   assert.equal(CONTENT_CSS.includes('contain-intrinsic-size:'), false);
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-rich-section-renderer:nth-of-type(n+2)'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-rich-section-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-comment-thread-renderer:nth-child(n+3)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytm-rich-item-renderer:nth-child(n+6)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noambient="1"] ytm-cinematic-container-renderer'));

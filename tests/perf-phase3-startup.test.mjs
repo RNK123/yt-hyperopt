@@ -210,7 +210,7 @@ test('head observer reads localStorage lazily, defers multiple Google Font links
     setTimeout(fn) { timeouts.push(fn); return timeouts.length; },
     clearTimeout() {},
   };
-  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG, patchYtcfg: false }, stats: createStats(), natives };
   const fonts = createGoogleFontDeferrer(ctx);
   fonts.init();
 
