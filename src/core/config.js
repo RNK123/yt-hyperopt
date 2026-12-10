@@ -195,25 +195,46 @@ export function loadConfig(storage) {
 export function saveConfig(cfg, storage) {
   try {
     if (!storage || typeof storage.setItem !== 'function') return false;
-    const clean = sanitizeConfig(cfg);
-    const sparse = { configVersion: clean.configVersion };
-    for (const key in clean) {
+    const raw = cfg && typeof cfg === 'object' ? cfg : DEFAULT_CONFIG;
+    const sparse = {
+      configVersion: clampInt(raw.configVersion, 0, 1000, CURRENT_CONFIG_VERSION),
+    };
+    for (const key in raw) {
       if (key === 'configVersion') continue;
-      const val = clean[key];
-      if (key === 'sponsorBlockCategories') {
-        if (val.length !== DEFAULT_SB_CATS.length) {
-          sparse[key] = val;
-        } else {
-          for (let i = 0; i < val.length; i++) {
-            if (val[i] !== DEFAULT_SB_CATS[i]) {
-              sparse[key] = val;
-              break;
-            }
+      const spec = KEY_SPECS[key];
+      if (spec !== undefined) {
+        const val = raw[key];
+        if (spec === true) {
+          if (typeof val === 'boolean' && val !== DEFAULT_CONFIG[key]) sparse[key] = val;
+        } else if (val !== undefined) {
+          const clamped = clampInt(val, spec[1], spec[2], DEFAULT_CONFIG[key]);
+          if (clamped !== DEFAULT_CONFIG[key]) sparse[key] = clamped;
+        }
+      }
+    }
+    const rawCats = raw.sponsorBlockCategories;
+    if (Array.isArray(rawCats) && rawCats.length > 0) {
+      let seenMask = 0;
+      const filtered = [];
+      let differs = rawCats.length !== DEFAULT_SB_CATS.length;
+      for (let i = 0; i < rawCats.length; i++) {
+        const c = rawCats[i];
+        if (typeof c === 'string') {
+          const bit = SB_CAT_BITS[c];
+          if (bit !== undefined && (seenMask & bit) === 0) {
+            seenMask |= bit;
+            if (!differs && DEFAULT_SB_CATS[filtered.length] !== c) differs = true;
+            filtered.push(c);
           }
         }
-      } else if (val !== DEFAULT_CONFIG[key]) {
-        sparse[key] = val;
       }
+      if (filtered.length > 0 && (differs || filtered.length !== DEFAULT_SB_CATS.length)) {
+        sparse.sponsorBlockCategories = filtered;
+      }
+    }
+    const cp = raw.codecPolicy;
+    if ((cp === 'blockAV1' || cp === 'forceH264') && cp !== DEFAULT_CONFIG.codecPolicy) {
+      sparse.codecPolicy = cp;
     }
     storage.setItem(STORAGE_KEY, JSON.stringify(sparse));
     return true;

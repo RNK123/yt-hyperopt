@@ -8,6 +8,7 @@ import {
 
 const ytcfgOverridePlans = new WeakMap();
 const ytcfgCharBit = (c) => (c >= 97 && c <= 122 ? 1 << (c - 97) : 1 << 26);
+let ytcfgStateScratch = new Uint8Array(128);
 
 function ytcfgCompileOverridePlan(source) {
   const map = new Map();
@@ -84,34 +85,26 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
   if (count === 0) return { text: serialized, changed: 0 };
 
   const len = serialized.length;
-  const state = new Uint8Array(count); // bit 1 = matched, bit 2 = changed
+  if (ytcfgStateScratch.length < count) ytcfgStateScratch = new Uint8Array(count);
+  const state = ytcfgStateScratch;
+  state.fill(0, 0, count);
   let matchedCount = 0;
   let changedCount = 0;
   const replacements = [];
   let pos = 0;
 
-  let nextEq = serialized.indexOf('=', 0);
   while (pos < len) {
-    let segEnd;
-    let isValued = false;
-    let keyEnd;
-    if (nextEq !== -1 && nextEq < pos) nextEq = serialized.indexOf('=', pos);
-    if (nextEq !== -1) {
-      segEnd = serialized.indexOf('&', pos);
-      if (segEnd === -1) segEnd = len;
-      if (nextEq < segEnd) {
-        isValued = true;
-        keyEnd = nextEq;
-      } else {
-        keyEnd = segEnd;
-      }
-    } else {
-      segEnd = serialized.indexOf('&', pos);
-      if (segEnd === -1) segEnd = len;
-      keyEnd = segEnd;
-    }
+    let segEnd = serialized.indexOf('&', pos);
+    if (segEnd === -1) segEnd = len;
 
     if (segEnd > pos) {
+      let keyEnd = segEnd;
+      let isValued = false;
+      const eq = serialized.indexOf('=', pos);
+      if (eq !== -1 && eq < segEnd) {
+        isValued = true;
+        keyEnd = eq;
+      }
       const kLen = keyEnd - pos;
 
       if (kLen >= minLen && kLen <= maxLen) {
