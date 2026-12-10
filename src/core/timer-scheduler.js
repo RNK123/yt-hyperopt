@@ -15,6 +15,7 @@ export function installTimerScheduler(ctx) {
   let masterTickerId = null;
   let masterTickerIntervalMs = 0;
   let bucketedCount = 0;
+  let minDelayCount = 0;
 
   function safeInvoke(fn, args) {
     try {
@@ -45,14 +46,20 @@ export function installTimerScheduler(ctx) {
         }
         intervals.delete(numId);
         if (wasBucketed) {
-          bucketedCount = Math.max(0, bucketedCount - 1);
+          bucketedCount = bucketedCount > 0 ? bucketedCount - 1 : 0;
           if (bucketedCount === 0) {
+            minDelayCount = 0;
             syncMasterTicker(Infinity);
           } else {
             const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
-            const removedDelay = Math.max(entry.requestedDelay, floor);
+            const removedDelay = entry.requestedDelay > floor ? entry.requestedDelay : floor;
             if (removedDelay <= masterTickerIntervalMs) {
-              syncMasterTicker(recomputeBucketedMinDelay());
+              minDelayCount = minDelayCount > 0 ? minDelayCount - 1 : 0;
+              if (minDelayCount === 0) {
+                syncMasterTicker(recomputeBucketedMinDelay());
+              } else {
+                stats.bucketedIntervalsActive = bucketedCount;
+              }
             } else {
               stats.bucketedIntervalsActive = bucketedCount;
             }
@@ -91,11 +98,18 @@ export function installTimerScheduler(ctx) {
   function recomputeBucketedMinDelay() {
     const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
     let minDelay = Infinity;
+    let count = 0;
     for (const entry of intervals.values()) {
       if (!entry.bucketed) continue;
-      const d = Math.max(entry.requestedDelay, floor);
-      if (d < minDelay) minDelay = d;
+      const d = entry.requestedDelay > floor ? entry.requestedDelay : floor;
+      if (d < minDelay) {
+        minDelay = d;
+        count = 1;
+      } else if (d === minDelay) {
+        count += 1;
+      }
     }
+    minDelayCount = count;
     return minDelay;
   }
 
@@ -120,11 +134,20 @@ export function installTimerScheduler(ctx) {
   }
 
   function runMasterTick() {
+    if (bucketedCount === 0) return;
     const now = monoNow(win);
+    const canThrottle = config.enabled && config.timerScheduler && Boolean(doc.hidden);
+    const floor = config.backgroundIntervalFloorMs;
+    const dueCutoff = now + 4;
     for (const entry of intervals.values()) {
       if (!entry.bucketed) continue;
-      if (now + 4 >= entry.nextRun) {
-        const delay = effectiveIntervalDelay(entry);
+      if (dueCutoff >= entry.nextRun) {
+        const shouldThrottle = canThrottle && entry.requestedDelay < floor;
+        if (shouldThrottle && !entry.throttled) {
+          stats.backgroundTimersThrottled += 1;
+        }
+        entry.throttled = shouldThrottle;
+        const delay = shouldThrottle ? (entry.requestedDelay > floor ? entry.requestedDelay : floor) : entry.requestedDelay;
         entry.nextRun = now + delay;
         safeInvoke(entry.fn, entry.args);
       }
@@ -150,16 +173,23 @@ export function installTimerScheduler(ctx) {
       entry.nextRun = monoNow(win) + effectiveIntervalDelay(entry);
       if (!deferTickerSync) {
         const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
-        const entryDelay = Math.max(entry.requestedDelay, floor);
-        const nextMin = masterTickerId === null ? entryDelay : Math.min(masterTickerIntervalMs, entryDelay);
-        syncMasterTicker(nextMin);
+        const entryDelay = entry.requestedDelay > floor ? entry.requestedDelay : floor;
+        if (masterTickerId === null || entryDelay < masterTickerIntervalMs) {
+          minDelayCount = 1;
+          syncMasterTicker(entryDelay);
+        } else if (entryDelay === masterTickerIntervalMs) {
+          minDelayCount += 1;
+          stats.bucketedIntervalsActive = bucketedCount;
+        } else {
+          stats.bucketedIntervalsActive = bucketedCount;
+        }
       }
       return;
     }
 
     if (entry.bucketed) {
       entry.bucketed = false;
-      bucketedCount = Math.max(0, bucketedCount - 1);
+      bucketedCount = bucketedCount > 0 ? bucketedCount - 1 : 0;
     }
     const delay = effectiveIntervalDelay(entry);
     entry.activeDelay = delay;
@@ -203,6 +233,7 @@ export function installTimerScheduler(ctx) {
     const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
     let nextBucketedCount = 0;
     let minDelay = Infinity;
+    let nextMinCount = 0;
     for (const entry of intervals.values()) {
       const stillBucketEligible = isBucketEligible(entry);
 
@@ -224,11 +255,17 @@ export function installTimerScheduler(ctx) {
       }
       if (entry.bucketed) {
         nextBucketedCount += 1;
-        const d = Math.max(entry.requestedDelay, floor);
-        if (d < minDelay) minDelay = d;
+        const d = entry.requestedDelay > floor ? entry.requestedDelay : floor;
+        if (d < minDelay) {
+          minDelay = d;
+          nextMinCount = 1;
+        } else if (d === minDelay) {
+          nextMinCount += 1;
+        }
       }
     }
     bucketedCount = nextBucketedCount;
+    minDelayCount = nextMinCount;
     syncMasterTicker(minDelay);
   }
 

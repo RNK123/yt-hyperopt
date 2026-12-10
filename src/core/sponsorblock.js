@@ -28,12 +28,84 @@ export async function computeHashPrefix(videoId, subtle) {
   return hex;
 }
 
+const dom2SbSortedMeta = new WeakMap();
+
+function dom2GetSbSortedMeta(segments) {
+  const len = segments.length;
+  let meta = dom2SbSortedMeta.get(segments);
+  if (meta && meta.len === len) return meta;
+  let sorted = true;
+  let prevStart = -Infinity;
+  let maxDur = 0;
+  for (let i = 0; i < len; i++) {
+    const seg = segments[i];
+    const bounds = seg && seg.segment;
+    if (!Array.isArray(bounds)) {
+      sorted = false;
+      break;
+    }
+    const start = bounds[0];
+    const end = bounds[1];
+    if (start < prevStart) {
+      sorted = false;
+      break;
+    }
+    prevStart = start;
+    const dur = end - start;
+    if (dur > maxDur) maxDur = dur;
+  }
+  meta = { len, sorted, maxDur };
+  dom2SbSortedMeta.set(segments, meta);
+  return meta;
+}
+
 export function findActiveSegment(segments, currentTime, skippedSet, extraSkipped = null) {
   if (!Array.isArray(segments) || !Number.isFinite(currentTime)) return null;
-  for (let i = 0; i < segments.length; i++) {
+  const len = segments.length;
+  if (len === 0) return null;
+
+  if (len >= 8) {
+    const meta = dom2GetSbSortedMeta(segments);
+    if (meta.sorted) {
+      // Binary search for rightmost segment with start <= currentTime
+      let lo = 0;
+      let hi = len - 1;
+      let right = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        if (segments[mid].segment[0] <= currentTime) {
+          right = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (right === -1) return null;
+      // Walk back only while a segment could still reach currentTime (exact linear-scan order)
+      const minStart = currentTime - meta.maxDur;
+      let left = right;
+      while (left > 0 && segments[left - 1].segment[0] >= minStart) {
+        left--;
+      }
+      for (let i = left; i <= right; i++) {
+        const seg = segments[i];
+        const bounds = seg.segment;
+        if (currentTime < bounds[1] - 0.15) {
+          const uuid = seg.UUID;
+          if (!uuid || ((!skippedSet || !skippedSet.has(uuid)) && (!extraSkipped || !extraSkipped.has(uuid)))) {
+            return seg;
+          }
+        }
+      }
+      return null;
+    }
+  }
+
+  for (let i = 0; i < len; i++) {
     const seg = segments[i];
     if (!seg || !Array.isArray(seg.segment)) continue;
-    if (seg.UUID && (skippedSet?.has(seg.UUID) || extraSkipped?.has(seg.UUID))) continue;
+    const uuid = seg.UUID;
+    if (uuid && ((skippedSet && skippedSet.has(uuid)) || (extraSkipped && extraSkipped.has(uuid)))) continue;
     const start = seg.segment[0];
     const end = seg.segment[1];
     if (currentTime >= start && currentTime < end - 0.15) {

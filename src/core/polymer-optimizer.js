@@ -5,6 +5,15 @@ function poUnwrapEl(n) {
   return n && n.nodeType === 3 ? n.parentElement : n;
 }
 
+function dom2PoSetImgAttr(img, prop, attr, val) {
+  img[prop] = val;
+  if (isFn(img.getAttribute)) {
+    if (img.getAttribute(attr) !== val) img.setAttribute?.(attr, val);
+  } else {
+    img.setAttribute?.(attr, val);
+  }
+}
+
 const RIPPLE_METHODS = [
   'uiDownAction',
   'downAction',
@@ -227,42 +236,34 @@ export function installPolymerOptimizer(ctx) {
     if (ctxKind === 2) return true;
     img.__ythoNonPlayer = true;
 
-    const setImgAttr = (prop, attr, val) => {
-      img[prop] = val;
-      if (isFn(img.getAttribute)) {
-        if (img.getAttribute(attr) !== val) img.setAttribute?.(attr, val);
-      } else {
-        img.setAttribute?.(attr, val);
-      }
-    };
     if (!img.decoding || img.decoding === 'auto') {
-      setImgAttr('decoding', 'decoding', 'async');
+      dom2PoSetImgAttr(img, 'decoding', 'decoding', 'async');
     }
 
     if (isAvatarHost) {
       if (ctxKind === 1 && !img.complete) {
-        setImgAttr('fetchPriority', 'fetchpriority', 'low');
+        dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
       }
     } else if (ctxKind === 1) {
       const idx = secondaryThumbCount++;
       if (idx >= 6) {
         if (!img.loading || img.loading === 'auto') {
-          setImgAttr('loading', 'loading', 'lazy');
+          dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
         }
         if (!img.complete) {
-          setImgAttr('fetchPriority', 'fetchpriority', 'low');
+          dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
         }
       }
     } else {
       const idx = feedThumbCount++;
       const isMediaRoute = isMediaPath(win.location?.pathname || '');
       if (idx >= 8 && (!img.loading || img.loading === 'auto')) {
-        setImgAttr('loading', 'loading', 'lazy');
+        dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
       }
       if (idx < 4 && !isMediaRoute) {
-        setImgAttr('fetchPriority', 'fetchpriority', 'high');
+        dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'high');
       } else if (idx >= 8 && !img.complete) {
-        setImgAttr('fetchPriority', 'fetchpriority', 'low');
+        dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
       }
     }
     ctx.onThumbnailImage?.(img);
