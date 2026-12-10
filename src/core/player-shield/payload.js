@@ -285,26 +285,39 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
     !isOwnShieldParam(sourcePb.params);
   const prPb = hasPrPb ? payload.playerRequest.playbackContext : null;
 
-  const matchesParam = (p) => baseClean && payload.params === p && (!hasPrPb || payload.playerRequest.params === p);
-  const matchesAdField = (k, v) => baseClean && hasNoOwnParams && hasOnlyAdField(sourcePb, k, v) && (!prPb || hasOnlyAdField(prPb, k, v));
-
   let setParams = null;
   let setAdPlayback = null;
   let overrideScreen = null;
 
   if (mode === 'param_first') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN || hasSkipPrefix || matchesParam(SHIELD_PARAM_FIRST)) {
+    if (
+      clientScreen === SHIELD_CHANNEL_SCREEN ||
+      hasSkipPrefix ||
+      (baseClean && payload.params === SHIELD_PARAM_FIRST && (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_FIRST))
+    ) {
       return makeNoChange(payload, videoId, mode);
     }
     setParams = SHIELD_PARAM_FIRST;
   } else if (mode === 'param_second') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN || hasSkipPrefix || (matchesParam(SHIELD_PARAM_SECOND) && (hasPlaylist || clientName !== 'WEB'))) {
+    if (
+      clientScreen === SHIELD_CHANNEL_SCREEN ||
+      hasSkipPrefix ||
+      (baseClean &&
+        payload.params === SHIELD_PARAM_SECOND &&
+        (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_SECOND) &&
+        (hasPlaylist || clientName !== 'WEB'))
+    ) {
       return makeNoChange(payload, videoId, mode);
     }
     setParams = SHIELD_PARAM_SECOND;
     if (!hasPlaylist && clientName === 'WEB') overrideScreen = SHIELD_CHANNEL_SCREEN;
   } else if (mode === 'pyv') {
-    if (clientScreen === SHIELD_CHANNEL_SCREEN || matchesAdField('pyv', true)) return makeNoChange(payload, videoId, mode);
+    if (
+      clientScreen === SHIELD_CHANNEL_SCREEN ||
+      (baseClean && hasNoOwnParams && hasOnlyAdField(sourcePb, 'pyv', true) && (!prPb || hasOnlyAdField(prPb, 'pyv', true)))
+    ) {
+      return makeNoChange(payload, videoId, mode);
+    }
     setAdPlayback = { pyv: true };
   } else if (mode === 'client_screen') {
     if (clientName !== 'WEB') return makeNoChange(payload, videoId, mode);
@@ -316,7 +329,14 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
     }
     overrideScreen = SHIELD_CHANNEL_SCREEN;
   } else if (mode === 'ad_type') {
-    if (matchesAdField('adType', 'AD_TYPE_INSTREAM')) return makeNoChange(payload, videoId, mode);
+    if (
+      baseClean &&
+      hasNoOwnParams &&
+      hasOnlyAdField(sourcePb, 'adType', 'AD_TYPE_INSTREAM') &&
+      (!prPb || hasOnlyAdField(prPb, 'adType', 'AD_TYPE_INSTREAM'))
+    ) {
+      return makeNoChange(payload, videoId, mode);
+    }
     setAdPlayback = { adType: 'AD_TYPE_INSTREAM' };
   } else {
     return makeNoChange(payload, videoId, mode);
@@ -370,18 +390,24 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
   let cleaned = false;
 
   // Strip ad containers O(1) — protects /get_watch prefetches (natives.fetch) and Chromium (no filterResponseData)
-  for (let i = 0; i < SHIELD_AD_KEYS.length; i++) {
-    const adKey = SHIELD_AD_KEYS[i];
-    if (adKey in pr && pr[adKey] !== undefined) {
-      try { delete pr[adKey]; cleaned = true; } catch {}
-    }
-  }
   try {
+    if (pr.adPlacements !== undefined) { delete pr.adPlacements; cleaned = true; }
+    if (pr.adSlots !== undefined) { delete pr.adSlots; cleaned = true; }
+    if (pr.playerAds !== undefined) { delete pr.playerAds; cleaned = true; }
     const pt = pr.playbackTracking;
-    if (isObj(pt)) for (const k of PT_TRACKING_KEYS) delete pt[k];
-    if ('adBreakHeartbeatParams' in pr) delete pr.adBreakHeartbeatParams;
-    if ('adThrottlingParameters' in pr) delete pr.adThrottlingParameters;
-    if (pr.responseContext && 'serviceTrackingParams' in pr.responseContext) delete pr.responseContext.serviceTrackingParams;
+    if (isObj(pt)) {
+      if (pt.qoeUrl !== undefined) delete pt.qoeUrl;
+      if (pt.atrUrl !== undefined) delete pt.atrUrl;
+      if (pt.ptrackingUrl !== undefined) delete pt.ptrackingUrl;
+      if (pt.videostatsDelayplayUrl !== undefined) delete pt.videostatsDelayplayUrl;
+      if (pt.youtubeRemarketingUrl !== undefined) delete pt.youtubeRemarketingUrl;
+      if (pt.googleRemarketingUrl !== undefined) delete pt.googleRemarketingUrl;
+    }
+    if (pr.adBreakHeartbeatParams !== undefined) delete pr.adBreakHeartbeatParams;
+    if (pr.adThrottlingParameters !== undefined) delete pr.adThrottlingParameters;
+    if (pr.responseContext && pr.responseContext.serviceTrackingParams !== undefined) {
+      delete pr.responseContext.serviceTrackingParams;
+    }
   } catch {}
 
   // Clean side effects introduced by params="eAFgAQ" (muted inline start + idle prompt)
@@ -396,7 +422,7 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
       let removed = false;
       for (let i = 0; i < pr.messages.length; i++) {
         const msg = pr.messages[i];
-        if (isObj(msg) && 'youThereRenderer' in msg) { removed = true; continue; }
+        if (isObj(msg) && msg.youThereRenderer !== undefined) { removed = true; continue; }
         pr.messages[writeIdx++] = msg;
       }
       if (removed) { pr.messages.length = writeIdx; cleaned = true; }
@@ -411,7 +437,13 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
         gvsc.minimumPlaybackRate = 25;
         gvsc.maximumPlaybackRate = 200;
         if (!Array.isArray(gvsc.defaultPlaybackRateOptions) || gvsc.defaultPlaybackRateOptions.length <= 1) {
-          gvsc.defaultPlaybackRateOptions = SHIELD_DEFAULT_RATES.map((r) => ({ ...r }));
+          gvsc.defaultPlaybackRateOptions = [
+            { label: '1.0', value: 100, isPremiumUpsell: false, priority: 5 },
+            { label: '1.25', value: 125, isPremiumUpsell: false, priority: 2 },
+            { label: '1.5', value: 150, isPremiumUpsell: false, priority: 3 },
+            { label: '1.75', value: 175, isPremiumUpsell: false, priority: 0 },
+            { label: '2.0', value: 200, isPremiumUpsell: false, priority: 4 },
+          ];
         }
         cleaned = true;
       }

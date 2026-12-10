@@ -42,14 +42,61 @@ export function bytesIncludesAscii(bytes, needle) {
   return false;
 }
 
+function netFindByte46(bytes, u32, u32Base, u32End, from, limit) {
+  let i = from;
+  if (u32 && i < u32End) {
+    if (i < u32Base) {
+      const headEnd = limit < u32Base ? limit : u32Base;
+      for (; i < headEnd; i++) {
+        if (bytes[i] === 46) return i;
+      }
+    }
+    if (i < limit && i < u32End) {
+      const mis = (i - u32Base) & 3;
+      if (mis !== 0) {
+        const alignEnd = i + (4 - mis);
+        const headEnd = limit < alignEnd ? limit : alignEnd;
+        for (; i < headEnd; i++) {
+          if (bytes[i] === 46) return i;
+        }
+      }
+      const wStart = (i - u32Base) >> 2;
+      const maxByte = limit < u32End ? limit : u32End;
+      const wEnd = (maxByte - u32Base) >> 2;
+      for (let w = wStart; w < wEnd; w++) {
+        const x = (u32[w] ^ 0x2e2e2e2e) >>> 0;
+        if ((((x - 0x01010101) & ~x & 0x80808080) >>> 0) !== 0) {
+          const base = u32Base + (w << 2);
+          if (bytes[base] === 46) return base;
+          if (bytes[base + 1] === 46) return base + 1;
+          if (bytes[base + 2] === 46) return base + 2;
+          return base + 3;
+        }
+      }
+      i = u32Base + (wEnd << 2);
+    }
+  }
+  for (; i < limit; i++) {
+    if (bytes[i] === 46) return i;
+  }
+  return -1;
+}
+
 export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
   if (!bytes || bytes.byteLength < 24 || limit <= 0) return [];
   const len = bytes.byteLength;
   const out = [];
   let first = null;
   const maxI = len - GV_BYTES_LEN;
-  let i = bytes.indexOf(46, 8);
-  while (i !== -1 && i <= maxI && out.length < limit) {
+  const scanEnd = maxI + 1;
+  // Construct one aligned Uint32Array view per call (zero per-match allocation)
+  const misalign = (bytes.byteOffset + 8) & 3;
+  const u32Base = 8 + (misalign === 0 ? 0 : 4 - misalign);
+  const u32Count = scanEnd > u32Base ? (scanEnd - u32Base) >> 2 : 0;
+  const u32 = u32Count > 0 ? new Uint32Array(bytes.buffer, bytes.byteOffset + u32Base, u32Count) : null;
+  const u32End = u32Base + (u32Count << 2);
+  let i = netFindByte46(bytes, u32, u32Base, u32End, 8, scanEnd);
+  while (i !== -1 && out.length < limit) {
     // Fast check: '.' followed by 'g'/'G' and trailing 'm'/'M'
     if (
       (bytes[i + 1] | 32) === 103 &&
@@ -102,11 +149,11 @@ export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
             }
           }
         }
-        i = bytes.indexOf(46, i + GV_BYTES_LEN);
+        i = netFindByte46(bytes, u32, u32Base, u32End, i + GV_BYTES_LEN, scanEnd);
         continue;
       }
     }
-    i = bytes.indexOf(46, i + 1);
+    i = netFindByte46(bytes, u32, u32Base, u32End, i + 1, scanEnd);
   }
   return out;
 }
