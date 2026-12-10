@@ -122,6 +122,8 @@ export function installMemoryReclaimer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
   const savedImages = new WeakMap();
+  const deferredRestoreQueue = new Set();
+  let deferredRestoreTimer = null;
   const verifiedNonExcluded = new WeakSet();
   const purgedHiddenPages = new WeakSet();
   let observedImages = new WeakSet();
@@ -236,7 +238,47 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
+  function clearDeferredRestores() {
+    deferredRestoreTimer = clearTimer(natives, deferredRestoreTimer, win);
+    deferredRestoreQueue.clear();
+  }
+
+  function flushDeferredRestores() {
+    deferredRestoreTimer = null;
+    if (!config.enabled || !config.offloadOffscreenImages) {
+      deferredRestoreQueue.clear();
+      return;
+    }
+    const remaining = seekPauseUntil - Date.now();
+    if (remaining > 0) {
+      scheduleDeferredRestoreFlush(remaining + 250);
+      return;
+    }
+    if (deferredRestoreQueue.size === 0) return;
+    const targets = Array.from(deferredRestoreQueue);
+    deferredRestoreQueue.clear();
+    for (let i = 0; i < targets.length; i++) {
+      const img = targets[i];
+      if (!img || img.isConnected === false) continue;
+      restoreImage(img);
+    }
+  }
+
+  function scheduleDeferredRestoreFlush(delayMs) {
+    if (deferredRestoreTimer !== null) return;
+    const delay = Math.max(250, delayMs || 250);
+    deferredRestoreTimer = natives.setTimeout.call(win, flushDeferredRestores, delay);
+  }
+
+  function queueDeferredRestore(img) {
+    if (!img || !savedImages.has(img)) return;
+    deferredRestoreQueue.add(img);
+    const remaining = Math.max(0, seekPauseUntil - Date.now());
+    scheduleDeferredRestoreFlush(remaining + 250);
+  }
+
   function restoreAllOffloaded() {
+    clearDeferredRestores();
     if (!isFn(doc.querySelectorAll)) return;
     const imgs = doc.querySelectorAll('img[data-ytho-offloaded="1"]');
     for (let i = 0; i < imgs.length; i++) {
@@ -246,6 +288,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function setupIntersectionObserver() {
+    clearDeferredRestores();
     if (io) {
       io.disconnect();
       io = null;
@@ -265,8 +308,13 @@ export function installMemoryReclaimer(ctx) {
         for (let i = 0; i < entries.length; i++) {
           const entry = entries[i];
           if (entry.isIntersecting) {
-            restoreImage(entry.target);
+            if (inTransition) {
+              queueDeferredRestore(entry.target);
+            } else {
+              restoreImage(entry.target);
+            }
           } else if (!inTransition && !fs) {
+            deferredRestoreQueue.delete(entry.target);
             offloadImage(entry.target);
           }
         }
@@ -773,6 +821,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function onNavigate() {
+    clearDeferredRestores();
     resetScrollScanState();
     releaseStaleInitialGlobals();
     purgeNow();

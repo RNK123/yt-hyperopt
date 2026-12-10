@@ -244,7 +244,7 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
   assert.ok(CONTENT_CSS.includes('html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-system"] #spinner.ytd-multi-page-menu-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] .ytp-fullscreen-metadata'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] .ytp-fullscreen-grid-expand-button'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #below'));
+  assert.equal(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #below'), false);
   assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] yt-thumbnail-view-model img'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] yt-core-image'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+5)'));
@@ -287,9 +287,15 @@ test('memory-reclaimer IO skips offloadImage during fullscreen/transition and de
   const docListeners = new Map();
   let ioCallback = null;
   let nextTimerId = 1;
+  const timers = new Map();
   const win = {
     addEventListener() {},
-    setTimeout: () => nextTimerId++,
+    setTimeout: (fn) => {
+      const id = nextTimerId++;
+      timers.set(id, fn);
+      return id;
+    },
+    clearTimeout: (id) => { timers.delete(id); },
     setInterval: () => 1,
     location: { pathname: '/watch' },
     IntersectionObserver: class {
@@ -333,9 +339,19 @@ test('memory-reclaimer IO skips offloadImage during fullscreen/transition and de
   ioCallback([{ target: img, isIntersecting: false }]);
   assert.equal(stats.imagesOffloaded, 1);
 
-  // Trigger fullscreenchange transition, then IO isIntersecting -> immediate restore
-  for (const fn of docListeners.get('fullscreenchange') || []) fn();
-  ioCallback([{ target: img, isIntersecting: true }]);
-  assert.equal(stats.imagesRestored, 1);
-  assert.equal(img.getAttribute('src'), 'https://i.ytimg.com/vi/xyz/hqdefault.jpg');
+  // Trigger fullscreenchange transition, then IO isIntersecting -> deferred restore (not synchronous)
+  const realNow = Date.now;
+  let fakeNow = realNow();
+  Date.now = () => fakeNow;
+  try {
+    for (const fn of docListeners.get('fullscreenchange') || []) fn();
+    ioCallback([{ target: img, isIntersecting: true }]);
+    assert.equal(stats.imagesRestored, 0);
+    fakeNow += 2500;
+    for (const fn of Array.from(timers.values())) fn();
+    assert.equal(stats.imagesRestored, 1);
+    assert.equal(img.getAttribute('src'), 'https://i.ytimg.com/vi/xyz/hqdefault.jpg');
+  } finally {
+    Date.now = realNow;
+  }
 });
