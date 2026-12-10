@@ -271,6 +271,7 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
 
   function hasFreshExplicitCache(browseKey) {
     if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi || !browseKey) return false;
+    if (!rt.homeRec && rt.hiC.size === 0) return false;
     const authKey = rt.authKey();
     if (browseKey === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) return true;
     return wtHasFreshExplicitBrowseHist(config, rt, browseKey, `browse:${browseKey}::${authKey}`);
@@ -360,11 +361,12 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
 
       const anchor = preDirect || wtClosestAnchor(ev.target, false, preDirect !== undefined ? preDirect : undefined);
       if (anchor) {
-        if (!anchor.href) return null;
+        const href = anchor.href;
+        if (!href || href.includes('/watch?') || href.includes('/shorts/') || href.includes('/live/')) return null;
         if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
         target = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
         if (!target || !target.browseId || LOCAL_ONLY_BROWSE_IDS.has(target.browseId)) return null;
-        anchorHref = anchor.href;
+        anchorHref = href;
         host = isFn(anchor.closest)
           ? anchor.closest('ytd-topbar-logo-renderer, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer') || anchor
           : anchor;

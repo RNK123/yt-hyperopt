@@ -10,9 +10,20 @@ const OPT_UI_CAPTURE_TTL_MS = 3000;
 const OPT_UI_FAILSAFE_MS = 4500;
 
 function optUiCleanText(raw) {
-  if (!isStr(raw)) return '';
-  const cleaned = raw.replace(/\s+/g, ' ').trim();
-  if (!cleaned || OPT_UI_DURATION_RE.test(cleaned)) return '';
+  if (!isStr(raw) || raw.length === 0) return '';
+  let cleaned = raw;
+  if (
+    raw.charCodeAt(0) <= 32 ||
+    raw.charCodeAt(raw.length - 1) <= 32 ||
+    raw.includes('  ') ||
+    raw.includes('\n') ||
+    raw.includes('\t')
+  ) {
+    cleaned = raw.replace(/\s+/g, ' ').trim();
+  }
+  if (!cleaned) return '';
+  const c0 = cleaned.charCodeAt(0);
+  if (c0 >= 48 && c0 <= 57 && OPT_UI_DURATION_RE.test(cleaned)) return '';
   return cleaned;
 }
 

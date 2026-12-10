@@ -82,3 +82,62 @@ export function getBrowseCacheKey(browseId, params) {
   if (params == null || params === '') return browseId;
   return isStr(params) ? `${browseId}::${params}` : null;
 }
+
+// Fast zero-alloc JSON scalar readers for known InnerTube body keys.
+// Return: string/boolean on exact match, null when key is absent, undefined on ambiguity (caller falls back to JSON.parse).
+export function wt2ReadJsonStr(body, keyToken) {
+  const idx = body.indexOf(keyToken);
+  if (idx === -1) return null;
+  let i = idx + keyToken.length;
+  const len = body.length;
+  while (i < len && body.charCodeAt(i) <= 32) i++;
+  if (i >= len || body.charCodeAt(i) !== 58) return undefined; // ':'
+  i++;
+  while (i < len && body.charCodeAt(i) <= 32) i++;
+  if (i >= len || body.charCodeAt(i) !== 34) return undefined; // '"'
+  const start = ++i;
+  while (i < len) {
+    const c = body.charCodeAt(i);
+    if (c === 34) return body.slice(start, i);
+    if (c === 92) return undefined; // '\\' escape -> fallback to JSON.parse
+    i++;
+  }
+  return undefined;
+}
+
+export function wt2ReadJsonBool(body, keyToken) {
+  const idx = body.indexOf(keyToken);
+  if (idx === -1) return null;
+  let i = idx + keyToken.length;
+  const len = body.length;
+  while (i < len && body.charCodeAt(i) <= 32) i++;
+  if (i >= len || body.charCodeAt(i) !== 58) return undefined;
+  i++;
+  while (i < len && body.charCodeAt(i) <= 32) i++;
+  if (body.startsWith('true', i)) return true;
+  if (body.startsWith('false', i)) return false;
+  return undefined;
+}
+
+// Zero-alloc fast path for plain same-origin /watch?v=<11-char-id> URLs (no extra query params).
+export function wt2FastPlainWatchTarget(href, origin) {
+  if (!origin || !href) return null;
+  const oLen = origin.length;
+  if (href.length !== oLen + 20) return null;
+  if (!href.startsWith(origin) || !href.startsWith('/watch?v=', oLen)) return null;
+  const start = oLen + 9;
+  for (let i = start; i < start + 11; i++) {
+    const c = href.charCodeAt(i);
+    if (
+      !((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 45 || c === 95)
+    ) {
+      return null;
+    }
+  }
+  return {
+    videoId: href.slice(start, start + 11),
+    playlistId: null,
+    playlistIndex: null,
+    startTimeSecs: null,
+  };
+}

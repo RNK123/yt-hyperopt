@@ -63,6 +63,20 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
   let generatedAuthBackoffUntil = 0;
   let lastHistoryAuthKey = '';
   let sapisidRefreshPromise = null;
+  let lastApiKeyRaw = null;
+  let lastApiKeyEnc = '';
+  const apiUrlCache = new Map();
+  let lastAkLoggedIn = null;
+  let lastAkSessionIdx = null;
+  let lastAkDelegatedId = null;
+  let lastAkAuthUser = null;
+  let lastAkPageId = null;
+
+  function readYtcfgFast(key) {
+    const data = win.ytcfg?.data_;
+    if (data && typeof data === 'object') return data[key];
+    return getYtcfgValue(win, key);
+  }
 
   function isMobileYouTube() {
     const clientName = getYtcfgValue(win, 'INNERTUBE_CLIENT_NAME');
@@ -77,42 +91,65 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
   }
 
   function isLoggedIn() {
-    return Boolean(getYtcfgValue(win, 'LOGGED_IN'));
+    return Boolean(readYtcfgFast('LOGGED_IN'));
   }
 
   function getApiUrl(endpoint, capturedUrl) {
-    const cleanCaptured = sanitizeCapturedApiUrl(capturedUrl);
-    if (cleanCaptured) return cleanCaptured;
-    const key = getYtcfgValue(win, 'INNERTUBE_API_KEY');
-    return key
-      ? `/youtubei/v1/${endpoint}?key=${encodeURIComponent(key)}&prettyPrint=false`
-      : `/youtubei/v1/${endpoint}?prettyPrint=false`;
+    if (capturedUrl) {
+      const cleanCaptured = sanitizeCapturedApiUrl(capturedUrl);
+      if (cleanCaptured) return cleanCaptured;
+    }
+    const key = readYtcfgFast('INNERTUBE_API_KEY') || '';
+    if (key !== lastApiKeyRaw) {
+      lastApiKeyRaw = key;
+      lastApiKeyEnc = key ? encodeURIComponent(key) : '';
+      apiUrlCache.clear();
+    }
+    let url = apiUrlCache.get(endpoint);
+    if (!url) {
+      url = lastApiKeyEnc
+        ? `/youtubei/v1/${endpoint}?key=${lastApiKeyEnc}&prettyPrint=false`
+        : `/youtubei/v1/${endpoint}?prettyPrint=false`;
+      if (apiUrlCache.size < 16) apiUrlCache.set(endpoint, url);
+    }
+    return url;
   }
 
   function buildAuthHeaders() {
-    const out = { ...(captured.headers || {}), 'content-type': 'application/json' };
-    const setFallback = (hdr, cfgKey, allowZero = false) => {
-      if (out[hdr]) return;
-      const v = getYtcfgValue(win, cfgKey);
-      if (allowZero ? v !== undefined && v !== null : Boolean(v)) out[hdr] = String(v);
-    };
-    setFallback('x-youtube-client-name', 'INNERTUBE_CONTEXT_CLIENT_NAME', true);
-    setFallback('x-youtube-client-version', 'INNERTUBE_CONTEXT_CLIENT_VERSION');
-    setFallback('x-goog-eom-visitor-id', 'EOM_VISITOR_DATA');
-    if (out['x-goog-eom-visitor-id']) delete out['x-goog-visitor-id'];
-    else setFallback('x-goog-visitor-id', 'VISITOR_DATA');
-    if (!out['x-youtube-bootstrap-logged-in']) {
-      const li = getYtcfgValue(win, 'LOGGED_IN');
-      if (li !== undefined) out['x-youtube-bootstrap-logged-in'] = String(Boolean(li));
+    const src = captured.headers;
+    const out = src ? { ...src, 'content-type': 'application/json' } : { 'content-type': 'application/json' };
+    const ytData = win.ytcfg?.data_;
+    const hasData = ytData && typeof ytData === 'object';
+    if (!out['x-youtube-client-name']) {
+      const v = hasData ? ytData.INNERTUBE_CONTEXT_CLIENT_NAME : getYtcfgValue(win, 'INNERTUBE_CONTEXT_CLIENT_NAME');
+      if (v !== undefined && v !== null) out['x-youtube-client-name'] = String(v);
     }
-    if (isLoggedIn()) {
+    if (!out['x-youtube-client-version']) {
+      const v = hasData ? ytData.INNERTUBE_CONTEXT_CLIENT_VERSION : getYtcfgValue(win, 'INNERTUBE_CONTEXT_CLIENT_VERSION');
+      if (v) out['x-youtube-client-version'] = String(v);
+    }
+    if (!out['x-goog-eom-visitor-id']) {
+      const v = hasData ? ytData.EOM_VISITOR_DATA : getYtcfgValue(win, 'EOM_VISITOR_DATA');
+      if (v) out['x-goog-eom-visitor-id'] = String(v);
+    }
+    if (out['x-goog-eom-visitor-id']) {
+      delete out['x-goog-visitor-id'];
+    } else if (!out['x-goog-visitor-id']) {
+      const v = hasData ? ytData.VISITOR_DATA : getYtcfgValue(win, 'VISITOR_DATA');
+      if (v) out['x-goog-visitor-id'] = String(v);
+    }
+    const li = hasData ? ytData.LOGGED_IN : getYtcfgValue(win, 'LOGGED_IN');
+    if (!out['x-youtube-bootstrap-logged-in'] && li !== undefined) {
+      out['x-youtube-bootstrap-logged-in'] = li ? 'true' : 'false';
+    }
+    if (li) {
       if (!out['x-origin']) out['x-origin'] = win.location?.origin || 'https://www.youtube.com';
       if (!out['x-goog-authuser']) {
-        const si = getYtcfgValue(win, 'SESSION_INDEX');
+        const si = hasData ? ytData.SESSION_INDEX : getYtcfgValue(win, 'SESSION_INDEX');
         out['x-goog-authuser'] = (si != null ? String(si).trim() : '') || '0';
       }
       if (!out['x-goog-pageid']) {
-        const pid = getYtcfgValue(win, 'DELEGATED_SESSION_ID');
+        const pid = hasData ? ytData.DELEGATED_SESSION_ID : getYtcfgValue(win, 'DELEGATED_SESSION_ID');
         const pidStr = pid != null ? String(pid).trim() : '';
         if (pidStr) out['x-goog-pageid'] = pidStr;
       }
@@ -131,24 +168,19 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
   function captureHeaders(source) {
     if (!source) return;
     const loggedIn = isLoggedIn();
-    const delegatedIdRaw = loggedIn ? getYtcfgValue(win, 'DELEGATED_SESSION_ID') : null;
-    const needsPageId = Boolean(
-      delegatedIdRaw !== undefined && delegatedIdRaw !== null && String(delegatedIdRaw).trim()
-    );
-    const hasCompleteAuth = loggedIn
-      ? Boolean(
-          captured.hasAuth &&
-          authSource === 'captured' &&
-          captured.headers &&
-          captured.headers['x-goog-authuser'] &&
-          (!needsPageId || captured.headers['x-goog-pageid'])
-        )
-      : Boolean(
-          captured.headers &&
-          captured.headers['x-youtube-client-name'] &&
-          captured.headers['x-youtube-client-version']
-        );
-    if (hasCompleteAuth && Date.now() - lastHeaderCaptureAt < 45_000) return;
+    if (lastHeaderCaptureAt > 0 && Date.now() - lastHeaderCaptureAt < 45_000) {
+      const hdrs = captured.headers;
+      if (loggedIn) {
+        if (captured.hasAuth && authSource === 'captured' && hdrs && hdrs['x-goog-authuser']) {
+          if (hdrs['x-goog-pageid']) return;
+          const delegatedIdRaw = getYtcfgValue(win, 'DELEGATED_SESSION_ID');
+          if (delegatedIdRaw === undefined || delegatedIdRaw === null || !String(delegatedIdRaw).trim()) return;
+        }
+      } else if (hdrs && hdrs['x-youtube-client-name'] && hdrs['x-youtube-client-version']) {
+        return;
+      }
+    }
+    if (isFn(source.next)) return;
     const out = captured.headers || {};
     const acceptHeader = (k, v) => {
       if (v === undefined || v === null) return;
@@ -165,7 +197,6 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
       }
     };
 
-    if (isFn(source.next)) return;
     forEachHeader(source, acceptHeader);
     if (Object.keys(out).length > 0) {
       captured.headers = out;
@@ -276,17 +307,35 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
   }
 
   function getAuthKey() {
-    const loggedIn = getYtcfgValue(win, 'LOGGED_IN') ?? '';
-    const sessionIdx = getYtcfgValue(win, 'SESSION_INDEX') ?? '';
-    const delegatedId = getYtcfgValue(win, 'DELEGATED_SESSION_ID') ?? '';
-    const authUser = captured.headers?.['x-goog-authuser'] ?? '';
-    const pageId = captured.headers?.['x-goog-pageid'] ?? '';
+    const ytData = win.ytcfg?.data_;
+    const hasData = ytData && typeof ytData === 'object';
+    const loggedIn = (hasData ? ytData.LOGGED_IN : getYtcfgValue(win, 'LOGGED_IN')) ?? '';
+    const sessionIdx = (hasData ? ytData.SESSION_INDEX : getYtcfgValue(win, 'SESSION_INDEX')) ?? '';
+    const delegatedId = (hasData ? ytData.DELEGATED_SESSION_ID : getYtcfgValue(win, 'DELEGATED_SESSION_ID')) ?? '';
+    const hdrs = captured.headers;
+    const authUser = hdrs?.['x-goog-authuser'] ?? '';
+    const pageId = hdrs?.['x-goog-pageid'] ?? '';
+    if (
+      lastHistoryAuthKey &&
+      loggedIn === lastAkLoggedIn &&
+      sessionIdx === lastAkSessionIdx &&
+      delegatedId === lastAkDelegatedId &&
+      authUser === lastAkAuthUser &&
+      pageId === lastAkPageId
+    ) {
+      return lastHistoryAuthKey;
+    }
     const key = `${loggedIn}:${sessionIdx}:${delegatedId}:${authUser}:${pageId}`;
     if (lastHistoryAuthKey && lastHistoryAuthKey !== key) {
       captured.poToken = null;
       captured.poTokenAt = 0;
       onAuthKeyChanged();
     }
+    lastAkLoggedIn = loggedIn;
+    lastAkSessionIdx = sessionIdx;
+    lastAkDelegatedId = delegatedId;
+    lastAkAuthUser = authUser;
+    lastAkPageId = pageId;
     lastHistoryAuthKey = key;
     return key;
   }

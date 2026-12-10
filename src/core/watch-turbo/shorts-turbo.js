@@ -1,4 +1,5 @@
 import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { wt2ReadJsonBool, wt2ReadJsonStr } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
 import {
@@ -280,6 +281,14 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     return rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec);
   }
 
+  function shortsParamsMismatch(entry, checkParams, normReqParams, requirePlayerResponse, normPlayerParams) {
+    return (
+      checkParams &&
+      ((entry.params || null) !== normReqParams ||
+        (requirePlayerResponse && (entry.playerParams || null) !== normPlayerParams))
+    );
+  }
+
   function lookupShortsCacheOrInFlight(
     videoId,
     baseFetch,
@@ -296,35 +305,35 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     }
     const normReqParams = reqParams || null;
     const normPlayerParams = reqPlayerParams || null;
-    const paramsMismatch = (entry) =>
-      checkParams &&
-      ((entry.params || null) !== normReqParams ||
-        (requirePlayerResponse && (entry.playerParams || null) !== normPlayerParams));
 
-    const cached = getFreshCache(rt.shC, videoId);
+    const cached = rt.shC.size > 0 ? getFreshCache(rt.shC, videoId) : null;
     if (cached) {
       if (requirePlayerResponse && cached.disablePlayerResponse) {
         return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, true);
       }
-      if (paramsMismatch(cached)) {
+      if (shortsParamsMismatch(cached, checkParams, normReqParams, requirePlayerResponse, normPlayerParams)) {
         return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
       }
       return Promise.resolve(serveCachedShorts(rt.shC, videoId, cached, true));
     }
 
-    const flightEntry = rt.shF.get(videoId);
+    const flightEntry = rt.shF.size > 0 ? rt.shF.get(videoId) : null;
     if (flightEntry) {
       if (requirePlayerResponse && flightEntry.disablePlayerResponse) {
         return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, true);
       }
-      if (paramsMismatch(flightEntry)) {
+      if (shortsParamsMismatch(flightEntry, checkParams, normReqParams, requirePlayerResponse, normPlayerParams)) {
         return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
       }
       flightEntry.claimed = true;
       rt.shF.delete(videoId);
       return flightEntry.promise.then((rec) => {
         if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
-        if (rec && !(requirePlayerResponse && rec.disablePlayerResponse) && !paramsMismatch(rec)) {
+        if (
+          rec &&
+          !(requirePlayerResponse && rec.disablePlayerResponse) &&
+          !shortsParamsMismatch(rec, checkParams, normReqParams, requirePlayerResponse, normPlayerParams)
+        ) {
           return serveCachedShorts(rt.shC, videoId, rec, true);
         }
         return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
@@ -334,23 +343,37 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
   }
 
+  function recordReelMeta(videoId, requirePlayerResponse) {
+    if (!videoId) return;
+    rt.cap.shortsDisablePr = !requirePlayerResponse;
+    markShortId(videoId);
+    recordSeen(rt.shSeenMeta, videoId);
+  }
+
+  function tryNavSFallback(nav, baseFetch, thisArg, args) {
+    if (Date.now() - nav.ts >= 2000 || !nav.videoId) return null;
+    markShortId(nav.videoId);
+    return lookupShortsCacheOrInFlight(nav.videoId, baseFetch, thisArg, args, false, null, null, false);
+  }
+
   function handleReelFetch(input, init, urlStr, baseFetch, thisArg, args) {
     rt.cap.reelItemWatchUrl = urlStr;
-    const recordReelMeta = (meta) => {
-      if (!meta.videoId) return;
-      rt.cap.shortsDisablePr = !meta.requirePlayerResponse;
-      markShortId(meta.videoId);
-      recordSeen(rt.shSeenMeta, meta.videoId);
-    };
-    const tryNavSFallback = (nav) => {
-      if (Date.now() - nav.ts >= 2000 || !nav.videoId) return null;
-      markShortId(nav.videoId);
-      return lookupShortsCacheOrInFlight(nav.videoId, baseFetch, thisArg, args, false, null, null, false);
-    };
     if (init && isStr(init.body)) {
+      const body = init.body;
+      if (rt.cap.context && !body.includes('"params"')) {
+        const videoId = wt2ReadJsonStr(body, '"videoId"');
+        const disablePr = wt2ReadJsonBool(body, '"disablePlayerResponse"');
+        if (videoId && disablePr !== undefined) {
+          const requirePlayerResponse = disablePr !== true;
+          recordReelMeta(videoId, requirePlayerResponse);
+          return lookupShortsCacheOrInFlight(
+            videoId, baseFetch, thisArg, args, requirePlayerResponse, null, null, true
+          );
+        }
+      }
       const meta = extractShortsRequestMeta(parseInitJsonBody(init));
       if (meta.videoId) {
-        recordReelMeta(meta);
+        recordReelMeta(meta.videoId, meta.requirePlayerResponse);
         return lookupShortsCacheOrInFlight(
           meta.videoId, baseFetch, thisArg, args, meta.requirePlayerResponse, meta.params, meta.playerParams, true
         );
@@ -363,14 +386,14 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
         if (parsed) {
           const meta = extractShortsRequestMeta(parsed);
-          recordReelMeta(meta);
+          recordReelMeta(meta.videoId, meta.requirePlayerResponse);
           return lookupShortsCacheOrInFlight(
             meta.videoId, baseFetch, thisArg, args, meta.requirePlayerResponse, meta.params, meta.playerParams, true
           );
         }
         if (fallbackNav && rt.navS === fallbackNav) {
           rt.navS = null;
-          const hit = tryNavSFallback(fallbackNav);
+          const hit = tryNavSFallback(fallbackNav, baseFetch, thisArg, args);
           if (hit) return hit;
         }
         return baseFetch.apply(thisArg, args);
@@ -379,14 +402,17 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (rt.cap.shortsDisablePr === null && canInspectOpaqueBody(input, init)) {
       readRequestBodyJson(win, rt.dec, input, init)
         .then((parsed) => {
-          if (parsed) recordReelMeta(extractShortsRequestMeta(parsed));
+          if (parsed) {
+            const meta = extractShortsRequestMeta(parsed);
+            recordReelMeta(meta.videoId, meta.requirePlayerResponse);
+          }
         })
         .catch(() => {});
     }
     if (rt.navS) {
       const nav = rt.navS;
       rt.navS = null;
-      const hit = tryNavSFallback(nav);
+      const hit = tryNavSFallback(nav, baseFetch, thisArg, args);
       if (hit) return hit;
     }
     return baseFetch.apply(thisArg, args);
@@ -421,12 +447,12 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       return baseFetch.apply(thisArg, args);
     }
     const normParams = playerParams || null;
-    const cached = getFreshCache(rt.shPC, videoId);
+    const cached = rt.shPC.size > 0 ? getFreshCache(rt.shPC, videoId) : null;
     if (cached && (cached.playerParams || null) === normParams) {
       return Promise.resolve(serveCachedShorts(rt.shPC, videoId, cached, false));
     }
 
-    const flight = rt.shPF.get(videoId);
+    const flight = rt.shPF.size > 0 ? rt.shPF.get(videoId) : null;
     if (flight && (flight.playerParams || null) === normParams) {
       flight.claimed = true;
       rt.shPF.delete(videoId);
@@ -448,8 +474,35 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const onShortsRoute = Boolean(win.location?.pathname?.startsWith('/shorts/'));
 
     if (init && isStr(init.body)) {
-      if (rt.shPC.size === 0 && rt.shPF.size === 0 && !init.body.includes('poToken') && !onShortsRoute) {
+      const body = init.body;
+      if (rt.shPC.size === 0 && rt.shPF.size === 0 && !body.includes('poToken') && !onShortsRoute) {
         return baseFetch.apply(thisArg, args);
+      }
+      if (rt.cap.context && !body.includes('poToken') && !body.includes('serviceIntegrityDimensions')) {
+        const videoId = wt2ReadJsonStr(body, '"videoId"');
+        const playerParams = wt2ReadJsonStr(body, '"params"');
+        if (videoId && playerParams !== undefined) {
+          const isShort = Boolean(onShortsRoute || rt.shIds.has(videoId) || body.includes('/shorts/'));
+          if (isShort) {
+            markShortId(videoId);
+            recordSeen(rt.shSeenPlayer, videoId);
+            if (!rt.cap.shortsDefaultPlayerParams && playerParams && playerParams.length <= 16) {
+              rt.cap.shortsDefaultPlayerParams = playerParams;
+            }
+          }
+          if (rt.shPC.size > 0 || rt.shPF.size > 0 || isShort) {
+            return lookupShortsPlayerCache(
+              videoId,
+              playerParams,
+              reqSignal,
+              baseFetch,
+              thisArg,
+              args,
+              isShort
+            );
+          }
+          return baseFetch.apply(thisArg, args);
+        }
       }
       const parsed = parseInitJsonBody(init);
       const info = processParsedPlayer(parsed);
@@ -698,6 +751,18 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     );
     if (canDecouple) {
       if (init && isStr(init.body)) {
+        const body = init.body;
+        const seqParams = wt2ReadJsonStr(body, '"sequenceParams"');
+        if (seqParams !== undefined) {
+          if (
+            seqParams &&
+            !body.includes('"continuation"') &&
+            !body.includes('REEL_WATCH_INPUT_TYPE_SEEDLESS_SEQUENCE')
+          ) {
+            return Promise.resolve(launchDecoupledSequence(baseFetch, thisArg, args));
+          }
+          return passthroughSequence(baseFetch, thisArg, args);
+        }
         const parsed = parseInitJsonBody(init);
         if (isDecoupleEligibleBody(parsed)) {
           return Promise.resolve(launchDecoupledSequence(baseFetch, thisArg, args));
@@ -750,7 +815,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       flushPendingSequenceDelivery();
       if (curVid) {
         markShortId(curVid);
-        seqQueue = seqQueue.filter((item) => item.videoId !== curVid);
+        if (seqQueue.length > 0) {
+          seqQueue = seqQueue.filter((item) => item.videoId !== curVid);
+        }
       }
       if (seqQueue.length > 0) {
         scheduleSequencePrefetch(120);

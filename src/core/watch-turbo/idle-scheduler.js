@@ -5,12 +5,19 @@ export function createIdleSchedulerBoost(ctx) {
   const { win, config, stats } = ctx;
   const initPath = win.location?.pathname || '';
   let boostUntil = initPath === '/watch' || initPath.startsWith('/shorts/') ? Date.now() + 2500 : 0;
-  const getActiveVideo = () => ctx.doc?.querySelector?.('#movie_player video, #shorts-player video');
+  let cachedActiveVideo = null;
+  const getActiveVideo = () => {
+    if (cachedActiveVideo && cachedActiveVideo.isConnected !== false) return cachedActiveVideo;
+    cachedActiveVideo = ctx.doc?.querySelector?.('#movie_player video, #shorts-player video') || null;
+    return cachedActiveVideo;
+  };
   let navVideoReady = !isMediaPath(initPath);
   let navStartedAt = 0;
   let watchPageDataUpdateDepth = 0;
   let syntheticJobSeq = -900_000_000;
-  const pendingMicroJobs = new Map();
+  const microIds = [];
+  const microFns = [];
+  let microFlushScheduled = false;
 
   const enqueueMicrotask =
     typeof win.queueMicrotask === 'function'
@@ -18,6 +25,25 @@ export function createIdleSchedulerBoost(ctx) {
       : typeof globalThis.queueMicrotask === 'function'
         ? (fn) => globalThis.queueMicrotask(fn)
         : (fn) => Promise.resolve().then(fn);
+
+  function flushMicroJobs() {
+    microFlushScheduled = false;
+    let i = 0;
+    while (i < microFns.length) {
+      const cb = microFns[i];
+      microFns[i] = null;
+      microIds[i] = 0;
+      i++;
+      if (!cb) continue;
+      try {
+        cb();
+      } catch (err) {
+        win.yt?.logging?.errors?.log?.(err);
+      }
+    }
+    microIds.length = 0;
+    microFns.length = 0;
+  }
 
   function activateBoost(ms = 2500) {
     const until = Date.now() + ms;
@@ -27,6 +53,7 @@ export function createIdleSchedulerBoost(ctx) {
   function markNavStart() {
     navVideoReady = false;
     navStartedAt = Date.now();
+    cachedActiveVideo = null;
   }
 
   function markNavPlaying(fromVideoPlaying = false) {
@@ -89,59 +116,66 @@ export function createIdleSchedulerBoost(ctx) {
         // Bypass priority-2 freeze for ytd-page-manager.updatePageData on /watch via cancelable microtask
         if (
           watchPageDataUpdateDepth > 0 &&
-          config.enabled &&
-          (config.instantWatchPaint || config.warpHydrationBoost) &&
           priority === 2 &&
           delayMs === undefined &&
+          config.enabled &&
+          (config.instantWatchPaint || config.warpHydrationBoost) &&
           isFn(fn)
         ) {
           const jobId = --syntheticJobSeq;
-          pendingMicroJobs.set(jobId, fn);
+          microIds.push(jobId);
+          microFns.push(fn);
           stats.schedulerJobsPromoted += 1;
-          enqueueMicrotask(() => {
-            const cb = pendingMicroJobs.get(jobId);
-            if (!cb) return;
-            pendingMicroJobs.delete(jobId);
-            try {
-              cb();
-            } catch (err) {
-              win.yt?.logging?.errors?.log?.(err);
-            }
-          });
+          if (!microFlushScheduled) {
+            microFlushScheduled = true;
+            enqueueMicrotask(flushMicroJobs);
+          }
           return jobId;
         }
         // Accelerate only YouTube's 1000ms QUZ comments job on /watch; leave priority 0 DEFERRED_DETACH in idle
         if (
-          config.enabled &&
-          config.warpHydrationBoost &&
           priority === 0 &&
           delayMs === 1000 &&
+          config.enabled &&
+          config.warpHydrationBoost &&
           Date.now() < boostUntil &&
           win.location?.pathname === '/watch'
         ) {
-          const activeVideo = getActiveVideo();
-          const videoReady =
-            !isVideoLoading() && (!activeVideo || activeVideo.readyState >= 2 || activeVideo.paused);
+          let videoReady = !isVideoLoading();
+          if (videoReady) {
+            const activeVideo = getActiveVideo();
+            videoReady = !activeVideo || activeVideo.readyState >= 2 || activeVideo.paused;
+          }
           stats.schedulerJobsPromoted += 1;
           // Player holds priority < 4 via setPriorityThreshold(4) during startup, so priority 3 never stalls playback.
           return origAddJob.call(this, fn, 3, videoReady ? 30 : 180);
         }
-        return origAddJob.apply(this, arguments);
+        return arguments.length <= 3
+          ? origAddJob.call(this, fn, priority, delayMs)
+          : origAddJob.apply(this, arguments);
       };
     }
 
     if (isFn(inst.cancelJob)) {
       const origCancelJob = inst.cancelJob;
       inst.cancelJob = function hyperCancelJob(jobId) {
-        if (pendingMicroJobs.delete(jobId)) return;
-        return origCancelJob.apply(this, arguments);
+        if (jobId < 0 && microIds.length > 0) {
+          const idx = microIds.indexOf(jobId);
+          if (idx !== -1) {
+            microIds[idx] = 0;
+            microFns[idx] = null;
+            return;
+          }
+        }
+        return arguments.length === 1 ? origCancelJob.call(this, jobId) : origCancelJob.apply(this, arguments);
       };
     }
 
     if (isFn(inst.cancelAllJobs)) {
       const origCancelAll = inst.cancelAllJobs;
       inst.cancelAllJobs = function hyperCancelAllJobs() {
-        pendingMicroJobs.clear();
+        microIds.length = 0;
+        microFns.length = 0;
         return origCancelAll.apply(this, arguments);
       };
     }

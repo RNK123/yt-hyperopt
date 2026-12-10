@@ -192,7 +192,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     const lookupKeys = getWatchLookupKeys(target);
     const key = lookupKeys[0];
-    const cachedHitKey = findMatchingWatchKey(rt.gwC, target, null, true);
+    const cachedHitKey = rt.gwC.size > 0 ? findMatchingWatchKey(rt.gwC, target, null, true) : null;
     if (cachedHitKey) {
       const cachedRec = rt.gwC.get(cachedHitKey);
       if (urgent) {
@@ -201,7 +201,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       }
       return true;
     }
-    const existingInFlight = findMatchingWatchKey(rt.gwF, target, null, false);
+    const existingInFlight = rt.gwF.size > 0 ? findMatchingWatchKey(rt.gwF, target, null, false) : null;
     if (existingInFlight) {
       if (urgent) {
         const ex = rt.gwF.get(existingInFlight);

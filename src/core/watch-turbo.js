@@ -222,7 +222,7 @@ export function installWatchTurbo(ctx) {
       hasLc:
         typeof hasLcOverride === 'boolean'
           ? hasLcOverride
-          : cleanUrl
+          : cleanUrl && (cleanUrl.includes('lc') || cleanUrl.includes('%'))
             ? hasLinkedCommentParam(win, cleanUrl)
             : false,
       fromKey: getLocationKey(),
@@ -257,8 +257,8 @@ export function installWatchTurbo(ctx) {
     const navUrl = (isStr(destUrl) && destUrl) || metaUrl || '';
     const weVid = ep?.watchEndpoint?.videoId || (navUrl ? extractNavVideoId(navUrl) : null) || null;
     const navHasLc =
-      hasLinkedCommentParam(win, destUrl) ||
-      hasLinkedCommentParam(win, metaUrl) ||
+      (isStr(destUrl) && (destUrl.includes('lc') || destUrl.includes('%')) && hasLinkedCommentParam(win, destUrl)) ||
+      (metaUrl && (metaUrl.includes('lc') || metaUrl.includes('%')) && hasLinkedCommentParam(win, metaUrl)) ||
       Boolean(!navUrl && prevNav && weVid && prevNav.videoId === weVid && prevNav.hasLc);
     if (navUrl) {
       setPendingNav(navUrl, weVid, 15_000, navHasLc);
@@ -312,13 +312,29 @@ export function installWatchTurbo(ctx) {
     }
   }
 
+  const wt2WatchClearMaps = [
+    getWatchCache, ytSpecGetWatch, nextCache, nextInFlight, commentsCache, commentsInFlight,
+    shortsCache, shortsInFlight, shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
+  ];
+  const wt2BrowseFlightMaps = [browseInFlight, searchInFlight];
+  const wt2BrowseClearMaps = [browseCache, browseInFlight, historyCache, searchPrefetchCache, searchInFlight];
+  const wt2PruneMaps = [
+    nextCache, commentsCache, getWatchCache, shortsCache, shortsPlayerCache,
+    browseCache, historyCache, searchPrefetchCache,
+  ];
+
   function abortUnclaimedGetWatchStreams(keep = null, { includeUrgent = true, keepPrefix = null, lowPriorityOnly = false } = {}) {
-    const isKept = (k) =>
-      (keepPrefix && isStr(k) && k.startsWith(keepPrefix)) ||
-      (keep !== null &&
-        (isStr(keep) ? k === keep : Array.isArray(keep) ? keep.includes(k) : false));
+    if (getWatchInFlight.size === 0) return;
+    const isKeepStr = isStr(keep);
+    const isKeepArr = !isKeepStr && Array.isArray(keep);
     for (const [k, entry] of getWatchInFlight.entries()) {
-      if (!entry || entry.claimed || isKept(k)) continue;
+      if (!entry || entry.claimed) continue;
+      if (
+        (keepPrefix && isStr(k) && k.startsWith(keepPrefix)) ||
+        (keep !== null && (isKeepStr ? k === keep : isKeepArr ? keep.includes(k) : false))
+      ) {
+        continue;
+      }
       if (!includeUrgent && entry.urgent) continue;
       if (lowPriorityOnly && !entry.lowPriority) continue;
       if (entry.streamState) cancelStreamState(entry.streamState);
@@ -337,10 +353,7 @@ export function installWatchTurbo(ctx) {
     rt.wGen += 1;
     cancelUnclaimedGetWatchStreams();
     shorts?.abortInFlight?.();
-    for (const m of [
-      getWatchCache, ytSpecGetWatch, nextCache, nextInFlight, commentsCache, commentsInFlight,
-      shortsCache, shortsInFlight, shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
-    ]) m.clear();
+    for (let i = 0; i < wt2WatchClearMaps.length; i++) wt2WatchClearMaps[i].clear();
     shorts?.resetSequence?.();
     predNext?.clearAll?.();
     optUi?.clear?.();
@@ -351,12 +364,14 @@ export function installWatchTurbo(ctx) {
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
     predBrowse?.clearAll?.();
-    for (const m of [browseInFlight, searchInFlight]) {
+    for (let i = 0; i < wt2BrowseFlightMaps.length; i++) {
+      const m = wt2BrowseFlightMaps[i];
+      if (m.size === 0) continue;
       for (const entry of m.values()) {
         if (entry && !entry.claimed) wtSafeAbort(entry.abortController);
       }
     }
-    for (const m of [browseCache, browseInFlight, historyCache, searchPrefetchCache, searchInFlight]) m.clear();
+    for (let i = 0; i < wt2BrowseClearMaps.length; i++) wt2BrowseClearMaps[i].clear();
   }
 
   function pruneExpiredCaches(clearAll = false) {
@@ -365,17 +380,20 @@ export function installWatchTurbo(ctx) {
       clearBrowseCaches();
       return;
     }
-    const now = Date.now();
-    for (const m of [
-      nextCache, commentsCache, getWatchCache, shortsCache, shortsPlayerCache,
-      browseCache, historyCache, searchPrefetchCache,
-    ]) {
+    let now = 0;
+    for (let i = 0; i < wt2PruneMaps.length; i++) {
+      const m = wt2PruneMaps[i];
+      if (m.size === 0) continue;
+      if (now === 0) now = Date.now();
       for (const [k, rec] of m.entries()) {
         if (!rec || rec.expiresAt <= now) m.delete(k);
       }
     }
-    for (const [k, exp] of ytSpecGetWatch.entries()) {
-      if (!exp || exp <= now) ytSpecGetWatch.delete(k);
+    if (ytSpecGetWatch.size > 0) {
+      if (now === 0) now = Date.now();
+      for (const [k, exp] of ytSpecGetWatch.entries()) {
+        if (!exp || exp <= now) ytSpecGetWatch.delete(k);
+      }
     }
     predNext?.pruneExpired?.();
   }
@@ -443,11 +461,6 @@ export function installWatchTurbo(ctx) {
     ) {
       rt.navW.hintStartTimeSecs = prevNavW.target.startTimeSecs;
     }
-    const hintT = rt.navW?.hintStartTimeSecs || prevNavW?.target?.startTimeSecs || null;
-    const keepKeys = rt.navW?.target ? getWatchLookupKeys(rt.navW.target, hintT) : null;
-    const keepPrefix = rt.navW?.target?.videoId
-      ? `gw:${rt.navW.target.videoId}:${rt.navW.target.playlistId || ''}:`
-      : null;
     const isWatchDest =
       destUrl.includes('/watch') ||
       destUrl.includes('/live/') ||
@@ -457,7 +470,14 @@ export function installWatchTurbo(ctx) {
       destUrl.includes('/shorts/') || destUrl === '/shorts' || Boolean(rt.navS);
     shorts.onShortsNavStart(isShortsDest);
     if (isWatchDest) {
-      abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
+      if (getWatchInFlight.size > 0) {
+        const hintT = rt.navW?.hintStartTimeSecs || prevNavW?.target?.startTimeSecs || null;
+        const keepKeys = rt.navW?.target ? getWatchLookupKeys(rt.navW.target, hintT) : null;
+        const keepPrefix = rt.navW?.target?.videoId
+          ? `gw:${rt.navW.target.videoId}:${rt.navW.target.playlistId || ''}:`
+          : null;
+        abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
+      }
       predNext.onNavStart(rt.navW?.target || null);
       const destWatchVid = rt.navW?.target?.videoId || extractNavVideoId(navUrl);
       if (destWatchVid) optUi.activate(destWatchVid);
@@ -510,7 +530,9 @@ export function installWatchTurbo(ctx) {
     rt.navW = null;
     rt.navB = null;
     rt.navS = null;
-    auth.refreshSapisidAuth({ force: auth.getAuthAgeMs() > 180_000 });
+    if (auth.isLoggedIn() && (!auth.captured.hasAuth || auth.getAuthAgeMs() > 180_000)) {
+      auth.refreshSapisidAuth({ force: true });
+    }
     abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
     if (wtIsWatchOrLivePath(win)) {
       boost.boost(2500);

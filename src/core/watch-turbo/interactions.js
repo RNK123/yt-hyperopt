@@ -5,6 +5,7 @@ import {
   WT_VIDEO_CARD_SELECTOR,
   getBrowseCacheKey,
   parseOriginUrl,
+  wt2FastPlainWatchTarget,
   wtIsHomeOrSubsPath,
   wtIsWatchOrLivePath,
 } from './constants.js';
@@ -172,7 +173,8 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       if (!isPrimaryUnmodifiedClick(ev) || !staysInTab) return;
 
       lastPointerDownAnchor = anchor;
-      const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
+      const origin = win.location?.origin;
+      const target = wt2FastPlainWatchTarget(anchor.href, origin) || extractWatchTargetFromAnchor(anchor, origin);
       const sbVid = target?.videoId || rt.navVid(anchor.href);
       lastPointerDownVid = target?.videoId || sbVid || null;
       if (target) {

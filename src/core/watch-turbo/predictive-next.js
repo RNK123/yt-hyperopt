@@ -1,6 +1,6 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { clearTimer, extractCurrentVideoId, isFn, makeAbortError } from '../dom-helpers.js';
-import { WT_CARD_ACTION_BLOCK_SELECTOR, WT_VIDEO_CARD_SELECTOR } from './constants.js';
+import { WT_CARD_ACTION_BLOCK_SELECTOR, WT_VIDEO_CARD_SELECTOR, wt2FastPlainWatchTarget } from './constants.js';
 import {
   getNextCacheKey,
   hasLinkedCommentParam,
@@ -48,6 +48,17 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   let sidebarSeqGen = 0;
   let videoPlayedForNav = false;
   let pageDataUpdatedForNav = win.location?.pathname === '/watch';
+  let lastCurHref = '';
+  let lastCurVid = null;
+
+  function getCachedCurVid() {
+    const href = win.location?.href || '';
+    if (href !== lastCurHref) {
+      lastCurHref = href;
+      lastCurVid = extractCurrentVideoId(href);
+    }
+    return lastCurVid;
+  }
 
   const schedTimeout = natives?.setTimeout || setTimeout;
   const clearSchedTimeout = natives?.clearTimeout || clearTimeout;
@@ -60,6 +71,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   }
 
   function pruneExpired() {
+    if (specNextC.size === 0) return;
     const now = Date.now();
     for (const [k, rec] of specNextC.entries()) {
       if (!rec || rec.expiresAt <= now) deleteCacheKey(k);
@@ -95,6 +107,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   }
 
   function findFreshCacheKey(target) {
+    if (specNextC.size === 0) return null;
     const now = Date.now();
     const keys = getLookupKeys(target);
     for (let i = 0; i < keys.length; i++) {
@@ -109,6 +122,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   }
 
   function findInFlightKey(target) {
+    if (specNextF.size === 0) return null;
     const keys = getLookupKeys(target);
     for (let i = 0; i < keys.length; i++) {
       const entry = specNextF.get(keys[i]);
@@ -118,6 +132,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
   }
 
   function abortUnclaimedInFlight(keepKey = null) {
+    if (specNextF.size === 0) return;
     for (const [k, entry] of specNextF.entries()) {
       if (!entry || entry.claimed || (keepKey && k === keepKey)) continue;
       entry.cancelled = true;
@@ -391,12 +406,14 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     allowPointer: (ev) => !ev.pointerType || ev.pointerType === 'mouse' || ev.pointerType === 'pen',
     resolve(ev, el, directAnchor) {
       const anchor = specNextFindWatchAnchor(ev.target, el, directAnchor);
-      if (!anchor || !anchor.href) return null;
+      if (!anchor) return null;
+      const href = anchor.href;
+      if (!href || (!href.includes('/watch') && !href.includes('/live/'))) return null;
       if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
-      if (hasLinkedCommentParam(win, anchor.href)) return null;
-      const target = extractWatchTargetFromAnchor(anchor, win.location?.origin);
+      if ((href.includes('lc') || href.includes('%')) && hasLinkedCommentParam(win, href)) return null;
+      const target = wt2FastPlainWatchTarget(href, win.location?.origin) || extractWatchTargetFromAnchor(anchor, win.location?.origin);
       if (!target || !target.videoId) return null;
-      if (target.videoId === extractCurrentVideoId(win.location?.href)) return null;
+      if (target.videoId === getCachedCurVid()) return null;
       const host = isFn(anchor.closest) ? anchor.closest(WT_VIDEO_CARD_SELECTOR) || anchor : anchor;
       return { key: target.videoId, host, target };
     },
@@ -415,8 +432,10 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       hover.clear();
       sidebarTimer = clearTimer(natives, sidebarTimer);
       sidebarSeqGen += 1;
-      const keepKey = target?.videoId ? getLookupKeys(target)[0] : null;
-      abortUnclaimedInFlight(keepKey);
+      if (specNextF.size > 0) {
+        const keepKey = target?.videoId ? getNextCacheKey(target.videoId, target.playlistId, target.playlistIndex) : null;
+        abortUnclaimedInFlight(keepKey);
+      }
     },
     onNavStart(keepTarget = null) {
       hover.bumpCooldown();
@@ -424,8 +443,10 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       sidebarSeqGen += 1;
       videoPlayedForNav = false;
       pageDataUpdatedForNav = false;
-      const keepKey = keepTarget?.videoId ? getLookupKeys(keepTarget)[0] : null;
-      abortUnclaimedInFlight(keepKey);
+      if (specNextF.size > 0) {
+        const keepKey = keepTarget?.videoId ? getNextCacheKey(keepTarget.videoId, keepTarget.playlistId, keepTarget.playlistIndex) : null;
+        abortUnclaimedInFlight(keepKey);
+      }
     },
     onPageDataUpdated() {
       hover.bumpCooldown();
