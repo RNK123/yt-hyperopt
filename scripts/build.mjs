@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
-import { execFileSync } from 'node:child_process';
 import { readPopupCssSource, readPopupSource } from '../src/popup/files.mjs';
 import { tokenizeJs } from './build/js-tokenizer.mjs';
 import { minifyJs } from './build/js-minifier.mjs';
@@ -116,25 +117,125 @@ function copyDir(src, dst) {
   }
 }
 
-function zipDirectory(srcDir, outZip) {
+const CRC32_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let j = 0; j < 8; j++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+  CRC32_TABLE[i] = c >>> 0;
+}
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function collectFilesSorted(srcDir, baseDir = srcDir, out = []) {
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  const dirs = [];
+  const files = [];
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.isDirectory()) dirs.push(e.name);
+    else files.push(e.name);
+  }
+  files.sort();
+  for (let i = 0; i < files.length; i++) {
+    const full = path.join(srcDir, files[i]);
+    const rel = path.relative(baseDir, full).split(path.sep).join('/');
+    out.push({ full, rel });
+  }
+  dirs.sort();
+  for (let i = 0; i < dirs.length; i++) {
+    collectFilesSorted(path.join(srcDir, dirs[i]), baseDir, out);
+  }
+  return out;
+}
+
+function zipDirectory(srcDir, outZip, deflateCache = null) {
   fs.rmSync(outZip, { force: true });
-  execFileSync(
-    'python3',
-    [
-      '-c',
-      `import os, zipfile, sys
-src, out = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-    for root, dirs, files in os.walk(src):
-        dirs.sort()
-        for f in sorted(files):
-            full = os.path.join(root, f)
-            zf.write(full, os.path.relpath(full, src))`,
-      srcDir,
-      outZip,
-    ],
-    { stdio: 'inherit' }
-  );
+  const files = collectFilesSorted(srcDir);
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (let i = 0; i < files.length; i++) {
+    const { full, rel } = files[i];
+    const nameBuf = Buffer.from(rel, 'utf8');
+    const raw = fs.readFileSync(full);
+    let cached = null;
+    const cacheKey = deflateCache && rel !== 'manifest.json' ? rel : null;
+    if (cacheKey) cached = deflateCache.get(cacheKey);
+    let crc, payload, method;
+    if (cached && cached.raw.equals(raw)) {
+      crc = cached.crc;
+      payload = cached.payload;
+      method = cached.method;
+    } else {
+      crc = crc32(raw);
+      const compressed = zlib.deflateRawSync(raw, { level: 9 });
+      const useDeflate = compressed.length < raw.length;
+      payload = useDeflate ? compressed : raw;
+      method = useDeflate ? 8 : 0;
+      if (cacheKey) deflateCache.set(cacheKey, { raw, crc, payload, method });
+    }
+
+    const localHdr = Buffer.alloc(30 + nameBuf.length);
+    localHdr.writeUInt32LE(0x04034b50, 0);
+    localHdr.writeUInt16LE(20, 4);
+    localHdr.writeUInt16LE(0, 6);
+    localHdr.writeUInt16LE(method, 8);
+    localHdr.writeUInt16LE(0, 10);
+    localHdr.writeUInt16LE(0x21, 12);
+    localHdr.writeUInt32LE(crc, 14);
+    localHdr.writeUInt32LE(payload.length, 18);
+    localHdr.writeUInt32LE(raw.length, 22);
+    localHdr.writeUInt16LE(nameBuf.length, 26);
+    localHdr.writeUInt16LE(0, 28);
+    nameBuf.copy(localHdr, 30);
+
+    localParts.push(localHdr, payload);
+
+    const centralHdr = Buffer.alloc(46 + nameBuf.length);
+    centralHdr.writeUInt32LE(0x02014b50, 0);
+    centralHdr.writeUInt16LE(20, 4);
+    centralHdr.writeUInt16LE(20, 6);
+    centralHdr.writeUInt16LE(0, 8);
+    centralHdr.writeUInt16LE(method, 10);
+    centralHdr.writeUInt16LE(0, 12);
+    centralHdr.writeUInt16LE(0x21, 14);
+    centralHdr.writeUInt32LE(crc, 16);
+    centralHdr.writeUInt32LE(payload.length, 20);
+    centralHdr.writeUInt32LE(raw.length, 24);
+    centralHdr.writeUInt16LE(nameBuf.length, 28);
+    centralHdr.writeUInt16LE(0, 30);
+    centralHdr.writeUInt16LE(0, 32);
+    centralHdr.writeUInt16LE(0, 34);
+    centralHdr.writeUInt16LE(0, 36);
+    centralHdr.writeUInt32LE(0, 38);
+    centralHdr.writeUInt32LE(offset, 42);
+    nameBuf.copy(centralHdr, 46);
+    centralParts.push(centralHdr);
+
+    offset += localHdr.length + payload.length;
+  }
+
+  let centralSize = 0;
+  for (let i = 0; i < centralParts.length; i++) centralSize += centralParts[i].length;
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(files.length, 8);
+  eocd.writeUInt16LE(files.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  fs.writeFileSync(outZip, Buffer.concat([...localParts, ...centralParts, eocd]));
 }
 
 function writeExtensionTarget(targetDir, manifest, filesMap) {
@@ -184,16 +285,15 @@ function runBuild() {
   ];
   for (const [dir, manifest] of targets) writeExtensionTarget(dir, manifest, filesMap);
 
-  for (const dir of [FIREFOX_DIST, CHROMIUM_DIST]) {
-    for (const name of ['core.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
-      execFileSync(process.execPath, ['--check', path.join(dir, name)], { stdio: 'inherit' });
-    }
+  for (const name of ['core.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
+    new vm.Script(filesMap[name], { filename: name });
   }
 
   const xpiPath = path.join(DIST, 'yt-hyperopt-firefox.xpi');
   const chromiumZipPath = path.join(DIST, 'yt-hyperopt-chromium.zip');
-  zipDirectory(FIREFOX_DIST, xpiPath);
-  zipDirectory(CHROMIUM_DIST, chromiumZipPath);
+  const zipDeflateCache = new Map();
+  zipDirectory(FIREFOX_DIST, xpiPath, zipDeflateCache);
+  zipDirectory(CHROMIUM_DIST, chromiumZipPath, zipDeflateCache);
 
   const outputs = [
     path.join(FIREFOX_DIST, 'core.js'),

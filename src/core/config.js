@@ -48,18 +48,18 @@ export const DEFAULT_CONFIG = Object.freeze({
   maxInlinePreviewPlayers: 1,
 });
 
-const SB_CATEGORIES = new Set([
-  'sponsor',
-  'selfpromo',
-  'interaction',
-  'intro',
-  'outro',
-  'music_offtopic',
-  'preview',
-  'filler',
-]);
+const SB_CAT_BITS = Object.assign(Object.create(null), {
+  sponsor: 1,
+  selfpromo: 2,
+  interaction: 4,
+  intro: 8,
+  outro: 16,
+  music_offtopic: 32,
+  preview: 64,
+  filler: 128,
+});
 
-const CODEC_POLICIES = new Set(['auto', 'blockAV1', 'forceH264']);
+const DEFAULT_SB_CATS = DEFAULT_CONFIG.sponsorBlockCategories;
 
 const INT_BOUNDS = [
   ['configVersion', 0, 1000],
@@ -89,11 +89,17 @@ for (let i = 0; i < INT_BOUNDS.length; i++) {
 function cloneDefaultConfig() {
   return {
     ...DEFAULT_CONFIG,
-    sponsorBlockCategories: [...DEFAULT_CONFIG.sponsorBlockCategories],
+    sponsorBlockCategories: DEFAULT_SB_CATS.slice(),
   };
 }
 
 function clampInt(val, min, max, fallback) {
+  if (typeof val === 'number') {
+    if ((val | 0) === val) return val < min ? min : val > max ? max : val;
+    if (!Number.isFinite(val)) return fallback;
+    const r = Math.round(val);
+    return r < min ? min : r > max ? max : r;
+  }
   if (val === undefined || val === null) return fallback;
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
@@ -118,16 +124,24 @@ export function sanitizeConfig(raw) {
 
   const rawCats = raw.sponsorBlockCategories;
   if (Array.isArray(rawCats) && rawCats.length > 0) {
+    let seenMask = 0;
     const filtered = [];
     for (let i = 0; i < rawCats.length; i++) {
       const c = rawCats[i];
-      if (typeof c === 'string' && SB_CATEGORIES.has(c) && !filtered.includes(c)) filtered.push(c);
+      if (typeof c === 'string') {
+        const bit = SB_CAT_BITS[c];
+        if (bit !== undefined && (seenMask & bit) === 0) {
+          seenMask |= bit;
+          filtered.push(c);
+        }
+      }
     }
     if (filtered.length > 0) out.sponsorBlockCategories = filtered;
   }
 
-  if (CODEC_POLICIES.has(raw.codecPolicy)) {
-    out.codecPolicy = raw.codecPolicy;
+  const cp = raw.codecPolicy;
+  if (cp === 'auto' || cp === 'blockAV1' || cp === 'forceH264') {
+    out.codecPolicy = cp;
   }
 
   return out;
@@ -181,7 +195,48 @@ export function loadConfig(storage) {
 export function saveConfig(cfg, storage) {
   try {
     if (!storage || typeof storage.setItem !== 'function') return false;
-    storage.setItem(STORAGE_KEY, JSON.stringify(sanitizeConfig(cfg)));
+    const raw = cfg && typeof cfg === 'object' ? cfg : DEFAULT_CONFIG;
+    const sparse = {
+      configVersion: clampInt(raw.configVersion, 0, 1000, CURRENT_CONFIG_VERSION),
+    };
+    for (const key in raw) {
+      if (key === 'configVersion') continue;
+      const spec = KEY_SPECS[key];
+      if (spec !== undefined) {
+        const val = raw[key];
+        if (spec === true) {
+          if (typeof val === 'boolean' && val !== DEFAULT_CONFIG[key]) sparse[key] = val;
+        } else if (val !== undefined) {
+          const clamped = clampInt(val, spec[1], spec[2], DEFAULT_CONFIG[key]);
+          if (clamped !== DEFAULT_CONFIG[key]) sparse[key] = clamped;
+        }
+      }
+    }
+    const rawCats = raw.sponsorBlockCategories;
+    if (Array.isArray(rawCats) && rawCats.length > 0) {
+      let seenMask = 0;
+      const filtered = [];
+      let differs = rawCats.length !== DEFAULT_SB_CATS.length;
+      for (let i = 0; i < rawCats.length; i++) {
+        const c = rawCats[i];
+        if (typeof c === 'string') {
+          const bit = SB_CAT_BITS[c];
+          if (bit !== undefined && (seenMask & bit) === 0) {
+            seenMask |= bit;
+            if (!differs && DEFAULT_SB_CATS[filtered.length] !== c) differs = true;
+            filtered.push(c);
+          }
+        }
+      }
+      if (filtered.length > 0 && (differs || filtered.length !== DEFAULT_SB_CATS.length)) {
+        sparse.sponsorBlockCategories = filtered;
+      }
+    }
+    const cp = raw.codecPolicy;
+    if ((cp === 'blockAV1' || cp === 'forceH264') && cp !== DEFAULT_CONFIG.codecPolicy) {
+      sparse.codecPolicy = cp;
+    }
+    storage.setItem(STORAGE_KEY, JSON.stringify(sparse));
     return true;
   } catch {
     return false;

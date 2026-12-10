@@ -30,10 +30,10 @@ const MENU_ENDPOINTS = new Map([
 // fonts.gstatic.com serves WOFF2 fonts + SVG icon fetch() calls over CORS (anonymous pool).
 // yt3.googleusercontent.com is warmed on-demand for channel routes via warmChannelAvatarOrigin().
 const CDN_ORIGINS = [
-  { origin: 'https://i.ytimg.com', anonymous: false },
-  { origin: 'https://yt3.ggpht.com', anonymous: false },
-  { origin: 'https://www.gstatic.com', anonymous: false },
-  { origin: 'https://fonts.gstatic.com', anonymous: true },
+  { origin: 'https://i.ytimg.com', anonymous: false, key: 'https://i.ytimg.com|0' },
+  { origin: 'https://yt3.ggpht.com', anonymous: false, key: 'https://yt3.ggpht.com|0' },
+  { origin: 'https://www.gstatic.com', anonymous: false, key: 'https://www.gstatic.com|0' },
+  { origin: 'https://fonts.gstatic.com', anonymous: true, key: 'https://fonts.gstatic.com|1' },
 ];
 const MAX_PRECONNECT_ENTRIES = 10;
 
@@ -263,11 +263,11 @@ export function installPageLoadAccelerator(ctx) {
   const preconnected = new Map();
   const pendingPreconnects = new Map();
 
-  function attachPreconnect(origin, anonymous, dynamic) {
+  function attachPreconnect(origin, anonymous, dynamic, preKey = null) {
     if (!config.enabled || !config.cdnPreconnect || !origin) return;
     if (win.location?.origin && origin === win.location.origin) return;
     const target = doc.head || doc.documentElement;
-    const key = `${origin}|${anonymous ? '1' : '0'}`;
+    const key = preKey || `${origin}|${anonymous ? '1' : '0'}`;
     if (!target) {
       if (!pendingPreconnects.has(key)) {
         pendingPreconnects.set(key, { origin, anonymous, dynamic });
@@ -306,16 +306,24 @@ export function installPageLoadAccelerator(ctx) {
   const injectPreconnect = (origin, anonymous = true) => attachPreconnect(origin, anonymous, true);
 
   for (let i = 0; i < CDN_ORIGINS.length; i++) {
-    attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);
+    const c = CDN_ORIGINS[i];
+    attachPreconnect(c.origin, c.anonymous, false, c.key);
   }
 
-  const menuHeights = plaCreateMenuHeightManager(ctx);
-  const coldPreload = createColdLoadPreloader(ctx);
+  let menuHeightsInst = null;
+  const getMenuHeights = () => menuHeightsInst || (menuHeightsInst = plaCreateMenuHeightManager(ctx));
+  let coldPreloadInst = null;
+  const getColdPreload = () => coldPreloadInst || (coldPreloadInst = createColdLoadPreloader(ctx));
   const fonts = createGoogleFontDeferrer(ctx);
-  const stopSharedHeadObserver = () => { coldPreload.stop(); fonts.stop(); };
+  const stopSharedHeadObserver = () => { coldPreloadInst?.stop(); fonts.stop(); };
   if (config.enabled && config.instantWatchPaint) fonts.init();
 
-  const warmups = createPageLoadWarmups(ctx, attachPreconnect, coldPreload.preloadThumbs, coldPreload.preloadWatch);
+  const warmups = createPageLoadWarmups(
+    ctx,
+    attachPreconnect,
+    (data) => getColdPreload().preloadThumbs(data),
+    (data, isSpa) => getColdPreload().preloadWatch(data, isSpa)
+  );
 
   let mediaWarmedOnFetch = false;
 
@@ -347,7 +355,7 @@ export function installPageLoadAccelerator(ctx) {
         try {
           res.json = function hyperTrimmedMenuJson() {
             return origJson().then((obj) => {
-              if (isObj(obj)) menuHeights.trimObj(obj, menuKey);
+              if (isObj(obj)) getMenuHeights().trimObj(obj, menuKey);
               return obj;
             });
           };
@@ -358,7 +366,7 @@ export function installPageLoadAccelerator(ctx) {
       if (isFn(res.text) && isFn(win.Response)) {
         return res.text().then((bodyText) =>
           makeJsonResponse(win, {
-            bodyText: menuHeights.trim(menuKey, bodyText),
+            bodyText: getMenuHeights().trim(menuKey, bodyText),
             status: res.status,
             statusText: res.statusText || 'OK',
             contentType,
@@ -387,9 +395,9 @@ export function installPageLoadAccelerator(ctx) {
     runWhenDomReady(ctx, () => {
       stopSharedHeadObserver();
       warmups.warmMedia();
-      menuHeights.restore();
+      getMenuHeights().restore();
     });
-    onSharedEvent(win, 'yt-navigate-start', () => coldPreload.clearSpaPreloads(), { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', () => coldPreloadInst?.clearSpaPreloads(), { passive: true });
     onSharedEvent(
       win,
       'yt-page-data-fetched',
@@ -402,9 +410,9 @@ export function installPageLoadAccelerator(ctx) {
           warmups.trimSpaHome(pd);
           const c = isObj(pd.response) ? pd.response.contents : null;
           if (c?.twoColumnWatchNextResults || c?.singleColumnWatchNextResults) {
-            coldPreload.preloadWatch(pd.response, true);
+            getColdPreload().preloadWatch(pd.response, true);
           } else if (c?.twoColumnBrowseResultsRenderer || c?.singleColumnBrowseResultsRenderer || c?.twoColumnSearchResultsRenderer) {
-            coldPreload.preloadSpaThumbs(pd.response);
+            getColdPreload().preloadSpaThumbs(pd.response);
           }
         }
       },
@@ -412,7 +420,7 @@ export function installPageLoadAccelerator(ctx) {
     );
     onSharedEvent(win, 'yt-navigate-finish', () => {
       warmups.warmAvatar();
-      menuHeights.restore();
+      getMenuHeights().restore();
     }, { passive: true });
   }
 
@@ -424,13 +432,13 @@ export function installPageLoadAccelerator(ctx) {
     warmPlayerAssetsForIntent: warmups.warmAssetsForIntent,
     onPlayerAssetsDiscovered: warmups.onAssetsDiscovered,
     warmInitialMediaOrigin: warmups.warmMedia,
-    preloadSpaThumbs: coldPreload.preloadSpaThumbs,
-    preloadWatchHero: coldPreload.preloadWatch,
-    trimMenuObject: menuHeights.trimObj,
+    preloadSpaThumbs: (data) => getColdPreload().preloadSpaThumbs(data),
+    preloadWatchHero: (data, isSpa) => getColdPreload().preloadWatch(data, isSpa),
+    trimMenuObject: (obj, key) => getMenuHeights().trimObj(obj, key),
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {
-        if (!config.enabled || !config.cleanMenus) menuHeights.clear();
-        else menuHeights.restore();
+        if (!config.enabled || !config.cleanMenus) menuHeightsInst?.clear();
+        else getMenuHeights().restore();
       }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('instantWatchPaint')) {
         if (!config.enabled || !config.instantWatchPaint) {

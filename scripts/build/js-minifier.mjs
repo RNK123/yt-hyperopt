@@ -940,10 +940,24 @@ function mangleIifeTokens(tokens) {
   return tokens;
 }
 
+function isIdentCode(c) {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 36 || c > 127;
+}
+
+function needsSpaceBetweenCodes(a, b) {
+  if (a === 0 || b === 0) return false;
+  if (isIdentCode(a) && isIdentCode(b)) return true;
+  if ((a === 43 && b === 43) || (a === 45 && b === 45)) return true; // ++ or --
+  if (a === 47 && (b === 47 || b === 42)) return true; // // or /*
+  return false;
+}
+
+const COMMA_TOK = Object.freeze({ type: 'punct', value: ',' });
+
 function emitMinifiedTokens(tokens, mangled) {
   const out = [];
   let lastTok = null;
-  let lastChar = '';
+  let lastCode = 0;
   const len = tokens.length;
 
   for (let k = 0; k < len; k++) {
@@ -957,8 +971,8 @@ function emitMinifiedTokens(tokens, mangled) {
       next && next.type === 'ident' && next.value === tok.declEndKind
     ) {
       out.push(',');
-      lastChar = ',';
-      lastTok = { type: 'punct', value: ',' };
+      lastCode = 44;
+      lastTok = COMMA_TOK;
       k = nextIdx;
       continue;
     }
@@ -985,7 +999,7 @@ function emitMinifiedTokens(tokens, mangled) {
     } else if (tok.canFoldUndefined) {
       val = 'void 0';
     }
-    const firstChar = val[0];
+    const firstCode = val.charCodeAt(0);
 
     if (out.length > 0 && lastTok) {
       if (tok.nlBefore) {
@@ -995,22 +1009,22 @@ function emitMinifiedTokens(tokens, mangled) {
           (lastTok.type === 'punct' && lastTok.value === '}' && tok.type === 'ident' && NO_NEWLINE_BEFORE_WORDS.has(val)) ||
           Boolean(lastTok.isStmtBlockClose);
         if (dropNl) {
-          if (needsSpaceBetween(lastChar, firstChar)) {
+          if (needsSpaceBetweenCodes(lastCode, firstCode)) {
             out.push(' ');
-            lastChar = ' ';
+            lastCode = 32;
           }
         } else {
           out.push('\n');
-          lastChar = '\n';
+          lastCode = 10;
         }
-      } else if (needsSpaceBetween(lastChar, firstChar)) {
+      } else if (needsSpaceBetweenCodes(lastCode, firstCode)) {
         out.push(' ');
-        lastChar = ' ';
+        lastCode = 32;
       }
     }
 
     out.push(val);
-    lastChar = val[val.length - 1];
+    lastCode = val.charCodeAt(val.length - 1);
     lastTok = tok;
   }
 

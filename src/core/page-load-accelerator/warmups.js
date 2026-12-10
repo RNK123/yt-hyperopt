@@ -7,10 +7,17 @@ const PLAYER_BASE_JS_RE = /\/s\/player\/[^/]+\/.*base\.js/;
 const PLAYER_CSS_RE = /www-player\.css/;
 const STREAMING_URL_KEYS = ['serverAbrStreamingUrl', 'hlsManifestUrl', 'dashManifestUrl'];
 
+const SAFE_PLAYER_ASSET_RE = /^\/s\/player\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/;
+
+function plaStripQuery(raw) {
+  const q = raw.indexOf('?');
+  return q === -1 ? raw : raw.slice(0, q);
+}
+
 function isSafePlayerAssetUrl(rawUrl, expectedExt) {
-  if (!isStr(rawUrl)) return false;
-  if (!/^\/s\/player\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/.test(rawUrl)) return false;
-  return rawUrl.split('?', 1)[0].endsWith(expectedExt);
+  if (!isStr(rawUrl) || !rawUrl.startsWith('/s/player/')) return false;
+  if (!SAFE_PLAYER_ASSET_RE.test(rawUrl)) return false;
+  return plaStripQuery(rawUrl).endsWith(expectedExt);
 }
 
 export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null, preloadWatch = null) {
@@ -47,9 +54,12 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   }
 
   function preloadPair(jsUrl, cssUrl) {
+    const needJs = Boolean(jsUrl && !preloadedAssets.has(jsUrl));
+    const needCss = Boolean(cssUrl && !preloadedAssets.has(cssUrl));
+    if (!needJs && !needCss) return;
     const sharedScan = {};
-    if (jsUrl) preloadPlayerAsset(jsUrl, '.js', 'script', true, sharedScan);
-    if (cssUrl) preloadPlayerAsset(cssUrl, '.css', 'style', true, sharedScan);
+    if (needJs) preloadPlayerAsset(jsUrl, '.js', 'script', true, sharedScan);
+    if (needCss) preloadPlayerAsset(cssUrl, '.css', 'style', true, sharedScan);
   }
 
   function onPlayerAssetsDiscovered(jsUrl, cssUrl) {
@@ -62,17 +72,20 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
 
   function warmPlayerAssetsForIntent() {
     if (!canWarm()) return;
+    if (discoveredJsUrl && discoveredCssUrl && preloadedAssets.has(discoveredJsUrl) && preloadedAssets.has(discoveredCssUrl)) {
+      return;
+    }
     const { jsUrl, cssUrl } = resolvePlayerAssetUrls();
     preloadPair(jsUrl, cssUrl);
   }
 
   function isAssetAlreadyLoaded(url, ext, sharedScan = null) {
-    const pathOnly = url.split('?', 1)[0];
+    const pathOnly = plaStripQuery(url);
     if (loadedAssetCache.has(pathOnly)) return true;
     const isJs = ext === '.js';
     const matchesAssetPath = (raw) => {
       if (!isStr(raw) || !raw) return false;
-      const rawPath = raw.split('?', 1)[0];
+      const rawPath = plaStripQuery(raw);
       return rawPath === pathOnly || rawPath.endsWith(pathOnly) || (isJs ? PLAYER_BASE_JS_RE : PLAYER_CSS_RE).test(rawPath);
     };
 
