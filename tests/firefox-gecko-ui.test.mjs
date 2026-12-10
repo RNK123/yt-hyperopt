@@ -200,26 +200,13 @@ test('telemetry-collector: detects mozFullScreenElement via isDocumentFullscreen
   tc.destroy?.();
 });
 
-test('polymer-optimizer: sets data-ytho-scrolling="1" once on scroll/wheel and clears after 140ms idle', () => {
-  const attrs = new Map();
+test('polymer-optimizer: never toggles root data-ytho-scrolling attribute on scroll/wheel (avoids full-document Gecko restyle)', () => {
   let setCalls = 0;
   let removeCalls = 0;
-  const timers = [];
-  const natives = {
-    setTimeout(fn, ms) {
-      const id = timers.length + 1;
-      timers.push({ id, fn, ms, cleared: false });
-      return id;
-    },
-    clearTimeout(id) {
-      const t = timers.find((x) => x.id === id);
-      if (t) t.cleared = true;
-    },
-  };
   const doc = {
     documentElement: {
-      setAttribute(k, v) { setCalls += 1; attrs.set(k, v); },
-      removeAttribute(k) { removeCalls += 1; attrs.delete(k); },
+      setAttribute() { setCalls += 1; },
+      removeAttribute() { removeCalls += 1; },
     },
   };
   const win = {
@@ -233,28 +220,23 @@ test('polymer-optimizer: sets data-ytho-scrolling="1" once on scroll/wheel and c
     doc,
     config: { enabled: true, cssContainment: true },
     stats: {},
-    natives,
   });
 
   win.dispatch('scroll');
   win.dispatch('wheel');
   win.dispatch('scroll');
-  assert.equal(attrs.get('data-ytho-scrolling'), '1');
-  assert.equal(setCalls, 1, 'should set data-ytho-scrolling only once per scroll burst');
-  assert.equal(timers[timers.length - 1].ms, 140);
-
-  // Fire latest idle timer
-  timers[timers.length - 1].fn();
-  assert.equal(attrs.has('data-ytho-scrolling'), false);
-  assert.equal(removeCalls, 1);
+  assert.equal(setCalls, 0, 'scroll/wheel must never mutate html root attributes');
+  assert.equal(removeCalls, 0);
 });
 
-test('extension/content.css: Gecko scroll-hover guard and expanded containment/will-change rules', () => {
+test('extension/content.css: non-watch hover rule, Theater shift rule, and expanded containment/will-change rules', () => {
   const css = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
   assert.match(
     css,
-    /html\[data-ytho-contain="1"\]:not\(\[data-ytho-scrolling="1"\]\)\s*:is\(ytd-rich-item-renderer, ytd-browse yt-lockup-view-model, ytd-search yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer\):hover\s*\{\s*content-visibility:\s*visible\s*!important;/
+    /html\[data-ytho-contain="1"\]\s*:is\(ytd-rich-item-renderer, ytd-browse yt-lockup-view-model, ytd-search yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer\):hover\s*\{\s*content-visibility:\s*visible\s*!important;/
   );
+  assert.equal(css.includes('data-ytho-scrolling'), false);
+  assert.ok(css.includes('data-ytho-theater-shift="1"'));
   for (const sel of ['ytd-guide-renderer', 'ytd-mini-guide-renderer', 'ytd-feed-filter-chip-bar-renderer']) {
     assert.ok(css.includes(sel), `expected ${sel} in content.css`);
   }

@@ -487,7 +487,10 @@ export function installWatchTurbo(ctx) {
   }
 
   rt.onPredictiveVideoPlaying = () => {
-    watchVideoPlayedForNav = true;
+    if (watchVideoPlayedForNav) return;
+    if (!doc?.hidden && win.navigator?.connection?.saveData !== true) {
+      watchVideoPlayedForNav = true;
+    }
     scheduleDeferredWatchComments();
     predNext.onVideoPlaying();
     predBrowse.onVideoPlaying();
@@ -616,8 +619,8 @@ export function installWatchTurbo(ctx) {
       hist.invFeed();
       if (!watchVideoPlayedForNav) {
         const v = doc?.querySelector?.('#movie_player video');
-        if (v && !v.paused && v.readyState >= 3) {
-          watchVideoPlayedForNav = true;
+        if (v && v.readyState >= 2) {
+          rt.onPredictiveVideoPlaying();
         }
       }
       scheduleDeferredWatchComments();

@@ -482,10 +482,26 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     }
   }
 
+  let feedLoadWaitBound = false;
+
   function maybeScheduleFeedPrefetch() {
     if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
     const p = win.location?.pathname || '';
     if (!isFeedPrewarmPath(p) || doc?.hidden === true) return;
+    if (doc?.readyState && doc.readyState !== 'complete' && isFn(win?.addEventListener)) {
+      if (!feedLoadWaitBound) {
+        feedLoadWaitBound = true;
+        win.addEventListener(
+          'load',
+          () => {
+            feedLoadWaitBound = false;
+            maybeScheduleFeedPrefetch();
+          },
+          { once: true, passive: true }
+        );
+      }
+      return;
+    }
     if (sidebarTimer !== null) clearSchedTimeout(sidebarTimer);
     const seqId = ++sidebarSeqGen;
     sidebarTimer = schedTimeout(() => {

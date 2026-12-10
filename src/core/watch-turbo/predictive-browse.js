@@ -8,6 +8,7 @@ import {
   parseOriginUrl,
   wtFindSameOriginPathStart,
   wtIsWatchOrLivePath,
+  wtPreparseJson,
   wtScheduleIdlePreparse,
 } from './constants.js';
 import {
@@ -416,6 +417,9 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
     },
   });
 
+  let pendingHomeSnapMaterialize = null;
+  let pendingHomeSnapTimer = null;
+
   function snapshotInitialHome() {
     if (!config.enabled || !config.warpBrowsePrefetch) return false;
     const p = win.location?.pathname || '';
@@ -424,24 +428,65 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
     if (hasFreshHomeRec(rt, authKey)) return false;
     const initData = win.ytInitialData;
     if (!initData || typeof initData !== 'object' || !hasValidHomeFeedItems(initData)) return false;
-    let bodyText = null;
-    try {
-      bodyText = JSON.stringify(initData);
-    } catch {
-      return false;
-    }
-    if (!bodyText || bodyText.length < 32) return false;
-    const parsedObj = wtScheduleIdlePreparse(ctx, rt, bodyText);
-    rt.homeRec = {
-      bodyText,
-      parsedObj,
+
+    let cachedText = null;
+    let parsedCache = null;
+    const materializeText = () => {
+      if (cachedText === null) {
+        try {
+          const s = JSON.stringify(initData);
+          cachedText = s && s.length >= 32 ? s : '';
+        } catch {
+          cachedText = '';
+        }
+      }
+      return cachedText;
+    };
+    const lazyParsedHolder = {
+      __ythoLazyPreparse: true,
+      resolve() {
+        if (parsedCache === null) {
+          const t = materializeText();
+          parsedCache = t ? wtPreparseJson(ctx, rt, t) : null;
+        }
+        return parsedCache;
+      },
+    };
+    const rec = {
+      get bodyText() {
+        return materializeText();
+      },
+      parsedObj: lazyParsedHolder,
       status: 200,
       statusText: 'OK',
       contentType: 'application/json; charset=UTF-8',
       expiresAt: Date.now() + WT_EXPLICIT_HOME_TTL_MS,
       fromInitialData: true,
     };
+    rt.homeRec = rec;
     rt.homeWarmedAuth = authKey;
+
+    pendingHomeSnapMaterialize = () => {
+      pendingHomeSnapTimer = clearTimer(natives, pendingHomeSnapTimer);
+      if (rt.homeRec === rec) materializeText();
+    };
+    const armDelayedMaterialize = () => {
+      pendingHomeSnapTimer = clearTimer(natives, pendingHomeSnapTimer);
+      pendingHomeSnapTimer = schedTimeout(() => {
+        pendingHomeSnapTimer = null;
+        if (rt.homeRec === rec) {
+          const t = materializeText();
+          if (t && rec.parsedObj === lazyParsedHolder) {
+            rec.parsedObj = wtScheduleIdlePreparse(ctx, rt, t);
+          }
+        }
+      }, 600);
+    };
+    if (doc?.readyState === 'complete' || !isFn(win?.addEventListener)) {
+      armDelayedMaterialize();
+    } else {
+      win.addEventListener('load', armDelayedMaterialize, { once: true, passive: true });
+    }
     return true;
   }
 
@@ -454,6 +499,11 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
       abortUnclaimedSpec(browseKey);
     },
     onNavStart(destBrowseKey = null) {
+      if (pendingHomeSnapMaterialize) {
+        const mat = pendingHomeSnapMaterialize;
+        pendingHomeSnapMaterialize = null;
+        mat();
+      }
       hover.bumpCooldown();
       cancelHomeWarmTimer();
       videoPlayedForPage = false;

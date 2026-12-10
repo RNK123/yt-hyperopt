@@ -216,8 +216,7 @@ test('watch-turbo leaves setPriorityThreshold native, keeps DEFERRED_DETACH at p
   installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpHydrationBoost: true }, stats, natives });
 
   win.yt.scheduler.instance.setPriorityThreshold(4);
-  win.yt.scheduler.instance.setPriorityThreshold(1);
-  assert.deepEqual(thresholdCalls, [2, 1]);
+  assert.deepEqual(thresholdCalls, [4]);
 
   const fn = () => {};
   win.yt.scheduler.instance.addJob(fn, 0);

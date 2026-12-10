@@ -61,11 +61,11 @@ function makeHomeFeedData(cardCount = 31) {
   };
 }
 
-test('D1: manifest.json uses document_idle for core-deferred.js and isolates live-chat.css to live_chat* frames', () => {
+test('D1: manifest.json uses document_end for core-deferred.js and isolates live-chat.css to live_chat* frames', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8'));
   const deferred = manifest.content_scripts.find((cs) => Array.isArray(cs.js) && cs.js.includes('core-deferred.js'));
   assert.ok(deferred);
-  assert.equal(deferred.run_at, 'document_idle');
+  assert.equal(deferred.run_at, 'document_end');
   assert.equal(deferred.all_frames, false);
 
   const mainCss = manifest.content_scripts.find((cs) => Array.isArray(cs.css) && cs.css.includes('content.css'));

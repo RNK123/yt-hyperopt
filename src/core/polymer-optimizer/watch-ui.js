@@ -674,12 +674,25 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     try { Object.assign(wrappedPolymer, origPolymer); Object.defineProperty(wrappedPolymer, '__ytHyperOptWrapped', { value: true }); win.Polymer = wrappedPolymer; } catch {}
   }
 
+  const WATCH_META_METHODS = ['dataChanged', 'pageDataChanged', 'videoDataChanged_', 'watchNextDataChanged_'];
+  function applyWatchMetadataProto(target) {
+    for (let i = 0; i < WATCH_META_METHODS.length; i++) {
+      wrapMethod(target, WATCH_META_METHODS[i], (orig) => function hyperWatchMetaUpdate() {
+        if (config.enabled && (config.instantWatchPaint || config.warpHydrationBoost) && isFn(ctx?.runWithWatchPageDataUpdate)) {
+          return ctx.runWithWatchPageDataUpdate(() => orig.apply(this, arguments));
+        }
+        return orig.apply(this, arguments);
+      });
+    }
+  }
+
   const initPath = win?.location?.pathname;
   const deferWatchTags = typeof initPath === 'string' && !initPath.startsWith('/watch') && !initPath.startsWith('/live/');
   patchWatchComponent('ytd-masthead', applyMastheadProto, null, true);
   patchWatchComponent('ytd-app', applyAppProto, null, true);
   patchWatchComponent('ytd-page-manager', applyPageManagerProto);
   patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance, deferWatchTags);
+  patchWatchComponent('ytd-watch-metadata', applyWatchMetadataProto, null, deferWatchTags, true);
   patchWatchComponent('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
   patchWatchComponent('ytd-item-section-renderer', applyItemSectionProto, null, false, true);
@@ -734,16 +747,11 @@ export function installDeferredWatchUi(ctx) {
 
   if (doc && isFn(doc.addEventListener)) {
     let theaterShiftTimer = null;
-    let theaterShiftRaf = null;
     let theaterShiftEl = null;
     const clearTheaterShift = () => {
       if (theaterShiftTimer !== null) {
         try { (ctx?.natives?.clearTimeout || clearTimeout)(theaterShiftTimer); } catch {}
         theaterShiftTimer = null;
-      }
-      if (theaterShiftRaf !== null) {
-        try { (ctx?.natives?.cancelAnimationFrame || win.cancelAnimationFrame)?.(theaterShiftRaf); } catch {}
-        theaterShiftRaf = null;
       }
       if (theaterShiftEl) {
         try { theaterShiftEl.removeAttribute?.('data-ytho-theater-shift'); } catch {}
@@ -757,16 +765,9 @@ export function installDeferredWatchUi(ctx) {
       clearTheaterShift();
       theaterShiftEl = flexy;
       flexy.setAttribute('data-ytho-theater-shift', '1');
-      const raf = ctx?.natives?.requestAnimationFrame || win.requestAnimationFrame;
-      if (isFn(raf)) {
-        theaterShiftRaf = raf(() => {
-          theaterShiftRaf = null;
-          clearTheaterShift();
-        });
-      }
       const st = ctx?.natives?.setTimeout || win.setTimeout || setTimeout;
       if (isFn(st)) {
-        theaterShiftTimer = st(clearTheaterShift, 100);
+        theaterShiftTimer = st(clearTheaterShift, 220);
       }
     };
     const onTheaterPointer = (ev) => {
@@ -775,6 +776,11 @@ export function installDeferredWatchUi(ctx) {
     onSharedEvent(doc, 'pointerdown', onTheaterPointer, { passive: true, capture: true });
     onSharedEvent(doc, 'click', onTheaterPointer, { passive: true, capture: true });
     if (isFn(win.addEventListener)) {
+      const onScrollClearTheater = () => {
+        if (theaterShiftEl !== null) clearTheaterShift();
+      };
+      onSharedEvent(win, 'scroll', onScrollClearTheater, { passive: true });
+      onSharedEvent(win, 'wheel', onScrollClearTheater, { passive: true });
       onSharedEvent(win, 'yt-action', (ev) => {
         if (ev?.detail?.actionName === 'yt-watch-theater-mode-changed') armTheaterShift();
       }, { passive: true });
