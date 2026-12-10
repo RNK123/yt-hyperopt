@@ -122,6 +122,7 @@ export function installMemoryReclaimer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
   const savedImages = new WeakMap();
+  const verifiedNonExcluded = new WeakSet();
   const purgedHiddenPages = new WeakSet();
   let observedImages = new WeakSet();
   let lastAttrMask = -1;
@@ -182,12 +183,28 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function offloadImage(img) {
-    const kind = classifyOffloadableImage(img);
-    if (kind !== 0) {
-      if (kind === 2 && io) io.unobserve?.(img);
-      return;
-    }
+    if (!img || img.tagName !== 'IMG' || savedImages.has(img)) return;
+    if (img.getAttribute?.('data-ytho-offloaded') === '1') return;
     const src = img.getAttribute('src');
+    if (!src) return;
+    const c0 = src.charCodeAt(0);
+    if ((c0 === 100 && src.startsWith('data:')) || (c0 === 98 && src.startsWith('blob:'))) return;
+    if (!verifiedNonExcluded.has(img)) {
+      const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
+      const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
+      if (w > 0 && w <= 24 && h > 0 && h <= 24) {
+        if (io) io.unobserve?.(img);
+        return;
+      }
+      const excluded = img.parentElement !== undefined
+        ? dom2IsExcludedImgAncestor(img)
+        : Boolean(isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : IMG_EXCLUDE_SELECTOR));
+      if (excluded) {
+        if (io) io.unobserve?.(img);
+        return;
+      }
+      verifiedNonExcluded.add(img);
+    }
     const srcset = img.getAttribute('srcset');
     savedImages.set(img, srcset ? { src, srcset } : src);
     img.setAttribute('data-ytho-offloaded', '1');
