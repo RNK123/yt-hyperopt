@@ -257,6 +257,11 @@ body {
   overflow-x: hidden;
   padding: 4px 14px 12px;
   border-top: 1px solid rgba(255, 255, 255, 0.04);
+  /* Opaque scroller + scroll-position hint: lets Chromium (DPR 1) and Gecko
+     composite the scroll instead of repainting the whole panel per frame. */
+  background: var(--bg);
+  will-change: scroll-position;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: #2e2e3d transparent;
   transition: opacity 0.2s ease, filter 0.2s ease;
@@ -277,6 +282,12 @@ body {
 
 .main::-webkit-scrollbar-thumb:hover {
   background: #424258;
+}
+
+/* While scrolling, content sliding under the cursor must not trigger :hover
+   restyles + 150 ms transitions on every card (extra paints per frame). */
+.main.is-scrolling > .tab-panel {
+  pointer-events: none;
 }
 
 .main.is-disabled {

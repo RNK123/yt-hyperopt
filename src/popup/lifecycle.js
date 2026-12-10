@@ -261,6 +261,10 @@ function cleanupLifecycle() {
     clearTimeout(timer);
   }
   feedbackTimers.clear();
+  if (scrollIdleTimer !== null) {
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = null;
+  }
   if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
   }
@@ -406,6 +410,23 @@ if (ext?.storage?.onChanged?.addListener) {
 
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
   document.addEventListener('visibilitychange', handleVisibilityChange, { passive: true });
+}
+
+// Suspend hover hit-testing while the panel scrolls (see `.main.is-scrolling`).
+let scrollIdleTimer = null;
+function handleMainScroll() {
+  if (scrollIdleTimer === null) {
+    mainContent.classList.add('is-scrolling');
+  } else {
+    clearTimeout(scrollIdleTimer);
+  }
+  scrollIdleTimer = setTimeout(() => {
+    scrollIdleTimer = null;
+    mainContent.classList.remove('is-scrolling');
+  }, 150);
+}
+if (mainContent && typeof mainContent.addEventListener === 'function' && typeof setTimeout === 'function') {
+  mainContent.addEventListener('scroll', handleMainScroll, { passive: true });
 }
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
