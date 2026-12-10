@@ -525,7 +525,7 @@ test('spa-heap-guard & telemetry-collector use O(1) getElementsByTagName(*) on C
   assert.equal(gebtCalls, 2);
 });
 
-test('predictive-next warms top-2 sidebar cards even when buffered watch video is paused (readyState >= 3)', async () => {
+test('predictive-next warms top-2 sidebar cards when watch video played and was paused (currentTime > 0, readyState >= 3)', async () => {
   const timers = [];
   const winListeners = new Map();
   const fetchedBodies = [];
@@ -539,7 +539,7 @@ test('predictive-next warms top-2 sidebar cards even when buffered watch video i
     hidden: false,
     addEventListener() {},
     removeEventListener() {},
-    querySelector: (sel) => (sel === '#movie_player video' ? { paused: true, readyState: 3, currentTime: 0 } : null),
+    querySelector: (sel) => (sel === '#movie_player video' ? { paused: true, readyState: 3, currentTime: 5 } : null),
     querySelectorAll: (sel) => (sel.includes('#secondary') ? sidebarLinks : []),
   };
   const win = {

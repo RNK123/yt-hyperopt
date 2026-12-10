@@ -73,7 +73,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
 
   function isWatchVideoReadyForSidebar() {
     const v = doc?.querySelector?.('#movie_player video');
-    return Boolean(v && (v.readyState >= 3 || (!v.paused && v.readyState >= 2) || v.currentTime > 0));
+    return Boolean(v && v.readyState >= 3 && (!v.paused || (Number(v.currentTime) || 0) > 0));
   }
 
   if (isColdWatchLoad && !coldPageLoaded && isFn(win.addEventListener)) {
