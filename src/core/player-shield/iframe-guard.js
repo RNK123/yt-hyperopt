@@ -194,7 +194,11 @@ export function installShieldIframeGuard(win, config, hooks = null) {
       return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
     }
     if (nt === 11 && hasNativeFrames) {
-      if (node.firstElementChild === null) {
+      const first = node.firstElementChild;
+      if (first === null) {
+        return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
+      }
+      if (first !== undefined && first === node.lastElementChild && !first.firstElementChild && first.tagName !== 'IFRAME') {
         return hasRef ? rawFn(target, node, ref) : rawFn(target, node);
       }
       const beforeCount = win.frames.length;
@@ -216,15 +220,23 @@ export function installShieldIframeGuard(win, config, hooks = null) {
     const hasRef = methodName === 'insertBefore';
     psTryWrapProp(proto, methodName, (nativeFn) => {
       const rawFn = bindNativeMethod(nativeFn);
-      return function hyperShieldSingleInsert(node, ref) {
-        if (!node || typeof node !== 'object') return hasRef ? rawFn(this, node, ref) : rawFn(this, node);
-        const nt = node.nodeType;
-        if (nt === 3 || nt === 8 || (nt === 1 && node.tagName !== 'IFRAME')) {
-          return hasRef ? rawFn(this, node, ref) : rawFn(this, node);
+      if (hasRef) {
+        return function hyperShieldInsertBefore(node, ref) {
+          if (!node || (node.tagName !== 'IFRAME' && node.nodeType !== 11)) {
+            return rawFn(this, node, ref);
+          }
+          return config.enabled && config.proactiveAdShield
+            ? finishPotentialIframeInsert(node, node.nodeType, this, rawFn, true, ref)
+            : rawFn(this, node, ref);
+        };
+      }
+      return function hyperShieldAppendChild(node) {
+        if (!node || (node.tagName !== 'IFRAME' && node.nodeType !== 11)) {
+          return rawFn(this, node);
         }
         return config.enabled && config.proactiveAdShield
-          ? finishPotentialIframeInsert(node, nt, this, rawFn, hasRef, ref)
-          : hasRef ? rawFn(this, node, ref) : rawFn(this, node);
+          ? finishPotentialIframeInsert(node, node.nodeType, this, rawFn, false, undefined)
+          : rawFn(this, node);
       };
     });
   }
@@ -237,15 +249,23 @@ export function installShieldIframeGuard(win, config, hooks = null) {
         if (len === 0) return rawFn(this);
         if (len === 1) {
           const arg = arguments[0];
-          if (!arg || typeof arg !== 'object') return rawFn(this, arg);
-          const nt = arg.nodeType;
-          if (nt === 3 || nt === 8 || (nt === 1 && arg.tagName !== 'IFRAME')) return rawFn(this, arg);
-          if (nt !== 11 && nt !== 1 && nt !== undefined) return rawFn(this, arg);
+          if (!arg || (arg.tagName !== 'IFRAME' && arg.nodeType !== 11)) return rawFn(this, arg);
           return config.enabled && config.proactiveAdShield
-            ? finishPotentialIframeInsert(arg, nt, this, rawFn, false, undefined)
+            ? finishPotentialIframeInsert(arg, arg.nodeType, this, rawFn, false, undefined)
             : rawFn(this, arg);
         }
-        if (hasNativeFrames && config.enabled && config.proactiveAdShield) {
+        let hasCandidate = false;
+        for (let i = 0; i < len; i++) {
+          const arg = arguments[i];
+          if (arg && (arg.tagName === 'IFRAME' || arg.nodeType === 11)) {
+            hasCandidate = true;
+            break;
+          }
+        }
+        if (!hasCandidate || !config.enabled || !config.proactiveAdShield) {
+          return nativeFn.apply(this, arguments);
+        }
+        if (hasNativeFrames) {
           if (this?.isConnected === false) return nativeFn.apply(this, arguments);
           if (this?.isConnected === true) {
             const beforeCount = win.frames.length;
@@ -255,14 +275,11 @@ export function installShieldIframeGuard(win, config, hooks = null) {
           }
         }
         let pending = null;
-        if (config.enabled && config.proactiveAdShield) {
-          for (let i = 0; i < len; i++) {
-            const arg = arguments[i];
-            if (!isObj(arg)) continue;
-            const nt = arg.nodeType;
-            if (nt === 11) pending = collectFragmentIframes(arg, pending);
-            else if ((nt === 1 || nt === undefined) && arg.tagName === 'IFRAME') (pending || (pending = [])).push(arg);
-          }
+        for (let i = 0; i < len; i++) {
+          const arg = arguments[i];
+          if (!arg || typeof arg !== 'object') continue;
+          if (arg.nodeType === 11) pending = collectFragmentIframes(arg, pending);
+          else if (arg.tagName === 'IFRAME') (pending || (pending = [])).push(arg);
         }
         const res = nativeFn.apply(this, arguments);
         if (pending) for (let i = 0; i < pending.length; i++) patchIframeWindow(pending[i]);

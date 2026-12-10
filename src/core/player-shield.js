@@ -34,11 +34,25 @@ import { installShieldRequestHooks } from './player-shield/request-hooks.js';
 export * from './player-shield/payload.js';
 
 function psCreateStallWatchdog(ctx, env) {
-  const { natives } = ctx;
+  const { doc, natives } = ctx;
   let stallTimer = null;
+  let pendingHiddenVideo = null;
 
   function clearStall() {
+    pendingHiddenVideo = null;
     stallTimer = clearTimer(natives, stallTimer);
+  }
+
+  function isColdInitialBlocked(st, video) {
+    if (env.hasSpaNav() || st.patchedOnce) return false;
+    if (video.readyState >= 2) st.hadPlayback = true;
+    if (doc?.hidden) {
+      pendingHiddenVideo = video;
+      return true;
+    }
+    if (doc?.readyState && doc.readyState !== 'complete') return true;
+    if (!st.hadPlayback) return true;
+    return false;
   }
 
   function armWait(video) {
@@ -50,6 +64,12 @@ function psCreateStallWatchdog(ctx, env) {
     if (st.exhausted) return;
 
     const isSeeking = Boolean(video.seeking);
+    if (!isSeeking && isColdInitialBlocked(st, video)) return;
+    if (isSeeking && doc?.hidden) {
+      pendingHiddenVideo = video;
+      return;
+    }
+
     let delayMs;
     if (st.patchedOnce) {
       if (isSeeking) delayMs = SHIELD_POST_PATCH_SEEK_STALL_MS;
@@ -66,18 +86,30 @@ function psCreateStallWatchdog(ctx, env) {
       if (!cur.videoId || cur.videoId !== videoId || !cur.player) return;
       const curSt = env.vidState(videoId);
       if (isPlayerStalledAtStart(cur.player)) {
+        if (isColdInitialBlocked(curSt, video)) return;
         env.reload(videoId, curSt.patchedOnce && curSt.idx === curSt.lastPatchedIdx, 'stall');
         return;
       }
       if (!curSt.patchedOnce) {
-        if (isPlayerBufferingEmpty(cur.player)) env.reload(videoId, false, 'seek_stall');
+        if (isPlayerBufferingEmpty(cur.player)) {
+          if (!isSeeking && isColdInitialBlocked(curSt, video)) return;
+          env.reload(videoId, false, 'seek_stall');
+        }
       } else if (isSeeking && video.seeking && isPlayerBufferingEmpty(cur.player)) {
         env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'seek_stall');
       }
     }, delayMs);
   }
 
-  return { clearStall, armWait };
+  function onVisibilityChange() {
+    if (doc?.hidden || !pendingHiddenVideo) return;
+    const video = pendingHiddenVideo;
+    pendingHiddenVideo = null;
+    if (video.isConnected === false || !env.isActive()) return;
+    armWait(video);
+  }
+
+  return { clearStall, armWait, onVisibilityChange };
 }
 
 export function installPlayerShield(ctx) {
@@ -91,6 +123,7 @@ export function installPlayerShield(ctx) {
   let premiumChecked = false;
   let visibilityOverridden = false;
   let origVisibilityDesc = null;
+  let hasSpaNavigated = false;
 
   try {
     const docProto = win.Document?.prototype;
@@ -175,7 +208,7 @@ export function installPlayerShield(ctx) {
     const key = videoId || '__default__';
     let st = videoModes.get(key);
     if (!st) {
-      st = { idx: 0, lastPatchedIdx: -1, retries: 0, lastReloadTs: 0, patchedOnce: false, exhausted: false };
+      st = { idx: 0, lastPatchedIdx: -1, retries: 0, lastReloadTs: 0, patchedOnce: false, hadPlayback: false, exhausted: false };
       setBounded(videoModes, key, st, SHIELD_MAX_TRACKED_VIDEOS);
     }
     return st;
@@ -233,6 +266,7 @@ export function installPlayerShield(ctx) {
   const sharedEnv = {
     isOn: isEnabled,
     isActive: isActiveForCurrentPage,
+    hasSpaNav: () => hasSpaNavigated,
     href: getHrefState,
     watch: getCurrentWatchParams,
     vidState: getOrCreateVideoState,
@@ -432,12 +466,17 @@ export function installPlayerShield(ctx) {
 
     const onPlaybackResumed = (ev) => {
       if (ev?.target?.tagName !== 'VIDEO') return;
+      if (ev.type === 'playing' || ev.type === 'canplay') {
+        const vid = getCurrentWatchParams().videoId;
+        if (vid) getOrCreateVideoState(vid).hadPlayback = true;
+      }
       watchdog.clearStall();
       recovery.showErr();
     };
     for (const ev of ['playing', 'canplay', 'pause', 'ended']) {
       onSharedEvent(doc, ev, onPlaybackResumed, { passive: true, capture: true });
     }
+    onSharedEvent(doc, 'visibilitychange', () => watchdog.onVisibilityChange(), { passive: true });
     onSharedEvent(
       doc,
       'waiting',
@@ -453,12 +492,14 @@ export function installPlayerShield(ctx) {
   }
 
   onSharedEvent(win, 'yt-navigate-start', () => {
+    hasSpaNavigated = true;
     watchdog.clearStall();
     recovery.scrubUa();
     recovery.showErr();
   }, { passive: true });
 
   onSharedEvent(win, 'yt-navigate-finish', () => {
+    hasSpaNavigated = true;
     watchdog.clearStall();
     if (!isActiveForCurrentPage()) { setVisibilityVisible(false); return; }
     recovery.scrubUa();
