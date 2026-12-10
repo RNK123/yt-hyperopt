@@ -7,6 +7,7 @@ import { bootHyperOpt } from '../src/core/bootstrap.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import { createPageLoadWarmups } from '../src/core/page-load-accelerator/warmups.js';
+import { plaCreateDeferredWarmups } from '../src/core/page-load-accelerator/deferred-warmups.js';
 import { createHeadNodeObserver } from '../src/core/page-load-accelerator/cold-preload.js';
 import { createGoogleFontDeferrer } from '../src/core/page-load-accelerator/font-defer.js';
 import { POPUP_JS_FILES } from '../src/popup/files.mjs';
@@ -123,7 +124,8 @@ test('bootstrap getStats uses cached DOM count from spa-heap-guard when availabl
   assert.equal(s1.domNodes, 123);
   assert.equal(env.getGetElementsByTagNameCalls(), 1);
 
-  // Trigger spa-heap-guard idle DOM sample (uses querySelectorAll('*') -> 0)
+  // Trigger Phase B idle (installs spa-heap-guard) and spa-heap-guard idle DOM sample (uses querySelectorAll('*') -> 0)
+  env.runIdle();
   env.runIdle();
   const callsBefore = env.getGetElementsByTagNameCalls();
   const s2 = api.getStats();
@@ -159,17 +161,24 @@ test('warmups isAssetAlreadyLoaded skips doc.querySelector for .js when doc.scri
   };
   const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() };
   const warmups = createPageLoadWarmups(ctx, () => {});
+  const deferredWarmups = plaCreateDeferredWarmups(ctx, {
+    getDiscoveredAssets: warmups.getDiscoveredAssets,
+    setDiscoveredAssets: warmups.onAssetsDiscovered,
+    canPreload: () => true,
+    injectPreloadLink: () => null,
+    preloadedUrls: new Set(),
+  });
 
   warmups.onAssetsDiscovered('/s/player/abc123/player_ias.vflset/en_US/base.js', '/s/player/abc123/www-player.css');
   assert.equal(docQsCalls, 0, 'must not call doc.querySelector during ytcfg.set');
   assert.equal(headQsCalls, 0, 'must not call doc.head.querySelector during ytcfg.set on cold /watch');
-  warmups.warmAssetsForIntent();
+  deferredWarmups.warmAssetsForIntent();
   assert.equal(docQsCalls, 0, 'must not call full-document doc.querySelector when doc.scripts and doc.head.querySelector exist');
   assert.equal(headQsCalls, 1, 'must scope .css lookup to doc.head.querySelector');
   assert.equal(appended.length, 0, 'already-loaded assets must not be preloaded');
 });
 
-test('head observer reads sessionStorage lazily, defers multiple Google Font links, and disconnects when doc.body exists', () => {
+test('head observer reads localStorage lazily, defers multiple Google Font links, and disconnects when doc.body exists', () => {
   let disconnected = 0;
   let obsCb = null;
   class FakeMutationObserver {
@@ -178,9 +187,9 @@ test('head observer reads sessionStorage lazily, defers multiple Google Font lin
     disconnect() { disconnected += 1; }
   }
 
-  let ssReads = 0;
-  const fakeSessionStorage = {
-    getItem() { ssReads += 1; return null; },
+  let lsReads = 0;
+  const fakeLocalStorage = {
+    getItem() { lsReads += 1; return null; },
     setItem() {},
   };
 
@@ -195,7 +204,7 @@ test('head observer reads sessionStorage lazily, defers multiple Google Font lin
     document: doc,
     location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/' },
     MutationObserver: FakeMutationObserver,
-    sessionStorage: fakeSessionStorage,
+    localStorage: fakeLocalStorage,
   };
   const natives = {
     setTimeout(fn) { timeouts.push(fn); return timeouts.length; },
@@ -205,15 +214,15 @@ test('head observer reads sessionStorage lazily, defers multiple Google Font lin
   const fonts = createGoogleFontDeferrer(ctx);
   fonts.init();
 
-  assert.equal(ssReads, 1, 'sessionStorage read once in init() to check warm fonts and cached in memory');
+  assert.equal(lsReads, 0, 'localStorage must not be read synchronously in init() before a font link is seen');
   assert.equal(disconnected, 0);
 
-  // Non-font node does not re-read sessionStorage or disconnect
+  // Non-font node does not read localStorage or disconnect
   obsCb([{ addedNodes: [{ tagName: 'META' }] }]);
-  assert.equal(ssReads, 1);
+  assert.equal(lsReads, 0);
   assert.equal(disconnected, 0);
 
-  // First Google Font link reuses cached warm-font set (no extra storage read) and stays attached for potential second font link
+  // First Google Font link lazily reads localStorage once and stays attached for potential second font link
   const makeLink = (href) => ({
     tagName: 'LINK',
     rel: 'stylesheet',
@@ -225,15 +234,15 @@ test('head observer reads sessionStorage lazily, defers multiple Google Font lin
   });
   const fontLink1 = makeLink('https://fonts.googleapis.com/css2?family=Roboto:wght@400&display=swap');
   obsCb([{ addedNodes: [fontLink1] }]);
-  assert.equal(ssReads, 1, 'sessionStorage remains cached after single read');
+  assert.equal(lsReads, 1, 'localStorage read lazily once on first font link and cached in memory');
   assert.equal(fontLink1.media, 'print', 'first Google Font link must be deferred');
   assert.equal(disconnected, 0, 'observer must remain attached until doc.body appears');
 
-  // Second Google Font link added later in <head> is also deferred
+  // Second Google Font link added later in <head> is also deferred without re-reading localStorage
   const fontLink2 = makeLink('https://fonts.googleapis.com/css?family=YouTube+Sans');
   obsCb([{ addedNodes: [fontLink2] }]);
+  assert.equal(lsReads, 1, 'localStorage remains cached after single lazy read');
   assert.equal(fontLink2.media, 'print', 'second Google Font link must also be deferred');
-  assert.equal(ssReads, 1, 'sessionStorage must stay cached across font links');
 
   // Once doc.body exists, observer disconnects immediately
   doc.body = {};

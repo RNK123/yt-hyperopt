@@ -1,16 +1,13 @@
-import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, isObj, isStr } from '../dom-helpers.js';
+import { isObj, isStr } from '../dom-helpers.js';
 
 export const ptMkSet = (s) => new Set(s.split(' '));
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
-const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
+const PROMOTED_ITEM_KEYS = ['adSlotRenderer', 'promotedSparklesWebRenderer', 'compactPromotedVideoRenderer', 'compactPromotedItemRenderer'];
+const COMMERCIAL_SHELF_KEYS = ['merchandiseShelfRenderer', 'ticketShelfRenderer', 'brandVideoShelfRenderer', 'mealbarPromoRenderer'];
+export const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
 
-const FEED_AD_SUBSTRING_SRC =
-  'adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|searchPyvRenderer|promotedVideoRenderer|merchandiseShelfRenderer|ticketShelfRenderer|brandVideoShelfRenderer|actionCompanionAdRenderer|imageCompanionAdRenderer|feedNudgeRenderer';
-export const FEED_AD_SUBSTRING_RE = new RegExp(FEED_AD_SUBSTRING_SRC);
-export const FEED_AD_OR_AMBIENT_SUBSTRING_RE = new RegExp(`${FEED_AD_SUBSTRING_SRC}|cinematicContainerRenderer`);
-
-const FEED_AD_KEY_SET = ptMkSet(
+export const FEED_AD_KEY_SET = ptMkSet(
   'adSlotRenderer promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer'
 );
 
@@ -258,208 +255,189 @@ export function stripAdsFromFeedData(data, config) {
   return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed };
 }
 
-export function parseJsonSafe(rawText) {
-  try { return NATIVE_JSON_PARSE(rawText); } catch { return null; }
+const isPromotedItem = (item) => hasAnyProp(item, PROMOTED_ITEM_KEYS);
+const watchNextMetaCache = new WeakMap();
+
+export function ptExtractThumbListFromItem(item) {
+  if (!isObj(item)) return null;
+  const vr =
+    item.videoRenderer ||
+    item.compactVideoRenderer ||
+    item.compactPlaylistRenderer ||
+    item.gridVideoRenderer ||
+    item.richItemRenderer?.content?.videoRenderer;
+  if (Array.isArray(vr?.thumbnail?.thumbnails)) return vr.thumbnail.thumbnails;
+  const lvm = item.lockupViewModel || item.richItemRenderer?.content?.lockupViewModel;
+  const sources = lvm?.contentImage?.thumbnailViewModel?.image?.sources;
+  return Array.isArray(sources) ? sources : null;
 }
 
-function ptFindJsonClose(raw, openIdx, openCh, closeCh) {
-  const len = raw.length;
-  let depth = 0;
-  let inStr = false;
-  for (let i = openIdx; i < len; i++) {
-    const c = raw.charCodeAt(i);
-    if (inStr) {
-      if (c === 92) { i += 1; continue; } // '\\'
-      if (c === 34) inStr = false; // '"'
+function trimListInPlace(arr, budget, thumbLists, maxThumbs) {
+  let w = 0;
+  let continuations = null;
+  let keptCount = 0;
+  let dropped = 0;
+  const len = arr.length;
+
+  for (let i = 0; i < len; i++) {
+    const item = arr[i];
+    if (!isObj(item)) continue;
+    if (item.continuationItemRenderer !== undefined) {
+      if (!continuations) continuations = [item];
+      else continuations.push(item);
       continue;
     }
-    if (c === 34) { inStr = true; continue; }
-    if (c === openCh) depth += 1;
-    else if (c === closeCh) {
-      depth -= 1;
-      if (depth === 0) return i;
+    if (isPromotedItem(item) || keptCount >= budget) {
+      dropped += 1;
+      continue;
+    }
+    keptCount += 1;
+    if (thumbLists && thumbLists.length < maxThumbs) {
+      const list = ptExtractThumbListFromItem(item);
+      if (list) thumbLists.push(list);
+    }
+    if (w !== i) arr[w] = item;
+    w += 1;
+  }
+
+  if (!continuations && w === len) {
+    return { dropped: 0, used: keptCount };
+  }
+  if (continuations) {
+    for (let i = 0; i < continuations.length; i++) {
+      arr[w++] = continuations[i];
     }
   }
-  return -1;
+  arr.length = w;
+  return { dropped, used: keptCount };
 }
 
-function ptExpandCommaRange(raw, start, end, openContainerCh, closeContainerCh) {
-  const len = raw.length;
-  let before = start - 1;
-  while (before >= 0 && raw.charCodeAt(before) <= 32) before -= 1;
-  let after = end;
-  while (after < len && raw.charCodeAt(after) <= 32) after += 1;
-  if (before >= 0 && raw.charCodeAt(before) === 44) {
-    return { start: before, end, emptied: false };
-  }
-  if (after < len && raw.charCodeAt(after) === 44) {
-    return { start, end: after + 1, emptied: false };
-  }
-  if (before >= 0 && raw.charCodeAt(before) === openContainerCh && after < len && raw.charCodeAt(after) === closeContainerCh) {
-    return { start, end, emptied: true };
+export function getWatchNextContainer(data) {
+  const c = data?.contents;
+  return isObj(c) ? c.twoColumnWatchNextResults || c.singleColumnWatchNextResults || null : null;
+}
+
+export function getWatchNextCachedMeta(data) {
+  return isObj(data) ? watchNextMetaCache.get(data) || null : null;
+}
+
+function extractCommentsTokenFromSection(isr) {
+  if (!isr || (isr.targetId !== 'comments-section' && isr.sectionIdentifier !== 'comment-item-section')) return null;
+  const items = isr.contents;
+  if (!Array.isArray(items)) return null;
+  for (let j = 0; j < items.length; j++) {
+    const tok = items[j]?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
+    if (isStr(tok) && tok.length > 8) return tok;
   }
   return null;
 }
 
-const FEED_SPLICE_SPECIAL_G_RE = /"(?:onResponseReceived|overlay"|playerAds"|adSlots"|adPlacements"|engagementPanels"|pageVisualEffects")/g;
-
-export function ptTrySpliceFeedAds(raw, config) {
-  let hasEngagementPanels = false;
-  FEED_SPLICE_SPECIAL_G_RE.lastIndex = 0;
-  let spec;
-  while ((spec = FEED_SPLICE_SPECIAL_G_RE.exec(raw)) !== null) {
-    const ch1 = spec[0].charCodeAt(1);
-    if (ch1 === 101) { // 'e' -> "engagementPanels"
-      hasEngagementPanels = true;
-    } else if (ch1 === 112 && spec[0].charCodeAt(2) === 97) { // "pageVisualEffects"
-      if (config?.disableAmbientMode) return null;
-    } else {
-      return null;
-    }
+export function extractCommentsTokenFromWatchNext(data) {
+  if (isObj(data)) {
+    const cached = watchNextMetaCache.get(data);
+    if (cached) return cached.commentsToken;
   }
-
-  const ranges = [];
-  let uiTrimmed = 0;
-
-  // Single-pass SIMD scan for `Renderer"` (every key in FEED_AD_KEY_SET ends with "Renderer")
-  let pos = raw.indexOf('Renderer"');
-  while (pos !== -1) {
-    // Fast-skip the two most frequent benign keys in YouTube feeds
-    const prevCh = pos > 0 ? raw.charCodeAt(pos - 1) : 0;
-    if (
-      (prevCh === 111 && pos >= 6 && raw.startsWith('"video', pos - 6)) ||
-      (prevCh === 109 && pos >= 9 && raw.startsWith('"richItem', pos - 9))
-    ) {
-      pos = raw.indexOf('Renderer"', pos + 9);
-      continue;
-    }
-
-    // Walk back to opening quote of the key (max 40 chars)
-    const minQ = pos > 40 ? pos - 40 : 0;
-    let keyStart = pos - 1;
-    while (keyStart >= minQ && raw.charCodeAt(keyStart) !== 34) keyStart -= 1;
-    if (keyStart >= minQ && raw.charCodeAt(keyStart) === 34) {
-      // Ensure it is a JSON property key (followed by optional whitespace + ':')
-      let afterQ = pos + 9;
-      while (afterQ < raw.length && raw.charCodeAt(afterQ) <= 32) afterQ += 1;
-      if (afterQ < raw.length && raw.charCodeAt(afterQ) === 58) {
-        const keyName = raw.slice(keyStart + 1, pos + 8);
-        if (FEED_AD_KEY_SET.has(keyName)) {
-          const prefix32 = keyStart >= 32 ? raw.slice(keyStart - 32, keyStart) : '';
-          const prefix35 = keyStart >= 35 ? raw.slice(keyStart - 35, keyStart) : '';
-          const prefix12 = keyStart >= 12 ? raw.slice(keyStart - 12, keyStart) : '';
-
-          if (prefix32 === '{"richItemRenderer":{"content":{') {
-            const objStart = keyStart - 32;
-            const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
-            if (objEnd === -1) return null;
-            const exp = ptExpandCommaRange(raw, objStart, objEnd + 1, 91, 93);
-            if (!exp || exp.emptied) return null;
-            ranges.push(exp);
-            uiTrimmed += 1;
-            pos = raw.indexOf('Renderer"', objEnd + 1);
-            continue;
-          } else if (prefix35 === '{"richSectionRenderer":{"content":{') {
-            const objStart = keyStart - 35;
-            const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
-            if (objEnd === -1) return null;
-            const exp = ptExpandCommaRange(raw, objStart, objEnd + 1, 91, 93);
-            if (!exp || exp.emptied) return null;
-            ranges.push(exp);
-            uiTrimmed += 1;
-            pos = raw.indexOf('Renderer"', objEnd + 1);
-            continue;
-          } else if (prefix12 === '"masthead":{') {
-            const propStart = keyStart - 12;
-            const valEnd = ptFindJsonClose(raw, keyStart - 1, 123, 125);
-            if (valEnd === -1) return null;
-            const exp = ptExpandCommaRange(raw, propStart, valEnd + 1, 123, 125);
-            if (!exp) return null;
-            ranges.push(exp);
-            uiTrimmed += 1;
-            pos = raw.indexOf('Renderer"', valEnd + 1);
-            continue;
-          } else {
-            return null;
-          }
-        }
-      }
-    }
-    pos = raw.indexOf('Renderer"', pos + 9);
+  const contents = getWatchNextContainer(data)?.results?.results?.contents;
+  if (!Array.isArray(contents)) return null;
+  for (let i = contents.length - 1; i >= 0; i--) {
+    const tok = extractCommentsTokenFromSection(contents[i]?.itemSectionRenderer);
+    if (tok) return tok;
   }
-
-  // 2. Strip ad engagement panels if present
-  if (hasEngagementPanels) {
-    const epIdx = raw.indexOf('"engagementPanels":[');
-    if (epIdx !== -1) {
-      const arrStart = epIdx + 19;
-      const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
-      if (arrEnd === -1) return null;
-      const slice = raw.slice(arrStart, arrEnd + 1);
-      if (AD_PANEL_RE.test(slice)) {
-        const panels = parseJsonSafe(slice);
-        if (!Array.isArray(panels)) return null;
-        let w = 0;
-        for (let i = 0; i < panels.length; i++) {
-          const r = panels[i]?.engagementPanelSectionListRenderer;
-          const id = r ? r.panelIdentifier || r.targetId || '' : '';
-          if (!(id && AD_PANEL_RE.test(id))) {
-            if (w !== i) panels[w] = panels[i];
-            w += 1;
-          }
-        }
-        if (w !== panels.length) {
-          uiTrimmed += panels.length - w;
-          panels.length = w;
-          ranges.push({ start: arrStart, end: arrEnd + 1, replacement: NATIVE_JSON_STRINGIFY(panels) });
-        }
-      }
-    }
-  }
-
-  if (uiTrimmed === 0) return { text: raw, trimmedItems: 0 };
-
-  // 3. Strip serviceTrackingParams when uiTrimmed > 0
-  let stpTrimmed = 0;
-  if (config?.silenceTelemetry !== false) {
-    const stpIdx = raw.indexOf('"serviceTrackingParams":[');
-    if (stpIdx !== -1) {
-      const arrStart = stpIdx + 24;
-      const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
-      if (arrEnd !== -1 && arrEnd > arrStart + 1) {
-        const exp = ptExpandCommaRange(raw, stpIdx, arrEnd + 1, 123, 125);
-        if (exp) {
-          ranges.push(exp);
-          stpTrimmed = 1;
-        }
-      }
-    }
-  }
-
-  ranges.sort((a, b) => a.start - b.start);
-  let out = '';
-  let cursor = 0;
-  for (let i = 0; i < ranges.length; i++) {
-    const r = ranges[i];
-    if (r.start < cursor) return null;
-    out += raw.slice(cursor, r.start);
-    if (r.replacement !== undefined) out += r.replacement;
-    cursor = r.end;
-  }
-  out += raw.slice(cursor);
-  return { text: out, trimmedItems: uiTrimmed + stpTrimmed };
+  return null;
 }
 
-export function ptTrimJsonPayload(raw, cfg, flagKey, precheck, trimFn, emptyExtra = null) {
-  if (!cfg?.enabled || !cfg[flagKey] || !raw || !isStr(raw) || !precheck(raw)) {
-    return emptyExtra ? { text: raw, trimmedItems: 0, ...emptyExtra } : { text: raw, trimmedItems: 0 };
+export function trimWatchNextObject(data, config, options = null) {
+  let uiTrimmed = stripTopLevelAds(data) + stripCinematicEffects(data, config);
+  let avatarList = null;
+  let commentsToken = null;
+  const thumbLists = [];
+  const maxThumbs = 4;
+
+  const wnContainer = getWatchNextContainer(data);
+  const primaryResults = wnContainer?.results?.results;
+  if (primaryResults && Array.isArray(primaryResults.contents)) {
+    const pArr = primaryResults.contents;
+    let pw = 0;
+    const pLen = pArr.length;
+    for (let i = 0; i < pLen; i++) {
+      const item = pArr[i];
+      if (!hasAnyProp(item, COMMERCIAL_SHELF_KEYS)) {
+        if (!avatarList) {
+          const thumbs = item?.videoSecondaryInfoRenderer?.owner?.videoOwnerRenderer?.thumbnail?.thumbnails;
+          if (Array.isArray(thumbs) && thumbs.length > 0) avatarList = thumbs;
+        }
+        if (!commentsToken && item?.itemSectionRenderer) {
+          const tok = extractCommentsTokenFromSection(item.itemSectionRenderer);
+          if (tok) commentsToken = tok;
+        }
+        if (pw !== i) pArr[pw] = item;
+        pw += 1;
+      }
+    }
+    if (pw !== pLen) {
+      pArr.length = pw;
+      uiTrimmed += pLen - pw;
+    }
   }
-  const data = parseJsonSafe(raw);
-  const res = trimFn(data);
-  const changed = Boolean(res && res.uiTrimmed > 0);
-  const text = changed ? NATIVE_JSON_STRINGIFY(data) : raw;
-  const trimmedItems = changed ? res.trimmedItems : 0;
-  return emptyExtra
-    ? { text, trimmedItems, menuStyle: res?.menuStyle ?? null, estimatedHeight: res?.estimatedHeight ?? null }
-    : { text, trimmedItems };
+  const overlayRenderer = data.playerOverlays?.playerOverlayRenderer;
+  if (overlayRenderer && overlayRenderer.productsInVideoOverlayRenderer !== undefined) {
+    delete overlayRenderer.productsInVideoOverlayRenderer;
+    uiTrimmed += 1;
+  }
+
+  uiTrimmed += stripAdEngagementPanels(data);
+
+  const secObj = wnContainer?.secondaryResults?.secondaryResults;
+  if (secObj && Array.isArray(secObj.results)) {
+    const results = secObj.results;
+    let maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
+    if (options?.coldInitial) maxItems = Math.min(maxItems, 8);
+    let hasNestedSections = false;
+    for (let i = 0; i < results.length; i++) {
+      if (Array.isArray(results[i]?.itemSectionRenderer?.contents)) {
+        hasNestedSections = true;
+        break;
+      }
+    }
+
+    if (hasNestedSections) {
+      let remainingBudget = maxItems;
+      let rw = 0;
+      const rLen = results.length;
+      for (let i = 0; i < rLen; i++) {
+        const item = results[i];
+        if (!isObj(item)) continue;
+        if (isPromotedItem(item)) {
+          uiTrimmed += 1;
+          continue;
+        }
+        if (Array.isArray(item.itemSectionRenderer?.contents)) {
+          const res = trimListInPlace(item.itemSectionRenderer.contents, remainingBudget, thumbLists, maxThumbs);
+          if (res.dropped > 0) uiTrimmed += res.dropped;
+          remainingBudget = Math.max(0, remainingBudget - res.used);
+        } else if (thumbLists.length < maxThumbs) {
+          const list = ptExtractThumbListFromItem(item);
+          if (list) thumbLists.push(list);
+        }
+        if (rw !== i) results[rw] = item;
+        rw += 1;
+      }
+      if (rw !== rLen) results.length = rw;
+    } else {
+      const res = trimListInPlace(results, maxItems, thumbLists, maxThumbs);
+      if (res.dropped > 0) uiTrimmed += res.dropped;
+    }
+  }
+
+  watchNextMetaCache.set(data, { avatarList, thumbLists, commentsToken });
+  const stpTrimmed = stripServiceTrackingParams(data, config);
+  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed, avatarList, thumbLists, commentsToken };
+}
+
+export function trimInitialDataObject(data, config) {
+  if (!config?.enabled || !isObj(data)) return { trimmedItems: 0 };
+  if (config.trimWatchPayload === false) return { trimmedItems: stripCinematicEffects(data, config) };
+  return {
+    trimmedItems: (getWatchNextContainer(data) ? trimWatchNextObject(data, config, { coldInitial: true }) : stripAdsFromFeedData(data, config)).trimmedItems,
+  };
 }

@@ -1,5 +1,5 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { SAFE_YTI_HEADERS, clearTimer, forEachHeader, isFn, isStr, makeAbortError } from '../dom-helpers.js';
+import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError } from '../dom-helpers.js';
 import { MAX_GET_WATCH_CACHE_BYTES } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import {
@@ -7,6 +7,7 @@ import {
   makeGetWatchRecord,
   storeBoundedGetWatch,
   wtBindAbortSignal,
+  wtClaimPrefetchedNext,
   wtCreateAbortController,
   wtIsJsonObjectBytes,
   wtIsJsonObjectText,
@@ -144,17 +145,15 @@ function splitWatchBuildStreamResponse(
 
   let cancelled = false;
   let detachAbort = () => {};
-  let yieldMarkTimer = null;
-  let deferNextTimer = null;
-  const sched = ctx.natives?.setTimeout || setTimeout;
-  const clearYieldTimers = () => {
-    yieldMarkTimer = clearTimer(ctx.natives, yieldMarkTimer);
-    deferNextTimer = clearTimer(ctx.natives, deferNextTimer);
-  };
+  const enqueueNextMicrotask =
+    typeof win.queueMicrotask === 'function'
+      ? (fn) => win.queueMicrotask(fn)
+      : typeof globalThis.queueMicrotask === 'function'
+        ? (fn) => globalThis.queueMicrotask(fn)
+        : (fn) => Promise.resolve().then(fn);
 
   const stream = new RS({
     start(ctrl) {
-      let macrotaskYielded = false;
       try {
         if (playerRes instanceof Uint8Array) {
           const { prefix, suffix } = getSplitFramingBytes(encoder, false);
@@ -171,18 +170,8 @@ function splitWatchBuildStreamResponse(
         return;
       }
 
-      if (typeof sched === 'function') {
-        yieldMarkTimer = sched(() => {
-          yieldMarkTimer = null;
-          macrotaskYielded = true;
-        }, 0);
-      } else {
-        macrotaskYielded = true;
-      }
-
       detachAbort = wtBindAbortSignal(reqSignal, () => {
         cancelled = true;
-        clearYieldTimers();
         wtSafeAbort(abortController);
         try {
           ctrl.error(reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win));
@@ -220,7 +209,6 @@ function splitWatchBuildStreamResponse(
 
       resolveNext()
         .then((nextRes) => {
-          yieldMarkTimer = clearTimer(ctx.natives, yieldMarkTimer);
           if (cancelled || reqSignal?.aborted) {
             detachAbort();
             return;
@@ -237,18 +225,12 @@ function splitWatchBuildStreamResponse(
             }
             return;
           }
-          if (!macrotaskYielded && typeof sched === 'function') {
-            deferNextTimer = sched(() => {
-              deferNextTimer = null;
-              enqueueNextAndClose(nextRes, hasNextBytes);
-            }, 0);
-          } else {
+          enqueueNextMicrotask(() => {
             enqueueNextAndClose(nextRes, hasNextBytes);
-          }
+          });
         })
         .catch((err) => {
           detachAbort();
-          clearYieldTimers();
           if (opts.isSpeculative && videoId) rt.ytSpecGw?.delete(videoId);
           if (cancelled || reqSignal?.aborted) return;
           try {
@@ -261,7 +243,6 @@ function splitWatchBuildStreamResponse(
     cancel() {
       cancelled = true;
       detachAbort();
-      clearYieldTimers();
       wtSafeAbort(abortController);
     },
   });
@@ -325,7 +306,8 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
   const headers = rt.authHdr();
   const playerUrl = rt.apiUrl('player', rt.cap.playerUrl);
   const nextUrl = rt.apiUrl('next', rt.cap.apiUrl);
-  const nextBodyStr = JSON.stringify({ context, ...watchNextRequest });
+  let nextBodyStr = null;
+  const getNextBodyStr = () => nextBodyStr || (nextBodyStr = JSON.stringify({ context, ...watchNextRequest }));
   const nextPriority = lowPriority ? 'low' : urgent ? 'auto' : 'low';
   const signal = abortController?.signal || null;
   const { playerOpts, shieldPatched } = splitWatchPreparePlayer(
@@ -395,14 +377,18 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       stats,
       nextUrl,
       freshHeaders ? rt.authHdr() : headers,
-      nextBodyStr,
+      getNextBodyStr(),
       prio,
       signal,
       startGen,
       () => entry.claimed
     );
 
-  const nextPromise = opts.preloadedNextPromise || rt.claimSpecNext?.(target) || fetchNext(nextPriority);
+  const nextPromise =
+    opts.preloadedNextPromise ||
+    rt.claimSpecNext?.(target, signal, { countHit: !lowPriority }) ||
+    wtClaimPrefetchedNext(rt, stats, target, { countHit: !lowPriority }) ||
+    fetchNext(nextPriority);
 
   splitState.playerPromise = playerPromise;
   splitState.nextPromise = nextPromise;
@@ -565,7 +551,8 @@ export function synthesizeColdSplitWatch(
 
   const videoId = parsed.playerRequest.videoId;
   const headers = extractCleanSplitHeaders(input, init, rt);
-  const nextBodyStr = JSON.stringify({ context: parsed.context, ...parsed.watchNextRequest });
+  let nextBodyStr = null;
+  const getNextBodyStr = () => nextBodyStr || (nextBodyStr = JSON.stringify({ context: parsed.context, ...parsed.watchNextRequest }));
   const playerUrl = rt.apiUrl('player', rt.cap.playerUrl);
   const nextUrl = rt.apiUrl('next', rt.cap.apiUrl);
 
@@ -592,7 +579,7 @@ export function synthesizeColdSplitWatch(
   const startGen = rt.wGen;
   const nextPriority = isSpeculative ? 'low' : 'auto';
   const fetchNext = (prio = nextPriority) =>
-    splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyStr, prio, signal, startGen, () => true);
+    splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, getNextBodyStr(), prio, signal, startGen, () => true);
 
   const fallbackMiss = () => {
     detachReqAbort();

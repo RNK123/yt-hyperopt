@@ -5,6 +5,7 @@ import {
   MAX_GET_WATCH_TOTAL_CACHE_BYTES,
   WT_EXPLICIT_HOME_TTL_MS,
   WT_EXPLICIT_SUBS_TTL_MS,
+  WT_VIDEO_PREVIEW_SELECTOR,
   parseOriginUrl,
 } from './constants.js';
 
@@ -219,14 +220,14 @@ export function wtNextLookupKeys(target) {
 
 // Claim a hover/pointer /next prefetch (rt.nextC / rt.nextF) for a get_watch split response so
 // the prefetched body is reused instead of firing a duplicate /next request.
-export function wtClaimPrefetchedNext(rt, stats, target) {
+export function wtClaimPrefetchedNext(rt, stats, target, { countHit = true } = {}) {
   if (!rt?.nextC || !target?.videoId) return null;
   const keys = wtNextLookupKeys(target);
   const hitKey = findMatchingKey(rt.nextC, keys, true);
   if (hitKey) {
     const rec = rt.nextC.get(hitKey);
     rt.nextC.delete(hitKey);
-    stats.watchNextHits += 1;
+    if (countHit) stats.watchNextHits += 1;
     return Promise.resolve(rec);
   }
   const flightKey = rt.nextF ? findMatchingKey(rt.nextF, keys, false) : null;
@@ -236,7 +237,7 @@ export function wtClaimPrefetchedNext(rt, stats, target) {
   return Promise.resolve(p).then((rec) => {
     if (!rec) return null;
     rt.nextC.delete(flightKey);
-    stats.watchNextHits += 1;
+    if (countHit) stats.watchNextHits += 1;
     return rec;
   });
 }
@@ -578,9 +579,13 @@ export function wtClosestAnchor(target, includePreview = false, preResolvedDirec
   const direct = preResolvedDirect !== undefined ? preResolvedDirect : el.closest('a[href]');
   if (direct) return direct;
   if (includePreview) {
-    const preview = el.closest('ytd-video-preview');
-    if (preview && isFn(preview.querySelector)) {
-      return preview.querySelector('a#media-container-link[href]') || preview.querySelector('a[href]');
+    const preview = el.closest(WT_VIDEO_PREVIEW_SELECTOR);
+    if (preview) {
+      const host = preview.closest?.('ytd-video-preview') || preview;
+      if (isFn(host.querySelector)) {
+        const a = host.querySelector('a#media-container-link[href], a[href*="/watch?v="], a[href]');
+        if (a) return a;
+      }
     }
   }
   const logoHost = el.closest('ytd-topbar-logo-renderer');
@@ -590,6 +595,33 @@ export function wtClosestAnchor(target, includePreview = false, preResolvedDirec
   const guideHost = el.closest('ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer');
   if (guideHost && isFn(guideHost.querySelector)) {
     return guideHost.querySelector('a#endpoint[href], a[href]');
+  }
+  return null;
+}
+
+export function wtExtractPreviewWatchTarget(target, lastHover = null) {
+  const el = target && target.nodeType === 3 ? target.parentElement : target;
+  if (!el || !isFn(el.closest)) return null;
+  const preview = el.closest(WT_VIDEO_PREVIEW_SELECTOR);
+  if (!preview) return null;
+  const host = preview.closest?.('ytd-video-preview') || preview;
+  const data = host.data || host.__data?.data || preview.data || preview.__data?.data || null;
+  const we =
+    data?.navigationEndpoint?.watchEndpoint ||
+    data?.videoPreview?.navigationEndpoint?.watchEndpoint ||
+    null;
+  const vid = (isStr(we?.videoId) && we.videoId) || (isStr(data?.videoId) && data.videoId) || null;
+  if (vid) {
+    return {
+      videoId: vid,
+      playlistId: (isStr(we?.playlistId) && we.playlistId) || null,
+      playlistIndex: typeof we?.index === 'number' && Number.isFinite(we.index) ? we.index : null,
+      startTimeSecs: typeof we?.startTimeSeconds === 'number' && we.startTimeSeconds > 0 ? Math.floor(we.startTimeSeconds) : null,
+      indexIsZeroBased: typeof we?.index === 'number',
+    };
+  }
+  if (lastHover && lastHover.target?.videoId && Date.now() - lastHover.ts < 10_000) {
+    return lastHover.target;
   }
   return null;
 }
@@ -666,8 +698,8 @@ export function wtCreateHoverDwell(ctx, opts) {
     if (dispatcher) dispatcher.lastTarget = null;
   }
 
-  function bumpCooldown() {
-    scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + cooldownMs);
+  function bumpCooldown(ms = cooldownMs) {
+    scrollCooldownUntil = Math.max(scrollCooldownUntil, Date.now() + ms);
     clear();
   }
 
@@ -692,7 +724,7 @@ export function wtCreateHoverDwell(ctx, opts) {
         if (now < scrollCooldownUntil || !opts.isEnabled() || !opts.allowPointer(ev)) return;
         const resolved = opts.resolve(ev, el, directAnchor);
         if (!resolved || !resolved.key) return;
-        if (resolved.key === hoveredKey && hoverTimer !== null) return;
+        if (resolved.key === hoveredKey) return;
         clearHoverState();
         hoveredKey = resolved.key;
         hoveredHost = resolved.host;
@@ -706,7 +738,10 @@ export function wtCreateHoverDwell(ctx, opts) {
         if (hoveredKey === null && hoverTimer === null) return;
         const rel = ev.relatedTarget;
         if (rel && hoveredHost && isFn(hoveredHost.contains) && hoveredHost.contains(rel)) return;
+        if (rel && opts.keepOnRelated?.(rel, hoveredHost, hoveredKey)) return;
+        const prevKey = hoveredKey;
         clear();
+        if (prevKey !== null) opts.onLeave?.(prevKey);
       },
     });
   }

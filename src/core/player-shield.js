@@ -359,8 +359,9 @@ export function installPlayerShield(ctx) {
     return patchRequestBody(body);
   }
 
-  // Same-realm about:blank iframe guard (preserves BotGuard / WebPO realm integrity)
-  installShieldIframeGuard(win, config, {
+  // Same-realm about:blank iframe guard (preserves BotGuard / WebPO realm integrity; deferred to document_idle in bundle)
+  let iframeGuardAttached = false;
+  const iframeGuardHooks = {
     isActiveForCurrentPage,
     maybePatchObject,
     handleParsedResponse,
@@ -371,7 +372,11 @@ export function installPlayerShield(ctx) {
     handleFetchResponse,
     handleXhrSend,
     onPoTokenCaptured: (sid) => ctx.onPoTokenCaptured?.(sid),
-  });
+  };
+  if (typeof installShieldIframeGuard === 'function') {
+    installShieldIframeGuard(win, config, iframeGuardHooks);
+    iframeGuardAttached = true;
+  }
 
   // 3. Lifecycle hooks
   function handleInitialPlayerResp(val) {
@@ -381,7 +386,7 @@ export function installPlayerShield(ctx) {
     }
   }
 
-  if (isMediaPath(win.location?.pathname || '') && win.ytInitialPlayerResponse === undefined) {
+  if (!ctx.unifiedInitialPrHook && isMediaPath(win.location?.pathname || '') && win.ytInitialPlayerResponse === undefined) {
     hookWindowObjectProp(win, 'ytInitialPlayerResponse', handleInitialPlayerResp, { onExisting: false });
   }
 
@@ -474,17 +479,25 @@ export function installPlayerShield(ctx) {
     }
   }
 
+  function attachIframeGuard(factory) {
+    if (iframeGuardAttached || !isFn(factory)) return;
+    factory(win, config, iframeGuardHooks);
+    iframeGuardAttached = true;
+  }
+
   return {
     patchPayload: maybePatchObject,
     markPrefetchClaimed,
     handleOutboundFetch,
     handleFetchResponse,
     handleXhrSend,
+    handleInitialPlayerResp,
     getMode: getCurrentMode,
     isExhausted,
     scanSnackbars: (...args) => recovery.scanSnack(...args),
     checkPlayerErrorState: (...args) => recovery.checkErr(...args),
     attachDomRecovery,
+    attachIframeGuard,
     updateConfig,
   };
 }

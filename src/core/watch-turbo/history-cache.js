@@ -10,6 +10,7 @@ export function createHistoryCache(ctx, rt) {
     if (isStr(histKey)) {
       if (histKey.startsWith('browse:FEwhat_to_watch::')) return 300_000;
       if (histKey.startsWith('browse:FEsubscriptions::')) return 120_000;
+      if (histKey.startsWith('browse:UC') || histKey.startsWith('browse:VL')) return 60_000;
     }
     return 45_000;
   }
@@ -27,7 +28,7 @@ export function createHistoryCache(ctx, rt) {
 
   function storeHistory(histKey, rec) {
     const now = Date.now();
-    setBounded(rt.hiC, histKey, { ...rec, storedAt: now, expiresAt: now + getHistoryTtl(histKey) }, 3);
+    setBounded(rt.hiC, histKey, { ...rec, storedAt: now, expiresAt: now + getHistoryTtl(histKey) }, 6);
   }
 
   function recordHistoryTextEntry(histKey, rec) {
@@ -61,7 +62,12 @@ export function createHistoryCache(ctx, rt) {
       }
       return true;
     }
-    return histKey.startsWith('browse:FEsubscriptions::') || histKey.startsWith('search:');
+    return (
+      histKey.startsWith('browse:FEsubscriptions::') ||
+      histKey.startsWith('browse:UC') ||
+      (histKey.startsWith('browse:VL') && !histKey.startsWith('browse:VLLL::')) ||
+      histKey.startsWith('search:')
+    );
   }
 
   function recordHistoryEntry(histKey, res) {

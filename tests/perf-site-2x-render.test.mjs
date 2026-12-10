@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { installMemoryReclaimer, TRANSPARENT_1X1_GIF } from '../src/core/memory-reclaimer.js';
-import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
+import { installPolymerOptimizer, installDeferredWatchUi, installDeferredFullscreen } from '../src/core/polymer-optimizer.js';
 import { installDomWriteDedup } from '../src/core/dom-write-dedup.js';
 import { attachFullscreenListeners } from '../src/core/dom-helpers.js';
 import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
@@ -171,8 +171,9 @@ test('memory-reclaimer: runScrollReclaim prunes active feed/comments/secondary t
   }
 });
 
-test('memory-reclaimer: yt-navigate-start prunes stale comments & sidebar on visible Watch page immediately', () => {
+test('memory-reclaimer: yt-navigate-start defers pruning stale comments & sidebar off sync click INP via setTimeout(0)', () => {
   const winListeners = new Map();
+  const timers = [];
   const commentsContainer = makeListContainer('YTD-COMMENT-THREAD-RENDERER', 40, { withContinuation: true });
   const secContainer = makeListContainer('YTD-COMPACT-VIDEO-RENDERER', 35, { withContinuation: true });
   const secResults = { querySelector: (sel) => (sel === '#items' ? secContainer : null) };
@@ -202,13 +203,31 @@ test('memory-reclaimer: yt-navigate-start prunes stale comments & sidebar on vis
     },
     IntersectionObserver: class { observe() {} disconnect() {} },
   };
-  const natives = { setTimeout: () => 1, clearTimeout() {} };
+  const natives = {
+    setTimeout: (fn, ms) => {
+      const entry = { id: timers.length + 1, fn, ms, cleared: false };
+      timers.push(entry);
+      return entry.id;
+    },
+    clearTimeout: (id) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+  };
 
   installMemoryReclaimer({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
+  timers.length = 0;
 
   for (const fn of winListeners.get('yt-navigate-start') || []) fn();
 
-  // Comments pruned to 6 + 1 continuation = 7; sidebar pruned to 12 + 1 continuation = 13
+  // Must NOT prune synchronously during click/yt-navigate-start
+  assert.equal(commentsContainer.children.length, 41);
+  assert.equal(secContainer.children.length, 36);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 0);
+
+  // Flushing setTimeout(..., 0) prunes stale comments (6 + 1 cont = 7) & sidebar (12 + 1 cont = 13)
+  timers.shift().fn();
   assert.equal(commentsContainer.children.length, 7);
   assert.equal(commentsContainer.children[commentsContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
   assert.equal(secContainer.children.length, 13);
@@ -318,86 +337,125 @@ test('memory-reclaimer: IO batches offloadImage into requestIdleCallback(250ms),
   assert.equal(stats.imagesRestored, 1);
 });
 
-test('content.css: hover content-visibility scoped to leaf cards only, macro-markers absent, and fs-trans isolation rules present', () => {
-  const hoverMatch = CONTENT_CSS.match(/html\[data-ytho-contain="1"\][^{]*:is\(:hover,\s*:focus-within\)\s*\{[^}]*\}/);
+test('content.css: hover content-visibility scoped to 4 feed cards without :focus-within, static notrans player rules, and scoped fullscreen insulation', () => {
+  const hoverMatch = CONTENT_CSS.match(/html\[data-ytho-contain="1"\][^{]*:hover\s*\{[^}]*\}/);
   assert.ok(hoverMatch, 'Expected hover content-visibility override rule');
   const hoverRule = hoverMatch[0];
 
-  for (const coarse of [
-    'ytd-rich-grid-row',
-    'ytd-rich-section-renderer',
-    'ytd-item-section-renderer',
-    'ytd-shelf-renderer',
-    'ytd-horizontal-card-list-renderer',
-  ]) {
-    assert.equal(hoverRule.includes(coarse), false, `Coarse wrapper ${coarse} must NOT be in hover content-visibility rule`);
-  }
-
-  for (const leaf of [
+  assert.equal(CONTENT_CSS.includes(':focus-within'), false, ':focus-within must NOT toggle content-visibility');
+  for (const tag of [
     'ytd-rich-item-renderer',
     'yt-lockup-view-model',
-    'ytd-compact-video-renderer',
     'ytd-video-renderer',
-    'ytd-comment-thread-renderer',
+    'ytd-grid-video-renderer',
   ]) {
-    assert.ok(hoverRule.includes(leaf), `Leaf card ${leaf} must remain in hover content-visibility rule`);
+    assert.ok(hoverRule.includes(tag), `Feed card ${tag} must remain in hover content-visibility rule`);
+  }
+  for (const excluded of [
+    'ytd-rich-grid-row',
+    'ytd-comment-thread-renderer',
+    'ytd-comment-renderer',
+    'ytd-compact-video-renderer',
+  ]) {
+    assert.equal(hoverRule.includes(excluded), false, `${excluded} must NOT be in hover content-visibility rule`);
   }
 
   assert.equal(CONTENT_CSS.includes('ytd-macro-markers-list-item-renderer'), false);
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-fs-trans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player, .ytp-chrome-bottom)'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-fs-trans="1"] :is(ytd-watch-flexy, ytd-watch-grid) :is(#below, #secondary)'));
+  assert.equal(CONTENT_CSS.includes('data-ytho-fs-trans'), false, 'Dynamic html[data-ytho-fs-trans] must be removed');
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player, .ytp-chrome-bottom)'));
+  assert.ok(CONTENT_CSS.includes(':is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary)'));
+  assert.ok(CONTENT_CSS.includes(':is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below'));
 });
 
-test('polymer-optimizer: toggles html[data-ytho-fs-trans="1"] for 250ms on fullscreenchange and intent', () => {
+test('polymer-optimizer: never mutates html[data-ytho-fs-trans], scopes fs-reveal/fs-exiting on ytd-watch-flexy, nudges stuck player on exit, and gates dblclick on Shorts route', async () => {
   const docListeners = new Map();
-  const attrs = new Map();
-  const timers = [];
-  let now = 20_000;
-  const origNow = Date.now;
-  Date.now = () => now;
+  const winListeners = new Map();
+  const htmlAttrs = new Map();
+  const flexyAttrs = new Map();
+  const rafs = [];
+  let calcSizeCalls = 0;
+  let setSizeCalls = 0;
 
-  try {
-    const doc = {
-      readyState: 'complete',
-      location: { pathname: '/watch' },
-      documentElement: {
-        setAttribute: (k, v) => attrs.set(k, String(v)),
-        getAttribute: (k) => attrs.get(k) ?? null,
-        removeAttribute: (k) => attrs.delete(k),
-      },
-      addEventListener(type, fn) {
-        if (!docListeners.has(type)) docListeners.set(type, new Set());
-        docListeners.get(type).add(fn);
-      },
-      removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
-      querySelectorAll: () => [],
-    };
-    const win = {
-      location: { pathname: '/watch' },
-      customElements: { define() {}, get() { return undefined; } },
-      addEventListener() {},
-      removeEventListener() {},
-      setTimeout(fn, ms) {
-        const entry = { fn, at: now + (ms || 0) };
-        timers.push(entry);
-        return entry;
-      },
-    };
-    installPolymerOptimizer({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() });
+  const flexy = {
+    isConnected: true,
+    setAttribute: (k, v) => flexyAttrs.set(k, String(v)),
+    getAttribute: (k) => flexyAttrs.get(k) ?? null,
+    removeAttribute: (k) => flexyAttrs.delete(k),
+    querySelector: () => null,
+    calculateNormalPlayerSize_: () => { calcSizeCalls += 1; },
+  };
+  const moviePlayer = {
+    isConnected: true,
+    contains: () => false,
+    getBoundingClientRect: () => ({ width: 1920, height: 1080 }),
+    setSize: () => { setSizeCalls += 1; },
+  };
+  const doc = {
+    readyState: 'complete',
+    fullscreenElement: null,
+    location: { pathname: '/watch' },
+    documentElement: {
+      setAttribute: (k, v) => htmlAttrs.set(k, String(v)),
+      getAttribute: (k) => htmlAttrs.get(k) ?? null,
+      removeAttribute: (k) => htmlAttrs.delete(k),
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
+    querySelector: (sel) => (sel.includes('ytd-watch-flexy') ? flexy : null),
+    querySelectorAll: () => [],
+    getElementById: (id) => (id === 'movie_player' ? moviePlayer : null),
+  };
+  const win = {
+    innerWidth: 1920,
+    innerHeight: 1080,
+    scrollY: 0,
+    location: { pathname: '/watch' },
+    customElements: { define() {}, get() { return undefined; } },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+    requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame() {},
+  };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() };
+  installPolymerOptimizer(ctx);
+  installDeferredFullscreen(ctx);
 
-    assert.equal(attrs.get('data-ytho-fs-trans'), undefined);
-    for (const fn of docListeners.get('fullscreenchange') || []) fn();
-    assert.equal(attrs.get('data-ytho-fs-trans'), '1');
+  // Enter fullscreen: no html[data-ytho-fs-trans], no fs-reveal while unscrolled
+  doc.fullscreenElement = { tagName: 'YTD-APP' };
+  for (const fn of docListeners.get('fullscreenchange') || []) fn();
+  assert.equal(htmlAttrs.get('data-ytho-fs-trans'), undefined);
+  assert.equal(flexyAttrs.get('data-ytho-fs-reveal'), undefined);
 
-    now += 260;
-    for (const t of timers.splice(0)) t.fn();
-    assert.equal(attrs.get('data-ytho-fs-trans'), undefined);
-  } finally {
-    Date.now = origNow;
+  // Wheel down in fullscreen -> sets data-ytho-fs-reveal="1" on ytd-watch-flexy
+  for (const fn of winListeners.get('wheel') || []) fn({ deltaY: 120 });
+  assert.equal(flexyAttrs.get('data-ytho-fs-reveal'), '1');
+
+  // Exit fullscreen -> clears fs-reveal, sets fs-exiting for 1 rAF, drives player size in rAF
+  doc.fullscreenElement = null;
+  for (const fn of docListeners.get('fullscreenchange') || []) fn();
+  assert.equal(flexyAttrs.get('data-ytho-fs-reveal'), undefined);
+  assert.equal(flexyAttrs.get('data-ytho-fs-exiting'), '1');
+  assert.ok(rafs.length >= 1);
+  while (rafs.length > 0) rafs.shift()();
+  assert.equal(calcSizeCalls, 1);
+  assert.equal(setSizeCalls, 1);
+  assert.equal(flexyAttrs.get('data-ytho-fs-exiting'), undefined);
+
+  // dblclick on /watch must NOT call closest('ytd-shorts')
+  let dblClosestCalls = 0;
+  for (const fn of docListeners.get('dblclick') || []) {
+    fn({ button: 0, target: { closest: () => { dblClosestCalls += 1; return null; } } });
   }
+  assert.equal(dblClosestCalls, 0);
 });
 
-test('dom-write-dedup: 250ms fsPolishWindow bypasses player ResizeObserver immediately while deferring & coalescing non-player ResizeObservers', () => {
+test('dom-write-dedup: 32ms fsPolishWindow ignores YTD-APP fsEl.contains, bypasses player RO, and coalesces non-player RO', () => {
   const docListeners = new Map();
   const instances = [];
   class MockRO {
@@ -418,6 +476,7 @@ test('dom-write-dedup: 250ms fsPolishWindow bypasses player ResizeObserver immed
   try {
     const win = { ResizeObserver: MockRO };
     const doc = {
+      fullscreenElement: null,
       addEventListener(type, fn) {
         if (!docListeners.has(type)) docListeners.set(type, []);
         docListeners.get(type).push(fn);
@@ -451,38 +510,56 @@ test('dom-write-dedup: 250ms fsPolishWindow bypasses player ResizeObserver immed
     const playerNative = instances[0];
     const sidebarNative = instances[1];
 
-    // Enter fullscreen -> 250ms fsPolishWindow starts
+    // Enter fullscreen with YTD-APP as fullscreenElement (contains entire page)
+    doc.fullscreenElement = { tagName: 'YTD-APP', contains: () => true };
     for (const fn of docListeners.get('fullscreenchange') || []) fn();
 
     playerNative.cb([{ target: playerEl, contentRect: { width: 1920 } }]);
     sidebarNative.cb([{ target: sidebarEl, contentRect: { width: 400 } }]);
-    now += 80;
+    now += 15;
     sidebarNative.cb([{ target: sidebarEl, contentRect: { width: 420 } }]);
 
     assert.equal(playerBatches.length, 1, 'Player ResizeObserver must deliver immediately during fullscreen transition');
-    assert.equal(sidebarBatches.length, 0, 'Non-player ResizeObserver must defer during 250ms fsPolishWindow');
+    assert.equal(sidebarBatches.length, 0, 'Non-player ResizeObserver must defer during 32ms fsPolishWindow even when YTD-APP is fullscreenElement');
 
-    // Advance past 250ms window and flush timers
-    now += 200;
+    // Advance past 32ms window and flush timers
+    now += 25;
     for (const t of timers.splice(0)) {
       if (!t.cleared) t.fn();
     }
-    assert.equal(sidebarBatches.length, 1, 'Non-player ResizeObserver must coalesce into 1 batch after transition settles');
+    assert.equal(sidebarBatches.length, 1, 'Non-player ResizeObserver must coalesce into 1 batch after 32ms window settles');
     assert.equal(sidebarBatches[0][0].contentRect.width, 420);
   } finally {
     Date.now = origNow;
   }
 });
 
-test('watch-ui: applyItemSectionProto caps initialCount for ytd-comments while preserving smaller counts and restoring on disable', () => {
+test('watch-ui: installDeferredWatchUi caps comments initialCount, clamps ghost comments <= 3, and batches ytd-expander.calculateCanCollapse in 1 rAF', async () => {
   const registry = new Map();
+  const waiters = new Map();
+  const rafs = [];
   const win = {
     location: { pathname: '/watch' },
     addEventListener() {},
     removeEventListener() {},
+    requestAnimationFrame(fn) { rafs.push(fn); return rafs.length; },
     customElements: {
-      define(name, ctor) { registry.set(name, ctor); },
+      define(name, ctor) {
+        registry.set(name, ctor);
+        const list = waiters.get(name);
+        if (list) {
+          waiters.delete(name);
+          for (const r of list) r(ctor);
+        }
+      },
       get(name) { return registry.get(name); },
+      whenDefined(name) {
+        if (registry.has(name)) return Promise.resolve(registry.get(name));
+        return new Promise((resolve) => {
+          if (!waiters.has(name)) waiters.set(name, []);
+          waiters.get(name).push(resolve);
+        });
+      },
     },
   };
   const doc = {
@@ -492,7 +569,7 @@ test('watch-ui: applyItemSectionProto caps initialCount for ytd-comments while p
     querySelectorAll: () => [],
   };
   const config = { ...DEFAULT_CONFIG };
-  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+  installDeferredWatchUi({ win, doc, config, stats: createStats() });
 
   class IsrCtrl {
     constructor(host, initialCount) {
@@ -514,33 +591,70 @@ test('watch-ui: applyItemSectionProto caps initialCount for ytd-comments while p
       return this.polymerController;
     }
   }
-  win.customElements.define('ytd-item-section-renderer', IsrHost);
+  const ghostCalls = [];
+  class ContinuationItem {
+    constructor() { this.numberOfGhostComments = 20; }
+    numberOfGhostCommentsChanged(n) { ghostCalls.push([n, this.numberOfGhostComments]); }
+  }
+  const expanderCalls = [];
+  class Expander {
+    constructor(id, connected = true) { this.id = id; this.isConnected = connected; }
+    calculateCanCollapse() { expanderCalls.push(this.id); }
+  }
 
-  // Uncapped comments section (20) -> capped to 6
+  win.customElements.define('ytd-item-section-renderer', IsrHost);
+  win.customElements.define('ytd-continuation-item-renderer', ContinuationItem);
+  win.customElements.define('ytd-expander', Expander);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // 1) Comments initialCount capped to 6, small counts preserved, restored on disable
   const bigComments = new IsrHost('ytd-comments', 20);
   bigComments.mountComponent();
   bigComments.polymerController.setInitialItemsOnDataChanged();
   assert.equal(bigComments.polymerController.initialCount, 6);
 
-  // Already small comments section (4) -> left untouched
   const smallComments = new IsrHost('ytd-comments', 4);
   smallComments.mountComponent();
   smallComments.polymerController.setInitialItemsOnDataChanged();
   assert.equal(smallComments.polymerController.initialCount, 4);
 
-  // Disabling instantWatchPaint restores original initialCount
+  // 2) numberOfGhostCommentsChanged clamped to 3
+  const cont = new ContinuationItem();
+  cont.numberOfGhostCommentsChanged(20);
+  cont.numberOfGhostComments = 2;
+  cont.numberOfGhostCommentsChanged(2);
+  assert.deepEqual(ghostCalls, [[3, 3], [2, 2]]);
+
+  // 3) ytd-expander.calculateCanCollapse coalesced into 1 rAF, deduped, skipping disconnected
+  const e1 = new Expander('e1', true);
+  const e2 = new Expander('e2', true);
+  const e3 = new Expander('e3', false);
+  e1.calculateCanCollapse();
+  e1.calculateCanCollapse();
+  e2.calculateCanCollapse();
+  e3.calculateCanCollapse();
+  assert.deepEqual(expanderCalls, []);
+  assert.equal(rafs.length, 1);
+  e2.isConnected = false; // disconnects before rAF
+  rafs.shift()();
+  assert.deepEqual(expanderCalls, ['e1']);
+
   config.instantWatchPaint = false;
   bigComments.polymerController.setInitialItemsOnDataChanged();
   assert.equal(bigComments.polymerController.initialCount, 20);
 });
 
-test('events & telemetry-collector: O(1) non-media route bail avoids closest() and DOM sampling preserves querySelectorAll', () => {
-  // 1) attachFullscreenListeners fast-bails on Home ('/') with 0 closest() calls
+test('events & telemetry-collector: moviePlayer.contains fast-guards closest() and DOM sampling preserves querySelectorAll', () => {
+  // 1) attachFullscreenListeners fast-bails on Home ('/') and uses cached moviePlayer.contains on /watch
   const docListeners = new Map();
   let pathname = '/';
+  let inMoviePlayer = false;
+  const moviePlayerEl = { isConnected: true, contains: () => inMoviePlayer };
   const doc = {
     location: { get pathname() { return pathname; } },
     fullscreenElement: null,
+    getElementById: (id) => (id === 'movie_player' ? moviePlayerEl : null),
     addEventListener: (t, fn) => docListeners.set(t, fn),
     removeEventListener: (t) => docListeners.delete(t),
   };
@@ -560,16 +674,21 @@ test('events & telemetry-collector: O(1) non-media route bail avoids closest() a
   assert.equal(closestCalls, 0, 'Non-media route must bail in O(1) without calling closest()');
   assert.equal(intentCount, 0);
 
-  // On /watch, pointerdown runs normally
+  // On /watch outside #movie_player -> moviePlayer.contains returns false -> 0 closest() calls
   pathname = '/watch';
+  docListeners.get('pointerdown')({ target });
+  assert.equal(closestCalls, 0, 'Clicks outside #movie_player must bail via contains() without calling closest()');
+
+  // Inside #movie_player -> closest() runs and triggers intent
+  inMoviePlayer = true;
   docListeners.get('pointerdown')({ target });
   assert.equal(closestCalls, 1);
   assert.equal(intentCount, 1);
   dispose();
 
-  // 2) telemetry-collector onFsPointerIntent bails on '/' and uses getElementsByTagName('*')
+  // 2) telemetry-collector onFsPointerIntent fast-guards via contains() and prefers getElementsByTagName('*')
   const tcDocListeners = new Map();
-  let tcPath = '/';
+  let tcPath = '/watch';
   let qsaCalls = 0;
   let gebtCalls = 0;
   const idles = [];
@@ -577,6 +696,7 @@ test('events & telemetry-collector: O(1) non-media route bail avoids closest() a
   const tcDoc = {
     hidden: false,
     fullscreenElement: null,
+    getElementById: (id) => (id === 'movie_player' ? { isConnected: true, contains: () => false } : null),
     addEventListener(type, fn) {
       if (!tcDocListeners.has(type)) tcDocListeners.set(type, new Set());
       tcDocListeners.get(type).add(fn);
@@ -611,9 +731,9 @@ test('events & telemetry-collector: O(1) non-media route bail avoids closest() a
   for (const fn of tcDocListeners.get('click') || []) {
     fn({ isTrusted: true, target: { closest: () => { tcClosestCalls += 1; return {}; } } });
   }
-  assert.equal(tcClosestCalls, 0, 'onFsPointerIntent must skip closest() on Home route');
+  assert.equal(tcClosestCalls, 0, 'onFsPointerIntent must skip closest() when target is outside cached #movie_player');
 
-  // Trigger flush -> schedules idle DOM sample -> preserves querySelectorAll('*') (Firefox Gecko live-nsContentList avoidance)
+  // Trigger flush -> schedules idle DOM sample -> preserves querySelectorAll('*') (Gecko live-nsContentList safety)
   collector.flush();
   assert.equal(idles.length, 1);
   idles.shift()();
@@ -664,8 +784,10 @@ test('polymer-optimizer: restores native customElements.define on /watch once co
     },
   };
 
-  installPolymerOptimizer({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() });
-  assert.notEqual(win.customElements.define, rawDefine, 'define should be hooked initially');
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() };
+  installPolymerOptimizer(ctx);
+  installDeferredFullscreen(ctx);
+  assert.equal(win.customElements.define, rawDefine, 'define must NOT be hooked when whenDefined is available');
 
   // Define all core + watch tags (NO Shorts tags defined on /watch)
   for (const tag of [
@@ -695,4 +817,127 @@ test('polymer-optimizer: restores native customElements.define on /watch once co
   const s = new YtdShorts();
   s.initCinematicController();
   assert.equal(cinematicRan, 0, 'ytd-shorts must still be patched via whenDefined after define() self-restores');
+});
+
+test('memory-reclaimer: isRow rich-grid pruning, tightened hidden pages (6/8), and ytd-shorts active (>5) & hidden (±1) reel pruning', () => {
+  const winListeners = new Map();
+  const timers = [];
+  const idles = [];
+
+  // 1) Active rich-grid in row mode: 16 rows + continuation -> highWater=12, keep=8
+  const rowContainer = makeListContainer('YTD-RICH-GRID-ROW', 16, { withContinuation: true, itemHeight: 350, startTop: 0 });
+  const richGrid = {
+    data: { contents: [{ richGridRow: {} }] },
+    querySelector: (sel) => (sel === '#contents' ? rowContainer : null),
+  };
+  const activeBrowse = {
+    tagName: 'YTD-BROWSE',
+    scrollHeight: 6000,
+    querySelectorAll: (sel) => (sel === 'ytd-rich-grid-renderer' ? [richGrid] : []),
+    querySelector: (sel) => (sel === 'ytd-rich-grid-renderer' ? richGrid : null),
+  };
+
+  // 2) Active ytd-shorts with 15 reels, active index 7 -> keeps indices 2..12 (11 reels)
+  const makeReels = (count, activeIdx) => {
+    const arr = [];
+    for (let i = 0; i < count; i++) {
+      const reel = {
+        id: `reel-${i}`,
+        tagName: 'YTD-REEL-VIDEO-RENDERER',
+        hasAttribute: (k) => k === 'is-active' && i === activeIdx,
+        getAttribute: (k) => (k === 'is-active' && i === activeIdx ? '' : null),
+        remove() {
+          const idx = arr.indexOf(this);
+          if (idx !== -1) arr.splice(idx, 1);
+        },
+      };
+      arr.push(reel);
+    }
+    return arr;
+  };
+  const activeReels = makeReels(15, 7);
+  const activeShorts = {
+    tagName: 'YTD-SHORTS',
+    index: 7,
+    scrollHeight: 15_000,
+    querySelector: (sel) => (sel === '#shorts-inner-container' ? { children: activeReels } : null),
+    querySelectorAll: () => [],
+  };
+
+  // 3) Hidden ytd-shorts with 10 reels, active index 4 -> keeps active ± 1 (3 reels: 3,4,5)
+  const hiddenReels = makeReels(10, 4);
+  const hiddenShorts = {
+    tagName: 'YTD-SHORTS',
+    index: 4,
+    querySelector: (sel) => (sel === '#shorts-inner-container' ? { children: hiddenReels } : null),
+    querySelectorAll: () => [],
+  };
+  // 4) Hidden browse with 14 items + continuation -> pruned to 6 + 1 continuation = 7
+  const hiddenBrowseItems = makeListContainer('YTD-RICH-ITEM-RENDERER', 14, { withContinuation: true });
+  const hiddenGrid = { querySelector: (sel) => (sel === '#contents' ? hiddenBrowseItems : null) };
+  const hiddenBrowse = {
+    tagName: 'YTD-BROWSE',
+    querySelectorAll: (sel) => (sel === 'ytd-rich-grid-renderer' ? [hiddenGrid] : []),
+    querySelector: (sel) => (sel === 'ytd-rich-grid-renderer' ? hiddenGrid : null),
+  };
+
+  let curActive = activeBrowse;
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    documentElement: { setAttribute() {}, removeAttribute() {} },
+    head: {},
+    addEventListener() {},
+    querySelector: (sel) => (sel.includes(':not([hidden])') ? curActive : null),
+    querySelectorAll: (sel) => (sel === 'ytd-page-manager > [hidden]' ? [hiddenShorts, hiddenBrowse] : []),
+  };
+  const win = {
+    innerHeight: 900,
+    location: { pathname: '/', href: 'https://www.youtube.com/' },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} },
+  };
+  const realNow = Date.now;
+  let now = 80_000;
+  Date.now = () => now;
+  try {
+    const natives = {
+      setTimeout: (fn, ms) => { const e = { id: timers.length + 1, fn, at: now + (ms || 0), cleared: false }; timers.push(e); return e.id; },
+      clearTimeout: (id) => { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
+      requestIdleCallback: (fn) => { const e = { id: idles.length + 1, fn, cancelled: false }; idles.push(e); return e.id; },
+      cancelIdleCallback: (id) => { const x = idles.find((i) => i.id === id); if (x) x.cancelled = true; },
+    };
+    const handle = installMemoryReclaimer({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
+
+    const triggerScroll = () => {
+      for (const fn of winListeners.get('scroll') || []) fn();
+      now += 1600;
+      for (const t of timers.splice(0)) if (!t.cleared) t.fn();
+      for (const idle of idles.splice(0)) if (!idle.cancelled) idle.fn();
+    };
+
+    // Active rich-grid row mode pruned to <= 9 (8 rows + 1 continuation)
+    triggerScroll();
+    assert.ok(rowContainer.children.length <= 10, `Expected row-mode rich grid pruned, got ${rowContainer.children.length}`);
+    assert.equal(rowContainer.children[rowContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
+
+    // Active ytd-shorts pruned to indices 2..12 (11 reels)
+    curActive = activeShorts;
+    triggerScroll();
+    assert.deepEqual(activeReels.map((r) => r.id), [
+      'reel-2', 'reel-3', 'reel-4', 'reel-5', 'reel-6', 'reel-7',
+      'reel-8', 'reel-9', 'reel-10', 'reel-11', 'reel-12',
+    ]);
+
+    // Hidden pages pruned: hiddenShorts -> active ± 1 (3,4,5), hiddenBrowse -> 6 + 1 continuation = 7
+    handle.purgeNow();
+    assert.deepEqual(hiddenReels.map((r) => r.id), ['reel-3', 'reel-4', 'reel-5']);
+    assert.equal(hiddenBrowseItems.children.length, 7);
+    assert.equal(hiddenBrowseItems.children[hiddenBrowseItems.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
+  } finally {
+    Date.now = realNow;
+  }
 });

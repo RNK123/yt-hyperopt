@@ -54,7 +54,7 @@ test('media-optimizer preserves AV1/VP9 in auto mode and trims old MSE buffer', 
   const removed = [];
   const mockSb = {
     updating: false,
-    buffered: { length: 1, start: () => 0, end: () => 200 },
+    buffered: { length: 1, start: () => 0, end: () => 210 },
     remove: (s, e) => removed.push([s, e]),
   };
 

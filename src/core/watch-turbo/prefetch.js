@@ -342,7 +342,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     rt.actPf += 1;
     entry.lowPriority = lowPriority;
     const preloadedNextPromise = canUseSplitWatch(win, rt)
-      ? rt.claimSpecNext?.(target, abortController?.signal || null)
+      ? rt.claimSpecNext?.(target, abortController?.signal || null, { countHit: !lowPriority })
       : null;
     if (shouldUseSplitWatch(win, rt) || preloadedNextPromise) {
       startSplitWatchPrefetch(

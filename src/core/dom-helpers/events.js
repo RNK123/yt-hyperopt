@@ -168,6 +168,18 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
   if (!hub) {
     const opts = { capture: true, passive: true };
     const subscribers = new Set();
+    let cachedMoviePlayer = null;
+
+    const getCachedMoviePlayer = () => {
+      if (cachedMoviePlayer && cachedMoviePlayer.isConnected !== false) return cachedMoviePlayer;
+      cachedMoviePlayer = doc?.getElementById?.('movie_player') || null;
+      return cachedMoviePlayer;
+    };
+
+    const isShortsPathname = () => {
+      const p = doc?.defaultView?.location?.pathname ?? doc?.location?.pathname;
+      return typeof p === 'string' && p.startsWith('/shorts/');
+    };
 
     const rebuildPointerSelector = () => {
       const parts = [BASE_FS_POINTER_SELECTOR];
@@ -198,6 +210,10 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
         }
       }
       if (!hasPointerSub) return;
+      if (!hub.hasExtraPointerSelector && !isShortsPathname()) {
+        const mp = getCachedMoviePlayer();
+        if (mp && isFn(mp.contains) && !mp.contains(target)) return;
+      }
       if (!target.closest(hub.combinedPointerSelector)) return;
       let fsMatch = hub.hasExtraPointerSelector ? undefined : true;
       let lastExtraSel = null;
@@ -247,6 +263,10 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
       if (!evCanTriggerFullscreen(doc)) return;
       const t = ev?.target;
       if (!t?.closest) return;
+      if (!isShortsPathname()) {
+        const mp = getCachedMoviePlayer();
+        if (mp && isFn(mp.contains) && !mp.contains(t)) return;
+      }
       let matched;
       for (const s of subscribers) {
         if (!s.config.enabled || !s.onIntent) continue;

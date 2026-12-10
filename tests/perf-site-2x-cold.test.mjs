@@ -11,7 +11,12 @@ import { installShieldRequestHooks } from '../src/core/player-shield/request-hoo
 import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
 import { createGoogleFontDeferrer } from '../src/core/page-load-accelerator/font-defer.js';
 import { buildExperimentFlags, buildPlayerFlagOverrideMap } from '../src/core/ytcfg-patcher/flags.js';
-import { stripAdsFromFeedData } from '../src/core/payload-trimmer/feed-ads.js';
+import {
+  extractCommentsTokenFromWatchNext,
+  getWatchNextCachedMeta,
+  stripAdsFromFeedData,
+  trimWatchNextObject,
+} from '../src/core/payload-trimmer/feed-ads.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -114,12 +119,15 @@ test('iframe-guard: zero Node/Element prototype wrappers; contentWindow, content
   assert.notEqual(loadCw.fetch, origLoadFetch);
 });
 
-test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until video playing/load + idle and preloads LCP poster', () => {
+test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until load + flexy visible + 1500ms/scroll + idle and preloads LCP poster', () => {
   const appended = [];
   const docListeners = new Map();
   const winListeners = new Map();
   const idleCbs = [];
+  const timers = [];
   let commentsHints = 0;
+  let flexyEl = null;
+  let videoQueryCount = 0;
 
   const doc = {
     readyState: 'loading',
@@ -133,7 +141,11 @@ test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until video
         getAttribute(k) { return attrs[k] ?? null; },
       };
     },
-    querySelector: () => null,
+    querySelector: (sel) => {
+      if (sel === 'ytd-watch-flexy') return flexyEl;
+      if (sel === 'video') { videoQueryCount += 1; return null; }
+      return null;
+    },
     addEventListener(t, fn) {
       if (!docListeners.has(t)) docListeners.set(t, []);
       docListeners.get(t).push(fn);
@@ -160,7 +172,7 @@ test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until video
   };
 
   const natives = {
-    setTimeout: () => 1,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout() {},
     requestIdleCallback: (fn) => { idleCbs.push(fn); return idleCbs.length; },
     cancelIdleCallback() {},
@@ -178,15 +190,32 @@ test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until video
   // 1. Cold /watch ytInitialData must NOT fire onWatchCommentsHint synchronously during HTML parse
   win.ytInitialData = { contents: { twoColumnWatchNextResults: { results: { results: { contents: [] } } } } };
   assert.equal(commentsHints, 0, 'comments hint must be deferred during cold /watch HTML parse');
+  assert.equal(idleCbs.length, 0, 'must not schedule idle before window.load');
 
-  // Fires after video playing + idle callback
-  for (const fn of docListeners.get('playing') || []) fn({ target: { tagName: 'VIDEO' } });
-  assert.equal(commentsHints, 0, 'comments hint waits for idle slot after video playing');
+  // After window.load, waits for >= 1500ms delay before checking flexy visibility
+  doc.readyState = 'complete';
+  for (const fn of winListeners.get('load') || []) fn();
+  assert.equal(commentsHints, 0);
+  assert.equal(idleCbs.length, 0);
+  assert.equal(timers.length, 1);
+  assert.ok(timers[0].ms >= 1500, 'post-load delay must be >= 1500ms');
+
+  // If flexy is still not visible (offsetHeight <= 100), retries instead of firing
+  flexyEl = { offsetHeight: 40 };
+  timers[0].fn();
+  assert.equal(idleCbs.length, 0, 'must not fire before ytd-watch-flexy is visible');
+  assert.equal(timers.length, 2, 'schedules retry when flexy not yet visible');
+
+  // Once flexy is visible (offsetHeight > 100), schedules idle callback
+  flexyEl = { offsetHeight: 620 };
+  timers[1].fn();
   assert.equal(idleCbs.length, 1);
   idleCbs[0]();
-  assert.equal(commentsHints, 1, 'comments hint runs once idle after video playing');
+  assert.equal(commentsHints, 1, 'comments hint runs once idle after load + flexy visible + delay');
 
-  // 2. Cold /watch ytInitialPlayerResponse preloads optimal poster with fetchpriority="high"
+  // 2. Cold /watch ytInitialPlayerResponse preloads optimal poster with fetchpriority="high" and skips querySelector('video') while loading
+  doc.readyState = 'loading';
+  videoQueryCount = 0;
   win.ytInitialPlayerResponse = {
     videoDetails: {
       videoId: 'posterVid1',
@@ -198,6 +227,7 @@ test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until video
       },
     },
   };
+  assert.equal(videoQueryCount, 0, 'must not querySelector(video) while doc.readyState === loading');
   const posterLinks = appended.filter((el) => el.rel === 'preload' && el.as === 'image');
   assert.equal(posterLinks.length, 1);
   assert.equal(posterLinks[0].href, 'https://i.ytimg.com/vi/posterVid1/maxresdefault.jpg');
@@ -206,7 +236,8 @@ test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until video
   // Deduplicates repeat poster preload
   assert.equal(pla.preloadWatchPoster(win.ytInitialPlayerResponse), false);
 
-  // Skips poster preload if video is already playing
+  // Skips poster preload if video is already playing once document is interactive
+  doc.readyState = 'interactive';
   doc.querySelector = (sel) => (sel === 'video' ? { paused: false, readyState: 3, currentTime: 1.5 } : null);
   const playingResp = {
     videoDetails: {
@@ -249,29 +280,37 @@ test('warmups: onPlayerAssetsDiscovered on cold /watch skips redundant fetchprio
   assert.equal(appended.filter((el) => el.rel === 'preload').length, 0, 'must not inject redundant player preloads on cold /watch');
 });
 
-test('font-defer: skips MutationObserver when fonts are warm or kevlar_prevent_polymer_dynamic_font_load is active', () => {
+test('font-defer: reads localStorage lazily (never sessionStorage) and skips MutationObserver when kevlar_prevent_polymer_dynamic_font_load is active', () => {
   let moConstructed = 0;
+  let lsReads = 0;
+  let ssReads = 0;
   class CountingMO {
     constructor() { moConstructed += 1; }
     observe() {}
     disconnect() {}
   }
 
-  // Case 1: warm fonts in sessionStorage
-  const ss = {
-    getItem: (k) => (k === 'ytho:fonts_warm' ? JSON.stringify(['https://fonts.googleapis.com/css2?family=Roboto']) : null),
+  // Case 1: init() must NOT synchronously read localStorage or sessionStorage when no Google Font link is seen
+  const ls = {
+    getItem: () => { lsReads += 1; return null; },
     setItem() {},
   };
-  const deferWarm = createGoogleFontDeferrer({
-    win: { location: { href: 'https://www.youtube.com/' }, sessionStorage: ss, MutationObserver: CountingMO },
+  const ss = {
+    getItem: () => { ssReads += 1; return null; },
+    setItem() {},
+  };
+  const deferLazy = createGoogleFontDeferrer({
+    win: { location: { href: 'https://www.youtube.com/' }, localStorage: ls, sessionStorage: ss, MutationObserver: CountingMO },
     doc: { readyState: 'loading', head: { children: [] }, addEventListener() {} },
     config: { ...DEFAULT_CONFIG },
     natives: { setTimeout: () => 1, clearTimeout() {} },
   });
-  deferWarm.init();
-  assert.equal(moConstructed, 0, 'must not attach MutationObserver when fonts are already warm');
+  deferLazy.init();
+  assert.equal(lsReads, 0, 'must not read localStorage synchronously during document_start init');
+  assert.equal(ssReads, 0, 'must never read sessionStorage');
 
   // Case 2: kevlar_prevent_polymer_dynamic_font_load active in ytcfg
+  const moBefore = moConstructed;
   const deferFlag = createGoogleFontDeferrer({
     win: {
       location: { href: 'https://www.youtube.com/' },
@@ -283,7 +322,7 @@ test('font-defer: skips MutationObserver when fonts are warm or kevlar_prevent_p
     natives: { setTimeout: () => 1, clearTimeout() {} },
   });
   deferFlag.init();
-  assert.equal(moConstructed, 0, 'must not attach MutationObserver when kevlar_prevent_polymer_dynamic_font_load is active');
+  assert.equal(moConstructed, moBefore, 'must not attach MutationObserver when kevlar_prevent_polymer_dynamic_font_load is active');
 });
 
 test('request-hooks: O(1) fast-exit skips non-JSON strings, gzip/binary buffers, and primitive arrays', () => {
@@ -347,18 +386,67 @@ test('request-hooks: O(1) fast-exit skips non-JSON strings, gzip/binary buffers,
   assert.equal(arr.length, 5);
 });
 
-test('dnr-telemetry.json: valid 28-rule schema with unique IDs and never blocks play.google.com/log, WebPO/BotGuard/auth/playback', () => {
+test('dnr-telemetry.json: valid 29-rule schema with unique IDs, blocks play.google.com/log, and never blocks log_event/WebPO/BotGuard/auth/playback', () => {
   const rules = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/dnr-telemetry.json'), 'utf8'));
-  assert.ok(Array.isArray(rules) && rules.length === 28);
+  assert.ok(Array.isArray(rules) && rules.length === 29);
   const ids = new Set(rules.map((r) => r.id));
   assert.equal(ids.size, rules.length, 'all DNR rule IDs must be unique');
+  assert.ok(rules.some((r) => r.condition?.urlFilter === '||play.google.com/log'), 'must include play.google.com/log rule');
 
   for (const r of rules) {
     const pattern = String(r.condition?.urlFilter || r.condition?.regexFilter || '');
-    for (const forbidden of ['play.google.com/log', 'att/get', 'jnn-pa', '/bg/', 'googlevideo.com', 'videoplayback', 'accounts.google.com']) {
+    for (const forbidden of ['log_event', 'log_interaction', 'att/get', 'jnn-pa', '/bg/', 'googlevideo.com', 'videoplayback', 'accounts.google.com']) {
       assert.equal(pattern.includes(forbidden), false, `DNR rule ${r.id} must never match ${forbidden}`);
     }
   }
+});
+
+test('payload-trimmer: fused trimWatchNextObject extracts avatarList, thumbLists, and commentsToken in a single pass', () => {
+  const wnData = {
+    contents: {
+      twoColumnWatchNextResults: {
+        results: {
+          results: {
+            contents: [
+              { merchandiseShelfRenderer: {} },
+              {
+                videoSecondaryInfoRenderer: {
+                  owner: {
+                    videoOwnerRenderer: {
+                      thumbnail: { thumbnails: [{ url: 'https://yt3.ggpht.com/av48.jpg', width: 48 }] },
+                    },
+                  },
+                },
+              },
+              {
+                itemSectionRenderer: {
+                  targetId: 'comments-section',
+                  contents: [
+                    { continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: 'comments_tok_123456' } } } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+        secondaryResults: {
+          secondaryResults: {
+            results: [
+              { compactPromotedVideoRenderer: {} },
+              { compactVideoRenderer: { thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/a/hq.jpg', width: 168 }] } } },
+            ],
+          },
+        },
+      },
+    },
+  };
+  const res = trimWatchNextObject(wnData, { ...DEFAULT_CONFIG });
+  assert.equal(res.uiTrimmed, 2);
+  assert.equal(res.avatarList?.[0]?.url, 'https://yt3.ggpht.com/av48.jpg');
+  assert.equal(res.thumbLists.length, 1);
+  assert.equal(res.commentsToken, 'comments_tok_123456');
+  assert.equal(getWatchNextCachedMeta(wnData)?.commentsToken, 'comments_tok_123456');
+  assert.equal(extractCommentsTokenFromWatchNext(wnData), 'comments_tok_123456');
 });
 
 test('ytcfg-patcher/flags: preserves web_watch_dom_mutation_optimization, web_player_defer_modules, and web_prefetch_preload_video', () => {

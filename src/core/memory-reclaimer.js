@@ -64,19 +64,12 @@ function mrDeleteChildRange(doc, kids, startIdx, endIdx) {
   } catch { return false; }
 }
 
-const STYLE_KEYS = new Set([
-  'enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions',
-  'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus',
-]);
+const STYLE_KEYS = new Set(['enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions', 'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus']);
 const CSS_ATTR_FLAGS = [
-  ['data-ytho-enabled', 'enabled'],
-  ['data-ytho-contain', 'cssContainment'],
-  ['data-ytho-instant', 'instantWatchPaint'],
-  ['data-ytho-notrans', 'disableHeavyTransitions'],
-  ['data-ytho-noripples', 'disableRipples'],
-  ['data-ytho-noblur', 'reduceBlurFilters'],
-  ['data-ytho-noambient', 'disableAmbientMode'],
-  ['data-ytho-cleanmenus', 'cleanMenus'],
+  ['data-ytho-enabled', 'enabled'], ['data-ytho-contain', 'cssContainment'],
+  ['data-ytho-instant', 'instantWatchPaint'], ['data-ytho-notrans', 'disableHeavyTransitions'],
+  ['data-ytho-noripples', 'disableRipples'], ['data-ytho-noblur', 'reduceBlurFilters'],
+  ['data-ytho-noambient', 'disableAmbientMode'], ['data-ytho-cleanmenus', 'cleanMenus'],
 ];
 const IO_KEYS = new Set(['enabled', 'offloadOffscreenImages', 'imageOffloadMarginPx']);
 const CHAT_KEYS = new Set(['enabled', 'pruneLiveChat']);
@@ -599,20 +592,48 @@ export function installMemoryReclaimer(ctx) {
     return removed;
   }
 
+  function pruneShortsReels(page, maxRadius) {
+    const shortsEl = page.tagName === 'YTD-SHORTS' ? page : page.querySelector?.('ytd-shorts');
+    if (!shortsEl) return 0;
+    const inner = shortsEl.querySelector?.('#shorts-inner-container');
+    const reels = inner?.children?.length ? Array.from(inner.children)
+      : (isFn(shortsEl.querySelectorAll) ? Array.from(shortsEl.querySelectorAll('ytd-reel-video-renderer, ytd-reel-video-renderer-cow')) : []);
+    if (reels.length <= maxRadius * 2 + 1) return 0;
+    const isActiveReel = (r) => Boolean(r && (r.hasAttribute?.('is-active') || (isFn(r.getAttribute) && r.getAttribute('is-active') !== null)));
+    let activeIdx = Number.isInteger(shortsEl.index) && shortsEl.index >= 0 && shortsEl.index < reels.length
+      ? shortsEl.index : reels.findIndex(isActiveReel);
+    if (activeIdx < 0) activeIdx = 0;
+    let removed = 0;
+    for (let i = reels.length - 1; i >= 0; i--) {
+      if (Math.abs(i - activeIdx) <= maxRadius) continue;
+      const reel = reels[i];
+      if (!reel || isActiveReel(reel)) continue;
+      const off = countOffloadedInSubtree(reel);
+      if (off > 0) stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - off);
+      reel.remove?.();
+      removed += 1;
+    }
+    return removed;
+  }
+
   function pruneActivePageDom(page) {
     if (!page || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
     if (Date.now() < seekPauseUntil || isDocumentFullscreen(doc)) return;
-    for (const g of queryAllOrOne(page, 'ytd-rich-grid-renderer')) pruneActiveContainer(g, g.querySelector?.('#contents'), 32, 48);
+    for (const g of queryAllOrOne(page, 'ytd-rich-grid-renderer')) {
+      const gBox = g.querySelector?.('#contents');
+      const isRow = Boolean((Array.isArray(g.data?.contents) && g.data.contents[0]?.richGridRow) || gBox?.children?.[0]?.tagName === 'YTD-RICH-GRID-ROW');
+      pruneActiveContainer(g, gBox, isRow ? 8 : 24, isRow ? 12 : 36);
+    }
     const commentsIsr = page.querySelector?.('ytd-comments ytd-item-section-renderer');
     const commentsBox = commentsIsr?.querySelector?.('#contents') || page.querySelector?.('ytd-comments #contents');
-    if (commentsIsr || commentsBox) pruneActiveContainer(commentsIsr, commentsBox, 36, 60);
+    if (commentsIsr || commentsBox) pruneActiveContainer(commentsIsr, commentsBox, 24, 40);
     const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
     const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
     const secBox = secItem?.querySelector?.('#contents') || secResults?.querySelector?.('#items');
-    if (secItem || secBox) pruneActiveContainer(secItem, secBox, 28, 45);
+    if (secItem || secBox) pruneActiveContainer(secItem, secBox, 20, 32);
     if (page.tagName === 'YTD-SEARCH') {
-      for (const s of queryAllOrOne(page, 'ytd-item-section-renderer')) pruneActiveContainer(s, s.querySelector?.('#contents'), 32, 48);
-    }
+      for (const s of queryAllOrOne(page, 'ytd-item-section-renderer')) pruneActiveContainer(s, s.querySelector?.('#contents'), 24, 36);
+    } else if (page.tagName === 'YTD-SHORTS') pruneShortsReels(page, 5);
   }
 
   function pruneWatchSections(page, cKeep, cMin, sKeep, sMin) {
@@ -624,9 +645,7 @@ export function installMemoryReclaimer(ctx) {
 
   function pruneStaleWatchOnNavStart() {
     if (!config.enabled || !isFn(doc.querySelector)) return;
-    const watchPage =
-      doc.querySelector('ytd-page-manager > ytd-watch-flexy:not([hidden]), ytd-page-manager > ytd-watch-grid:not([hidden])') ||
-      doc.querySelector('ytd-watch-flexy:not([hidden]), ytd-watch-grid:not([hidden])');
+    const watchPage = doc.querySelector('ytd-page-manager > ytd-watch-flexy:not([hidden]), ytd-page-manager > ytd-watch-grid:not([hidden])') || doc.querySelector('ytd-watch-flexy:not([hidden]), ytd-watch-grid:not([hidden])');
     if (watchPage) pruneWatchSections(watchPage, 6, 10, 12, 18);
   }
 
@@ -635,21 +654,16 @@ export function installMemoryReclaimer(ctx) {
     const tag = page.tagName;
     if (tag === 'YTD-BROWSE' || tag === 'YTD-CHANNEL-PAGE') {
       const grids = queryAllOrOne(page, 'ytd-rich-grid-renderer');
-      for (let i = 0; i < grids.length; i++) {
-        const g = grids[i];
-        const isRow = Boolean(Array.isArray(g.data?.contents) && g.data.contents[0]?.richGridRow);
-        spliceOrPrune(g, 12, 16, () => g.querySelector?.('#contents'), isRow ? 6 : 12, isRow ? 8 : 16);
-      }
+      for (let i = 0; i < grids.length; i++) spliceOrPrune(grids[i], 6, 8, () => grids[i].querySelector?.('#contents'), 6, 8);
       if (grids.length === 0 || tag === 'YTD-CHANNEL-PAGE') {
-        for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 12, 16);
-        for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) splicePolymerContents(el, 12, 16);
+        for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 6, 8);
+        for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) splicePolymerContents(el, 6, 8);
       }
     } else if (tag === 'YTD-SEARCH') {
-      for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 12, 16);
-      for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) spliceOrPrune(el, 12, 16, () => el.querySelector?.('#contents'));
-    } else if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') {
-      pruneWatchSections(page, 10, 16, 12, 18);
-    }
+      for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 6, 8);
+      for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) spliceOrPrune(el, 6, 8, () => el.querySelector?.('#contents'));
+    } else if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') pruneWatchSections(page, 6, 8, 6, 8);
+    else if (tag === 'YTD-SHORTS') pruneShortsReels(page, 1);
   }
 
   function purgeNow() {
@@ -688,16 +702,37 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
+  let navStartPruneTimer = null;
+  let navFinishPruneTimer = null;
   const pauseReclaim = (ms) => { seekPauseUntil = bumpDeadline(seekPauseUntil, ms); };
   onSharedEvent(doc, 'seeking', () => { pauseReclaim(1500); }, { passive: true, capture: true });
   onSharedEvent(doc, 'seeked', () => { seekPauseUntil = 0; }, { passive: true, capture: true });
   onSharedEvent(win, 'yt-navigate-start', () => {
     if (config.enabled) {
-      pruneStaleWatchOnNavStart();
       pauseReclaim(1500);
+      navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
+      navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
+      const sched = isFn(natives?.setTimeout) ? (fn, ms) => natives.setTimeout.call(win, fn, ms) : setTimeout;
+      navStartPruneTimer = sched(() => {
+        navStartPruneTimer = null;
+        pruneStaleWatchOnNavStart();
+      }, 0);
     }
   }, { passive: true });
-  onSharedEvent(win, 'yt-navigate-finish', () => restoreVisibleOffloaded(false), { passive: true });
+  onSharedEvent(win, 'yt-navigate-finish', () => {
+    restoreVisibleOffloaded(false);
+    if (!config.enabled || !isFn(doc.querySelectorAll)) return;
+    navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
+    const sched = isFn(natives?.setTimeout) ? (fn, ms) => natives.setTimeout.call(win, fn, ms) : setTimeout;
+    navFinishPruneTimer = sched(() => {
+      navFinishPruneTimer = null;
+      scheduleIdle(natives, () => {
+        if (!config.enabled || doc.hidden || isDocumentFullscreen(doc)) return;
+        const hiddenBrowse = doc.querySelectorAll('ytd-browse[hidden], ytd-search[hidden]');
+        for (let i = 0; i < hiddenBrowse.length; i++) pruneHiddenPageDom(hiddenBrowse[i]);
+      }, 150, 0);
+    }, 100);
+  }, { passive: true });
   attachFullscreenListeners(doc, config, pauseReclaim, pauseReclaim);
   function cancelScrollReclaim() {
     scrollReclaimTimer = clearTimer(natives, scrollReclaimTimer, win);
@@ -796,16 +831,14 @@ export function installMemoryReclaimer(ctx) {
         }
       } catch {}
     }
-    try {
-      if (isFn(win.performance?.clearResourceTimings) && (win.performance.getEntriesByType?.('resource')?.length || 0) > 150) {
-        win.performance.clearResourceTimings();
-        win.performance.clearMarks?.();
-        win.performance.clearMeasures?.();
-      }
-    } catch {}
+    if (isFn(win.performance?.clearResourceTimings) && (win.performance.getEntriesByType?.('resource')?.length || 0) > 150) {
+      try { win.performance.clearResourceTimings(); win.performance.clearMarks?.(); win.performance.clearMeasures?.(); } catch {}
+    }
   }
 
   function onNavigate() {
+    navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
+    navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
     clearDeferredRestores();
     clearPendingOffloads();
     resetScrollScanState();
@@ -817,17 +850,10 @@ export function installMemoryReclaimer(ctx) {
   setupIntersectionObserver();
 
   function scheduleDeferredInitialWork() {
-    natives.setTimeout.call(win, () => {
-      if (isLiveChatFrame()) setupChatObserver();
-      scheduleScan();
-    }, 1500);
+    natives.setTimeout.call(win, () => { if (isLiveChatFrame()) setupChatObserver(); scheduleScan(); }, 1500);
   }
-
-  if (doc.readyState === 'complete') {
-    scheduleDeferredInitialWork();
-  } else {
-    win.addEventListener?.('load', scheduleDeferredInitialWork, { once: true });
-  }
+  if (doc.readyState === 'complete') scheduleDeferredInitialWork();
+  else win.addEventListener?.('load', scheduleDeferredInitialWork, { once: true });
 
   let deferredReclaimStarted = false;
   function startDeferredReclaim() {
@@ -835,31 +861,21 @@ export function installMemoryReclaimer(ctx) {
     deferredReclaimStarted = true;
     win.addEventListener?.('scroll', scheduleScrollReclaim, { passive: true, capture: true });
   }
-
   runWhenDomReady(ctx, startDeferredReclaim);
-
   ctx.onThumbnailImage = observeImage;
 
   return {
     purgeNow,
     onNavigate,
     updateConfig(changedKeys) {
-      if (hasAnyKey(changedKeys, STYLE_KEYS)) {
-        syncCssAttributes();
-      }
-      if (hasAnyKey(changedKeys, IO_KEYS)) {
-        setupIntersectionObserver();
-        scanImages(doc, true);
-      }
+      if (hasAnyKey(changedKeys, STYLE_KEYS)) syncCssAttributes();
+      if (hasAnyKey(changedKeys, IO_KEYS)) { setupIntersectionObserver(); scanImages(doc, true); }
       if (hasAnyKey(changedKeys, CHAT_KEYS)) {
         if (!config.enabled || !config.pruneLiveChat) {
           clearChatObserver();
           chatPruneTimer = clearTimer(natives, chatPruneTimer);
           chatRetryTimer = clearTimer(natives, chatRetryTimer, win);
-        } else if (isLiveChatFrame()) {
-          detachStaleChatObserver();
-          if (!domObserver) setupChatObserver(0);
-        }
+        } else if (isLiveChatFrame()) { detachStaleChatObserver(); if (!domObserver) setupChatObserver(0); }
       }
     },
   };

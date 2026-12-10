@@ -367,6 +367,7 @@ export function installWatchTurbo(ctx) {
   function clearWatchCaches() {
     rt.wGen += 1;
     pendingCommentsToken = null;
+    commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
     cancelUnclaimedGetWatchStreams();
     shorts?.abortInFlight?.();
     for (let i = 0; i < wt2WatchClearMaps.length; i++) wt2WatchClearMaps[i].clear();
@@ -429,7 +430,7 @@ export function installWatchTurbo(ctx) {
   rt.markShortId = shorts.markId;
   rt.onShortsPlaying = () => shorts.onShortsPlaying?.();
   const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
-  predNext = createPredictiveNextPrefetcher(ctx, rt, scannerApi);
+  predNext = createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf);
   predBrowse = createPredictiveBrowsePrefetcher(ctx, rt, pf);
   optUi = createOptimisticWatchUi(ctx);
   rt.hasSpecNext = predNext.hasSpecNext;
@@ -441,6 +442,8 @@ export function installWatchTurbo(ctx) {
   };
   let pendingCommentsToken = null;
   let pendingCommentsGen = 0;
+  let commentsDeferTimer = null;
+  let watchVideoPlayedForNav = false;
 
   function flushPendingWatchComments() {
     const tok = pendingCommentsToken;
@@ -450,8 +453,32 @@ export function installWatchTurbo(ctx) {
     return pf.comments(tok);
   }
 
+  function scheduleDeferredWatchComments() {
+    if (!pendingCommentsToken || pendingCommentsGen !== rt.wGen) return;
+    if (!config.enabled || !config.warpWatchPrefetch || rt.navPending || !watchVideoPlayedForNav) return;
+    if (!wtIsWatchOrLivePath(win) || doc?.hidden === true) return;
+    commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
+    const gen = rt.wGen;
+    const sched = natives?.setTimeout || setTimeout;
+    commentsDeferTimer = sched(() => {
+      commentsDeferTimer = null;
+      if (rt.wGen !== gen || rt.navPending || !pendingCommentsToken || doc?.hidden === true) return;
+      scheduleIdle(
+        natives,
+        () => {
+          if (rt.wGen !== gen || rt.navPending || !pendingCommentsToken || doc?.hidden === true) return;
+          flushPendingWatchComments();
+        },
+        1500,
+        0,
+        win
+      );
+    }, 1500);
+  }
+
   rt.onPredictiveVideoPlaying = () => {
-    flushPendingWatchComments();
+    watchVideoPlayedForNav = true;
+    scheduleDeferredWatchComments();
     predNext.onVideoPlaying();
     predBrowse.onVideoPlaying();
   };
@@ -462,6 +489,8 @@ export function installWatchTurbo(ctx) {
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     autoplay.reset();
     pendingCommentsToken = null;
+    commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
+    watchVideoPlayedForNav = false;
     commentsCache.clear();
     commentsInFlight.clear();
     rt.lastNavStartAt = Date.now();
@@ -532,25 +561,14 @@ export function installWatchTurbo(ctx) {
 
   function prefetchWatchComments(wnData) {
     if (!config.enabled || !config.warpWatchPrefetch || !isObj(wnData)) return false;
+    if (scannerApi.isLcFor()) return false;
     const tok = extractCommentsTokenFromWatchNext(wnData);
     if (!tok) return false;
-    if (rt.lastNavStartAt === 0 && wtIsWatchOrLivePath(win) && boost.isVideoLoading()) {
-      pendingCommentsToken = tok;
-      pendingCommentsGen = rt.wGen;
-      return false;
-    }
-    return pf.comments(tok);
+    pendingCommentsToken = tok;
+    pendingCommentsGen = rt.wGen;
+    scheduleDeferredWatchComments();
+    return false;
   }
-
-  onSharedEvent(doc, 'canplay', (ev) => {
-    if (!pendingCommentsToken) return;
-    const target = ev?.target;
-    if (!target || target.tagName !== 'VIDEO') return;
-    if (target.closest?.('#inline-preview-player')) return;
-    if (wtIsWatchOrLivePath(win)) {
-      flushPendingWatchComments();
-    }
-  }, { passive: true, capture: true });
 
   onSharedEvent(win, 'yt-page-data-fetched', (ev) => {
     const pd = ev?.detail?.pageData;
@@ -583,6 +601,13 @@ export function installWatchTurbo(ctx) {
     if (wtIsWatchOrLivePath(win)) {
       boost.boost(2500);
       hist.invFeed();
+      if (!watchVideoPlayedForNav) {
+        const v = doc?.querySelector?.('#movie_player video');
+        if (v && !v.paused && v.readyState >= 3) {
+          watchVideoPlayedForNav = true;
+        }
+      }
+      scheduleDeferredWatchComments();
     } else if ((win.location?.pathname || '').startsWith('/shorts/')) {
       boost.boost(2500);
       const curShortVid = getCachedCurrentVideoId();
@@ -599,7 +624,21 @@ export function installWatchTurbo(ctx) {
 
   onSharedEvent(win, 'popstate', () => {
     clearActiveNav(true);
-    rt.popUntil = Date.now() + 2500;
+    const now = Date.now();
+    rt.popUntil = now + 2500;
+    const href = win.location?.href;
+    if (isStr(href) && href) {
+      const origin = win.location?.origin;
+      const watchTarget = extractWatchTarget(href, origin);
+      if (watchTarget && watchTarget.videoId) {
+        rt.navW = { target: watchTarget, ts: now, confirmed: true };
+      } else {
+        const browseTarget = extractBrowseTarget(href, origin);
+        if (browseTarget && browseTarget.browseId && !LOCAL_ONLY_BROWSE_IDS.has(browseTarget.browseId)) {
+          rt.navB = { key: getBrowseCacheKey(browseTarget.browseId, browseTarget.params), ts: now };
+        }
+      }
+    }
   }, { passive: true });
 
   // 4. Standalone fetch() wrapper (when net-pipeline unified fetch is not active)
@@ -647,6 +686,7 @@ export function installWatchTurbo(ctx) {
   let hiddenPurgeTimer = null;
   onSharedEvent(doc, 'visibilitychange', () => {
     if (doc.hidden) {
+      commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
       cancelUnclaimedGetWatchStreams();
       predBrowse?.onHidden?.();
       pruneExpiredCaches(false);

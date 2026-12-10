@@ -1410,8 +1410,8 @@ test('memory-reclaimer & media-optimizer: zero unconditional setInterval wakeups
 
   const ms = new moWin.MediaSource();
   ms.addSourceBuffer('video/mp4');
-  assert.equal(activeIntervals.size, 1, 'media-optimizer starts 30s timer on addSourceBuffer');
-  assert.equal(intervalLog[0].ms, 30000);
+  assert.equal(activeIntervals.size, 1, 'media-optimizer starts 60s timer on addSourceBuffer');
+  assert.equal(intervalLog[0].ms, 60000);
 
   // Pausing playback stops the timer
   playingVideo.paused = true;

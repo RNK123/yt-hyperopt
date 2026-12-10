@@ -226,12 +226,12 @@ test('RT-02 & RT-04: memory-reclaimer prunes before offload, handles Watch #cont
   const reclaimer = installMemoryReclaimer(ctx);
   reclaimer.purgeNow();
 
-  // Watch #contents pruned from 22 -> 12 BEFORE offloading surviving images
-  assert.equal(watchItems.length, 12);
-  assert.equal(stats.imagesOffloaded, 12, 'only surviving 12 images should be offloaded, not the 10 deleted ones');
-  // Both Search sections pruned from 20 -> 12 via DOM fallback
-  assert.equal(searchSec1._kids.length, 12);
-  assert.equal(searchSec2._kids.length, 12);
+  // Watch #contents pruned from 22 -> 6 BEFORE offloading surviving images
+  assert.equal(watchItems.length, 6);
+  assert.equal(stats.imagesOffloaded, 6, 'only surviving 6 images should be offloaded, not the 16 deleted ones');
+  // Both Search sections pruned from 20 -> 6 via DOM fallback
+  assert.equal(searchSec1._kids.length, 6);
+  assert.equal(searchSec2._kids.length, 6);
 
   // Permanently excluded image (masthead / tiny icon) is unobserved when leaving viewport
   const mastheadImg = mkImg('https://yt3.ggpht.com/avatar.jpg', { excluded: true });
@@ -256,7 +256,7 @@ test('RT-02 & RT-04: memory-reclaimer prunes before offload, handles Watch #cont
   hiddenPages = [hiddenSearch];
   visiblePages = [];
   reclaimer.purgeNow();
-  assert.equal(searchSec1._kids.length, 12, 'revisited search page should be pruned again even with offloadOffscreenImages=false');
+  assert.equal(searchSec1._kids.length, 6, 'revisited search page should be pruned again even with offloadOffscreenImages=false');
 });
 
 test('RT-03: player-shield dom-recovery observes ytd-popup-container with childList-only and hides dynamic toast', async () => {
@@ -491,11 +491,12 @@ test('RT-08: content.css adds layout+style containment for feed cards without pa
   assert.equal(CONTENT_CSS.includes('html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7)'), false);
 });
 
-test('RT-08b: content.css drops content-visibility paint clipping on hovered/focused feed cards & shelves', () => {
+test('RT-08b: content.css drops content-visibility paint clipping on hovered feed cards without :focus-within thrash', () => {
   assert.match(
     CONTENT_CSS,
-    /html\[data-ytho-contain="1"\]\s*:is\([^)]*ytd-rich-item-renderer[^)]*yt-lockup-view-model[^)]*\):is\(:hover,\s*:focus-within\)\s*\{\s*content-visibility:\s*visible\s*!important;\s*\}/
+    /html\[data-ytho-contain="1"\]\s*:is\([^)]*ytd-rich-item-renderer[^)]*yt-lockup-view-model[^)]*\):hover\s*\{\s*content-visibility:\s*visible\s*!important;\s*\}/
   );
+  assert.equal(CONTENT_CSS.includes(':focus-within'), false);
 });
 
 test('RT-09: polymer-optimizer skips redundant setAttribute when reflected property matches and early-exits on feed grid container', () => {

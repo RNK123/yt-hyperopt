@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
+import { installPolymerOptimizer, installDeferredFullscreen } from '../src/core/polymer-optimizer.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 
@@ -227,7 +227,9 @@ test('polymer-optimizer skips Shorts scrollend snap during fullscreen transition
     },
   };
 
-  installPolymerOptimizer({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() });
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() };
+  installPolymerOptimizer(ctx);
+  installDeferredFullscreen(ctx);
 
   const scrollerListeners = new Map();
   const scrollToCalls = [];
@@ -309,7 +311,9 @@ test('polymer-optimizer toggles Shorts fullscreen on left double-click on player
     },
   };
   const config = { ...DEFAULT_CONFIG };
-  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+  const ctx = { win, doc, config, stats: createStats() };
+  installPolymerOptimizer(ctx);
+  installDeferredFullscreen(ctx);
 
   let slideFsClicks = 0;
   let fallbackFsClicks = 0;

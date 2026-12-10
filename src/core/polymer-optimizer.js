@@ -1,120 +1,42 @@
-import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, bumpDeadline, isDocumentFullscreen, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
-import { registerWatchUiPatches } from './polymer-optimizer/watch-ui.js';
+import { PLAYER_EXCLUDE_SELECTOR, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
 
-function poUnwrapEl(n) {
-  return n && n.nodeType === 3 ? n.parentElement : n;
-}
+export * from './polymer-optimizer/watch-ui.js';
+export * from './polymer-optimizer/fullscreen.js';
+
+function poUnwrapEl(n) { return n && n.nodeType === 3 ? n.parentElement : n; }
 
 function dom2PoSetImgAttr(img, prop, attr, val) {
   img[prop] = val;
-  if (isFn(img.getAttribute)) {
-    if (img.getAttribute(attr) !== val) img.setAttribute?.(attr, val);
-  } else {
-    img.setAttribute?.(attr, val);
-  }
+  if (!isFn(img.getAttribute) || img.getAttribute(attr) !== val) img.setAttribute?.(attr, val);
 }
 
-const RIPPLE_METHODS = [
-  'uiDownAction',
-  'downAction',
-  'simulateRipple',
-  'animate',
-  'addRipple',
-];
-
-const SHORTS_CINEMATIC_METHODS = [
-  'initCinematicController',
-  'moveCinematicsToVideo',
-];
-
-const THUMB_IMAGE_METHODS = [
-  'render',
-  'connectedCallback',
-  'attached',
-  'onDataChanged',
-  'updateImage_',
-  'loadImage',
-  'onComponentDataChanged',
-];
-
-const THUMB_SECONDARY_SELECTOR =
-  '#secondary, ytd-watch-next-secondary-results-renderer, ytd-comments, #comments';
+const RIPPLE_METHODS = ['uiDownAction', 'downAction', 'simulateRipple', 'animate', 'addRipple'];
+const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
+const THUMB_IMAGE_METHODS = ['render', 'connectedCallback', 'attached', 'onDataChanged', 'updateImage_', 'loadImage', 'onComponentDataChanged'];
+const THUMB_SECONDARY_SELECTOR = '#secondary, ytd-watch-next-secondary-results-renderer, ytd-comments, #comments';
 
 const SHORTS_WHEEL_EXCLUDE_SELECTOR =
   'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, ytd-comments, tp-yt-paper-dialog, ytd-popup-container, .ytp-popup, [role="dialog"], [role="menu"], input, textarea, select';
-const SHORTS_DBLCLICK_PLAYER_SELECTOR =
-  '#shorts-player, .html5-video-player, #player-container, .ytdReelVideoRendererPlayerContainer';
-const SHORTS_DBLCLICK_EXCLUDE_SELECTOR =
-  'button, a, input, textarea, select, label, [role="button"]:not(#player-container):not(.ytdReelVideoRendererPlayerContainer):not(#shorts-player), [role="slider"], [role="menuitem"], [contenteditable="true"], ' +
-  'ytd-shorts-player-controls, desktop-shorts-player-controls, .ytdShortsPlayerControlsHost, volume-controls, ' +
-  '.ytp-chrome-top, .ytp-chrome-bottom, .ytp-popup, .ytp-settings-menu, .ytp-suggested-action, ' +
-  '#actions, reel-action-bar-view-model, #yt-hyperopt-fb-shorts-wrap, ' +
-  '#metapanel, yt-reel-metapanel-view-model, yt-reel-channel-bar-view-model, yt-shorts-video-title-view-model, ' +
-  '#progress-bar, yt-progress-bar, .ytPlayerProgressBarHost, tp-yt-paper-slider, ' +
-  'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, .navigation-container, .navigation-button, ' +
-  'tp-yt-iron-dropdown, tp-yt-paper-dialog, yt-sheet-view-model, yt-dialog-view-model';
-const SHORTS_FS_BTN_SELECTOR =
-  '.ytdShortsPlayerControlsFullscreenButtonShape button, #fullscreen-button-shape button, button#fullscreen-button-shape';
 const SHORTS_WHEEL_COOLDOWN_MS = 180;
 const SHORTS_WHEEL_PIXEL_THRESHOLD = 40;
 const SHORTS_WHEEL_ACCUM_RESET_MS = 150;
 const SHORTS_SNAP_EPSILON_PX = 4;
 
 const SHORTS_SCROLLABLE_CACHE_MS = 200;
-const FS_POLISH_WINDOW_MS = 250;
-const POLYMER_OVERLAY_TAGS = [
-  'tp-yt-iron-dropdown',
-  'tp-yt-paper-dialog',
-];
+const POLYMER_OVERLAY_TAGS = ['tp-yt-iron-dropdown', 'tp-yt-paper-dialog'];
 
 export function installPolymerOptimizer(ctx) {
   const { win, doc, config, stats } = ctx;
-
-  if (!win.customElements || !isFn(win.customElements.define)) {
-    return;
-  }
+  if (!win.customElements || !isFn(win.customElements.define)) return;
 
   const boundShortsScrollers = new WeakSet();
   let feedThumbCount = 0;
   let secondaryThumbCount = 0;
-  let cachedIsMediaRoute = isMediaPath(win.location?.pathname || '');
-  let fsTransitionUntil = 0;
-  let fsPolishUntil = 0;
-  let fsTransAttrUntil = 0;
-  let fsTransAttrTimer = null;
+  const initPath = win.location?.pathname;
+  let cachedIsMediaRoute = isMediaPath(initPath || '');
   let shortsNavGen = 0;
 
-  const pulseFsTransAttr = () => {
-    if (!config.enabled || !config.disableHeavyTransitions) return;
-    const root = doc?.documentElement;
-    if (!root || !isFn(root.setAttribute)) return;
-    root.setAttribute('data-ytho-fs-trans', '1');
-    fsTransAttrUntil = bumpDeadline(fsTransAttrUntil, FS_POLISH_WINDOW_MS);
-    if (fsTransAttrTimer !== null) return;
-    const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
-    const checkClear = () => {
-      fsTransAttrTimer = null;
-      const rem = fsTransAttrUntil - Date.now();
-      if (rem > 0) {
-        fsTransAttrTimer = scheduleTimer(checkClear, rem);
-        return;
-      }
-      root.removeAttribute?.('data-ytho-fs-trans');
-    };
-    fsTransAttrTimer = scheduleTimer(checkClear, FS_POLISH_WINDOW_MS);
-  };
-
-  const markFsTransition = (ms) => {
-    fsTransitionUntil = bumpDeadline(fsTransitionUntil, ms);
-    pulseFsTransAttr();
-  };
-  const onFsChange = (ms) => {
-    markFsTransition(ms);
-    fsPolishUntil = bumpDeadline(fsPolishUntil, FS_POLISH_WINDOW_MS);
-  };
-  attachFullscreenListeners(doc, config, onFsChange, markFsTransition);
-
-  const isInFsPolishWindow = () => fsPolishUntil > 0 && Date.now() < fsPolishUntil;
+  const isInFsPolishWindow = () => (ctx.fsPolishUntil || 0) > 0 && Date.now() < ctx.fsPolishUntil;
 
   function deferAfterFsPolish(instance, slotKey, invoke) {
     let state = instance[slotKey];
@@ -132,7 +54,7 @@ export function installPolymerOptimizer(ctx) {
 
     const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
     const runAfterWindow = () => {
-      const rem = fsPolishUntil - Date.now();
+      const rem = (ctx.fsPolishUntil || 0) - Date.now();
       if (rem > 0) {
         scheduleTimer(runAfterWindow, rem);
         return;
@@ -148,64 +70,19 @@ export function installPolymerOptimizer(ctx) {
       });
     };
 
-    scheduleTimer(runAfterWindow, Math.max(0, fsPolishUntil - Date.now()));
+    scheduleTimer(runAfterWindow, Math.max(0, (ctx.fsPolishUntil || 0) - Date.now()));
   }
-
-  function toggleShortsFullscreen(shortsEl, rawTarget) {
-    markFsTransition(1500);
-    const slide =
-      rawTarget.closest('ytd-reel-video-renderer, ytd-reel-video-renderer-cow, .reel-video-in-sequence-new') ||
-      shortsEl.querySelector?.('ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active], [is-active]');
-    const fsBtn =
-      slide?.querySelector?.(SHORTS_FS_BTN_SELECTOR) ||
-      shortsEl.querySelector?.(SHORTS_FS_BTN_SELECTOR);
-    if (fsBtn && isFn(fsBtn.click) && !fsBtn.disabled && fsBtn.getAttribute?.('aria-disabled') !== 'true') {
-      fsBtn.click();
-      return true;
-    }
-    try {
-      const isFs = isDocumentFullscreen(doc);
-      const fsTarget = isFs ? doc : (doc.documentElement || shortsEl);
-      const fn = isFs
-        ? (doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen)
-        : (fsTarget?.requestFullscreen || fsTarget?.webkitRequestFullscreen || fsTarget?.mozRequestFullScreen);
-      if (isFn(fn)) {
-        const p = fn.call(fsTarget);
-        if (p && isFn(p.catch)) p.catch(() => {});
-        return true;
-      }
-    } catch {
-      // Ignore fullscreen request errors outside valid user activation
-    }
-    return false;
-  }
-
-  onSharedEvent(
-    doc,
-    'dblclick',
-    (ev) => {
-      if (!config.enabled || !ev || ev.defaultPrevented) return;
-      if (ev.button !== 0 || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
-      const rawTarget = poUnwrapEl(ev.target);
-      if (!rawTarget || !isFn(rawTarget.closest)) return;
-      const shortsEl = rawTarget.closest('ytd-shorts');
-      if (!shortsEl) return;
-      if (!rawTarget.closest(SHORTS_DBLCLICK_PLAYER_SELECTOR)) return;
-      if (rawTarget.closest(SHORTS_DBLCLICK_EXCLUDE_SELECTOR)) return;
-      ev.preventDefault?.();
-      toggleShortsFullscreen(shortsEl, rawTarget);
-    },
-    { capture: false, passive: false }
-  );
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     feedThumbCount = 0;
     secondaryThumbCount = 0;
-    cachedIsMediaRoute = isMediaPath(win.location?.pathname || '');
+    const p = win.location?.pathname;
+    cachedIsMediaRoute = isMediaPath(p || '');
     shortsNavGen += 1;
   }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', () => {
-    cachedIsMediaRoute = isMediaPath(win.location?.pathname || '');
+    const p = win.location?.pathname;
+    cachedIsMediaRoute = isMediaPath(p || '');
   }, { passive: true });
 
   // Single-pass ancestor classification: 0 = feed, 1 = secondary, 2 = excluded (player)
@@ -369,11 +246,7 @@ export function installPolymerOptimizer(ctx) {
 
   function markPatched(proto) {
     if (!proto || proto.__ytHyperOptPatched) return false;
-    try {
-      Object.defineProperty(proto, '__ytHyperOptPatched', { value: true, configurable: true });
-    } catch {
-      // Ignore frozen prototype
-    }
+    try { Object.defineProperty(proto, '__ytHyperOptPatched', { value: true, configurable: true }); } catch {}
     return true;
   }
 
@@ -382,25 +255,15 @@ export function installPolymerOptimizer(ctx) {
     const orig = target[method];
     if (!isFn(orig) || orig.__ytHyperOptWrapped) return;
     const wrapped = buildWrapper(orig);
-    try {
-      Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true });
-    } catch {
-      // Ignore
-    }
-    try {
-      target[method] = wrapped;
-    } catch {
-      // Ignore frozen prototype
-    }
+    try { Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true }); } catch {}
+    try { target[method] = wrapped; } catch {}
   }
 
   // Polymer.legacyOptimizations=true (watch.html) defers copying methods from ctor.generatedFrom onto ctor.prototype until _registered() runs on first instantiation.
   function patchPolymerTarget(ctor, applyToTarget) {
     const proto = ctor?.prototype;
     if (!markPatched(proto)) return;
-    if (isObj(ctor.generatedFrom)) {
-      applyToTarget(ctor.generatedFrom);
-    }
+    if (isObj(ctor.generatedFrom)) applyToTarget(ctor.generatedFrom);
     applyToTarget(proto);
     if (isFn(proto._registered)) {
       wrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
@@ -650,7 +513,7 @@ export function installPolymerOptimizer(ctx) {
       'scrollend',
       () => {
         if (!config.enabled || !config.disableHeavyTransitions || shortsEl.cowCarousel) return;
-        if (Date.now() < fsTransitionUntil || shortsEl.shouldUpdateItemHeight) return;
+        if (Date.now() < (ctx.fsTransitionUntil || 0) || shortsEl.shouldUpdateItemHeight) return;
         const nearest = findNearestShortsSlide(shortsEl, scroller);
         if (nearest) snapScrollerToSlide(scroller, nearest, true);
       },
@@ -717,7 +580,8 @@ export function installPolymerOptimizer(ctx) {
     });
   }
 
-  const initPath = win.location?.pathname;
+  const ce = win.customElements;
+  const hasWhenDefined = isFn(ce.whenDefined);
   const isInitialShorts = isStr(initPath) && initPath.startsWith('/shorts/');
   const patchShortsCtor = (ctor) => {
     patchPolymerTarget(ctor, applyShortsMethods);
@@ -730,20 +594,30 @@ export function installPolymerOptimizer(ctx) {
     }
   };
 
-  const pendingTags = Object.create(null);
-  pendingTags['tp-yt-paper-ripple'] = (ctor) => patchPolymerTarget(ctor, applyRippleMethods);
-  pendingTags['yt-image'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
-  pendingTags['yt-thumbnail-view-model'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
-
+  const pendingTags = new Map();
   const extraTagPatches = new Map();
-  if (isInitialShorts) {
-    pendingTags['ytd-shorts'] = patchShortsCtor;
-    pendingTags['ytd-reel-video-renderer'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView');
-    pendingTags['ytd-shorts-carousel'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo');
-  } else {
+
+  if (hasWhenDefined) {
+    // Patch via ce.get / ce.whenDefined directly — never wrap ce.define when whenDefined exists.
+    extraTagPatches.set('tp-yt-paper-ripple', (ctor) => patchPolymerTarget(ctor, applyRippleMethods));
+    extraTagPatches.set('yt-image', (ctor) => patchPolymerTarget(ctor, applyImageMethods));
+    extraTagPatches.set('yt-thumbnail-view-model', (ctor) => patchPolymerTarget(ctor, applyImageMethods));
     extraTagPatches.set('ytd-shorts', patchShortsCtor);
     extraTagPatches.set('ytd-reel-video-renderer', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView'));
     extraTagPatches.set('ytd-shorts-carousel', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo'));
+  } else {
+    pendingTags.set('tp-yt-paper-ripple', (ctor) => patchPolymerTarget(ctor, applyRippleMethods));
+    pendingTags.set('yt-image', (ctor) => patchPolymerTarget(ctor, applyImageMethods));
+    pendingTags.set('yt-thumbnail-view-model', (ctor) => patchPolymerTarget(ctor, applyImageMethods));
+    if (isInitialShorts) {
+      pendingTags.set('ytd-shorts', patchShortsCtor);
+      pendingTags.set('ytd-reel-video-renderer', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView'));
+      pendingTags.set('ytd-shorts-carousel', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo'));
+    } else {
+      extraTagPatches.set('ytd-shorts', patchShortsCtor);
+      extraTagPatches.set('ytd-reel-video-renderer', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView'));
+      extraTagPatches.set('ytd-shorts-carousel', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo'));
+    }
   }
   for (const tag of ['yt-img-shadow', 'yt-avatar-shape', 'yt-decorated-avatar-view-model']) {
     extraTagPatches.set(tag, (ctor) => patchPolymerTarget(ctor, applyAvatarImageMethods));
@@ -751,27 +625,12 @@ export function installPolymerOptimizer(ctx) {
   for (let i = 0; i < POLYMER_OVERLAY_TAGS.length; i++) {
     extraTagPatches.set(POLYMER_OVERLAY_TAGS[i], (ctor) => patchPolymerTarget(ctor, applyOverlayMethods));
   }
-
-  registerWatchUiPatches(ctx, pendingTags, {
-    markPatched,
-    wrapMethod,
-    patchPolymerTarget,
-    isInFsPolishWindow,
-    deferAfterFsPolish,
-    extraTagPatches,
-  });
-  let pendingCount = Object.keys(pendingTags).length;
-
-  const ce = win.customElements;
   if (isFn(ce.get)) {
-    const keys = Object.keys(pendingTags);
-    for (let i = 0; i < keys.length; i++) {
-      const tag = keys[i];
+    for (const [tag, patch] of pendingTags) {
       const existing = ce.get(tag);
       if (existing) {
-        pendingTags[tag](existing);
-        delete pendingTags[tag];
-        pendingCount -= 1;
+        patch(existing);
+        pendingTags.delete(tag);
       }
     }
     for (const [tag, patch] of extraTagPatches) {
@@ -805,9 +664,9 @@ export function installPolymerOptimizer(ctx) {
     extraTagPatches.clear();
   }
 
-  if (pendingCount === 0) patchExtraTagsWhenDefined();
+  if (pendingTags.size === 0) patchExtraTagsWhenDefined();
 
-  if (pendingCount > 0) {
+  if (pendingTags.size > 0) {
     const rawDefine = ce.define;
     const nativeDefine =
       isFn(rawDefine.bind)
@@ -816,7 +675,7 @@ export function installPolymerOptimizer(ctx) {
     const hadOwnDefine = Object.prototype.hasOwnProperty.call(ce, 'define');
 
     function maybeRestoreDefine() {
-      if (pendingCount > 0 || ce.define !== hyperDefine) return;
+      if (pendingTags.size > 0 || ce.define !== hyperDefine) return;
       try {
         if (hadOwnDefine) {
           ce.define = rawDefine;
@@ -833,11 +692,10 @@ export function installPolymerOptimizer(ctx) {
     }
 
     function hyperDefine(name, ctor, options) {
-      const patch = pendingTags[name];
+      const patch = pendingTags.get(name);
       if (patch !== undefined) {
         patch(ctor);
-        delete pendingTags[name];
-        pendingCount -= 1;
+        pendingTags.delete(name);
         maybeRestoreDefine();
       } else if (extraTagPatches.has(name)) {
         const extraPatch = extraTagPatches.get(name);

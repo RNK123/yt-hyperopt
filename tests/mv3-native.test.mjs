@@ -124,9 +124,9 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
   assert.equal(chatEntry.run_at, 'document_idle');
 });
 
-test('MV3 dnr-telemetry.json: valid 21-rule schema, blocks EMPTY_204_PATHS & 3p ad scripts/frames, never blocks /generate_204, PRESERVE_PATHS, googlevideo, or JSON_200_PATHS', () => {
+test('MV3 dnr-telemetry.json: valid 29-rule schema, blocks EMPTY_204_PATHS, play.google.com/log & 3p ad scripts/frames, never blocks /generate_204, PRESERVE_PATHS, googlevideo, or youtubei log_event', () => {
   assert.ok(Array.isArray(DNR_RULES));
-  assert.equal(DNR_RULES.length, 28);
+  assert.equal(DNR_RULES.length, 29);
 
   const ids = new Set();
   for (const rule of DNR_RULES) {
@@ -179,6 +179,7 @@ test('MV3 dnr-telemetry.json: valid 21-rule schema, blocks EMPTY_204_PATHS & 3p 
     'https://www.youtube.com/pagead/paralleladview?ai=123',
     'https://www.youtube.com/pagead/viewthroughconversion/123/',
     'https://www.youtube.com/pagead/conversion/123/',
+    'https://play.google.com/log?format=json',
   ];
   for (const url of mustBlockUrls) {
     assert.equal(isBlockedByDnr(url, 'www.youtube.com', 'xmlhttprequest'), true, `Expected DNR to block ${url}`);
@@ -224,9 +225,9 @@ test('MV3 dnr-telemetry.json: valid 21-rule schema, blocks EMPTY_204_PATHS & 3p 
     'https://r2---sn-test.c.youtube.com/videoplayback?id=1',
     // JSON_200_PATHS (must be handled in-page with HTTP 200 {}, never hard-blocked by DNR!)
     'https://www.youtube.com/youtubei/v1/log_event?alt=json',
+    'https://www.youtube.com/youtubei/v1/log_interaction?alt=json',
     'https://www.youtube.com/youtubei/v1/pcs/activeview?alt=json',
     'https://www.youtube.com/youtubei/v1/error_204?alt=json',
-    'https://play.google.com/log?format=json',
     // Preserved pagead identity endpoint
     'https://www.youtube.com/pagead/id',
   ];
@@ -740,6 +741,58 @@ test('MV3 bridge.js: yt-hyperopt:ready handshake, storage.onChanged cross-tab sy
   assert.ok(errRes);
   assert.equal(errRes.detail.ok, false);
   assert.deepEqual(errRes.detail.segments, []);
+});
+
+test('MV3 bridge.js: skips redundant cold-boot SYNC_STORED_CONFIG when data-ytho-cfg digest matches, preserves storage.onChanged sync', async () => {
+  const storedConfig = { configVersion: 15, enabled: true, flashbangBrightness: 55, sponsorBlockCategories: ['sponsor'] };
+  const keys = Object.keys(storedConfig).sort();
+  let h = 2166136261;
+  for (const k of keys) {
+    const v = storedConfig[k];
+    const entry = `${k}=${Array.isArray(v) ? v.join(',') : String(v)};`;
+    for (let j = 0; j < entry.length; j++) {
+      h ^= entry.charCodeAt(j);
+      h = Math.imul(h, 16777619);
+    }
+  }
+  const digest = (h >>> 0).toString(36);
+
+  const dispatchedToMain = [];
+  let storageOnChangedCb = null;
+  const bridgeCtx = {
+    document: {
+      documentElement: {
+        getAttribute: (name) => (name === 'data-ytho-ready' ? '1' : name === 'data-ytho-cfg' ? digest : null),
+      },
+    },
+    setTimeout,
+    clearTimeout,
+    CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: (ev) => {
+      if (ev.type === 'yt-hyperopt:cmd') dispatchedToMain.push(JSON.parse(ev.detail));
+    },
+    browser: {
+      storage: {
+        local: { get: async () => ({ ytHyperOptConfig: { ...storedConfig } }), set: async () => {} },
+        onChanged: { addListener: (cb) => { storageOnChangedCb = cb; } },
+      },
+      runtime: { onMessage: { addListener: () => {} }, sendMessage: async () => ({}) },
+    },
+  };
+  bridgeCtx.window = bridgeCtx;
+  bridgeCtx.globalThis = bridgeCtx;
+  vm.runInNewContext(BRIDGE_SRC, bridgeCtx);
+  await flushMicrotasks();
+
+  assert.equal(dispatchedToMain.length, 0, 'matching data-ytho-cfg digest must skip redundant SYNC_STORED_CONFIG on cold start');
+
+  storageOnChangedCb({ ytHyperOptConfig: { newValue: { ...storedConfig, flashbangBrightness: 40 } } }, 'local');
+  await flushMicrotasks();
+  assert.equal(dispatchedToMain.length, 1, 'storage.onChanged must still push live config changes to MAIN');
+  assert.equal(dispatchedToMain[0].type, 'SYNC_STORED_CONFIG');
+  assert.equal(dispatchedToMain[0].payload.flashbangBrightness, 40);
 });
 
 test('MV3 live-chat.js: prunes /live_chat DOM, respects history scroll, and reacts to storage.onChanged + pagehide', async () => {

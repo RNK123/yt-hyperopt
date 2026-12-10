@@ -12,6 +12,7 @@ import {
   whenDocRootReady,
 } from './dom-helpers.js';
 import { plaCreateMenuHeightManager } from './page-load-accelerator/menu-height.js';
+import { plaCreateDeferredWarmups } from './page-load-accelerator/deferred-warmups.js';
 import { createColdLoadPreloader } from './page-load-accelerator/cold-preload.js';
 import { createPageLoadWarmups } from './page-load-accelerator/warmups.js';
 import { createGoogleFontDeferrer } from './page-load-accelerator/font-defer.js';
@@ -26,13 +27,19 @@ const MENU_ENDPOINTS = new Map([
 // yt3.googleusercontent.com is warmed on-demand for channel routes via warmChannelAvatarOrigin().
 const CDN_ORIGINS = [
   { origin: 'https://i.ytimg.com', anonymous: false, key: 'https://i.ytimg.com|0' },
+  { origin: 'https://fonts.gstatic.com', anonymous: true, key: 'https://fonts.gstatic.com|1' },
   { origin: 'https://yt3.ggpht.com', anonymous: false, key: 'https://yt3.ggpht.com|0' },
   { origin: 'https://www.gstatic.com', anonymous: false, key: 'https://www.gstatic.com|0' },
-  { origin: 'https://fonts.gstatic.com', anonymous: true, key: 'https://fonts.gstatic.com|1' },
 ];
 const MAX_PRECONNECT_ENTRIES = 10;
 
 const PLA_NOOP_MENUS = { restore() {}, clear() {}, trim: (_k, t) => t, trimObj() {} };
+const PLA_NOOP_DEFERRED_WARMUPS = {
+  warmAssetsForIntent() {},
+  preloadSpaThumbs: () => 0,
+  preloadWatch: () => 0,
+  clearSpaPreloads() {},
+};
 
 export function installPageLoadAccelerator(ctx) {
   const { win, doc, config, stats } = ctx;
@@ -86,10 +93,13 @@ export function installPageLoadAccelerator(ctx) {
   const isColdWatchBoot =
     win.location?.pathname === '/watch' && (!doc?.readyState || doc.readyState === 'loading');
   if (isColdWatchBoot) {
-    const primaryCdn = CDN_ORIGINS[0];
-    attachPreconnect(primaryCdn.origin, primaryCdn.anonymous, false, primaryCdn.key);
+    // Preconnect i.ytimg.com (LCP poster) + fonts.gstatic.com (anonymous CORS pool for UI SVG icons) at document_start
+    for (let i = 0; i < 2; i++) {
+      const c = CDN_ORIGINS[i];
+      attachPreconnect(c.origin, c.anonymous, false, c.key);
+    }
     runWhenDomReady(ctx, () => {
-      for (let i = 1; i < CDN_ORIGINS.length; i++) {
+      for (let i = 2; i < CDN_ORIGINS.length; i++) {
         const c = CDN_ORIGINS[i];
         attachPreconnect(c.origin, c.anonymous, false, c.key);
       }
@@ -110,6 +120,7 @@ export function installPageLoadAccelerator(ctx) {
     menuHeightFactory = factory;
     if (config.enabled && config.cleanMenus) getMenuHeights().restore();
   }
+
   let coldPreloadInst = null;
   const getColdPreload = () => coldPreloadInst || (coldPreloadInst = createColdLoadPreloader(ctx));
   const fonts = createGoogleFontDeferrer(ctx);
@@ -120,9 +131,28 @@ export function installPageLoadAccelerator(ctx) {
     ctx,
     attachPreconnect,
     (data) => getColdPreload().preloadThumbs(data),
-    (data, isSpa) => getColdPreload().preloadWatch(data, isSpa),
     (pr) => getColdPreload().preloadWatchPoster(pr)
   );
+
+  let deferredWarmupsFactory = typeof plaCreateDeferredWarmups === 'function' ? plaCreateDeferredWarmups : null;
+  let deferredWarmupsInst = null;
+  const getDeferredWarmups = () => {
+    if (deferredWarmupsInst) return deferredWarmupsInst;
+    if (!deferredWarmupsFactory) return PLA_NOOP_DEFERRED_WARMUPS;
+    const cp = getColdPreload();
+    deferredWarmupsInst = deferredWarmupsFactory(ctx, {
+      getDiscoveredAssets: warmups.getDiscoveredAssets,
+      setDiscoveredAssets: warmups.onAssetsDiscovered,
+      canPreload: cp.canPreload,
+      injectPreloadLink: cp.injectPreloadLink,
+      preloadedUrls: cp.preloadedUrls,
+    });
+    return deferredWarmupsInst;
+  };
+  function attachDeferredWarmups(factory) {
+    if (deferredWarmupsFactory || !isFn(factory)) return;
+    deferredWarmupsFactory = factory;
+  }
 
   let mediaWarmedOnFetch = false;
 
@@ -190,13 +220,12 @@ export function installPageLoadAccelerator(ctx) {
   warmups.hookData();
 
   if (win && isFn(win.addEventListener)) {
-    warmups.scheduleAssets();
     runWhenDomReady(ctx, () => {
       stopSharedHeadObserver();
       warmups.warmMedia();
       getMenuHeights().restore();
     });
-    onSharedEvent(win, 'yt-navigate-start', () => coldPreloadInst?.clearSpaPreloads(), { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', () => deferredWarmupsInst?.clearSpaPreloads(), { passive: true });
     onSharedEvent(
       win,
       'yt-page-data-fetched',
@@ -209,9 +238,9 @@ export function installPageLoadAccelerator(ctx) {
           warmups.trimSpaHome(pd);
           const c = isObj(pd.response) ? pd.response.contents : null;
           if (c?.twoColumnWatchNextResults || c?.singleColumnWatchNextResults) {
-            getColdPreload().preloadWatch(pd.response, true);
+            getDeferredWarmups().preloadWatch(pd.response, true);
           } else if (c?.twoColumnBrowseResultsRenderer || c?.singleColumnBrowseResultsRenderer || c?.twoColumnSearchResultsRenderer) {
-            getColdPreload().preloadSpaThumbs(pd.response);
+            getDeferredWarmups().preloadSpaThumbs(pd.response);
           }
         }
       },
@@ -228,14 +257,17 @@ export function installPageLoadAccelerator(ctx) {
   return {
     handleFetch,
     injectPreconnect,
-    warmPlayerAssetsForIntent: warmups.warmAssetsForIntent,
+    warmPlayerAssetsForIntent: () => getDeferredWarmups().warmAssetsForIntent(),
     onPlayerAssetsDiscovered: warmups.onAssetsDiscovered,
     warmInitialMediaOrigin: warmups.warmMedia,
-    preloadSpaThumbs: (data) => getColdPreload().preloadSpaThumbs(data),
-    preloadWatchHero: (data, isSpa) => getColdPreload().preloadWatch(data, isSpa),
+    warmMediaFromResp: warmups.warmMediaFromResp,
+    deferWatchCommentsHint: warmups.deferCommentsHint,
+    preloadSpaThumbs: (data) => getDeferredWarmups().preloadSpaThumbs(data),
+    preloadWatchHero: (data, isSpa) => getDeferredWarmups().preloadWatch(data, isSpa),
     preloadWatchPoster: (pr) => getColdPreload().preloadWatchPoster(pr),
     trimMenuObject: (obj, key) => getMenuHeights().trimObj(obj, key),
     attachMenuHeightManager,
+    attachDeferredWarmups,
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {
         if (!config.enabled || !config.cleanMenus) menuHeightsInst?.clear();

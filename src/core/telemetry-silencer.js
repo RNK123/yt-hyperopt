@@ -144,7 +144,37 @@ function classifyTelemetryFallback(rawUrl, baseHref) {
 }
 
 export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
-  if (!rawUrl || !isStr(rawUrl) || !TELEMETRY_HINT_RE.test(rawUrl)) return null;
+  if (!rawUrl || !isStr(rawUrl)) return null;
+  const c0 = rawUrl.charCodeAt(0);
+  if (c0 === 104) {
+    if (rawUrl.startsWith('https://i.ytimg.com/') || rawUrl.startsWith('https://yt3.ggpht.com/') || rawUrl.startsWith('https://fonts.gstatic.com/')) {
+      return null;
+    }
+    if (rawUrl.startsWith('https://www.youtube.com/youtubei/v1/')) {
+      const c = rawUrl.charCodeAt(36);
+      if (
+        (c === 112 && rawUrl.startsWith('player', 36)) ||
+        (c === 110 && rawUrl.startsWith('next', 36)) ||
+        (c === 103 && rawUrl.startsWith('get_watch', 36)) ||
+        (c === 98 && rawUrl.startsWith('browse', 36)) ||
+        (c === 115 && rawUrl.startsWith('search', 36))
+      ) {
+        return null;
+      }
+    }
+  } else if (c0 === 47 && rawUrl.startsWith('/youtubei/v1/')) {
+    const c = rawUrl.charCodeAt(13);
+    if (
+      (c === 112 && rawUrl.startsWith('player', 13)) ||
+      (c === 110 && rawUrl.startsWith('next', 13)) ||
+      (c === 103 && rawUrl.startsWith('get_watch', 13)) ||
+      (c === 98 && rawUrl.startsWith('browse', 13)) ||
+      (c === 115 && rawUrl.startsWith('search', 13))
+    ) {
+      return null;
+    }
+  }
+  if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
   if (!scanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
 
   const { hs, he, ps, pe, up } = tsRange;
@@ -301,7 +331,9 @@ export function installTelemetrySilencer(ctx) {
     const nativeSend = xhrProto.send;
     const nativeAbort = xhrProto.abort;
     const nativeSetRequestHeader = xhrProto.setRequestHeader;
-    const xhrStates = new WeakMap(); // xhr -> { gen, mode, url, spoofed }
+    const xhrStates = new WeakMap(); // fallback for non-extensible XHR mocks
+    const TS_STATE_SYM = Symbol('ytho.ts.xhr');
+    let hasFallbackStates = false;
     const SPOOFED_PROPS = [
       'readyState',
       'status',
@@ -312,11 +344,20 @@ export function installTelemetrySilencer(ctx) {
       'getAllResponseHeaders',
     ];
 
+    function getXhrState(xhr) {
+      return xhr[TS_STATE_SYM] || (hasFallbackStates ? xhrStates.get(xhr) : null);
+    }
+
     function getOrCreateState(xhr) {
-      let st = xhrStates.get(xhr);
+      let st = getXhrState(xhr);
       if (!st) {
         st = { gen: 0, mode: null, url: null, spoofed: false };
-        xhrStates.set(xhr, st);
+        try {
+          xhr[TS_STATE_SYM] = st;
+        } catch {
+          hasFallbackStates = true;
+          xhrStates.set(xhr, st);
+        }
       }
       return st;
     }
@@ -335,7 +376,7 @@ export function installTelemetrySilencer(ctx) {
 
     xhrProto.open = function hyperXhrOpen(_, url) {
       const urlStr = isStr(url) ? url : String(url);
-      let st = xhrStates.get(this);
+      let st = getXhrState(this);
       if (!st && urlStr.includes('googlevideo.com') && !urlStr.includes('/youtubei/v1/')) {
         return nativeOpen.apply(this, arguments);
       }
@@ -356,7 +397,7 @@ export function installTelemetrySilencer(ctx) {
 
     if (isFn(nativeAbort)) {
       xhrProto.abort = function hyperXhrAbort() {
-        const st = xhrStates.get(this);
+        const st = getXhrState(this);
         if (st) {
           st.gen += 1;
           st.mode = null;
@@ -369,7 +410,7 @@ export function installTelemetrySilencer(ctx) {
     if (isFn(nativeSetRequestHeader)) {
       xhrProto.setRequestHeader = function hyperXhrSetRequestHeader(name, value) {
         if (isFn(ctx.onXhrHeader) && name != null && value != null) {
-          const st = xhrStates.get(this);
+          const st = getXhrState(this);
           const urlStr = st?.url;
           if (urlStr) {
             const lower = String(name).toLowerCase();
@@ -390,8 +431,9 @@ export function installTelemetrySilencer(ctx) {
     }
 
     xhrProto.send = function hyperXhrSend() {
-      const st = xhrStates.get(this);
-      if (st && st.mode && config.enabled && config.silenceTelemetry) {
+      const st = this[TS_STATE_SYM] || (hasFallbackStates ? xhrStates.get(this) : null);
+      if (!st) return nativeSend.apply(this, arguments);
+      if (st.mode && config.enabled && config.silenceTelemetry) {
         const mode = st.mode;
         st.mode = null;
         const sendGen = ++st.gen;

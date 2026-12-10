@@ -5,7 +5,6 @@ import {
   WT_VIDEO_CARD_SELECTOR,
   getBrowseCacheKey,
   parseOriginUrl,
-  wt2FastPlainWatchTarget,
   wtIsHomeOrSubsPath,
   wtIsWatchOrLivePath,
 } from './constants.js';
@@ -19,7 +18,9 @@ import {
   hasLinkedCommentParam,
   isSameOriginWatchUrl,
   wtClosestAnchor,
+  wtExtractPreviewWatchTarget,
 } from './body-utils.js';
+import { canUseSplitWatch } from './split-watch.js';
 
 const CARD_FALLBACK_SELECTOR = `${WT_VIDEO_CARD_SELECTOR}, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2`;
 const AUTOPLAY_PREFETCH_LEAD_SECS = 18;
@@ -62,6 +63,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
 
   let lastPointerDownAnchor = null;
   let lastPointerDownVid = null;
+  let lastPointerDownCard = null;
 
   onSharedEvent(doc, 'seeking', () => {
     if (config.enabled) rt.seekBoost(1500);
@@ -161,6 +163,25 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           return;
         }
         if (isPrimaryUnmodifiedClick(ev)) {
+          const previewTarget = wtExtractPreviewWatchTarget(ev.target, rt.lastHoverW);
+          if (previewTarget && previewTarget.videoId) {
+            const origin = win.location?.origin || 'https://www.youtube.com';
+            const href = `${origin}/watch?v=${previewTarget.videoId}`;
+            lastPointerDownVid = previewTarget.videoId;
+            rt.onPredictivePointerDown?.(null, previewTarget);
+            rt.warmKnownGv?.();
+            beginMediaNav(href, previewTarget.videoId, { withBoost: true });
+            rt.navW = { target: previewTarget, ts: Date.now(), confirmed: false };
+            if (config.warpWatchPrefetch) {
+              if (rt.isStream() || (!rt.isMob?.() && canUseSplitWatch(win, rt))) {
+                pf.getWatch(previewTarget, { urgent: true });
+              } else {
+                pf.next(previewTarget, { urgent: true });
+              }
+            }
+            ctx.onWatchTargetHint?.(previewTarget.videoId);
+            return;
+          }
           const interactiveTarget = extractBrowseTargetFromInteractive(ev.target);
           if (interactiveTarget) {
             activateBrowseNav(interactiveTarget);
@@ -173,8 +194,12 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       if (!isPrimaryUnmodifiedClick(ev) || !staysInTab) return;
 
       lastPointerDownAnchor = anchor;
+      const downEl = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
+      lastPointerDownCard =
+        (downEl && isFn(downEl.closest) ? downEl.closest(CARD_FALLBACK_SELECTOR) : null) ||
+        (isFn(anchor.closest) ? anchor.closest(CARD_FALLBACK_SELECTOR) : null);
       const origin = win.location?.origin;
-      const target = wt2FastPlainWatchTarget(anchor.href, origin) || extractWatchTargetFromAnchor(anchor, origin);
+      const target = extractWatchTargetFromAnchor(anchor, origin);
       const sbVid = target?.videoId || rt.navVid(anchor.href);
       lastPointerDownVid = target?.videoId || sbVid || null;
       if (target) {
@@ -183,7 +208,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         beginMediaNav(anchor.href, target.videoId, { withBoost: true });
         rt.navW = { target, ts: Date.now(), confirmed: false };
         if (config.warpWatchPrefetch) {
-          if (rt.isStream()) pf.getWatch(target, { urgent: true });
+          if (rt.isStream() || (!rt.isMob?.() && canUseSplitWatch(win, rt))) pf.getWatch(target, { urgent: true });
           else pf.next(target, { urgent: true });
         }
       } else if (isSameOriginWatchUrl(win, anchor.href) && hasLinkedCommentParam(win, anchor.href)) {
@@ -213,6 +238,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     () => {
       lastPointerDownAnchor = null;
       lastPointerDownVid = null;
+      lastPointerDownCard = null;
       if (rt.navW && !rt.navW.confirmed) rt.navW = null;
     },
     { passive: true, capture: true }
@@ -224,9 +250,17 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       if (!lastPointerDownAnchor) return;
       const upAnchor = wtClosestAnchor(ev.target, true) || closestCardAnchor(ev.target, true);
       const upVid = upAnchor?.href ? rt.navVid(upAnchor.href) : null;
+      const upEl = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
+      const upCard = upEl && isFn(upEl.closest) ? upEl.closest(CARD_FALLBACK_SELECTOR) : null;
+      const sameCard = Boolean(
+        lastPointerDownCard &&
+          (upCard === lastPointerDownCard ||
+            (upEl && isFn(lastPointerDownCard.contains) && lastPointerDownCard.contains(upEl)))
+      );
       if (
         upAnchor !== lastPointerDownAnchor &&
         (!lastPointerDownVid || upVid !== lastPointerDownVid) &&
+        !sameCard &&
         rt.navW &&
         !rt.navW.confirmed
       ) {
@@ -234,15 +268,46 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       }
       lastPointerDownAnchor = null;
       lastPointerDownVid = null;
+      lastPointerDownCard = null;
     },
     { passive: true, capture: true }
   );
 
   doc.addEventListener(
     'click',
-    () => {
-      if (rt.navW && !rt.navW.confirmed && Date.now() - rt.navW.ts < 2000) {
+    (ev) => {
+      if (!config.enabled) return;
+      const now = Date.now();
+      if (rt.navW && !rt.navW.confirmed && now - rt.navW.ts < 2000) {
         rt.navW.confirmed = true;
+        return;
+      }
+      if (!isPrimaryUnmodifiedClick(ev)) return;
+      const directAnchor = wtClosestAnchor(ev.target, true);
+      const anchor = directAnchor || closestCardAnchor(ev.target, true);
+      if (anchor && ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download'))) {
+        return;
+      }
+      const origin = win.location?.origin;
+      const target =
+        (anchor ? extractWatchTargetFromAnchor(anchor, origin) : null) ||
+        wtExtractPreviewWatchTarget(ev.target, rt.lastHoverW);
+      if (!target || !target.videoId) return;
+      if (rt.navW && rt.navW.confirmed && rt.navW.target?.videoId === target.videoId && now - rt.navW.ts < 2000) {
+        return;
+      }
+      const href = anchor?.href || `${origin || 'https://www.youtube.com'}/watch?v=${target.videoId}`;
+      rt.onPredictivePointerDown?.(anchor, target);
+      rt.warmKnownGv?.();
+      beginMediaNav(href, target.videoId, { withBoost: true });
+      rt.navW = { target, ts: now, confirmed: true };
+      ctx.onWatchTargetHint?.(target.videoId);
+      if (config.warpWatchPrefetch) {
+        if (rt.isStream() || (!rt.isMob?.() && canUseSplitWatch(win, rt))) {
+          pf.getWatch(target, { urgent: true });
+        } else {
+          pf.next(target, { urgent: true });
+        }
       }
     },
     { passive: true, capture: true }

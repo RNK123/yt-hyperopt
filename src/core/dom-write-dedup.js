@@ -1,6 +1,13 @@
 import { attachFullscreenListeners, bumpDeadline, clearTimer, isDocumentFullscreen, isFn, onSharedEvent } from './dom-helpers.js';
 
-const DWD_FS_POLISH_WINDOW_MS = 250;
+const DWD_FS_POLISH_WINDOW_MS = 32;
+const DWD_PAGE_CONTAINER_TAGS = new Set([
+  'HTML',
+  'BODY',
+  'YTD-APP',
+  'YTD-WATCH-FLEXY',
+  'YTD-WATCH-GRID',
+]);
 const DWD_PLAYER_IDS = new Set([
   'movie_player',
   'shorts-player',
@@ -16,7 +23,8 @@ const DWD_PLAYER_TAGS = new Set([
   'YTD-SHORTS',
   'VIDEO',
 ]);
-const DWD_PLAYER_ANCESTOR_SEL = '#movie_player, #shorts-player, .html5-video-player';
+const DWD_PLAYER_ANCESTOR_SEL =
+  '#movie_player, #shorts-player, .html5-video-player, #player-container-outer, #player-container-inner, #full-bleed-container, #player-full-bleed-container';
 
 function dwdHasElementInfo(target) {
   return Boolean(target && (target.tagName || target.id || isFn(target.closest)));
@@ -25,7 +33,10 @@ function dwdHasElementInfo(target) {
 function dwdIsPlayerTarget(target, doc) {
   if (!target) return false;
   const fsEl = doc && (doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement);
-  if (fsEl && (target === fsEl || fsEl.contains?.(target))) return true;
+  if (fsEl) {
+    if (target === fsEl) return true;
+    if (!DWD_PAGE_CONTAINER_TAGS.has(fsEl.tagName) && fsEl.contains?.(target)) return true;
+  }
   if (target.id && DWD_PLAYER_IDS.has(target.id)) return true;
   if (target.tagName && DWD_PLAYER_TAGS.has(target.tagName)) return true;
   if (target.classList?.contains?.('html5-video-player')) return true;
@@ -116,6 +127,7 @@ export function installDomWriteDedup(ctx) {
           if (
             config.enabled &&
             config.resizeLoopGuard &&
+            fsPolishUntil > 0 &&
             now < fsPolishUntil &&
             this._pendingEntries &&
             this._pendingEntries.size > 0 &&
@@ -151,6 +163,15 @@ export function installDomWriteDedup(ctx) {
 
         this._native = new NativeRO((entries) => {
           if (this._disconnected) return;
+          // O(1) fast-path outside fullscreen polish window: zero tree walks
+          if (fsPolishUntil === 0 && seenFsEpoch === fullscreenEpoch && !lastFullscreen && !isDocumentFullscreen(doc)) {
+            if (!config.enabled || !config.resizeLoopGuard || Date.now() < navBypassUntil) {
+              if (this._debounceTimer === null && (this._pendingEntries === null || this._pendingEntries.size === 0)) {
+                callback.call(this, entries, this);
+                return;
+              }
+            }
+          }
           const now = Date.now();
           const curFullscreen = isDocumentFullscreen(doc);
           const fsFlipped = curFullscreen !== lastFullscreen;
@@ -166,7 +187,7 @@ export function installDomWriteDedup(ctx) {
             deliverNow(entries);
             return;
           }
-          const inFsWindow = now < fsPolishUntil || fsEpochChanged || fsFlipped;
+          const inFsWindow = fsPolishUntil > 0 && now < fsPolishUntil;
           if (inFsWindow) {
             if (dwdIsBatchNonPlayer(entries, doc)) {
               queueEntries(entries);

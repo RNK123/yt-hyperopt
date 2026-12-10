@@ -327,13 +327,26 @@ export function installTelemetryCollector(ctx) {
     fsRafId = null;
   }
 
+  let cachedMoviePlayer = null;
+  function getCachedMoviePlayer() {
+    if (cachedMoviePlayer && cachedMoviePlayer.isConnected !== false) return cachedMoviePlayer;
+    cachedMoviePlayer = doc?.getElementById?.('movie_player') || null;
+    return cachedMoviePlayer;
+  }
+
   function onFsPointerIntent(ev) {
     if (!ev?.isTrusted) return;
     finalizeColdLcp();
     const pathname = win.location?.pathname;
     if (isStr(pathname) && !isMediaPath(pathname) && !isDocumentFullscreen(doc)) return;
     const target = ev.target;
-    if (!target || !isFn(target.closest) || !target.closest('#movie_player')) return;
+    if (!target) return;
+    const mp = getCachedMoviePlayer();
+    if (mp && isFn(mp.contains)) {
+      if (!mp.contains(target)) return;
+    } else if (!isFn(target.closest) || !target.closest('#movie_player')) {
+      return;
+    }
     lastFsIntentAt = monoNow(win);
   }
 

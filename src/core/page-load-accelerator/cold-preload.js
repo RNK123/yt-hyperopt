@@ -1,7 +1,8 @@
 import { isChannelPath, isFn, isMediaPath, isObj, isStr, whenDocRootReady } from '../dom-helpers.js';
+import { ptExtractThumbListFromItem } from '../payload-trimmer/feed-ads.js';
 
-const plaIsYtimg = (u) => u.startsWith('https://i.ytimg.com/');
-const plaIsAvatar = (u) => u.startsWith('https://yt3.ggpht.com/') || u.startsWith('https://yt3.googleusercontent.com/');
+export const plaIsYtimg = (u) => u.startsWith('https://i.ytimg.com/');
+export const plaIsAvatar = (u) => u.startsWith('https://yt3.ggpht.com/') || u.startsWith('https://yt3.googleusercontent.com/');
 
 export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
   const link = doc.createElement('link');
@@ -22,7 +23,7 @@ function isColdNonMediaFeedRoute(pathname) {
   return p === '/' || p === '' || p === '/feed/subscriptions' || p === '/results' || isChannelPath(p);
 }
 
-function plaPickBestUrl(list, wantW, match) {
+export function plaPickBestUrl(list, wantW, match) {
   if (!Array.isArray(list) || list.length === 0) return null;
   let fallback = null;
   for (let i = 0; i < list.length; i++) {
@@ -35,64 +36,13 @@ function plaPickBestUrl(list, wantW, match) {
   return fallback;
 }
 
-function extractThumbListFromItem(item) {
-  if (!isObj(item)) return null;
-  const vr =
-    item.videoRenderer ||
-    item.compactVideoRenderer ||
-    item.compactPlaylistRenderer ||
-    item.gridVideoRenderer ||
-    item.richItemRenderer?.content?.videoRenderer;
-  if (Array.isArray(vr?.thumbnail?.thumbnails)) return vr.thumbnail.thumbnails;
-  const lvm = item.lockupViewModel || item.richItemRenderer?.content?.lockupViewModel;
-  const sources = lvm?.contentImage?.thumbnailViewModel?.image?.sources;
-  return Array.isArray(sources) ? sources : null;
-}
-
-function collectWatchHeroImages(wnData, maxSidebarThumbs) {
-  let avatarList = null;
-  const thumbLists = [];
-  const wn = wnData?.contents?.twoColumnWatchNextResults || wnData?.contents?.singleColumnWatchNextResults;
-  if (!isObj(wn)) return { avatarList, thumbLists };
-
-  const primary = wn.results?.results?.contents;
-  if (Array.isArray(primary)) {
-    for (let i = 0; i < primary.length; i++) {
-      const thumbs = primary[i]?.videoSecondaryInfoRenderer?.owner?.videoOwnerRenderer?.thumbnail?.thumbnails;
-      if (Array.isArray(thumbs) && thumbs.length > 0) {
-        avatarList = thumbs;
-        break;
-      }
-    }
-  }
-
-  const secResults = wn.secondaryResults?.secondaryResults?.results;
-  if (Array.isArray(secResults)) {
-    const pushItem = (entry) => {
-      if (thumbLists.length >= maxSidebarThumbs) return;
-      const list = extractThumbListFromItem(entry);
-      if (list) thumbLists.push(list);
-    };
-    for (let i = 0; i < secResults.length && thumbLists.length < maxSidebarThumbs; i++) {
-      const entry = secResults[i];
-      const nested = entry?.itemSectionRenderer?.contents;
-      if (Array.isArray(nested)) {
-        for (let j = 0; j < nested.length && thumbLists.length < maxSidebarThumbs; j++) pushItem(nested[j]);
-      } else {
-        pushItem(entry);
-      }
-    }
-  }
-  return { avatarList, thumbLists };
-}
-
-function collectHeroThumbLists(initialData, maxCount) {
+export function collectHeroThumbLists(initialData, maxCount) {
   const out = [];
   if (!isObj(initialData) || maxCount <= 0) return out;
 
   const pushFromItem = (item) => {
     if (out.length >= maxCount) return;
-    const list = extractThumbListFromItem(item);
+    const list = ptExtractThumbListFromItem(item);
     if (list) out.push(list);
   };
 
@@ -207,8 +157,6 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } =
 export function createColdLoadPreloader(ctx) {
   const { win, doc, config } = ctx;
   const preloadedUrls = new Set();
-  const spaPreloadLinks = [];
-  const preloadedSpaFeeds = new WeakSet();
   let stopped = false;
   let extraNodeCb = null;
 
@@ -222,23 +170,12 @@ export function createColdLoadPreloader(ctx) {
     if (obs) obs.stop();
   }
 
-  function clearSpaPreloads() {
-    for (let i = 0; i < spaPreloadLinks.length; i++) {
-      const el = spaPreloadLinks[i];
-      if (el?.href) preloadedUrls.delete(el.href);
-      try { el?.remove?.(); } catch {}
-    }
-    spaPreloadLinks.length = 0;
-  }
-
-  function injectPreloadLink(href, trackSpa = false, highPriority = true) {
-    if (!canPreload() || !href || preloadedUrls.has(href)) return false;
+  function injectPreloadLink(href, highPriority = true) {
+    if (!canPreload() || !href || preloadedUrls.has(href)) return null;
     const head = doc?.head || doc?.documentElement;
-    if (!head || !isFn(doc.createElement)) return false;
+    if (!head || !isFn(doc.createElement)) return null;
     preloadedUrls.add(href);
-    const link = plaAppendPreloadLink(doc, head, 'image', href, highPriority);
-    if (trackSpa) spaPreloadLinks.push(link);
-    return true;
+    return plaAppendPreloadLink(doc, head, 'image', href, highPriority);
   }
 
   function initHeadPreloads(onExtraNode = null) {
@@ -252,63 +189,32 @@ export function createColdLoadPreloader(ctx) {
     obs.init();
   }
 
-  function preloadThumbsFromData(feedData, isSearch, trackSpa) {
-    const maxCount = isSearch ? 2 : 4;
-    const wantW = Math.round((isSearch ? 500 : 380) * Math.max(1, Number(win.devicePixelRatio) || 1));
-    const lists = collectHeroThumbLists(feedData, maxCount);
-    let count = 0;
-    for (let i = 0; i < lists.length; i++) {
-      const url = plaPickBestUrl(lists[i], wantW, plaIsYtimg);
-      if (url && injectPreloadLink(url, trackSpa)) count += 1;
-    }
-    return count;
-  }
-
   function preloadHeroThumbnails(initialData) {
     if (!canPreload()) return 0;
     const p = win.location?.pathname || '';
-    return isColdNonMediaFeedRoute(p) ? preloadThumbsFromData(initialData, p === '/results', false) : 0;
-  }
-
-  function preloadSpaFeedThumbnails(feedData) {
-    if (!canPreload() || !isObj(feedData)) return 0;
-    const c = feedData.contents;
-    if (!isObj(c)) return 0;
-    const isSearch = Boolean(c.twoColumnSearchResultsRenderer);
-    if (!isSearch && !c.twoColumnBrowseResultsRenderer && !c.singleColumnBrowseResultsRenderer) return 0;
-    if (preloadedSpaFeeds.has(feedData)) return 0;
-    preloadedSpaFeeds.add(feedData);
-    clearSpaPreloads();
-    return preloadThumbsFromData(feedData, isSearch, true);
-  }
-
-  function preloadWatchHeroImages(wnData, trackSpa = false) {
-    if (!canPreload() || !isObj(wnData)) return 0;
-    const { avatarList, thumbLists } = collectWatchHeroImages(wnData, 4);
-    if (!avatarList && thumbLists.length === 0) return 0;
-    if (trackSpa) clearSpaPreloads();
-    const dpr = Math.max(1, Number(win.devicePixelRatio) || 1);
+    if (!isColdNonMediaFeedRoute(p)) return 0;
+    const isSearch = p === '/results';
+    const maxCount = isSearch ? 2 : 4;
+    const wantW = Math.round((isSearch ? 500 : 380) * Math.max(1, Number(win.devicePixelRatio) || 1));
+    const lists = collectHeroThumbLists(initialData, maxCount);
     let count = 0;
-    if (avatarList) {
-      const avatarUrl = plaPickBestUrl(avatarList, Math.round(48 * dpr), plaIsAvatar);
-      if (avatarUrl && injectPreloadLink(avatarUrl, trackSpa, false)) count += 1;
-    }
-    const wantW = Math.round(168 * dpr);
-    for (let i = 0; i < thumbLists.length; i++) {
-      const url = plaPickBestUrl(thumbLists[i], wantW, plaIsYtimg);
-      if (url && injectPreloadLink(url, trackSpa, false)) count += 1;
+    for (let i = 0; i < lists.length; i++) {
+      const url = plaPickBestUrl(lists[i], wantW, plaIsYtimg);
+      if (url && injectPreloadLink(url, true)) count += 1;
     }
     return count;
   }
 
   function preloadWatchPoster(playerResp) {
     if (!canPreload() || !isObj(playerResp)) return false;
-    try {
-      const video = doc?.querySelector?.('video');
-      if (video && !video.paused && (video.readyState >= 2 || (Number(video.currentTime) || 0) > 0)) {
-        return false;
-      }
-    } catch {}
+    if (doc?.readyState !== 'loading') {
+      try {
+        const video = doc?.querySelector?.('video');
+        if (video && !video.paused && (video.readyState >= 2 || (Number(video.currentTime) || 0) > 0)) {
+          return false;
+        }
+      } catch {}
+    }
     const thumbs = playerResp.videoDetails?.thumbnail?.thumbnails;
     if (!Array.isArray(thumbs) || thumbs.length === 0) return false;
     const dpr = Math.max(1, Number(win.devicePixelRatio) || 1);
@@ -316,16 +222,16 @@ export function createColdLoadPreloader(ctx) {
     const wantW = Math.min(1280, Math.round((viewportW > 0 ? Math.min(960, viewportW) : 640) * dpr));
     const url = plaPickBestUrl(thumbs, wantW, plaIsYtimg);
     if (!url) return false;
-    return injectPreloadLink(url, false, true);
+    return Boolean(injectPreloadLink(url, true));
   }
 
   return {
     initHead: initHeadPreloads,
     stop: stopHeadPreloads,
     preloadThumbs: preloadHeroThumbnails,
-    preloadSpaThumbs: preloadSpaFeedThumbnails,
-    preloadWatch: preloadWatchHeroImages,
     preloadWatchPoster,
-    clearSpaPreloads,
+    canPreload,
+    injectPreloadLink,
+    preloadedUrls,
   };
 }

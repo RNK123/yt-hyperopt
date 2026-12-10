@@ -301,6 +301,9 @@ test('L2 regression: aborting reqSignal during deferNextTimer macrotask yield er
     if (t) t.cleared = true;
   };
 
+  const microtasks = [];
+  win.queueMicrotask = (fn) => microtasks.push(fn);
+
   const reqAc = new AbortController();
   const res = await win.fetch('/youtubei/v1/get_watch?prettyPrint=false', {
     method: 'POST',
@@ -311,16 +314,16 @@ test('L2 regression: aborting reqSignal during deferNextTimer macrotask yield er
       watchNextRequest: { videoId: 'abortDefer1' },
     }),
   });
-  // Wait a microtask tick so nextPromise resolves and arms deferNextTimer (without running scheduled timers)
+  // Wait a microtask tick so nextPromise resolves and queues microtask chunk 2 (no setTimeout macrotask)
   await Promise.resolve();
   await Promise.resolve();
   await Promise.resolve();
-  const deferTimer = scheduled.find((t) => !t.cleared);
-  assert.ok(deferTimer, 'deferNextTimer should be pending before macrotask runs');
+  assert.equal(scheduled.length, 0, 'Split-watch must not schedule setTimeout(0) macrotasks');
+  assert.equal(microtasks.length, 1, 'Chunk 2 delivery should be queued via queueMicrotask');
 
-  // Abort while deferNextTimer is pending -> must error stream and clear deferNextTimer
+  // Abort while queued microtask is pending -> must error stream and ignore queued chunk 2
   reqAc.abort(new Error('user_nav_cancelled'));
-  assert.equal(deferTimer.cleared, true, 'Abort must clear pending deferNextTimer');
+  microtasks[0]();
 
   const reader = res.body.getReader();
   let streamErrored = false;

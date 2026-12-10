@@ -122,7 +122,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
         scheduleDomSample(1000);
       } else {
         if (now - cachedDomAt > 30000) scheduleDomSample(1000);
-        if (cachedDomCount >= config.domNodeResetThreshold) return true;
+        if (cachedDomCount >= config.domNodeResetThreshold) {
+          if (isFn(reclaimer?.onNavigate)) reclaimer.onNavigate();
+          if (isFn(ctx.onBeforeReset)) ctx.onBeforeReset();
+          sampleDomCount();
+          if (cachedDomCount >= config.domNodeResetThreshold) return true;
+        }
       }
     }
     if (config.spaNavResetThreshold > 0 && effectiveSpaNavs >= config.spaNavResetThreshold) {
@@ -131,7 +136,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       const domKnownHealthy =
         cachedDomAt > 0 &&
         config.domNodeResetThreshold > 0 &&
-        cachedDomCount < config.domNodeResetThreshold * 0.65;
+        cachedDomCount < config.domNodeResetThreshold * 0.85;
       const heapKnownHealthy = heapThresholdBytes === 0 || usedHeapBytes < heapThresholdBytes * 0.75;
       if (!domKnownHealthy || !heapKnownHealthy || effectiveSpaNavs >= config.spaNavResetThreshold * 2) {
         return true;

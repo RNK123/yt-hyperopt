@@ -122,15 +122,19 @@ test('2. history-cache: skips res.clone() when homeRec covers FEwhat_to_watch an
   hist.tap(makeFakeRes(), 'browse:FEwhat_to_watch::anon');
   assert.equal(cloneCount, 0, 'must not clone FEwhat_to_watch when fresh homeRec covers it');
 
-  // Arbitrary channel/playlist browse -> no clone
+  // Channel browse (UC*) -> cloned for back-button history cache
   hist.tap(makeFakeRes(), 'browse:UC1234567890::anon');
-  assert.equal(cloneCount, 0, 'must not clone arbitrary channel browse responses');
+  assert.equal(cloneCount, 1, 'UC* channel browse responses should be cached for popstate');
+
+  // Non-cached arbitrary browse (e.g. FEhistory) -> no clone
+  hist.tap(makeFakeRes(), 'browse:FEhistory::anon');
+  assert.equal(cloneCount, 1, 'must not clone FEhistory browse responses');
 
   // High-value routes (subscriptions & search) -> still cloned for back-button cache
   hist.tap(makeFakeRes(), 'browse:FEsubscriptions::anon');
-  assert.equal(cloneCount, 1, 'subscriptions route should still be cached');
+  assert.equal(cloneCount, 2, 'subscriptions route should still be cached');
   hist.tap(makeFakeRes(), 'search:cats::anon');
-  assert.equal(cloneCount, 2, 'search route should still be cached');
+  assert.equal(cloneCount, 3, 'search route should still be cached');
 });
 
 test('3. request-hooks + auth-context: skips >128KB strings, uses nativeTextEncode for internal encoder', () => {

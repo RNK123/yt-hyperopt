@@ -306,5 +306,16 @@
       "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
       "resourceTypes": ["script", "sub_frame", "xmlhttprequest", "ping", "image", "other"]
     }
+  },
+  {
+    "id": 29,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||play.google.com/log",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
+    }
   }
 ]

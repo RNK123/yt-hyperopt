@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
+import { installPolymerOptimizer, installDeferredWatchUi, installDeferredFullscreen } from '../src/core/polymer-optimizer.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 
@@ -55,7 +55,10 @@ function createFakeEnv(configOverrides = {}) {
 
   const config = { ...DEFAULT_CONFIG, ...configOverrides };
   const stats = createStats();
-  installPolymerOptimizer({ win, doc, config, stats });
+  const ctx = { win, doc, config, stats };
+  installPolymerOptimizer(ctx);
+  installDeferredFullscreen(ctx);
+  installDeferredWatchUi(ctx);
 
   function advanceTime(ms) {
     now += ms;
@@ -120,17 +123,17 @@ test('ytd-masthead updateMastheadBackgroundOpacity coalesces during fullscreench
 
     env.doc.dispatch('fullscreenchange');
     el.updateMastheadBackgroundOpacity(0.1, 'first');
-    env.advanceTime(50);
+    env.advanceTime(10);
     el.updateMastheadBackgroundOpacity(0.2, 'second');
-    env.advanceTime(50);
+    env.advanceTime(10);
     el.updateMastheadBackgroundOpacity(1.0, 'last');
 
-    // Still inside the 250ms window: nothing called yet, no rAF queued yet
+    // Still inside the 32ms window: nothing called yet, no rAF queued yet
     assert.equal(calls.length, 0);
     assert.equal(env.rafs.length, 0);
 
-    // Advance past the 250ms window: 1 rAF queued, still not executed until rAF fires
-    env.advanceTime(160);
+    // Advance past the 32ms window: 1 rAF queued, still not executed until rAF fires
+    env.advanceTime(20);
     assert.equal(calls.length, 0);
     assert.equal(env.rafs.length, 1);
 

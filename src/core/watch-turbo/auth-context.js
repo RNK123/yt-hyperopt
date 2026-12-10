@@ -89,8 +89,25 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     return hostOrOrigin.startsWith('m.') || hostOrOrigin.includes('://m.');
   }
 
+  function buildFallbackContext() {
+    const clientVersion = readYtcfgFast('INNERTUBE_CONTEXT_CLIENT_VERSION') || readYtcfgFast('INNERTUBE_CLIENT_VERSION');
+    if (!clientVersion) return null;
+    const clientName = readYtcfgFast('INNERTUBE_CLIENT_NAME') || (isMobileYouTube() ? 'MWEB' : 'WEB');
+    const client = {
+      clientName: String(clientName),
+      clientVersion: String(clientVersion),
+    };
+    const hl = readYtcfgFast('HL');
+    if (hl) client.hl = String(hl);
+    const gl = readYtcfgFast('GL');
+    if (gl) client.gl = String(gl);
+    const visitorData = readYtcfgFast('VISITOR_DATA') || readYtcfgFast('EOM_VISITOR_DATA');
+    if (visitorData) client.visitorData = String(visitorData);
+    return { client };
+  }
+
   function getContext() {
-    return captured.context || getYtcfgValue(win, 'INNERTUBE_CONTEXT') || null;
+    return captured.context || readYtcfgFast('INNERTUBE_CONTEXT') || buildFallbackContext() || null;
   }
 
   function isLoggedIn() {

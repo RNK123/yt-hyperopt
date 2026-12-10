@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { dispatchJsonEvent, hasAnyKey, isFn, isStr, onSharedEvent, whenDocRootReady } from './dom-helpers.js';
+import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, onSharedEvent, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
@@ -16,6 +16,22 @@ import { bootHyperOptDeferred } from './bootstrap-deferred.js';
 /* @ytho-strip-end */
 
 const BOOT_HANDOFF_SYM = Symbol.for('ytho.boot.v1');
+
+function bootComputeCfgDigest(cfg) {
+  if (!cfg || typeof cfg !== 'object') return '';
+  const keys = Object.keys(cfg).sort();
+  let h = 2166136261;
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const v = cfg[k];
+    const entry = `${k}=${Array.isArray(v) ? v.join(',') : String(v)};`;
+    for (let j = 0; j < entry.length; j++) {
+      h ^= entry.charCodeAt(j);
+      h = Math.imul(h, 16777619);
+    }
+  }
+  return (h >>> 0).toString(36);
+}
 
 let boot2KeySets = null;
 function boot2GetKeySets() {
@@ -163,6 +179,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
 
   if (!isSubFrame) {
     ctx.recordDiagEvent = bufferEarlyDiagEvent;
+    ctx.unifiedInitialPrHook = true;
     ytcfgHandle = installYtcfgPatcher(ctx);
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
@@ -195,6 +212,17 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     ctx.isShortsNavActive = () => false;
     ctx.onWatchTargetHint = (videoId) => { earlyWatchTargetHint = videoId; };
     pageLoadHandle = installPageLoadAccelerator(ctx);
+    if (isMediaPath(win.location?.pathname || '')) {
+      hookWindowObjectProp(
+        win,
+        'ytInitialPlayerResponse',
+        (val) => {
+          playerShieldHandle.handleInitialPlayerResp(val);
+          pageLoadHandle.warmMediaFromResp(val);
+        },
+        { onExisting: true }
+      );
+    }
     netPipelineHandle = installNetPipeline(ctx, {
       telemetry: telemetryHandle,
       pageLoad: pageLoadHandle,
@@ -255,6 +283,9 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
 
     Object.assign(config, next);
     saveConfig(config, storage);
+    try {
+      doc?.documentElement?.setAttribute?.('data-ytho-cfg', bootComputeCfgDigest(config));
+    } catch {}
 
     if (hasAnyKey(changedKeys, keySets.ytcfg)) ytcfgHandle?.updateConfig();
     if (hasAnyKey(changedKeys, keySets.shield)) playerShieldHandle?.updateConfig();
@@ -401,6 +432,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
 
   const markReady = () => {
     try {
+      doc?.documentElement?.setAttribute?.('data-ytho-cfg', bootComputeCfgDigest(config));
       doc?.documentElement?.setAttribute?.('data-ytho-ready', '1');
     } catch {
       // Ignore in minimal test sandboxes

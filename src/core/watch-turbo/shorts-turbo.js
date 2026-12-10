@@ -22,7 +22,7 @@ const SHORTS_CACHE_MAX_ENTRIES = 6;
 const SHORTS_CACHE_TTL_MS = 90_000;
 const SHORTS_MAX_TRACKED_IDS = 128;
 const SHORTS_SEQ_QUEUE_CAP = 12;
-const SHORTS_SEQ_PREFETCH_COUNT = 1;
+const SHORTS_SEQ_PREFETCH_COUNT = 2;
 const SHORTS_BYTES_STREAMING_DATA = [34, 115, 116, 114, 101, 97, 109, 105, 110, 103, 68, 97, 116, 97, 34]; // "streamingData"
 const SHORTS_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
 const SHORTS_BYTES_LOGIN_REQUIRED = [34, 76, 79, 71, 73, 78, 95, 82, 69, 81, 85, 73, 82, 69, 68, 34]; // "LOGIN_REQUIRED"
@@ -680,12 +680,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   // ytd-shorts may need well over 150ms to get firstShortsData: retry (bounded, ~3s) instead of once,
   // otherwise the decoupled sequence is never delivered and swiping to the next Short breaks.
   function scheduleSeqDeliveryRetry(attempt) {
-    if (flushPendingSequenceDelivery() || !pendingSeqDelivery || attempt >= 20 || !isFn(natives.setTimeout)) return;
+    if (flushPendingSequenceDelivery() || !pendingSeqDelivery || attempt >= 25 || !isFn(natives.setTimeout)) return;
     clearSeqDeliverTimer();
+    const delayMs = attempt === 0 ? 30 : attempt === 1 ? 60 : 120;
     seqDeliverTimer = natives.setTimeout.call(win, () => {
       seqDeliverTimer = null;
       scheduleSeqDeliveryRetry(attempt + 1);
-    }, 150);
+    }, delayMs);
   }
 
   function launchDecoupledSequence(baseFetch, thisArg, args) {

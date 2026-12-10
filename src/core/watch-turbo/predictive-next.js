@@ -1,6 +1,11 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { clearTimer, extractCurrentVideoId, isFn, makeAbortError } from '../dom-helpers.js';
-import { WT_CARD_ACTION_BLOCK_SELECTOR, WT_VIDEO_CARD_SELECTOR, wt2FastPlainWatchTarget } from './constants.js';
+import {
+  WT_CARD_ACTION_BLOCK_SELECTOR,
+  WT_VIDEO_CARD_SELECTOR,
+  WT_VIDEO_PREVIEW_SELECTOR,
+  wt2FastPlainWatchTarget,
+} from './constants.js';
 import {
   getNextCacheKey,
   hasLinkedCommentParam,
@@ -8,6 +13,7 @@ import {
   wtBuildWatchContext,
   wtCreateAbortController,
   wtCreateHoverDwell,
+  wtExtractPreviewWatchTarget,
   wtIsJsonObjectBytes,
   wtIsJsonObjectText,
   wtNextLookupKeys,
@@ -16,6 +22,7 @@ import {
   wtZeroBasedPlaylistIndex,
 } from './body-utils.js';
 import { extractWatchTargetFromAnchor } from './extractors.js';
+import { canUseSplitWatch } from './split-watch.js';
 
 const SPEC_NEXT_MAX_ENTRIES = 5;
 const SPEC_NEXT_MAX_TOTAL_BYTES = 3 * 1024 * 1024;
@@ -23,8 +30,8 @@ const SPEC_NEXT_MAX_ENTRY_BYTES = 1.5 * 1024 * 1024;
 const SPEC_NEXT_TTL_MS = 90_000;
 const SPEC_NEXT_HOVER_DWELL_MS = 135;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
-const SPEC_NEXT_SIDEBAR_SETTLE_MS = 450;
-const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 1500;
+const SPEC_NEXT_SIDEBAR_SETTLE_MS = 1500;
+const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 3500;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
 const SPEC_NEXT_SIDEBAR_TOP_N = 1;
 
@@ -38,10 +45,17 @@ function specNextFindWatchAnchor(target, preEl = undefined, preDirect = undefine
   if (card && isFn(card.querySelector)) {
     return card.querySelector('a[href*="/watch?v="]');
   }
+  const preview = el.closest(WT_VIDEO_PREVIEW_SELECTOR);
+  if (preview) {
+    const host = preview.closest?.('ytd-video-preview') || preview;
+    if (isFn(host.querySelector)) {
+      return host.querySelector('a#media-container-link[href], a[href*="/watch?v="]');
+    }
+  }
   return null;
 }
 
-export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
+export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
   const { win, doc, config, stats, natives } = ctx;
   const specNextC = new Map();
   const specNextF = new Map();
@@ -305,7 +319,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     return Boolean(findFreshCacheKey(target) || findInFlightKey(target));
   }
 
-  function claimSpecNext(target, reqSignal = null) {
+  function claimSpecNext(target, reqSignal = null, { countHit = true } = {}) {
     if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return null;
     if (!target || !target.videoId || scannerApi.isLcFor(target.videoId)) return null;
 
@@ -313,7 +327,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     if (hitKey) {
       const rec = specNextC.get(hitKey);
       deleteCacheKey(hitKey);
-      stats.watchNextHits += 1;
+      if (countHit) stats.watchNextHits += 1;
       return Promise.resolve(rec);
     }
 
@@ -334,7 +348,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       }
       return entry.promise.then((rec) => {
         if (rec && !reqSignal?.aborted) {
-          stats.watchNextHits += 1;
+          if (countHit) stats.watchNextHits += 1;
           return rec;
         }
         return null;
@@ -398,7 +412,6 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     if (sidebarTimer !== null) clearSchedTimeout(sidebarTimer);
     const seqId = ++sidebarSeqGen;
     const settleMs = isColdWatchLoad ? SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS : SPEC_NEXT_SIDEBAR_SETTLE_MS;
-    const coldAtSchedule = isColdWatchLoad;
     sidebarTimer = schedTimeout(() => {
       sidebarTimer = null;
       const runStart = () => {
@@ -406,7 +419,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
         const targets = collectTopSidebarTargets(SPEC_NEXT_SIDEBAR_TOP_N);
         if (targets.length > 0) runSidebarSequence(seqId, targets, 0);
       };
-      const ric = coldAtSchedule ? natives?.requestIdleCallback || win.requestIdleCallback : null;
+      const ric = natives?.requestIdleCallback || win.requestIdleCallback;
       if (isFn(ric)) {
         ric(runStart, { timeout: 1500 });
       } else {
@@ -423,7 +436,13 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     allowPointer: (ev) => !ev.pointerType || ev.pointerType === 'mouse' || ev.pointerType === 'pen',
     resolve(ev, el, directAnchor) {
       const anchor = specNextFindWatchAnchor(ev.target, el, directAnchor);
-      if (!anchor) return null;
+      if (!anchor) {
+        const prevTarget = wtExtractPreviewWatchTarget(el || ev.target, rt.lastHoverW);
+        if (!prevTarget || !prevTarget.videoId || prevTarget.videoId === getCachedCurVid()) return null;
+        const previewHost = (el || ev.target)?.closest?.(WT_VIDEO_PREVIEW_SELECTOR) || el || ev.target;
+        rt.lastHoverW = { target: prevTarget, anchor: null, ts: Date.now() };
+        return { key: prevTarget.videoId, host: previewHost, target: prevTarget, anchor: null };
+      }
       const href = anchor.href;
       if (!href) return null;
       if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
@@ -436,12 +455,28 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
         if (!target || !target.videoId) return null;
       }
       if (target.videoId === getCachedCurVid()) return null;
-      const host = isFn(anchor.closest) ? anchor.closest(WT_VIDEO_CARD_SELECTOR) || anchor : anchor;
-      return { key: target.videoId, host, target };
+      const host = isFn(anchor.closest)
+        ? anchor.closest(WT_VIDEO_CARD_SELECTOR) || anchor.closest(WT_VIDEO_PREVIEW_SELECTOR) || anchor
+        : anchor;
+      rt.lastHoverW = { target, anchor, ts: Date.now() };
+      return { key: target.videoId, host, target, anchor };
     },
-    onDwell({ target }) {
+    keepOnRelated(rel) {
+      const relEl = rel && rel.nodeType === 3 ? rel.parentElement : rel;
+      return Boolean(relEl && isFn(relEl.closest) && relEl.closest(WT_VIDEO_PREVIEW_SELECTOR));
+    },
+    onDwell({ target, anchor }) {
+      const enriched = anchor ? extractWatchTargetFromAnchor(anchor, win.location?.origin) || target : target;
+      rt.lastHoverW = { target: enriched, anchor, ts: Date.now() };
       scannerApi.warmKnownGv?.();
-      prefetchSpeculativeNext(target, { source: 'hover' });
+      prefetchSpeculativeNext(enriched, { source: 'hover' });
+      if (pf && canRunSpeculative() && (rt.isStream?.() || (!rt.isMob?.() && canUseSplitWatch(win, rt)))) {
+        pf.getWatch(enriched, { lowPriority: true });
+      }
+    },
+    onLeave() {
+      abortUnclaimedInFlight(null);
+      rt.abortHover?.(null, { includeUrgent: false, lowPriorityOnly: true });
     },
   });
 
@@ -478,7 +513,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       }
     },
     onPageDataUpdated() {
-      hover.bumpCooldown();
+      hover.bumpCooldown(80);
       if (win.location?.pathname !== '/watch') return;
       pageDataUpdatedForNav = true;
       const v = doc?.querySelector?.('#movie_player video');

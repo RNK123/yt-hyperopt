@@ -176,7 +176,7 @@ export function createStreamScanner(ctx, rt) {
     if (!config.enabled || !config.cdnPreconnect || !ctx.onPreconnectOrigin) return false;
     if (recentGvOrigins.length === 0) return false;
     const now = Date.now();
-    if (now - lastKnownGvWarmAt < 10_000) return false;
+    if (now - lastKnownGvWarmAt < 2_000) return false;
     lastKnownGvWarmAt = now;
     for (let i = 0; i < recentGvOrigins.length; i++) {
       ctx.onPreconnectOrigin(recentGvOrigins[i]);

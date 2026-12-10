@@ -109,33 +109,37 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
 
       if (kLen >= minLen && kLen <= maxLen) {
         const mask = lenMask[kLen];
-        if (
-          mask !== 0 &&
-          (mask & ytcfgCharBit(serialized.charCodeAt(pos))) !== 0 &&
-          (lenLastMask[kLen] & ytcfgCharBit(serialized.charCodeAt(keyEnd - 1))) !== 0 &&
-          (lenMidMask[kLen] & ytcfgCharBit(serialized.charCodeAt(pos + (kLen >>> 1)))) !== 0
-        ) {
-          const idx = overrideMap.get(serialized.slice(pos, keyEnd));
-          if (idx !== undefined) {
-            if ((state[idx] & 1) === 0) {
-              state[idx] |= 1;
-              matchedCount += 1;
-            }
-            const targetVal = vals[idx];
-            if (isValued) {
-              const valStart = keyEnd + 1;
-              if (segEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
-                replacements.push(valStart, segEnd, targetVal);
-                if ((state[idx] & 2) === 0) {
-                  state[idx] |= 2;
-                  changedCount += 1;
+        if (mask !== 0) {
+          const c0 = serialized.charCodeAt(pos);
+          if ((mask & (c0 >= 97 && c0 <= 122 ? 1 << (c0 - 97) : 67108864)) !== 0) {
+            const cL = serialized.charCodeAt(keyEnd - 1);
+            if ((lenLastMask[kLen] & (cL >= 97 && cL <= 122 ? 1 << (cL - 97) : 67108864)) !== 0) {
+              const cM = serialized.charCodeAt(pos + (kLen >>> 1));
+              if ((lenMidMask[kLen] & (cM >= 97 && cM <= 122 ? 1 << (cM - 97) : 67108864)) !== 0) {
+                const idx = overrideMap.get(serialized.slice(pos, keyEnd));
+                if (idx !== undefined) {
+                  if ((state[idx] & 1) === 0) {
+                    state[idx] |= 1;
+                    matchedCount += 1;
+                  }
+                  const targetVal = vals[idx];
+                  if (isValued) {
+                    const valStart = keyEnd + 1;
+                    if (segEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
+                      replacements.push(valStart, segEnd, targetVal);
+                      if ((state[idx] & 2) === 0) {
+                        state[idx] |= 2;
+                        changedCount += 1;
+                      }
+                    }
+                  } else if (targetVal !== '') {
+                    replacements.push(pos, segEnd, kvPairs[idx]);
+                    if ((state[idx] & 2) === 0) {
+                      state[idx] |= 2;
+                      changedCount += 1;
+                    }
+                  }
                 }
-              }
-            } else if (targetVal !== '') {
-              replacements.push(pos, segEnd, kvPairs[idx]);
-              if ((state[idx] & 2) === 0) {
-                state[idx] |= 2;
-                changedCount += 1;
               }
             }
           }

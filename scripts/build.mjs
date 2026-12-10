@@ -24,11 +24,9 @@ export const CORE_BOOT_FILES = [
   'src/core/dom-helpers.js',
   'src/core/ytcfg-patcher/flags.js',
   'src/core/ytcfg-patcher.js',
-  'src/core/polymer-optimizer/watch-ui.js',
   'src/core/polymer-optimizer.js',
   'src/core/telemetry-silencer.js',
   'src/core/player-shield/payload.js',
-  'src/core/player-shield/iframe-guard.js',
   'src/core/player-shield/request-hooks.js',
   'src/core/player-shield.js',
   'src/core/payload-trimmer/feed-ads.js',
@@ -46,8 +44,13 @@ export const CORE_BOOT_FILES = [
 
 export const CORE_DEFERRED_FILES = [
   'src/core/dom-helpers/deferred-utils.js',
+  'src/core/polymer-optimizer/watch-ui.js',
+  'src/core/polymer-optimizer/fullscreen.js',
+  'src/core/player-shield/iframe-guard.js',
   'src/core/player-shield/dom-recovery.js',
+  'src/core/payload-trimmer/raw-json.js',
   'src/core/payload-trimmer/menus.js',
+  'src/core/page-load-accelerator/deferred-warmups.js',
   'src/core/page-load-accelerator/menu-height.js',
   'src/core/watch-turbo/constants.js',
   'src/core/watch-turbo/extractors.js',
@@ -75,7 +78,12 @@ export const CORE_DEFERRED_FILES = [
 ];
 
 const ALLOWED_BOOT_TO_DEFERRED = new Set([
+  'src/core/polymer-optimizer/watch-ui.js',
+  'src/core/polymer-optimizer/fullscreen.js',
+  'src/core/player-shield/iframe-guard.js',
   'src/core/player-shield/dom-recovery.js',
+  'src/core/payload-trimmer/raw-json.js',
+  'src/core/page-load-accelerator/deferred-warmups.js',
   'src/core/page-load-accelerator/menu-height.js',
 ]);
 

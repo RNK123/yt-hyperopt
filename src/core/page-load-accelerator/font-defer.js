@@ -1,7 +1,6 @@
 import { clearTimer, getSafeStorage, getYtcfgValue, isStr, readJsonStorage, writeJsonStorage } from '../dom-helpers.js';
 import { createHeadNodeObserver } from './cold-preload.js';
 
-const FONTS_WARM_KEY = 'ytho:fonts_warm';
 const FONTS_WARM_LS_KEY = 'ytho:fonts_warm_v2';
 const FONTS_WARM_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -11,18 +10,11 @@ export function createGoogleFontDeferrer(ctx) {
 
   let warmFonts = null;
   let cachedLs;
-  let cachedSs;
   function getLocalStorage() {
     if (cachedLs === undefined) {
       cachedLs = getSafeStorage(win, 'localStorage');
     }
     return cachedLs;
-  }
-  function getSessionStorage() {
-    if (cachedSs === undefined) {
-      cachedSs = getSafeStorage(win, 'sessionStorage');
-    }
-    return cachedSs;
   }
 
   function getWarmFonts() {
@@ -37,12 +29,6 @@ export function createGoogleFontDeferrer(ctx) {
           for (let i = 0; i < urls.length; i++) merged.add(urls[i]);
         }
       }
-      const ss = getSessionStorage();
-      const arr = ss ? readJsonStorage(ss, FONTS_WARM_KEY) : null;
-      if (Array.isArray(arr)) {
-        const urls = arr.filter(isStr).slice(-8);
-        for (let i = 0; i < urls.length; i++) merged.add(urls[i]);
-      }
       warmFonts = merged;
     }
     return warmFonts;
@@ -55,8 +41,6 @@ export function createGoogleFontDeferrer(ctx) {
     const list = [...set].slice(-8);
     const ls = getLocalStorage();
     if (ls) writeJsonStorage(ls, FONTS_WARM_LS_KEY, { ts: Date.now(), urls: list });
-    const ss = getSessionStorage();
-    if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, list);
   }
 
   function restoreAllPendingFonts() {
@@ -129,7 +113,7 @@ export function createGoogleFontDeferrer(ctx) {
       const dynamicFontsDisabled = Boolean(
         getYtcfgValue(win, 'EXPERIMENT_FLAGS')?.kevlar_prevent_polymer_dynamic_font_load === true
       );
-      if (dynamicFontsDisabled || getWarmFonts().size > 0) {
+      if (dynamicFontsDisabled) {
         if (!doc?.readyState || doc.readyState === 'loading') scanExistingHeadLinks();
         return;
       }

@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, bumpDeadline, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, isFn, isStr, onSharedEvent, readJsonStorage, runWhenDomReady, writeJsonStorage } from './dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, clearTimer, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, isFn, isStr, onSharedEvent, readJsonStorage, runWhenDomReady, writeJsonStorage } from './dom-helpers.js';
 
 export function installMediaOptimizer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
@@ -9,6 +9,7 @@ export function installMediaOptimizer(ctx) {
   let fullscreenPauseUntil = 0;
   let seekCooldownUntil = 0;
   let trimTimer = null;
+  let hiddenTrimTimer = null;
 
   function isBufferDetached(sb, ms) {
     if (!sb) return true;
@@ -26,12 +27,13 @@ export function installMediaOptimizer(ctx) {
       natives.clearInterval?.call(win, trimTimer);
       trimTimer = null;
     }
+    hiddenTrimTimer = clearTimer(natives, hiddenTrimTimer, win);
   }
 
   function ensureTrimTimer() {
     if (trimTimer !== null) return;
     if (!config.enabled || !config.trimMediaBuffer || trackedBuffers.size === 0) return;
-    trimTimer = natives.setInterval.call(win, trimPastBuffers, 30000);
+    trimTimer = natives.setInterval.call(win, trimPastBuffers, 60000);
   }
 
   function pruneDeadBuffers() {
@@ -191,7 +193,7 @@ export function installMediaOptimizer(ctx) {
     if (player?.classList?.contains?.('ad-showing')) return;
 
     let video = findPlayingVideo(doc);
-    const minReadyState = video ? 3 : 2;
+    const minReadyState = video ? 4 : 2;
     if (!video && allowPausedHidden && doc.hidden) {
       video = findActiveOrPrimaryVideo(doc, win.location?.href);
     }
@@ -205,7 +207,7 @@ export function installMediaOptimizer(ctx) {
     const safeBackMargin = Math.max(config.keepPastBufferSeconds || 30, 30);
     const safeCutoff = currentTime - safeBackMargin;
     if (safeCutoff <= 0) return;
-    const minForwardBufferSec = allowPausedHidden && doc.hidden ? 5 : 15;
+    const minForwardBufferSec = allowPausedHidden && doc.hidden ? 10 : 25;
     const videoSrc = video.currentSrc || video.src || '';
     const videoSrcObject = video.srcObject || null;
 
@@ -237,22 +239,11 @@ export function installMediaOptimizer(ctx) {
           const rEnd = Math.min(buffered.end(r), safeCutoff);
           if (rEnd > rStart) freedSec += rEnd - rStart;
         }
-        if (freedSec >= 30) {
+        if (freedSec >= 60) {
           sb.remove(start, safeCutoff);
           errorCounts.delete(sb);
           stats.mseTrimsPerformed += 1;
           stats.mseSecondsFreed += Math.round(freedSec);
-        } else if (bLen > 1) {
-          for (let r = 1; r < bLen; r++) {
-            const rStart = buffered.start(r);
-            const prevEnd = buffered.end(r - 1);
-            if (rStart > currentTime + 120 && rStart - prevEnd > 30) {
-              sb.remove(rStart, buffered.end(r));
-              errorCounts.delete(sb);
-              stats.mseTrimsPerformed += 1;
-              break;
-            }
-          }
         }
       } catch {
         errorCounts.set(sb, (errorCounts.get(sb) || 0) + 1);
@@ -285,7 +276,14 @@ export function installMediaOptimizer(ctx) {
     onSharedEvent(doc, 'ended', onPlaybackStopped, { capture: true, passive: true });
 
     onSharedEvent(doc, 'visibilitychange', () => {
-      if (doc.hidden) trimPastBuffers(true);
+      hiddenTrimTimer = clearTimer(natives, hiddenTrimTimer, win);
+      if (doc.hidden && config.enabled && config.trimMediaBuffer && trackedBuffers.size > 0) {
+        const sched = natives.setTimeout || setTimeout;
+        hiddenTrimTimer = sched.call(win, () => {
+          hiddenTrimTimer = null;
+          if (doc.hidden) trimPastBuffers(true);
+        }, 20000);
+      }
     }, { passive: true });
   }
 

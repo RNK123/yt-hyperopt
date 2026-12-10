@@ -1,5 +1,9 @@
 import { extractCurrentVideoId, hasAnyKey, isFn } from './dom-helpers.js';
+import { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
+import { installDeferredFullscreen } from './polymer-optimizer/fullscreen.js';
+import { installShieldIframeGuard } from './player-shield/iframe-guard.js';
 import { createShieldDomRecovery, psCreateStallWatchdog } from './player-shield/dom-recovery.js';
+import { plaCreateDeferredWarmups } from './page-load-accelerator/deferred-warmups.js';
 import { plaCreateMenuHeightManager } from './page-load-accelerator/menu-height.js';
 import { installWatchTurbo } from './watch-turbo.js';
 import { installMediaOptimizer } from './media-optimizer.js';
@@ -19,17 +23,29 @@ export function bootHyperOptDeferred(win = globalThis) {
   const { ctx, isSubFrame, isBlankSubFrame, domReadyFlushed, playerShield, pageLoad, netPipeline } = boot;
   const { natives, onDomReady } = ctx;
 
-  pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
-
-  playerShield?.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
-
-  let reclaimerHandle = null;
-  if (!isBlankSubFrame) {
-    onDomReady(() => {
-      reclaimerHandle = installMemoryReclaimer(ctx);
-    });
+  function scheduleIdleTask(fn, timeoutMs = 1500) {
+    if (isFn(natives.requestIdleCallback)) {
+      try {
+        natives.requestIdleCallback(() => fn(), { timeout: timeoutMs });
+        return;
+      } catch {}
+    }
+    fn();
   }
 
+  function scheduleAfterDomIdle(fn, timeoutMs = 1500) {
+    if (domReadyFlushed()) {
+      scheduleIdleTask(fn, timeoutMs);
+    } else {
+      onDomReady(() => scheduleIdleTask(fn, timeoutMs));
+    }
+  }
+
+  // Lightweight factory attach (zero DOM work at document_idle)
+  pageLoad?.attachDeferredWarmups?.(plaCreateDeferredWarmups);
+  playerShield?.attachIframeGuard?.(installShieldIframeGuard);
+
+  let reclaimerHandle = null;
   let watchTurboHandle = null;
   let mediaHandle = null;
   let spaHandle = null;
@@ -58,12 +74,8 @@ export function bootHyperOptDeferred(win = globalThis) {
         boot.bufferEarlyDiagEvent?.(mod, code, msg);
       }
     };
-    if (domReadyFlushed()) {
-      ensureTelemetryCollector();
-    } else {
-      onDomReady(ensureTelemetryCollector);
-    }
 
+    // Phase A (immediate): critical SPA interceptors + FlashBang + media optimizer
     watchTurboHandle = installWatchTurbo(ctx);
     ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
     ctx.onWatchCommentsHint = (wnObj) => watchTurboHandle?.prefetchWatchComments?.(wnObj);
@@ -78,7 +90,14 @@ export function bootHyperOptDeferred(win = globalThis) {
     if (earlyHints) {
       if (earlyHints.xhrHeaders) watchTurboHandle.captureHeaders?.(earlyHints.xhrHeaders);
       if (earlyHints.poToken) watchTurboHandle.capturePoToken?.(earlyHints.poToken);
-      if (earlyHints.commentsHint) watchTurboHandle.prefetchWatchComments?.(earlyHints.commentsHint);
+      if (earlyHints.commentsHint) {
+        // Never fire /next synchronously at document_idle; gate on load + flexy visible + idle
+        if (isFn(pageLoad?.deferWatchCommentsHint)) {
+          pageLoad.deferWatchCommentsHint(earlyHints.commentsHint);
+        } else {
+          scheduleAfterDomIdle(() => watchTurboHandle?.prefetchWatchComments?.(earlyHints.commentsHint), 2500);
+        }
+      }
     }
 
     const pathname = win.location?.pathname || '';
@@ -96,31 +115,47 @@ export function bootHyperOptDeferred(win = globalThis) {
       });
     }
 
+    fbHandle = installFlashbangDefender(ctx);
+
+    if (typeof installDeferredWatchUi === 'function') {
+      installDeferredWatchUi(ctx);
+    }
+    if (typeof installDeferredFullscreen === 'function') {
+      installDeferredFullscreen(ctx);
+    }
+
     const ensureSponsorBlock = () => {
       if (!sbHandle) sbHandle = installSponsorBlock(ctx);
       return sbHandle;
     };
-    if (domReadyFlushed()) {
-      ensureSponsorBlock();
-    } else {
-      onDomReady(() => {
-        if (isFn(natives.requestIdleCallback)) {
-          natives.requestIdleCallback(() => ensureSponsorBlock(), { timeout: 1500 });
-        } else {
-          ensureSponsorBlock();
-        }
-      });
-    }
-
-    fbHandle = installFlashbangDefender(ctx);
-    onDomReady(() => {
-      spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
-    });
 
     ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
+    ctx.onBeforeReset = () => watchTurboHandle?.pruneExpiredCaches?.(true);
     if (earlyHints?.watchTargetHint) {
       ensureSponsorBlock().prefetchForVideo(earlyHints.watchTargetHint);
     }
+
+    // Phase B (staged onto requestIdleCallback): non-cold-critical modules so cold /watch flexy hydration is never blocked
+    scheduleAfterDomIdle(() => {
+      pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
+      playerShield?.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
+      if (!isBlankSubFrame && !reclaimerHandle) {
+        reclaimerHandle = installMemoryReclaimer(ctx);
+      }
+      ensureSponsorBlock();
+      if (!spaHandle) {
+        spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
+      }
+      ensureTelemetryCollector();
+    }, 1500);
+  } else {
+    scheduleAfterDomIdle(() => {
+      pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
+      playerShield?.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
+      if (!isBlankSubFrame && !reclaimerHandle) {
+        reclaimerHandle = installMemoryReclaimer(ctx);
+      }
+    }, 1500);
   }
 
   boot.registerDeferred({

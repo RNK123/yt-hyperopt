@@ -139,9 +139,9 @@ test('page-load-accelerator defers preconnects at document-start, matches CORS s
     appended.map((l) => ({ href: l.href, co: l.crossOrigin ?? null })),
     [
       { href: 'https://i.ytimg.com', co: null },
+      { href: 'https://fonts.gstatic.com', co: 'anonymous' },
       { href: 'https://yt3.ggpht.com', co: null },
       { href: 'https://www.gstatic.com', co: null },
-      { href: 'https://fonts.gstatic.com', co: 'anonymous' },
     ]
   );
 
@@ -703,7 +703,7 @@ test('media-optimizer wraps codec APIs lazily and fast-filters pointerover, whil
   assert.equal(win.HTMLMediaElement.prototype.canPlayType('video/mp4; codecs="av01"'), '');
   assert.equal(win.MediaSource.isTypeSupported('video/webm; codecs="vp9"'), true);
 
-  // polymer-optimizer unwraps customElements.define after all 11 targets are defined
+  // polymer-optimizer unwraps customElements.define after the 3 core boot targets are defined (watch-ui is deferred)
   const origDefine = function define() {};
   const ce = { get: () => null, define: origDefine };
   installPolymerOptimizer({ win: { customElements: ce }, config: { ...DEFAULT_CONFIG }, stats: createStats() });
@@ -711,17 +711,9 @@ test('media-optimizer wraps codec APIs lazily and fast-filters pointerover, whil
   ce.define('ytd-unrelated', class {});
   assert.notEqual(ce.define, origDefine);
   ce.define('tp-yt-paper-ripple', class {});
-  ce.define('ytd-shorts', class {});
-  ce.define('ytd-reel-video-renderer', class {});
-  ce.define('ytd-shorts-carousel', class {});
   ce.define('yt-image', class {});
-  ce.define('yt-thumbnail-view-model', class {});
-  ce.define('ytd-page-manager', class {});
-  ce.define('ytd-watch-flexy', class {});
-  ce.define('ytd-structured-description-content-renderer', class {});
-  ce.define('ytd-watch-next-secondary-results-renderer', class {});
   assert.notEqual(ce.define, origDefine);
-  ce.define('ytd-item-section-renderer', class {});
+  ce.define('yt-thumbnail-view-model', class {});
   assert.equal(ce.define, origDefine);
 });
 

@@ -1,5 +1,6 @@
 import { isObj, isStr } from '../dom-helpers.js';
-import { ptMkSet, ptTrimJsonPayload, stripServiceTrackingParams } from './feed-ads.js';
+import { ptMkSet, stripServiceTrackingParams } from './feed-ads.js';
+import { ptTrimJsonPayload } from './raw-json.js';
 
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
 

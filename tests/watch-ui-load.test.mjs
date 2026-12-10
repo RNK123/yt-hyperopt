@@ -10,7 +10,7 @@ import { extractCommentsTokenFromWatchNext } from '../src/core/payload-trimmer.j
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { startSplitWatchPrefetch, synthesizeColdSplitWatch } from '../src/core/watch-turbo/split-watch.js';
 import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
-import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
+import { installPolymerOptimizer, installDeferredWatchUi } from '../src/core/polymer-optimizer.js';
 import { buildExperimentFlags } from '../src/core/ytcfg-patcher/flags.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -227,18 +227,43 @@ test('watch-ui-load: early comments continuation prefetch serves 0ms hit on opaq
     },
   };
 
+  const timeouts = [];
+  const idleCbs = [];
+  let timerSeq = 1;
   const wt = installWatchTurbo({
     win,
     doc,
     config: { ...DEFAULT_CONFIG },
     stats: createStats(),
-    natives: { fetch: win.fetch, setTimeout, clearTimeout },
+    natives: {
+      fetch: win.fetch,
+      setTimeout: (fn, ms) => {
+        const id = timerSeq++;
+        timeouts.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeout: (id) => {
+        const t = timeouts.find((x) => x.id === id);
+        if (t) t.cleared = true;
+      },
+      requestIdleCallback: (fn) => {
+        idleCbs.push(fn);
+        return idleCbs.length;
+      },
+    },
   });
 
-  // Trigger yt-page-data-fetched on /watch -> starts comments continuation prefetch
+  // Trigger yt-page-data-fetched + yt-navigate-finish + playing + 1500ms settle + idle -> starts comments continuation prefetch
   for (const fn of winListeners.get('yt-page-data-fetched') || []) {
     fn({ detail: { pageData: { url: '/watch?v=WhWc3b3KhnY', response: wn } } });
   }
+  assert.equal(networkCalls.length, 0, 'Comments prefetch must defer off yt-page-data-fetched');
+  for (const fn of winListeners.get('yt-navigate-finish') || []) fn({});
+  for (const fn of docListeners.get('playing') || []) fn({ target: { tagName: 'VIDEO', closest: () => null } });
+  const cTimer = timeouts.find((t) => !t.cleared && t.ms === 1500);
+  assert.ok(cTimer, 'Comments prefetch must schedule 1500ms settle timer');
+  cTimer.fn();
+  while (idleCbs.length > 0) idleCbs.shift()();
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(networkCalls.length, 1);
   assert.ok(networkCalls[0].url.includes('/youtubei/v1/next'));
@@ -371,6 +396,7 @@ test('watch-ui-load: PolySi ytd-page-manager skips watch view-transition and unb
   const stats = createStats();
   const ctx = { win, doc, config, stats, natives: { setTimeout, clearTimeout } };
   installPolymerOptimizer(ctx);
+  installDeferredWatchUi(ctx);
   installWatchTurbo(ctx);
 
   // PolySi wrapper for ytd-page-manager
@@ -441,7 +467,9 @@ test('watch-ui-load: ytd-watch-flexy defers collapsed panels, hidden info/meta, 
   const win = { customElements: ce, addEventListener() {} };
   const doc = { readyState: 'complete', querySelectorAll: () => [], addEventListener() {} };
   const config = { ...DEFAULT_CONFIG };
-  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+  const ctx = { win, doc, config, stats: createStats() };
+  installPolymerOptimizer(ctx);
+  installDeferredWatchUi(ctx);
 
   const applied = [];
   const cancelledJobs = [];
@@ -517,7 +545,9 @@ test('watch-ui-load: PolySi structured description defers while hidden and flush
   const win = { customElements: ce, addEventListener() {} };
   const doc = { readyState: 'complete', querySelectorAll: () => [], addEventListener() {} };
   const config = { ...DEFAULT_CONFIG };
-  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+  const ctx = { win, doc, config, stats: createStats() };
+  installPolymerOptimizer(ctx);
+  installDeferredWatchUi(ctx);
 
   // 1. ytd-structured-description-content-renderer (PolySi)
   const sdcCalls = [];
@@ -677,18 +707,16 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(netCalls.length, 0);
 
-  // 2. Stabilized hover >= 135ms -> ONLY /next (low priority), NEVER /player or /get_watch
+  // 2. Stabilized hover >= 150ms -> warms BOTH /next and /player at low priority into gwC
   const aHover = makeCardAnchor('hoverVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aHover });
   await new Promise((r) => setTimeout(r, 190));
-  assert.equal(netCalls.length, 1);
-  assert.ok(netCalls[0].url.includes('/youtubei/v1/next'), 'Hover must prefetch ONLY /next');
-  assert.equal(netCalls[0].priority, 'low');
-  assert.equal(netCalls[0].videoId, 'hoverVid001');
-  assert.equal(stats.watchNextPrefetched, 1);
-  assert.equal(stats.getWatchPrefetched, 0);
+  assert.equal(netCalls.length, 2);
+  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'low' && c.videoId === 'hoverVid001'));
+  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/player') && c.priority === 'low' && c.videoId === 'hoverVid001'));
+  assert.equal(stats.getWatchPrefetched, 1);
 
-  // 3. Click (pointerdown + get_watch) on Chromium promotes to split-watch: fires ONLY /player and serves /next from 0ms cache!
+  // 3. Click (pointerdown + get_watch) on Chromium serves BOTH /player and /next from 0ms cache without duplicate fetches!
   emitDoc('pointerdown', { button: 0, target: aHover });
   await new Promise((r) => setTimeout(r, 30));
   const gwRes = await win.fetch('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
@@ -702,8 +730,8 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
   const gwText = await gwRes.text();
   assert.ok(gwText.includes('"hoverHit":"hoverVid001"'), 'Split-watch response must contain hover-prefetched watchNextResponse');
   assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/next')).length, 1, 'Must NOT issue duplicate /next request on click');
-  assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/player')).length, 1, 'Must fetch /player live on click');
-  assert.equal(stats.watchNextHits, 1);
+  assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/player')).length, 1, 'Must NOT issue duplicate /player request on click');
+  assert.equal(stats.getWatchHits, 1);
 });
 
 test('watch-ui-load: Option 2 Top-2 sidebar /next prefetch runs sequentially only after video.playing + yt-page-data-updated and skips current/?lc=', async () => {
@@ -771,11 +799,11 @@ test('watch-ui-load: Option 2 Top-2 sidebar /next prefetch runs sequentially onl
   await new Promise((r) => setTimeout(r, 520));
   assert.equal(netCalls.length, 0, 'Top-2 sidebar prefetch must wait for video.playing');
 
-  // Fire real video playing
+  // Fire real video playing -> waits 1500ms settle before prefetching Top-1 sidebar video
   for (const fn of docListeners.get('playing') || []) {
     fn({ target: { tagName: 'VIDEO', closest: () => null } });
   }
-  await new Promise((r) => setTimeout(r, 750));
+  await new Promise((r) => setTimeout(r, 1650));
   assert.deepEqual(
     netCalls.map((c) => c.videoId),
     ['topOne00001'],
@@ -928,7 +956,9 @@ test('watch-ui-load: deferred engagementPanels buffers and replays yt-set-active
     addEventListener() {},
   };
   const config = { ...DEFAULT_CONFIG };
-  installPolymerOptimizer({ win, doc, config, stats: createStats() });
+  const ctx = { win, doc, config, stats: createStats() };
+  installPolymerOptimizer(ctx);
+  installDeferredWatchUi(ctx);
 
   class FlexyCtor {
     constructor() {

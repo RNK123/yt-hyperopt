@@ -1,0 +1,286 @@
+import { attachFullscreenListeners, bumpDeadline, isDocumentFullscreen, isFn, isStr, onSharedEvent } from '../dom-helpers.js';
+
+const PO_FS_POLISH_WINDOW_MS = 32;
+const PO_FS_EXIT_BOOST_MS = 220;
+const PO_FS_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
+const PO_FS_PANEL_OPEN_ACTIONS = new Set([
+  'changeEngagementPanelVisibilityAction', 'showEngagementPanelEndpoint', 'scrollToEngagementPanelCommand',
+  'yt-show-engagement-panel', 'yt-toggle-engagement-panel', 'yt-change-engagement-panel-visibility-action',
+  'yt-scroll-to-engagement-panel-command', 'yt-activate-engagement-panel',
+]);
+const PO_SHORTS_DBLCLICK_PLAYER_SELECTOR =
+  '#shorts-player, .html5-video-player, #player-container, .ytdReelVideoRendererPlayerContainer';
+const PO_SHORTS_DBLCLICK_EXCLUDE_SELECTOR =
+  'button, a, input, textarea, select, label, [role="button"]:not(#player-container):not(.ytdReelVideoRendererPlayerContainer):not(#shorts-player), [role="slider"], [role="menuitem"], [contenteditable="true"], ' +
+  'ytd-shorts-player-controls, desktop-shorts-player-controls, .ytdShortsPlayerControlsHost, volume-controls, ' +
+  '.ytp-chrome-top, .ytp-chrome-bottom, .ytp-popup, .ytp-settings-menu, .ytp-suggested-action, ' +
+  '#actions, reel-action-bar-view-model, #yt-hyperopt-fb-shorts-wrap, ' +
+  '#metapanel, yt-reel-metapanel-view-model, yt-reel-channel-bar-view-model, yt-shorts-video-title-view-model, ' +
+  '#progress-bar, yt-progress-bar, .ytPlayerProgressBarHost, tp-yt-paper-slider, ' +
+  'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, .navigation-container, .navigation-button, ' +
+  'tp-yt-iron-dropdown, tp-yt-paper-dialog, yt-sheet-view-model, yt-dialog-view-model';
+const PO_SHORTS_FS_BTN_SELECTOR =
+  '.ytdShortsPlayerControlsFullscreenButtonShape button, #fullscreen-button-shape button, button#fullscreen-button-shape';
+
+function poFsUnwrapEl(n) { return n && n.nodeType === 3 ? n.parentElement : n; }
+
+export function installDeferredFullscreen(ctx) {
+  const { win, doc, config } = ctx || {};
+  if (!win || !doc || ctx.__ythoFsInstalled) return;
+  ctx.__ythoFsInstalled = true;
+
+  const initPath = win.location?.pathname;
+  let cachedIsShortsRoute = !isStr(initPath) || initPath.startsWith('/shorts/');
+  let cachedWatchHost = null;
+  let fsExitingActive = false;
+  let fsExitingRafId = null;
+  let exitAttrObserver = null;
+  let exitResizeListener = null;
+  let exitDriverRafId = null;
+  let exitCleanupTimer = null;
+  let exitNudged = false;
+
+  const hasHostFullscreenAttr = (h) => Boolean(h && (h.hasAttribute?.('fullscreen') || (isFn(h.getAttribute) && h.getAttribute('fullscreen') !== null)));
+
+  const scheduleTimeout = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
+  const cancelTimeout = isFn(win.clearTimeout) ? win.clearTimeout.bind(win) : clearTimeout;
+
+  const getWatchHost = () => (cachedWatchHost && cachedWatchHost.isConnected !== false)
+    ? cachedWatchHost
+    : (cachedWatchHost = doc?.querySelector?.('ytd-watch-flexy, ytd-watch-grid') || null);
+
+  const cleanupExitDriver = () => {
+    if (exitAttrObserver) {
+      try { exitAttrObserver.disconnect(); } catch {}
+      exitAttrObserver = null;
+    }
+    if (exitResizeListener && isFn(win.removeEventListener)) {
+      try { win.removeEventListener('resize', exitResizeListener); } catch {}
+      exitResizeListener = null;
+    }
+    if (exitDriverRafId !== null) {
+      if (isFn(win.cancelAnimationFrame)) { try { win.cancelAnimationFrame(exitDriverRafId); } catch {} }
+      exitDriverRafId = null;
+    }
+    if (exitCleanupTimer !== null) {
+      try { cancelTimeout(exitCleanupTimer); } catch {}
+      exitCleanupTimer = null;
+    }
+  };
+
+  const clearFsExiting = () => {
+    if (fsExitingRafId !== null) {
+      if (isFn(win.cancelAnimationFrame)) { try { win.cancelAnimationFrame(fsExitingRafId); } catch {} }
+      fsExitingRafId = null;
+    }
+    if (!fsExitingActive) return;
+    fsExitingActive = false;
+    getWatchHost()?.removeAttribute?.('data-ytho-fs-exiting');
+  };
+
+  const revealFsWatchContent = () => {
+    clearFsExiting();
+    if (!isDocumentFullscreen(doc)) return;
+    const host = getWatchHost();
+    if (host && host.getAttribute?.('data-ytho-fs-reveal') !== '1') host.setAttribute?.('data-ytho-fs-reveal', '1');
+  };
+
+  const driveFsExitResize = (host) => {
+    if (exitNudged || isDocumentFullscreen(doc)) return;
+    const h = host && host.isConnected !== false ? host : getWatchHost();
+    if (hasHostFullscreenAttr(h)) return;
+    exitNudged = true;
+    if (h) {
+      try { h.calculateNormalPlayerSize_?.(); } catch {}
+    }
+    const player = doc?.getElementById?.('movie_player');
+    if (player) {
+      try { player.setSize?.(); } catch {}
+    }
+  };
+
+  const scheduleFsExitResizeDriver = (host) => {
+    if (exitNudged) return;
+    cleanupExitDriver();
+    let driven = false;
+    const triggerDrive = () => {
+      if (driven || exitNudged || isDocumentFullscreen(doc)) return;
+      driven = true;
+      cleanupExitDriver();
+      const run = () => {
+        exitDriverRafId = null;
+        driveFsExitResize(host);
+      };
+      if (isFn(win.requestAnimationFrame)) {
+        exitDriverRafId = win.requestAnimationFrame(run);
+      } else {
+        scheduleTimeout(run, 0);
+      }
+    };
+
+    if (!hasHostFullscreenAttr(host)) {
+      triggerDrive();
+      return;
+    }
+
+    if (isFn(win.MutationObserver) && host) {
+      try {
+        exitAttrObserver = new win.MutationObserver(() => {
+          if (!hasHostFullscreenAttr(host)) {
+            triggerDrive();
+          }
+        });
+        exitAttrObserver.observe(host, { attributes: true, attributeFilter: ['fullscreen'] });
+      } catch {
+        exitAttrObserver = null;
+      }
+    }
+
+    if (isFn(win.addEventListener)) {
+      exitResizeListener = () => {
+        if (!hasHostFullscreenAttr(host)) {
+          triggerDrive();
+        }
+      };
+      win.addEventListener('resize', exitResizeListener, { passive: true, once: true });
+    }
+
+    // 2-rAF fallback if attribute mutation already occurred or isn't observed
+    if (isFn(win.requestAnimationFrame)) {
+      exitDriverRafId = win.requestAnimationFrame(() => {
+        exitDriverRafId = win.requestAnimationFrame(() => {
+          exitDriverRafId = null;
+          if (!driven && !isDocumentFullscreen(doc)) triggerDrive();
+        });
+      });
+    } else {
+      scheduleTimeout(() => { if (!driven && !isDocumentFullscreen(doc)) triggerDrive(); }, 16);
+    }
+
+    exitCleanupTimer = scheduleTimeout(cleanupExitDriver, PO_FS_EXIT_BOOST_MS);
+  };
+
+  const markFsTransition = (ms) => {
+    ctx.fsTransitionUntil = bumpDeadline(ctx.fsTransitionUntil || 0, ms);
+  };
+
+  const onFsChange = (ms) => {
+    markFsTransition(ms);
+    ctx.fsPolishUntil = bumpDeadline(ctx.fsPolishUntil || 0, PO_FS_POLISH_WINDOW_MS);
+    const host = getWatchHost();
+    if (!host) return;
+    if (isDocumentFullscreen(doc)) {
+      exitNudged = false;
+      cleanupExitDriver();
+      clearFsExiting();
+      const shouldReveal = (win.scrollY || 0) > 20 || Boolean(host.querySelector?.(`ytd-engagement-panel-section-list-renderer[visibility="${PO_FS_EXPANDED_VIS}"]`));
+      if (shouldReveal) host.setAttribute?.('data-ytho-fs-reveal', '1');
+      else host.removeAttribute?.('data-ytho-fs-reveal');
+      return;
+    }
+    if (Date.now() >= (ctx.fsExitUntil || 0)) exitNudged = false;
+    ctx.fsExitUntil = bumpDeadline(ctx.fsExitUntil || 0, PO_FS_EXIT_BOOST_MS);
+    host.removeAttribute?.('data-ytho-fs-reveal');
+    if (config.enabled && config.cssContainment && host.isConnected !== false) {
+      clearFsExiting();
+      fsExitingActive = true;
+      host.setAttribute?.('data-ytho-fs-exiting', '1');
+      if (isFn(win.requestAnimationFrame)) {
+        fsExitingRafId = win.requestAnimationFrame(() => { fsExitingRafId = null; clearFsExiting(); });
+      } else {
+        scheduleTimeout(clearFsExiting, 16);
+      }
+    }
+    if (config.enabled && config.disableHeavyTransitions) {
+      scheduleFsExitResizeDriver(host);
+    }
+  };
+
+  attachFullscreenListeners(doc, config, onFsChange, markFsTransition);
+
+  onSharedEvent(win, 'scroll', () => {
+    if (fsExitingActive) clearFsExiting();
+    if (isDocumentFullscreen(doc) && (win.scrollY || 0) > 20) revealFsWatchContent();
+  }, { passive: true });
+  onSharedEvent(win, 'wheel', (ev) => {
+    if (fsExitingActive) clearFsExiting();
+    if (isDocumentFullscreen(doc) && (Number(ev?.deltaY) || 0) > 0) revealFsWatchContent();
+  }, { passive: true });
+  onSharedEvent(doc, 'yt-engagement-panel-visible-changed', (ev) => {
+    if (!isDocumentFullscreen(doc) && !fsExitingActive) return;
+    const vis = ev?.detail?.visibility || ev?.target?.getAttribute?.('visibility') || ev?.target?.visibility;
+    if (vis === PO_FS_EXPANDED_VIS) revealFsWatchContent();
+    else if (fsExitingActive) clearFsExiting();
+  }, { capture: true, passive: true });
+  onSharedEvent(win, 'yt-action', (ev) => {
+    if (!isDocumentFullscreen(doc) && !fsExitingActive) return;
+    const actionName = ev?.detail?.actionName;
+    if (!actionName) return;
+    if (actionName === 'yt-engagement-panel-visible-changed') {
+      const args = ev?.detail?.args;
+      if ((Array.isArray(args) && args[0]?.visibility === PO_FS_EXPANDED_VIS) || ev?.target?.visibility === PO_FS_EXPANDED_VIS) revealFsWatchContent();
+    } else if (PO_FS_PANEL_OPEN_ACTIONS.has(actionName)) {
+      revealFsWatchContent();
+    }
+  }, { capture: true, passive: true });
+
+  function toggleShortsFullscreen(shortsEl, rawTarget) {
+    markFsTransition(1500);
+    const slide =
+      rawTarget.closest('ytd-reel-video-renderer, ytd-reel-video-renderer-cow, .reel-video-in-sequence-new') ||
+      shortsEl.querySelector?.('ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active], [is-active]');
+    const fsBtn =
+      slide?.querySelector?.(PO_SHORTS_FS_BTN_SELECTOR) ||
+      shortsEl.querySelector?.(PO_SHORTS_FS_BTN_SELECTOR);
+    if (fsBtn && isFn(fsBtn.click) && !fsBtn.disabled && fsBtn.getAttribute?.('aria-disabled') !== 'true') {
+      fsBtn.click();
+      return true;
+    }
+    try {
+      const isFs = isDocumentFullscreen(doc);
+      const fsTarget = isFs ? doc : (doc.documentElement || shortsEl);
+      const fn = isFs
+        ? (doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen)
+        : (fsTarget?.requestFullscreen || fsTarget?.webkitRequestFullscreen || fsTarget?.mozRequestFullScreen);
+      if (isFn(fn)) {
+        const p = fn.call(fsTarget);
+        if (p && isFn(p.catch)) p.catch(() => {});
+        return true;
+      }
+    } catch {
+      // Ignore fullscreen request errors outside valid user activation
+    }
+    return false;
+  }
+
+  onSharedEvent(
+    doc,
+    'dblclick',
+    (ev) => {
+      if (!config.enabled || !cachedIsShortsRoute || !ev || ev.defaultPrevented) return;
+      if (ev.button !== 0 || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
+      const rawTarget = poFsUnwrapEl(ev.target);
+      if (!rawTarget || !isFn(rawTarget.closest)) return;
+      const shortsEl = rawTarget.closest('ytd-shorts');
+      if (!shortsEl) return;
+      if (!rawTarget.closest(PO_SHORTS_DBLCLICK_PLAYER_SELECTOR)) return;
+      if (rawTarget.closest(PO_SHORTS_DBLCLICK_EXCLUDE_SELECTOR)) return;
+      ev.preventDefault?.();
+      toggleShortsFullscreen(shortsEl, rawTarget);
+    },
+    { capture: false, passive: false }
+  );
+
+  onSharedEvent(win, 'yt-navigate-start', () => {
+    const p = win.location?.pathname;
+    cachedIsShortsRoute = !isStr(p) || p.startsWith('/shorts/');
+    exitNudged = false;
+    cleanupExitDriver();
+    clearFsExiting();
+    cachedWatchHost = null;
+  }, { passive: true });
+  onSharedEvent(win, 'yt-navigate-finish', () => {
+    const p = win.location?.pathname;
+    cachedIsShortsRoute = !isStr(p) || p.startsWith('/shorts/');
+  }, { passive: true });
+}

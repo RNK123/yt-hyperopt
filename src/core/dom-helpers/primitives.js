@@ -85,7 +85,12 @@ export function makeAbortError(win) {
 }
 
 export function callFetch(baseFetch, thisArg, input, init, args) {
-  if (args) return baseFetch.apply(thisArg, args);
+  if (args) {
+    const len = args.length;
+    if (len === 1) return baseFetch.call(thisArg, input);
+    if (len === 2) return baseFetch.call(thisArg, input, init);
+    return baseFetch.apply(thisArg, args);
+  }
   return init === undefined ? baseFetch.call(thisArg, input) : baseFetch.call(thisArg, input, init);
 }
 

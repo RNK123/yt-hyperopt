@@ -242,7 +242,7 @@ test('page-load-accelerator records loaded Google Font in ytho:fonts_warm and sk
   };
   const win1 = {
     location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/' },
-    sessionStorage,
+    localStorage: sessionStorage,
     addEventListener() {},
   };
   const natives = {
@@ -259,8 +259,8 @@ test('page-load-accelerator records loaded Google Font in ytho:fonts_warm and sk
   link1.trigger('load');
   linkErr.trigger('error');
 
-  const warmArr = JSON.parse(store.get('ytho:fonts_warm'));
-  assert.deepEqual(warmArr, ['https://fonts.googleapis.com/css2?family=Roboto']);
+  const warmData = JSON.parse(store.get('ytho:fonts_warm_v2'));
+  assert.deepEqual(warmData.urls, ['https://fonts.googleapis.com/css2?family=Roboto']);
 
   // Boot 2 (warm): same URL skips media='print', brand-new URL still defers
   const link2 = makeFontLink('https://fonts.googleapis.com/css2?family=Roboto');
@@ -297,7 +297,7 @@ test('page-load-accelerator preconnects i.ytimg.com at document_start on /watch,
   };
   const natives = { fetch: () => Promise.resolve({ ok: true }), setTimeout: () => 1, clearTimeout() {}, requestIdleCallback: null };
   installPageLoadAccelerator({ win: winWatch, doc: docWatch, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
-  assert.deepEqual(appendedWatch, ['https://i.ytimg.com']);
+  assert.deepEqual(appendedWatch, ['https://i.ytimg.com', 'https://fonts.gstatic.com']);
   docWatch.readyState = 'interactive';
   for (const fn of watchDocListeners.get('DOMContentLoaded') || []) fn();
   assert.equal(appendedWatch.includes('https://yt3.googleusercontent.com'), false);

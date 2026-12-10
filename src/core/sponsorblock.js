@@ -137,6 +137,7 @@ export function installSponsorBlock(ctx) {
   let lastCheckedTime = -1;
   let nextTriggerTime = -Infinity;
   let timeupdateAttached = false;
+  let lastRenderedBarKey = '';
 
   function resetTimeTracking() {
     lastCheckedTime = -1;
@@ -169,6 +170,7 @@ export function installSponsorBlock(ctx) {
     clearPrecisionTimer();
     retryTimer = clearTimer(natives, retryTimer);
     doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
+    lastRenderedBarKey = '';
     clearToast();
   }
 
@@ -213,11 +215,19 @@ export function installSponsorBlock(ctx) {
   }
 
   function renderMarkers(video) {
-    doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
-    if (!config.enabled || !config.sponsorBlock || !video || !Number.isFinite(video.duration) || video.duration <= 0) {
+    if (!config.enabled || !config.sponsorBlock || !video || !Number.isFinite(video.duration) || video.duration <= 0 || activeSegments.length === 0) {
+      doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
+      lastRenderedBarKey = '';
       return;
     }
-    if (activeSegments.length === 0) return;
+
+    const barKey = `${activeVideoId || ''}:${Math.round(video.duration)}:${activeSegments.length}`;
+    const existingBar = doc.getElementById?.('yt-hyperopt-sb-bar');
+    if (existingBar && existingBar.isConnected !== false && lastRenderedBarKey === barKey) {
+      return;
+    }
+    existingBar?.remove();
+    lastRenderedBarKey = '';
 
     const href = win.location?.href;
     const player = getOrRefreshPlayer();
@@ -246,6 +256,7 @@ export function installSponsorBlock(ctx) {
     }
 
     progressList.appendChild(bar);
+    lastRenderedBarKey = barKey;
   }
 
   function isSkipped(seg) {

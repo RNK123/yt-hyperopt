@@ -449,8 +449,8 @@ test('shorts-turbo: reel_item_watch metadata-only hits cache when playerRequest.
 
   const prefetchedReels = networkCalls.filter((c) => c.url.includes('reel_item_watch')).map((c) => JSON.parse(c.body).playerRequest.videoId);
   assert.ok(prefetchedReels.includes('seqShort001'), 'Should prefetch immediate next Short #1');
-  assert.equal(prefetchedReels.includes('seqShort002'), false, 'Should stop at lean +1 Short lookahead window');
-  assert.equal(prefetchedReels.includes('seqShort003'), false, 'Should stop at lean +1 Short lookahead window');
+  assert.ok(prefetchedReels.includes('seqShort002'), 'Should prefetch next Short #2 (SHORTS_SEQ_PREFETCH_COUNT=2)');
+  assert.equal(prefetchedReels.includes('seqShort003'), false, 'Should stop at +2 Short lookahead window');
 
   // Real reel_item_watch with disablePlayerResponse:true and OMITTED playerRequest.params must still hit 0ms cache
   const callsBeforeHit = networkCalls.length;

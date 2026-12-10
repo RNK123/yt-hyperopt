@@ -218,11 +218,11 @@ export function createBrowsePrefetcher(ctx, rt) {
       url: rt.apiUrl('browse', rt.cap.browseUrl),
       bodyObj,
       priority: lowPriority ? 'low' : 'high',
-      ttlMs: ttlMs || (key === 'FEwhat_to_watch' ? 300_000 : 30_000),
+      ttlMs: ttlMs || (key === 'FEwhat_to_watch' ? 300_000 : 60_000),
       cacheMap: rt.brC,
       flightMap: rt.brF,
       key,
-      maxEntries: 3,
+      maxEntries: 6,
       pendingAuth,
       handleAuthReject: true,
       onStore:

@@ -528,17 +528,17 @@ test('media-optimizer does not trim other MediaSource buffers and counts actual 
   const activeMs = new win.MediaSource();
   win.URL.createObjectURL(activeMs); // ms-2 (currently playing video)
   const activeSb = activeMs.addSourceBuffer('video/mp4');
-  // Disjoint buffered ranges: [0, 10] and [150, 250]; safeCutoff = 170 -> actual overlap = 10 + 20 = 30s (not 170s)
+  // Disjoint buffered ranges: [0, 40] and [150, 250]; safeCutoff = 170 -> actual overlap = 40 + 20 = 60s (not 170s)
   activeSb.buffered = {
     length: 2,
     start: (i) => (i === 0 ? 0 : 150),
-    end: (i) => (i === 0 ? 10 : 250),
+    end: (i) => (i === 0 ? 40 : 250),
   };
 
   trimFn();
   assert.equal(mainSb.removed.length, 0, 'Must NOT trim buffer belonging to a different MediaSource');
   assert.equal(activeSb.removed.length, 1);
-  assert.equal(stats.mseSecondsFreed, 30, 'Must sum actual buffered overlap instead of raw safeCutoff - start');
+  assert.equal(stats.mseSecondsFreed, 60, 'Must sum actual buffered overlap instead of raw safeCutoff - start');
 });
 
 test('sponsorblock skips readyState=0, re-arms <1.5s intro on loop/ended, and cleans state on disable', async () => {

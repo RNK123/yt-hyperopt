@@ -101,6 +101,32 @@ export function createIdleSchedulerBoost(ctx) {
   }
 
   let wrappedInst = null;
+  let lastFsExitUntil = 0;
+  let fsExitPromotedCount = 0;
+
+  function canPromoteFsExitJob(fn, delayMs) {
+    const fsExitUntil = ctx.fsExitUntil || 0;
+    if (!(fsExitUntil > 0)) return false;
+    if (fsExitUntil !== lastFsExitUntil) {
+      lastFsExitUntil = fsExitUntil;
+      fsExitPromotedCount = 0;
+    }
+    if (
+      fsExitPromotedCount >= 2 ||
+      typeof delayMs !== 'number' ||
+      delayMs <= 0 ||
+      delayMs > 250 ||
+      !config.enabled ||
+      !config.disableHeavyTransitions ||
+      !isFn(fn) ||
+      Date.now() >= fsExitUntil
+    ) {
+      return false;
+    }
+    fsExitPromotedCount += 1;
+    stats.schedulerJobsPromoted += 1;
+    return true;
+  }
 
   function tryWrapYtScheduler() {
     const inst = win.yt?.scheduler?.instance;
@@ -117,6 +143,16 @@ export function createIdleSchedulerBoost(ctx) {
     if (isFn(inst.addJob)) {
       const origAddJob = inst.addJob;
       inst.addJob = function hyperAddJob(fn, priority, delayMs) {
+        if (boostUntil === 0 && !(ctx.fsExitUntil > 0) && watchPageDataUpdateDepth === 0) {
+          return arguments.length <= 3
+            ? origAddJob.call(this, fn, priority, delayMs)
+            : origAddJob.apply(this, arguments);
+        }
+        // Promote up to 2 delayed resize jobs (<=250ms) during fullscreen exit
+        if (canPromoteFsExitJob(fn, delayMs)) {
+          const nextPrio = typeof priority === 'number' && priority > 3 ? priority : 3;
+          return origAddJob.call(this, fn, nextPrio, 0);
+        }
         // Bypass priority-2 freeze for ytd-page-manager.updatePageData on /watch via cancelable microtask
         if (
           watchPageDataUpdateDepth > 0 &&
@@ -142,24 +178,41 @@ export function createIdleSchedulerBoost(ctx) {
           delayMs === 1000 &&
           config.enabled &&
           config.warpHydrationBoost &&
-          Date.now() < boostUntil &&
+          boostUntil > 0 &&
           win.location?.pathname === '/watch'
         ) {
-          const activeVideo = getActiveVideo();
-          if (navStartedAt === 0 && (!activeVideo || activeVideo.readyState < 3 || activeVideo.paused)) {
-            return origAddJob.call(this, fn, priority, delayMs);
+          if (Date.now() >= boostUntil) {
+            boostUntil = 0;
+          } else {
+            const activeVideo = getActiveVideo();
+            if (navStartedAt === 0 && (!activeVideo || activeVideo.readyState < 3 || activeVideo.paused)) {
+              return origAddJob.call(this, fn, priority, delayMs);
+            }
+            let videoReady = !isVideoLoading();
+            if (videoReady) {
+              videoReady = Boolean(activeVideo && activeVideo.readyState >= 2);
+            }
+            stats.schedulerJobsPromoted += 1;
+            // Player holds priority < 4 via setPriorityThreshold(4) during startup, so priority 3 never stalls playback.
+            return origAddJob.call(this, fn, 3, videoReady ? 30 : 180);
           }
-          let videoReady = !isVideoLoading();
-          if (videoReady) {
-            videoReady = Boolean(activeVideo && activeVideo.readyState >= 2);
-          }
-          stats.schedulerJobsPromoted += 1;
-          // Player holds priority < 4 via setPriorityThreshold(4) during startup, so priority 3 never stalls playback.
-          return origAddJob.call(this, fn, 3, videoReady ? 30 : 180);
         }
         return arguments.length <= 3
           ? origAddJob.call(this, fn, priority, delayMs)
           : origAddJob.apply(this, arguments);
+      };
+    }
+
+    if (isFn(inst.addLowPriorityJob)) {
+      const origAddLow = inst.addLowPriorityJob;
+      inst.addLowPriorityJob = function hyperAddLowPriorityJob(fn, delayMs) {
+        if (canPromoteFsExitJob(fn, delayMs)) {
+          if (isFn(inst.addJob)) return inst.addJob.call(this, fn, 3, 0);
+          return origAddLow.call(this, fn, 0);
+        }
+        return arguments.length <= 2
+          ? origAddLow.call(this, fn, delayMs)
+          : origAddLow.apply(this, arguments);
       };
     }
 

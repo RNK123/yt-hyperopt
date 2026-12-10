@@ -10,6 +10,22 @@
   let lastAppliedConfig = null;
   const cloneCfg = (c) => (Array.isArray(c.sponsorBlockCategories) ? { ...c, sponsorBlockCategories: [...c.sponsorBlockCategories] } : { ...c });
 
+  function computeCfgDigest(cfg) {
+    if (!cfg || typeof cfg !== 'object') return '';
+    const keys = Object.keys(cfg).sort();
+    let h = 2166136261;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = cfg[k];
+      const entry = `${k}=${Array.isArray(v) ? v.join(',') : String(v)};`;
+      for (let j = 0; j < entry.length; j++) {
+        h ^= entry.charCodeAt(j);
+        h = Math.imul(h, 16777619);
+      }
+    }
+    return (h >>> 0).toString(36);
+  }
+
   function sameCfg(a, b) {
     if (a === b) return true;
     if (!a || !b) return false;
@@ -149,8 +165,14 @@
       waitForCoreReady(),
     ])
       .then(async ([data]) => {
-        if (data?.[CONFIG_STORAGE_KEY] && typeof data[CONFIG_STORAGE_KEY] === 'object') {
-          await applyStoredConfigToMain(data[CONFIG_STORAGE_KEY]);
+        const storedCfg = data?.[CONFIG_STORAGE_KEY];
+        if (storedCfg && typeof storedCfg === 'object') {
+          const mainDigest = document.documentElement?.getAttribute?.('data-ytho-cfg');
+          if (mainDigest && mainDigest === computeCfgDigest(storedCfg)) {
+            lastAppliedConfig = cloneCfg(storedCfg);
+            return;
+          }
+          await applyStoredConfigToMain(storedCfg);
         }
       })
       .catch(() => {});

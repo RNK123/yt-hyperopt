@@ -81,12 +81,30 @@ test('cold /watch comments prefetch defers until playing/canplay with priority:l
     },
   };
 
+  const timeouts = [];
+  const idleCbs = [];
+  let timerSeq = 1;
   const wt = installWatchTurbo({
     win,
     doc,
     config: { ...DEFAULT_CONFIG },
     stats: createStats(),
-    natives: { fetch: win.fetch, setTimeout, clearTimeout },
+    natives: {
+      fetch: win.fetch,
+      setTimeout: (fn, ms) => {
+        const id = timerSeq++;
+        timeouts.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeout: (id) => {
+        const t = timeouts.find((x) => x.id === id);
+        if (t) t.cleared = true;
+      },
+      requestIdleCallback: (fn) => {
+        idleCbs.push(fn);
+        return idleCbs.length;
+      },
+    },
   });
 
   // 1. Cold /watch hint (from page-load-accelerator ctx.onWatchCommentsHint) must defer while loading
@@ -95,26 +113,41 @@ test('cold /watch comments prefetch defers until playing/canplay with priority:l
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(netCalls.length, 0, 'Cold /watch comments must not fetch during initial load');
 
-  // 2. Video reaches canplay -> deferred comments prefetch flushes with priority: 'low'
-  activeVideo = { tagName: 'VIDEO', paused: false, readyState: 3, isConnected: true, closest: () => null };
+  // 2. Video reaches playing -> deferred comments prefetch waits for 1500ms settle + idle, then flushes with priority: 'low'
+  activeVideo = { tagName: 'VIDEO', paused: false, readyState: 4, isConnected: true, closest: () => null };
   doc.readyState = 'complete';
-  for (const fn of docListeners.get('canplay') || []) {
+  for (const fn of docListeners.get('playing') || []) {
     fn({ target: activeVideo });
   }
+  assert.equal(netCalls.length, 0, 'Comments prefetch must wait for 1500ms settle + idle');
+  const coldTimer = timeouts.find((t) => !t.cleared && t.ms === 1500);
+  assert.ok(coldTimer, 'Expected 1500ms settle timer for deferred comments prefetch');
+  coldTimer.fn();
+  assert.ok(idleCbs.length >= 1, 'Expected idle callback after settle');
+  idleCbs.shift()();
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(netCalls.length, 1, 'Deferred cold comments must flush on canplay');
+  assert.equal(netCalls.length, 1, 'Deferred cold comments must flush after playing + settle + idle');
   assert.equal(netCalls[0].priority, 'low');
   assert.equal(JSON.parse(netCalls[0].body).continuation, tokenCold);
 
-  // 3. SPA navigation (yt-navigate-start -> yt-page-data-fetched) prefetches immediately with priority: 'low'
+  // 3. SPA navigation (yt-navigate-start -> yt-page-data-fetched -> yt-navigate-finish + playing + settle + idle)
+  timeouts.length = 0;
+  idleCbs.length = 0;
   for (const fn of winListeners.get('yt-navigate-start') || []) {
     fn({ detail: { url: '/watch?v=SpaVid00002' } });
   }
   for (const fn of winListeners.get('yt-page-data-fetched') || []) {
     fn({ detail: { pageData: { url: '/watch?v=SpaVid00002', response: makeCommentsWatchNext(tokenSpa) } } });
   }
+  assert.equal(netCalls.length, 1, 'SPA /watch comments must NOT compete during yt-page-data-fetched');
+  for (const fn of winListeners.get('yt-navigate-finish') || []) fn({});
+  for (const fn of docListeners.get('playing') || []) fn({ target: activeVideo });
+  const spaTimer = timeouts.find((t) => !t.cleared && t.ms === 1500);
+  assert.ok(spaTimer, 'Expected 1500ms settle timer for SPA comments prefetch');
+  spaTimer.fn();
+  idleCbs.shift()();
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(netCalls.length, 2, 'SPA /watch comments must prefetch immediately');
+  assert.equal(netCalls.length, 2, 'SPA /watch comments must prefetch after nav-finish + playing + settle + idle');
   assert.equal(netCalls[1].priority, 'low');
   assert.equal(JSON.parse(netCalls[1].body).continuation, tokenSpa);
 });
@@ -248,9 +281,9 @@ test('predictive-next does not treat paused cold video as played and uses longer
   assert.equal(timeouts.length, 1);
   assert.ok(timeouts[0].ms >= 1500, `Expected cold settle delay >= 1500ms, got ${timeouts[0].ms}`);
 
-  // 4. After SPA navStart, settle delay returns to normal 450ms
+  // 4. After SPA navStart, settle delay returns to normal 1500ms
   pred.onNavStart(null);
   pred.onPageDataUpdated();
   assert.equal(timeouts.length, 2);
-  assert.equal(timeouts[1].ms, 450);
+  assert.equal(timeouts[1].ms, 1500);
 });

@@ -1,163 +1,24 @@
-import { getYtcfgValue, hookWindowObjectProp, isChannelPath, isFn, isGooglevideoHost, isMediaPath, isObj, isStr, runWhenDomReady } from '../dom-helpers.js';
-import { extractPlayerAssetsFromWpcc } from '../ytcfg-patcher.js';
+import { hookWindowObjectProp, isChannelPath, isFn, isGooglevideoHost, isMediaPath, isObj, isStr } from '../dom-helpers.js';
 import { trimInitialDataObject } from '../payload-trimmer.js';
-import { plaAppendPreloadLink } from './cold-preload.js';
 
-const PLAYER_BASE_JS_RE = /\/s\/player\/[^/]+\/.*base\.js/;
-const PLAYER_CSS_RE = /www-player\.css/;
 const STREAMING_URL_KEYS = ['serverAbrStreamingUrl', 'hlsManifestUrl', 'dashManifestUrl'];
+const COMMENTS_HINT_DELAY_MS = 1500;
+const COMMENTS_HINT_RETRY_MS = 1000;
+const COMMENTS_HINT_MAX_RETRIES = 3;
 
-const SAFE_PLAYER_ASSET_RE = /^\/s\/player\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/;
-
-function plaStripQuery(raw) {
-  const q = raw.indexOf('?');
-  return q === -1 ? raw : raw.slice(0, q);
-}
-
-function isSafePlayerAssetUrl(rawUrl, expectedExt) {
-  if (!isStr(rawUrl) || !rawUrl.startsWith('/s/player/')) return false;
-  if (!SAFE_PLAYER_ASSET_RE.test(rawUrl)) return false;
-  return plaStripQuery(rawUrl).endsWith(expectedExt);
-}
-
-export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null, preloadWatch = null, preloadWatchPoster = null) {
+export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null, preloadWatchPoster = null) {
   const { win, doc, config, stats } = ctx;
 
-  // Safe Player Bundle Warmup (base.js + www-player.css)
-  const preloadedAssets = new Set();
-  const loadedAssetCache = new Set();
-  let playerWarmupScheduled = false;
   let discoveredJsUrl = null;
   let discoveredCssUrl = null;
-
-  const canWarm = () =>
-    Boolean(config.enabled && config.cdnPreconnect && win.navigator?.connection?.saveData !== true);
-
-  function resolvePlayerAssetUrls(hintJsUrl = null, hintCssUrl = null) {
-    const wpccAssets = extractPlayerAssetsFromWpcc(getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS'));
-    const jsUrl = hintJsUrl || wpccAssets.jsUrl || getYtcfgValue(win, 'PLAYER_JS_URL') || discoveredJsUrl;
-    const cssUrl = hintCssUrl || wpccAssets.cssUrl || getYtcfgValue(win, 'PLAYER_CSS_URL') || discoveredCssUrl;
-    if (isStr(jsUrl) && jsUrl) discoveredJsUrl = jsUrl;
-    if (isStr(cssUrl) && cssUrl) discoveredCssUrl = cssUrl;
-    return { jsUrl, cssUrl };
-  }
-
-  function preloadPlayerAsset(url, ext, asType, highPriority = true, sharedScan = null) {
-    if (!canWarm()) return false;
-    const head = doc.head || doc.documentElement;
-    if (!head || !isFn(doc.createElement)) return false;
-    if (!isSafePlayerAssetUrl(url, ext) || preloadedAssets.has(url)) return false;
-    preloadedAssets.add(url);
-    if (isAssetAlreadyLoaded(url, ext, sharedScan)) return false;
-    plaAppendPreloadLink(doc, head, asType, url, highPriority);
-    return true;
-  }
-
-  function preloadPair(jsUrl, cssUrl) {
-    const needJs = Boolean(jsUrl && !preloadedAssets.has(jsUrl));
-    const needCss = Boolean(cssUrl && !preloadedAssets.has(cssUrl));
-    if (!needJs && !needCss) return;
-    const sharedScan = {};
-    if (needJs) preloadPlayerAsset(jsUrl, '.js', 'script', true, sharedScan);
-    if (needCss) preloadPlayerAsset(cssUrl, '.css', 'style', true, sharedScan);
-  }
 
   function onPlayerAssetsDiscovered(jsUrl, cssUrl) {
     if (isStr(jsUrl) && jsUrl) discoveredJsUrl = jsUrl;
     if (isStr(cssUrl) && cssUrl) discoveredCssUrl = cssUrl;
   }
 
-  function warmPlayerAssetsForIntent() {
-    if (!canWarm()) return;
-    if (discoveredJsUrl && discoveredCssUrl && preloadedAssets.has(discoveredJsUrl) && preloadedAssets.has(discoveredCssUrl)) {
-      return;
-    }
-    const { jsUrl, cssUrl } = resolvePlayerAssetUrls();
-    preloadPair(jsUrl, cssUrl);
-  }
-
-  function isAssetAlreadyLoaded(url, ext, sharedScan = null) {
-    const pathOnly = plaStripQuery(url);
-    if (loadedAssetCache.has(pathOnly)) return true;
-    const isJs = ext === '.js';
-    const matchesAssetPath = (raw) => {
-      if (!isStr(raw) || !raw) return false;
-      const rawPath = plaStripQuery(raw);
-      return rawPath === pathOnly || rawPath.endsWith(pathOnly) || (isJs ? PLAYER_BASE_JS_RE : PLAYER_CSS_RE).test(rawPath);
-    };
-
-    let scannedScripts = false;
-    if (isJs && doc.scripts && typeof doc.scripts.length === 'number') {
-      scannedScripts = true;
-      try {
-        for (let i = 0; i < doc.scripts.length; i++) {
-          const s = doc.scripts[i];
-          if (matchesAssetPath(s?.getAttribute?.('src') || s?.src || '')) {
-            loadedAssetCache.add(pathOnly);
-            return true;
-          }
-        }
-      } catch {
-        scannedScripts = false;
-      }
-    }
-
-    const qRoot = isJs ? doc : (doc.head && isFn(doc.head.querySelector) ? doc.head : doc);
-    if ((!isJs || !scannedScripts) && isFn(qRoot.querySelector)) {
-      const tag = isJs ? 'script' : 'link';
-      const attr = isJs ? 'src' : 'href';
-      try {
-        if (
-          matchesAssetPath(qRoot.querySelector(`${tag}[${attr}*="/s/player/"]`)?.[attr]) ||
-          qRoot.querySelector(`${tag}[${attr}="${url}"]`)
-        ) {
-          loadedAssetCache.add(pathOnly);
-          return true;
-        }
-      } catch {}
-    }
-
-    if (!doc.scripts && !isFn(doc.querySelector) && isFn(doc.querySelectorAll)) {
-      try {
-        let nodes = sharedScan?.domNodes;
-        if (nodes === undefined) {
-          nodes = doc.querySelectorAll('script[src], link[href]');
-          if (sharedScan) sharedScan.domNodes = nodes;
-        }
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i];
-          const raw = el.getAttribute?.('src') || el.getAttribute?.('href') || el.src || el.href || '';
-          if (matchesAssetPath(raw)) {
-            loadedAssetCache.add(pathOnly);
-            return true;
-          }
-        }
-      } catch {}
-    }
-
-    if ((!doc.readyState || doc.readyState === 'complete') && isFn(win.performance?.getEntriesByType)) {
-      try {
-        let entries = sharedScan?.perfEntries;
-        if (entries === undefined) {
-          entries = win.performance.getEntriesByType('resource');
-          if (sharedScan) sharedScan.perfEntries = entries;
-        }
-        if (Array.isArray(entries)) {
-          for (let i = 0; i < entries.length; i++) {
-            if (matchesAssetPath(entries[i]?.name)) {
-              loadedAssetCache.add(pathOnly);
-              return true;
-            }
-          }
-        }
-      } catch {}
-    }
-    return false;
-  }
-
-  function schedulePlayerWarmup() {
-    if (playerWarmupScheduled) return;
-    playerWarmupScheduled = true;
+  function getDiscoveredAssets() {
+    return { jsUrl: discoveredJsUrl, cssUrl: discoveredCssUrl };
   }
 
   const warmedPlayerResps = new WeakSet();
@@ -220,6 +81,7 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   }
 
   function hookInitialPlayerResponseForWarmup() {
+    if (ctx.unifiedInitialPrHook) return;
     if (!isMediaPath(win.location?.pathname || '')) return;
     hookWindowObjectProp(win, 'ytInitialPlayerResponse', (val) => warmMediaOriginFromResp(val), { onExisting: true });
   }
@@ -228,36 +90,46 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   const trimmedInitialData = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
   let pendingCommentsHintCleanup = null;
 
+  function isWatchFlexyVisible() {
+    if (!doc || !isFn(doc.querySelector)) return true;
+    try {
+      const flexy = doc.querySelector('ytd-watch-flexy');
+      if (!flexy) return false;
+      return typeof flexy.offsetHeight === 'number' ? flexy.offsetHeight > 100 : true;
+    } catch {
+      return true;
+    }
+  }
+
   function deferWatchCommentsHint(val) {
     if (!isFn(ctx.onWatchCommentsHint)) return;
-    const isColdLoading = !doc?.readyState || doc.readyState !== 'complete';
-    if (!isColdLoading) {
-      ctx.onWatchCommentsHint(val);
-      return;
-    }
     if (pendingCommentsHintCleanup) {
       pendingCommentsHintCleanup();
       pendingCommentsHintCleanup = null;
     }
     let fired = false;
+    let loadDone = doc?.readyState === 'complete';
     let idleId = null;
-    let fallbackTimer = null;
+    let delayTimer = null;
+    let retries = 0;
     const natives = ctx.natives || {};
+
     const cleanup = () => {
       if (idleId != null && isFn(natives.cancelIdleCallback)) {
         try { natives.cancelIdleCallback(idleId); } catch {}
         idleId = null;
       }
-      if (fallbackTimer != null && isFn(natives.clearTimeout)) {
-        try { natives.clearTimeout(fallbackTimer); } catch {}
-        fallbackTimer = null;
+      if (delayTimer != null && isFn(natives.clearTimeout)) {
+        try { natives.clearTimeout(delayTimer); } catch {}
+        delayTimer = null;
       }
-      try { doc?.removeEventListener?.('playing', onVideoReady, true); } catch {}
-      try { doc?.removeEventListener?.('canplay', onVideoReady, true); } catch {}
       try { win?.removeEventListener?.('load', onWinLoad); } catch {}
+      try { win?.removeEventListener?.('scroll', onScrollIntent); } catch {}
+      try { win?.removeEventListener?.('wheel', onScrollIntent); } catch {}
       try { win?.removeEventListener?.('yt-navigate-start', onNavStart); } catch {}
       if (pendingCommentsHintCleanup === cleanup) pendingCommentsHintCleanup = null;
     };
+
     const run = () => {
       if (fired) return;
       fired = true;
@@ -267,8 +139,13 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
         ctx.onWatchCommentsHint?.(val);
       }
     };
+
     const scheduleIdle = () => {
-      if (fired || idleId != null || fallbackTimer != null) return;
+      if (fired || idleId != null) return;
+      if (delayTimer != null && isFn(natives.clearTimeout)) {
+        try { natives.clearTimeout(delayTimer); } catch {}
+        delayTimer = null;
+      }
       if (isFn(natives.requestIdleCallback)) {
         try {
           idleId = natives.requestIdleCallback(run, { timeout: 1500 });
@@ -276,31 +153,56 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
         } catch {}
       }
       if (isFn(natives.setTimeout)) {
-        fallbackTimer = natives.setTimeout(run, 200);
+        delayTimer = natives.setTimeout(run, 200);
       } else {
         run();
       }
     };
-    const onVideoReady = (ev) => {
-      if (ev?.target?.tagName === 'VIDEO') scheduleIdle();
+
+    const checkFlexyThenIdle = () => {
+      delayTimer = null;
+      if (fired || !loadDone) return;
+      if (isWatchFlexyVisible()) {
+        scheduleIdle();
+      } else if (retries < COMMENTS_HINT_MAX_RETRIES && isFn(natives.setTimeout)) {
+        retries += 1;
+        delayTimer = natives.setTimeout(checkFlexyThenIdle, COMMENTS_HINT_RETRY_MS);
+      }
     };
-    const onWinLoad = () => scheduleIdle();
+
+    const armPostLoadDelay = () => {
+      if (fired || !loadDone || delayTimer != null || idleId != null) return;
+      if (isFn(natives.setTimeout)) {
+        delayTimer = natives.setTimeout(checkFlexyThenIdle, COMMENTS_HINT_DELAY_MS);
+      } else if (isWatchFlexyVisible()) {
+        scheduleIdle();
+      }
+    };
+
+    const onWinLoad = () => {
+      loadDone = true;
+      armPostLoadDelay();
+    };
+
+    const onScrollIntent = () => {
+      if (fired || !loadDone) return;
+      if (isWatchFlexyVisible()) scheduleIdle();
+    };
+
     const onNavStart = () => {
       fired = true;
       cleanup();
     };
+
     pendingCommentsHintCleanup = cleanup;
-    try {
-      const video = doc?.querySelector?.('video');
-      if (video && !video.paused && video.readyState >= 3) {
-        scheduleIdle();
-        return;
-      }
-    } catch {}
-    doc?.addEventListener?.('playing', onVideoReady, { capture: true, passive: true });
-    doc?.addEventListener?.('canplay', onVideoReady, { capture: true, passive: true });
-    win?.addEventListener?.('load', onWinLoad, { once: true, passive: true });
+    win?.addEventListener?.('scroll', onScrollIntent, { passive: true });
+    win?.addEventListener?.('wheel', onScrollIntent, { passive: true });
     win?.addEventListener?.('yt-navigate-start', onNavStart, { once: true, passive: true });
+    if (loadDone) {
+      armPostLoadDelay();
+    } else {
+      win?.addEventListener?.('load', onWinLoad, { once: true, passive: true });
+    }
   }
 
   function processInitialData(val) {
@@ -337,14 +239,14 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
   }
 
   return {
-    warmAssetsForIntent: warmPlayerAssetsForIntent,
     onAssetsDiscovered: onPlayerAssetsDiscovered,
-    scheduleAssets: schedulePlayerWarmup,
+    getDiscoveredAssets,
     warmMedia: warmInitialMediaOrigin,
     warmMediaFromResp: warmMediaOriginFromResp,
     warmMediaIfChanged: warmInitialMediaIfChanged,
     hookPr: hookInitialPlayerResponseForWarmup,
     hookData: hookInitialDataForTrimming,
+    deferCommentsHint: deferWatchCommentsHint,
     warmAvatar: warmChannelAvatarOrigin,
     trimSpaHome: trimSpaHomeData,
   };

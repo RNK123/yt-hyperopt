@@ -190,8 +190,8 @@ html[data-ytho-contain="1"] ytd-rich-grid-slim-media:nth-child(n+7) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 320px;
 }
-/* Drop implicit paint containment on hovered/focused leaf cards so YouTube hover bleed, focus rings & 3-dot button ripples are never clipped */
-html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-rich-grid-slim-media, yt-lockup-view-model, ytd-compact-video-renderer, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer, ytd-video-renderer, ytd-grid-video-renderer, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-shelf-renderer, grid-shelf-view-model, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-channel-renderer, ytd-playlist-renderer, ytd-notification-renderer, ytd-backstage-post-thread-renderer, ytd-comment-thread-renderer, ytd-comment-replies-renderer, ytd-comment-view-model, ytd-comment-renderer, ytm-rich-item-renderer, ytm-video-with-context-renderer, ytm-compact-video-renderer, ytm-comment-thread-renderer):is(:hover, :focus-within) {
+/* Drop implicit paint containment on hovered feed cards so YouTube hover previews are never clipped */
+html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer):hover {
   content-visibility: visible !important;
 }
 html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-thumbnail, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-comment-thread-renderer, ytd-grid-video-renderer, yt-touch-feedback-shape, yt-interaction, .ytSpecTouchFeedbackShapeFill, .ytSpecTouchFeedbackShapeStroke, .ytSpecTouchFeedbackShapeHoverEffect, .ytp-modern-videowall-still-info-content, .ytdVideoPreviewPlayerContainerWrapper),
@@ -202,6 +202,10 @@ html[data-ytho-hidden="1"] :is(ytd-ghost-grid-renderer .ghost-card, tp-yt-paper-
   animation-play-state: paused !important;
 }
 html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-watch-flexy :is(#below, #secondary), ytd-watch-grid :is(#below, #secondary), yt-live-chat-item-list-renderer #item-scroller) {
+  content-visibility: hidden !important;
+}
+html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary),
+html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below {
   content-visibility: hidden !important;
 }
 html[data-ytho-contain="1"] :is(tp-yt-app-drawer:not([opened]), ytd-mini-guide-renderer[hidden], ytd-page-manager > :is(ytd-browse, ytd-watch-flexy, ytd-watch-grid, ytd-search, ytd-shorts, ytd-channel-page)[hidden], :is(ytd-watch-flexy, ytd-watch-grid, ytd-shorts) ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]:not([target-id="engagement-panel-comments-section"])) {
@@ -259,12 +263,9 @@ html[data-ytho-notrans="1"] :is(.ytp-fullscreen-quick-actions, .ytp-fullscreen-g
   transition-duration: 0s !important;
   animation-duration: 0s !important;
 }
-html[data-ytho-fs-trans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player, .ytp-chrome-bottom) {
+html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player, .ytp-chrome-bottom) {
   transition-duration: 0s !important;
   animation-duration: 0s !important;
-}
-html[data-ytho-fs-trans="1"] :is(ytd-watch-flexy, ytd-watch-grid) :is(#below, #secondary) {
-  contain: layout style !important;
 }
 
 /* 5. Reduce Blur Filters (reduceBlurFilters) */

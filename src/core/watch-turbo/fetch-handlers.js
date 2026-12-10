@@ -490,19 +490,29 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     rt.cap.apiUrl = urlStr;
     if (init && isStr(init.body)) {
       const body = init.body;
-      if (rt.cap.context && !body.includes('"continuation"') && !body.includes('"playlist')) {
-        const videoId = wt2ReadJsonStr(body, '"videoId"');
-        if (videoId) {
-          if (rt.hiC.size > 0) hist.invFeed();
-          if (config.warpWatchPrefetch && !scannerApi.isLcFor(videoId)) {
-            if (rt.nextC.size > 0 || rt.nextF.size > 0 || rt.hasSpecNext?.()) {
+      if (rt.cap.context) {
+        if (body.includes('"continuation"')) {
+          if ((!rt.ctC || rt.ctC.size === 0) && (!rt.ctF || rt.ctF.size === 0)) {
+            return baseFetch.call(thisArg, input, init);
+          }
+          const continuation = wt2ReadJsonStr(body, '"continuation"');
+          if (continuation) {
+            return processParsedWatchNext({ continuation }, urlStr, baseFetch, thisArg, args);
+          }
+        } else if (!body.includes('"playlist')) {
+          const videoId = wt2ReadJsonStr(body, '"videoId"');
+          if (videoId) {
+            if (rt.hiC.size > 0) hist.invFeed();
+            if (config.warpWatchPrefetch && !scannerApi.isLcFor(videoId)) {
+              if (rt.nextC.size > 0 || rt.nextF.size > 0 || rt.hasSpecNext?.()) {
+                return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
+              }
+            }
+            if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
               return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
             }
+            return baseFetch.call(thisArg, input, init);
           }
-          if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
-            return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
-          }
-          return baseFetch.call(thisArg, input, init);
         }
       }
       return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
@@ -638,7 +648,19 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         return tapResponseClone(ctx, scannerApi, baseFetch.apply(thisArg, args), reqSignal, true);
       });
     }
-    const target = resolveGetWatchTarget(input, init);
+    let target = resolveGetWatchTarget(input, init);
+    if (!target && hasWatchCacheOrFlight) {
+      const locVid = extractCurrentVideoId(win.location?.href);
+      if (locVid && !scannerApi.isLcFor(locVid)) {
+        const locTarget = { videoId: locVid, playlistId: null, playlistIndex: null, startTimeSecs: null };
+        if (
+          findMatchingWatchKey(rt.gwC, locTarget, hintStartTimeSecs, true) ||
+          findMatchingWatchKey(rt.gwF, locTarget, hintStartTimeSecs, false)
+        ) {
+          target = locTarget;
+        }
+      }
+    }
     return target && target.videoId
       ? lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, { hintStartTimeSecs })
       : tapResponseClone(ctx, scannerApi, baseFetch.apply(thisArg, args), reqSignal, true);

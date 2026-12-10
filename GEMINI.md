@@ -18,9 +18,9 @@ MV3 Firefox & Chromium (Brave, Helium) YouTube optimizer: CPU, RAM, page-load ac
   - `ytcfg-patcher.js` + `ytcfg-patcher/` (`flags`).
   - `watch-turbo.js` + `watch-turbo/` (`constants`, `extractors`, `body-utils`, `auth-context`, `idle-scheduler`, `stream-scanner`, `history-cache`, `split-watch`, `shorts-turbo`, `predictive-browse`, `prefetch`, `predictive-next`, `optimistic-ui`, `browse-search-handler`, `fetch-handlers`, `interactions`).
   - `player-shield.js` + `player-shield/` (`payload`, `iframe-guard`, `dom-recovery`, `request-hooks`).
-  - `page-load-accelerator.js` + `page-load-accelerator/` (`cold-preload`, `warmups`, `font-defer`, `menu-height`).
-  - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`).
-  - `polymer-optimizer.js` + `polymer-optimizer/` (`watch-ui`).
+  - `page-load-accelerator.js` + `page-load-accelerator/` (`cold-preload`, `warmups`, `deferred-warmups`, `font-defer`, `menu-height`).
+  - `payload-trimmer.js` + `payload-trimmer/` (`feed-ads`, `menus`, `raw-json`).
+  - `polymer-optimizer.js` + `polymer-optimizer/` (`watch-ui`, `fullscreen`).
   - Standalone modules: `sponsorblock.js`, `flashbang-defender.js`, `memory-reclaimer.js`, `telemetry-silencer.js`, `telemetry-collector.js`, `bootstrap.js`, `bootstrap-deferred.js`, `timer-scheduler.js`, `media-optimizer.js`, `config.js`, `spa-heap-guard.js`, `net-pipeline.js`, `dom-write-dedup.js`, `stats.js`.
 - `src/popup/`: `files.mjs` manifest + JS (`schema`, `controls`, `render`, `lifecycle`) + `styles/` (`base.css`, `controls.css`, `advanced.css`) — bundled into `dist/*/popup.{js,css}`.
 - `scripts/`: `build.mjs` + `build/` (`js-tokenizer`, `js-minifier`, `css-minifier`), `lint.mjs`, `read-telemetry.mjs`.
