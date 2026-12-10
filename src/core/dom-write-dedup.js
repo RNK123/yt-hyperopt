@@ -1,15 +1,20 @@
-import { attachFullscreenListeners, bumpDeadline, clearTimer, isFn, onSharedEvent } from './dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, clearTimer, isDocumentFullscreen, isFn, onSharedEvent } from './dom-helpers.js';
 
 export function installDomWriteDedup(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
   let fullscreenBypassUntil = Date.now() + 3000;
+  let fullscreenEpoch = 0;
   const setFullscreenBypass = (ms) => { fullscreenBypassUntil = bumpDeadline(fullscreenBypassUntil, ms); };
+  const onFullscreenChange = (ms) => {
+    fullscreenEpoch += 1;
+    setFullscreenBypass(ms);
+  };
   const onNavBypass = () => setFullscreenBypass(1500);
   onSharedEvent(win, 'yt-navigate-start', onNavBypass, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavBypass, { passive: true });
   onSharedEvent(win, 'popstate', onNavBypass, { passive: true });
-  attachFullscreenListeners(doc, config, setFullscreenBypass, setFullscreenBypass);
+  attachFullscreenListeners(doc, config, onFullscreenChange, setFullscreenBypass);
 
   if (isFn(win.ResizeObserver)) {
     const NativeRO = win.ResizeObserver;
@@ -19,6 +24,8 @@ export function installDomWriteDedup(ctx) {
         let windowStart = 0;
         let callCount = 0;
         let dampenedUntil = 0;
+        let seenFsEpoch = fullscreenEpoch;
+        let lastFullscreen = isDocumentFullscreen(doc);
 
         this._disconnected = false;
         this._debounceTimer = null;
@@ -55,6 +62,20 @@ export function installDomWriteDedup(ctx) {
         this._native = new NativeRO((entries) => {
           if (this._disconnected) return;
           const now = Date.now();
+          const curFullscreen = isDocumentFullscreen(doc);
+          const fsFlipped = curFullscreen !== lastFullscreen;
+          if (seenFsEpoch !== fullscreenEpoch || fsFlipped) {
+            seenFsEpoch = fullscreenEpoch;
+            lastFullscreen = curFullscreen;
+            dampenedUntil = 0;
+            callCount = 0;
+            windowStart = 0;
+            if (fsFlipped) {
+              setFullscreenBypass(1500);
+            }
+            deliverNow(entries);
+            return;
+          }
           if (!config.enabled || !config.resizeLoopGuard || now < fullscreenBypassUntil) {
             deliverNow(entries);
             return;
