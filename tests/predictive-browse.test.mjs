@@ -23,7 +23,7 @@ function makeWatchTurboHarness(configOverrides = {}, { fastTimers = true } = {})
       docListeners.get(t).push(fn);
     },
     removeEventListener: () => {},
-    querySelector: () => null,
+    querySelector: (sel) => (sel.includes('video') ? { readyState: 3, paused: false, isConnected: true } : null),
     querySelectorAll: () => [],
     getElementById: () => null,
   };

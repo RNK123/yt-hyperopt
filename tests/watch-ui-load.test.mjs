@@ -301,15 +301,10 @@ test('watch-ui-load: page-load-accelerator preloads watch owner avatar + top 4 s
     onWatchCommentsHint() { commentHintCalls += 1; },
   });
 
-  // 1. Cold ytInitialData on /watch preloads owner avatar + 4 sidebar thumbs without fetchpriority=high, and fires comments hint
+  // 1. Cold ytInitialData on /watch skips image preloads to avoid competing with player startup, and still fires comments hint
   win.ytInitialData = makeWatchNextFixture();
   const coldPreloads = appended.filter((el) => el.rel === 'preload' && el.as === 'image');
-  assert.equal(coldPreloads.length, 5, 'Must preload 1 channel avatar + 4 top sidebar thumbnails (capped at 4)');
-  assert.ok(coldPreloads.some((el) => el.href === 'https://yt3.ggpht.com/avatar=s48'));
-  assert.ok(coldPreloads.some((el) => el.href === 'https://i.ytimg.com/vi/rec00000001/hqdefault.jpg'));
-  assert.ok(coldPreloads.some((el) => el.href === 'https://i.ytimg.com/vi/rec00000004/hqdefault.jpg'));
-  assert.ok(!coldPreloads.some((el) => el.href.includes('rec00000005')), 'Must cap sidebar preloads at 4');
-  assert.ok(coldPreloads.every((el) => el.fetchPriority !== 'high'), 'Watch UI image preloads must not steal high priority from player');
+  assert.equal(coldPreloads.length, 0, 'Cold /watch must not eagerly preload sidebar/avatar images');
   assert.equal(commentHintCalls, 1);
 
   // 2. SPA yt-page-data-fetched preloads next watch hero images and removes them on next yt-navigate-start
@@ -336,8 +331,8 @@ test('watch-ui-load: content.css defers sidebar content-visibility to nth-child(
     'Sidebar content-visibility: auto should start at nth-child(n+9) so visible items paint on frame 1'
   );
   const flags = buildExperimentFlags({ ...DEFAULT_CONFIG });
-  assert.equal(flags.web_watch_stop_scheduler_on_player_response, false);
-  assert.equal(flags.mweb_watch_stop_scheduler_on_player_response, false);
+  assert.equal(flags.web_watch_stop_scheduler_on_player_response, undefined);
+  assert.equal(flags.mweb_watch_stop_scheduler_on_player_response, undefined);
   assert.equal(flags.web_watch_next_secondary_results_initial_items_count, 8);
 });
 
