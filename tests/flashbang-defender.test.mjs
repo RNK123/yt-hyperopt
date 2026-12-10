@@ -168,6 +168,7 @@ test('flashbang-defender refreshes playing Shorts video compositor on fullscreen
     },
   };
   const win = {
+    navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0' },
     location: { href: 'https://www.youtube.com/shorts/abc12345678', pathname: '/shorts/abc12345678' },
     addEventListener() {},
   };
@@ -176,7 +177,7 @@ test('flashbang-defender refreshes playing Shorts video compositor on fullscreen
   installFlashbangDefender({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, flashbangDefender: true },
+    config: { ...DEFAULT_CONFIG, flashbangDefender: true, flashbangContrast: 115 },
     stats: createStats(),
     natives: {
       setTimeout(fn, delay) {
@@ -192,15 +193,17 @@ test('flashbang-defender refreshes playing Shorts video compositor on fullscreen
         pendingRafs.push(fn);
         return pendingRafs.length;
       },
+      cancelAnimationFrame() {},
     },
   });
 
   // Trigger fullscreenchange (enter or exit fullscreen on a Short)
   for (const fn of docListeners.get('fullscreenchange') || []) fn();
-  assert.equal(pendingTimeouts.filter((t) => !t.cleared).length, 2);
+  assert.equal(pendingTimeouts.filter((t) => !t.cleared).length, 0);
+  assert.equal(pendingRafs.length, 1);
 
-  // Fire first settle timer -> nudges compositor without removing filter (0 flashbang)
-  pendingTimeouts[0].fn();
+  // Fire rAF -> nudges compositor without removing filter (0 flashbang)
+  pendingRafs.shift()();
   assert.equal(shortsVideo.style.opacity, '0.999');
   assert.equal(shortsVideo.style.transform, 'translateZ(0)');
 
@@ -210,9 +213,11 @@ test('flashbang-defender refreshes playing Shorts video compositor on fullscreen
   assert.equal(shortsVideo.style.opacity, '');
   assert.equal(shortsVideo.style.transform, '');
 
-  // Paused video is left untouched on second settle timer
+  // Paused video is left untouched on fullscreenchange
   shortsVideo.paused = true;
-  pendingTimeouts[1].fn();
+  for (const fn of docListeners.get('fullscreenchange') || []) fn();
+  assert.equal(pendingRafs.length, 1);
+  pendingRafs.shift()();
   assert.equal(shortsVideo.style.opacity, '');
   assert.equal(shortsVideo.style.transform, '');
 });

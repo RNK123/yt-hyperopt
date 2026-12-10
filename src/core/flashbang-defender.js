@@ -55,7 +55,8 @@ export function installFlashbangDefender(ctx) {
   let retryTimer = null;
   let shortsRelocateTimer = null;
   let sliderSaveTimer = null;
-  const fsRefreshTimers = [null, null];
+  let fsRefreshRaf = null;
+  let fsRefreshTimer = null;
   let previewState = null;
   let lastFilterKey = -1;
 
@@ -571,22 +572,40 @@ export function installFlashbangDefender(ctx) {
     }
   };
 
+  function isGeckoEngine() {
+    return /Gecko\/\d|Firefox\//i.test(String(win.navigator?.userAgent || ''));
+  }
+
+  function hasActiveVideoFilter() {
+    const state = getEffectiveState();
+    if (state.isEnabled && state.contrastPct !== 100) return true;
+    const root = doc?.documentElement;
+    return Boolean(
+      root?.getAttribute?.('data-ytho-fb') === '1' &&
+      root?.getAttribute?.('data-ytho-fb-contrast') === '1'
+    );
+  }
+
   function clearFsRefreshTimers() {
-    fsRefreshTimers[0] = clearTimer(natives, fsRefreshTimers[0]);
-    fsRefreshTimers[1] = clearTimer(natives, fsRefreshTimers[1]);
+    if (fsRefreshRaf !== null) {
+      if (isFn(natives.cancelAnimationFrame)) {
+        try { natives.cancelAnimationFrame(fsRefreshRaf); } catch {}
+      }
+      fsRefreshRaf = null;
+    }
+    fsRefreshTimer = clearTimer(natives, fsRefreshTimer);
   }
 
   function nudgeVideoCompositor() {
-    if (!config.enabled) return;
+    if (!config.enabled || !isGeckoEngine() || !hasActiveVideoFilter()) return;
     const href = win.location?.href || '';
-    if (!getEffectiveState().isEnabled && !isShortsHref(href)) return;
     const video = findActiveOrPrimaryVideo(doc, href);
     if (!video || !video.style || video.paused || video.ended || video.readyState < 2) return;
 
     const prevOpacity = video.style.opacity || '';
     const prevTransform = video.style.transform || '';
-    // Visually indistinguishable (0.999 opacity + translateZ(0)) — forces Blink/Viz and
-    // Gecko WebRender to re-bind/repaint filtered <video> layers after fullscreen enter/exit
+    // Visually indistinguishable (0.999 opacity + translateZ(0)) — forces Gecko WebRender
+    // to re-bind/repaint CSS-filtered <video> layers after fullscreen enter/exit
     // without reflow or flashbang.
     video.style.opacity = '0.999';
     if (!prevTransform) {
@@ -609,14 +628,18 @@ export function installFlashbangDefender(ctx) {
 
   function scheduleFullscreenVideoRefresh() {
     clearFsRefreshTimers();
-    const href = win.location?.href || '';
-    if (!getEffectiveState().isEnabled && !isShortsHref(href)) return;
-    [32, 180].forEach((ms, i) => {
-      fsRefreshTimers[i] = natives.setTimeout(() => {
-        fsRefreshTimers[i] = null;
+    if (!config.enabled || !isGeckoEngine() || !hasActiveVideoFilter()) return;
+    if (isFn(natives.requestAnimationFrame)) {
+      fsRefreshRaf = natives.requestAnimationFrame(() => {
+        fsRefreshRaf = null;
         nudgeVideoCompositor();
-      }, ms);
-    });
+      });
+    } else {
+      fsRefreshTimer = natives.setTimeout(() => {
+        fsRefreshTimer = null;
+        nudgeVideoCompositor();
+      }, 16);
+    }
   }
 
   syncFilterState();
