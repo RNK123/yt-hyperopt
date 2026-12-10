@@ -1,6 +1,7 @@
 import { trimBrowseOrSearchPayload } from '../payload-trimmer.js';
 import { clearTimer, isFn, isStr, setBounded } from '../dom-helpers.js';
 import {
+  BROWSE_STATIC_MAP,
   LOCAL_ONLY_BROWSE_IDS,
   getBrowseCacheKey,
   parseOriginUrl,
@@ -365,7 +366,12 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
         const href = anchor.href;
         if (!href || href.includes('/watch?') || href.includes('/shorts/') || href.includes('/live/')) return null;
         if ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download')) return null;
-        target = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
+        const origin = win.location?.origin;
+        if (origin && href.startsWith(origin)) {
+          const staticId = BROWSE_STATIC_MAP.get(href.slice(origin.length));
+          if (staticId) target = { browseId: staticId, params: null };
+        }
+        if (!target) target = extractBrowseTargetFromAnchor(anchor, origin);
         if (!target || !target.browseId || LOCAL_ONLY_BROWSE_IDS.has(target.browseId)) return null;
         anchorHref = href;
         host = isFn(anchor.closest)

@@ -186,7 +186,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
   function prefetchGetWatch(target, { urgent = false, priority = null, lowPriority = false } = {}) {
     if (!config.enabled || !config.warpWatchPrefetch || !target) return false;
-    if (target.videoId === extractCurrentVideoId(win.location?.href)) return false;
+    if (target.videoId === (rt.curVid ? rt.curVid() : extractCurrentVideoId(win.location?.href))) return false;
     const specExp = rt.ytSpecGw?.get(target.videoId);
     if (specExp && specExp > Date.now()) return false;
 
@@ -252,7 +252,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     const startGen = rt.wGen;
     const context = wtBuildWatchContext(rt.ctx(), target.videoId);
-    const sts = getYtcfgValue(win, 'STS');
+    const ytData = win.ytcfg?.data_;
+    const sts = (ytData && typeof ytData === 'object' && ytData.STS !== undefined)
+      ? ytData.STS
+      : getYtcfgValue(win, 'STS');
     const contentPlaybackContext = {
       html5Preference: 'HTML5_PREF_WANTS',
       referer: win.location?.href || 'https://www.youtube.com/',

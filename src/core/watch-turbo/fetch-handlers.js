@@ -565,7 +565,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       let end = urlStr.length;
       if (qIdx !== -1 && qIdx < end) end = qIdx;
       if (hIdx !== -1 && hIdx < end) end = hIdx;
-      if (end > start) {
+      if (end > start && !urlStr.includes('/.', start)) {
         while (end > start && urlStr.charCodeAt(end - 1) === 47) end--;
         return urlStr.slice(start, end);
       }

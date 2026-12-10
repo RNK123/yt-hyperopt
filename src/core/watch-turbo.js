@@ -79,8 +79,22 @@ export function installWatchTurbo(ctx) {
   });
 
   function isStreamingWatchEnabled() {
-    const flags = getYtcfgValue(win, 'EXPERIMENT_FLAGS');
+    const ytData = win.ytcfg?.data_;
+    const flags = (ytData && typeof ytData === 'object' && ytData.EXPERIMENT_FLAGS !== undefined)
+      ? ytData.EXPERIMENT_FLAGS
+      : getYtcfgValue(win, 'EXPERIMENT_FLAGS');
     return Boolean(flags && (flags.web_streaming_watch || flags.mweb_streaming_watch));
+  }
+
+  let wt2LastHref = '';
+  let wt2LastCurVid = null;
+  function getCachedCurrentVideoId() {
+    const href = win.location?.href || '';
+    if (href !== wt2LastHref) {
+      wt2LastHref = href;
+      wt2LastCurVid = extractCurrentVideoId(href);
+    }
+    return wt2LastCurVid;
   }
 
   function getLocationKey() {
@@ -184,6 +198,7 @@ export function installWatchTurbo(ctx) {
     onPredictiveBrowsePointerDown: null,
     hasFreshExplicitBrowseCache: null,
     isStream: isStreamingWatchEnabled,
+    curVid: getCachedCurrentVideoId,
     isVideoLoading: boost.isVideoLoading,
     seekBoost: triggerSeekBoost,
     navVid: extractNavVideoId,
@@ -539,7 +554,7 @@ export function installWatchTurbo(ctx) {
       hist.invFeed();
     } else if ((win.location?.pathname || '').startsWith('/shorts/')) {
       boost.boost(2500);
-      const curShortVid = extractCurrentVideoId(win.location?.href);
+      const curShortVid = getCachedCurrentVideoId();
       if (curShortVid) shorts.markId(curShortVid);
       shorts.onShortsNavFinish(curShortVid);
       const activeShortVideo = doc?.querySelector?.('#shorts-player video');
