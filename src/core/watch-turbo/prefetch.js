@@ -121,7 +121,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
   let cachedCaptionLangs = null;
 
   function readViewerCaptionLangs() {
-    const flags = getYtcfgValue(win, 'EXPERIMENT_FLAGS');
+    const ytData = win.ytcfg?.data_;
+    const flags = (ytData && typeof ytData === 'object' && ytData.EXPERIMENT_FLAGS !== undefined)
+      ? ytData.EXPERIMENT_FLAGS
+      : getYtcfgValue(win, 'EXPERIMENT_FLAGS');
     if (flags?.captions_prefs_killswitch) return null;
     let raw = null;
     try {
@@ -186,13 +189,13 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
   function prefetchGetWatch(target, { urgent = false, priority = null, lowPriority = false } = {}) {
     if (!config.enabled || !config.warpWatchPrefetch || !target) return false;
-    if (target.videoId === extractCurrentVideoId(win.location?.href)) return false;
+    if (target.videoId === (rt.curVid ? rt.curVid() : extractCurrentVideoId(win.location?.href))) return false;
     const specExp = rt.ytSpecGw?.get(target.videoId);
     if (specExp && specExp > Date.now()) return false;
 
     const lookupKeys = getWatchLookupKeys(target);
     const key = lookupKeys[0];
-    const cachedHitKey = findMatchingWatchKey(rt.gwC, target, null, true);
+    const cachedHitKey = rt.gwC.size > 0 ? findMatchingWatchKey(rt.gwC, target, null, true) : null;
     if (cachedHitKey) {
       const cachedRec = rt.gwC.get(cachedHitKey);
       if (urgent) {
@@ -201,7 +204,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       }
       return true;
     }
-    const existingInFlight = findMatchingWatchKey(rt.gwF, target, null, false);
+    const existingInFlight = rt.gwF.size > 0 ? findMatchingWatchKey(rt.gwF, target, null, false) : null;
     if (existingInFlight) {
       if (urgent) {
         const ex = rt.gwF.get(existingInFlight);
@@ -252,7 +255,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     const startGen = rt.wGen;
     const context = wtBuildWatchContext(rt.ctx(), target.videoId);
-    const sts = getYtcfgValue(win, 'STS');
+    const ytData = win.ytcfg?.data_;
+    const sts = (ytData && typeof ytData === 'object' && ytData.STS !== undefined)
+      ? ytData.STS
+      : getYtcfgValue(win, 'STS');
     const contentPlaybackContext = {
       html5Preference: 'HTML5_PREF_WANTS',
       referer: win.location?.href || 'https://www.youtube.com/',

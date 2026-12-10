@@ -1,5 +1,5 @@
 import { isFn, isObj, isStr, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
-import { getBrowseCacheKey, wtIsHomeOrSubsPath } from './constants.js';
+import { getBrowseCacheKey, wt2ReadJsonStr, wtIsHomeOrSubsPath } from './constants.js';
 import {
   canInspectOpaqueBody,
   getFreshCache,
@@ -14,6 +14,7 @@ import { hasFreshHomeRec } from './predictive-browse.js';
 
 export function createBrowseSearchHandlers(ctx, rt, hist) {
   const { win, config, stats } = ctx;
+  const toBrowseResp = (rec) => (rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec));
 
   function extractBrowseIdFromBody(parsed) {
     if (!isObj(parsed)) return null;
@@ -43,14 +44,13 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     return null;
   }
 
-  function lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, histKey = null) {
+  function lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, histKey = null, preAuthKey = null) {
     const reqSignal = getRequestSignal(args[0], args[1]);
     if (!browseId || reqSignal?.aborted) {
       return baseFetch.apply(thisArg, args);
     }
 
-    const authKey = rt.authKey();
-    const toBrowseResp = (rec) => (rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec));
+    const authKey = preAuthKey !== null ? preAuthKey : rt.authKey();
     if (browseId === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) {
       const homeRec = rt.homeRec;
       rt.homeRec = null;
@@ -61,7 +61,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       return Promise.resolve(toBrowseResp(homeRec));
     }
 
-    const cached = getFreshCache(rt.brC, browseId);
+    const cached = rt.brC.size > 0 ? getFreshCache(rt.brC, browseId) : null;
     if (cached) {
       rt.brC.delete(browseId);
       if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
@@ -71,7 +71,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       return Promise.resolve(toBrowseResp(cached));
     }
 
-    if (rt.brF.has(browseId)) {
+    if (rt.brF.size > 0 && rt.brF.has(browseId)) {
       const flight = rt.brF.get(browseId);
       rt.brF.delete(browseId);
       const p = isFn(flight?.then) ? flight : flight?.promise;
@@ -115,19 +115,21 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     const curPath = win.location?.pathname || '';
-    const now = Date.now();
-    const isPopstate = now < rt.popUntil;
+    const needNow = rt.popUntil > 0 || rt.hiC.size > 0;
+    const now = needNow ? Date.now() : 0;
+    const isPopstate = rt.popUntil > 0 && now < rt.popUntil;
     const authKey = rt.authKey();
     const histKey = `browse:${browseId}::${authKey}`;
     if (!isPopstate && wtIsHomeOrSubsPath(browseId, curPath)) {
-      rt.hiC.delete(histKey);
+      if (rt.hiC.size > 0) rt.hiC.delete(histKey);
       if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
     }
     if (
+      rt.hiC.size > 0 &&
       (isPopstate || wtHasFreshExplicitBrowseHist(config, rt, browseId, histKey, now)) &&
       !(browseId === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) &&
-      !getFreshCache(rt.brC, browseId) &&
+      !(rt.brC.size > 0 && getFreshCache(rt.brC, browseId)) &&
       !rt.brF.has(browseId)
     ) {
       const histHit = hist.lookup(histKey);
@@ -136,7 +138,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
         return Promise.resolve(histHit.response);
       }
     }
-    return lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, histKey);
+    return lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, histKey, authKey);
   }
 
   function handleBrowseFetch(input, init, urlStr, baseFetch, thisArg, args) {
@@ -145,6 +147,19 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     if (init && isStr(init.body)) {
+      const body = init.body;
+      if (
+        rt.cap.context &&
+        !body.includes('"continuation"') &&
+        !body.includes('"params"') &&
+        !body.includes('"subscriptionSettingsState"')
+      ) {
+        const browseId = wt2ReadJsonStr(body, '"browseId"');
+        if (browseId) {
+          if (browseId === 'FEsubscriptions') rt.cap.subsSettingsState = null;
+          return serveOrLookupBrowse(browseId, baseFetch, thisArg, args);
+        }
+      }
       const parsed = parseInitJsonBody(init);
       const browseId = parsed ? extractBrowseIdFromBody(parsed) : null;
       return serveOrLookupBrowse(browseId, baseFetch, thisArg, args);

@@ -1,5 +1,6 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { callFetch, extractCurrentVideoId, getApiEndpoint, isFn, isObj, isStr, makeAbortError, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { wt2ReadJsonStr } from './constants.js';
 import {
   canInspectOpaqueBody,
   cancelStreamState,
@@ -422,6 +423,22 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
   function handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, args) {
     rt.cap.apiUrl = urlStr;
     if (init && isStr(init.body)) {
+      const body = init.body;
+      if (rt.cap.context && !body.includes('"continuation"') && !body.includes('"playlist')) {
+        const videoId = wt2ReadJsonStr(body, '"videoId"');
+        if (videoId) {
+          if (rt.hiC.size > 0) hist.invFeed();
+          if (config.warpWatchPrefetch && !scannerApi.isLcFor(videoId)) {
+            if (rt.nextC.size > 0 || rt.nextF.size > 0 || rt.hasSpecNext?.()) {
+              return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
+            }
+          }
+          if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
+            return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
+          }
+          return baseFetch.call(thisArg, input, init);
+        }
+      }
       return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
     }
 
@@ -537,8 +554,27 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       : tapResponseClone(ctx, scannerApi, baseFetch.apply(thisArg, args), reqSignal, true);
   }
 
+  function wt2FastApiEndpoint(urlStr) {
+    if (!urlStr || typeof urlStr !== 'string') return null;
+    const ytIdx = urlStr.indexOf('/youtubei/v1/');
+    if (ytIdx === -1) return null;
+    if (ytIdx === 0 || (ytIdx === 23 && urlStr.startsWith('https://www.youtube.com'))) {
+      const start = ytIdx + 13;
+      const qIdx = urlStr.indexOf('?', start);
+      const hIdx = urlStr.indexOf('#', start);
+      let end = urlStr.length;
+      if (qIdx !== -1 && qIdx < end) end = qIdx;
+      if (hIdx !== -1 && hIdx < end) end = hIdx;
+      if (end > start && !urlStr.includes('/.', start)) {
+        while (end > start && urlStr.charCodeAt(end - 1) === 47) end--;
+        return urlStr.slice(start, end);
+      }
+    }
+    return getApiEndpoint(urlStr);
+  }
+
   function handleFetch(input, init, urlStr, baseFetch, thisArg, args, precomputedEndpoint = null) {
-    const ep = precomputedEndpoint !== null ? precomputedEndpoint : getApiEndpoint(urlStr);
+    const ep = precomputedEndpoint !== null ? precomputedEndpoint : wt2FastApiEndpoint(urlStr);
     if (!ep) {
       return callFetch(baseFetch, thisArg, input, init, args);
     }
@@ -561,39 +597,39 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       return callFetch(baseFetch, thisArg, input, init, args);
     }
 
-    const getArgs = () => args || (init === undefined ? [input] : [input, init]);
+    const callArgs = args || (init === undefined ? [input] : [input, init]);
     const c0 = ep.charCodeAt(0);
     if (c0 === 112 && ep === 'player') {
-      return shorts.handlePlayer(input, init, urlStr, baseFetch, thisArg, getArgs());
+      return shorts.handlePlayer(input, init, urlStr, baseFetch, thisArg, callArgs);
     }
     if (c0 === 103 && ep === 'get_watch') {
       return config.warpWatchPrefetch
-        ? handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, getArgs())
+        ? handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, callArgs)
         : callFetch(baseFetch, thisArg, input, init, args);
     }
     if (c0 === 114 && ep === 'reel/reel_item_watch') {
       return config.warpWatchPrefetch
-        ? shorts.handleReel(input, init, urlStr, baseFetch, thisArg, getArgs())
+        ? shorts.handleReel(input, init, urlStr, baseFetch, thisArg, callArgs)
         : callFetch(baseFetch, thisArg, input, init, args);
     }
     if (c0 === 114 && ep === 'reel/reel_watch_sequence') {
       return config.warpWatchPrefetch || config.instantWatchPaint || config.warpHydrationBoost
-        ? shorts.handleSequence(input, init, baseFetch, thisArg, getArgs())
+        ? shorts.handleSequence(input, init, baseFetch, thisArg, callArgs)
         : callFetch(baseFetch, thisArg, input, init, args);
     }
     if (c0 === 98 && ep === 'browse') {
       return config.warpBrowsePrefetch || config.trimWatchPayload
-        ? handleBrowse(input, init, urlStr, baseFetch, thisArg, getArgs())
+        ? handleBrowse(input, init, urlStr, baseFetch, thisArg, callArgs)
         : callFetch(baseFetch, thisArg, input, init, args);
     }
     if (c0 === 115 && ep === 'search') {
       return config.warpBrowsePrefetch || config.trimWatchPayload
-        ? handleSearch(input, init, urlStr, baseFetch, thisArg, getArgs())
+        ? handleSearch(input, init, urlStr, baseFetch, thisArg, callArgs)
         : callFetch(baseFetch, thisArg, input, init, args);
     }
     if (c0 === 110 && ep === 'next') {
       return config.warpWatchPrefetch || config.trimWatchPayload
-        ? handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, getArgs())
+        ? handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, callArgs)
         : callFetch(baseFetch, thisArg, input, init, args);
     }
 
