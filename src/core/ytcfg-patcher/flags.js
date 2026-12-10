@@ -18,22 +18,28 @@ const SHARED_AMBIENT_FLAGS = {
   web_shorts_cinematics_disabled_by_default: true,
 };
 
-const SHARED_TELEMETRY_FLAGS = {
-  web_logging_max_batch: 500,
-  web_attention_logging_scroll_throttle: 60000,
-};
-ytcfgSetFlags(
-  SHARED_TELEMETRY_FLAGS,
-  true,
-  'logging_avoid_blocking_during_navigation gel_compression_csi_killswitch nwl_csi_killswitch web_gel_sequence_info_killswitch suppress_error_204_logging web_disable_gel_stp_ecatcher_killswitch report_client_error_with_app_crash_ks html5_web_po_disable_remote_logging'
-);
-ytcfgSetFlags(
-  SHARED_TELEMETRY_FLAGS,
-  false,
-  'compress_gel log_gel_compression_latency web_gel_timeout_cap qoe_send_and_write web_csi_action_sampling_enabled web_csi_debug_sample_enabled web_log_memory_total_kbytes web_log_player_watch_next_ticks web_log_reels_ticks web_attention_logging_enabled enable_client_streamz_web enable_client_sli_logging enable_attention_logging_measure_on_shown web_enable_error_204 csi_on_gel enable_gel_log_commands enable_web_tiered_gel networkless_logging embeds_web_enable_fullscreen_conversion_ve_logging web_attention_logging_export_to_gel web_enable_wiz_next_hover_logging web_tracing_export_to_csi'
-);
-ytcfgSetFlags(SHARED_TELEMETRY_FLAGS, 600000, 'initial_gel_batch_timeout web_gel_debounce_ms web_gel_buffering_timeout_ms');
-ytcfgSetFlags(SHARED_TELEMETRY_FLAGS, 0, 'web_tracing_max_spans_per_trace web_max_tracing_events ytcsi_debug_max_size log_window_onerror_fraction');
+let sharedTelemetryFlags = null;
+function getSharedTelemetryFlags() {
+  if (!sharedTelemetryFlags) {
+    sharedTelemetryFlags = {
+      web_logging_max_batch: 500,
+      web_attention_logging_scroll_throttle: 60000,
+    };
+    ytcfgSetFlags(
+      sharedTelemetryFlags,
+      true,
+      'logging_avoid_blocking_during_navigation gel_compression_csi_killswitch nwl_csi_killswitch web_gel_sequence_info_killswitch suppress_error_204_logging web_disable_gel_stp_ecatcher_killswitch report_client_error_with_app_crash_ks html5_web_po_disable_remote_logging'
+    );
+    ytcfgSetFlags(
+      sharedTelemetryFlags,
+      false,
+      'compress_gel log_gel_compression_latency web_gel_timeout_cap qoe_send_and_write web_csi_action_sampling_enabled web_csi_debug_sample_enabled web_log_memory_total_kbytes web_log_player_watch_next_ticks web_log_reels_ticks web_attention_logging_enabled enable_client_streamz_web enable_client_sli_logging enable_attention_logging_measure_on_shown web_enable_error_204 csi_on_gel enable_gel_log_commands enable_web_tiered_gel networkless_logging embeds_web_enable_fullscreen_conversion_ve_logging web_attention_logging_export_to_gel web_enable_wiz_next_hover_logging web_tracing_export_to_csi'
+    );
+    ytcfgSetFlags(sharedTelemetryFlags, 600000, 'initial_gel_batch_timeout web_gel_debounce_ms web_gel_buffering_timeout_ms');
+    ytcfgSetFlags(sharedTelemetryFlags, 0, 'web_tracing_max_spans_per_trace web_max_tracing_events ytcsi_debug_max_size log_window_onerror_fraction');
+  }
+  return sharedTelemetryFlags;
+}
 
 export function buildExperimentFlags(config) {
   if (!config.enabled || !config.patchYtcfg) return {};
@@ -91,7 +97,7 @@ export function buildExperimentFlags(config) {
   }
 
   if (config.silenceTelemetry) {
-    Object.assign(flags, SHARED_TELEMETRY_FLAGS);
+    Object.assign(flags, getSharedTelemetryFlags());
     ytcfgSetFlags(
       flags,
       false,
@@ -168,7 +174,7 @@ export function buildPlayerFlagOverrideMap(config) {
   if (config.disableAmbientMode) addStrFlags(SHARED_AMBIENT_FLAGS);
 
   if (config.silenceTelemetry) {
-    addStrFlags(SHARED_TELEMETRY_FLAGS);
+    addStrFlags(getSharedTelemetryFlags());
     ytcfgSetMapFlags(
       map,
       false,

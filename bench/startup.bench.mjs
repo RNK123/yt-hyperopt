@@ -302,14 +302,18 @@ function buildRealisticYtcfg(flagCount = 1500) {
   };
 }
 
-function benchSync(name, fn, { warmup = 5, iters = 25 } = {}) {
-  for (let i = 0; i < warmup; i++) fn();
+function benchSync(name, fn, { warmup = 5, iters = 25, setup = null } = {}) {
+  for (let i = 0; i < warmup; i++) {
+    const arg = setup ? setup() : undefined;
+    fn(arg);
+  }
   if (typeof globalThis.gc === 'function') globalThis.gc();
   const times = [];
   const memBefore = process.memoryUsage().heapUsed;
   for (let i = 0; i < iters; i++) {
+    const arg = setup ? setup() : undefined;
     const t0 = performance.now();
-    fn();
+    fn(arg);
     times.push(performance.now() - t0);
   }
   const memAfter = process.memoryUsage().heapUsed;
@@ -320,14 +324,18 @@ function benchSync(name, fn, { warmup = 5, iters = 25 } = {}) {
   };
 }
 
-async function benchAsync(name, fn, { warmup = 3, iters = 15 } = {}) {
-  for (let i = 0; i < warmup; i++) await fn();
+async function benchAsync(name, fn, { warmup = 3, iters = 15, setup = null } = {}) {
+  for (let i = 0; i < warmup; i++) {
+    const arg = setup ? setup() : undefined;
+    await fn(arg);
+  }
   if (typeof globalThis.gc === 'function') globalThis.gc();
   const times = [];
   const memBefore = process.memoryUsage().heapUsed;
   for (let i = 0; i < iters; i++) {
+    const arg = setup ? setup() : undefined;
     const t0 = performance.now();
-    await fn();
+    await fn(arg);
     times.push(performance.now() - t0);
   }
   const memAfter = process.memoryUsage().heapUsed;
@@ -457,85 +465,84 @@ export async function run() {
 
   const results = [];
 
-  // 1. Cold compile + evaluate + bootstrap on /watch at document_start
+  // 1. Cold compile + evaluate + bootstrap on /watch at document_start (excluding vm.createContext harness)
   results.push(
     benchSync(
       'core_vm_compile_eval_watch',
-      () => {
-        const sb = createDocumentStartSandbox('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
-        const ctx = vm.createContext(sb);
+      ({ sb, ctx }) => {
         vm.runInContext(coreSrc, ctx, { filename: 'core.js' });
         if (!sb.__YT_HYPEROPT_BOOTED__) throw new Error('core.js failed to boot');
       },
-      { warmup: 3, iters: 15 }
+      {
+        warmup: 3,
+        iters: 15,
+        setup: () => {
+          const sb = createDocumentStartSandbox('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+          return { sb, ctx: vm.createContext(sb) };
+        },
+      }
     )
   );
 
-  // 2. Cold compile + evaluate + bootstrap on / (home) at document_start
+  // 2. Cold compile + evaluate + bootstrap on / (home) at document_start (excluding vm.createContext harness)
   results.push(
     benchSync(
       'core_vm_compile_eval_home',
-      () => {
-        const sb = createDocumentStartSandbox('https://www.youtube.com/');
-        const ctx = vm.createContext(sb);
+      ({ sb, ctx }) => {
         vm.runInContext(coreSrc, ctx, { filename: 'core.js' });
         if (!sb.__YT_HYPEROPT_BOOTED__) throw new Error('core.js failed to boot');
       },
-      { warmup: 3, iters: 15 }
+      {
+        warmup: 3,
+        iters: 15,
+        setup: () => {
+          const sb = createDocumentStartSandbox('https://www.youtube.com/');
+          return { sb, ctx: vm.createContext(sb) };
+        },
+      }
     )
   );
 
-  // 3. ytcfg flag patching on realistic ~1500-flag ytcfg object
+  // 3. ytcfg flag patching on realistic ~1500-flag ytcfg object (excluding fixture setup)
   results.push(
     benchSync(
       'ytcfg_patch_1500_flags',
-      () => {
-        const sb = createDocumentStartSandbox('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
-        sb.ytcfg = buildRealisticYtcfg(1500);
-        const ctx = {
-          win: sb,
-          doc: sb.document,
-          config: { ...DEFAULT_CONFIG, sponsorBlockCategories: [...DEFAULT_CONFIG.sponsorBlockCategories] },
-          stats: createStats(),
-          natives: {
-            setTimeout: sb.setTimeout,
-            clearTimeout: sb.clearTimeout,
-            setInterval: sb.setInterval,
-            clearInterval: sb.clearInterval,
-            fetch: sb.fetch,
-          },
-          onDomReady: () => {},
-        };
+      ({ sb, ctx }) => {
         const handle = installYtcfgPatcher(ctx);
         handle.patchNow?.();
         sb.ytcfg.set({ EXPERIMENT_FLAGS: { enable_cinematic_lighting: true, kevlar_watch_cinematics: true } });
       },
-      { warmup: 5, iters: 40 }
+      {
+        warmup: 5,
+        iters: 40,
+        setup: () => {
+          const sb = createDocumentStartSandbox('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+          sb.ytcfg = buildRealisticYtcfg(1500);
+          const ctx = {
+            win: sb,
+            doc: sb.document,
+            config: { ...DEFAULT_CONFIG, sponsorBlockCategories: [...DEFAULT_CONFIG.sponsorBlockCategories] },
+            stats: createStats(),
+            natives: {
+              setTimeout: sb.setTimeout,
+              clearTimeout: sb.clearTimeout,
+              setInterval: sb.setInterval,
+              clearInterval: sb.clearInterval,
+              fetch: sb.fetch,
+            },
+            onDomReady: () => {},
+          };
+          return { sb, ctx };
+        },
+      }
     )
   );
 
-  // 4. page-load-accelerator warmup decisions
+  // 4. page-load-accelerator warmup decisions (excluding sandbox setup)
   results.push(
     benchSync(
       'pla_warmup_decisions',
-      () => {
-        const sb = createDocumentStartSandbox('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
-        const ctx = {
-          win: sb,
-          doc: sb.document,
-          config: { ...DEFAULT_CONFIG, sponsorBlockCategories: [...DEFAULT_CONFIG.sponsorBlockCategories] },
-          stats: createStats(),
-          natives: {
-            setTimeout: sb.setTimeout,
-            clearTimeout: sb.clearTimeout,
-            setInterval: sb.setInterval,
-            clearInterval: sb.clearInterval,
-            fetch: sb.fetch,
-            requestIdleCallback: sb.requestIdleCallback,
-            cancelIdleCallback: sb.cancelIdleCallback,
-          },
-          onDomReady: () => {},
-        };
+      (ctx) => {
         const pla = installPageLoadAccelerator(ctx);
         pla.injectPreconnect('https://i.ytimg.com');
         pla.injectPreconnect('https://rr1---sn-4g5e6nsz.googlevideo.com');
@@ -545,7 +552,29 @@ export async function run() {
         );
         pla.warmPlayerAssetsForIntent();
       },
-      { warmup: 5, iters: 60 }
+      {
+        warmup: 5,
+        iters: 60,
+        setup: () => {
+          const sb = createDocumentStartSandbox('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+          return {
+            win: sb,
+            doc: sb.document,
+            config: { ...DEFAULT_CONFIG, sponsorBlockCategories: [...DEFAULT_CONFIG.sponsorBlockCategories] },
+            stats: createStats(),
+            natives: {
+              setTimeout: sb.setTimeout,
+              clearTimeout: sb.clearTimeout,
+              setInterval: sb.setInterval,
+              clearInterval: sb.clearInterval,
+              fetch: sb.fetch,
+              requestIdleCallback: sb.requestIdleCallback,
+              cancelIdleCallback: sb.cancelIdleCallback,
+            },
+            onDomReady: () => {},
+          };
+        },
+      }
     )
   );
 
@@ -571,12 +600,11 @@ export async function run() {
     )
   );
 
-  // 6. SW cold start of background.js + message handling
+  // 6. SW cold start of background.js + message handling (excluding vm.createContext harness)
   results.push(
     await benchAsync(
       'sw_cold_start_and_msg',
-      async () => {
-        const { ctx, msgListeners } = createSwSandbox(cfgSrc, tsSrc);
+      async ({ ctx, msgListeners }) => {
         vm.runInContext(bgSrc, ctx, { filename: 'background.js' });
         if (msgListeners.length === 0) throw new Error('SW did not register onMessage');
         await new Promise((resolve) => {
@@ -587,7 +615,11 @@ export async function run() {
           else if (ret !== true) done(ret);
         });
       },
-      { warmup: 3, iters: 25 }
+      {
+        warmup: 3,
+        iters: 25,
+        setup: () => createSwSandbox(cfgSrc, tsSrc),
+      }
     )
   );
 

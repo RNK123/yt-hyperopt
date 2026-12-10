@@ -729,5 +729,5 @@ try {
     });
   }
 
-  hydrateOnWakeup().catch(() => {});
+  Promise.resolve().then(() => hydrateOnWakeup().catch(() => {}));
 })();
