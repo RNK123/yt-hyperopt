@@ -169,7 +169,7 @@ function zipDirectory(srcDir, outZip, deflateCache = null) {
     const cacheKey = deflateCache && rel !== 'manifest.json' ? rel : null;
     if (cacheKey) cached = deflateCache.get(cacheKey);
     let crc, payload, method;
-    if (cached && cached.rawLen === raw.length) {
+    if (cached && cached.raw.equals(raw)) {
       crc = cached.crc;
       payload = cached.payload;
       method = cached.method;
@@ -179,7 +179,7 @@ function zipDirectory(srcDir, outZip, deflateCache = null) {
       const useDeflate = compressed.length < raw.length;
       payload = useDeflate ? compressed : raw;
       method = useDeflate ? 8 : 0;
-      if (cacheKey) deflateCache.set(cacheKey, { rawLen: raw.length, crc, payload, method });
+      if (cacheKey) deflateCache.set(cacheKey, { raw, crc, payload, method });
     }
 
     const localHdr = Buffer.alloc(30 + nameBuf.length);

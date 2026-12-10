@@ -195,7 +195,27 @@ export function loadConfig(storage) {
 export function saveConfig(cfg, storage) {
   try {
     if (!storage || typeof storage.setItem !== 'function') return false;
-    storage.setItem(STORAGE_KEY, JSON.stringify(sanitizeConfig(cfg)));
+    const clean = sanitizeConfig(cfg);
+    const sparse = { configVersion: clean.configVersion };
+    for (const key in clean) {
+      if (key === 'configVersion') continue;
+      const val = clean[key];
+      if (key === 'sponsorBlockCategories') {
+        if (val.length !== DEFAULT_SB_CATS.length) {
+          sparse[key] = val;
+        } else {
+          for (let i = 0; i < val.length; i++) {
+            if (val[i] !== DEFAULT_SB_CATS[i]) {
+              sparse[key] = val;
+              break;
+            }
+          }
+        }
+      } else if (val !== DEFAULT_CONFIG[key]) {
+        sparse[key] = val;
+      }
+    }
+    storage.setItem(STORAGE_KEY, JSON.stringify(sparse));
     return true;
   } catch {
     return false;

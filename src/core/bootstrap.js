@@ -184,7 +184,7 @@ export function bootHyperOpt(win = globalThis) {
       if (!sbHandle) sbHandle = installSponsorBlock(ctx);
       return sbHandle;
     };
-    if (domReadyFlushed) {
+    if (domReadyFlushed || extractCurrentVideoId(win.location?.href)) {
       ensureSponsorBlock();
     } else {
       onDomReady(ensureSponsorBlock);
