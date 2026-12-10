@@ -503,7 +503,7 @@ test('memory-reclaimer defers mid-scroll rIC timeout without reading scrollHeigh
   }
   const hiddenSel = queryAllSelectors.find((s) => s.includes('ytd-browse[hidden]'));
   assert.ok(hiddenSel, 'Expected post-nav hidden page query');
-  assert.ok(hiddenSel.includes('ytd-shorts[hidden]'), 'Post-nav hidden prune must include ytd-shorts[hidden]');
+  assert.equal(hiddenSel.includes('ytd-shorts[hidden]'), false, 'Post-nav hidden prune must NOT mutate ytd-shorts[hidden] reels');
   assert.ok(hiddenSel.includes('ytd-channel-page[hidden]'), 'Post-nav hidden prune must include ytd-channel-page[hidden]');
 });
 

@@ -595,32 +595,8 @@ export function installMemoryReclaimer(ctx) {
     return removed;
   }
 
-  function pruneShortsReels(page, maxRadius) {
-    const shortsEl = page.tagName === 'YTD-SHORTS' ? page : page.querySelector?.('ytd-shorts');
-    if (!shortsEl) return 0;
-    const inner = shortsEl.querySelector?.('#shorts-inner-container');
-    const reels = inner?.children?.length ? Array.from(inner.children)
-      : (isFn(shortsEl.querySelectorAll) ? Array.from(shortsEl.querySelectorAll('ytd-reel-video-renderer, ytd-reel-video-renderer-cow')) : []);
-    if (reels.length <= maxRadius * 2 + 1) return 0;
-    const isActiveReel = (r) => Boolean(r && (r.hasAttribute?.('is-active') || (isFn(r.getAttribute) && r.getAttribute('is-active') !== null)));
-    let activeIdx = Number.isInteger(shortsEl.index) && shortsEl.index >= 0 && shortsEl.index < reels.length
-      ? shortsEl.index : reels.findIndex(isActiveReel);
-    if (activeIdx < 0) activeIdx = 0;
-    let removed = 0;
-    for (let i = reels.length - 1; i >= 0; i--) {
-      if (Math.abs(i - activeIdx) <= maxRadius) continue;
-      const reel = reels[i];
-      if (!reel || isActiveReel(reel)) continue;
-      const off = countOffloadedInSubtree(reel);
-      if (off > 0) stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - off);
-      reel.remove?.();
-      removed += 1;
-    }
-    return removed;
-  }
-
   function pruneActivePageDom(page) {
-    if (!page || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
+    if (!page || page.tagName === 'YTD-SHORTS' || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
     if (Date.now() < seekPauseUntil || isDocumentFullscreen(doc)) return;
     for (const g of queryAllOrOne(page, 'ytd-rich-grid-renderer')) {
       const gBox = g.querySelector?.('#contents');
@@ -636,7 +612,7 @@ export function installMemoryReclaimer(ctx) {
     if (secItem || secBox) pruneActiveContainer(secItem, secBox, 20, 32);
     if (page.tagName === 'YTD-SEARCH') {
       for (const s of queryAllOrOne(page, 'ytd-item-section-renderer')) pruneActiveContainer(s, s.querySelector?.('#contents'), 24, 36);
-    } else if (page.tagName === 'YTD-SHORTS') pruneShortsReels(page, 5);
+    }
   }
 
   function pruneWatchSections(page, cKeep, cMin, sKeep, sMin) {
@@ -666,7 +642,6 @@ export function installMemoryReclaimer(ctx) {
       for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 6, 8);
       for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) spliceOrPrune(el, 6, 8, () => el.querySelector?.('#contents'));
     } else if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') pruneWatchSections(page, 6, 8, 6, 8);
-    else if (tag === 'YTD-SHORTS') pruneShortsReels(page, 1);
   }
 
   function purgeNow() {
@@ -731,7 +706,7 @@ export function installMemoryReclaimer(ctx) {
       navFinishPruneTimer = null;
       scheduleIdle(natives, () => {
         if (!config.enabled || doc.hidden || isDocumentFullscreen(doc)) return;
-        const hiddenBrowse = doc.querySelectorAll('ytd-browse[hidden], ytd-search[hidden], ytd-shorts[hidden], ytd-channel-page[hidden]');
+        const hiddenBrowse = doc.querySelectorAll('ytd-browse[hidden], ytd-search[hidden], ytd-channel-page[hidden]');
         for (let i = 0; i < hiddenBrowse.length; i++) pruneHiddenPageDom(hiddenBrowse[i]);
       }, 150, 0);
     }, 100);

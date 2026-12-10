@@ -823,7 +823,7 @@ test('polymer-optimizer: restores native customElements.define on /watch once co
   assert.equal(cinematicRan, 0, 'ytd-shorts must still be patched via whenDefined after define() self-restores');
 });
 
-test('memory-reclaimer: isRow rich-grid pruning, tightened hidden pages (6/8), and ytd-shorts active (>5) & hidden (±1) reel pruning', () => {
+test('memory-reclaimer: isRow rich-grid pruning, tightened hidden pages (6/8), and preserves ytd-shorts reels intact', () => {
   const winListeners = new Map();
   const timers = [];
   const idles = [];
@@ -928,17 +928,14 @@ test('memory-reclaimer: isRow rich-grid pruning, tightened hidden pages (6/8), a
     assert.ok(rowContainer.children.length <= 10, `Expected row-mode rich grid pruned, got ${rowContainer.children.length}`);
     assert.equal(rowContainer.children[rowContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
 
-    // Active ytd-shorts pruned to indices 2..12 (11 reels)
+    // Active ytd-shorts reels must NEVER be pruned (ytd-shorts owns #shorts-inner-container scroll-snap indices & #shorts-player)
     curActive = activeShorts;
     triggerScroll();
-    assert.deepEqual(activeReels.map((r) => r.id), [
-      'reel-2', 'reel-3', 'reel-4', 'reel-5', 'reel-6', 'reel-7',
-      'reel-8', 'reel-9', 'reel-10', 'reel-11', 'reel-12',
-    ]);
+    assert.equal(activeReels.length, 15, 'Active ytd-shorts reels must remain intact on scroll reclaim');
 
-    // Hidden pages pruned: hiddenShorts -> active ± 1 (3,4,5), hiddenBrowse -> 6 + 1 continuation = 7
+    // Hidden pages pruned: hiddenShorts preserved intact, hiddenBrowse -> 6 + 1 continuation = 7
     handle.purgeNow();
-    assert.deepEqual(hiddenReels.map((r) => r.id), ['reel-3', 'reel-4', 'reel-5']);
+    assert.equal(hiddenReels.length, 10, 'Hidden ytd-shorts reels must remain intact so returning to Shorts never blanks the player');
     assert.equal(hiddenBrowseItems.children.length, 7);
     assert.equal(hiddenBrowseItems.children[hiddenBrowseItems.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
   } finally {
