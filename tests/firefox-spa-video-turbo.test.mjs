@@ -316,15 +316,15 @@ test('4a. bootstrap-deferred: arms card-aware watch-turbo at 100ms post-DCL with
   };
   ctx.win[Symbol.for('ytho.boot.v1')] = boot;
 
+  // Scheduled a 10ms timer right after DCL to launch watch-turbo + ctx.installWatchUi
+  let watchUiBridgeCalled = 0;
+  ctx.installWatchUi = () => { watchUiBridgeCalled += 1; ctx.__ythoWatchUiInstalled = true; };
   bootHyperOptDeferred(ctx.win, { eager: false });
-  // Scheduled a 60ms timer right after DCL (not 350ms after window.load!)
-  const cardTimer = timers.find((t) => t.ms === 60);
-  assert.ok(cardTimer, 'expected 60ms post-DCL timer');
+  const cardTimer = timers.find((t) => t.ms === 10);
+  assert.ok(cardTimer, 'expected 10ms post-DCL timer');
   cardTimer.fn();
-  assert.equal(idleCalls.length, 1);
-  assert.equal(idleCalls[0].opts.timeout, 250);
-  idleCalls[0].fn();
   assert.equal(wtInstalled, true);
+  assert.equal(watchUiBridgeCalled, 1, 'Home -> Watch SPA must install watch-ui via ctx.installWatchUi bridge');
 });
 
 test('4b. predictive-next: Top-4 feed prewarm (Top-2 split-watch) + runSidebarSequence warms /player even when specNextC hit', async () => {
@@ -396,8 +396,8 @@ test('4b. predictive-next: Top-4 feed prewarm (Top-2 split-watch) + runSidebarSe
     pf
   );
 
-  // Feed settle timer should be 350ms
-  assert.equal(timers[0].ms, 350);
+  // Feed settle timer should be 100ms
+  assert.equal(timers[0].ms, 100);
   // Drain feed sequence (4 cards: #0, #1 -> pf.getWatch; #2, #3 -> /next)
   while (timers.length > 0) {
     const t = timers.shift();

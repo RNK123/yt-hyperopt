@@ -21,7 +21,7 @@ const COMMENTS_HINT_RETRY_MS = 1000;
 const COMMENTS_HINT_MAX_RETRIES = 3;
 const STATIC_ASSETS_LS_KEY = 'ytho:static_assets_v1';
 const STATIC_ASSETS_TTL_MS = 24 * 60 * 60 * 1000;
-const POST_DCL_PLAYER_WARMUP_DELAY_MS = 450;
+const POST_DCL_PLAYER_WARMUP_DELAY_MS = 200;
 
 export function createPageLoadWarmups(
   ctx,
@@ -145,7 +145,7 @@ export function createPageLoadWarmups(
       if (!canPreloadStatic()) return;
       if (isFn(natives.requestIdleCallback)) {
         try {
-          postLoadIdleId = natives.requestIdleCallback(runPostLoadPlayerAssetWarmup, { timeout: 800 });
+          postLoadIdleId = natives.requestIdleCallback(runPostLoadPlayerAssetWarmup, { timeout: 400 });
           return;
         } catch {}
       }

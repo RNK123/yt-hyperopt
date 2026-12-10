@@ -142,14 +142,25 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
 
       fbHandle = installFlashbangDefender(ctx);
 
+      const installWatchUiNow = () => {
+        if (watchUiInstalled || ctx.__ythoWatchUiInstalled) {
+          watchUiInstalled = true;
+          return;
+        }
+        const fn = isFn(ctx.installWatchUi)
+          ? ctx.installWatchUi
+          : (typeof installDeferredWatchUi === 'function' ? () => installDeferredWatchUi(ctx) : null);
+        if (typeof fn === 'function') {
+          watchUiInstalled = true;
+          fn();
+        }
+      };
+
       // Install fullscreen before watch-ui so watch-ui's !ctx.__ythoFsInstalled listener dedup triggers.
       if (typeof installDeferredFullscreen === 'function') {
         installDeferredFullscreen(ctx);
       }
-      if (!watchUiInstalled && typeof installDeferredWatchUi === 'function') {
-        watchUiInstalled = true;
-        installDeferredWatchUi(ctx);
-      }
+      installWatchUiNow();
       if (typeof installDeferredShortsSnap === 'function') {
         installDeferredShortsSnap(ctx);
       }
@@ -198,10 +209,15 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     if (eager) {
       ensureInteractionPhaseA();
     } else {
-      if (isMediaRoute && !watchUiInstalled && typeof installDeferredWatchUi === 'function') {
+      if (isMediaRoute && !watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
         if (ctx.fsPolishUntil === undefined) ctx.fsPolishUntil = 0;
-        watchUiInstalled = true;
-        installDeferredWatchUi(ctx);
+        const fn = isFn(ctx.installWatchUi)
+          ? ctx.installWatchUi
+          : (typeof installDeferredWatchUi === 'function' ? () => installDeferredWatchUi(ctx) : null);
+        if (typeof fn === 'function') {
+          watchUiInstalled = true;
+          fn();
+        }
       }
       if (isFn(win?.addEventListener)) {
         const captureOpts = { capture: true, passive: true };
@@ -220,10 +236,19 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       const armWatchTurboEarly = () => {
         if (watchTurboInstalled) return;
         const launch = () => {
-          if (!watchTurboInstalled) scheduleIdleTask(ensureWatchTurbo, 250);
+          if (!watchTurboInstalled) ensureWatchTurbo();
+          if (!watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
+            const fn = isFn(ctx.installWatchUi)
+              ? ctx.installWatchUi
+              : (typeof installDeferredWatchUi === 'function' ? () => installDeferredWatchUi(ctx) : null);
+            if (typeof fn === 'function') {
+              watchUiInstalled = true;
+              fn();
+            }
+          }
         };
         if (isFn(natives.setTimeout)) {
-          natives.setTimeout(launch, 60);
+          natives.setTimeout(launch, 10);
         } else {
           launch();
         }

@@ -250,11 +250,11 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
   homeHandle.onPlayerAssetsDiscovered('/s/player/new999/base.js', '/s/player/new999/www-player.css');
   assert.equal(homeAppended.filter((el) => el.rel === 'preload').length, 0, 'Must not preload player assets before window.load on /');
 
-  // Trigger DOMContentLoaded -> 450ms delay -> rIC (+ polymerJs scanned & persisted)
+  // Trigger DOMContentLoaded -> 200ms delay -> rIC (+ polymerJs scanned & persisted)
   for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
-  assert.equal(idleCbs.length, 0, 'Must delay 450ms after DOMContentLoaded before arming idle player warmup');
-  const postDclTimer = delayTimers.find((t) => t.ms === 450);
-  assert.ok(postDclTimer, 'Must schedule 450ms post-DCL delay timer');
+  assert.equal(idleCbs.length, 0, 'Must delay 200ms after DOMContentLoaded before arming idle player warmup');
+  const postDclTimer = delayTimers.find((t) => t.ms === 200);
+  assert.ok(postDclTimer, 'Must schedule 200ms post-DCL delay timer');
   postDclTimer.fn();
   assert.equal(idleCbs.length, 1);
   idleCbs[0]();

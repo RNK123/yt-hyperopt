@@ -34,7 +34,9 @@ const SPEC_NEXT_HOVER_DWELL_MS = 20;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 110;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 400;
-const SPEC_NEXT_FEED_SETTLE_MS = 350;
+const SPEC_NEXT_FEED_SETTLE_MS = 100;
+const SPEC_NEXT_FEED_RETRY_MS = 200;
+const SPEC_NEXT_FEED_MAX_RETRIES = 3;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
 const SPEC_NEXT_SIDEBAR_TOP_N = 3;
 const SPEC_NEXT_FEED_TOP_N = 4;
@@ -484,7 +486,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
 
   let feedDclWaitBound = false;
 
-  function maybeScheduleFeedPrefetch(allowRetry = true) {
+  function maybeScheduleFeedPrefetch(retriesLeft = SPEC_NEXT_FEED_MAX_RETRIES, delayMs = SPEC_NEXT_FEED_SETTLE_MS) {
     if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
     const p = win.location?.pathname || '';
     if (!isFeedPrewarmPath(p) || doc?.hidden === true) return;
@@ -495,7 +497,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
           'DOMContentLoaded',
           () => {
             feedDclWaitBound = false;
-            maybeScheduleFeedPrefetch(true);
+            maybeScheduleFeedPrefetch(SPEC_NEXT_FEED_MAX_RETRIES, SPEC_NEXT_FEED_SETTLE_MS);
           },
           { once: true, passive: true }
         );
@@ -517,8 +519,8 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
         const targets = collectTopFeedTargets(SPEC_NEXT_FEED_TOP_N);
         if (targets.length > 0) {
           runFeedSequence(seqId, targets, 0);
-        } else if (allowRetry) {
-          maybeScheduleFeedPrefetch(false);
+        } else if (retriesLeft > 0) {
+          maybeScheduleFeedPrefetch(retriesLeft - 1, SPEC_NEXT_FEED_RETRY_MS);
         }
       };
       const ric = natives?.requestIdleCallback || win.requestIdleCallback;
@@ -527,7 +529,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       } else {
         runStart();
       }
-    }, SPEC_NEXT_FEED_SETTLE_MS);
+    }, delayMs);
   }
 
   function runSidebarSequence(seqId, targets, idx) {
@@ -585,7 +587,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
         if (targets.length > 0) runSidebarSequence(seqId, targets, 0);
       };
       const ric = natives?.requestIdleCallback || win.requestIdleCallback;
-      if (isFn(ric)) {
+      if (isColdWatchLoad && isFn(ric)) {
         ric(runStart, { timeout: 1500 });
       } else {
         runStart();

@@ -1,6 +1,7 @@
 import { PLAYER_EXCLUDE_SELECTOR, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
 import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
 
+export * from './polymer-optimizer/watch-comments.js';
 export * from './polymer-optimizer/watch-ui.js';
 export * from './polymer-optimizer/fullscreen.js';
 export * from './polymer-optimizer/shorts-snap.js';

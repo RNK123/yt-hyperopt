@@ -317,16 +317,15 @@ test('bootstrap + bootstrap-deferred: default FlashBang skips inline style write
   win2.top = win2;
 
   bootHyperOpt(win2);
-  // Fire DOMContentLoaded: armCardAwareWatchTurbo schedules card-aware idle arming (1 rIC) without dead 3200ms timer
+  // Fire DOMContentLoaded: no dead 3200ms Phase B timer on cold Home
   doc2.readyState = 'interactive';
   for (const fn of docListeners2.get('DOMContentLoaded') || []) fn();
-  assert.equal(idleCbs2.length, 1, 'cold Home arms card-aware watch-turbo via rIC at DOMContentLoaded');
+  assert.equal(timers2.find((t) => t.ms === 3200), undefined, 'Phase B must not arm a 3200ms dead timer at DOMContentLoaded');
 
   // Fire window.load: no 3200ms dead Phase B timer on untouched static Home!
   doc2.readyState = 'complete';
   for (const fn of winListeners2.get('load') || []) fn();
   assert.equal(timers2.find((t) => t.ms === 3200), undefined, 'Phase B must not arm a 3200ms dead timer on untouched cold Home');
-  assert.equal(idleCbs2.length, 1);
 
   // Triggering visibilitychange (hidden) wakes Phase B (telemetry flush on tab hide)
   let phaseBTriggered = false;
