@@ -12,10 +12,66 @@ const WATCH_UI_STRUCTURED_DESC_SLOTS = new Set([
 const WATCH_UI_PANEL_OPEN_ACTIONS = new Set([
   'changeEngagementPanelVisibilityAction',
   'showEngagementPanelEndpoint',
+  'scrollToEngagementPanelCommand',
   'yt-show-engagement-panel',
+  'yt-toggle-engagement-panel',
+  'yt-change-engagement-panel-visibility-action',
+  'yt-scroll-to-engagement-panel-command',
+  'yt-activate-engagement-panel',
+  'yt-update-engagement-panel-action',
+  'yt-live-chat-toggle',
+  'yt-set-live-chat-collapsed',
+  'yt-show-playlist-panel',
 ]);
+const WATCH_UI_PANEL_CIDS = new Set(['panels', 'inline-panels']);
+const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
 const WATCH_UI_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
 const WATCH_UI_SECONDARY_ANCESTOR = '#secondary, ytd-watch-next-secondary-results-renderer';
+
+function watchUiFindPanelByTargetId(host, doc, targetId) {
+  if (!targetId) return null;
+  const root = isFn(host?.querySelectorAll) ? host : (isFn(doc?.querySelectorAll) ? doc : null);
+  if (!root) return null;
+  const panels = root.querySelectorAll('ytd-engagement-panel-section-list-renderer');
+  for (let i = 0; i < panels.length; i++) {
+    const p = panels[i];
+    if (p?.getAttribute?.('target-id') === targetId) return p;
+  }
+  return null;
+}
+
+function flexyHasVisibleFullBleedPanels(ctrl, host) {
+  if (
+    ctrl?.liveChatPresentAndExpanded ||
+    ctrl?.fixedPanelExpanded ||
+    ctrl?.engagementPanelExpanded ||
+    ctrl?.panelExpanded ||
+    ctrl?.isCommentsPanelVisible ||
+    ctrl?.watchNextPanelExpanded
+  ) {
+    return true;
+  }
+  if (watchUiHasExpandedPanelDom(host, 'panels') || watchUiHasExpandedPanelDom(host, 'inline-panels')) {
+    return true;
+  }
+  if (isFn(host?.querySelector)) {
+    if (host.querySelector('#chat-container ytd-live-chat-frame:not([collapsed]):not([hidden])')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function flexyFlushDeferredPanelsLocation(ctrl) {
+  const snap = ctrl?.__ythoFsPanelsDeferred;
+  if (!snap) return false;
+  ctrl.__ythoFsPanelsDeferred = null;
+  if (isFn(snap.orig)) {
+    snap.orig.call(ctrl);
+    return true;
+  }
+  return false;
+}
 
 function watchUiHasOwnMarker(obj, key) {
   return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
@@ -130,7 +186,7 @@ function watchUiFlushAllPending(ctrl, origApply, filterCids = null) {
 }
 
 export function registerWatchUiPatches(ctx, pendingTags, helpers) {
-  const { doc, config } = ctx;
+  const { win, doc, config } = ctx;
   const {
     wrapMethod,
     patchPolymerTarget,
@@ -138,6 +194,104 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     deferAfterFsPolish,
     extraTagPatches,
   } = helpers;
+
+  const pendingActivePanelItems = new Map();
+  let activeFlexyCtrl = null;
+  let replayingActivePanelItem = false;
+  let replayScheduled = false;
+
+  function hasPendingDeferredPanels() {
+    const pending = activeFlexyCtrl?.__ythoPendingStamp;
+    return Boolean(pending && (pending.has('panels') || pending.has('inline-panels')));
+  }
+
+  function isPanelContentReady(panel) {
+    if (!panel) return false;
+    if (!isFn(panel.querySelector)) return true;
+    const content = panel.querySelector('#content');
+    if (content && typeof content.childElementCount === 'number') {
+      return content.childElementCount > 0;
+    }
+    return true;
+  }
+
+  function replayPendingActivePanelItems(host) {
+    if (pendingActivePanelItems.size === 0 || !config.enabled || !config.instantWatchPaint) return;
+    const CustomEv = win?.CustomEvent;
+    if (!isFn(CustomEv)) return;
+    for (const [panelTargetId, entry] of Array.from(pendingActivePanelItems.entries())) {
+      const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
+      if (!isPanelContentReady(panel)) continue;
+      pendingActivePanelItems.delete(panelTargetId);
+      const dispatchTarget =
+        entry.target && entry.target.isConnected !== false && isFn(entry.target.dispatchEvent)
+          ? entry.target
+          : host && isFn(host.dispatchEvent)
+            ? host
+            : panel;
+      if (!dispatchTarget || !isFn(dispatchTarget.dispatchEvent)) continue;
+      replayingActivePanelItem = true;
+      try {
+        dispatchTarget.dispatchEvent(
+          new CustomEv('yt-action', {
+            bubbles: true,
+            composed: true,
+            detail: entry.detail,
+          })
+        );
+      } catch {
+        // Ignore dispatch errors
+      } finally {
+        replayingActivePanelItem = false;
+      }
+    }
+  }
+
+  function scheduleActivePanelItemReplay(host) {
+    if (replayScheduled || pendingActivePanelItems.size === 0) return;
+    replayScheduled = true;
+    const run = () => {
+      replayScheduled = false;
+      replayPendingActivePanelItems(host);
+    };
+    if (isFn(win?.queueMicrotask)) {
+      win.queueMicrotask(run);
+    } else if (typeof queueMicrotask === 'function') {
+      queueMicrotask(run);
+    } else {
+      Promise.resolve().then(run);
+    }
+  }
+
+  if (win && isFn(win.addEventListener)) {
+    onSharedEvent(
+      win,
+      'yt-action',
+      (ev) => {
+        if (replayingActivePanelItem || !config.enabled || !config.instantWatchPaint) return;
+        const detail = ev?.detail;
+        if (detail?.actionName !== WATCH_UI_SET_ACTIVE_PANEL_ITEM) return;
+        const panelTargetId = detail?.args?.[0]?.setActivePanelItemAction?.panelTargetId;
+        if (!panelTargetId) return;
+        const host = activeFlexyCtrl?.hostElement || activeFlexyCtrl;
+        const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
+        if (hasPendingDeferredPanels() || !isPanelContentReady(panel)) {
+          pendingActivePanelItems.set(panelTargetId, { detail, target: ev.target || null });
+        } else {
+          pendingActivePanelItems.delete(panelTargetId);
+        }
+      },
+      { capture: true, passive: true }
+    );
+    onSharedEvent(
+      win,
+      'yt-navigate-start',
+      () => {
+        pendingActivePanelItems.clear();
+      },
+      { passive: true }
+    );
+  }
 
   function getTargetSidebarInitialCount() {
     const cfgCap = Number(config.maxInitialSidebarItems) || 12;
@@ -174,10 +328,14 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     return origApply.call(ctrl, prop, cid, rec);
   }
 
-  function wrapStampDomArray(target) {
+  function wrapStampDomArray(target, isFlexy = false) {
     wrapMethod(target, 'stampDomArray_', (orig) => function hyperStampDone(_arr, cid) {
       if (cid) this.__ythoPendingStamp?.delete(cid);
-      return orig.apply(this, arguments);
+      const res = orig.apply(this, arguments);
+      if (isFlexy && cid && WATCH_UI_PANEL_CIDS.has(cid) && pendingActivePanelItems.size > 0) {
+        scheduleActivePanelItemReplay(this.hostElement || this);
+      }
+      return res;
     });
   }
 
@@ -193,12 +351,29 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         actionName === 'yt-service-request' &&
           Array.isArray(args) &&
           args[1] &&
-          (args[1].changeEngagementPanelVisibilityAction || args[1].showEngagementPanelEndpoint)
+          (args[1].changeEngagementPanelVisibilityAction ||
+            args[1].showEngagementPanelEndpoint ||
+            args[1].scrollToEngagementPanelCommand)
       );
+      if (actionName === 'yt-engagement-panel-visible-changed') {
+        const argExpanded =
+          (Array.isArray(args) && args[0]?.visibility === WATCH_UI_EXPANDED_VIS) ||
+          ev?.target?.visibility === WATCH_UI_EXPANDED_VIS;
+        if (argExpanded || flexyHasVisibleFullBleedPanels(ctrl, target)) {
+          flexyFlushDeferredPanelsLocation(ctrl);
+        }
+        return;
+      }
       if (!hasPanelArg && !WATCH_UI_PANEL_OPEN_ACTIONS.has(actionName)) return;
       const origApply = ctrl?.__ythoOrigStamperApply;
       if (isFn(origApply)) {
         watchUiFlushAllPending(ctrl, origApply, ['panels', 'inline-panels']);
+      }
+      flexyFlushDeferredPanelsLocation(ctrl);
+    }, { capture: true, passive: true });
+    onSharedEvent(target, 'yt-engagement-panel-visible-changed', () => {
+      if (flexyHasVisibleFullBleedPanels(ctrl, target)) {
+        flexyFlushDeferredPanelsLocation(ctrl);
       }
     }, { capture: true, passive: true });
   }
@@ -215,6 +390,24 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         const self = this;
         const args = Array.from(arguments);
         deferAfterFsPolish(self, '__ythoFsMastheadOpacity', () => orig.apply(self, args));
+        return undefined;
+      }
+      return orig.apply(this, arguments);
+    });
+  }
+
+  function applyAppProto(target) {
+    wrapMethod(target, 'updateNetworkStatusBannerDisplayStatus', (orig) => function hyperFsNetBanner() {
+      if (
+        config.enabled &&
+        config.disableHeavyTransitions &&
+        isFn(isInFsPolishWindow) &&
+        isInFsPolishWindow() &&
+        isFn(deferAfterFsPolish)
+      ) {
+        const self = this;
+        const args = Array.from(arguments);
+        deferAfterFsPolish(self, '__ythoFsNetBanner', () => orig.apply(self, args));
         return undefined;
       }
       return orig.apply(this, arguments);
@@ -245,10 +438,11 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   }
 
   function applyWatchFlexyProto(target) {
-    wrapStampDomArray(target);
+    wrapStampDomArray(target, true);
 
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperFlexyStamper(prop, cid, rec) {
       if (!this.__ythoOrigStamperApply) this.__ythoOrigStamperApply = origApply;
+      activeFlexyCtrl = this;
       const active = Boolean(config.enabled && config.instantWatchPaint);
       const host = this.hostElement || this;
       bindFlexyPanelFlushListener(this, host);
@@ -275,16 +469,95 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     });
 
     wrapMethod(target, 'updateEngagementPanelExpanded_', (orig) => function hyperFlexyPanelExpanded() {
+      activeFlexyCtrl = this;
       const origApply = this.__ythoOrigStamperApply;
       if (isFn(origApply)) {
         watchUiFlushAllPending(this, origApply, ['panels', 'inline-panels']);
       }
+      const host = this.hostElement || this;
+      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) {
+        flexyFlushDeferredPanelsLocation(this);
+      }
+      const res = orig.apply(this, arguments);
+      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) {
+        flexyFlushDeferredPanelsLocation(this);
+      }
+      if (pendingActivePanelItems.size > 0) {
+        scheduleActivePanelItemReplay(host);
+      }
+      return res;
+    });
+
+    wrapMethod(target, 'onYtEngagementPanelVisibleChanged', (orig) => function hyperFlexyPanelVisibleChanged() {
+      const host = this.hostElement || this;
+      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) {
+        flexyFlushDeferredPanelsLocation(this);
+      }
+      const res = orig.apply(this, arguments);
+      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) {
+        flexyFlushDeferredPanelsLocation(this);
+      }
+      return res;
+    });
+
+    wrapMethod(target, 'updatePanelsLocation', (orig) => function hyperFlexyUpdatePanelsLocation() {
+      if (!config.enabled || !config.disableHeavyTransitions) {
+        if (this.__ythoFsPanelsDeferred) this.__ythoFsPanelsDeferred = null;
+        return orig.apply(this, arguments);
+      }
+      const host = this.hostElement || this;
+      bindFlexyPanelFlushListener(this, host);
+      const isFs = Boolean(this.fullscreen);
+      const isImaxTheater = Boolean(this.theater && this.iMaxTheaterMode);
+
+      if (isFs && !isImaxTheater) {
+        if (flexyHasVisibleFullBleedPanels(this, host)) {
+          this.__ythoFsPanelsDeferred = null;
+          return orig.apply(this, arguments);
+        }
+        if (!this.__ythoFsPanelsDeferred) {
+          this.__ythoFsPanelsDeferred = {
+            orig,
+            theater: Boolean(this.theater),
+            iMaxTheaterMode: isImaxTheater,
+            isTwoColumns: Boolean(this.isTwoColumns_),
+            liveChat: Boolean(this.liveChatPresentAndExpanded),
+            fixedPanel: Boolean(this.fixedPanelExpanded),
+            centeredPlayerMode: Boolean(this.centeredPlayerMode),
+          };
+        }
+        this.fixedPanels = false;
+        return undefined;
+      }
+
+      const snap = this.__ythoFsPanelsDeferred;
+      if (snap) {
+        this.__ythoFsPanelsDeferred = null;
+        const panelsEl = isFn(host?.querySelector) ? host.querySelector('#panels') : null;
+        const fullBleedEl = isFn(host?.querySelector) ? host.querySelector('#panels-full-bleed-container') : null;
+        const panelsStillInNormalSlot = Boolean(panelsEl && fullBleedEl && panelsEl.parentElement !== fullBleedEl);
+        if (
+          panelsStillInNormalSlot &&
+          snap.theater === Boolean(this.theater) &&
+          snap.iMaxTheaterMode === isImaxTheater &&
+          snap.isTwoColumns === Boolean(this.isTwoColumns_) &&
+          snap.liveChat === Boolean(this.liveChatPresentAndExpanded) &&
+          snap.fixedPanel === Boolean(this.fixedPanelExpanded) &&
+          snap.centeredPlayerMode === Boolean(this.centeredPlayerMode)
+        ) {
+          this.fixedPanels = false;
+          return undefined;
+        }
+      }
+
       return orig.apply(this, arguments);
     });
   }
 
   function primeFlexyInstance(ctrl, host) {
-    if (!ctrl || !config.enabled || !config.instantWatchPaint) return;
+    if (!ctrl) return;
+    activeFlexyCtrl = ctrl;
+    if (!config.enabled || !config.instantWatchPaint) return;
     const el = host || ctrl.hostElement || ctrl;
     bindFlexyPanelFlushListener(ctrl, el);
     const sd = ctrl.stampDom;
@@ -427,6 +700,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   }
 
   patchWatchComponent('ytd-masthead', applyMastheadProto, null, true);
+  patchWatchComponent('ytd-app', applyAppProto, null, true);
   patchWatchComponent('ytd-page-manager', applyPageManagerProto);
   patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance);
   patchWatchComponent(

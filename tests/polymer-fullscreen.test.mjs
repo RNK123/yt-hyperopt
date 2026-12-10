@@ -282,3 +282,237 @@ test('Polymer overlay refit() respects config gates and does not touch unrelated
     env.cleanup();
   }
 });
+
+function createFakeFlexy(env, { expandedPanel = false, liveChat = false } = {}) {
+  const listeners = new Map();
+  let calls = 0;
+  let sidebarCalls = 0;
+  let mqCalls = 0;
+  let panelExpanded = expandedPanel;
+  const secondaryInner = { id: 'secondary-inner' };
+  const fullBleedContainer = { id: 'panels-full-bleed-container' };
+  const panelsEl = {
+    id: 'panels',
+    parentElement: secondaryInner,
+    querySelector(sel) {
+      if (sel.includes('ENGAGEMENT_PANEL_VISIBILITY_EXPANDED') && panelExpanded) return { id: 'panel-1' };
+      return null;
+    },
+  };
+
+  class YtdWatchFlexy {
+    constructor() {
+      this.fullscreen = false;
+      this.theater = false;
+      this.iMaxTheaterMode = false;
+      this.isTwoColumns_ = true;
+      this.liveChatPresentAndExpanded = liveChat;
+      this.fixedPanelExpanded = false;
+      this.centeredPlayerMode = false;
+      this.fixedPanels = false;
+    }
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    }
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    }
+    dispatch(type, ev = {}) {
+      for (const fn of listeners.get(type) || []) fn(ev);
+    }
+    querySelector(sel) {
+      if (sel === '#panels') return panelsEl;
+      if (sel === '#panels-full-bleed-container') return fullBleedContainer;
+      return null;
+    }
+    updatePanelsLocation() {
+      calls += 1;
+      panelsEl.parentElement = this.fullscreen ? fullBleedContainer : secondaryInner;
+    }
+    updateEngagementPanelExpanded_() {}
+    onYtEngagementPanelVisibleChanged() {}
+    updateSidebarWidth() {
+      sidebarCalls += 1;
+    }
+    updatePageMediaQueries() {
+      mqCalls += 1;
+    }
+  }
+
+  env.win.customElements.define('ytd-watch-flexy', YtdWatchFlexy);
+  const el = new YtdWatchFlexy();
+  return {
+    el,
+    panelsEl,
+    secondaryInner,
+    fullBleedContainer,
+    setExpandedPanel(v) { panelExpanded = v; },
+    getCalls: () => calls,
+    getSidebarCalls: () => sidebarCalls,
+    getMqCalls: () => mqCalls,
+  };
+}
+
+test('ytd-watch-flexy defers updatePanelsLocation on fullscreen enter/exit when no panels are expanded', () => {
+  const env = createFakeEnv();
+  try {
+    const f = createFakeFlexy(env);
+    f.el.fullscreen = true;
+    f.el.updatePanelsLocation();
+    assert.equal(f.getCalls(), 0, 'enter fullscreen with hidden panels skips DOM reparenting');
+    assert.equal(f.panelsEl.parentElement, f.secondaryInner);
+    assert.equal(f.getSidebarCalls(), 0, 'skips redundant sidebar width recalc during fullscreen');
+    assert.equal(f.getMqCalls(), 0);
+
+    // YouTube fires yt-engagement-panel-visible-changed & updateEngagementPanelExpanded_ even when all panels remain hidden
+    f.el.dispatch('yt-action', { detail: { actionName: 'yt-engagement-panel-visible-changed' } });
+    f.el.updateEngagementPanelExpanded_();
+    assert.equal(f.getCalls(), 0, 'hidden panel visibility events must not flush deferred panels');
+
+    f.el.fullscreen = false;
+    f.el.updatePanelsLocation();
+    assert.equal(f.getCalls(), 0, 'exit fullscreen with unchanged layout also skips DOM reparenting');
+    assert.equal(f.panelsEl.parentElement, f.secondaryInner);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('ytd-watch-flexy flushes deferred updatePanelsLocation when a panel opens in fullscreen', () => {
+  const env = createFakeEnv();
+  try {
+    const f = createFakeFlexy(env);
+    f.el.fullscreen = true;
+    f.el.updatePanelsLocation();
+    assert.equal(f.getCalls(), 0);
+
+    // User opens chapters/comments panel in fullscreen
+    f.setExpandedPanel(true);
+    f.el.dispatch('yt-action', { detail: { actionName: 'yt-show-engagement-panel' } });
+    assert.equal(f.getCalls(), 1, 'opening panel in fullscreen flushes updatePanelsLocation synchronously');
+    assert.equal(f.panelsEl.parentElement, f.fullBleedContainer);
+
+    // Exiting fullscreen must now move panels back to secondary-inner
+    f.el.fullscreen = false;
+    f.el.updatePanelsLocation();
+    assert.equal(f.getCalls(), 2);
+    assert.equal(f.panelsEl.parentElement, f.secondaryInner);
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('ytd-watch-flexy runs updatePanelsLocation immediately when panel is already expanded or layout changes on exit', () => {
+  const env = createFakeEnv();
+  try {
+    const f = createFakeFlexy(env, { expandedPanel: true });
+    f.el.fullscreen = true;
+    f.el.updatePanelsLocation();
+    assert.equal(f.getCalls(), 1, 'expanded panel reparents immediately on enter');
+
+    // Reset with hidden panels, then mutate isTwoColumns_ before exit
+    f.setExpandedPanel(false);
+    f.el.fullscreen = false;
+    f.el.updatePanelsLocation();
+    assert.equal(f.getCalls(), 2);
+
+    f.el.fullscreen = true;
+    f.el.updatePanelsLocation();
+    assert.equal(f.getCalls(), 2);
+
+    f.el.isTwoColumns_ = false;
+    f.el.fullscreen = false;
+    f.el.updatePanelsLocation();
+    assert.equal(f.getCalls(), 3, 'layout change during fullscreen forces updatePanelsLocation on exit');
+  } finally {
+    env.cleanup();
+  }
+});
+
+test('ytd-watch-flexy flushes deferred updatePanelsLocation on fullscreen comments command and expanded panel state', () => {
+  // 1. Fullscreen quick-actions comments button dispatches yt-scroll-to-engagement-panel-command
+  const env1 = createFakeEnv();
+  try {
+    const f1 = createFakeFlexy(env1);
+    f1.el.fullscreen = true;
+    f1.el.updatePanelsLocation();
+    assert.equal(f1.getCalls(), 0);
+    f1.el.dispatch('yt-action', { detail: { actionName: 'yt-scroll-to-engagement-panel-command' } });
+    assert.equal(f1.getCalls(), 1, 'yt-scroll-to-engagement-panel-command flushes deferred panels into full-bleed container');
+    assert.equal(f1.panelsEl.parentElement, f1.fullBleedContainer);
+  } finally {
+    env1.cleanup();
+  }
+
+  // 2. yt-engagement-panel-visible-changed with EXPANDED payload flushes even before DOM attribute reflects
+  const env2 = createFakeEnv();
+  try {
+    const f2 = createFakeFlexy(env2);
+    f2.el.fullscreen = true;
+    f2.el.updatePanelsLocation();
+    assert.equal(f2.getCalls(), 0);
+    f2.el.dispatch('yt-action', {
+      detail: {
+        actionName: 'yt-engagement-panel-visible-changed',
+        args: [{ visibility: 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN' }],
+      },
+    });
+    assert.equal(f2.getCalls(), 0, 'HIDDEN visibility change must not flush');
+    f2.el.dispatch('yt-action', {
+      detail: {
+        actionName: 'yt-engagement-panel-visible-changed',
+        args: [{ visibility: 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED' }],
+      },
+    });
+    assert.equal(f2.getCalls(), 1, 'EXPANDED visibility payload flushes deferred panels');
+    assert.equal(f2.panelsEl.parentElement, f2.fullBleedContainer);
+  } finally {
+    env2.cleanup();
+  }
+
+  // 3. onYtEngagementPanelVisibleChanged with engagementPanelExpanded / isCommentsPanelVisible flushes
+  const env3 = createFakeEnv();
+  try {
+    const f3 = createFakeFlexy(env3);
+    f3.el.fullscreen = true;
+    f3.el.updatePanelsLocation();
+    assert.equal(f3.getCalls(), 0);
+    f3.el.isCommentsPanelVisible = true;
+    f3.el.onYtEngagementPanelVisibleChanged();
+    assert.equal(f3.getCalls(), 1, 'onYtEngagementPanelVisibleChanged flushes when comments panel becomes visible');
+    assert.equal(f3.panelsEl.parentElement, f3.fullBleedContainer);
+  } finally {
+    env3.cleanup();
+  }
+});
+
+test('ytd-app updateNetworkStatusBannerDisplayStatus defers and coalesces during fullscreen window', () => {
+  const env = createFakeEnv();
+  try {
+    let calls = 0;
+    class YtdApp {
+      updateNetworkStatusBannerDisplayStatus() {
+        calls += 1;
+      }
+    }
+    env.win.customElements.define('ytd-app', YtdApp);
+    const app = new YtdApp();
+
+    // Outside fullscreen window -> immediate
+    app.updateNetworkStatusBannerDisplayStatus();
+    assert.equal(calls, 1);
+
+    // Inside fullscreen window -> deferred & coalesced
+    env.doc.dispatch('fullscreenchange');
+    app.updateNetworkStatusBannerDisplayStatus();
+    app.updateNetworkStatusBannerDisplayStatus();
+    assert.equal(calls, 1);
+
+    env.advanceTime(260);
+    env.flushRafs();
+    assert.equal(calls, 2);
+  } finally {
+    env.cleanup();
+  }
+});
