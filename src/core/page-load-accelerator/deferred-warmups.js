@@ -5,23 +5,17 @@ import {
   collectHeroThumbLists,
   plaAppendPreloadLink,
   plaIsAvatar,
+  plaIsSafeStaticAssetUrl,
   plaIsYtimg,
   plaPickBestUrl,
+  plaStripQuery,
 } from './cold-preload.js';
 
 const PLAYER_BASE_JS_RE = /\/s\/player\/[^/]+\/.*base\.js/;
 const PLAYER_CSS_RE = /www-player\.css/;
-const SAFE_PLAYER_ASSET_RE = /^\/s\/player\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/;
-
-function plaStripQuery(raw) {
-  const q = raw.indexOf('?');
-  return q === -1 ? raw : raw.slice(0, q);
-}
 
 function isSafePlayerAssetUrl(rawUrl, expectedExt) {
-  if (!isStr(rawUrl) || !rawUrl.startsWith('/s/player/')) return false;
-  if (!SAFE_PLAYER_ASSET_RE.test(rawUrl)) return false;
-  return plaStripQuery(rawUrl).endsWith(expectedExt);
+  return plaIsSafeStaticAssetUrl(rawUrl, '/s/player/', expectedExt);
 }
 
 function collectWatchHeroImages(wnData, maxSidebarThumbs) {
@@ -175,8 +169,9 @@ export function plaCreateDeferredWarmups(ctx, bootHelpers) {
     if (!canPreload()) return false;
     const head = doc.head || doc.documentElement;
     if (!head || !isFn(doc.createElement)) return false;
-    if (!isSafePlayerAssetUrl(url, ext) || preloadedAssets.has(url)) return false;
+    if (!isSafePlayerAssetUrl(url, ext) || preloadedAssets.has(url) || preloadedUrls?.has?.(url)) return false;
     preloadedAssets.add(url);
+    preloadedUrls?.add?.(url);
     if (isAssetAlreadyLoaded(url, ext, sharedScan)) return false;
     plaAppendPreloadLink(doc, head, asType, url, highPriority);
     return true;

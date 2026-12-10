@@ -24,13 +24,26 @@ export function forEachHeader(headers, fn) {
   } else if (isFn(headers.forEach)) {
     headers.forEach((v, k) => fn(k, v));
   } else if (isObj(headers)) {
-    for (const [k, v] of Object.entries(headers)) fn(k, v);
+    for (const k in headers) {
+      if (Object.hasOwn(headers, k)) fn(k, headers[k]);
+    }
   }
 }
 
 export function monoNow(win) {
   try { if (isFn(win?.performance?.now)) return win.performance.now(); } catch {}
   return Date.now();
+}
+
+export function enqueueMicrotask(win, fn) {
+  if (!isFn(fn)) return;
+  if (isFn(win?.queueMicrotask)) {
+    win.queueMicrotask(fn);
+  } else if (typeof queueMicrotask === 'function') {
+    queueMicrotask(fn);
+  } else {
+    Promise.resolve().then(fn);
+  }
 }
 
 export function clearTimer(natives, id, win) {

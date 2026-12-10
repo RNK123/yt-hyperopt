@@ -168,18 +168,19 @@ test('page-load-accelerator: cold /watch skips sidebar/avatar image preloads whi
   assert.equal(spaPreloads.length, 2);
 });
 
-test('font-defer: persists warm fonts in localStorage across new tabs with TTL', () => {
-  const lsStore = new Map();
+test('font-defer: always defers unparsed Google Fonts without localStorage bypass, skipping only when link.sheet exists', () => {
+  let lsReads = 0;
+  let lsWrites = 0;
   const localStorage = {
-    getItem: (k) => lsStore.get(k) ?? null,
-    setItem: (k, v) => lsStore.set(k, String(v)),
+    getItem: () => { lsReads += 1; return null; },
+    setItem: () => { lsWrites += 1; },
   };
   const natives = { setTimeout: () => 1, clearTimeout() {} };
 
-  // Tab 1: cold load defers and records warm font in localStorage
+  // Tab 1: cold load defers and restores on load without touching localStorage
   const link1 = makeLink('https://fonts.googleapis.com/css2?family=Roboto');
   const d1 = createGoogleFontDeferrer({
-    win: { location: { href: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }, localStorage, sessionStorage: { getItem: () => null, setItem() {} } },
+    win: { location: { href: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }, localStorage },
     doc: { readyState: 'loading' },
     config: { ...DEFAULT_CONFIG },
     natives,
@@ -190,28 +191,24 @@ test('font-defer: persists warm fonts in localStorage across new tabs with TTL',
   link1.trigger('load');
   assert.equal(link1.media, 'all');
 
-  // Tab 2 (brand new tab: empty sessionStorage, same localStorage): skips deferral
+  // Tab 2 (warm load): still defers unparsed stylesheet so Gecko first paint is never blocked
   const link2 = makeLink('https://fonts.googleapis.com/css2?family=Roboto');
   const d2 = createGoogleFontDeferrer({
-    win: { location: { href: 'https://www.youtube.com/watch?v=abc12345678' }, localStorage, sessionStorage: { getItem: () => null, setItem() {} } },
+    win: { location: { href: 'https://www.youtube.com/watch?v=abc12345678' }, localStorage },
     doc: { readyState: 'loading' },
     config: { ...DEFAULT_CONFIG },
     natives,
   });
   d2.inspectNode(link2);
-  assert.equal(link2.media, '');
+  assert.equal(link2.media, 'print');
 
-  // Expired TTL entry in localStorage: defers again
-  lsStore.set('ytho:fonts_warm_v2', JSON.stringify({ ts: Date.now() - 48 * 60 * 60 * 1000, urls: ['https://fonts.googleapis.com/css2?family=Roboto'] }));
-  const link3 = makeLink('https://fonts.googleapis.com/css2?family=Roboto');
-  const d3 = createGoogleFontDeferrer({
-    win: { location: { href: 'https://www.youtube.com/watch?v=abc12345678' }, localStorage, sessionStorage: { getItem: () => null, setItem() {} } },
-    doc: { readyState: 'loading' },
-    config: { ...DEFAULT_CONFIG },
-    natives,
-  });
-  d3.inspectNode(link3);
-  assert.equal(link3.media, 'print');
+  // Already-loaded stylesheet (link.sheet present): skips deferral
+  const linkLoaded = makeLink('https://fonts.googleapis.com/css2?family=Roboto');
+  linkLoaded.sheet = {};
+  d2.inspectNode(linkLoaded);
+  assert.equal(linkLoaded.media, '');
+  assert.equal(lsReads, 0);
+  assert.equal(lsWrites, 0);
 });
 
 test('bootstrap: defers SponsorBlock installation on cold /watch until DOMContentLoaded + idle', () => {

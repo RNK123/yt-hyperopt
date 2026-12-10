@@ -10,9 +10,33 @@
   let lastAppliedConfig = null;
   const cloneCfg = (c) => (Array.isArray(c.sponsorBlockCategories) ? { ...c, sponsorBlockCategories: [...c.sponsorBlockCategories] } : { ...c });
 
+  let cachedDigestKeys = null;
+
+  function getSortedCfgKeys(cfg) {
+    if (cachedDigestKeys) {
+      let ownCount = 0;
+      let match = true;
+      for (const k in cfg) {
+        if (Object.hasOwn(cfg, k)) ownCount += 1;
+      }
+      if (ownCount === cachedDigestKeys.length) {
+        for (let i = 0; i < cachedDigestKeys.length; i++) {
+          if (!Object.hasOwn(cfg, cachedDigestKeys[i])) {
+            match = false;
+            break;
+          }
+        }
+        if (match) return cachedDigestKeys;
+      }
+    }
+    const keys = Object.keys(cfg).sort();
+    cachedDigestKeys = keys;
+    return keys;
+  }
+
   function computeCfgDigest(cfg) {
     if (!cfg || typeof cfg !== 'object') return '';
-    const keys = Object.keys(cfg).sort();
+    const keys = getSortedCfgKeys(cfg);
     let h = 2166136261;
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];

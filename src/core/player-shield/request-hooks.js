@@ -181,21 +181,8 @@ export function installShieldRequestHooks(ctx, env) {
           for (let i = 0; i < lim; i++) trimWnOnce(res[i]?.watchNextResponse);
         }
       } else {
-        if (res.responseContext === undefined) {
-          if (res.expiration !== undefined && res.playabilityStatus === undefined) return res;
-          if (
-            typeof text === 'string' &&
-            reviver === undefined &&
-            text.length < 2048 &&
-            !text.includes('playabilityStatus') &&
-            !text.includes('Response') &&
-            !text.includes('"contents"') &&
-            !text.includes('"actions"') &&
-            !text.includes('"items"') &&
-            !text.includes('"overlay"')
-          ) {
-            return res;
-          }
+        if (res.responseContext === undefined && res.expiration !== undefined && res.playabilityStatus === undefined) {
+          return res;
         }
         const ps = res.playabilityStatus;
         const pr = res.playerResponse;

@@ -1,6 +1,17 @@
 import { isFn, isStr } from './primitives.js';
 import { extractCurrentVideoId } from '../dom-helpers.js';
 
+export const SEEK_KEY_CODES = new Set([
+  'ArrowLeft', 'ArrowRight', 'KeyJ', 'KeyL', 'Home', 'End',
+  'Digit0', 'Digit1', 'Digit2', 'Digit3', 'Digit4',
+  'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9',
+]);
+
+export const SEEK_KEYS = new Set([
+  'ArrowLeft', 'ArrowRight', 'j', 'J', 'l', 'L', 'Home', 'End',
+  '0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+]);
+
 export function isShortsHref(href) {
   return isStr(href) && href.includes('/shorts/');
 }

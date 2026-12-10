@@ -68,7 +68,7 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.deepEqual(ffManifest.content_scripts[1].js, ['core-deferred.js']);
   assert.equal(ffManifest.content_scripts[1].world, 'MAIN');
   assert.equal(ffManifest.content_scripts[1].all_frames, false);
-  assert.equal(ffManifest.content_scripts[1].run_at, 'document_idle');
+  assert.equal(ffManifest.content_scripts[1].run_at, 'document_end');
   assert.deepEqual(ffManifest.background, { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] });
 
   assert.equal(crManifest.manifest_version, 3);
@@ -82,7 +82,7 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.deepEqual(crManifest.content_scripts[1].js, ['core-deferred.js']);
   assert.equal(crManifest.content_scripts[1].world, 'MAIN');
   assert.equal(crManifest.content_scripts[1].all_frames, false);
-  assert.equal(crManifest.content_scripts[1].run_at, 'document_idle');
+  assert.equal(crManifest.content_scripts[1].run_at, 'document_end');
 
   const watchTurboDir = path.join(ROOT, 'src/core/watch-turbo');
   const watchTurboFiles = [

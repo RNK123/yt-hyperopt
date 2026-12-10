@@ -268,8 +268,62 @@ export function ptExtractThumbListFromItem(item) {
     item.richItemRenderer?.content?.videoRenderer;
   if (Array.isArray(vr?.thumbnail?.thumbnails)) return vr.thumbnail.thumbnails;
   const lvm = item.lockupViewModel || item.richItemRenderer?.content?.lockupViewModel;
-  const sources = lvm?.contentImage?.thumbnailViewModel?.image?.sources;
-  return Array.isArray(sources) ? sources : null;
+  const sources =
+    lvm?.contentImage?.thumbnailViewModel?.image?.sources ||
+    lvm?.contentImage?.collectionThumbnailViewModel?.primaryThumbnail?.thumbnailViewModel?.image?.sources;
+  if (Array.isArray(sources)) return sources;
+  const slvm = item.shortsLockupViewModel || item.richItemRenderer?.content?.shortsLockupViewModel;
+  const shortsSources = slvm?.thumbnail?.sources;
+  return Array.isArray(shortsSources) ? shortsSources : null;
+}
+
+export function extractDeferredHomeRichGridItems(data, initialKeep = 8) {
+  if (!isObj(data) || initialKeep < 1) return null;
+  const tabs =
+    data.contents?.twoColumnBrowseResultsRenderer?.tabs ||
+    data.contents?.singleColumnBrowseResultsRenderer?.tabs;
+  if (!Array.isArray(tabs)) return null;
+  let richGrid = null;
+  for (let i = 0; i < tabs.length; i++) {
+    const tab = tabs[i]?.tabRenderer;
+    const rg = tab?.content?.richGridRenderer;
+    if (!isObj(rg)) continue;
+    if (tab.selected === true) {
+      richGrid = rg;
+      break;
+    }
+    if (!richGrid) richGrid = rg;
+  }
+  const contents = richGrid?.contents;
+  if (!Array.isArray(contents) || contents.length <= initialKeep) return null;
+
+  let nonContCount = 0;
+  for (let i = 0; i < contents.length; i++) {
+    if (contents[i]?.continuationItemRenderer === undefined) nonContCount += 1;
+  }
+  if (nonContCount <= initialKeep) return null;
+
+  const initial = [];
+  const deferred = [];
+  const continuations = [];
+  let kept = 0;
+  for (let i = 0; i < contents.length; i++) {
+    const item = contents[i];
+    if (item?.continuationItemRenderer !== undefined) {
+      continuations.push(item);
+    } else if (kept < initialKeep) {
+      initial.push(item);
+      kept += 1;
+    } else {
+      deferred.push(item);
+    }
+  }
+  if (deferred.length === 0) return null;
+
+  contents.length = 0;
+  for (let i = 0; i < initial.length; i++) contents.push(initial[i]);
+  for (let i = 0; i < continuations.length; i++) contents.push(continuations[i]);
+  return { richGrid, contents, deferred };
 }
 
 function trimListInPlace(arr, budget, thumbLists, maxThumbs) {

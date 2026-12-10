@@ -1,47 +1,9 @@
-import { clearTimer, getSafeStorage, getYtcfgValue, isStr, readJsonStorage, writeJsonStorage } from '../dom-helpers.js';
+import { clearTimer, getYtcfgValue } from '../dom-helpers.js';
 import { createHeadNodeObserver } from './cold-preload.js';
-
-const FONTS_WARM_LS_KEY = 'ytho:fonts_warm_v2';
-const FONTS_WARM_TTL_MS = 24 * 60 * 60 * 1000;
 
 export function createGoogleFontDeferrer(ctx) {
   const { win, doc, config, natives } = ctx;
   const pendingFontRestores = new Set();
-
-  let warmFonts = null;
-  let cachedLs;
-  function getLocalStorage() {
-    if (cachedLs === undefined) {
-      cachedLs = getSafeStorage(win, 'localStorage');
-    }
-    return cachedLs;
-  }
-
-  function getWarmFonts() {
-    if (!warmFonts) {
-      const merged = new Set();
-      const ls = getLocalStorage();
-      const lsData = ls ? readJsonStorage(ls, FONTS_WARM_LS_KEY) : null;
-      if (lsData && typeof lsData === 'object' && Array.isArray(lsData.urls)) {
-        const ts = Number(lsData.ts) || 0;
-        if (ts > 0 && Date.now() - ts < FONTS_WARM_TTL_MS) {
-          const urls = lsData.urls.filter(isStr).slice(-8);
-          for (let i = 0; i < urls.length; i++) merged.add(urls[i]);
-        }
-      }
-      warmFonts = merged;
-    }
-    return warmFonts;
-  }
-
-  function markFontWarm(normUrl) {
-    if (!normUrl) return;
-    const set = getWarmFonts();
-    set.add(normUrl);
-    const list = [...set].slice(-8);
-    const ls = getLocalStorage();
-    if (ls) writeJsonStorage(ls, FONTS_WARM_LS_KEY, { ts: Date.now(), urls: list });
-  }
 
   function restoreAllPendingFonts() {
     for (const restore of pendingFontRestores) {
@@ -68,34 +30,26 @@ export function createGoogleFontDeferrer(ctx) {
     if (url.hostname.toLowerCase() !== 'fonts.googleapis.com') return false;
     if (url.pathname !== '/css' && url.pathname !== '/css2') return false;
 
-    const normUrl = `${url.origin}${url.pathname}${url.search}`;
     if (link.sheet) {
-      markFontWarm(normUrl);
       return true;
     }
-    if (getWarmFonts().has(normUrl)) return true;
 
     link.setAttribute?.('data-ytho-font-async', '1');
     link.media = 'print';
     let restored = false;
     let timer = null;
-    const onFail = () => restore(false);
-    const restore = (fromLoad) => {
+    const restore = () => {
       if (restored) return;
       restored = true;
-      pendingFontRestores.delete(onFail);
+      pendingFontRestores.delete(restore);
       timer = clearTimer(natives, timer);
       link.media = origMedia || 'all';
-      if (fromLoad && link.sheet) {
-        markFontWarm(normUrl);
-      }
     };
-    const onLoad = () => restore(true);
-    pendingFontRestores.add(onFail);
-    link.addEventListener?.('load', onLoad, { once: true });
-    link.addEventListener?.('error', onFail, { once: true });
-    timer = natives.setTimeout ? natives.setTimeout(onFail, 2500) : null;
-    if (link.sheet) restore(true);
+    pendingFontRestores.add(restore);
+    link.addEventListener?.('load', restore, { once: true });
+    link.addEventListener?.('error', restore, { once: true });
+    timer = natives.setTimeout ? natives.setTimeout(restore, 2500) : null;
+    if (link.sheet) restore();
     return true;
   }
 
