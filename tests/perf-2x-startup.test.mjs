@@ -38,9 +38,9 @@ test('perf-2x-startup: config clampInt fast-path and SB_CAT_BITS dedup preserve 
   assert.equal(loaded.codecPolicy, 'blockAV1');
   assert.deepEqual(loaded.sponsorBlockCategories, ['sponsor', 'intro', 'outro']);
 
-  const migrated = migrateConfig({ configVersion: 9, fastFullscreen: true, keepPastBufferSeconds: 60 });
+  const migrated = migrateConfig({ configVersion: 9, fastFullscreen: false, keepPastBufferSeconds: 60 });
   assert.equal(migrated.configVersion, DEFAULT_CONFIG.configVersion);
-  assert.equal(migrated.fastFullscreen, false);
+  assert.equal(migrated.fastFullscreen, true);
   assert.equal(migrated.keepPastBufferSeconds, DEFAULT_CONFIG.keepPastBufferSeconds);
 });
 

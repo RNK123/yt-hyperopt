@@ -632,13 +632,13 @@ test('ytcfg-patcher clears ZWIEBACK_PING_URLS, applies verified 2026 flags, and 
   win.ytcfg.set({ ZWIEBACK_PING_URLS: ['https://www.google.com/pagead/lvz?evtid=3'] });
   assert.deepEqual(store.ZWIEBACK_PING_URLS, []);
 
-  // Dynamic fastFullscreen toggle updates & restores externalFullscreen (default preserves externalFullscreen=true for fullscreen chapters/comments/chat)
+  // Dynamic fastFullscreen toggle updates & restores externalFullscreen (default sets externalFullscreen=false for fast fullscreen)
   const wp = store.WEB_PLAYER_CONTEXT_CONFIGS.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH;
-  assert.equal(wp.externalFullscreen, true);
-  api.updateConfig({ fastFullscreen: true });
   assert.equal(wp.externalFullscreen, false);
   api.updateConfig({ fastFullscreen: false });
   assert.equal(wp.externalFullscreen, true);
+  api.updateConfig({ fastFullscreen: true });
+  assert.equal(wp.externalFullscreen, false);
 
   // Absent ZWIEBACK_PING_URLS is not created on store
   const store2 = { EXPERIMENT_FLAGS: {} };
