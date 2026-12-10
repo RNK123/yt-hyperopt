@@ -131,7 +131,13 @@ function watchUiFlushAllPending(ctrl, origApply, filterCids = null) {
 
 export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   const { doc, config } = ctx;
-  const { wrapMethod, patchPolymerTarget } = helpers;
+  const {
+    wrapMethod,
+    patchPolymerTarget,
+    isInFsPolishWindow,
+    deferAfterFsPolish,
+    extraTagPatches,
+  } = helpers;
 
   function getTargetSidebarInitialCount() {
     const cfgCap = Number(config.maxInitialSidebarItems) || 12;
@@ -195,6 +201,24 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         watchUiFlushAllPending(ctrl, origApply, ['panels', 'inline-panels']);
       }
     }, { capture: true, passive: true });
+  }
+
+  function applyMastheadProto(target) {
+    wrapMethod(target, 'updateMastheadBackgroundOpacity', (orig) => function hyperFsMastheadOpacity() {
+      if (
+        config.enabled &&
+        config.disableHeavyTransitions &&
+        isFn(isInFsPolishWindow) &&
+        isInFsPolishWindow() &&
+        isFn(deferAfterFsPolish)
+      ) {
+        const self = this;
+        const args = Array.from(arguments);
+        deferAfterFsPolish(self, '__ythoFsMastheadOpacity', () => orig.apply(self, args));
+        return undefined;
+      }
+      return orig.apply(this, arguments);
+    });
   }
 
   function applyPageManagerProto(target) {
@@ -348,8 +372,8 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     });
   }
 
-  function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null) {
-    pendingTags[tag] = (ctor) => {
+  function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false) {
+    const registerPatch = (ctor) => {
       const proto = ctor?.prototype;
       const isPolySiWrapper = isObj(proto) && (isFn(proto.mountComponent) || isFn(proto.createElement));
       const syncHostController = (host) => {
@@ -395,8 +419,14 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         }
       }
     };
+    if (isExtra && extraTagPatches) {
+      extraTagPatches.set(tag, registerPatch);
+    } else {
+      pendingTags[tag] = registerPatch;
+    }
   }
 
+  patchWatchComponent('ytd-masthead', applyMastheadProto, null, true);
   patchWatchComponent('ytd-page-manager', applyPageManagerProto);
   patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance);
   patchWatchComponent(

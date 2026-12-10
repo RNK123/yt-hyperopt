@@ -61,6 +61,11 @@ const SHORTS_WHEEL_ACCUM_RESET_MS = 150;
 const SHORTS_SNAP_EPSILON_PX = 4;
 
 const SHORTS_SCROLLABLE_CACHE_MS = 200;
+const FS_POLISH_WINDOW_MS = 250;
+const POLYMER_OVERLAY_TAGS = [
+  'tp-yt-iron-dropdown',
+  'tp-yt-paper-dialog',
+];
 
 export function installPolymerOptimizer(ctx) {
   const { win, doc, config, stats } = ctx;
@@ -73,10 +78,52 @@ export function installPolymerOptimizer(ctx) {
   let feedThumbCount = 0;
   let secondaryThumbCount = 0;
   let fsTransitionUntil = 0;
+  let fsPolishUntil = 0;
   let shortsNavGen = 0;
 
   const markFsTransition = (ms) => { fsTransitionUntil = bumpDeadline(fsTransitionUntil, ms); };
-  attachFullscreenListeners(doc, config, markFsTransition, markFsTransition);
+  const onFsChange = (ms) => {
+    markFsTransition(ms);
+    fsPolishUntil = bumpDeadline(fsPolishUntil, FS_POLISH_WINDOW_MS);
+  };
+  attachFullscreenListeners(doc, config, onFsChange, markFsTransition);
+
+  const isInFsPolishWindow = () => fsPolishUntil > 0 && Date.now() < fsPolishUntil;
+
+  function deferAfterFsPolish(instance, slotKey, invoke) {
+    let state = instance[slotKey];
+    if (!state) {
+      state = { pending: false, invoke: null };
+      try {
+        Object.defineProperty(instance, slotKey, { value: state, configurable: true, writable: true });
+      } catch {
+        instance[slotKey] = state;
+      }
+    }
+    state.invoke = invoke;
+    if (state.pending) return;
+    state.pending = true;
+
+    const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
+    const runAfterWindow = () => {
+      const rem = fsPolishUntil - Date.now();
+      if (rem > 0) {
+        scheduleTimer(runAfterWindow, rem);
+        return;
+      }
+      const raf = isFn(win.requestAnimationFrame)
+        ? win.requestAnimationFrame.bind(win)
+        : (cb) => scheduleTimer(cb, 0);
+      raf(() => {
+        state.pending = false;
+        const fn = state.invoke;
+        state.invoke = null;
+        if (isFn(fn)) fn();
+      });
+    };
+
+    scheduleTimer(runAfterWindow, Math.max(0, fsPolishUntil - Date.now()));
+  }
 
   function toggleShortsFullscreen(shortsEl, rawTarget) {
     markFsTransition(1500);
@@ -616,6 +663,26 @@ export function installPolymerOptimizer(ctx) {
     });
   }
 
+  function applyOverlayMethods(target) {
+    wrapMethod(target, 'refit', (orig) => function hyperOverlayRefit() {
+      if (!config.enabled || !config.disableHeavyTransitions) {
+        return orig.apply(this, arguments);
+      }
+      if (!this || this.opened === false) {
+        return undefined;
+      }
+      if (isInFsPolishWindow()) {
+        const self = this;
+        const args = Array.from(arguments);
+        deferAfterFsPolish(self, '__ythoFsRefit', () => {
+          if (self.opened !== false) orig.apply(self, args);
+        });
+        return undefined;
+      }
+      return orig.apply(this, arguments);
+    });
+  }
+
   const pendingTags = Object.create(null);
   pendingTags['tp-yt-paper-ripple'] = (ctor) => patchPolymerTarget(ctor, applyRippleMethods);
   pendingTags['ytd-shorts'] = (ctor) => patchPolymerTarget(ctor, applyShortsMethods);
@@ -623,9 +690,24 @@ export function installPolymerOptimizer(ctx) {
   pendingTags['ytd-shorts-carousel'] = (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo');
   pendingTags['yt-image'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
   pendingTags['yt-thumbnail-view-model'] = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
-  registerWatchUiPatches(ctx, pendingTags, { markPatched, wrapMethod, patchPolymerTarget });
+
+  const extraTagPatches = new Map();
+  for (const tag of ['yt-img-shadow', 'yt-avatar-shape', 'yt-decorated-avatar-view-model']) {
+    extraTagPatches.set(tag, (ctor) => patchPolymerTarget(ctor, applyAvatarImageMethods));
+  }
+  for (let i = 0; i < POLYMER_OVERLAY_TAGS.length; i++) {
+    extraTagPatches.set(POLYMER_OVERLAY_TAGS[i], (ctor) => patchPolymerTarget(ctor, applyOverlayMethods));
+  }
+
+  registerWatchUiPatches(ctx, pendingTags, {
+    markPatched,
+    wrapMethod,
+    patchPolymerTarget,
+    isInFsPolishWindow,
+    deferAfterFsPolish,
+    extraTagPatches,
+  });
   let pendingCount = Object.keys(pendingTags).length;
-  const extraImageTags = new Set(['yt-img-shadow', 'yt-avatar-shape', 'yt-decorated-avatar-view-model']);
 
   const ce = win.customElements;
   if (isFn(ce.get)) {
@@ -639,11 +721,11 @@ export function installPolymerOptimizer(ctx) {
         pendingCount -= 1;
       }
     }
-    for (const tag of extraImageTags) {
+    for (const [tag, patch] of extraTagPatches) {
       const existing = ce.get(tag);
       if (existing) {
-        patchPolymerTarget(existing, applyAvatarImageMethods);
-        extraImageTags.delete(tag);
+        patch(existing);
+        extraTagPatches.delete(tag);
       }
     }
     if (doc?.readyState !== 'loading' && win.location?.pathname?.startsWith('/shorts/')) {
@@ -655,22 +737,22 @@ export function installPolymerOptimizer(ctx) {
     }
   }
 
-  // Extra avatar/shadow image tags not yet defined when the define hook is removed are patched on
-  // definition via whenDefined instead of being silently skipped.
-  function patchExtraImageTagsWhenDefined() {
-    if (extraImageTags.size === 0 || !isFn(ce.whenDefined)) return;
-    for (const tag of extraImageTags) {
+  // Extra tags not yet defined when the define hook is removed are patched on
+  // definition via whenDefined instead of keeping customElements.define hooked.
+  function patchExtraTagsWhenDefined() {
+    if (extraTagPatches.size === 0 || !isFn(ce.whenDefined)) return;
+    for (const [tag, patch] of extraTagPatches) {
       try {
         ce.whenDefined(tag).then(() => {
           const ctor = ce.get?.(tag);
-          if (ctor) patchPolymerTarget(ctor, applyAvatarImageMethods);
+          if (ctor) patch(ctor);
         }, () => {});
       } catch {}
     }
-    extraImageTags.clear();
+    extraTagPatches.clear();
   }
 
-  if (pendingCount === 0) patchExtraImageTagsWhenDefined();
+  if (pendingCount === 0) patchExtraTagsWhenDefined();
 
   if (pendingCount > 0) {
     const rawDefine = ce.define;
@@ -694,7 +776,7 @@ export function installPolymerOptimizer(ctx) {
       } catch {
         // Ignore read-only define property
       }
-      patchExtraImageTagsWhenDefined();
+      patchExtraTagsWhenDefined();
     }
 
     function hyperDefine(name, ctor, options) {
@@ -704,9 +786,10 @@ export function installPolymerOptimizer(ctx) {
         delete pendingTags[name];
         pendingCount -= 1;
         maybeRestoreDefine();
-      } else if (extraImageTags.has(name)) {
-        patchPolymerTarget(ctor, applyAvatarImageMethods);
-        extraImageTags.delete(name);
+      } else if (extraTagPatches.has(name)) {
+        const extraPatch = extraTagPatches.get(name);
+        extraTagPatches.delete(name);
+        extraPatch(ctor);
       }
       return options !== undefined ? nativeDefine(name, ctor, options) : nativeDefine(name, ctor);
     }
