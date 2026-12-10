@@ -1,6 +1,7 @@
 # HANDOFF — yt-hyperopt
 
 ## Done
+- **Slow fullscreen enter/exit fix (`0fec56e`..`2a6d572`)**: removed `[fullscreen]` `content-visibility:auto` toggle on `#below/#secondary` (`content.css`); flashbang compositor nudge now 1 rAF, Gecko + active filter only (was 32ms+180ms timers on all engines); `memory-reclaimer` defers image restores until ~250ms after the transition; `dom-write-dedup` resize guard resets dampening on fullscreen flips. Tests in `tests/fullscreen-perf.test.mjs` (427/427). Residual speculative suspect: `content.css` `transition-duration:0s` on `#full-bleed-container`.
 - **2x Performance Swarm Sweep (`8c80fa7` → `882b6b2`)**:
   - **DOM (`e96610f` + `8b1f195`, 3.50x microbench)**: Binary-search SponsorBlock segments (`2.96x` session), WeakSet `verifiedNonExcluded` + ancestor walk in `memory-reclaimer`, fast `dom-helpers` URL/time parsing, `dom-write-dedup`, `flashbang-defender` (`1.96x`), `polymer-optimizer`, `timer-scheduler`.
   - **Net (`f280547`)**: Single-pass SIMD JSON range splicer (`ptTrySpliceFeedAds`) eliminating duplicate `JSON.parse`/`stringify` on ~1 MB browse/search payloads (**4.84x** session, **-99.6% heap**), aligned SWAR `extractGooglevideoOriginsFromBytes`, faster `extractors` (`-62%` heap) & `trimAccountMenuObject`, `telemetry-silencer` (`1.40x`).
