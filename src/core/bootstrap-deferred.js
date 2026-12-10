@@ -18,7 +18,7 @@ const BOOT_DEF_WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warp
 const INTERACTION_WAKEUP_EVENTS = [
   'pointerover', 'mouseover', 'pointerdown', 'mousedown',
   'touchstart', 'keydown', 'wheel', 'click', 'submit',
-  'fullscreenchange', 'webkitfullscreenchange',
+  'fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange',
 ];
 const PHASE_B_WAKEUP_EVENTS = ['scroll', 'wheel', 'click', 'keydown', 'touchstart'];
 
@@ -139,6 +139,10 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
 
       ensureWatchTurbo();
+      const curPath = win.location?.pathname || '';
+      if (curPath === '/watch' || curPath.startsWith('/shorts') || curPath.startsWith('/live') || curPath.startsWith('/embed')) {
+        ensureMediaOptimizer();
+      }
 
       fbHandle = installFlashbangDefender(ctx);
 
@@ -195,12 +199,14 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       pathname.startsWith('/shorts') ||
       pathname.startsWith('/live') ||
       pathname.startsWith('/embed');
-    if (domReadyFlushed() || isMediaRoute) {
-      ensureMediaOptimizer();
-    } else {
-      onDomReady(() => {
+    if (isMediaRoute || eager) {
+      if (domReadyFlushed() || isMediaRoute) {
         ensureMediaOptimizer();
-      });
+      } else {
+        onDomReady(() => {
+          ensureMediaOptimizer();
+        });
+      }
     }
 
     ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
@@ -227,6 +233,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
           win.addEventListener(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts);
         }
+        onSharedEvent(win, 'yt-navigate-start', onFirstInteraction, captureOpts);
         disposeInteractionWakeups = () => {
           for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
             try { win.removeEventListener?.(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts); } catch {}
@@ -247,6 +254,30 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
             }
           }
         };
+        const isColdLoad = !boot.wasCompleteAtBoot && doc?.readyState !== 'complete';
+        if (isColdLoad) {
+          let armed = false;
+          let fallbackTimer = null;
+          const onReadyToSchedule = () => {
+            if (armed) return;
+            armed = true;
+            if (fallbackTimer != null && isFn(natives.clearTimeout)) {
+              try { natives.clearTimeout(fallbackTimer); } catch {}
+              fallbackTimer = null;
+            }
+            try { win?.removeEventListener?.('load', onReadyToSchedule); } catch {}
+            scheduleIdleTask(launch, 1000);
+          };
+          if (isFn(win?.addEventListener)) {
+            win.addEventListener('load', onReadyToSchedule, { once: true, passive: true });
+          }
+          if (isFn(natives.setTimeout)) {
+            fallbackTimer = natives.setTimeout(onReadyToSchedule, 900);
+          } else {
+            onReadyToSchedule();
+          }
+          return;
+        }
         if (isFn(natives.setTimeout)) {
           natives.setTimeout(launch, 10);
         } else {
@@ -262,7 +293,17 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
 
     if (isFn(win?.addEventListener)) {
       const phaseBOpts = { capture: true, passive: true };
-      const onPhaseBWakeup = () => ensurePhaseB();
+      const onPhaseBWakeup = () => {
+        if (disposePhaseBWakeups) {
+          disposePhaseBWakeups();
+          disposePhaseBWakeups = null;
+        }
+        if (isFn(natives.setTimeout)) {
+          natives.setTimeout(() => scheduleIdleTask(ensurePhaseB, 1200), 60);
+        } else {
+          ensurePhaseB();
+        }
+      };
       for (let i = 0; i < PHASE_B_WAKEUP_EVENTS.length; i++) {
         win.addEventListener(PHASE_B_WAKEUP_EVENTS[i], onPhaseBWakeup, phaseBOpts);
       }

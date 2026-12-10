@@ -150,7 +150,7 @@ test('font-defer: disconnects on DOMContentLoaded and defers dynamic Google Font
   const deferrer = createGoogleFontDeferrer({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, patchYtcfg: false },
     natives: { setTimeout: () => 1, clearTimeout() {} },
   });
   deferrer.init();

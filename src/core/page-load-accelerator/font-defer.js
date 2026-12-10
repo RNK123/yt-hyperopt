@@ -68,6 +68,7 @@ export function createGoogleFontDeferrer(ctx) {
     init() {
       if (!config.enabled || !config.instantWatchPaint) return;
       const dynamicFontsDisabled = Boolean(
+        (config.patchYtcfg && (config.instantWatchPaint || config.warpHydrationBoost)) ||
         getYtcfgValue(win, 'EXPERIMENT_FLAGS')?.kevlar_prevent_polymer_dynamic_font_load === true
       );
       if (dynamicFontsDisabled) {

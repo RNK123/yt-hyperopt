@@ -36,7 +36,7 @@ const SPEC_NEXT_SIDEBAR_SETTLE_MS = 110;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 400;
 const SPEC_NEXT_FEED_SETTLE_MS = 260;
 const SPEC_NEXT_FEED_HERO_POLL_MS = 80;
-const SPEC_NEXT_FEED_HERO_CAP_MS = 520;
+const SPEC_NEXT_FEED_HERO_CAP_MS = 1400;
 const SPEC_NEXT_FEED_RETRY_MS = 120;
 const SPEC_NEXT_FEED_MAX_RETRIES = 3;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
@@ -492,7 +492,12 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     if (!doc || !isFn(doc.querySelector)) return true;
     try {
       const img = doc.querySelector('ytd-rich-item-renderer img, ytd-video-renderer img');
-      if (!img) return true;
+      if (!img) {
+        return Boolean(
+          doc.readyState === 'complete' &&
+          (!isFn(doc.querySelectorAll) || doc.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer').length === 0)
+        );
+      }
       return Boolean(img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
     } catch {
       return true;
