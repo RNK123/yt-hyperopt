@@ -123,11 +123,23 @@ test('watch-ui PolySi first-mount interception clamps numberOfGhostCommentsChang
   const firstHost = new PolySiIsrHost();
   firstHost.mountComponent();
 
-  assert.deepEqual(
-    ghostCalls,
-    [[0, 0]],
-    'First-ever PolySi mount must clamp numberOfGhostCommentsChanged(20) to 0 before initial property flush'
+  assert.equal(
+    ghostCalls.length,
+    0,
+    'First-ever PolySi mount must skip orig numberOfGhostCommentsChanged when clamping 20 -> 0'
   );
+  assert.equal(firstHost.inst.numberOfGhostComments, 0);
+
+  // Also verify host with polymerController clamps both host & polymerController to 0 and skips orig
+  firstHost.inst.numberOfGhostComments = 20;
+  firstHost.inst.polymerController = { numberOfGhostComments: 20 };
+  firstHost.inst.numberOfGhostCommentsChanged(20);
+  assert.equal(ghostCalls.length, 0);
+  assert.equal(firstHost.inst.numberOfGhostComments, 0);
+  assert.equal(firstHost.inst.polymerController.numberOfGhostComments, 0);
+  // Explicit 0 call still passes through so existing skeletons can be cleared
+  firstHost.inst.numberOfGhostCommentsChanged(0);
+  assert.deepEqual(ghostCalls, [[0, 0]]);
 
   // Also test connectedCallback pre-orig discovery when controller is created in constructor
   const headerGhostCalls = [];
@@ -154,11 +166,12 @@ test('watch-ui PolySi first-mount interception clamps numberOfGhostCommentsChang
 
   const header = new HeaderHost();
   header.connectedCallback();
-  assert.deepEqual(
-    headerGhostCalls,
-    [[0, 0]],
+  assert.equal(
+    headerGhostCalls.length,
+    0,
     'connectedCallback must patch existing host.inst BEFORE orig connectedCallback flushes initial properties'
   );
+  assert.equal(header.inst.numberOfGhostComments, 0);
 });
 
 test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own-property numberOfGhostCommentsChanged on continuation & replies renderers', async () => {
@@ -183,11 +196,12 @@ test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own
 
   const contEl = new ContinuationItemRenderer();
   contEl.numberOfGhostCommentsChanged(20);
-  assert.deepEqual(
-    contCalls,
-    [[0, 0]],
-    'Prototype setter trap on ytd-continuation-item-renderer must wrap own-property assignment and clamp 20 to 0'
+  assert.equal(
+    contCalls.length,
+    0,
+    'Prototype setter trap on ytd-continuation-item-renderer must wrap own-property assignment and skip orig when clamping 20 -> 0'
   );
+  assert.equal(contEl.numberOfGhostComments, 0);
 
   // Verify Object.defineProperty still works (configurable: true)
   const defCalls = [];
@@ -230,16 +244,18 @@ test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own
 
   const repliesEl = new CommentRepliesRenderer();
   repliesEl.connectedCallback();
-  assert.deepEqual(
-    repliesContCalls,
-    [[0, 0]],
-    'ytd-comment-replies-renderer.continuationItemRenderer.numberOfGhostCommentsChanged must be wrapped and clamped to 0'
+  assert.equal(
+    repliesContCalls.length,
+    0,
+    'ytd-comment-replies-renderer.continuationItemRenderer.numberOfGhostCommentsChanged must skip orig when clamping 20 -> 0'
   );
-  assert.deepEqual(
-    hostElCalls,
-    [[0, 0]],
-    'hostElement.numberOfGhostCommentsChanged must be wrapped and clamped to 0'
+  assert.equal(rawChildCont.numberOfGhostComments, 0);
+  assert.equal(
+    hostElCalls.length,
+    0,
+    'hostElement.numberOfGhostCommentsChanged must skip orig when clamping 20 -> 0'
   );
+  assert.equal(rawHostEl.numberOfGhostComments, 0);
 });
 
 test('watch-ui flushPendingExpanders time-slices >6 items across rAFs and respects 3.5ms budget while flushing <=4 in 1 rAF', async () => {

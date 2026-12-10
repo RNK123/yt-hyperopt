@@ -92,18 +92,19 @@ export function installNetPipeline(ctx, handlers) {
       return callDownstream(this, input, init, arguments);
     }
 
+    const fastUrl = typeof input === 'string' ? input : input?.url;
     if (
-      typeof input === 'string' &&
-      input.charCodeAt(0) === 104 &&
-      (input.startsWith('https://fonts.gstatic.com/') ||
-        input.startsWith('https://i.ytimg.com/') ||
-        input.startsWith('https://www.gstatic.com/') ||
-        input.startsWith('https://yt3.ggpht.com/'))
+      typeof fastUrl === 'string' &&
+      fastUrl.charCodeAt(0) === 104 &&
+      (fastUrl.startsWith('https://fonts.gstatic.com/') ||
+        fastUrl.startsWith('https://i.ytimg.com/') ||
+        fastUrl.startsWith('https://www.gstatic.com/') ||
+        fastUrl.startsWith('https://yt3.ggpht.com/'))
     ) {
       return init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init);
     }
 
-    const urlStr = getRequestUrl(input);
+    const urlStr = typeof fastUrl === 'string' ? fastUrl : getRequestUrl(input);
 
     if (!isSameOriginYoutubeUrl(urlStr)) {
       const host = getUrlHostname(urlStr);

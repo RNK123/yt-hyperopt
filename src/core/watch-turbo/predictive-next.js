@@ -31,7 +31,7 @@ const SPEC_NEXT_MAX_ENTRY_BYTES = 1.5 * 1024 * 1024;
 const SPEC_NEXT_TTL_MS = 90_000;
 const SPEC_NEXT_HOVER_DWELL_MS = 52;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
-const SPEC_NEXT_SIDEBAR_SETTLE_MS = 1500;
+const SPEC_NEXT_SIDEBAR_SETTLE_MS = 320;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 3500;
 const SPEC_NEXT_FEED_SETTLE_MS = 400;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
@@ -523,12 +523,14 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       return;
     }
     const p = prefetchSpeculativeNext(target, { source: 'sidebar' });
-    if (idx === 0 && canSplitWarmTarget() && !rt.gwC?.size && !rt.gwF?.size) {
+    let gwEntry = null;
+    if (idx === 0 && canSplitWarmTarget() && !rt.gwF?.size) {
       scannerApi.warmKnownGv?.();
-      pf.getWatch(target, { lowPriority: true });
+      const started = pf.getWatch(target, { lowPriority: true });
+      gwEntry = started && rt.gwF?.size > 0 ? Array.from(rt.gwF.values()).pop() : null;
     }
-    if (p) {
-      p.finally(nextStep);
+    if (p || gwEntry?.promise) {
+      Promise.allSettled([p, gwEntry?.promise].filter(Boolean)).finally(nextStep);
     }
   }
 
@@ -596,6 +598,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     onDwell({ target, anchor }) {
       const enriched = anchor ? extractWatchTargetFromAnchor(anchor, win.location?.origin) || target : target;
       rt.lastHoverW = { target: enriched, anchor, ts: Date.now() };
+      ctx.onWarmPlayerAssets?.();
       scannerApi.warmKnownGv?.();
       prefetchSpeculativeNext(enriched, { source: 'hover' });
       if (pf && canRunSpeculative(true) && (rt.isStream?.() || (!rt.isMob?.() && canUseSplitWatch(win, rt)))) {

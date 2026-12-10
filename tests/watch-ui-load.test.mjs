@@ -800,11 +800,11 @@ test('watch-ui-load: Option 2 Top-2 sidebar /next prefetch runs sequentially onl
   await new Promise((r) => setTimeout(r, 520));
   assert.equal(netCalls.length, 0, 'Top-2 sidebar prefetch must wait for video.playing');
 
-  // Fire real video playing -> waits 1500ms settle before prefetching Top-1 sidebar video
+  // Fire real video playing -> waits 320ms settle before prefetching Top-1 sidebar video
   for (const fn of docListeners.get('playing') || []) {
     fn({ target: { tagName: 'VIDEO', closest: () => null } });
   }
-  await new Promise((r) => setTimeout(r, 1650));
+  await new Promise((r) => setTimeout(r, 400));
   assert.ok(
     netCalls.every((c) => c.videoId === 'topOne00001'),
     'Must prefetch Top 1 distinct non-?lc sidebar video'

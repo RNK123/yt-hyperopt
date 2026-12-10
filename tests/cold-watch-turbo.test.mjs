@@ -281,9 +281,9 @@ test('predictive-next does not treat paused cold video as played and uses longer
   assert.equal(timeouts.length, 1);
   assert.ok(timeouts[0].ms >= 1500, `Expected cold settle delay >= 1500ms, got ${timeouts[0].ms}`);
 
-  // 4. After SPA navStart, settle delay returns to normal 1500ms
+  // 4. After SPA navStart, settle delay returns to normal 320ms
   pred.onNavStart(null);
   pred.onPageDataUpdated();
   assert.equal(timeouts.length, 2);
-  assert.equal(timeouts[1].ms, 1500);
+  assert.equal(timeouts[1].ms, 320);
 });

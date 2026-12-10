@@ -455,15 +455,16 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     });
   }
 
+  const clampGhostProp = (o) => { if (o && typeof o.numberOfGhostComments === 'number' && o.numberOfGhostComments > WATCH_UI_MAX_GHOST_COMMENTS) o.numberOfGhostComments = WATCH_UI_MAX_GHOST_COMMENTS; };
   function buildGhostCommentsWrapper(orig) {
     if (!isFn(orig) || orig.__ytHyperOptWrapped) return orig;
     const wrapped = function hyperClampGhostComments(n) {
       if (config.enabled && (config.instantWatchPaint || config.disableHeavyTransitions)) {
-        const clamped = typeof n === 'number' && n > WATCH_UI_MAX_GHOST_COMMENTS ? WATCH_UI_MAX_GHOST_COMMENTS : n;
-        if (typeof this.numberOfGhostComments === 'number' && this.numberOfGhostComments > WATCH_UI_MAX_GHOST_COMMENTS) {
-          this.numberOfGhostComments = WATCH_UI_MAX_GHOST_COMMENTS;
+        if (this) { clampGhostProp(this); clampGhostProp(this.polymerController); clampGhostProp(this.inst); clampGhostProp(this.__data); }
+        if (typeof n === 'number' && n > WATCH_UI_MAX_GHOST_COMMENTS) {
+          if (WATCH_UI_MAX_GHOST_COMMENTS === 0) return undefined;
+          const args = Array.from(arguments); args[0] = WATCH_UI_MAX_GHOST_COMMENTS; return orig.apply(this, args);
         }
-        if (clamped !== n) { const args = Array.from(arguments); args[0] = clamped; return orig.apply(this, args); }
       }
       return orig.apply(this, arguments);
     };
