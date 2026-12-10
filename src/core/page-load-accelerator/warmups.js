@@ -7,6 +7,8 @@ const PLAYER_BASE_JS_RE = /\/s\/player\/[^/]+\/.*base\.js/;
 const PLAYER_CSS_RE = /www-player\.css/;
 const STREAMING_URL_KEYS = ['serverAbrStreamingUrl', 'hlsManifestUrl', 'dashManifestUrl'];
 
+const SAFE_PLAYER_ASSET_RE = /^\/s\/player\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/;
+
 function plaStripQuery(raw) {
   const q = raw.indexOf('?');
   return q === -1 ? raw : raw.slice(0, q);
@@ -14,36 +16,8 @@ function plaStripQuery(raw) {
 
 function isSafePlayerAssetUrl(rawUrl, expectedExt) {
   if (!isStr(rawUrl) || !rawUrl.startsWith('/s/player/')) return false;
-  const len = rawUrl.length;
-  let pathEnd = len;
-  let inQuery = false;
-  for (let i = 10; i < len; i++) {
-    const c = rawUrl.charCodeAt(i);
-    if (!inQuery) {
-      if (c === 63) { // '?'
-        if (i === 10) return false;
-        pathEnd = i;
-        inQuery = true;
-        continue;
-      }
-      const ok =
-        (c >= 97 && c <= 122) || // a-z
-        (c >= 65 && c <= 90) ||  // A-Z
-        (c >= 48 && c <= 57) ||  // 0-9
-        c === 46 || c === 95 || c === 47 || c === 64 || c === 126 || c === 45; // . _ / @ ~ -
-      if (!ok) return false;
-    } else {
-      const ok =
-        (c >= 97 && c <= 122) ||
-        (c >= 65 && c <= 90) ||
-        (c >= 48 && c <= 57) ||
-        c === 46 || c === 95 || c === 61 || c === 38 || c === 37 || c === 45; // . _ = & % -
-      if (!ok) return false;
-    }
-  }
-  if (pathEnd <= 10) return false;
-  const extLen = expectedExt.length;
-  return pathEnd >= extLen && rawUrl.startsWith(expectedExt, pathEnd - extLen);
+  if (!SAFE_PLAYER_ASSET_RE.test(rawUrl)) return false;
+  return plaStripQuery(rawUrl).endsWith(expectedExt);
 }
 
 export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = null, preloadWatch = null) {
