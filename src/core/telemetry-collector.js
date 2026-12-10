@@ -72,10 +72,12 @@ export function installTelemetryCollector(ctx) {
 
   const pendingEvents = [];
   const deltaKeys = Object.keys(stats || {}).filter((k) => !NON_DELTA_STAT_KEYS.has(k));
+  // Baseline is 0, not the current value: stats is created per page at document_start, but the
+  // collector is installed lazily at DOMContentLoaded, so counters incremented before that
+  // (ytcfg flags, preconnects, early telemetry silencing...) must still be reported.
   const lastFlushedCounters = Object.create(null);
   for (let i = 0; i < deltaKeys.length; i += 1) {
-    const key = deltaKeys[i];
-    lastFlushedCounters[key] = Number(stats[key]) || 0;
+    lastFlushedCounters[deltaKeys[i]] = 0;
   }
 
   function recordEvent(mod, code, msg) {

@@ -38,12 +38,25 @@ export function installDomWriteDedup(ctx) {
           if (pending) callback.call(this, pending, this);
         };
 
+        // Immediate delivery: fold in the latest pending size of targets missing from this batch,
+        // otherwise _clearDebounce would silently drop their final resize.
+        const deliverNow = (entries) => {
+          const pendingMap = this._pendingEntries;
+          if (pendingMap !== null && pendingMap.size > 0 && Array.isArray(entries)) {
+            for (let i = 0; i < entries.length; i++) {
+              if (entries[i]?.target) pendingMap.delete(entries[i].target);
+            }
+            if (pendingMap.size > 0) entries = Array.from(pendingMap.values()).concat(entries);
+          }
+          this._clearDebounce();
+          callback.call(this, entries, this);
+        };
+
         this._native = new NativeRO((entries) => {
           if (this._disconnected) return;
           const now = Date.now();
           if (!config.enabled || !config.resizeLoopGuard || now < fullscreenBypassUntil) {
-            this._clearDebounce();
-            callback.call(this, entries, this);
+            deliverNow(entries);
             return;
           }
           if (now - windowStart > 500) {
@@ -81,8 +94,7 @@ export function installDomWriteDedup(ctx) {
             return;
           }
 
-          this._clearDebounce();
-          callback.call(this, entries, this);
+          deliverNow(entries);
         });
       }
 
