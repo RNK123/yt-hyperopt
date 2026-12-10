@@ -1,5 +1,7 @@
 import { isObj, isStr } from './dom-helpers.js';
 import {
+  FEED_AD_OR_AMBIENT_SUBSTRING_RE,
+  FEED_AD_SUBSTRING_RE,
   hasAnyProp,
   ptTrimJsonPayload,
   ptTrySpliceFeedAds,
@@ -191,11 +193,12 @@ export function trimBrowseOrSearchPayload(rawJsonText, config) {
   }
   const spliced = ptTrySpliceFeedAds(rawJsonText, config);
   if (spliced !== null) return spliced;
+  const re = config.disableAmbientMode ? FEED_AD_OR_AMBIENT_SUBSTRING_RE : FEED_AD_SUBSTRING_RE;
   return ptTrimJsonPayload(
     rawJsonText,
     config,
     'trimWatchPayload',
-    () => true,
+    (s) => re.test(s),
     (data) => (isObj(data) ? stripAdsFromFeedData(data, config) : null)
   );
 }
