@@ -239,9 +239,16 @@ test('extension/content.css: non-watch hover rule, Theater shift rule, and expan
   );
   assert.equal(css.includes('data-ytho-scrolling'), false);
   assert.equal(css.includes('data-ytho-theater-shift'), false);
-  for (const sel of ['ytd-guide-renderer', 'ytd-mini-guide-renderer', 'ytd-feed-filter-chip-bar-renderer']) {
+  for (const sel of ['ytd-guide-renderer', 'ytd-mini-guide-renderer']) {
     assert.ok(css.includes(sel), `expected ${sel} in content.css`);
   }
+  const layoutContainBlock = css.match(/contain:\s*layout[\s\S]*?\}/)
+    ? css.split('\n').find((line) => line.includes('ytd-guide-renderer') && line.includes('ytd-mini-guide-renderer'))
+    : '';
+  assert.ok(
+    layoutContainBlock && !layoutContainBlock.includes('ytd-feed-filter-chip-bar-renderer'),
+    'ytd-feed-filter-chip-bar-renderer must NOT have contain: layout (breaks position:fixed #chips-wrapper and traps its z-index behind feed thumbnails)'
+  );
   for (const sel of ['ytd-rich-grid-slim-media', 'ytd-backstage-post-thread-renderer', 'ytd-guide-entry-renderer', 'ytd-notification-renderer']) {
     assert.ok(css.includes(sel), `expected ${sel} in content.css will-change rule`);
   }
