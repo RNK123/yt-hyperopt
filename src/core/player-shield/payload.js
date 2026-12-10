@@ -390,10 +390,10 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
   let cleaned = false;
 
   // Strip ad containers O(1) — protects /get_watch prefetches (natives.fetch) and Chromium (no filterResponseData)
-  if (pr.adPlacements !== undefined) { try { delete pr.adPlacements; cleaned = true; } catch {} }
-  if (pr.adSlots !== undefined) { try { delete pr.adSlots; cleaned = true; } catch {} }
-  if (pr.playerAds !== undefined) { try { delete pr.playerAds; cleaned = true; } catch {} }
   try {
+    if (pr.adPlacements !== undefined) { delete pr.adPlacements; cleaned = true; }
+    if (pr.adSlots !== undefined) { delete pr.adSlots; cleaned = true; }
+    if (pr.playerAds !== undefined) { delete pr.playerAds; cleaned = true; }
     const pt = pr.playbackTracking;
     if (isObj(pt)) {
       if (pt.qoeUrl !== undefined) delete pt.qoeUrl;
@@ -422,7 +422,7 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
       let removed = false;
       for (let i = 0; i < pr.messages.length; i++) {
         const msg = pr.messages[i];
-        if (isObj(msg) && 'youThereRenderer' in msg) { removed = true; continue; }
+        if (isObj(msg) && msg.youThereRenderer !== undefined) { removed = true; continue; }
         pr.messages[writeIdx++] = msg;
       }
       if (removed) { pr.messages.length = writeIdx; cleaned = true; }
@@ -437,7 +437,13 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
         gvsc.minimumPlaybackRate = 25;
         gvsc.maximumPlaybackRate = 200;
         if (!Array.isArray(gvsc.defaultPlaybackRateOptions) || gvsc.defaultPlaybackRateOptions.length <= 1) {
-          gvsc.defaultPlaybackRateOptions = SHIELD_DEFAULT_RATES.map((r) => ({ ...r }));
+          gvsc.defaultPlaybackRateOptions = [
+            { label: '1.0', value: 100, isPremiumUpsell: false, priority: 5 },
+            { label: '1.25', value: 125, isPremiumUpsell: false, priority: 2 },
+            { label: '1.5', value: 150, isPremiumUpsell: false, priority: 3 },
+            { label: '1.75', value: 175, isPremiumUpsell: false, priority: 0 },
+            { label: '2.0', value: 200, isPremiumUpsell: false, priority: 4 },
+          ];
         }
         cleaned = true;
       }
