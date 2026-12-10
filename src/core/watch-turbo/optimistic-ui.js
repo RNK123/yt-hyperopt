@@ -77,6 +77,8 @@ export function createOptimisticWatchUi(ctx) {
   let captured = null;
   let active = false;
   let failsafeTimer = null;
+  let cachedH1 = null;
+  let cachedChBox = null;
 
   function removeOptNode(id) {
     const existing = doc?.getElementById?.(id);
@@ -120,7 +122,10 @@ export function createOptimisticWatchUi(ctx) {
     if (win.location?.pathname !== '/watch' || !doc || !isFn(doc.querySelector) || !isFn(doc.createElement)) {
       return false;
     }
-    const h1 = doc.querySelector('ytd-watch-metadata #title h1');
+    const h1 =
+      cachedH1 && cachedH1.isConnected !== false
+        ? cachedH1
+        : (cachedH1 = doc.querySelector('ytd-watch-metadata #title h1'));
     const html = doc.documentElement;
     if (!h1 || !html || !isFn(html.setAttribute)) return false;
 
@@ -142,7 +147,10 @@ export function createOptimisticWatchUi(ctx) {
 
     let hasChannel = false;
     if (meta.channel) {
-      const chBox = doc.querySelector('ytd-watch-metadata ytd-video-owner-renderer #channel-name #text-container');
+      const chBox =
+        cachedChBox && cachedChBox.isConnected !== false
+          ? cachedChBox
+          : (cachedChBox = doc.querySelector('ytd-watch-metadata ytd-video-owner-renderer #channel-name #text-container'));
       if (chBox) {
         ensureOptSpan(chBox, 'ytho-opt-channel', meta.channel);
         hasChannel = true;

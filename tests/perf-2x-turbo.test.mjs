@@ -28,6 +28,10 @@ test('wt2ReadJsonStr and wt2ReadJsonBool handle normal, absent, and escaped JSON
   const escaped = '{"videoId":"abc\\u0041def1234","disablePlayerResponse":false}';
   assert.equal(wt2ReadJsonStr(escaped, '"videoId"'), undefined);
   assert.equal(wt2ReadJsonBool(escaped, '"disablePlayerResponse"'), false);
+
+  // Duplicate / nested key must return undefined so caller falls back to JSON.parse
+  const nested = '{"playerRequest":{"videoId":"inner000001"},"videoId":"outer000002"}';
+  assert.equal(wt2ReadJsonStr(nested, '"videoId"'), undefined);
 });
 
 test('wt2FastPlainWatchTarget matches extractWatchTarget on plain URLs and defers complex URLs', () => {
@@ -148,6 +152,12 @@ test('auth-context getAuthKey, buildAuthHeaders, and getApiUrl invalidate accura
   assert.equal(hdrs['content-type'], 'application/json');
   assert.equal(hdrs['x-goog-pageid'], 'pageB');
   assert.equal(hdrs['x-youtube-bootstrap-logged-in'], 'true');
+
+  // Fallback to ytcfg.get(k) when ytcfg.data_ exists but lacks the key
+  delete ytData.EOM_VISITOR_DATA;
+  ctx.win.ytcfg.get = (k) => (k === 'EOM_VISITOR_DATA' ? 'eom_from_get' : ytData[k]);
+  const hdrs2 = auth.buildAuthHeaders();
+  assert.equal(hdrs2['x-goog-eom-visitor-id'], 'eom_from_get');
 });
 
 test('installWatchTurbo fast-path fetch handlers preserve context capture and cache semantics', async () => {

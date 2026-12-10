@@ -366,6 +366,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         if (videoId && disablePr !== undefined) {
           const requirePlayerResponse = disablePr !== true;
           recordReelMeta(videoId, requirePlayerResponse);
+          if (rt.shC.size === 0 && rt.shF.size === 0 && !requirePlayerResponse) {
+            return baseFetch.call(thisArg, input, init);
+          }
           return lookupShortsCacheOrInFlight(
             videoId, baseFetch, thisArg, args, requirePlayerResponse, null, null, true
           );

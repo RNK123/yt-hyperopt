@@ -88,6 +88,7 @@ export function getBrowseCacheKey(browseId, params) {
 export function wt2ReadJsonStr(body, keyToken) {
   const idx = body.indexOf(keyToken);
   if (idx === -1) return null;
+  if (body.indexOf(keyToken, idx + keyToken.length) !== -1) return undefined; // ambiguous/nested duplicate key
   let i = idx + keyToken.length;
   const len = body.length;
   while (i < len && body.charCodeAt(i) <= 32) i++;
@@ -108,6 +109,7 @@ export function wt2ReadJsonStr(body, keyToken) {
 export function wt2ReadJsonBool(body, keyToken) {
   const idx = body.indexOf(keyToken);
   if (idx === -1) return null;
+  if (body.indexOf(keyToken, idx + keyToken.length) !== -1) return undefined; // ambiguous/nested duplicate key
   let i = idx + keyToken.length;
   const len = body.length;
   while (i < len && body.charCodeAt(i) <= 32) i++;

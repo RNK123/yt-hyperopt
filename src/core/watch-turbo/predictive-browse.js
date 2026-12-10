@@ -43,6 +43,7 @@ export function hasFreshHomeRec(rt, authKey) {
 function wtIsSameCurrentBrowseRoute(win, target, anchorHref) {
   const curHref = win.location?.href;
   if (anchorHref && curHref) {
+    if (anchorHref === curHref) return true;
     const origin = win.location.origin;
     const dStart = wtFindSameOriginPathStart(anchorHref, origin);
     const cStart = wtFindSameOriginPathStart(curHref, origin);

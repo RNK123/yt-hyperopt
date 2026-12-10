@@ -431,7 +431,7 @@ export async function run() {
             await turbo.handleFetch(url, init, url, baseFetch, win, [url, init]);
           }
         },
-        { warmup: 20, samples: 9, opsPerSample: 150 }
+        { warmup: 25, samples: 9, opsPerSample: 400 }
       )
     );
   }
@@ -475,7 +475,7 @@ export async function run() {
             win.dispatchEvent({ type: 'yt-navigate-finish' });
           }
         },
-        { warmup: 20, samples: 9, opsPerSample: 200 }
+        { warmup: 25, samples: 9, opsPerSample: 500 }
       )
     );
   }
@@ -531,7 +531,7 @@ export async function run() {
           }
           win.dispatchEvent({ type: 'yt-navigate-finish' });
         },
-        { warmup: 20, samples: 9, opsPerSample: 120 }
+        { warmup: 25, samples: 9, opsPerSample: 350 }
       )
     );
   }
@@ -561,7 +561,7 @@ export async function run() {
             doc.dispatchEvent({ type: 'pointerout', target: a, relatedTarget: null, pointerType: 'mouse' });
           }
         },
-        { warmup: 15, samples: 9, opsPerSample: 80 }
+        { warmup: 20, samples: 9, opsPerSample: 150 }
       )
     );
   }
@@ -597,7 +597,7 @@ export async function run() {
           await Promise.resolve();
           return ran;
         },
-        { warmup: 25, samples: 9, opsPerSample: 200 }
+        { warmup: 30, samples: 9, opsPerSample: 600 }
       )
     );
   }
@@ -629,7 +629,7 @@ export async function run() {
           const url = auth.getApiUrl(ep, null);
           return built['content-type'].length + key.length + url.length;
         },
-        { warmup: 30, samples: 9, opsPerSample: 1000 }
+        { warmup: 40, samples: 9, opsPerSample: 3000 }
       )
     );
   }
