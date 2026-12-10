@@ -185,13 +185,20 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   function flushPendingExpanders() {
     expanderRafScheduled = false;
     if (pendingExpanders.size === 0) return;
-    const batch = Array.from(pendingExpanders.entries());
-    pendingExpanders.clear();
-    for (let i = 0; i < batch.length; i++) {
-      const [inst, origFn] = batch[i];
+    const nowFn = isFn(win?.performance?.now) ? () => win.performance.now() : Date.now;
+    const startMs = nowFn();
+    let processed = 0;
+    for (const [inst, origFn] of pendingExpanders) {
+      pendingExpanders.delete(inst);
       const host = inst?.hostElement || inst;
       if (host && host.isConnected === false) continue;
       try { origFn.call(inst); } catch {}
+      processed += 1;
+      if (processed >= 6 || (processed >= 4 && nowFn() - startMs >= 3.5)) break;
+    }
+    if (pendingExpanders.size > 0 && isFn(win?.requestAnimationFrame)) {
+      expanderRafScheduled = true;
+      win.requestAnimationFrame(flushPendingExpanders);
     }
   }
 
@@ -219,26 +226,13 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (!isPanelContentReady(panel)) continue;
       pendingActivePanelItems.delete(panelTargetId);
       const dispatchTarget =
-        entry.target && entry.target.isConnected !== false && isFn(entry.target.dispatchEvent)
-          ? entry.target
-          : host && isFn(host.dispatchEvent)
-            ? host
-            : panel;
+        (entry.target && entry.target.isConnected !== false && isFn(entry.target.dispatchEvent)) ? entry.target
+          : (host && isFn(host.dispatchEvent) ? host : panel);
       if (!dispatchTarget || !isFn(dispatchTarget.dispatchEvent)) continue;
       replayingActivePanelItem = true;
       try {
-        dispatchTarget.dispatchEvent(
-          new CustomEv('yt-action', {
-            bubbles: true,
-            composed: true,
-            detail: entry.detail,
-          })
-        );
-      } catch {
-        // Ignore dispatch errors
-      } finally {
-        replayingActivePanelItem = false;
-      }
+        dispatchTarget.dispatchEvent(new CustomEv('yt-action', { bubbles: true, composed: true, detail: entry.detail }));
+      } catch {} finally { replayingActivePanelItem = false; }
     }
   }
 
@@ -662,19 +656,23 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     const registerPatch = (ctor) => {
       const proto = ctor?.prototype;
       const isPolySiWrapper = isObj(proto) && (isFn(proto.mountComponent) || isFn(proto.createElement));
-      const syncHostController = (host) => {
-        if (!host) return false;
-        const ctrl = host.polymerController || host.inst || host.__dataHost || (isPolySiWrapper ? null : host);
-        if (!ctrl) return false;
-        const ctrlProto = isObj(ctrl) ? Object.getPrototypeOf(ctrl) : null;
+      const patchCtrlObj = (ctrl, host) => {
+        if (!isObj(ctrl)) return false;
+        const ctrlProto = Object.getPrototypeOf(ctrl);
         let patched = false;
         if (ctrlProto && ctrlProto !== Object.prototype && !patchedCtrlProtos.has(ctrlProto) && watchUiMarkOwn(ctrlProto, `__ythoWatchUi_${tag}`)) {
           applyCtrlProto(ctrlProto);
           patched = true;
         }
-        if (hookControllerDiscovery && unwrapAndPatchCtrl(host)) patched = true;
+        if (hookControllerDiscovery && patchControllerProtoFromObj(ctrl)) patched = true;
         if (applyCtrlInstance) applyCtrlInstance(ctrl, host);
         return patched;
+      };
+      const syncHostController = (host) => {
+        if (!host) return false;
+        const ctrl = host.polymerController || host.inst || host.__dataHost || (isPolySiWrapper ? null : host);
+        if (!ctrl) return false;
+        return patchCtrlObj(ctrl, host) || (hookControllerDiscovery && unwrapAndPatchCtrl(host));
       };
 
       patchPolymerTarget(ctor, (target) => {
@@ -691,14 +689,22 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       });
 
       if (isObj(proto)) {
-        for (const hook of ['mountComponent', 'createElement']) {
-          if (isFn(proto[hook])) {
-            wrapMethod(proto, hook, (orig) => function hyperWatchUiPolySi() {
-              const res = orig.apply(this, arguments);
-              syncHostController(this);
-              return res;
-            });
-          }
+        if (isFn(proto.createElement)) {
+          wrapMethod(proto, 'createElement', (orig) => function hyperWatchUiCreateEl() {
+            const res = orig.apply(this, arguments);
+            const patched = isObj(res) && patchCtrlObj(res, this);
+            if (!patched || (this.polymerController !== res && this.inst !== res && this.__dataHost !== res)) syncHostController(this);
+            return res;
+          });
+        }
+        if (isFn(proto.mountComponent)) {
+          wrapMethod(proto, 'mountComponent', (orig) => function hyperWatchUiMount() {
+            const prePatched = syncHostController(this);
+            const res = orig.apply(this, arguments);
+            if (!prePatched) syncHostController(this);
+            if (isObj(res) && res !== this.polymerController && res !== this.inst && res !== this.__dataHost) patchCtrlObj(res, this);
+            return res;
+          });
         }
         if (hookControllerDiscovery) {
           const hooks = ['connectedCallback', 'attached', 'ready', 'dataChanged'];
@@ -715,8 +721,10 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
             if (!isFn(origFn) || origFn.__ytHyperOptWrapped) continue;
             originals.push([h, origFn]);
             wrapMethod(proto, h, (orig) => function hyperCtrlDiscover() {
+              const prePatched = syncHostController(this);
+              if (prePatched) restoreHooks();
               const res = orig.apply(this, arguments);
-              if (syncHostController(this)) restoreHooks();
+              if (!prePatched && syncHostController(this)) restoreHooks();
               return res;
             });
           }
@@ -763,6 +771,8 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   patchWatchComponent('ytd-item-section-renderer', applyItemSectionProto, null, false, true);
   patchWatchComponent('ytd-continuation-item-renderer', applyGhostCommentsProto, null, true, true);
   patchWatchComponent('ytd-comments-entry-point-header-renderer', applyGhostCommentsProto, null, true, true);
+  patchWatchComponent('ytd-comments-header-renderer', applyGhostCommentsProto, null, true, true);
+  patchWatchComponent('ytd-comment-replies-renderer', applyGhostCommentsProto, null, true, true);
   patchWatchComponent('ytd-comments', applyGhostCommentsProto, null, true, true);
   patchWatchComponent('ytd-expander', applyExpanderProto, null, true, true);
   patchWatchComponent('ytd-comment-view-model', applyExpanderProto, null, true, true);
@@ -803,9 +813,15 @@ export function installDeferredWatchUi(ctx) {
   const ce = win?.customElements;
   if (!ce) return;
 
-  let fsPolishUntil = 0;
-  attachFullscreenListeners(doc, config, () => { fsPolishUntil = bumpDeadline(fsPolishUntil, WATCH_UI_FS_POLISH_WINDOW_MS); }, null);
-  const isInFsPolishWindow = () => fsPolishUntil > 0 && Date.now() < fsPolishUntil;
+  let localFsPolishUntil = 0;
+  const getFsPolishUntil = () => (isObj(ctx) && typeof ctx.fsPolishUntil === 'number' ? ctx.fsPolishUntil : localFsPolishUntil);
+  if (!ctx?.__ythoFsInstalled && ctx?.fsPolishUntil === undefined) {
+    attachFullscreenListeners(doc, config, () => {
+      localFsPolishUntil = bumpDeadline(getFsPolishUntil(), WATCH_UI_FS_POLISH_WINDOW_MS);
+      if (isObj(ctx)) ctx.fsPolishUntil = localFsPolishUntil;
+    }, null);
+  }
+  const isInFsPolishWindow = () => { const until = getFsPolishUntil(); return until > 0 && Date.now() < until; };
 
   function deferAfterFsPolish(instance, slotKey, invoke) {
     let state = instance[slotKey];
@@ -819,7 +835,7 @@ export function installDeferredWatchUi(ctx) {
     state.pending = true;
     const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
     const runAfterWindow = () => {
-      const rem = fsPolishUntil - Date.now();
+      const rem = getFsPolishUntil() - Date.now();
       if (rem > 0) { scheduleTimer(runAfterWindow, rem); return; }
       const raf = isFn(win.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : (cb) => scheduleTimer(cb, 0);
       raf(() => {
@@ -829,7 +845,7 @@ export function installDeferredWatchUi(ctx) {
         if (isFn(fn)) fn();
       });
     };
-    scheduleTimer(runAfterWindow, Math.max(0, fsPolishUntil - Date.now()));
+    scheduleTimer(runAfterWindow, Math.max(0, getFsPolishUntil() - Date.now()));
   }
 
   const pendingTags = Object.create(null);

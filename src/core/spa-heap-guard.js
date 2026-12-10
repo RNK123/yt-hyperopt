@@ -12,7 +12,9 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   let shortsSwipeNavs = 0;
 
   function sampleDomCount() {
-    const list = doc?.querySelectorAll?.('*') || doc?.getElementsByTagName?.('*');
+    const list = win?.chrome
+      ? (doc?.getElementsByTagName?.('*') || doc?.querySelectorAll?.('*'))
+      : (doc?.querySelectorAll?.('*') || doc?.getElementsByTagName?.('*'));
     if (list && Number.isFinite(list.length)) {
       cachedDomCount = list.length;
       cachedDomAt = Date.now();

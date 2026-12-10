@@ -96,8 +96,10 @@ export function installMemoryReclaimer(ctx) {
   let scrollReclaimTimer = null;
   let scrollReclaimDueAt = 0;
   let scrollIdleHandle = null;
+  let lastScrollAt = 0;
   let lastScrollScanAt = 0;
   let lastScrollScanPage = null;
+  let lastScrollScanChildCount = -1;
   let lastScrollScanHeight = 0;
   const SCROLL_SCAN_COOLDOWN_MS = 20_000;
   let seekPauseUntil = 0;
@@ -107,6 +109,7 @@ export function installMemoryReclaimer(ctx) {
   function resetScrollScanState() {
     lastScrollScanAt = 0;
     lastScrollScanPage = null;
+    lastScrollScanChildCount = -1;
     lastScrollScanHeight = 0;
   }
   let observedPreviewHost = null;
@@ -728,7 +731,7 @@ export function installMemoryReclaimer(ctx) {
       navFinishPruneTimer = null;
       scheduleIdle(natives, () => {
         if (!config.enabled || doc.hidden || isDocumentFullscreen(doc)) return;
-        const hiddenBrowse = doc.querySelectorAll('ytd-browse[hidden], ytd-search[hidden]');
+        const hiddenBrowse = doc.querySelectorAll('ytd-browse[hidden], ytd-search[hidden], ytd-shorts[hidden], ytd-channel-page[hidden]');
         for (let i = 0; i < hiddenBrowse.length; i++) pruneHiddenPageDom(hiddenBrowse[i]);
       }, 150, 0);
     }, 100);
@@ -743,20 +746,28 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
-  function runScrollReclaim() {
+  function runScrollReclaim(deadline) {
     scrollIdleHandle = null;
     if (!config.enabled || doc.hidden) return;
-    const activePage = doc.querySelector?.('ytd-page-manager > :not([hidden])') || doc;
     const now = Date.now();
+    if (deadline?.didTimeout === true && isFn(deadline.timeRemaining) && deadline.timeRemaining() < 8 && now - lastScrollAt < 250) {
+      scrollReclaimDueAt = now + 500;
+      if (scrollReclaimTimer === null) scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, 500);
+      return;
+    }
+    const activePage = doc.querySelector?.('ytd-page-manager > :not([hidden])') || doc;
     let shouldScan = lastScrollScanAt === 0;
     let pageHeight = lastScrollScanHeight;
+    const childCount = typeof activePage?.childElementCount === 'number' ? activePage.childElementCount : -1;
     if (!shouldScan && now - lastScrollScanAt >= SCROLL_SCAN_COOLDOWN_MS) {
       if (activePage !== lastScrollScanPage) { shouldScan = true; pageHeight = 0; }
+      else if (childCount >= 0 && lastScrollScanChildCount >= 0 && childCount !== lastScrollScanChildCount) shouldScan = true;
       else { pageHeight = activePage?.scrollHeight || 0; shouldScan = pageHeight === 0 || pageHeight !== lastScrollScanHeight; }
     }
     if (shouldScan) {
       lastScrollScanAt = now;
       lastScrollScanPage = activePage;
+      lastScrollScanChildCount = childCount;
       lastScrollScanHeight = pageHeight;
       scanImages(activePage);
     }
@@ -777,7 +788,9 @@ export function installMemoryReclaimer(ctx) {
 
   function scheduleScrollReclaim() {
     if (!config.enabled || doc.hidden) return;
-    scrollReclaimDueAt = Date.now() + 1500;
+    const now = Date.now();
+    lastScrollAt = now;
+    scrollReclaimDueAt = now + 1500;
     if (scrollReclaimTimer === null) scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, 1500);
   }
 

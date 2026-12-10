@@ -520,7 +520,9 @@ export function installTelemetryCollector(ctx) {
         domSampleIdleId = null;
         if (destroyed || doc.hidden) return;
         try {
-          const list = doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*');
+          const list = win?.chrome
+            ? (doc.getElementsByTagName?.('*') || doc.querySelectorAll?.('*'))
+            : (doc.querySelectorAll?.('*') || doc.getElementsByTagName?.('*'));
           if (list && Number.isFinite(list.length)) {
             lastDomNodes = list.length;
             lastDomSampleAt = Date.now();
@@ -630,7 +632,7 @@ export function installTelemetryCollector(ctx) {
     }
   }
 
-  longTaskObserver = attachPerfObserver('longtask', { entryTypes: ['longtask'] }, (entries) => {
+  const onLongTaskEntries = (entries) => {
     for (let i = 0; i < entries.length; i += 1) {
       const dur = entries[i]?.duration;
       if (Number.isFinite(dur) && dur > 0) {
@@ -640,7 +642,10 @@ export function installTelemetryCollector(ctx) {
         if (dur > sessionSummary.maxLongTaskMs) sessionSummary.maxLongTaskMs = Math.round(dur);
       }
     }
-  });
+  };
+  longTaskObserver =
+    attachPerfObserver('longtask', { type: 'longtask', buffered: true }, onLongTaskEntries) ||
+    attachPerfObserver('longtask', { entryTypes: ['longtask'] }, onLongTaskEntries);
 
   paintObserver = attachPerfObserver('paint', { type: 'paint', buffered: true }, (entries, obs) => {
     if (coldLoadFcpCaptured || coldLoadInvalidated) {

@@ -171,7 +171,7 @@ html[data-ytho-contain="1"] ytd-comment-replies-renderer ytd-comment-renderer:nt
   contain-intrinsic-block-size: auto 96px;
 }
 html[data-ytho-contain="1"] ytd-item-section-renderer,
-html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, yt-lockup-view-model, ytd-compact-video-renderer, ytd-comments#comments, #secondary-inner, ytd-rich-grid-row, ytd-masthead, yt-live-chat-renderer, #below, #secondary, ytd-watch-metadata, ytd-thumbnail, yt-thumbnail-view-model, yt-collection-thumbnail-view-model, .reel-video-in-sequence-new, ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow, yt-reel-player-overlay-view-model, desktop-shorts-player-controls, reel-action-bar-view-model, #shorts-panel-container) {
+html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, yt-lockup-view-model, ytd-compact-video-renderer, ytd-comments#comments, ytd-comment-thread-renderer, ytd-comment-view-model, ytd-comment-renderer, ytd-comments-header-renderer, ytd-watch-next-secondary-results-renderer, #secondary-inner, ytd-rich-grid-row, ytd-masthead, yt-live-chat-renderer, #below, #secondary, ytd-watch-metadata, ytd-thumbnail, yt-thumbnail-view-model, yt-collection-thumbnail-view-model, .reel-video-in-sequence-new, ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow, yt-reel-player-overlay-view-model, desktop-shorts-player-controls, reel-action-bar-view-model, #shorts-panel-container) {
   contain: layout style;
 }
 html[data-ytho-contain="1"] yt-live-chat-text-message-renderer,
@@ -190,8 +190,8 @@ html[data-ytho-contain="1"] ytd-rich-grid-slim-media:nth-child(n+7) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 320px;
 }
-/* Drop implicit paint containment on hovered feed cards so YouTube hover previews are never clipped */
-html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer):hover {
+/* Drop implicit paint containment on hovered feed cards so YouTube hover previews are never clipped (exclude /watch sidebar to avoid scroll-under-cursor recalc) */
+html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-browse yt-lockup-view-model, ytd-search yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer):hover {
   content-visibility: visible !important;
 }
 html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-thumbnail, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-comment-thread-renderer, ytd-grid-video-renderer, yt-touch-feedback-shape, yt-interaction, .ytSpecTouchFeedbackShapeFill, .ytSpecTouchFeedbackShapeStroke, .ytSpecTouchFeedbackShapeHoverEffect, .ytp-modern-videowall-still-info-content, .ytdVideoPreviewPlayerContainerWrapper),
@@ -217,7 +217,7 @@ html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id
   contain-intrinsic-block-size: none;
   contain: none;
 }
-html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-item-section-renderer {
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] :is(ytd-item-section-renderer, ytd-comment-thread-renderer, ytd-comment-view-model, ytd-comment-renderer, ytd-comments-header-renderer) {
   contain: none;
 }
 
