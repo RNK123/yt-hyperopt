@@ -5,6 +5,7 @@ import {
   WT_VIDEO_CARD_SELECTOR,
   WT_VIDEO_PREVIEW_SELECTOR,
   wt2FastPlainWatchTarget,
+  wtPreparseJson,
 } from './constants.js';
 import {
   findMatchingWatchKey,
@@ -29,13 +30,14 @@ const SPEC_NEXT_MAX_ENTRIES = 5;
 const SPEC_NEXT_MAX_TOTAL_BYTES = 3 * 1024 * 1024;
 const SPEC_NEXT_MAX_ENTRY_BYTES = 1.5 * 1024 * 1024;
 const SPEC_NEXT_TTL_MS = 90_000;
-const SPEC_NEXT_HOVER_DWELL_MS = 52;
+const SPEC_NEXT_HOVER_DWELL_MS = 20;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
-const SPEC_NEXT_SIDEBAR_SETTLE_MS = 320;
-const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 3500;
-const SPEC_NEXT_FEED_SETTLE_MS = 400;
+const SPEC_NEXT_SIDEBAR_SETTLE_MS = 110;
+const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 400;
+const SPEC_NEXT_FEED_SETTLE_MS = 100;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
-const SPEC_NEXT_SIDEBAR_TOP_N = 2;
+const SPEC_NEXT_SIDEBAR_TOP_N = 3;
+const SPEC_NEXT_FEED_TOP_N = 4;
 const SPEC_NEXT_FEED_SELECTOR =
   'ytd-video-renderer a[href*="/watch?v="], ytd-rich-item-renderer a[href*="/watch?v="], yt-lockup-view-model a[href*="/watch?v="]';
 
@@ -295,6 +297,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
           rec = {
             bodyBytes,
             bodyText: null,
+            parsedObj: !entry.claimed ? wtPreparseJson(ctx, rt, bodyBytes) : null,
             byteLength: bodyBytes.byteLength,
             statusText,
             contentType,
@@ -309,6 +312,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
           rec = {
             bodyBytes: null,
             bodyText,
+            parsedObj: !entry.claimed ? wtPreparseJson(ctx, rt, bodyText) : null,
             byteLength: bodyText.length * 2,
             statusText,
             contentType,
@@ -452,11 +456,12 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       }, SPEC_NEXT_SIDEBAR_GAP_MS);
     };
 
-    if (idx === 0 && canSplitWarmTarget()) {
+    if (idx < 2 && canSplitWarmTarget()) {
       scannerApi.warmKnownGv?.();
-      const started = pf.getWatch(target, { lowPriority: true });
+      const started = pf.getWatch(target, { lowPriority: true, preferSplit: true, nextPriority: 'low' });
       if (started) {
-        const gwEntry = rt.gwF?.size > 0 ? Array.from(rt.gwF.values()).pop() : null;
+        const gwKey = rt.gwF?.size > 0 ? findMatchingWatchKey(rt.gwF, target, null, false) : null;
+        const gwEntry = gwKey ? rt.gwF.get(gwKey) : null;
         if (gwEntry?.promise && isFn(gwEntry.promise.finally)) {
           gwEntry.promise.finally(nextStep);
         } else {
@@ -493,12 +498,12 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
         ) {
           return;
         }
-        const targets = collectTopFeedTargets(SPEC_NEXT_SIDEBAR_TOP_N);
+        const targets = collectTopFeedTargets(SPEC_NEXT_FEED_TOP_N);
         if (targets.length > 0) runFeedSequence(seqId, targets, 0);
       };
       const ric = natives?.requestIdleCallback || win.requestIdleCallback;
-      if (isFn(ric)) {
-        ric(runStart, { timeout: 1500 });
+      if (doc?.readyState !== 'complete' && isFn(ric)) {
+        ric(runStart, { timeout: 350 });
       } else {
         runStart();
       }
@@ -518,19 +523,29 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       }, SPEC_NEXT_SIDEBAR_GAP_MS);
     };
 
+    if (idx < 2 && canSplitWarmTarget() && !rt.gwF?.size) {
+      scannerApi.warmKnownGv?.();
+      const started = pf.getWatch(target, { lowPriority: true, preferSplit: true, nextPriority: 'low' });
+      if (started) {
+        const gwKey = rt.gwF?.size > 0 ? findMatchingWatchKey(rt.gwF, target, null, false) : null;
+        const gwEntry = gwKey ? rt.gwF.get(gwKey) : null;
+        if (gwEntry?.promise && isFn(gwEntry.promise.finally)) {
+          gwEntry.promise.finally(nextStep);
+        } else {
+          nextStep();
+        }
+        return;
+      }
+    }
     if (findFreshCacheKey(target)) {
       nextStep();
       return;
     }
     const p = prefetchSpeculativeNext(target, { source: 'sidebar' });
-    let gwEntry = null;
-    if (idx === 0 && canSplitWarmTarget() && !rt.gwF?.size) {
-      scannerApi.warmKnownGv?.();
-      const started = pf.getWatch(target, { lowPriority: true });
-      gwEntry = started && rt.gwF?.size > 0 ? Array.from(rt.gwF.values()).pop() : null;
-    }
-    if (p || gwEntry?.promise) {
-      Promise.allSettled([p, gwEntry?.promise].filter(Boolean)).finally(nextStep);
+    if (p) {
+      p.finally(nextStep);
+    } else {
+      nextStep();
     }
   }
 
@@ -600,9 +615,11 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
       rt.lastHoverW = { target: enriched, anchor, ts: Date.now() };
       ctx.onWarmPlayerAssets?.();
       scannerApi.warmKnownGv?.();
-      prefetchSpeculativeNext(enriched, { source: 'hover' });
-      if (pf && canRunSpeculative(true) && (rt.isStream?.() || (!rt.isMob?.() && canUseSplitWatch(win, rt)))) {
-        pf.getWatch(enriched, { lowPriority: true });
+      if (canRunSpeculative(true) && canSplitWarmTarget()) {
+        const started = pf.getWatch(enriched, { lowPriority: true, preferSplit: true });
+        if (!started) prefetchSpeculativeNext(enriched, { source: 'hover' });
+      } else {
+        prefetchSpeculativeNext(enriched, { source: 'hover' });
       }
     },
     onLeave() {

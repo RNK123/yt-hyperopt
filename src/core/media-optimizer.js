@@ -73,10 +73,9 @@ export function installMediaOptimizer(ctx) {
   }
 
   function isCodecAllowed(mime) {
-    if (!config.enabled || !isStr(mime)) return true;
+    if (!config.enabled || (config.codecPolicy === 'auto' && !autoBlockAv1) || !isStr(mime)) return true;
     const lower = mime.toLowerCase();
-    if (config.codecPolicy === 'auto') return !(autoBlockAv1 && /av0?1/.test(lower));
-    if (config.codecPolicy === 'blockAV1') return !/av0?1/.test(lower);
+    if (config.codecPolicy === 'auto' || config.codecPolicy === 'blockAV1') return !/av0?1/.test(lower);
     if (config.codecPolicy === 'forceH264') return !/av0?1|vp0?[89]/.test(lower);
     return true;
   }

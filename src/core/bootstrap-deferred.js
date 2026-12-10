@@ -221,19 +221,21 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         if (watchTurboInstalled) return;
         if (doc?.querySelector?.('a[href*="/watch?v="], a[href*="/shorts/"]')) {
           ensureWatchTurbo();
+        } else if (doc?.readyState !== 'complete' && isFn(win?.addEventListener)) {
+          win.addEventListener('load', () => scheduleIdleTask(checkCardsForWatchTurbo, 350), { once: true, passive: true });
         }
       };
       const armCardAwareWatchTurbo = () => {
         if (isFn(natives.setTimeout)) {
-          natives.setTimeout(() => scheduleIdleTask(checkCardsForWatchTurbo, 1500), 350);
+          natives.setTimeout(() => scheduleIdleTask(checkCardsForWatchTurbo, 350), 100);
         } else {
-          scheduleIdleTask(checkCardsForWatchTurbo, 1500);
+          scheduleIdleTask(checkCardsForWatchTurbo, 350);
         }
       };
-      if (boot.wasCompleteAtBoot || doc?.readyState === 'complete') {
+      if (domReadyFlushed() || boot.wasCompleteAtBoot || doc?.readyState === 'interactive' || doc?.readyState === 'complete') {
         armCardAwareWatchTurbo();
-      } else if (isFn(win?.addEventListener)) {
-        win.addEventListener('load', armCardAwareWatchTurbo, { once: true, passive: true });
+      } else {
+        onDomReady(armCardAwareWatchTurbo);
       }
     }
 

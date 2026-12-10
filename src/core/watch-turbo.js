@@ -423,6 +423,11 @@ export function installWatchTurbo(ctx) {
 
   const scannerApi = createStreamScanner(ctx, rt);
   rt.warmKnownGv = scannerApi.warmKnownGv;
+  if (wtIsWatchOrLivePath(win) || (win.location?.pathname || '').startsWith('/shorts/')) {
+    if (!scannerApi.warmInitialPlayer()) {
+      runWhenDomReady(ctx, () => scannerApi.warmInitialPlayer());
+    }
+  }
   const hist = createHistoryCache(ctx, rt);
   const pf = createWatchTurboPrefetcher(ctx, rt, scannerApi);
   shorts = createShortsTurbo(ctx, rt, scannerApi, boost);
@@ -433,6 +438,11 @@ export function installWatchTurbo(ctx) {
   predNext = createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf);
   predBrowse = createPredictiveBrowsePrefetcher(ctx, rt, pf);
   optUi = createOptimisticWatchUi(ctx);
+  if ((win.location?.pathname || '') === '/') {
+    runWhenDomReady(ctx, () => {
+      scheduleIdle(natives, () => predBrowse.snapshotInitialHome(), 1200, 0, win);
+    });
+  }
   rt.hasSpecNext = predNext.hasSpecNext;
   rt.claimSpecNext = predNext.claimSpecNext;
   rt.onPredictivePointerDown = (anchor, target) => {
@@ -487,6 +497,11 @@ export function installWatchTurbo(ctx) {
   const handleFetch = createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, shorts);
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
+    const destUrl = ev?.detail?.url || '';
+    const navUrl = typeof destUrl === 'string' ? destUrl : '';
+    if ((win.location?.pathname || '') === '/' && navUrl && navUrl !== '/') {
+      predBrowse.snapshotInitialHome();
+    }
     autoplay.reset();
     pendingCommentsToken = null;
     commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
@@ -497,8 +512,6 @@ export function installWatchTurbo(ctx) {
     rt.navPending = true;
     const prevNavW = rt.navW;
     const prevNavB = rt.navB;
-    const destUrl = ev?.detail?.url || '';
-    const navUrl = typeof destUrl === 'string' ? destUrl : '';
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
     if (!rt.navW && !rt.navS && !rt.navB) {
       if (prevNavW && Date.now() - prevNavW.ts < 500) {
@@ -582,13 +595,13 @@ export function installWatchTurbo(ctx) {
   }, { passive: true });
 
   onSharedEvent(win, 'yt-page-data-updated', () => {
-    optUi.clear();
+    optUi.onNavReady();
     predNext.onPageDataUpdated();
     predBrowse.onPageDataUpdated();
   }, { passive: true });
 
   onSharedEvent(win, 'yt-navigate-finish', () => {
-    optUi.clear();
+    optUi.onNavReady();
     rt.navPending = false;
     rt.pendNav = null;
     rt.navW = null;

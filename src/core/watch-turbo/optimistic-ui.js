@@ -1,13 +1,14 @@
 import { clearTimer, isFn, isStr } from '../dom-helpers.js';
 import { WT_VIDEO_CARD_SELECTOR } from './constants.js';
 const OPT_UI_TITLE_SELECTORS =
-  'a#video-title, a#video-title-link, span#video-title, h3 a[href*="/watch?v="], h3, a[title]';
+  '.yt-lockup-metadata-view-model__title, a.ytLockupMetadataViewModelTitle, a#video-title, a#video-title-link, span#video-title, h3 a[href*="/watch?v="], h3, a[title]';
 const OPT_UI_CHANNEL_SELECTORS =
   'yt-content-metadata-view-model span, ytd-channel-name #text, ytd-channel-name a, #channel-name yt-formatted-string, #byline-container #text';
 const OPT_UI_DURATION_RE = /^\d{1,2}(?::\d{2}){1,2}$/;
 const OPT_UI_META_STATS_RE = /^\d[\d\s.,]*[KMBkmb]?\s*(views?|vues?|ago|il y a)/i;
 const OPT_UI_CAPTURE_TTL_MS = 3000;
 const OPT_UI_FAILSAFE_MS = 4500;
+const OPT_UI_POST_NAV_FAILSAFE_MS = 700;
 
 function optUiCleanText(raw) {
   if (!isStr(raw) || raw.length === 0) return '';
@@ -40,7 +41,10 @@ function optUiExtractCardMeta(anchor, videoId) {
       const candidates = root.querySelectorAll(OPT_UI_TITLE_SELECTORS);
       for (let i = 0; i < candidates.length; i++) {
         const el = candidates[i];
-        const t = optUiCleanText(el.getAttribute?.('title')) || optUiCleanText(el.textContent);
+        const t =
+          optUiCleanText(el.getAttribute?.('title')) ||
+          optUiCleanText(el.textContent) ||
+          optUiCleanText(el.getAttribute?.('aria-label'));
         if (t && t.length >= 2) {
           title = t;
           break;
@@ -49,7 +53,10 @@ function optUiExtractCardMeta(anchor, videoId) {
     }
   }
   if (!title) {
-    title = optUiCleanText(anchor.getAttribute?.('title')) || optUiCleanText(anchor.textContent);
+    title =
+      optUiCleanText(anchor.getAttribute?.('title')) ||
+      optUiCleanText(anchor.textContent) ||
+      optUiCleanText(anchor.getAttribute?.('aria-label'));
   }
   if (!title) return null;
 
@@ -75,10 +82,85 @@ export function createOptimisticWatchUi(ctx) {
   const schedTimeout = natives?.setTimeout || setTimeout;
 
   let captured = null;
+  let pendingActivationVid = null;
   let active = false;
+  let activeTitle = '';
+  let prevTitle = '';
   let failsafeTimer = null;
+  let postNavTimer = null;
+  let postNavRaf = null;
+  let titleObserver = null;
   let cachedH1 = null;
   let cachedChBox = null;
+
+  function disconnectTitleWatch() {
+    if (titleObserver) {
+      try { titleObserver.disconnect(); } catch {}
+      titleObserver = null;
+    }
+    postNavTimer = clearTimer(natives, postNavTimer);
+    if (postNavRaf !== null) {
+      try { (natives?.cancelAnimationFrame || win.cancelAnimationFrame)?.(postNavRaf); } catch {}
+      postNavRaf = null;
+    }
+  }
+
+  function getWatchH1() {
+    if (cachedH1 && cachedH1.isConnected !== false) return cachedH1;
+    cachedH1 = doc?.querySelector?.('ytd-watch-metadata #title h1') || null;
+    return cachedH1;
+  }
+
+  function isRealTitleStamped(h1) {
+    const fs = h1?.querySelector?.('yt-formatted-string');
+    if (!fs) return true; // No yt-formatted-string child (minimal DOM / mock): safe to clear immediately
+    const cur = optUiCleanText(fs.textContent);
+    if (!cur) return false;
+    return cur !== prevTitle || (activeTitle !== '' && cur === activeTitle);
+  }
+
+  function armPostNavTitleWatch(h1) {
+    if (titleObserver || postNavTimer !== null) return;
+    const checkAndClear = () => {
+      if (!active) {
+        disconnectTitleWatch();
+        return true;
+      }
+      if (isRealTitleStamped(h1)) {
+        clear();
+        return true;
+      }
+      return false;
+    };
+    if (checkAndClear()) return;
+
+    const MO = win.MutationObserver || globalThis.MutationObserver;
+    if (isFn(MO)) {
+      try {
+        titleObserver = new MO(() => {
+          checkAndClear();
+        });
+        titleObserver.observe(h1, { childList: true, subtree: true, characterData: true });
+      } catch {
+        titleObserver = null;
+      }
+    }
+    const raf = natives?.requestAnimationFrame || win.requestAnimationFrame;
+    if (isFn(raf)) {
+      const tick = () => {
+        postNavRaf = null;
+        if (!active || postNavTimer === null) return;
+        if (!checkAndClear()) {
+          postNavRaf = raf(tick);
+        }
+      };
+      postNavRaf = raf(tick);
+    }
+    postNavTimer = schedTimeout(() => {
+      postNavTimer = null;
+      clear();
+    }, OPT_UI_POST_NAV_FAILSAFE_MS);
+  }
 
   function removeOptNode(id) {
     const existing = doc?.getElementById?.(id);
@@ -90,6 +172,10 @@ export function createOptimisticWatchUi(ctx) {
   }
 
   function clear() {
+    pendingActivationVid = null;
+    activeTitle = '';
+    prevTitle = '';
+    disconnectTitleWatch();
     failsafeTimer = clearTimer(natives, failsafeTimer);
     if (!active) return;
     active = false;
@@ -119,18 +205,28 @@ export function createOptimisticWatchUi(ctx) {
       clear();
       return false;
     }
-    if (win.location?.pathname !== '/watch' || !doc || !isFn(doc.querySelector) || !isFn(doc.createElement)) {
+    if (!doc || !isFn(doc.querySelector) || !isFn(doc.createElement)) {
       return false;
     }
-    const h1 =
-      cachedH1 && cachedH1.isConnected !== false
-        ? cachedH1
-        : (cachedH1 = doc.querySelector('ytd-watch-metadata #title h1'));
+    const h1 = win.location?.pathname === '/watch' ? getWatchH1() : null;
     const html = doc.documentElement;
-    if (!h1 || !html || !isFn(html.setAttribute)) return false;
+    if (!h1 || !html || !isFn(html.setAttribute)) {
+      // Home/Search -> Watch: defer activation until /watch mounts ytd-watch-metadata #title h1
+      pendingActivationVid = destVideoId;
+      return false;
+    }
 
+    const fs = h1.querySelector?.('yt-formatted-string');
+    const curRealTitle = fs ? optUiCleanText(fs.textContent) : '';
     const meta = captured;
     captured = null;
+    pendingActivationVid = null;
+    if (curRealTitle && curRealTitle === meta.title) {
+      return false;
+    }
+    prevTitle = curRealTitle;
+    activeTitle = meta.title;
+    disconnectTitleWatch();
 
     const ensureOptSpan = (parent, id, text) => {
       let span = doc.getElementById?.(id);
@@ -173,9 +269,30 @@ export function createOptimisticWatchUi(ctx) {
     return true;
   }
 
+  function onNavReady() {
+    if (!active) {
+      if (pendingActivationVid && win.location?.pathname === '/watch') {
+        const activated = activate(pendingActivationVid);
+        if (activated) {
+          const h1 = getWatchH1();
+          if (!h1 || isRealTitleStamped(h1)) clear();
+          else armPostNavTitleWatch(h1);
+        }
+      }
+      return;
+    }
+    const h1 = getWatchH1();
+    if (!h1 || isRealTitleStamped(h1)) {
+      clear();
+      return;
+    }
+    armPostNavTitleWatch(h1);
+  }
+
   return {
     captureFromCard,
     activate,
+    onNavReady,
     clear,
     isActive: () => active,
   };

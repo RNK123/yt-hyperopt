@@ -3,10 +3,12 @@ import { clearTimer, isFn, isStr, setBounded } from '../dom-helpers.js';
 import {
   BROWSE_STATIC_MAP,
   LOCAL_ONLY_BROWSE_IDS,
+  WT_EXPLICIT_HOME_TTL_MS,
   getBrowseCacheKey,
   parseOriginUrl,
   wtFindSameOriginPathStart,
   wtIsWatchOrLivePath,
+  wtPreparseJson,
 } from './constants.js';
 import {
   extractBrowseTarget,
@@ -26,12 +28,26 @@ import {
   wtTrimPayloadAndCount,
 } from './body-utils.js';
 
-const PRED_BROWSE_HOVER_DWELL_MS = 45;
+const PRED_BROWSE_HOVER_DWELL_MS = 15;
 const PRED_BROWSE_SCROLL_COOLDOWN_MS = 250;
-const PRED_BROWSE_HOME_SETTLE_MS = 2500;
+const PRED_BROWSE_HOME_SETTLE_MS = 650;
 const PRED_BROWSE_HOME_RETRY_MS = 1500;
 const PRED_BROWSE_HOME_COOLDOWN_MS = 240_000;
 const PRED_BROWSE_HOME_TTL_MS = 180_000;
+
+function hasValidHomeFeedItems(data) {
+  const tabs = data?.contents?.twoColumnBrowseResultsRenderer?.tabs;
+  if (!Array.isArray(tabs)) return false;
+  for (let i = 0; i < tabs.length; i++) {
+    const gridContents = tabs[i]?.tabRenderer?.content?.richGridRenderer?.contents;
+    if (!Array.isArray(gridContents) || gridContents.length === 0) continue;
+    for (let j = 0; j < gridContents.length; j++) {
+      const item = gridContents[j];
+      if (item && (item.richItemRenderer || item.richSectionRenderer)) return true;
+    }
+  }
+  return false;
+}
 
 export function hasFreshHomeRec(rt, authKey) {
   return Boolean(
@@ -157,7 +173,8 @@ export function createBrowsePrefetcher(ctx, rt) {
           if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
             return null;
           }
-          rec = wtMakeBytesRecord(res, new Uint8Array(buf), ttlMs);
+          const bytes = new Uint8Array(buf);
+          rec = wtMakeBytesRecord(res, bytes, ttlMs, !entry.claimed ? { parsedObj: wtPreparseJson(ctx, rt, bytes) } : null);
         } else {
           const rawText = await res.text();
           if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
@@ -166,7 +183,7 @@ export function createBrowsePrefetcher(ctx, rt) {
           const bodyText = ctx.hasJsonParseHook
             ? rawText
             : wtTrimPayloadAndCount(trimBrowseOrSearchPayload, rawText, config, stats).text;
-          rec = makeTextRecord(res, bodyText, ttlMs);
+          rec = makeTextRecord(res, bodyText, ttlMs, !entry.claimed ? { parsedObj: wtPreparseJson(ctx, rt, bodyText) } : null);
         }
         if (!entry.claimed) {
           setBounded(cacheMap, key, rec, maxEntries);
@@ -399,8 +416,38 @@ export function createPredictiveBrowsePrefetcher(ctx, rt, pf) {
     },
   });
 
+  function snapshotInitialHome() {
+    if (!config.enabled || !config.warpBrowsePrefetch) return false;
+    const p = win.location?.pathname || '';
+    if (p !== '/' && p !== '') return false;
+    const authKey = rt.authKey();
+    if (hasFreshHomeRec(rt, authKey)) return false;
+    const initData = win.ytInitialData;
+    if (!initData || typeof initData !== 'object' || !hasValidHomeFeedItems(initData)) return false;
+    let bodyText = null;
+    try {
+      bodyText = JSON.stringify(initData);
+    } catch {
+      return false;
+    }
+    if (!bodyText || bodyText.length < 32) return false;
+    const parsedObj = wtPreparseJson(ctx, rt, bodyText);
+    rt.homeRec = {
+      bodyText,
+      parsedObj,
+      status: 200,
+      statusText: 'OK',
+      contentType: 'application/json; charset=UTF-8',
+      expiresAt: Date.now() + WT_EXPLICIT_HOME_TTL_MS,
+      fromInitialData: true,
+    };
+    rt.homeWarmedAuth = authKey;
+    return true;
+  }
+
   return {
     hasFreshExplicitCache,
+    snapshotInitialHome,
     onPointerDown(browseKey = null) {
       hover.clear();
       cancelHomeWarmTimer();

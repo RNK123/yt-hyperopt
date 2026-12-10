@@ -1,5 +1,5 @@
-import { isFn, isObj, isStr, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
-import { getBrowseCacheKey, wt2ReadJsonStr, wtIsHomeOrSubsPath } from './constants.js';
+import { isFn, isObj, isStr } from '../dom-helpers.js';
+import { getBrowseCacheKey, wt2ReadJsonStr, wtIsHomeOrSubsPath, wtMakeFastCachedResponse } from './constants.js';
 import {
   canInspectOpaqueBody,
   getFreshCache,
@@ -14,7 +14,7 @@ import { hasFreshHomeRec } from './predictive-browse.js';
 
 export function createBrowseSearchHandlers(ctx, rt, hist) {
   const { win, config, stats } = ctx;
-  const toBrowseResp = (rec) => (rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec));
+  const toBrowseResp = (rec) => wtMakeFastCachedResponse(win, rec);
 
   function extractBrowseIdFromBody(parsed) {
     if (!isObj(parsed)) return null;
@@ -218,7 +218,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     const authKey = rt.authKey();
     const sKey = `${q}::${authKey}`;
     const histKey = `search:${sKey}`;
-    const toSearchResp = (rec) => (rec.bytes ? makeBytesResponse(win, rec) : makeJsonResponse(win, rec));
+    const toSearchResp = (rec) => wtMakeFastCachedResponse(win, rec);
 
     const cached = getFreshCache(rt.srC, sKey);
     if (cached) {

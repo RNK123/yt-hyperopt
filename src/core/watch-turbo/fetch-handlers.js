@@ -1,6 +1,6 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { callFetch, extractCurrentVideoId, getApiEndpoint, isFn, isObj, isStr, makeAbortError, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
-import { wt2ReadJsonStr } from './constants.js';
+import { wt2ReadJsonStr, wtMakeFastCachedResponse } from './constants.js';
 import {
   canInspectOpaqueBody,
   cancelStreamState,
@@ -348,24 +348,26 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     rt.nextC.delete(key);
     stats.watchNextHits += 1;
     boost.boost(2500);
-    return makeJsonResponse(win, rec);
+    return wtMakeFastCachedResponse(win, rec);
   }
 
-  function serveSplitNextPayload(nPayload, statusText = 'OK', contentType = 'application/json; charset=UTF-8') {
+  function serveSplitNextPayload(nPayload, statusText = 'OK', contentType = 'application/json; charset=UTF-8', parsedObj = null) {
     stats.watchNextHits += 1;
     boost.boost(2500);
     if (nPayload instanceof Uint8Array) {
-      return makeBytesResponse(win, { bytes: nPayload, statusText, contentType });
+      return wtMakeFastCachedResponse(win, { bytes: nPayload, parsedObj, statusText, contentType });
     }
     if (nPayload?.bodyBytes) {
-      return makeBytesResponse(win, {
+      return wtMakeFastCachedResponse(win, {
         bytes: nPayload.bodyBytes,
+        parsedObj: parsedObj || nPayload.parsedObj || null,
         statusText: nPayload.statusText || statusText,
         contentType: nPayload.contentType || contentType,
       });
     }
-    return makeJsonResponse(win, {
+    return wtMakeFastCachedResponse(win, {
       bodyText: isStr(nPayload) ? nPayload : nPayload?.bodyText || '',
+      parsedObj: parsedObj || nPayload?.parsedObj || null,
       statusText: nPayload?.statusText || statusText,
       contentType: nPayload?.contentType || contentType,
     });
@@ -393,7 +395,8 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         serveSplitNextPayload(
           rec.splitChunks.nBytes,
           rec.statusText || 'OK',
-          rec.contentType || 'application/json; charset=UTF-8'
+          rec.contentType || 'application/json; charset=UTF-8',
+          rec.splitChunks.nParsedObj || null
         )
       );
     }
@@ -429,7 +432,8 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
           serveSplitNextPayload(
             st.rec.splitChunks.nBytes,
             st.rec.statusText || 'OK',
-            st.rec.contentType || 'application/json; charset=UTF-8'
+            st.rec.contentType || 'application/json; charset=UTF-8',
+            st.rec.splitChunks.nParsedObj || null
           )
         );
       }
@@ -512,15 +516,10 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
           boost.boost(2500);
           return specNextPromise.then((rec) => {
             if (reqSignal?.aborted || !rec) return baseFetch.apply(thisArg, args);
-            if (rec.bodyBytes) {
-              return makeBytesResponse(win, {
-                bytes: rec.bodyBytes,
-                statusText: rec.statusText || 'OK',
-                contentType: rec.contentType || 'application/json; charset=UTF-8',
-              });
-            }
-            return makeJsonResponse(win, {
-              bodyText: rec.bodyText || '',
+            return wtMakeFastCachedResponse(win, {
+              bytes: rec.bodyBytes || undefined,
+              bodyText: rec.bodyBytes ? undefined : rec.bodyText || '',
+              parsedObj: rec.parsedObj || null,
               statusText: rec.statusText || 'OK',
               contentType: rec.contentType || 'application/json; charset=UTF-8',
             });

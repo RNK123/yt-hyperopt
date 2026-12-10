@@ -1,6 +1,6 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
-import { MAX_GET_WATCH_CACHE_BYTES } from './constants.js';
+import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError } from '../dom-helpers.js';
+import { MAX_GET_WATCH_CACHE_BYTES, wtMakeFastCachedResponse, wtPreparseJson } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import {
   concatUint8Chunks,
@@ -15,7 +15,7 @@ import {
   wtSafeAbort,
   wtTrimPayloadAndCount,
 } from './body-utils.js';
-import { extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
+import { extractGooglevideoOriginsFromBytes, extractOriginsFromPlayerObj } from './stream-scanner.js';
 
 const SPLIT_PLAYER_PREFIX = '[{"responseContext":{},"playerResponse":';
 const SPLIT_PLAYER_SUFFIX =
@@ -309,7 +309,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
   const nextUrl = rt.apiUrl('next', rt.cap.apiUrl);
   let nextBodyStr = null;
   const getNextBodyStr = () => nextBodyStr || (nextBodyStr = JSON.stringify({ context, ...watchNextRequest }));
-  const nextPriority = 'auto';
+  const nextPriority = opts.nextPriority || 'auto';
   const signal = abortController?.signal || null;
   const { playerOpts, shieldPatched } = splitWatchPreparePlayer(
     ctx,
@@ -421,6 +421,15 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
         const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
         if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
+          const pParsedObj = wtPreparseJson(ctx, rt, pText instanceof Uint8Array ? pText : isStr(pText) ? pText : pText?.bodyText || pBytes);
+          const nParsedObj = nRes.parsedObj || wtPreparseJson(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes);
+          if (pParsedObj && splitState.gvOrigins.length === 0) {
+            const objOrigins = extractOriginsFromPlayerObj(pParsedObj, 2);
+            if (objOrigins.length > 0) {
+              splitState.gvOrigins = objOrigins;
+              com.emitGv(objOrigins);
+            }
+          }
           const rec = makeGetWatchRecord(
             null,
             'OK',
@@ -431,7 +440,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
           rec.byteLength = totalLen;
           rec.claimedPlayer = false;
           rec.claimedNext = false;
-          rec.splitChunks = { pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix };
+          rec.splitChunks = { pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix, pParsedObj, nParsedObj };
           let materialized = null;
           const materialize = () => {
             if (!materialized) {
@@ -486,7 +495,9 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         rec.byteLength = totalLen;
         rec.claimedPlayer = Boolean(entry.claimedPlayer);
         rec.claimedNext = Boolean(entry.claimedNext);
-        rec.splitChunks = { pPrefix: null, pBytes, pSuffix: null, nPrefix: null, nBytes, nSuffix: null };
+        const pParsedObj = pBytes ? wtPreparseJson(ctx, rt, pText instanceof Uint8Array ? pText : isStr(pText) ? pText : pText?.bodyText || pBytes) : null;
+        const nParsedObj = nBytes ? (nRes.parsedObj || wtPreparseJson(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes)) : null;
+        rec.splitChunks = { pPrefix: null, pBytes, pSuffix: null, nPrefix: null, nBytes, nSuffix: null, pParsedObj, nParsedObj };
         splitState.playerRes = null;
         splitState.rec = rec;
         splitState.done = true;
@@ -573,7 +584,7 @@ export function claimSplitWatchPlayer(
   if (!config.warpWatchPrefetch || !target || !target.videoId || reqSignal?.aborted || com.isLcFor?.(target.videoId)) {
     return null;
   }
-  const servePayload = (payload, gvOrigins, shieldPatched, statusText = 'OK', contentType = 'application/json; charset=UTF-8') => {
+  const servePayload = (payload, gvOrigins, shieldPatched, statusText = 'OK', contentType = 'application/json; charset=UTF-8', parsedObj = null) => {
     if (Array.isArray(gvOrigins) && gvOrigins.length > 0) {
       com.emitGv(gvOrigins);
     }
@@ -582,14 +593,16 @@ export function claimSplitWatchPlayer(
     }
     stats.getWatchHits += 1;
     boost?.boost?.(2500);
-    const res =
+    const rec =
       payload instanceof Uint8Array
-        ? makeBytesResponse(win, { bytes: payload, statusText, contentType })
-        : makeJsonResponse(win, {
+        ? { bytes: payload, parsedObj, statusText, contentType }
+        : {
             bodyText: isStr(payload) ? payload : payload?.bodyText || '',
+            parsedObj: parsedObj || payload?.parsedObj || null,
             statusText,
             contentType,
-          });
+          };
+    const res = wtMakeFastCachedResponse(win, rec);
     com.tapClone?.(res);
     return res;
   };
@@ -617,7 +630,8 @@ export function claimSplitWatchPlayer(
         rec.googlevideoOrigins,
         rec.shieldPatched,
         rec.statusText || 'OK',
-        rec.contentType || 'application/json; charset=UTF-8'
+        rec.contentType || 'application/json; charset=UTF-8',
+        rec.splitChunks.pParsedObj || null
       )
     );
   }
@@ -657,7 +671,8 @@ export function claimSplitWatchPlayer(
           st.rec.googlevideoOrigins,
           st.rec.shieldPatched,
           st.rec.statusText || 'OK',
-          st.rec.contentType || 'application/json; charset=UTF-8'
+          st.rec.contentType || 'application/json; charset=UTF-8',
+          st.rec.splitChunks.pParsedObj || null
         )
       );
     }

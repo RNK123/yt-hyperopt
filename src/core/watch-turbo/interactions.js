@@ -158,7 +158,9 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       const directAnchor = wtClosestAnchor(ev.target, true);
       const anchor = directAnchor || (isPrimaryUnmodifiedClick(ev) ? closestCardAnchor(ev.target, true) : null);
       if (!anchor) {
+        const curPath = win.location?.pathname || '';
         if (
+          (curPath === '/watch' || curPath.startsWith('/live/') || curPath.startsWith('/shorts/')) &&
           ev.target?.closest?.(
             '.ytp-progress-bar-container, .ytp-progress-bar, .ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape'
           )
@@ -430,10 +432,9 @@ function isAutoplayEnabled(win, doc) {
   return Boolean(toggle && toggle.getAttribute?.('aria-checked') === 'true');
 }
 
-function findNextWatchTarget(win, doc) {
+function findNextWatchTarget(win, doc, curVid = extractCurrentVideoId(win?.location?.href)) {
   if (!isFn(doc?.querySelector)) return null;
   const origin = win?.location?.origin || 'https://www.youtube.com';
-  const curVid = extractCurrentVideoId(win?.location?.href);
   const tryAnchor = (a) => {
     const target = a && extractWatchTargetFromAnchor(a, origin);
     return target?.videoId && target.videoId !== curVid ? target : null;
@@ -461,7 +462,7 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
       return false;
     }
     const curVid = extractCurrentVideoId(win.location?.href);
-    const target = findNextWatchTarget(win, doc);
+    const target = findNextWatchTarget(win, doc, curVid);
     if (!target || !target.videoId) return false;
     const pairKey = `${curVid || ''}>${target.videoId}:${target.playlistId || ''}:${target.playlistIndex ?? ''}`;
     if (!urgent && pairKey === lastPrefetchedPair) return false;

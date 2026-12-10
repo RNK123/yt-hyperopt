@@ -1,4 +1,4 @@
-import { isStr } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, isFn, isObj, isStr, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
 
 export const GOOGLEVIDEO_SUFFIX = '.googlevideo.com';
 export const GOOGLEVIDEO_SUFFIX_LEN = GOOGLEVIDEO_SUFFIX.length;
@@ -143,4 +143,91 @@ export function wt2FastPlainWatchTarget(href, origin) {
     playlistIndex: null,
     startTimeSecs: null,
   };
+}
+
+// Pre-parse single-use cached JSON payload during background prefetch (off the SPA critical path).
+// Uses win.JSON.parse when player-shield's JSON.parse hook is installed so ad-shield + feed/watch-next
+// trimming run exactly once (guarded by WeakSets); otherwise falls back to NATIVE_JSON_PARSE + trim hooks.
+export function wtPreparseJson(ctx, rt, raw) {
+  if (!raw) return null;
+  let text = null;
+  if (isStr(raw)) {
+    text = raw;
+  } else if (raw instanceof Uint8Array) {
+    const dec = rt?.dec?.();
+    if (!dec) return null;
+    try {
+      text = dec.decode(raw);
+    } catch {
+      return null;
+    }
+  } else {
+    return null;
+  }
+  if (!text || text.length < 2) return null;
+  try {
+    const parseFn =
+      ctx?.hasJsonParseHook && isFn(ctx.win?.JSON?.parse)
+        ? ctx.win.JSON.parse
+        : NATIVE_JSON_PARSE;
+    const obj = parseFn(text);
+    if (!isObj(obj)) return null;
+    if (!ctx?.hasJsonParseHook && ctx?.config?.enabled && ctx?.config?.trimWatchPayload) {
+      const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
+      if (
+        isFn(ctx.onFeedParsed) &&
+        !trimmedFeeds.has(obj) &&
+        (obj.contents?.twoColumnBrowseResultsRenderer !== undefined ||
+          obj.contents?.singleColumnBrowseResultsRenderer !== undefined ||
+          obj.contents?.twoColumnSearchResultsRenderer !== undefined ||
+          obj.onResponseReceivedActions !== undefined ||
+          obj.overlay?.reelPlayerOverlayRenderer !== undefined)
+      ) {
+        trimmedFeeds.add(obj);
+        ctx.onFeedParsed(obj);
+      }
+      if (
+        isFn(ctx.onWatchNextParsed) &&
+        (obj.contents?.twoColumnWatchNextResults !== undefined ||
+          obj.contents?.singleColumnWatchNextResults !== undefined)
+      ) {
+        ctx.onWatchNextParsed(obj);
+      }
+    }
+    return obj;
+  } catch {
+    return null;
+  }
+}
+
+// Build a synthetic Response for single-use cached entries with a one-shot zero-parse .json() fast path,
+// keeping native bytes/bodyText intact if YouTube calls .text(), .arrayBuffer(), or .clone() instead.
+export function wtMakeFastCachedResponse(win, rec) {
+  const res = rec.bytes
+    ? makeBytesResponse(win, rec)
+    : makeJsonResponse(
+        win,
+        rec.bodyText != null ? rec : { ...rec, bodyText: JSON.stringify(rec.parsedObj || {}) }
+      );
+  if (rec.parsedObj && isObj(rec.parsedObj) && res && typeof res === 'object') {
+    let parsed = rec.parsedObj;
+    rec.parsedObj = null;
+    const origJson = isFn(res.json) ? res.json : null;
+    try {
+      Object.defineProperty(res, 'json', {
+        configurable: true,
+        writable: true,
+        value: function hyperCachedJson() {
+          if (parsed !== null) {
+            const obj = parsed;
+            parsed = null;
+            return Promise.resolve(obj);
+          }
+          if (origJson) return origJson.call(this);
+          return Promise.reject(new TypeError('Body has already been consumed'));
+        },
+      });
+    } catch {}
+  }
+  return res;
 }
