@@ -305,9 +305,22 @@ export function installPageLoadAccelerator(ctx) {
 
   const injectPreconnect = (origin, anonymous = true) => attachPreconnect(origin, anonymous, true);
 
-  for (let i = 0; i < CDN_ORIGINS.length; i++) {
-    const c = CDN_ORIGINS[i];
-    attachPreconnect(c.origin, c.anonymous, false, c.key);
+  const isColdWatchBoot =
+    win.location?.pathname === '/watch' && (!doc?.readyState || doc.readyState === 'loading');
+  if (isColdWatchBoot) {
+    const primaryCdn = CDN_ORIGINS[0];
+    attachPreconnect(primaryCdn.origin, primaryCdn.anonymous, false, primaryCdn.key);
+    runWhenDomReady(ctx, () => {
+      for (let i = 1; i < CDN_ORIGINS.length; i++) {
+        const c = CDN_ORIGINS[i];
+        attachPreconnect(c.origin, c.anonymous, false, c.key);
+      }
+    });
+  } else {
+    for (let i = 0; i < CDN_ORIGINS.length; i++) {
+      const c = CDN_ORIGINS[i];
+      attachPreconnect(c.origin, c.anonymous, false, c.key);
+    }
   }
 
   let menuHeightsInst = null;

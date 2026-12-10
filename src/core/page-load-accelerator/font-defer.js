@@ -2,13 +2,22 @@ import { clearTimer, getSafeStorage, isStr, readJsonStorage, writeJsonStorage } 
 import { createHeadNodeObserver } from './cold-preload.js';
 
 const FONTS_WARM_KEY = 'ytho:fonts_warm';
+const FONTS_WARM_LS_KEY = 'ytho:fonts_warm_v2';
+const FONTS_WARM_TTL_MS = 24 * 60 * 60 * 1000;
 
 export function createGoogleFontDeferrer(ctx) {
   const { win, doc, config, natives } = ctx;
   const pendingFontRestores = new Set();
 
   let warmFonts = null;
+  let cachedLs;
   let cachedSs;
+  function getLocalStorage() {
+    if (cachedLs === undefined) {
+      cachedLs = getSafeStorage(win, 'localStorage');
+    }
+    return cachedLs;
+  }
   function getSessionStorage() {
     if (cachedSs === undefined) {
       cachedSs = getSafeStorage(win, 'sessionStorage');
@@ -18,9 +27,23 @@ export function createGoogleFontDeferrer(ctx) {
 
   function getWarmFonts() {
     if (!warmFonts) {
+      const merged = new Set();
+      const ls = getLocalStorage();
+      const lsData = ls ? readJsonStorage(ls, FONTS_WARM_LS_KEY) : null;
+      if (lsData && typeof lsData === 'object' && Array.isArray(lsData.urls)) {
+        const ts = Number(lsData.ts) || 0;
+        if (ts > 0 && Date.now() - ts < FONTS_WARM_TTL_MS) {
+          const urls = lsData.urls.filter(isStr).slice(-8);
+          for (let i = 0; i < urls.length; i++) merged.add(urls[i]);
+        }
+      }
       const ss = getSessionStorage();
       const arr = ss ? readJsonStorage(ss, FONTS_WARM_KEY) : null;
-      warmFonts = Array.isArray(arr) ? new Set(arr.filter(isStr).slice(-8)) : new Set();
+      if (Array.isArray(arr)) {
+        const urls = arr.filter(isStr).slice(-8);
+        for (let i = 0; i < urls.length; i++) merged.add(urls[i]);
+      }
+      warmFonts = merged;
     }
     return warmFonts;
   }
@@ -29,8 +52,11 @@ export function createGoogleFontDeferrer(ctx) {
     if (!normUrl) return;
     const set = getWarmFonts();
     set.add(normUrl);
+    const list = [...set].slice(-8);
+    const ls = getLocalStorage();
+    if (ls) writeJsonStorage(ls, FONTS_WARM_LS_KEY, { ts: Date.now(), urls: list });
     const ss = getSessionStorage();
-    if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, [...set].slice(-8));
+    if (ss) writeJsonStorage(ss, FONTS_WARM_KEY, list);
   }
 
   function restoreAllPendingFonts() {

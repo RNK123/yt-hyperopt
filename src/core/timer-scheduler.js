@@ -7,6 +7,18 @@ export function installTimerScheduler(ctx) {
   const nativeSetInterval = natives.setInterval;
   const nativeClearInterval = natives.clearInterval;
 
+  const COLD_BOOT_GRACE_MS = 5000;
+  const bootMonoMs = monoNow(win);
+  const isColdBoot = doc.readyState === 'loading' || doc.readyState === 'interactive';
+  let hasBeenVisible = !Boolean(doc.hidden) || !isColdBoot;
+  let coldGraceTimer = null;
+
+  function isBackgroundThrottleActive() {
+    if (!config.enabled || !config.timerScheduler || !doc.hidden) return false;
+    if (hasBeenVisible) return true;
+    return monoNow(win) - bootMonoMs >= COLD_BOOT_GRACE_MS;
+  }
+
   const SYNTH_BASE = 1_000_000_000;
   let nextSynthId = SYNTH_BASE;
   const EMPTY_ARGS = [];
@@ -79,11 +91,8 @@ export function installTimerScheduler(ctx) {
   };
 
   function effectiveIntervalDelay(entry) {
-    const hidden = Boolean(doc.hidden);
     const shouldThrottle =
-      config.enabled &&
-      config.timerScheduler &&
-      hidden &&
+      isBackgroundThrottleActive() &&
       entry.requestedDelay < config.backgroundIntervalFloorMs;
 
     if (shouldThrottle && !entry.throttled) {
@@ -136,7 +145,7 @@ export function installTimerScheduler(ctx) {
   function runMasterTick() {
     if (bucketedCount === 0) return;
     const now = monoNow(win);
-    const canThrottle = config.enabled && config.timerScheduler && Boolean(doc.hidden);
+    const canThrottle = isBackgroundThrottleActive();
     const floor = config.backgroundIntervalFloorMs;
     const dueCutoff = now + 4;
     for (const entry of intervals.values()) {
@@ -156,9 +165,7 @@ export function installTimerScheduler(ctx) {
 
   function isBucketEligible(entry) {
     return (
-      config.enabled &&
-      config.timerScheduler &&
-      Boolean(doc.hidden) &&
+      isBackgroundThrottleActive() &&
       entry.requestedDelay <= 5000
     );
   }
@@ -269,7 +276,23 @@ export function installTimerScheduler(ctx) {
     syncMasterTicker(minDelay);
   }
 
-  onSharedEvent(doc, 'visibilitychange', rebalanceIntervals, { passive: true });
+  onSharedEvent(doc, 'visibilitychange', () => {
+    if (!doc.hidden) {
+      hasBeenVisible = true;
+      if (coldGraceTimer !== null) {
+        nativeClearTimeout.call(win, coldGraceTimer);
+        coldGraceTimer = null;
+      }
+    }
+    rebalanceIntervals();
+  }, { passive: true });
+
+  if (!hasBeenVisible && isFn(natives.setTimeout)) {
+    coldGraceTimer = natives.setTimeout.call(win, () => {
+      coldGraceTimer = null;
+      if (doc.hidden && intervals.size > 0) rebalanceIntervals();
+    }, COLD_BOOT_GRACE_MS);
+  }
 
   return {
     updateConfig: rebalanceIntervals,

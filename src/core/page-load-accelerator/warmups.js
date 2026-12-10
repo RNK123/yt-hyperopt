@@ -241,7 +241,6 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
     if (!isMediaPath(p)) {
       preloadThumbs?.(val);
     } else if (p === '/watch' || p.startsWith('/live/')) {
-      preloadWatch?.(val, false);
       ctx.onWatchCommentsHint?.(val);
     }
   }

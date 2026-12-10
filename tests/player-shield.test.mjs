@@ -593,8 +593,11 @@ test('installPlayerShield skips cold-load reload on LOGIN_REQUIRED even with SAB
 
   const video = { tagName: 'VIDEO', seeking: false, closest: () => null };
   env2.emitDoc('waiting', { target: video });
-  const stallTimer = env2.timers.find((t) => !t.cleared && t.ms === 2000);
-  assert.ok(stallTimer, 'Expected 2000ms unpatched startup stall watchdog');
+  assert.equal(env2.timers.filter((t) => !t.cleared).length, 0, 'Must not arm cold stall timer while readyState is loading');
+  env2.doc.readyState = 'complete';
+  env2.emitWin('load');
+  const stallTimer = env2.timers.find((t) => !t.cleared && t.ms === 5000);
+  assert.ok(stallTimer, 'Expected 5000ms unpatched startup stall watchdog after load');
   stallTimer.fn();
   assert.equal(reloads2.length, 1);
   assert.deepEqual(reloads2[0], { id: 'vidA123', t: 42 });
@@ -885,11 +888,11 @@ test('installPlayerShield speculative prefetch does not pollute patchedOnce and 
   const pre = shield.patchPayload(makeBasePlayerPayload({ videoId: 'vidSpec1' }), { speculative: true });
   assert.equal(pre.params, 'eAFgAQ');
 
-  // Unpatched session (because only speculative hover occurred) still arms 2000ms startup waiting timer
+  // Unpatched session (because only speculative hover occurred) still arms 5000ms startup waiting timer
   const video = { tagName: 'VIDEO', seeking: false, closest: () => null };
   env.emitDoc('waiting', { target: video });
   assert.equal(env.timers.length, 1);
-  assert.equal(env.timers[0].ms, 2000);
+  assert.equal(env.timers[0].ms, 5000);
   env.emitDoc('playing', { target: video });
 
   // Now perform a real (non-speculative) patch -> patchedOnce = true

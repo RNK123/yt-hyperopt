@@ -100,7 +100,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   }
 
   if (isFn(natives.requestIdleCallback)) {
-    scheduleDomSample(2000);
+    const scheduleInitialDomSample = () => scheduleDomSample(2000);
+    if (!doc || !doc.readyState || doc.readyState === 'complete' || !isFn(win.addEventListener)) {
+      scheduleInitialDomSample();
+    } else {
+      win.addEventListener('load', scheduleInitialDomSample, { once: true, passive: true });
+    }
   }
 
   function isThresholdReached() {

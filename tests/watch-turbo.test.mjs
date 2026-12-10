@@ -206,7 +206,10 @@ test('watch-turbo leaves setPriorityThreshold native, keeps DEFERRED_DETACH at p
     },
     addEventListener: () => {},
   };
-  const doc = { addEventListener: () => {} };
+  const doc = {
+    addEventListener: () => {},
+    querySelector: (sel) => (sel.includes('video') ? { readyState: 3, paused: false, isConnected: true } : null),
+  };
   const natives = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
   const stats = createStats();
 

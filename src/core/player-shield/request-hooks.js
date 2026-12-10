@@ -146,42 +146,56 @@ export function installShieldRequestHooks(ctx, env) {
     ctx.hasJsonParseHook = true;
     return function hyperShieldParse(text, reviver) {
       const res = nativeParse(text, reviver);
-      if (isObj(res) && (!isStr(text) || text.length >= 20) && config.enabled) {
-        if (Array.isArray(res)) {
-          const lim = Math.min(res.length, 8);
-          let hasPlayer = false;
-          let hasWatchNext = false;
-          for (let i = 0; i < lim; i++) {
-            const item = res[i];
-            if (isObj(item)) {
-              if (item.playerResponse !== undefined) hasPlayer = true;
-              if (item.watchNextResponse !== undefined) hasWatchNext = true;
-            }
+      if (res === null || typeof res !== 'object' || !config.enabled) return res;
+      if (typeof text === 'string' && text.length < 20) return res;
+      if (Array.isArray(res)) {
+        const len = res.length;
+        if (len === 0 || (!config.proactiveAdShield && !(config.trimWatchPayload && ctx.onWatchNextParsed))) {
+          return res;
+        }
+        const lim = len < 8 ? len : 8;
+        let hasPlayer = false;
+        let hasWatchNext = false;
+        for (let i = 0; i < lim; i++) {
+          const item = res[i];
+          if (item !== null && typeof item === 'object') {
+            if (item.playerResponse !== undefined) hasPlayer = true;
+            if (item.watchNextResponse !== undefined) hasWatchNext = true;
           }
-          if (hasPlayer && config.proactiveAdShield) handleParsedResponse(res);
-          if (hasWatchNext && config.trimWatchPayload && ctx.onWatchNextParsed) {
-            for (let i = 0; i < lim; i++) trimWnOnce(res[i]?.watchNextResponse);
+        }
+        if (hasPlayer && config.proactiveAdShield) handleParsedResponse(res);
+        if (hasWatchNext && config.trimWatchPayload && ctx.onWatchNextParsed) {
+          for (let i = 0; i < lim; i++) trimWnOnce(res[i]?.watchNextResponse);
+        }
+      } else {
+        if (config.proactiveAdShield && (res.playabilityStatus !== undefined || res.playerResponse !== undefined)) {
+          handleParsedResponse(res);
+        }
+        if (config.trimWatchPayload) {
+          const contents = res.contents;
+          if (
+            ctx.onWatchNextParsed &&
+            (res.watchNextResponse !== undefined ||
+              (contents !== undefined &&
+                contents !== null &&
+                typeof contents === 'object' &&
+                (contents.twoColumnWatchNextResults !== undefined || contents.singleColumnWatchNextResults !== undefined)))
+          ) {
+            if (!trimWnOnce(res)) trimWnOnce(res.watchNextResponse);
+          } else if (
+            ctx.onFeedParsed &&
+            (contents !== undefined || res.onResponseReceivedActions !== undefined || res.overlay !== undefined)
+          ) {
+            maybeTrimFeedInPlace(res, contents);
           }
-        } else {
-          if (config.proactiveAdShield && (res.playabilityStatus !== undefined || res.playerResponse !== undefined)) {
-            handleParsedResponse(res);
-          }
-          if (config.trimWatchPayload) {
-            const contents = res.contents;
-            if (
-              ctx.onWatchNextParsed &&
-              (res.watchNextResponse !== undefined ||
-                (isObj(contents) &&
-                  (contents.twoColumnWatchNextResults !== undefined || contents.singleColumnWatchNextResults !== undefined)))
-            ) {
-              if (!trimWnOnce(res)) trimWnOnce(res.watchNextResponse);
-            } else if (ctx.onFeedParsed) {
-              maybeTrimFeedInPlace(res, contents);
-            }
-          }
-          if (config.cleanMenus && ctx.onMenuParsed && (Array.isArray(res.actions) || Array.isArray(res.items))) {
-            ctx.onMenuParsed(res);
-          }
+        }
+        if (
+          config.cleanMenus &&
+          ctx.onMenuParsed &&
+          ((res.actions !== undefined && Array.isArray(res.actions)) ||
+            (res.items !== undefined && Array.isArray(res.items)))
+        ) {
+          ctx.onMenuParsed(res);
         }
       }
       return res;

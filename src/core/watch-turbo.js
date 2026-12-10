@@ -366,6 +366,7 @@ export function installWatchTurbo(ctx) {
 
   function clearWatchCaches() {
     rt.wGen += 1;
+    pendingCommentsToken = null;
     cancelUnclaimedGetWatchStreams();
     shorts?.abortInFlight?.();
     for (let i = 0; i < wt2WatchClearMaps.length; i++) wt2WatchClearMaps[i].clear();
@@ -437,7 +438,19 @@ export function installWatchTurbo(ctx) {
     predBrowse.onPointerDown(null);
     optUi.captureFromCard(anchor, target);
   };
+  let pendingCommentsToken = null;
+  let pendingCommentsGen = 0;
+
+  function flushPendingWatchComments() {
+    const tok = pendingCommentsToken;
+    const gen = pendingCommentsGen;
+    pendingCommentsToken = null;
+    if (!tok || gen !== rt.wGen) return false;
+    return pf.comments(tok);
+  }
+
   rt.onPredictiveVideoPlaying = () => {
+    flushPendingWatchComments();
     predNext.onVideoPlaying();
     predBrowse.onVideoPlaying();
   };
@@ -447,6 +460,7 @@ export function installWatchTurbo(ctx) {
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     autoplay.reset();
+    pendingCommentsToken = null;
     commentsCache.clear();
     commentsInFlight.clear();
     rt.lastNavStartAt = Date.now();
@@ -518,8 +532,24 @@ export function installWatchTurbo(ctx) {
   function prefetchWatchComments(wnData) {
     if (!config.enabled || !config.warpWatchPrefetch || !isObj(wnData)) return false;
     const tok = extractCommentsTokenFromWatchNext(wnData);
-    return tok ? pf.comments(tok) : false;
+    if (!tok) return false;
+    if (rt.lastNavStartAt === 0 && wtIsWatchOrLivePath(win) && boost.isVideoLoading()) {
+      pendingCommentsToken = tok;
+      pendingCommentsGen = rt.wGen;
+      return false;
+    }
+    return pf.comments(tok);
   }
+
+  onSharedEvent(doc, 'canplay', (ev) => {
+    if (!pendingCommentsToken) return;
+    const target = ev?.target;
+    if (!target || target.tagName !== 'VIDEO') return;
+    if (target.closest?.('#inline-preview-player')) return;
+    if (wtIsWatchOrLivePath(win)) {
+      flushPendingWatchComments();
+    }
+  }, { passive: true, capture: true });
 
   onSharedEvent(win, 'yt-page-data-fetched', (ev) => {
     const pd = ev?.detail?.pageData;

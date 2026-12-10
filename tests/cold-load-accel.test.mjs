@@ -171,7 +171,7 @@ test('font-defer: disconnects on DOMContentLoaded and defers dynamic Google Font
   assert.equal(disconnected, true);
 });
 
-test('ytcfg-patcher: disables UI deferral flags (defer_menus, defer_overlays, wil_icon_render_when_idle, stop_scheduler) and sets web_player_defer_modules', () => {
+test('ytcfg-patcher: preserves YouTube UI deferral defaults (defer_menus, defer_overlays, wil_icon_render_when_idle, stop_scheduler) and sets web_player_defer_modules', () => {
   const store = {
     EXPERIMENT_FLAGS: {},
     WEB_PLAYER_CONTEXT_CONFIGS: {
@@ -181,10 +181,10 @@ test('ytcfg-patcher: disables UI deferral flags (defer_menus, defer_overlays, wi
   };
   const win = { ytcfg: { data_: store, d: () => store, get: (k) => store[k], set() {} } };
   installYtcfgPatcher({ win, config: { ...DEFAULT_CONFIG }, stats: createStats() });
-  assert.equal(store.EXPERIMENT_FLAGS.defer_menus, false);
-  assert.equal(store.EXPERIMENT_FLAGS.defer_overlays, false);
-  assert.equal(store.EXPERIMENT_FLAGS.wil_icon_render_when_idle, false);
-  assert.equal(store.EXPERIMENT_FLAGS.web_watch_stop_scheduler_on_player_response, false);
+  assert.equal(store.EXPERIMENT_FLAGS.defer_menus, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.defer_overlays, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.wil_icon_render_when_idle, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.web_watch_stop_scheduler_on_player_response, undefined);
   assert.ok(store.WEB_PLAYER_CONTEXT_CONFIGS.A.serializedExperimentFlags.includes('web_player_defer_modules=true'));
   assert.equal(store.WEB_PLAYER_CONTEXT_CONFIGS.A.serializedExperimentFlags, store.WEB_PLAYER_CONTEXT_CONFIGS.B.serializedExperimentFlags);
 });

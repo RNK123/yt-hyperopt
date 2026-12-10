@@ -192,10 +192,16 @@ export function bootHyperOpt(win = globalThis) {
       if (!sbHandle) sbHandle = installSponsorBlock(ctx);
       return sbHandle;
     };
-    if (domReadyFlushed || extractCurrentVideoId(win.location?.href)) {
+    if (domReadyFlushed) {
       ensureSponsorBlock();
     } else {
-      onDomReady(ensureSponsorBlock);
+      onDomReady(() => {
+        if (isFn(natives.requestIdleCallback)) {
+          natives.requestIdleCallback(() => ensureSponsorBlock(), { timeout: 1500 });
+        } else {
+          ensureSponsorBlock();
+        }
+      });
     }
     fbHandle = installFlashbangDefender(ctx);
     onDomReady(() => {

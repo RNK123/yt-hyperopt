@@ -112,7 +112,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     runWatchTextPrefetch({
       apiUrl: rt.apiUrl('next', rt.cap.apiUrl),
       payload: { context, continuation: token },
-      priority: 'auto',
+      priority: 'low',
       cacheMap: rt.ctC,
       flightMap: rt.ctF,
       key: token,

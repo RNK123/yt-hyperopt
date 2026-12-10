@@ -9,7 +9,7 @@ export const SHIELD_UBO_UA_TAG_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/i;
 const SHIELD_UBO_UA_TAG_G_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/gi;
 export const SHIELD_MAX_TRACKED_VIDEOS = 32;
 export const SHIELD_RELOAD_COOLDOWN_MS = 250;
-export const SHIELD_STALL_UNPATCHED_MS = 2000;
+export const SHIELD_STALL_UNPATCHED_MS = 5000;
 export const SHIELD_STALL_PATCHED_MS = 1500;
 export const SHIELD_SEEK_STALL_MS = 2000;
 export const SHIELD_POST_PATCH_SEEK_STALL_MS = 4000;
@@ -106,11 +106,12 @@ export function psWrapJsonStringify(jsonObj, config, { onPoToken, patchedObjects
   return psTryWrapProp(jsonObj, 'stringify', (nativeStringify) =>
     function hyperShieldStringify(value, replacer, space) {
       if (
-        config.enabled &&
-        isObj(value) &&
-        !Array.isArray(value) &&
+        value !== null &&
+        typeof value === 'object' &&
         value.context !== undefined &&
-        (value.playbackContext !== undefined || value.playerRequest !== undefined)
+        (value.playbackContext !== undefined || value.playerRequest !== undefined) &&
+        config.enabled &&
+        !Array.isArray(value)
       ) {
         if (onPoToken) {
           const sid = value.serviceIntegrityDimensions || value.playerRequest?.serviceIntegrityDimensions;
@@ -128,7 +129,7 @@ export function psWrapJsonStringify(jsonObj, config, { onPoToken, patchedObjects
           }
         }
       }
-      return nativeStringify.apply(this, arguments);
+      return arguments.length <= 1 ? nativeStringify.call(this, value) : nativeStringify.call(this, value, replacer, space);
     }
   );
 }
@@ -136,23 +137,26 @@ export function psWrapJsonStringify(jsonObj, config, { onPoToken, patchedObjects
 export function psWrapTextEncode(teProto, config, { isActive, patchJsonStringBody, hasRecentJson, onEncoded }) {
   return psTryWrapProp(teProto, 'encode', (nativeEncode) =>
     function hyperShieldTextEncode(input) {
-      if (
-        config.enabled &&
-        config.proactiveAdShield &&
-        isStr(input) &&
-        input.length >= 20 &&
-        input.length <= 131_072 &&
-        input.charCodeAt(0) === 123
-      ) {
-        if (hasRecentJson?.(input)) {
-          const out = nativeEncode.call(this, input);
-          return onEncoded ? onEncoded(out) : out;
-        }
-        if (isActive() && (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))) {
-          const next = patchJsonStringBody(input, true);
-          if (next !== input) {
-            const out = nativeEncode.call(this, next);
+      if (typeof input === 'string') {
+        const len = input.length;
+        if (
+          len >= 48 &&
+          len <= 131_072 &&
+          input.charCodeAt(0) === 123 &&
+          input.charCodeAt(len - 1) === 125 &&
+          config.enabled &&
+          config.proactiveAdShield
+        ) {
+          if (hasRecentJson?.(input)) {
+            const out = nativeEncode.call(this, input);
             return onEncoded ? onEncoded(out) : out;
+          }
+          if (isActive() && (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))) {
+            const next = patchJsonStringBody(input, true);
+            if (next !== input) {
+              const out = nativeEncode.call(this, next);
+              return onEncoded ? onEncoded(out) : out;
+            }
           }
         }
       }
