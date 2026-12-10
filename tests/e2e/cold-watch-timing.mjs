@@ -19,7 +19,6 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
-const EXT_DIR = path.join(ROOT, 'dist', 'chromium-extension');
 
 const DEFAULT_VIDEO = 'jNQXAC9IVRw';
 const args = process.argv.slice(2);
@@ -27,6 +26,7 @@ const getArg = (name, fallback) => {
   const hit = args.find((a) => a.startsWith(`--${name}=`));
   return hit ? hit.slice(name.length + 3) : fallback;
 };
+const EXT_DIR = path.resolve(getArg('ext-dir', path.join(ROOT, 'dist', 'chromium-extension')));
 const ROUNDS = Number(getArg('rounds', '5'));
 const VIDEO_ID = getArg('video', DEFAULT_VIDEO);
 const WATCH_URL = `https://www.youtube.com/watch?v=${VIDEO_ID}`;
