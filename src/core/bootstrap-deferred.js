@@ -98,6 +98,8 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     let watchUiInstalled = false;
     let disposeInteractionWakeups = null;
     let disposePhaseBWakeups = null;
+    let disposeScrollTracker = null;
+    let activeScrollUntil = 0;
 
     const ensureWatchTurbo = () => {
       if (watchTurboInstalled) return;
@@ -177,6 +179,10 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       if (disposePhaseBWakeups) {
         disposePhaseBWakeups();
         disposePhaseBWakeups = null;
+      }
+      if (disposeScrollTracker) {
+        disposeScrollTracker();
+        disposeScrollTracker = null;
       }
       ensureInteractionPhaseA();
       ensureMediaOptimizer();
@@ -293,13 +299,31 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
 
     if (isFn(win?.addEventListener)) {
       const phaseBOpts = { capture: true, passive: true };
+      const onScrollActivity = () => {
+        activeScrollUntil = Date.now() + 260;
+      };
+      win.addEventListener('scroll', onScrollActivity, phaseBOpts);
+      win.addEventListener('wheel', onScrollActivity, phaseBOpts);
+      disposeScrollTracker = () => {
+        try { win.removeEventListener?.('scroll', onScrollActivity, phaseBOpts); } catch {}
+        try { win.removeEventListener?.('wheel', onScrollActivity, phaseBOpts); } catch {}
+      };
       const onPhaseBWakeup = () => {
         if (disposePhaseBWakeups) {
           disposePhaseBWakeups();
           disposePhaseBWakeups = null;
         }
         if (isFn(natives.setTimeout)) {
-          natives.setTimeout(() => scheduleIdleTask(ensurePhaseB, 1200), 60);
+          const waitScrollQuiet = () => {
+            if (phaseBInstalled) return;
+            const rem = activeScrollUntil - Date.now();
+            if (rem > 0) {
+              natives.setTimeout(waitScrollQuiet, rem);
+              return;
+            }
+            scheduleIdleTask(ensurePhaseB, 1200);
+          };
+          natives.setTimeout(waitScrollQuiet, 60);
         } else {
           ensurePhaseB();
         }

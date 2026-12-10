@@ -753,3 +753,102 @@ test('D12: bootstrap-deferred schedules Phase B off input frame (60ms + rIC) and
   idleCbs[idleCbs.length - 1]();
   assert.equal(menuAttached, true, 'Phase B runs once idle callback fires');
 });
+
+test('D13: bootstrap-deferred defers Phase B during active scroll/wheel until quiet >=260ms, keeping pagehide synchronous', () => {
+  const realNow = Date.now;
+  let now = 50_000;
+  Date.now = () => now;
+  try {
+    const winListeners = new Map();
+    const timers = [];
+    const idleCbs = [];
+    let menuAttached = false;
+    const removed = [];
+    const win = {
+      location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/watch?v=abc', pathname: '/watch', protocol: 'https:' },
+      addEventListener(t, fn) {
+        const list = winListeners.get(t) || [];
+        list.push(fn);
+        winListeners.set(t, list);
+      },
+      removeEventListener(t, fn) {
+        const list = winListeners.get(t);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx !== -1) {
+          list.splice(idx, 1);
+          removed.push(t);
+        }
+      },
+    };
+    const doc = {
+      readyState: 'interactive',
+      documentElement: { style: { setProperty() {}, removeProperty() {} }, setAttribute() {}, removeAttribute() {} },
+      head: { children: [], appendChild() {} },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const ctx = {
+      win,
+      doc,
+      config: { ...DEFAULT_CONFIG },
+      stats: createStats(),
+      natives: {
+        setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+        clearTimeout() {},
+        requestIdleCallback: (cb) => { idleCbs.push(cb); return idleCbs.length; },
+        cancelIdleCallback() {},
+      },
+      onDomReady(fn) { fn(); },
+    };
+    win[Symbol.for('ytho.boot.v1')] = {
+      deferredBooted: false,
+      wasCompleteAtBoot: false,
+      ctx,
+      isSubFrame: false,
+      isBlankSubFrame: false,
+      domReadyFlushed: () => true,
+      pageLoad: { attachMenuHeightManager: () => { menuAttached = true; } },
+      registerDeferred() {},
+    };
+
+    bootHyperOptDeferred(win, { eager: false });
+
+    // First scroll triggers onScrollActivity (+260ms) + onPhaseBWakeup (60ms timer)
+    for (const fn of [...(winListeners.get('scroll') || [])]) fn();
+    assert.equal(menuAttached, false);
+    const t60 = timers.find((t) => t.ms === 60);
+    assert.ok(t60, 'must schedule initial 60ms waitScrollQuiet timer');
+
+    // 60ms later, still within 260ms quiet window -> must reschedule for remaining ~200ms, NOT run rIC
+    now += 60;
+    const beforeIdle = idleCbs.length;
+    t60.fn();
+    assert.equal(idleCbs.length, beforeIdle, 'must NOT schedule Phase B rIC while scroll is active');
+    const tDefer1 = timers[timers.length - 1];
+    assert.equal(tDefer1.ms, 200);
+
+    // Another wheel event arrives at +160ms -> extends quiet window by another 260ms
+    now += 100;
+    for (const fn of [...(winListeners.get('wheel') || [])]) fn();
+    now += 100; // now = 50_260, activeScrollUntil = 50_160 + 260 = 50_420 -> rem = 160
+    tDefer1.fn();
+    assert.equal(idleCbs.length, beforeIdle, 'subsequent wheel event must further defer Phase B');
+    const tDefer2 = timers[timers.length - 1];
+    assert.equal(tDefer2.ms, 160);
+
+    // Quiet period elapses -> Phase B rIC is scheduled and scroll tracker is detached after install
+    now += 160;
+    tDefer2.fn();
+    assert.equal(idleCbs.length, beforeIdle + 1, 'Phase B rIC must schedule once scroll is quiet >=260ms');
+    const removedBeforeInstall = removed.length;
+    idleCbs[idleCbs.length - 1]();
+    assert.equal(menuAttached, true);
+    const removedOnInstall = removed.slice(removedBeforeInstall);
+    assert.ok(removedOnInstall.includes('scroll') && removedOnInstall.includes('wheel'), 'Phase B scroll/wheel tracker must be removed once Phase B installs');
+  } finally {
+    Date.now = realNow;
+  }
+});

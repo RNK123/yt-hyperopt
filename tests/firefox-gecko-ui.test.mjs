@@ -747,3 +747,122 @@ test('extension/content.css: Gecko cold containment thresholds (rich-item n+9, a
   assert.ok(css.includes('ytd-guide-entry-renderer:nth-child(n+9)'));
   assert.equal(css.includes('ytd-guide-entry-renderer:nth-child(n+15)'), false);
 });
+
+test('watch-ui: inherited PolySi polymerController accessor trap patches controller BEFORE mountComponent finishes', () => {
+  const defined = new Map();
+  const win = {
+    ...makeEventTarget(),
+    location: { pathname: '/watch' },
+    customElements: {
+      get: (t) => defined.get(t),
+      define(name, ctor) { defined.set(name, ctor); },
+    },
+  };
+  const doc = { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] };
+  installDeferredWatchUi({
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true },
+    natives: { setTimeout: () => 1, clearTimeout() {} },
+  });
+
+  // Simulate live YouTube PolySi base class with inherited configurable polymerController accessor
+  class PolySiBase {}
+  const backing = new WeakMap();
+  Object.defineProperty(PolySiBase.prototype, 'polymerController', {
+    configurable: true,
+    enumerable: true,
+    get() { return backing.get(this); },
+    set(v) { backing.set(this, v); },
+  });
+
+  const seenDuringMount = { patchedBeforeMountEnd: false, getterWorks: false, metaPrio: 0 };
+  class FakeFlexyCtrl {
+    constructor() {
+      this.stampDom = {
+        watchMetadata: { id: 'above-the-fold', initialRenderPriority: 2, renderPriority: 2 },
+        microformatData: { id: 'microformat', initialRenderPriority: 3, renderPriority: 3 },
+      };
+    }
+    rendererStamperApplyChangeRecord_() {}
+  }
+  class FakeWatchFlexy extends PolySiBase {
+    mountComponent() {
+      const ctrl = new FakeFlexyCtrl();
+      this.polymerController = ctrl;
+      seenDuringMount.getterWorks = this.polymerController === ctrl;
+      seenDuringMount.metaPrio = ctrl.stampDom.watchMetadata.initialRenderPriority;
+      // Trap must have fired synchronously on assignment BEFORE mountComponent returns
+      seenDuringMount.patchedBeforeMountEnd = Boolean(ctrl.__ythoJobPrio && ctrl.rendererStamperApplyChangeRecord_?.__ytHyperOptWrapped);
+      return ctrl;
+    }
+  }
+
+  win.customElements.define('ytd-watch-flexy', FakeWatchFlexy);
+  const desc = Object.getOwnPropertyDescriptor(FakeWatchFlexy.prototype, 'polymerController');
+  assert.ok(desc?.set?.__ythoCtrlTrap, 'must wrap inherited polymerController setter on subclass prototype');
+
+  const host = new FakeWatchFlexy();
+  host.mountComponent();
+  assert.equal(seenDuringMount.getterWorks, true, 'delegated getter must return assigned controller');
+  assert.equal(seenDuringMount.patchedBeforeMountEnd, true, 'controller must be patched before mountComponent returns');
+  assert.equal(seenDuringMount.metaPrio, 4, 'watchMetadata slot must be promoted to priority 4 during cold mount');
+});
+
+test('cold-feed: prefers ctrl.push("data.contents", ...chunk) over no-op handleAppendContinuationItemsAction to restore all 31 cards', () => {
+  const rafs = [];
+  const defined = new Map();
+  const win = {
+    ...makeEventTarget(),
+    location: { pathname: '/' },
+    customElements: {
+      get: (t) => defined.get(t),
+      define(name, ctor) { defined.set(name, ctor); },
+    },
+    requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame() {},
+  };
+  installDeferredWatchUi({
+    win,
+    doc: { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] },
+    config: { enabled: true, instantWatchPaint: true },
+    natives: { requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame() {}, setTimeout, clearTimeout },
+  });
+
+  const pushedPaths = [];
+  let jspbCalls = 0;
+  class FakePolymerRichGrid {
+    constructor() { this.isConnected = true; }
+    dataChanged() {}
+    push(path, ...items) {
+      pushedPaths.push(path);
+      this.data.contents.push(...items);
+      return this.data.contents.length;
+    }
+    handleAppendContinuationItemsAction() {
+      // Live YouTube silently returns undefined for non-JSPB plain objects
+      jspbCalls += 1;
+      return undefined;
+    }
+  }
+  win.customElements.define('ytd-rich-grid-renderer', FakePolymerRichGrid);
+
+  const origContents = Array.from({ length: 31 }, (_, i) => ({ richItemRenderer: { id: i } }));
+  origContents.push({ continuationItemRenderer: { token: 'home-next' } });
+  const origData = { targetId: 'browse-feedFEwhat_to_watch', contents: origContents };
+
+  const grid = new FakePolymerRichGrid();
+  grid.data = origData;
+  grid.dataChanged(origData);
+  assert.equal(grid.data.contents.length, 8, 'initial cold slice renders 8 cards');
+
+  let guard = 0;
+  while (rafs.length > 0 && guard++ < 15) rafs.shift()();
+
+  assert.equal(jspbCalls, 0, 'must prefer Polymer .push() instead of JSPB handleAppendContinuationItemsAction');
+  assert.ok(pushedPaths.length >= 3 && pushedPaths.every((p) => p === 'data.contents'));
+  const cards = grid.data.contents.filter((it) => it.richItemRenderer);
+  const conts = grid.data.contents.filter((it) => it.continuationItemRenderer);
+  assert.equal(cards.length, 31, 'all 31 cards must be restored losslessly');
+  assert.equal(conts.length, 1, 'trailing continuationItemRenderer must be preserved');
+});

@@ -110,24 +110,33 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod) {
       if (queue.length === 1 && queue[0]?.continuationItemRenderer !== undefined) {
         chunk.push(queue.shift());
       }
-      const appendCmd = targetId
-        ? { targetId, continuationItems: chunk, __ythoSliced: true }
-        : { continuationItems: chunk, __ythoSliced: true };
-      try {
-        self.handleAppendContinuationItemsAction(appendCmd);
-      } catch {
+      let appended = false;
+      if (isFn(self.push)) {
         try {
-          if (isFn(host?.dispatchEvent) && isFn(win?.CustomEvent)) {
-            host.dispatchEvent(new win.CustomEvent('yt-action', {
-              bubbles: true,
-              composed: true,
-              detail: {
-                actionName: 'yt-append-continuation-items-action',
-                args: [{ appendContinuationItemsAction: appendCmd }, host],
-              },
-            }));
-          }
+          self.push('data.contents', ...chunk);
+          appended = true;
         } catch {}
+      }
+      if (!appended) {
+        const appendCmd = targetId
+          ? { targetId, continuationItems: chunk, __ythoSliced: true }
+          : { continuationItems: chunk, __ythoSliced: true };
+        try {
+          self.handleAppendContinuationItemsAction(appendCmd);
+        } catch {
+          try {
+            if (isFn(host?.dispatchEvent) && isFn(win?.CustomEvent)) {
+              host.dispatchEvent(new win.CustomEvent('yt-action', {
+                bubbles: true,
+                composed: true,
+                detail: {
+                  actionName: 'yt-append-continuation-items-action',
+                  args: [{ appendContinuationItemsAction: appendCmd }, host],
+                },
+              }));
+            }
+          } catch {}
+        }
       }
       if (queue.length > 0 && myGen === coldFeedSliceGen) {
         coldFeedSliceRaf = raf(pumpNext);
@@ -175,7 +184,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod) {
         COLD_FEED_PATHS.has(win?.location?.pathname || '') &&
         Array.isArray(this.data?.contents) &&
         this.data.contents.length > 10 &&
-        isFn(this.handleAppendContinuationItemsAction) &&
+        (isFn(this.push) || isFn(this.handleAppendContinuationItemsAction)) &&
         isFn(raf)
       ) {
         this.__ythoColdSliced = true;

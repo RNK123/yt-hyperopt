@@ -521,11 +521,21 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (installGhostTrap && isObj(proto)) installGhostCommentsProtoTrap(proto);
       if (isObj(proto)) {
         for (const cProp of ['polymerController', 'inst']) {
-          if (Object.getOwnPropertyDescriptor(proto, cProp) || cProp in proto) continue;
-          try { Object.defineProperty(proto, cProp, { configurable: true, enumerable: true, get() { return undefined; }, set(v) {
-            try { Object.defineProperty(this, cProp, { value: v, writable: true, configurable: true, enumerable: true }); } catch {}
-            if (isObj(v)) { patchCtrlObj(v, this); patchOwnWatchMethods(v); }
-          } }); } catch {}
+          const ownDesc = Object.getOwnPropertyDescriptor(proto, cProp);
+          if (ownDesc?.set?.__ythoCtrlTrap) continue;
+          let inhDesc = ownDesc;
+          for (let p = Object.getPrototypeOf(proto); !inhDesc && p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+            inhDesc = Object.getOwnPropertyDescriptor(p, cProp);
+          }
+          if (inhDesc && isFn(inhDesc.set) && (inhDesc.configurable || !ownDesc)) {
+            const trapSet = function (v) { inhDesc.set.call(this, v); if (isObj(v)) { patchCtrlObj(v, this); patchOwnWatchMethods(v); } };
+            trapSet.__ythoCtrlTrap = true;
+            try { Object.defineProperty(proto, cProp, { configurable: true, enumerable: true, get: inhDesc.get ? function () { return inhDesc.get.call(this); } : undefined, set: trapSet }); } catch {}
+          } else if (!ownDesc && !(cProp in proto)) {
+            const trapSet = function (v) { try { Object.defineProperty(this, cProp, { value: v, writable: true, configurable: true, enumerable: true }); } catch {} if (isObj(v)) { patchCtrlObj(v, this); patchOwnWatchMethods(v); } };
+            trapSet.__ythoCtrlTrap = true;
+            try { Object.defineProperty(proto, cProp, { configurable: true, enumerable: true, get() { return undefined; }, set: trapSet }); } catch {}
+          }
         }
         if (isFn(proto.createElement)) {
           wrapMethod(proto, 'createElement', (orig) => function hyperWatchUiCreateEl() {
