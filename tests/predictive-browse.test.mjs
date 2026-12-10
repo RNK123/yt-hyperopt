@@ -297,7 +297,7 @@ test('predictive-browse: pointerdown dedup skips urgent pf.browse on fresh expli
   assert.equal(h.networkCalls.length, callsAfterWarm + 1, 'pointerdown on uncached browse target must fire urgent pf.browse');
 });
 
-test('predictive-browse: hover /browse prefetch (135ms dwell, touch ignore, cooldown, 1-inflight cap, aborts)', async () => {
+test('predictive-browse: hover /browse prefetch (45ms dwell, touch ignore, cooldown, 1-inflight cap, aborts)', async () => {
   const h = makeWatchTurboHarness({}, { fastTimers: false });
   await primeAuth(h);
   const baseCalls = h.networkCalls.length;
@@ -333,13 +333,13 @@ test('predictive-browse: hover /browse prefetch (135ms dwell, touch ignore, cool
   await wait(155);
   assert.equal(h.networkCalls.length, baseCalls, 'target=_blank must be skipped');
 
-  // Valid hover >= 135ms fires low-priority /browse
+  // Valid hover >= 45ms fires low-priority /browse
   const { anchor: chanA } = makeHoverAnchor('https://www.youtube.com/', { hostTag: 'ytd-topbar-logo-renderer' });
   h.emitDoc('pointerover', { pointerType: 'mouse', target: chanA });
-  await wait(60);
-  assert.equal(h.networkCalls.length, baseCalls, 'Must not fire before 135ms dwell');
-  await wait(95);
-  assert.equal(h.networkCalls.length, baseCalls + 1, 'Should fire /browse after 135ms dwell');
+  await wait(15);
+  assert.equal(h.networkCalls.length, baseCalls, 'Must not fire before 45ms dwell');
+  await wait(55);
+  assert.equal(h.networkCalls.length, baseCalls + 1, 'Should fire /browse after 45ms dwell');
   assert.equal(h.networkCalls[baseCalls].priority, 'low');
 
   // Hovering a second target aborts prior unclaimed speculative browse (max 1 in flight)

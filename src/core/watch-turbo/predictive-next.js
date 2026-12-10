@@ -7,6 +7,7 @@ import {
   wt2FastPlainWatchTarget,
 } from './constants.js';
 import {
+  findMatchingWatchKey,
   getNextCacheKey,
   hasLinkedCommentParam,
   wtBindAbortSignal,
@@ -28,7 +29,7 @@ const SPEC_NEXT_MAX_ENTRIES = 5;
 const SPEC_NEXT_MAX_TOTAL_BYTES = 3 * 1024 * 1024;
 const SPEC_NEXT_MAX_ENTRY_BYTES = 1.5 * 1024 * 1024;
 const SPEC_NEXT_TTL_MS = 90_000;
-const SPEC_NEXT_HOVER_DWELL_MS = 135;
+const SPEC_NEXT_HOVER_DWELL_MS = 40;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 1500;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 3500;
@@ -183,7 +184,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
 
   function prefetchSpeculativeNext(target, { source = 'hover' } = {}) {
     if (!target || !target.videoId || !canRunSpeculative()) return null;
-    if (target.videoId === extractCurrentVideoId(win.location?.href)) return null;
+    if (target.videoId === getCachedCurVid()) return null;
     if (scannerApi.isLcFor(target.videoId)) return null;
 
     const keys = getLookupKeys(target);
@@ -192,6 +193,13 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     if (findFreshCacheKey(target)) return null;
     if (findInFlightKey(target)) return null;
     if (rt.nextC?.has(key) || rt.nextF?.has(key)) return null;
+    const now = Date.now();
+    if (
+      (rt.gwC?.size > 0 && findMatchingWatchKey(rt.gwC, target, null, true, now, (r) => !r.claimedNext)) ||
+      (rt.gwF?.size > 0 && findMatchingWatchKey(rt.gwF, target, null, false, now, (e) => !e.claimedNext))
+    ) {
+      return null;
+    }
 
     // Strict concurrency = 1 for speculative /next
     if (source === 'sidebar') {
@@ -232,7 +240,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     const opts = {
       method: 'POST',
       credentials: 'include',
-      priority: 'low',
+      priority: source === 'sidebar' ? 'low' : 'auto',
       headers: rt.authHdr(),
       body: JSON.stringify(payload),
     };
@@ -362,7 +370,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
   function collectTopSidebarTargets(maxCount = SPEC_NEXT_SIDEBAR_TOP_N) {
     if (!doc || !isFn(doc.querySelectorAll)) return [];
     const origin = win.location?.origin || 'https://www.youtube.com';
-    const curVid = extractCurrentVideoId(win.location?.href);
+    const curVid = getCachedCurVid();
     const links = doc.querySelectorAll(
       '#secondary yt-lockup-view-model a[href*="/watch?v="], #secondary ytd-compact-video-renderer a[href*="/watch?v="]'
     );

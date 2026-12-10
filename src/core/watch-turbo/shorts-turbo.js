@@ -17,6 +17,7 @@ import {
   wtMakeBytesRecord,
   wtSafeAbort,
 } from './body-utils.js';
+import { claimSplitWatchPlayer } from './split-watch.js';
 
 const SHORTS_CACHE_MAX_ENTRIES = 6;
 const SHORTS_CACHE_TTL_MS = 90_000;
@@ -475,13 +476,44 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     rt.cap.playerUrl = urlStr;
     const reqSignal = getRequestSignal(input, init);
     const onShortsRoute = Boolean(win.location?.pathname?.startsWith('/shorts/'));
+    const hasWatchPlayerCache = Boolean(config.warpWatchPrefetch && (rt.gwC.size > 0 || rt.gwF.size > 0));
+    const navNow = rt.navW ? Date.now() : 0;
+    const hintStartTimeSecs =
+      rt.navW && navNow - rt.navW.ts < 2000
+        ? rt.navW.hintStartTimeSecs || rt.navW.target?.startTimeSecs || null
+        : null;
+
+    const tryWatchPlayerHit = (target) =>
+      claimSplitWatchPlayer(ctx, rt, com, boost, target, reqSignal, baseFetch, thisArg, args, hintStartTimeSecs);
+
+    const resolvePlayerHit = (info, parsed = null) => {
+      if (!info.videoId) return baseFetch.apply(thisArg, args);
+      if (!info.isShort && hasWatchPlayerCache) {
+        const watchHit = tryWatchPlayerHit({
+          videoId: info.videoId,
+          playlistId: isStr(parsed?.playlistId) ? parsed.playlistId : null,
+          playlistIndex: typeof parsed?.playlistIndex === 'number' ? parsed.playlistIndex : null,
+          startTimeSecs: parsed?.startTimeSecs || null,
+        });
+        if (watchHit) return watchHit;
+      }
+      if (rt.shPC.size > 0 || rt.shPF.size > 0 || info.isShort) {
+        return lookupShortsPlayerCache(info.videoId, info.playerParams, reqSignal, baseFetch, thisArg, args, info.isShort);
+      }
+      return baseFetch.apply(thisArg, args);
+    };
 
     if (init && isStr(init.body)) {
       const body = init.body;
-      if (rt.shPC.size === 0 && rt.shPF.size === 0 && !body.includes('poToken') && !onShortsRoute) {
+      if (rt.shPC.size === 0 && rt.shPF.size === 0 && !hasWatchPlayerCache && !body.includes('poToken') && !onShortsRoute) {
         return baseFetch.apply(thisArg, args);
       }
-      if (rt.cap.context && !body.includes('poToken') && !body.includes('serviceIntegrityDimensions')) {
+      if (
+        rt.cap.context &&
+        !body.includes('poToken') &&
+        !body.includes('serviceIntegrityDimensions') &&
+        !body.includes('"playlistId"')
+      ) {
         const videoId = wt2ReadJsonStr(body, '"videoId"');
         const playerParams = wt2ReadJsonStr(body, '"params"');
         if (videoId && playerParams !== undefined) {
@@ -493,52 +525,43 @@ export function createShortsTurbo(ctx, rt, com, boost) {
               rt.cap.shortsDefaultPlayerParams = playerParams;
             }
           }
-          if (rt.shPC.size > 0 || rt.shPF.size > 0 || isShort) {
-            return lookupShortsPlayerCache(
-              videoId,
-              playerParams,
-              reqSignal,
-              baseFetch,
-              thisArg,
-              args,
-              isShort
-            );
-          }
-          return baseFetch.apply(thisArg, args);
+          return resolvePlayerHit({ videoId, playerParams, isShort });
         }
       }
       const parsed = parseInitJsonBody(init);
-      const info = processParsedPlayer(parsed);
-      if (info.videoId && (rt.shPC.size > 0 || rt.shPF.size > 0 || info.isShort)) {
-        return lookupShortsPlayerCache(
-          info.videoId,
-          info.playerParams,
-          reqSignal,
-          baseFetch,
-          thisArg,
-          args,
-          info.isShort
-        );
-      }
-      return baseFetch.apply(thisArg, args);
+      return resolvePlayerHit(processParsedPlayer(parsed), parsed);
     }
 
-    if ((rt.shPC.size > 0 || rt.shPF.size > 0) && canInspectOpaqueBody(input, init)) {
-      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
-        const info = processParsedPlayer(parsed);
-        if (info.videoId) {
-          return lookupShortsPlayerCache(
-            info.videoId,
-            info.playerParams,
-            reqSignal,
-            baseFetch,
-            thisArg,
-            args,
-            info.isShort
-          );
+    const freshNav =
+      !onShortsRoute &&
+      hasWatchPlayerCache &&
+      rt.navW?.confirmed &&
+      !rt.navW.claimedPlayer &&
+      navNow - rt.navW.ts < 2000 &&
+      rt.navW.target?.videoId
+        ? rt.navW
+        : null;
+    if (freshNav) {
+      const watchHit = tryWatchPlayerHit(freshNav.target);
+      if (watchHit) {
+        freshNav.claimedPlayer = true;
+        if (freshNav.claimedNext) rt.navW = null;
+        if (rt.needsPoTokenCapture?.() && canInspectOpaqueBody(input, init)) {
+          readRequestBodyJson(win, rt.dec, input, init)
+            .then((parsed) => {
+              if (parsed) processParsedPlayer(parsed);
+              if (!parsed?.serviceIntegrityDimensions?.poToken) rt.notePoTokenProbeMiss?.();
+            })
+            .catch(() => rt.notePoTokenProbeMiss?.());
         }
-        return baseFetch.apply(thisArg, args);
-      });
+        return watchHit;
+      }
+    }
+
+    if ((rt.shPC.size > 0 || rt.shPF.size > 0 || hasWatchPlayerCache) && canInspectOpaqueBody(input, init)) {
+      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
+        resolvePlayerHit(processParsedPlayer(parsed), parsed)
+      );
     }
 
     const needPoTokenProbe = !rt.getPoToken?.() && (onShortsRoute || poTokenProbeMisses < 2);

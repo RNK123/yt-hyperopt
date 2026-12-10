@@ -98,7 +98,7 @@ export function installWatchTurbo(ctx) {
   }
 
   function getLocationKey() {
-    return `${win.location?.href || ''}\0${win.location?.search || ''}`;
+    return win.location?.href || '';
   }
 
   function extractNavVideoId(rawUrl) {
@@ -217,7 +217,7 @@ export function installWatchTurbo(ctx) {
     },
     getPoToken: auth.getFreshPoToken,
     needsPoTokenCapture: () =>
-      (!auth.captured.poToken && poTokenProbeMisses < 3) ||
+      (!auth.captured.poToken && poTokenProbeMisses < 1) ||
       Boolean(auth.captured.poToken && Date.now() - auth.captured.poTokenAt >= 300_000),
     notePoTokenProbeMiss: () => {
       if (!auth.captured.poToken) poTokenProbeMisses += 1;

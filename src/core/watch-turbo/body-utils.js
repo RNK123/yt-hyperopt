@@ -1,4 +1,4 @@
-import { NATIVE_JSON_PARSE, clearTimer, forEachHeader, isFn, isJsonContentType, isObj, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, clearTimer, forEachHeader, getYtcfgValue, isFn, isJsonContentType, isObj, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
 import {
   GET_WATCH_CACHE_TTL_MS,
   MAX_GET_WATCH_CACHE_ENTRIES,
@@ -45,11 +45,25 @@ export function findMatchingKey(map, keys, freshOnly = false, now = Date.now()) 
   return null;
 }
 
-export function findMatchingWatchKey(map, target, hintStartTimeSecs = null, freshOnly = false, now = Date.now()) {
+export function findMatchingWatchKey(
+  map,
+  target,
+  hintStartTimeSecs = null,
+  freshOnly = false,
+  now = Date.now(),
+  predicate = null
+) {
   if (!map || map.size === 0 || !target || !target.videoId) return null;
+  const matches = (k) => {
+    const val = freshOnly ? getFreshCache(map, k, now) : map.get(k);
+    if (!val) return false;
+    return predicate ? Boolean(predicate(val)) : true;
+  };
   const lookupKeys = getWatchLookupKeys(target, hintStartTimeSecs);
-  const direct = findMatchingKey(map, lookupKeys, freshOnly, now);
-  if (direct) return direct;
+  for (let i = 0; i < lookupKeys.length; i++) {
+    const k = lookupKeys[i];
+    if (k && matches(k)) return k;
+  }
 
   // Fallback for logged-in resume progress & inline-preview &t= drift on the same (videoId, playlistId)
   const pl = target.playlistId || '';
@@ -67,7 +81,7 @@ export function findMatchingWatchKey(map, target, hintStartTimeSecs = null, fres
         if (kIdx !== idx && kIdx !== idx + 1 && kIdx !== idx - 1) continue;
       }
     }
-    if (freshOnly ? getFreshCache(map, k, now) : true) return k;
+    if (matches(k)) return k;
   }
   return null;
 }
@@ -571,6 +585,69 @@ export function wtBuildWatchContext(baseCtx, videoId) {
     isStr(rawGraft) && rawGraft.length > 0 && !rawGraft.startsWith('/watch') && !rawGraft.includes('/watch?'),
     videoId ? `/watch?v=${videoId}` : '/watch'
   );
+}
+
+export function wtBuildWatchRequestPayloads(
+  win,
+  config,
+  rt,
+  baseCtx,
+  target,
+  hintStartTimeSecs = null,
+  poToken = null
+) {
+  const context = wtBuildWatchContext(baseCtx, target.videoId);
+  const ytData = win.ytcfg?.data_;
+  const sts = (ytData && typeof ytData === 'object' && ytData.STS !== undefined)
+    ? ytData.STS
+    : getYtcfgValue(win, 'STS');
+  const contentPlaybackContext = {
+    html5Preference: 'HTML5_PREF_WANTS',
+    referer: win.location?.href || 'https://www.youtube.com/',
+  };
+  if (sts !== undefined && sts !== null) contentPlaybackContext.signatureTimestamp = sts;
+  if (config.disableAmbientMode) {
+    contentPlaybackContext.watchAmbientModeContext = { watchAmbientModeEnabled: false };
+  }
+  const playerRequest = {
+    videoId: target.videoId,
+    playbackContext: {
+      contentPlaybackContext,
+      devicePlaybackCapabilities: { supportsVp9Encoding: true, supportXhr: true },
+    },
+    racyCheckOk: false,
+    contentCheckOk: false,
+  };
+  const viewerLangs = rt.captionLangs?.();
+  if (viewerLangs) {
+    playerRequest.captionParams = { viewerSelectedCaptionLangs: viewerLangs };
+  }
+  const watchNextRequest = {
+    videoId: target.videoId,
+    autonavState: 'STATE_NONE',
+    racyCheckOk: false,
+    contentCheckOk: false,
+  };
+  if (target.playlistId) {
+    playerRequest.playlistId = target.playlistId;
+    watchNextRequest.playlistId = target.playlistId;
+  }
+  const zeroIdx = wtZeroBasedPlaylistIndex(target);
+  if (zeroIdx !== null) {
+    playerRequest.playlistIndex = zeroIdx + 1;
+    watchNextRequest.playlistIndex = zeroIdx;
+  }
+  const startT = target.startTimeSecs || hintStartTimeSecs || null;
+  if (startT) {
+    playerRequest.startTimeSecs = startT;
+  }
+  if (isStr(target.params) && target.params) {
+    playerRequest.params = target.params;
+  }
+  if (poToken) {
+    playerRequest.serviceIntegrityDimensions = poToken;
+  }
+  return { context, playerRequest, watchNextRequest };
 }
 
 export function wtClosestAnchor(target, includePreview = false, preResolvedDirect = undefined) {

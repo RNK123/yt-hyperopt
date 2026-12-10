@@ -47,6 +47,10 @@ function closestCardAnchor(target, skipDirect = false) {
   return null;
 }
 
+function shouldPrefetchGetWatch(win, rt) {
+  return Boolean(rt.isStream() || (!rt.isMob?.() && canUseSplitWatch(win, rt)));
+}
+
 function isPrimaryUnmodifiedClick(ev) {
   return (
     (ev.button === undefined || ev.button === 0) &&
@@ -87,12 +91,12 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     }
   }, { passive: true, capture: true });
 
-  const prefetchAnchorTarget = (anchor, eagerWatch) => {
+  const prefetchAnchorTarget = (anchor, eagerWatch, allowSplit = true) => {
     const origin = win.location?.origin;
     const watchTarget = extractWatchTargetFromAnchor(anchor, origin);
     if (watchTarget && config.warpWatchPrefetch) {
       if (eagerWatch) ctx.onWarmPlayerAssets?.();
-      if (rt.isStream()) pf.getWatch(watchTarget);
+      if (allowSplit ? shouldPrefetchGetWatch(win, rt) : rt.isStream()) pf.getWatch(watchTarget);
       else pf.next(watchTarget);
       return true;
     }
@@ -173,7 +177,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
             beginMediaNav(href, previewTarget.videoId, { withBoost: true });
             rt.navW = { target: previewTarget, ts: Date.now(), confirmed: false };
             if (config.warpWatchPrefetch) {
-              if (rt.isStream() || (!rt.isMob?.() && canUseSplitWatch(win, rt))) {
+              if (shouldPrefetchGetWatch(win, rt)) {
                 pf.getWatch(previewTarget, { urgent: true });
               } else {
                 pf.next(previewTarget, { urgent: true });
@@ -208,7 +212,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         beginMediaNav(anchor.href, target.videoId, { withBoost: true });
         rt.navW = { target, ts: Date.now(), confirmed: false };
         if (config.warpWatchPrefetch) {
-          if (rt.isStream() || (!rt.isMob?.() && canUseSplitWatch(win, rt))) pf.getWatch(target, { urgent: true });
+          if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(target, { urgent: true });
           else pf.next(target, { urgent: true });
         }
       } else if (isSameOriginWatchUrl(win, anchor.href) && hasLinkedCommentParam(win, anchor.href)) {
@@ -303,7 +307,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       rt.navW = { target, ts: now, confirmed: true };
       ctx.onWatchTargetHint?.(target.videoId);
       if (config.warpWatchPrefetch) {
-        if (rt.isStream() || (!rt.isMob?.() && canUseSplitWatch(win, rt))) {
+        if (shouldPrefetchGetWatch(win, rt)) {
           pf.getWatch(target, { urgent: true });
         } else {
           pf.next(target, { urgent: true });
@@ -357,7 +361,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         if (!config.enabled || ev.touches?.length !== 1) return;
         const anchor = wtClosestAnchor(ev.target, true);
         if (!anchor || !anchor.href) return;
-        prefetchAnchorTarget(anchor, true);
+        prefetchAnchorTarget(anchor, true, false);
       },
       { passive: true, capture: true }
     );
@@ -391,7 +395,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
             beginMediaNav(anchor.href, watchTarget.videoId);
             rt.navW = { target: watchTarget, ts: Date.now(), confirmed: true };
             ctx.onWatchTargetHint?.(watchTarget.videoId);
-            if (rt.isStream()) pf.getWatch(watchTarget, { urgent: true });
+            if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(watchTarget, { urgent: true });
             else pf.next(watchTarget, { urgent: true });
             return;
           }
@@ -463,7 +467,7 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
     if (!urgent && pairKey === lastPrefetchedPair) return false;
     lastPrefetchedPair = pairKey;
     ctx.onWatchTargetHint?.(target.videoId);
-    if (rt.isStream()) pf.getWatch(target, { urgent });
+    if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(target, { urgent });
     else pf.next(target, { urgent });
     return true;
   }

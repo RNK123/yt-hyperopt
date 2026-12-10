@@ -1,9 +1,10 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
-import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError } from '../dom-helpers.js';
+import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError, makeBytesResponse, makeJsonResponse } from '../dom-helpers.js';
 import { MAX_GET_WATCH_CACHE_BYTES } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import {
   concatUint8Chunks,
+  findMatchingWatchKey,
   makeGetWatchRecord,
   storeBoundedGetWatch,
   wtBindAbortSignal,
@@ -308,7 +309,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
   const nextUrl = rt.apiUrl('next', rt.cap.apiUrl);
   let nextBodyStr = null;
   const getNextBodyStr = () => nextBodyStr || (nextBodyStr = JSON.stringify({ context, ...watchNextRequest }));
-  const nextPriority = lowPriority ? 'low' : urgent ? 'auto' : 'low';
+  const nextPriority = 'auto';
   const signal = abortController?.signal || null;
   const { playerOpts, shieldPatched } = splitWatchPreparePlayer(
     ctx,
@@ -316,7 +317,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
     playerRequest,
     true,
     headers,
-    priority || (lowPriority ? 'low' : 'high'),
+    priority || 'high',
     signal
   );
   entry.shieldPatched = shieldPatched;
@@ -396,64 +397,101 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
 
   const combinedPromise = Promise.all([playerPromise, nextPromise])
     .then(([pText, nRes]) => {
-      if (
-        pText &&
-        nRes &&
-        !entry.claimed &&
-        !splitState.cancelled &&
-        config.enabled &&
-        config.warpWatchPrefetch &&
-        rt.wGen === startGen
-      ) {
-        const encoder = rt.enc();
-        if (encoder) {
-          const { prefix: pPrefix, suffix: pSuffix } = getSplitFramingBytes(encoder, false);
-          const { prefix: nPrefix, suffix: nSuffix } = getSplitFramingBytes(encoder, true);
-          const pBytes =
-            pText instanceof Uint8Array
-              ? pText
-              : encoder.encode(isStr(pText) ? pText : pText?.bodyText || '');
-          const nBytes =
-            nRes.bodyBytes instanceof Uint8Array
-              ? nRes.bodyBytes
-              : encoder.encode(nRes.bodyText || '');
-          const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
-          const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
-          if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
-            const rec = makeGetWatchRecord(
-              null,
-              'OK',
-              'application/json; charset=UTF-8',
-              splitState.gvOrigins,
-              shieldPatched
-            );
-            rec.byteLength = totalLen;
-            rec.splitChunks = { pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix };
-            let materialized = null;
-            const materialize = () => {
-              if (!materialized) {
-                const bytes = concatUint8Chunks([pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix], totalLen);
-                materialized = {
-                  bytes,
-                  chunk1Bytes: bytes.subarray(0, c1Len),
-                  chunk2Bytes: bytes.subarray(c1Len),
-                };
-              }
-              return materialized;
-            };
-            Object.defineProperties(rec, {
-              bytes: { get: () => materialize().bytes, configurable: true, enumerable: true },
-              chunk1Bytes: { get: () => materialize().chunk1Bytes, configurable: true, enumerable: true },
-              chunk2Bytes: { get: () => materialize().chunk2Bytes, configurable: true, enumerable: true },
-            });
-            splitState.playerRes = null;
-            splitState.rec = rec;
-            splitState.done = true;
-            storeBoundedGetWatch(rt.gwC, key, rec);
-            stats.getWatchPrefetched += 1;
-            return rec;
-          }
+      if (splitState.cancelled || entry.claimedFull || (entry.claimedPlayer && entry.claimedNext)) {
+        return null;
+      }
+      const isHalfClaimed = Boolean(entry.claimed && (entry.claimedPlayer || entry.claimedNext));
+      if (!config.enabled || !config.warpWatchPrefetch || (!isHalfClaimed && rt.wGen !== startGen)) {
+        return null;
+      }
+      const encoder = rt.enc();
+      if (!encoder) return null;
+      if (!isHalfClaimed) {
+        if (!pText || !nRes) return null;
+        const { prefix: pPrefix, suffix: pSuffix } = getSplitFramingBytes(encoder, false);
+        const { prefix: nPrefix, suffix: nSuffix } = getSplitFramingBytes(encoder, true);
+        const pBytes =
+          pText instanceof Uint8Array
+            ? pText
+            : encoder.encode(isStr(pText) ? pText : pText?.bodyText || '');
+        const nBytes =
+          nRes.bodyBytes instanceof Uint8Array
+            ? nRes.bodyBytes
+            : encoder.encode(nRes.bodyText || '');
+        const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
+        const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
+        if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
+          const rec = makeGetWatchRecord(
+            null,
+            'OK',
+            'application/json; charset=UTF-8',
+            splitState.gvOrigins,
+            shieldPatched
+          );
+          rec.byteLength = totalLen;
+          rec.claimedPlayer = false;
+          rec.claimedNext = false;
+          rec.splitChunks = { pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix };
+          let materialized = null;
+          const materialize = () => {
+            if (!materialized) {
+              const bytes = concatUint8Chunks([pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix], totalLen);
+              materialized = {
+                bytes,
+                chunk1Bytes: bytes.subarray(0, c1Len),
+                chunk2Bytes: bytes.subarray(c1Len),
+              };
+            }
+            return materialized;
+          };
+          Object.defineProperties(rec, {
+            bytes: { get: () => materialize().bytes, configurable: true, enumerable: true },
+            chunk1Bytes: { get: () => materialize().chunk1Bytes, configurable: true, enumerable: true },
+            chunk2Bytes: { get: () => materialize().chunk2Bytes, configurable: true, enumerable: true },
+          });
+          splitState.playerRes = null;
+          splitState.rec = rec;
+          splitState.done = true;
+          storeBoundedGetWatch(rt.gwC, key, rec);
+          stats.getWatchPrefetched += 1;
+          return rec;
         }
+        return null;
+      }
+
+      // One half was already claimed standalone while in-flight: preserve the remaining unclaimed half in gwC
+      // so the companion standalone /player or /next request arriving milliseconds later still hits 0ms cache.
+      const pBytes =
+        !entry.claimedPlayer && pText
+          ? pText instanceof Uint8Array
+            ? pText
+            : encoder.encode(isStr(pText) ? pText : pText?.bodyText || '')
+          : null;
+      const nBytes =
+        !entry.claimedNext && nRes
+          ? nRes.bodyBytes instanceof Uint8Array
+            ? nRes.bodyBytes
+            : encoder.encode(nRes.bodyText || '')
+          : null;
+      if (!pBytes && !nBytes) return null;
+      const totalLen = (pBytes ? pBytes.byteLength : 0) + (nBytes ? nBytes.byteLength : 0);
+      if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
+        const rec = makeGetWatchRecord(
+          null,
+          'OK',
+          'application/json; charset=UTF-8',
+          splitState.gvOrigins,
+          shieldPatched
+        );
+        rec.byteLength = totalLen;
+        rec.claimedPlayer = Boolean(entry.claimedPlayer);
+        rec.claimedNext = Boolean(entry.claimedNext);
+        rec.splitChunks = { pPrefix: null, pBytes, pSuffix: null, nPrefix: null, nBytes, nSuffix: null };
+        splitState.playerRes = null;
+        splitState.rec = rec;
+        splitState.done = true;
+        storeBoundedGetWatch(rt.gwC, key, rec);
+        return rec;
       }
       return null;
     })
@@ -517,6 +555,127 @@ export function claimSplitWatch(
     }
     return serveSplit(pRes);
   });
+}
+
+export function claimSplitWatchPlayer(
+  ctx,
+  rt,
+  com,
+  boost,
+  target,
+  reqSignal,
+  baseFetch,
+  thisArg,
+  args,
+  hintStartTimeSecs = null
+) {
+  const { win, config, stats } = ctx;
+  if (!config.warpWatchPrefetch || !target || !target.videoId || reqSignal?.aborted || com.isLcFor?.(target.videoId)) {
+    return null;
+  }
+  const servePayload = (payload, gvOrigins, shieldPatched, statusText = 'OK', contentType = 'application/json; charset=UTF-8') => {
+    if (Array.isArray(gvOrigins) && gvOrigins.length > 0) {
+      com.emitGv(gvOrigins);
+    }
+    if (shieldPatched && target.videoId) {
+      ctx.onShieldPrefetchClaimed?.(target.videoId);
+    }
+    stats.getWatchHits += 1;
+    boost?.boost?.(2500);
+    const res =
+      payload instanceof Uint8Array
+        ? makeBytesResponse(win, { bytes: payload, statusText, contentType })
+        : makeJsonResponse(win, {
+            bodyText: isStr(payload) ? payload : payload?.bodyText || '',
+            statusText,
+            contentType,
+          });
+    com.tapClone?.(res);
+    return res;
+  };
+
+  const now = Date.now();
+  const hitKey =
+    rt.gwC.size > 0
+      ? findMatchingWatchKey(
+          rt.gwC,
+          target,
+          hintStartTimeSecs,
+          true,
+          now,
+          (rec) => !rec.claimedPlayer && Boolean(rec.splitChunks?.pBytes)
+        )
+      : null;
+  if (hitKey) {
+    const rec = rt.gwC.get(hitKey);
+    rec.claimedPlayer = true;
+    if (rec.claimedNext) rt.gwC.delete(hitKey);
+    stats.getWatchCacheHits = (stats.getWatchCacheHits || 0) + 1;
+    return Promise.resolve(
+      servePayload(
+        rec.splitChunks.pBytes,
+        rec.googlevideoOrigins,
+        rec.shieldPatched,
+        rec.statusText || 'OK',
+        rec.contentType || 'application/json; charset=UTF-8'
+      )
+    );
+  }
+
+  const inFlightKey =
+    rt.gwF.size > 0
+      ? findMatchingWatchKey(
+          rt.gwF,
+          target,
+          hintStartTimeSecs,
+          false,
+          now,
+          (entry) =>
+            !entry.claimedPlayer &&
+            Boolean(entry.splitState) &&
+            entry.startGen === rt.wGen &&
+            !entry.splitState.failed &&
+            !entry.splitState.cancelled
+        )
+      : null;
+  if (inFlightKey) {
+    const entry = rt.gwF.get(inFlightKey);
+    const st = entry.splitState;
+    entry.claimed = true;
+    entry.claimedPlayer = true;
+    if (entry.claimedNext) {
+      entry.releaseSlot?.();
+      rt.gwF.delete(inFlightKey);
+    }
+    if (st.done && st.rec?.splitChunks?.pBytes) {
+      st.rec.claimedPlayer = true;
+      if (st.rec.claimedNext) rt.gwC.delete(inFlightKey);
+      stats.getWatchCacheHits = (stats.getWatchCacheHits || 0) + 1;
+      return Promise.resolve(
+        servePayload(
+          st.rec.splitChunks.pBytes,
+          st.rec.googlevideoOrigins,
+          st.rec.shieldPatched,
+          st.rec.statusText || 'OK',
+          st.rec.contentType || 'application/json; charset=UTF-8'
+        )
+      );
+    }
+    if (st.playerRes) {
+      const pRes = st.playerRes;
+      st.playerRes = null;
+      return Promise.resolve(servePayload(pRes, st.gvOrigins, st.shieldPatched));
+    }
+    return st.playerPromise.then((pRes) => {
+      if (!pRes || reqSignal?.aborted || st.failed || st.cancelled) {
+        return baseFetch.apply(thisArg, args);
+      }
+      st.playerRes = null;
+      return servePayload(pRes, st.gvOrigins, st.shieldPatched);
+    });
+  }
+
+  return null;
 }
 
 export function synthesizeColdSplitWatch(

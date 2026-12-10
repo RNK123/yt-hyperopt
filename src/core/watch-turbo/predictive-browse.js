@@ -26,7 +26,7 @@ import {
   wtTrimPayloadAndCount,
 } from './body-utils.js';
 
-const PRED_BROWSE_HOVER_DWELL_MS = 135;
+const PRED_BROWSE_HOVER_DWELL_MS = 45;
 const PRED_BROWSE_SCROLL_COOLDOWN_MS = 250;
 const PRED_BROWSE_HOME_SETTLE_MS = 2500;
 const PRED_BROWSE_HOME_RETRY_MS = 1500;

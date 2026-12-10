@@ -16,7 +16,7 @@ import {
   makeTextRecord,
   storeBoundedGetWatch,
   toUint8Array,
-  wtBuildWatchContext,
+  wtBuildWatchRequestPayloads,
   wtCreateAbortController,
   wtIsJsonObjectText,
   wtTrimPayloadAndCount,
@@ -70,7 +70,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
   function prefetchWatchNext(target, { urgent = false } = {}) {
     if (!config.enabled || !config.warpWatchPrefetch || !target) return;
     if (!rt.canStart(2, urgent)) return;
-    if (target.videoId === extractCurrentVideoId(win.location?.href)) return;
+    if (target.videoId === (rt.curVid ? rt.curVid() : extractCurrentVideoId(win.location?.href))) return;
 
     const playlistIndex = wtZeroBasedPlaylistIndex(target);
     const key = getNextCacheKey(target.videoId, target.playlistId, playlistIndex);
@@ -203,7 +203,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     const lookupKeys = getWatchLookupKeys(target);
     const key = lookupKeys[0];
-    const cachedHitKey = rt.gwC.size > 0 ? findMatchingWatchKey(rt.gwC, target, null, true) : null;
+    const cachedHitKey =
+      rt.gwC.size > 0
+        ? findMatchingWatchKey(rt.gwC, target, null, true, Date.now(), (r) => !r.claimedPlayer && !r.claimedNext)
+        : null;
     if (cachedHitKey) {
       const cachedRec = rt.gwC.get(cachedHitKey);
       if (urgent) {
@@ -212,7 +215,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       }
       return true;
     }
-    const existingInFlight = rt.gwF.size > 0 ? findMatchingWatchKey(rt.gwF, target, null, false) : null;
+    const existingInFlight =
+      rt.gwF.size > 0
+        ? findMatchingWatchKey(rt.gwF, target, null, false, Date.now(), (e) => !e.claimedPlayer && !e.claimedNext)
+        : null;
     if (existingInFlight) {
       if (urgent) {
         const ex = rt.gwF.get(existingInFlight);
@@ -262,60 +268,15 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return false;
 
     const startGen = rt.wGen;
-    const context = wtBuildWatchContext(rt.ctx(), target.videoId);
-    const ytData = win.ytcfg?.data_;
-    const sts = (ytData && typeof ytData === 'object' && ytData.STS !== undefined)
-      ? ytData.STS
-      : getYtcfgValue(win, 'STS');
-    const contentPlaybackContext = {
-      html5Preference: 'HTML5_PREF_WANTS',
-      referer: win.location?.href || 'https://www.youtube.com/',
-    };
-    if (sts !== undefined && sts !== null) contentPlaybackContext.signatureTimestamp = sts;
-    if (config.disableAmbientMode) {
-      contentPlaybackContext.watchAmbientModeContext = { watchAmbientModeEnabled: false };
-    }
-
-    const playerRequest = {
-      videoId: target.videoId,
-      playbackContext: {
-        contentPlaybackContext,
-        devicePlaybackCapabilities: { supportsVp9Encoding: true, supportXhr: true },
-      },
-      racyCheckOk: false,
-      contentCheckOk: false,
-    };
-    const viewerLangs = readViewerCaptionLangs();
-    if (viewerLangs) {
-      playerRequest.captionParams = { viewerSelectedCaptionLangs: viewerLangs };
-    }
-    const watchNextRequest = {
-      videoId: target.videoId,
-      autonavState: 'STATE_NONE',
-      racyCheckOk: false,
-      contentCheckOk: false,
-    };
-    if (target.playlistId) {
-      playerRequest.playlistId = target.playlistId;
-      watchNextRequest.playlistId = target.playlistId;
-    }
-    if (target.playlistIndex !== null && target.playlistIndex !== undefined) {
-      const zeroIdx = target.indexIsZeroBased
-        ? target.playlistIndex
-        : Math.max(0, target.playlistIndex - 1);
-      playerRequest.playlistIndex = zeroIdx + 1;
-      watchNextRequest.playlistIndex = zeroIdx;
-    }
-    if (target.startTimeSecs) {
-      playerRequest.startTimeSecs = target.startTimeSecs;
-    }
-    if (isStr(target.params) && target.params) {
-      playerRequest.params = target.params;
-    }
-    const poToken = rt.getPoToken?.();
-    if (poToken) {
-      playerRequest.serviceIntegrityDimensions = poToken;
-    }
+    const { context, playerRequest, watchNextRequest } = wtBuildWatchRequestPayloads(
+      win,
+      config,
+      rt,
+      rt.ctx(),
+      target,
+      null,
+      rt.getPoToken?.() || null
+    );
 
     const abortController = wtCreateAbortController(win);
     const entry = {
@@ -324,6 +285,9 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       streamState: null,
       abortController,
       claimed: false,
+      claimedPlayer: false,
+      claimedNext: false,
+      claimedFull: false,
       urgent,
       startGen,
       releaseSlot: null,
@@ -344,7 +308,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     const preloadedNextPromise = canUseSplitWatch(win, rt)
       ? rt.claimSpecNext?.(target, abortController?.signal || null, { countHit: !lowPriority })
       : null;
-    if (shouldUseSplitWatch(win, rt) || preloadedNextPromise) {
+    if (shouldUseSplitWatch(win, rt) || preloadedNextPromise || (!rt.isStream?.() && canUseSplitWatch(win, rt))) {
       startSplitWatchPrefetch(
         ctx,
         rt,

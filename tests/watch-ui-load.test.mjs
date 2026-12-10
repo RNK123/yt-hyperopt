@@ -162,7 +162,7 @@ test('watch-ui-load: split-watch dispatches /player before /next and uses auto p
   assert.equal(calls[0].priority, 'high');
   assert.equal(calls[1].priority, 'auto');
 
-  // 2. startSplitWatchPrefetch: urgent=true -> /next auto; lowPriority=true -> /next low
+  // 2. startSplitWatchPrefetch: urgent=true and hover lowPriority=true both use high /player + auto /next (lowPriority is abort tag)
   calls.length = 0;
   const urgentEntry = { claimed: false, urgent: true };
   await startSplitWatchPrefetch(
@@ -180,7 +180,8 @@ test('watch-ui-load: split-watch dispatches /player before /next and uses auto p
     { context: parsed.context, playerRequest: { videoId: 'lowVid00001' }, watchNextRequest: { videoId: 'lowVid00001' } },
     { urgent: false, priority: null, lowPriority: true, startGen: 0, abortController: new AbortController(), entry: lowEntry, releaseSlot() {} }
   );
-  assert.equal(calls.find((c) => c.url.includes('/next')).priority, 'low');
+  assert.equal(calls.find((c) => c.url.includes('/player')).priority, 'high');
+  assert.equal(calls.find((c) => c.url.includes('/next')).priority, 'auto');
 });
 
 test('watch-ui-load: early comments continuation prefetch serves 0ms hit on opaque /next and clears on nav-start or ?lc=', async () => {
@@ -699,21 +700,21 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
     return a;
   };
 
-  // 1. Hover canceled before 135ms dwell -> 0 requests
+  // 1. Hover canceled before 40ms dwell -> 0 requests
   const aQuick = makeCardAnchor('quickVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aQuick });
-  await new Promise((r) => setTimeout(r, 40));
+  await new Promise((r) => setTimeout(r, 15));
   emitDoc('pointerout', { relatedTarget: null });
-  await new Promise((r) => setTimeout(r, 150));
+  await new Promise((r) => setTimeout(r, 70));
   assert.equal(netCalls.length, 0);
 
-  // 2. Stabilized hover >= 150ms -> warms BOTH /next and /player at low priority into gwC
+  // 2. Stabilized hover >= 40ms -> warms BOTH /next (auto) and /player (high) into gwC
   const aHover = makeCardAnchor('hoverVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aHover });
-  await new Promise((r) => setTimeout(r, 190));
+  await new Promise((r) => setTimeout(r, 90));
   assert.equal(netCalls.length, 2);
-  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'low' && c.videoId === 'hoverVid001'));
-  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/player') && c.priority === 'low' && c.videoId === 'hoverVid001'));
+  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'auto' && c.videoId === 'hoverVid001'));
+  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/player') && c.priority === 'high' && c.videoId === 'hoverVid001'));
   assert.equal(stats.getWatchPrefetched, 1);
 
   // 3. Click (pointerdown + get_watch) on Chromium serves BOTH /player and /next from 0ms cache without duplicate fetches!
