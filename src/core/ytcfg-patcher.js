@@ -211,7 +211,6 @@ export function installYtcfgPatcher(ctx) {
   let cache = {};
   let serializedMemo = null;
   let patchedSerialized = new WeakMap();
-  let origExternalFullscreen = null;
 
   const getFlagEntries = () =>
     cache.flagEntries || (cache.flagEntries = getCachedExperimentFlagEntries(config));
@@ -256,23 +255,8 @@ export function installYtcfgPatcher(ctx) {
     if (patched > 0) stats.ytcfgFlagsPatched += patched;
   }
 
-  function restoreExternalFullscreen(cfg) {
-    if (origExternalFullscreen && origExternalFullscreen.get(cfg) === true && cfg.externalFullscreen === false) {
-      try {
-        cfg.externalFullscreen = true;
-        origExternalFullscreen.delete(cfg);
-      } catch {}
-    }
-  }
-
   function applyPlayerContextOverrides(wpcc) {
-    if (!isObj(wpcc)) return;
-    if (!config.enabled || !config.patchYtcfg) {
-      for (const cfg of Object.values(wpcc)) {
-        if (isObj(cfg)) restoreExternalFullscreen(cfg);
-      }
-      return;
-    }
+    if (!isObj(wpcc) || !config.enabled || !config.patchYtcfg) return;
     const playerMap = getPlayerMap();
     let lastRaw = null;
     let lastRes = null;
@@ -281,14 +265,6 @@ export function installYtcfgPatcher(ctx) {
       if (!isObj(cfg)) continue;
       if (config.silenceTelemetry && cfg.enableCsiLogging !== false) trySetFlag(cfg, 'enableCsiLogging', false);
       if (config.disableAmbientMode && cfg.cinematicSettingsAvailable) trySetFlag(cfg, 'cinematicSettingsAvailable', false);
-      if (config.fastFullscreen && cfg.externalFullscreen === true) {
-        if (trySetFlag(cfg, 'externalFullscreen', false)) {
-          if (!origExternalFullscreen) origExternalFullscreen = new WeakMap();
-          origExternalFullscreen.set(cfg, true);
-        }
-      } else if (!config.fastFullscreen) {
-        restoreExternalFullscreen(cfg);
-      }
       const raw = cfg.serializedExperimentFlags;
       if (isStr(raw) && patchedSerialized.get(cfg) !== raw) {
         let res = raw === lastRaw ? lastRes : serializedMemo?.get(raw);

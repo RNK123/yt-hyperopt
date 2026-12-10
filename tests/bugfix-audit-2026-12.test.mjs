@@ -205,7 +205,7 @@ test('background.js handles waking tabs events before hydrateOnWakeup finishes a
   assert.ok(sessionWrites > writesBefore, 'Alarm must still persist tab activity when tabs.discard is absent');
 });
 
-test('popup updateConfig on fresh install persists configVersion so migrateConfig keeps fastFullscreen=true', async () => {
+test('popup updateConfig on fresh install persists configVersion so migrateConfig preserves user choice', async () => {
   const popupSrc = readPopupSource(ROOT);
   const stored = {};
   const els = new Map();
@@ -269,10 +269,10 @@ test('popup updateConfig on fresh install persists configVersion so migrateConfi
   vm.runInContext(`${popupSrc}\nglobalThis.__testUpdateConfig = updateConfig;`, sandbox);
   await new Promise((r) => setTimeout(r, 15));
 
-  await sandbox.__testUpdateConfig({ fastFullscreen: true });
+  await sandbox.__testUpdateConfig({ warpWatchPrefetch: false });
   assert.equal(stored.ytHyperOptConfig.configVersion, CURRENT_CONFIG_VERSION);
-  assert.equal(stored.ytHyperOptConfig.fastFullscreen, true);
-  assert.equal(migrateConfig(stored.ytHyperOptConfig).fastFullscreen, true);
+  assert.equal(stored.ytHyperOptConfig.warpWatchPrefetch, false);
+  assert.equal(migrateConfig(stored.ytHyperOptConfig).warpWatchPrefetch, false);
 });
 
 test('dom-write-dedup cancels pending debounce on immediate delivery, merges multi-target entries, and handles unobserve', async () => {

@@ -32,8 +32,7 @@ Architecture **100 % MV3 zéro-latence au boot** : aucun hook global sur `create
 1. **Zero-RTT Prefetch (`/get_watch`, `/reel/reel_item_watch`, `/browse` & `/search`)** :
    - Précharge `POST /youtubei/v1/get_watch` (ou `/player` + `/next` en mode split Firefox) et `/youtubei/v1/reel/reel_item_watch` (Shorts) sur intention confirmée (`pointerdown`, `touchstart`, `:focus-visible`, `Shift+N` / fin de lecture) avec `priority: 'high'`, streaming incrémental pull-based (préconnexion `googlevideo.com` dès le Chunk 0), recherche `0 ms` au submit et support des corps gzippés.
    - Précharge `POST /youtubei/v1/browse` sur intention confirmée (`pointerdown` / `touchstart` / `:focus-visible`) et sert un cache d'historique `popstate` isolé par compte.
-2. **Démarrage vidéo, Ultra-Fast Seek & Plein écran direct (optionnel)** :
-   - Option avancée `fastFullscreen` (désactivée par défaut afin de préserver les panneaux chapitres/commentaires/chat en plein écran) permettant de désactiver `externalFullscreen` dans `WEB_PLAYER_CONTEXT_CONFIGS` pour passer directement `#movie_player` en `:fullscreen`.
+2. **Démarrage vidéo & Ultra-Fast Seek** :
    - Reset immédiat du backoff/rate-limiter au seek, rétention du buffer arrière, transitions CSS `0s` sur scrubber/bezel et plein écran, et mise en pause du déchargement d'images pendant un seek ou en plein écran.
    - Feuilles Google Fonts non bloquantes, bypass `ResizeObserver` au boot/SPA et élagage JSON `/next`.
 3. **SponsorBlock natif** :

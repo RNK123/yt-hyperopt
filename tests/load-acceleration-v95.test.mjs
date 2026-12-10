@@ -561,7 +561,7 @@ test('watch-turbo resolves /@handle and guide browseEndpoints with exact browseI
   assert.equal(calls.length, before);
 });
 
-test('ytcfg-patcher clears ZWIEBACK_PING_URLS, applies verified 2026 flags, and bootstrap toggles fastFullscreen cleanly', () => {
+test('ytcfg-patcher clears ZWIEBACK_PING_URLS, applies verified 2026 flags, and leaves externalFullscreen untouched', () => {
   const store = {
     ZWIEBACK_PING_URLS: ['https://www.google.com/pagead/lvz?evtid=1'],
     EXPERIMENT_FLAGS: {
@@ -632,13 +632,9 @@ test('ytcfg-patcher clears ZWIEBACK_PING_URLS, applies verified 2026 flags, and 
   win.ytcfg.set({ ZWIEBACK_PING_URLS: ['https://www.google.com/pagead/lvz?evtid=3'] });
   assert.deepEqual(store.ZWIEBACK_PING_URLS, []);
 
-  // Dynamic fastFullscreen toggle updates & restores externalFullscreen (default sets externalFullscreen=false for fast fullscreen)
+  // externalFullscreen is left untouched (direct fullscreen feature removed)
   const wp = store.WEB_PLAYER_CONTEXT_CONFIGS.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH;
-  assert.equal(wp.externalFullscreen, false);
-  api.updateConfig({ fastFullscreen: false });
   assert.equal(wp.externalFullscreen, true);
-  api.updateConfig({ fastFullscreen: true });
-  assert.equal(wp.externalFullscreen, false);
 
   // Absent ZWIEBACK_PING_URLS is not created on store
   const store2 = { EXPERIMENT_FLAGS: {} };
@@ -1149,7 +1145,7 @@ test('regression: mid-stream /get_watch claim releases activePrefetches slot so 
   resolveOtherBrowse(new Response('{}', { status: 200 }));
 });
 
-test('regression: rootless DCL cleanup, cdnPreconnect re-enable, SVG pointerover filter, enabled=false externalFullscreen restore, and prototype customElements.define restore', () => {
+test('regression: rootless DCL cleanup, cdnPreconnect re-enable, SVG pointerover filter, ytcfg-patcher tracing cap, and prototype customElements.define restore', () => {
   // 1. whenDocRootReady disconnects observer on rootless DOMContentLoaded
   let dclDisconnected = 0;
   let dclHandler = null;
@@ -1195,22 +1191,13 @@ test('regression: rootless DCL cleanup, cdnPreconnect re-enable, SVG pointerover
   });
   assert.equal(docL.has('pointerover'), false);
 
-  // 4. ytcfg-patcher restores externalFullscreen when enabled=false or patchYtcfg=false, and sets web_tracing_max_spans_per_page=0
+  // 4. ytcfg-patcher leaves externalFullscreen untouched and sets web_tracing_max_spans_per_page=0
   const wp = { externalFullscreen: true, serializedExperimentFlags: '' };
   const store = { EXPERIMENT_FLAGS: {}, WEB_PLAYER_CONTEXT_CONFIGS: { watch: wp } };
-  const yCfg = { ...DEFAULT_CONFIG, fastFullscreen: true };
-  const ytH = installYtcfgPatcher({ win: { ytcfg: { d: () => store, set() {} } }, config: yCfg, stats: createStats() });
-  assert.equal(wp.externalFullscreen, false);
+  const yCfg = { ...DEFAULT_CONFIG };
+  installYtcfgPatcher({ win: { ytcfg: { d: () => store, set() {} } }, config: yCfg, stats: createStats() });
+  assert.equal(wp.externalFullscreen, true);
   assert.equal(store.EXPERIMENT_FLAGS.web_tracing_max_spans_per_page, 0);
-  yCfg.enabled = false;
-  ytH.updateConfig();
-  assert.equal(wp.externalFullscreen, true);
-  yCfg.enabled = true;
-  ytH.updateConfig();
-  assert.equal(wp.externalFullscreen, false);
-  yCfg.patchYtcfg = false;
-  ytH.updateConfig();
-  assert.equal(wp.externalFullscreen, true);
 
   // 5. polymer-optimizer deletes own define property when inherited from prototype and preserves arg count
   const argCounts = [];

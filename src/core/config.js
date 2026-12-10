@@ -28,7 +28,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   cdnPreconnect: true,
   disableRipples: true,
   disableHeavyTransitions: true,
-  fastFullscreen: true,
   warpWatchPrefetch: true,
   warpBrowsePrefetch: true,
   warpHydrationBoost: true,
@@ -166,9 +165,6 @@ export function migrateConfig(raw) {
   if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
   if (ver === 12 && next.warpHydrationBoost === false) {
     next.warpHydrationBoost = true;
-  }
-  if (ver < 15) {
-    next.fastFullscreen = true;
   }
   next.configVersion = CURRENT_CONFIG_VERSION;
   return sanitizeConfig(next);

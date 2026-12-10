@@ -178,8 +178,8 @@ test('ytcfg-patcher patches web_frosted_glass=false and web_player_frosted_glass
   assert.ok(serialized.includes('web_player_frosted_glass_blur_radius_float=0.0'));
 });
 
-test('ytcfg-patcher disables externalFullscreen on WEB_PLAYER_CONTEXT_CONFIGS when fastFullscreen is enabled', () => {
-  const makeWin = () => ({
+test('ytcfg-patcher leaves externalFullscreen untouched on WEB_PLAYER_CONTEXT_CONFIGS', () => {
+  const win = {
     ytcfg: {
       data_: {
         WEB_PLAYER_CONTEXT_CONFIGS: {
@@ -193,27 +193,15 @@ test('ytcfg-patcher disables externalFullscreen on WEB_PLAYER_CONTEXT_CONFIGS wh
         return this.data_;
       },
     },
-  });
+  };
 
-  const winOn = makeWin();
   installYtcfgPatcher({
-    win: winOn,
-    config: { enabled: true, patchYtcfg: true, fastFullscreen: true },
+    win,
+    config: { enabled: true, patchYtcfg: true },
     stats: { ytcfgFlagsPatched: 0 },
   });
   assert.equal(
-    winOn.ytcfg.data_.WEB_PLAYER_CONTEXT_CONFIGS.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH.externalFullscreen,
-    false
-  );
-
-  const winOff = makeWin();
-  installYtcfgPatcher({
-    win: winOff,
-    config: { enabled: true, patchYtcfg: true, fastFullscreen: false },
-    stats: { ytcfgFlagsPatched: 0 },
-  });
-  assert.equal(
-    winOff.ytcfg.data_.WEB_PLAYER_CONTEXT_CONFIGS.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH.externalFullscreen,
+    win.ytcfg.data_.WEB_PLAYER_CONTEXT_CONFIGS.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH.externalFullscreen,
     true
   );
 });

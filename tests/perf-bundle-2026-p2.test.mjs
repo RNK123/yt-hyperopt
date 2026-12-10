@@ -314,7 +314,7 @@ test('P2-1: popup defers Advanced tab DOM until first selectTab("advanced") and 
   let storedState = {
     ...DEFAULT_CONFIG,
     warpWatchPrefetch: false,
-    fastFullscreen: true,
+    instantWatchPaint: true,
     autoDiscardBackgroundTabs: true,
     autoDiscardMinutes: 45,
   };
@@ -408,7 +408,7 @@ test('P2-1: popup defers Advanced tab DOM until first selectTab("advanced") and 
     els.get('advanced-groups').queryAll((n) => n.tagName === 'INPUT' && n.getAttribute('data-key') === key)[0];
 
   assert.equal(findAdvCb('warpWatchPrefetch').checked, false, 'Hydrated false value must sync on lazy build');
-  assert.equal(findAdvCb('fastFullscreen').checked, true, 'Hydrated true value must sync on lazy build');
+  assert.equal(findAdvCb('instantWatchPaint').checked, true, 'Hydrated true value must sync on lazy build');
   assert.equal(findAdvCb('disableAmbientMode').checked, false, 'Pre-build storage.onChanged value must sync on lazy build');
   assert.equal(findAdvCb('autoDiscardBackgroundTabs').checked, true);
 
@@ -426,7 +426,7 @@ test('P2-1: popup defers Advanced tab DOM until first selectTab("advanced") and 
   els.get('btn-reset').dispatch('click');
   await flushMicrotasks();
   assert.equal(findAdvCb('warpWatchPrefetch').checked, DEFAULT_CONFIG.warpWatchPrefetch);
-  assert.equal(findAdvCb('fastFullscreen').checked, DEFAULT_CONFIG.fastFullscreen);
+  assert.equal(findAdvCb('instantWatchPaint').checked, DEFAULT_CONFIG.instantWatchPaint);
   assert.equal(findAdvCb('autoDiscardBackgroundTabs').checked, false);
   assert.equal(discardSel.disabled, true);
 });

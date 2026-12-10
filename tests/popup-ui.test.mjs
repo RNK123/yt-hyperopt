@@ -636,12 +636,11 @@ test('all 22 active boolean toggles are rendered (5 unused options removed), wir
     'sponsorBlock',
     'flashbangDefender',
     'cleanMenus',
-    // Advanced: Vitesse & Navigation (6)
+    // Advanced: Vitesse & Navigation (5)
     'warpWatchPrefetch',
     'warpBrowsePrefetch',
     'instantWatchPaint',
     'predictiveWatchUi',
-    'fastFullscreen',
     'trimWatchPayload',
     // Advanced: Interface & Effets (5)
     'disableAmbientMode',
@@ -666,6 +665,7 @@ test('all 22 active boolean toggles are rendered (5 unused options removed), wir
     'warpHydrationBoost',
     'apiResponseCache',
     'speculativePrefetch',
+    'fastFullscreen',
   ]) {
     assert.equal(h.findCheckboxByKey(removedKey), null, `Unused option ${removedKey} must not be rendered in popup`);
   }
@@ -691,8 +691,8 @@ test('all 22 active boolean toggles are rendered (5 unused options removed), wir
   const getGroupCounts = () =>
     advDetails.map((d) => d.queryAll((n) => n.classList.contains('adv-count'))[0].textContent);
 
-  // Initial defaults: speed=6/6 (fastFullscreen on by default), ui=5/5, memory=4/4, privacy=1/2
-  assert.deepEqual(getGroupCounts(), ['6/6', '5/5', '4/4', '1/2']);
+  // Initial defaults: speed=5/5, ui=5/5, memory=4/4, privacy=1/2
+  assert.deepEqual(getGroupCounts(), ['5/5', '5/5', '4/4', '1/2']);
 
   // Verify every single one of the 22 toggles exists, matches DEFAULT_CONFIG, and persists on change
   for (const key of expected22Keys) {
@@ -710,8 +710,8 @@ test('all 22 active boolean toggles are rendered (5 unused options removed), wir
     assert.equal(sent.payload[key], nextVal, `UPDATE_CONFIG missing ${key}=${nextVal}`);
   }
 
-  // After inverting every toggle, counts invert cleanly: 0/6, 0/5, 0/4, 1/2
-  assert.deepEqual(getGroupCounts(), ['0/6', '0/5', '0/4', '1/2']);
+  // After inverting every toggle, counts invert cleanly: 0/5, 0/5, 0/4, 1/2
+  assert.deepEqual(getGroupCounts(), ['0/5', '0/5', '0/4', '1/2']);
   assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
   assert.equal(advDetails[1].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
   assert.equal(advDetails[3].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
@@ -1081,9 +1081,9 @@ test('full 43-key reset via config-shared.js replaces storage without residual k
   );
   assert.equal(h.els.get('toggle-enabled').checked, false);
 
-  // Full 44-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 44 DEFAULT_CONFIG keys restored)
+  // Full 43-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 43 DEFAULT_CONFIG keys restored)
   const expectedKeys = Object.keys(DEFAULT_CONFIG).sort();
-  assert.equal(expectedKeys.length, 44);
+  assert.equal(expectedKeys.length, 43);
 
   h.els.get('btn-reset').dispatch('click');
   await flushMicrotasks();

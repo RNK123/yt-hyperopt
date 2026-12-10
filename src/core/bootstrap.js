@@ -14,7 +14,6 @@ import { installMediaOptimizer } from './media-optimizer.js';
 import { installMemoryReclaimer } from './memory-reclaimer.js';
 import { installSponsorBlock } from './sponsorblock.js';
 import { installFlashbangDefender } from './flashbang-defender.js';
-import { installFullscreenPanels } from './fullscreen-panels.js';
 import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
 import { stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
@@ -25,7 +24,7 @@ function boot2GetKeySets() {
     boot2KeySets = {
       ytcfg: new Set([
         'enabled', 'patchYtcfg', 'disableAmbientMode', 'disableLottieAnimations', 'silenceTelemetry',
-        'instantWatchPaint', 'disableHeavyTransitions', 'fastFullscreen', 'reduceBlurFilters',
+        'instantWatchPaint', 'disableHeavyTransitions', 'reduceBlurFilters',
         'trimWatchPayload', 'warpHydrationBoost', 'warpWatchPrefetch', 'elementPoolCap', 'maxInlinePreviewPlayers',
       ]),
       watchTurbo: new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']),
@@ -124,7 +123,6 @@ export function bootHyperOpt(win = globalThis) {
   let spaHandle = null;
   let sbHandle = null;
   let fbHandle = null;
-  let fsPanelsHandle = null;
   let telemetryCollectorHandle = null;
 
   let ensureTelemetryCollector = () => telemetryCollectorHandle;
@@ -207,7 +205,6 @@ export function bootHyperOpt(win = globalThis) {
     }
     fbHandle = installFlashbangDefender(ctx);
     onDomReady(() => {
-      fsPanelsHandle = installFullscreenPanels(ctx);
       spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
     });
 
@@ -274,7 +271,6 @@ export function bootHyperOpt(win = globalThis) {
     reclaimerHandle?.updateConfig(changedKeys);
     sbHandle?.updateConfig(changedKeys);
     fbHandle?.updateConfig(changedKeys);
-    fsPanelsHandle?.updateConfig?.(changedKeys);
 
     const snapshot = snapshotConfig();
     if (!fromBridge) {

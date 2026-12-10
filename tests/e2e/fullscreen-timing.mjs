@@ -597,10 +597,8 @@ function fmt(s) {
 const BASE_CONFIGS = [
   { name: 'no_ext_default_fade', withExt: false, zeroFade: false, patch: null },
   { name: 'ext_def_default_fade', withExt: true, zeroFade: false, patch: null },
-  { name: 'ext_fastFs_default_fade', withExt: true, zeroFade: false, patch: { fastFullscreen: true } },
   { name: 'no_ext_zero_fade', withExt: false, zeroFade: true, patch: null },
   { name: 'ext_def_zero_fade', withExt: true, zeroFade: true, patch: null },
-  { name: 'ext_fastFs_zero_fade', withExt: true, zeroFade: true, patch: { fastFullscreen: true } },
 ];
 
 const BISECT_CONFIGS = [

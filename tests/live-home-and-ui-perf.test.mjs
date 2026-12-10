@@ -432,15 +432,15 @@ test('memory-reclaimer yt-navigate-finish does not treat Event object as scanAft
   assert.equal(observedCount, 0);
 });
 
-test('config v12 -> v15 migration restores warpHydrationBoost, re-enables fastFullscreen, and strips retired flags', () => {
+test('config v12 -> v15 migration restores warpHydrationBoost and strips retired flags including fastFullscreen', () => {
   assert.equal(CURRENT_CONFIG_VERSION, 15);
   assert.equal(DEFAULT_CONFIG.warpHydrationBoost, true);
   assert.equal('boostIdleCallbacks' in DEFAULT_CONFIG, false);
-  assert.equal(DEFAULT_CONFIG.fastFullscreen, true);
+  assert.equal('fastFullscreen' in DEFAULT_CONFIG, false);
   const migrated = migrateConfig({
     configVersion: 12,
     warpHydrationBoost: false,
-    fastFullscreen: false,
+    fastFullscreen: true,
     apiResponseCache: true,
     fastPointerNavigation: true,
     warpCommentsPrefetch: true,
@@ -448,25 +448,11 @@ test('config v12 -> v15 migration restores warpHydrationBoost, re-enables fastFu
   });
   assert.equal(migrated.configVersion, 15);
   assert.equal(migrated.warpHydrationBoost, true);
-  assert.equal(migrated.fastFullscreen, true);
+  assert.equal('fastFullscreen' in migrated, false);
   assert.equal('apiResponseCache' in migrated, false);
   assert.equal('fastPointerNavigation' in migrated, false);
   assert.equal('warpCommentsPrefetch' in migrated, false);
   assert.equal('boostIdleCallbacks' in migrated, false);
-
-  // v13/v14 -> v15 re-enables fastFullscreen=true for fast fullscreen transitions
-  const migrated13 = migrateConfig({ configVersion: 13, fastFullscreen: false });
-  assert.equal(migrated13.configVersion, 15);
-  assert.equal(migrated13.fastFullscreen, true);
-
-  const migrated14 = migrateConfig({ configVersion: 14, fastFullscreen: false });
-  assert.equal(migrated14.configVersion, 15);
-  assert.equal(migrated14.fastFullscreen, true);
-
-  // Explicit opt-out on v15 is preserved
-  const optOut15 = migrateConfig({ configVersion: 15, fastFullscreen: false });
-  assert.equal(optOut15.configVersion, 15);
-  assert.equal(optOut15.fastFullscreen, false);
 });
 
 test('FEsubscriptions click with USER_SESSION_ID + EOM_VISITOR_DATA computes _u SAPISIDHASH and serves single-RTT hit', async () => {

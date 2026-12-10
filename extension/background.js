@@ -31,7 +31,7 @@ try {
       silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 75, domNodeResetThreshold: 55000,
       trimMediaBuffer: true, keepPastBufferSeconds: 30, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
       autoDiscardMinutes: 20, cdnPreconnect: true,
-      disableRipples: true, disableHeavyTransitions: true, fastFullscreen: true, warpWatchPrefetch: true,
+      disableRipples: true, disableHeavyTransitions: true, warpWatchPrefetch: true,
       warpBrowsePrefetch: true, warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: true, trimWatchPayload: true,
       cleanMenus: true, maxInitialSidebarItems: 12, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
@@ -78,9 +78,6 @@ try {
       if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
       if (ver === 12 && next.warpHydrationBoost === false) {
         next.warpHydrationBoost = true;
-      }
-      if (ver < 15) {
-        next.fastFullscreen = true;
       }
       next.configVersion = CURRENT_CONFIG_VERSION;
       return sanitizeConfig(next);

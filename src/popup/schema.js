@@ -11,7 +11,7 @@ const FALLBACK_DEFAULT_CONFIG = Object.freeze({
   pruneLiveChat: true, maxLiveChatMessages: 120, silenceTelemetry: true, smartSpaHeapReset: true,
   spaNavResetThreshold: 75, domNodeResetThreshold: 55000, trimMediaBuffer: true, keepPastBufferSeconds: 30,
   codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,
-  disableRipples: true, disableHeavyTransitions: true, fastFullscreen: true,
+  disableRipples: true, disableHeavyTransitions: true,
   warpWatchPrefetch: true, warpBrowsePrefetch: true, warpHydrationBoost: true,
   instantWatchPaint: true, predictiveWatchUi: true, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 12,
   proactiveAdShield: true, sponsorBlock: true,
@@ -55,7 +55,6 @@ const ADVANCED_GROUPS = [
     ['warpBrowsePrefetch', 'Navigation rapide des pages', 'Prépare chaînes et flux dès le clic'],
     ['instantWatchPaint', 'Rendu immédiat de la page', 'Affiche l’interface vidéo sans délai inutile'],
     ['predictiveWatchUi', 'Interface vidéo instantanée (survol + aperçu)', 'Pré-charge /next, cache Accueil/Abos et survol pages/chaînes'],
-    ['fastFullscreen', 'Plein écran direct', 'Lecteur seul rapide ; chapitres et commentaires accessibles via le bouton dédié (P)'],
     ['trimWatchPayload', 'Allègement des réponses vidéo', 'Filtre les données superflues avant affichage'],
   ]],
   ['ui', 'Interface & Effets', false, [

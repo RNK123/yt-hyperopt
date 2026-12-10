@@ -63,7 +63,6 @@ const CORE_FILES = [
   'src/core/memory-reclaimer.js',
   'src/core/sponsorblock.js',
   'src/core/flashbang-defender.js',
-  'src/core/fullscreen-panels.js',
   'src/core/spa-heap-guard.js',
   'src/core/telemetry-collector.js',
   'src/core/bootstrap.js',
