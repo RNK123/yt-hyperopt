@@ -96,7 +96,7 @@ export function collectHeroThumbLists(initialData, maxCount) {
   return out;
 }
 
-export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } = {}) {
+export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false, tagName = null } = {}) {
   let headObserver = null;
   let rootObserver = null;
   let stopped = false;
@@ -109,6 +109,13 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } =
     rootObserver = null;
     disconnectObs(headObserver);
     headObserver = null;
+  }
+
+  function dispatchNode(node) {
+    if (!node) return;
+    if (node.nodeType !== undefined && node.nodeType !== 1) return;
+    if (tagName !== null && node.tagName !== tagName) return;
+    onNode(node);
   }
 
   function init() {
@@ -130,7 +137,7 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } =
         return;
       }
       const children = doc.head.children || doc.head.childNodes || [];
-      for (let i = 0; i < children.length; i++) onNode(children[i]);
+      for (let i = 0; i < children.length; i++) dispatchNode(children[i]);
       if (stopped || doc.body || (doc.readyState && doc.readyState !== 'loading')) {
         stop();
         return;
@@ -138,8 +145,9 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false } =
       if (!headObserver && isFn(win.MutationObserver)) {
         headObserver = new win.MutationObserver((mutations) => {
           for (let i = 0; i < mutations.length; i++) {
-            const added = mutations[i].addedNodes || [];
-            for (let j = 0; j < added.length; j++) onNode(added[j]);
+            const added = mutations[i].addedNodes;
+            if (!added || added.length === 0) continue;
+            for (let j = 0; j < added.length; j++) dispatchNode(added[j]);
           }
           if (stopped || doc.body || (doc.readyState && doc.readyState !== 'loading')) stop();
         });

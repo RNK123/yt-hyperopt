@@ -407,6 +407,7 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
       if (pt.youtubeRemarketingUrl !== undefined) delete pt.youtubeRemarketingUrl;
       if (pt.googleRemarketingUrl !== undefined) delete pt.googleRemarketingUrl;
     }
+    if (pr.adBreakParams !== undefined) delete pr.adBreakParams;
     if (pr.adBreakHeartbeatParams !== undefined) delete pr.adBreakHeartbeatParams;
     if (pr.adThrottlingParameters !== undefined) delete pr.adThrottlingParameters;
     if (pr.responseContext && pr.responseContext.serviceTrackingParams !== undefined) {

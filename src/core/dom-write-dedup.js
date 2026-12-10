@@ -72,9 +72,11 @@ export function installDomWriteDedup(ctx) {
   let navBypassUntil = Date.now() + 3000;
   let fsPolishUntil = 0;
   let fullscreenEpoch = 0;
+  let isDocFs = isDocumentFullscreen(doc);
   const setNavBypass = (ms) => { navBypassUntil = bumpDeadline(navBypassUntil, ms); };
   const setFsPolishWindow = () => { fsPolishUntil = bumpDeadline(fsPolishUntil, DWD_FS_POLISH_WINDOW_MS); };
   const onFullscreenChange = () => {
+    isDocFs = isDocumentFullscreen(doc);
     fullscreenEpoch += 1;
     setFsPolishWindow();
   };
@@ -82,7 +84,7 @@ export function installDomWriteDedup(ctx) {
   onSharedEvent(win, 'yt-navigate-start', onNavBypass, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavBypass, { passive: true });
   onSharedEvent(win, 'popstate', onNavBypass, { passive: true });
-  attachFullscreenListeners(doc, config, onFullscreenChange, setFsPolishWindow);
+  attachFullscreenListeners(doc, config, onFullscreenChange, setFsPolishWindow, { skipPointer: true });
 
   if (isFn(win.ResizeObserver)) {
     const NativeRO = win.ResizeObserver;
@@ -163,8 +165,8 @@ export function installDomWriteDedup(ctx) {
 
         this._native = new NativeRO((entries) => {
           if (this._disconnected) return;
-          // O(1) fast-path outside fullscreen polish window: zero tree walks
-          if (fsPolishUntil === 0 && seenFsEpoch === fullscreenEpoch && !lastFullscreen && !isDocumentFullscreen(doc)) {
+          // O(1) fast-path outside fullscreen polish window: zero C++ DOM bindings or tree walks
+          if (fsPolishUntil === 0 && seenFsEpoch === fullscreenEpoch && !lastFullscreen && !isDocFs) {
             if (!config.enabled || !config.resizeLoopGuard || Date.now() < navBypassUntil) {
               if (this._debounceTimer === null && (this._pendingEntries === null || this._pendingEntries.size === 0)) {
                 callback.call(this, entries, this);
@@ -174,6 +176,7 @@ export function installDomWriteDedup(ctx) {
           }
           const now = Date.now();
           const curFullscreen = isDocumentFullscreen(doc);
+          isDocFs = curFullscreen;
           const fsFlipped = curFullscreen !== lastFullscreen;
           const fsEpochChanged = seenFsEpoch !== fullscreenEpoch;
           if (fsEpochChanged || fsFlipped) {

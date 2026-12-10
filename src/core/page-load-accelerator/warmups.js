@@ -186,7 +186,10 @@ export function createPageLoadWarmups(ctx, attachPreconnect, preloadThumbs = nul
 
     const onScrollIntent = () => {
       if (fired || !loadDone) return;
-      if (isWatchFlexyVisible()) scheduleIdle();
+      // Avoid reading flexy.offsetHeight synchronously inside scroll/wheel (forced layout reflow).
+      if (!doc || !isFn(doc.querySelector) || Boolean(doc.querySelector('ytd-watch-flexy'))) {
+        scheduleIdle();
+      }
     };
 
     const onNavStart = () => {

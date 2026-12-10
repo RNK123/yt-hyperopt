@@ -5,8 +5,6 @@ import {
   psWrapTextEncode,
 } from './payload.js';
 
-const SHIELD_PARSE_SMALL_RE = /"(?:playabilityStatus|playerResponse|watchNextResponse|contents|actions|items|onResponseReceivedActions|overlay)"/;
-
 export function installShieldRequestHooks(ctx, env) {
   const { win, config } = ctx;
   const { isActiveForCurrentPage, maybePatchObject, handleParsedResponse, patchedObjects } = env;
@@ -150,15 +148,15 @@ export function installShieldRequestHooks(ctx, env) {
       if (res === null || typeof res !== 'object' || !config.enabled) return res;
       if (typeof text === 'string') {
         const tlen = text.length;
-        if (tlen < 20) return res;
+        if (tlen < 24) return res;
         let c0 = text.charCodeAt(0);
-        if (c0 <= 32) {
+        if (c0 !== 123 && c0 !== 91) {
+          if (c0 > 32) return res;
           let idx = 1;
           while (idx < tlen && text.charCodeAt(idx) <= 32) idx += 1;
           c0 = idx < tlen ? text.charCodeAt(idx) : 0;
+          if (c0 !== 123 && c0 !== 91) return res;
         }
-        if (c0 !== 123 && c0 !== 91) return res;
-        if (tlen < 256 && !SHIELD_PARSE_SMALL_RE.test(text)) return res;
       }
       if (Array.isArray(res)) {
         const len = res.length;

@@ -1,7 +1,20 @@
 export const EMPTY_PING_URLS = Object.freeze([]);
 
 const YTCFG_FLAG_DICT = '_logging|web_|enable|tion|watch_|ing_|_killswitch|shorts_|log_|player|kevlar_|cinematic|disable|anima|lay_|report|_client|transi|_on_|network|buffer|preload|error|prefetch|_request|_for_'.split('|');
-const ytcfgDec = (s) => s.replace(/[A-Z]/g, (c) => YTCFG_FLAG_DICT[c.charCodeAt(0) - 65]);
+function ytcfgDec(s) {
+  let out = '';
+  let start = 0;
+  const len = s.length;
+  for (let i = 0; i < len; i++) {
+    const c = s.charCodeAt(i);
+    if (c >= 65 && c <= 90) {
+      if (i > start) out += s.slice(start, i);
+      out += YTCFG_FLAG_DICT[c - 65];
+      start = i + 1;
+    }
+  }
+  return start === 0 ? s : start < len ? out + s.slice(start) : out;
+}
 
 function ytcfgSetF(o, v, s, p = '') {
   const ks = ytcfgDec(s).split(' ');

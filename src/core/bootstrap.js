@@ -82,6 +82,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   const config = loadConfig(storage);
   const stats = createStats();
   const domReadyQueue = [];
+  const wasCompleteAtBoot = doc?.readyState === 'complete';
   let domReadyFlushed = !doc || doc.readyState !== 'loading' || !isFn(doc.addEventListener);
   function onDomReady(fn) {
     if (domReadyFlushed) {
@@ -140,6 +141,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     if (earlyDiagEvents.length < 60) earlyDiagEvents.push(mod, code, msg);
   }
 
+  let earlyFbPropsWritten = false;
   function syncEarlyFlashbang() {
     if (doc && !doc.head && !doc.documentElement) {
       whenDocRootReady(doc, win, syncEarlyFlashbang);
@@ -151,21 +153,26 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     if (root) {
       if (isEnabled) {
         root.setAttribute?.('data-ytho-fb', '1');
-        const bright = (brightPct * 0.01).toFixed(2);
-        const contrast = (contrastPct * 0.01).toFixed(2);
-        const filterVal = contrastPct === 100 ? `brightness(${bright})` : `brightness(${bright}) contrast(${contrast})`;
-        if (contrastPct !== 100) root.setAttribute?.('data-ytho-fb-contrast', '1');
-        else root.removeAttribute?.('data-ytho-fb-contrast');
-        const style = root.style;
-        if (style) {
-          if (isFn(style.setProperty)) {
-            style.setProperty('--ytho-fb-bright', bright);
-            style.setProperty('--ytho-fb-contrast', contrast);
-            style.setProperty('--ytho-fb-filter', filterVal);
-          } else {
-            style['--ytho-fb-bright'] = bright;
-            style['--ytho-fb-contrast'] = contrast;
-            style['--ytho-fb-filter'] = filterVal;
+        // content.css provides default var(--ytho-fb-bright, 0.55) / var(--ytho-fb-contrast, 1) fallbacks,
+        // so skip 3 inline style.setProperty DOM mutations on default document_start boot.
+        if (brightPct !== 55 || contrastPct !== 100 || earlyFbPropsWritten) {
+          const bright = (brightPct * 0.01).toFixed(2);
+          const contrast = (contrastPct * 0.01).toFixed(2);
+          const filterVal = contrastPct === 100 ? `brightness(${bright})` : `brightness(${bright}) contrast(${contrast})`;
+          if (contrastPct !== 100) root.setAttribute?.('data-ytho-fb-contrast', '1');
+          else root.removeAttribute?.('data-ytho-fb-contrast');
+          const style = root.style;
+          if (style) {
+            earlyFbPropsWritten = true;
+            if (isFn(style.setProperty)) {
+              style.setProperty('--ytho-fb-bright', bright);
+              style.setProperty('--ytho-fb-contrast', contrast);
+              style.setProperty('--ytho-fb-filter', filterVal);
+            } else {
+              style['--ytho-fb-bright'] = bright;
+              style['--ytho-fb-contrast'] = contrast;
+              style['--ytho-fb-filter'] = filterVal;
+            }
           }
         }
       } else {
@@ -386,6 +393,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     ctx,
     isSubFrame,
     isBlankSubFrame,
+    wasCompleteAtBoot,
     domReadyFlushed: () => domReadyFlushed,
     playerShield: playerShieldHandle,
     pageLoad: pageLoadHandle,

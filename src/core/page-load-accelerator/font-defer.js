@@ -102,7 +102,10 @@ export function createGoogleFontDeferrer(ctx) {
   function scanExistingHeadLinks() {
     const children = doc?.head?.children || doc?.head?.childNodes;
     if (!children) return;
-    for (let i = 0; i < children.length; i++) deferGoogleFontLink(children[i]);
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      if (child && child.tagName === 'LINK') deferGoogleFontLink(child);
+    }
   }
 
   let obs = null;
@@ -121,7 +124,7 @@ export function createGoogleFontDeferrer(ctx) {
         obs = createHeadNodeObserver(win, doc, (node) => {
           if (config.enabled && config.instantWatchPaint) return deferGoogleFontLink(node);
           return false;
-        }, { stopOnDcl: true });
+        }, { stopOnDcl: true, tagName: 'LINK' });
       }
       obs.init();
     },

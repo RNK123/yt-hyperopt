@@ -261,7 +261,7 @@ export function installYtcfgPatcher(ctx) {
 
   function applyPlayerContextOverrides(wpcc) {
     if (!isObj(wpcc) || !config.enabled || !config.patchYtcfg) return;
-    const playerMap = getPlayerMap();
+    let playerMap = null;
     let lastRaw = null;
     let lastRes = null;
     for (const key in wpcc) {
@@ -273,6 +273,7 @@ export function installYtcfgPatcher(ctx) {
       if (isStr(raw) && patchedSerialized.get(cfg) !== raw) {
         let res = raw === lastRaw ? lastRes : serializedMemo?.get(raw);
         if (!res) {
+          if (!playerMap) playerMap = getPlayerMap();
           res = patchSerializedPlayerFlags(raw, playerMap);
           if (!serializedMemo) serializedMemo = new Map();
           setBounded(serializedMemo, raw, res, 8);

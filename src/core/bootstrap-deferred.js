@@ -1,6 +1,7 @@
-import { extractCurrentVideoId, hasAnyKey, isFn } from './dom-helpers.js';
+import { extractCurrentVideoId, hasAnyKey, isFn, onSharedEvent } from './dom-helpers.js';
 import { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
 import { installDeferredFullscreen } from './polymer-optimizer/fullscreen.js';
+import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
 import { installShieldIframeGuard } from './player-shield/iframe-guard.js';
 import { createShieldDomRecovery, psCreateStallWatchdog } from './player-shield/dom-recovery.js';
 import { plaCreateDeferredWarmups } from './page-load-accelerator/deferred-warmups.js';
@@ -14,6 +15,7 @@ import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
 
 const BOOT_DEF_WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']);
+const PHASE_B_SETTLE_MS = 3200;
 
 export function bootHyperOptDeferred(win = globalThis) {
   const boot = win?.[Symbol.for('ytho.boot.v1')];
@@ -21,7 +23,7 @@ export function bootHyperOptDeferred(win = globalThis) {
   boot.deferredBooted = true;
 
   const { ctx, isSubFrame, isBlankSubFrame, domReadyFlushed, playerShield, pageLoad, netPipeline } = boot;
-  const { natives, onDomReady } = ctx;
+  const { doc, natives, onDomReady } = ctx;
 
   function scheduleIdleTask(fn, timeoutMs = 1500) {
     if (isFn(natives.requestIdleCallback)) {
@@ -38,6 +40,27 @@ export function bootHyperOptDeferred(win = globalThis) {
       scheduleIdleTask(fn, timeoutMs);
     } else {
       onDomReady(() => scheduleIdleTask(fn, timeoutMs));
+    }
+  }
+
+  function scheduleAfterLoadSettleIdle(fn, settleMs = PHASE_B_SETTLE_MS, idleTimeoutMs = 1500) {
+    if (boot.wasCompleteAtBoot) {
+      scheduleIdleTask(fn, idleTimeoutMs);
+      return;
+    }
+    const armSettle = () => {
+      if (isFn(natives.setTimeout)) {
+        natives.setTimeout(() => scheduleIdleTask(fn, idleTimeoutMs), settleMs);
+      } else {
+        scheduleIdleTask(fn, idleTimeoutMs);
+      }
+    };
+    if (doc?.readyState === 'complete') {
+      armSettle();
+    } else if (isFn(win?.addEventListener)) {
+      win.addEventListener('load', armSettle, { once: true, passive: true });
+    } else {
+      scheduleAfterDomIdle(fn, idleTimeoutMs);
     }
   }
 
@@ -100,43 +123,21 @@ export function bootHyperOptDeferred(win = globalThis) {
       }
     }
 
-    const pathname = win.location?.pathname || '';
-    const isMediaRoute =
-      Boolean(extractCurrentVideoId(win.location?.href)) ||
-      pathname === '/watch' ||
-      pathname.startsWith('/shorts') ||
-      pathname.startsWith('/live') ||
-      pathname.startsWith('/embed');
-    if (domReadyFlushed() || isMediaRoute) {
-      mediaHandle = installMediaOptimizer(ctx);
-    } else {
-      onDomReady(() => {
-        mediaHandle = installMediaOptimizer(ctx);
-      });
-    }
-
-    fbHandle = installFlashbangDefender(ctx);
-
-    if (typeof installDeferredWatchUi === 'function') {
-      installDeferredWatchUi(ctx);
-    }
-    if (typeof installDeferredFullscreen === 'function') {
-      installDeferredFullscreen(ctx);
-    }
+    const ensureMediaOptimizer = () => {
+      if (!mediaHandle) mediaHandle = installMediaOptimizer(ctx);
+      return mediaHandle;
+    };
 
     const ensureSponsorBlock = () => {
       if (!sbHandle) sbHandle = installSponsorBlock(ctx);
       return sbHandle;
     };
 
-    ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
-    ctx.onBeforeReset = () => watchTurboHandle?.pruneExpiredCaches?.(true);
-    if (earlyHints?.watchTargetHint) {
-      ensureSponsorBlock().prefetchForVideo(earlyHints.watchTargetHint);
-    }
-
-    // Phase B (staged onto requestIdleCallback): non-cold-critical modules so cold /watch flexy hydration is never blocked
-    scheduleAfterDomIdle(() => {
+    let phaseBInstalled = false;
+    const ensurePhaseB = () => {
+      if (phaseBInstalled) return;
+      phaseBInstalled = true;
+      ensureMediaOptimizer();
       pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
       playerShield?.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
       if (!isBlankSubFrame && !reclaimerHandle) {
@@ -147,40 +148,118 @@ export function bootHyperOptDeferred(win = globalThis) {
         spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
       }
       ensureTelemetryCollector();
-    }, 1500);
+    };
+
+    const pathname = win.location?.pathname || '';
+    const isMediaRoute =
+      Boolean(extractCurrentVideoId(win.location?.href)) ||
+      pathname === '/watch' ||
+      pathname.startsWith('/shorts') ||
+      pathname.startsWith('/live') ||
+      pathname.startsWith('/embed');
+    if (isMediaRoute) {
+      ensureMediaOptimizer();
+    } else if (doc) {
+      onSharedEvent(
+        doc,
+        'playing',
+        (ev) => {
+          if (!mediaHandle && ev?.target?.tagName === 'VIDEO') ensureMediaOptimizer();
+        },
+        { passive: true, capture: true }
+      );
+    }
+
+    fbHandle = installFlashbangDefender(ctx);
+
+    if (typeof installDeferredWatchUi === 'function') {
+      installDeferredWatchUi(ctx);
+    }
+    if (typeof installDeferredFullscreen === 'function') {
+      installDeferredFullscreen(ctx);
+    }
+    if (typeof installDeferredShortsSnap === 'function') {
+      installDeferredShortsSnap(ctx);
+    }
+
+    ctx.onWatchTargetHint = (videoId) => ensureSponsorBlock().prefetchForVideo(videoId);
+    ctx.onBeforeReset = () => watchTurboHandle?.pruneExpiredCaches?.(true);
+    if (earlyHints?.watchTargetHint) {
+      ensureSponsorBlock().prefetchForVideo(earlyHints.watchTargetHint);
+    }
+
+    onSharedEvent(win, 'yt-navigate-start', () => {
+      ensurePhaseB();
+    }, { passive: true });
+
+    // On media routes, stage SponsorBlock on DOMContentLoaded + idle so skip segments arrive in time for playback;
+    // heavy Phase B modules (reclaimer, heap guard, telemetry, menu heights, dom recovery) wait for window.load + 3200ms + idle.
+    if (isMediaRoute) {
+      scheduleAfterDomIdle(() => {
+        ensureSponsorBlock();
+      }, 1500);
+    }
+    scheduleAfterLoadSettleIdle(ensurePhaseB);
+
+    boot.registerDeferred({
+      onConfigUpdate(changedKeys) {
+        if (hasAnyKey(changedKeys, BOOT_DEF_WATCH_TURBO_KEYS)) watchTurboHandle?.updateConfig?.();
+        mediaHandle?.updateConfig?.(changedKeys);
+        reclaimerHandle?.updateConfig(changedKeys);
+        sbHandle?.updateConfig(changedKeys);
+        fbHandle?.updateConfig(changedKeys);
+      },
+      purgeNow() {
+        ensurePhaseB();
+        reclaimerHandle?.purgeNow();
+        watchTurboHandle?.pruneExpiredCaches?.(true);
+      },
+      hardReloadPreservingTime() {
+        ensurePhaseB();
+        spaHandle?.hardReloadPreservingTime();
+      },
+      isResetArmed() {
+        ensurePhaseB();
+        return spaHandle ? spaHandle.isResetArmed() : false;
+      },
+      ensureTelemetryCollector,
+      hasFlashbang() {
+        return Boolean(fbHandle);
+      },
+    });
+
+    return true;
   } else {
-    scheduleAfterDomIdle(() => {
+    let subPhaseBInstalled = false;
+    const ensureSubPhaseB = () => {
+      if (subPhaseBInstalled) return;
+      subPhaseBInstalled = true;
       pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
       playerShield?.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
       if (!isBlankSubFrame && !reclaimerHandle) {
         reclaimerHandle = installMemoryReclaimer(ctx);
       }
-    }, 1500);
-  }
+    };
+    scheduleAfterLoadSettleIdle(ensureSubPhaseB);
 
-  boot.registerDeferred({
-    onConfigUpdate(changedKeys) {
-      if (hasAnyKey(changedKeys, BOOT_DEF_WATCH_TURBO_KEYS)) watchTurboHandle?.updateConfig?.();
-      mediaHandle?.updateConfig?.(changedKeys);
-      reclaimerHandle?.updateConfig(changedKeys);
-      sbHandle?.updateConfig(changedKeys);
-      fbHandle?.updateConfig(changedKeys);
-    },
-    purgeNow() {
-      reclaimerHandle?.purgeNow();
-      watchTurboHandle?.pruneExpiredCaches?.(true);
-    },
-    hardReloadPreservingTime() {
-      spaHandle?.hardReloadPreservingTime();
-    },
-    isResetArmed() {
-      return spaHandle ? spaHandle.isResetArmed() : false;
-    },
-    ensureTelemetryCollector,
-    hasFlashbang() {
-      return Boolean(fbHandle);
-    },
-  });
+    boot.registerDeferred({
+      onConfigUpdate(changedKeys) {
+        reclaimerHandle?.updateConfig(changedKeys);
+      },
+      purgeNow() {
+        ensureSubPhaseB();
+        reclaimerHandle?.purgeNow();
+      },
+      hardReloadPreservingTime() {},
+      isResetArmed() {
+        return false;
+      },
+      ensureTelemetryCollector,
+      hasFlashbang() {
+        return false;
+      },
+    });
+  }
 
   return true;
 }
