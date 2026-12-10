@@ -242,7 +242,7 @@ test('watch-ui-load: early comments continuation prefetch serves 0ms hit on opaq
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(networkCalls.length, 1);
   assert.ok(networkCalls[0].url.includes('/youtubei/v1/next'));
-  assert.equal(networkCalls[0].priority, 'auto');
+  assert.equal(networkCalls[0].priority, 'low');
   assert.equal(JSON.parse(networkCalls[0].body).continuation, token);
 
   // YouTube's subsequent opaque Request /next with same continuation token gets a 0ms cache hit (no second network call!)
@@ -648,7 +648,7 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
   const doc = {
     readyState: 'complete',
     hidden: false,
-    querySelector: () => null,
+    querySelector: (sel) => (sel.includes('video') ? { readyState: 3, paused: false, isConnected: true } : null),
     querySelectorAll: () => [],
     addEventListener(t, fn) {
       if (!docListeners.has(t)) docListeners.set(t, []);
