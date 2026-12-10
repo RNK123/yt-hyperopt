@@ -123,23 +123,26 @@ test('watch-ui PolySi first-mount interception clamps numberOfGhostCommentsChang
   const firstHost = new PolySiIsrHost();
   firstHost.mountComponent();
 
-  assert.equal(
-    ghostCalls.length,
-    0,
-    'First-ever PolySi mount must skip orig numberOfGhostCommentsChanged when clamping 20 -> 0'
+  assert.deepEqual(
+    ghostCalls,
+    [[0, 0]],
+    'First-ever PolySi mount must clamp numberOfGhostCommentsChanged 20 -> 0 before initial flush'
   );
   assert.equal(firstHost.inst.numberOfGhostComments, 0);
 
-  // Also verify host with polymerController clamps both host & polymerController to 0 and skips orig
+  // Also verify host with polymerController forwards clamped 0 without invoking polymerController setter
   firstHost.inst.numberOfGhostComments = 20;
-  firstHost.inst.polymerController = { numberOfGhostComments: 20 };
+  let setterInvoked = false;
+  firstHost.inst.polymerController = {
+    get numberOfGhostComments() { return 20; },
+    set numberOfGhostComments(_) { setterInvoked = true; },
+  };
   firstHost.inst.numberOfGhostCommentsChanged(20);
-  assert.equal(ghostCalls.length, 0);
-  assert.equal(firstHost.inst.numberOfGhostComments, 0);
-  assert.equal(firstHost.inst.polymerController.numberOfGhostComments, 0);
+  assert.equal(setterInvoked, false, 'Must not invoke Polymer reactive setter on polymerController');
+  assert.deepEqual(ghostCalls, [[0, 0], [0, 20]]);
   // Explicit 0 call still passes through so existing skeletons can be cleared
   firstHost.inst.numberOfGhostCommentsChanged(0);
-  assert.deepEqual(ghostCalls, [[0, 0]]);
+  assert.deepEqual(ghostCalls, [[0, 0], [0, 20], [0, 20]]);
 
   // Also test connectedCallback pre-orig discovery when controller is created in constructor
   const headerGhostCalls = [];
@@ -166,12 +169,71 @@ test('watch-ui PolySi first-mount interception clamps numberOfGhostCommentsChang
 
   const header = new HeaderHost();
   header.connectedCallback();
-  assert.equal(
-    headerGhostCalls.length,
-    0,
+  assert.deepEqual(
+    headerGhostCalls,
+    [[0, 0]],
     'connectedCallback must patch existing host.inst BEFORE orig connectedCallback flushes initial properties'
   );
   assert.equal(header.inst.numberOfGhostComments, 0);
+});
+
+test('watch-ui polymerController setter trap intercepts numberOfGhostCommentsChanged and calculateCanCollapse INSIDE mountComponent on first mount', async () => {
+  const rafs = [];
+  const env = makeCustomElementsEnv('/watch');
+  env.win.requestAnimationFrame = (cb) => { rafs.push(cb); return rafs.length; };
+  const config = { ...DEFAULT_CONFIG, enabled: true, instantWatchPaint: true };
+  installDeferredWatchUi({ win: env.win, doc: env.doc, config });
+
+  const ghostCalls = [];
+  const collapseCalls = [];
+  class Ctrl {
+    constructor() {
+      this.numberOfGhostComments = 20;
+    }
+    numberOfGhostCommentsChanged(n) {
+      ghostCalls.push(n);
+    }
+    calculateCanCollapse() {
+      collapseCalls.push(this);
+    }
+  }
+
+  // Kevlar mountComponent creates ctrl, assigns this.polymerController = ctrl,
+  // and immediately flushes numberOfGhostCommentsChanged(20) + calculateCanCollapse()
+  // BEFORE mountComponent returns.
+  class KevlarMountHost {
+    mountComponent() {
+      const ctrl = new Ctrl();
+      this.polymerController = ctrl;
+      ctrl.numberOfGhostCommentsChanged(20);
+      ctrl.calculateCanCollapse();
+      return ctrl;
+    }
+  }
+
+  env.win.customElements.define('ytd-item-section-renderer', KevlarMountHost);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  const host = new KevlarMountHost();
+  host.mountComponent();
+
+  assert.deepEqual(
+    ghostCalls,
+    [0],
+    'First-ever mountComponent must intercept polymerController.numberOfGhostCommentsChanged(20) -> 0 before mountComponent returns'
+  );
+  assert.deepEqual(
+    collapseCalls,
+    [],
+    'First-ever mountComponent must rAF-defer polymerController.calculateCanCollapse() before mountComponent returns'
+  );
+  assert.equal(rafs.length, 1, 'Expected calculateCanCollapse to schedule 1 rAF');
+  rafs.shift()();
+  assert.equal(collapseCalls.length, 1, 'Expected calculateCanCollapse to flush on rAF');
+  // Verify polymerController became an own data property on the host instance
+  const ownDesc = Object.getOwnPropertyDescriptor(host, 'polymerController');
+  assert.ok(ownDesc && 'value' in ownDesc, 'polymerController must become an own data property on instance');
 });
 
 test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own-property numberOfGhostCommentsChanged on continuation & replies renderers', async () => {
@@ -196,10 +258,10 @@ test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own
 
   const contEl = new ContinuationItemRenderer();
   contEl.numberOfGhostCommentsChanged(20);
-  assert.equal(
-    contCalls.length,
-    0,
-    'Prototype setter trap on ytd-continuation-item-renderer must wrap own-property assignment and skip orig when clamping 20 -> 0'
+  assert.deepEqual(
+    contCalls,
+    [[0, 0]],
+    'Prototype setter trap on ytd-continuation-item-renderer must wrap own-property assignment and forward clamped 0'
   );
   assert.equal(contEl.numberOfGhostComments, 0);
 
@@ -244,16 +306,16 @@ test('watch-ui prototype accessor trap and patchOwnWatchMethods clamp Kevlar own
 
   const repliesEl = new CommentRepliesRenderer();
   repliesEl.connectedCallback();
-  assert.equal(
-    repliesContCalls.length,
-    0,
-    'ytd-comment-replies-renderer.continuationItemRenderer.numberOfGhostCommentsChanged must skip orig when clamping 20 -> 0'
+  assert.deepEqual(
+    repliesContCalls,
+    [[0, 0]],
+    'ytd-comment-replies-renderer.continuationItemRenderer.numberOfGhostCommentsChanged must forward clamped 0'
   );
   assert.equal(rawChildCont.numberOfGhostComments, 0);
-  assert.equal(
-    hostElCalls.length,
-    0,
-    'hostElement.numberOfGhostCommentsChanged must skip orig when clamping 20 -> 0'
+  assert.deepEqual(
+    hostElCalls,
+    [[0, 0]],
+    'hostElement.numberOfGhostCommentsChanged must forward clamped 0'
   );
   assert.equal(rawHostEl.numberOfGhostComments, 0);
 });

@@ -619,16 +619,16 @@ test('watch-ui: installDeferredWatchUi caps comments initialCount, clamps ghost 
   smallComments.polymerController.setInitialItemsOnDataChanged();
   assert.equal(smallComments.polymerController.initialCount, 4);
 
-  // 2) numberOfGhostCommentsChanged clamped to 0 (skips orig when clamping > 0 -> 0)
+  // 2) numberOfGhostCommentsChanged clamped to 0 (forwards clamped 0 to orig)
   const cont = new ContinuationItem();
   cont.numberOfGhostCommentsChanged(20);
   assert.equal(cont.numberOfGhostComments, 0);
   cont.numberOfGhostComments = 2;
   cont.numberOfGhostCommentsChanged(2);
   assert.equal(cont.numberOfGhostComments, 0);
-  assert.deepEqual(ghostCalls, []);
+  assert.deepEqual(ghostCalls, [[0, 0], [0, 0]]);
   cont.numberOfGhostCommentsChanged(0);
-  assert.deepEqual(ghostCalls, [[0, 0]]);
+  assert.deepEqual(ghostCalls, [[0, 0], [0, 0], [0, 0]]);
 
   // 3) ytd-expander.calculateCanCollapse coalesced into 1 rAF, deduped, skipping disconnected
   const e1 = new Expander('e1', true);

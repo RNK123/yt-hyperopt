@@ -455,16 +455,15 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     });
   }
 
-  const clampGhostProp = (o) => { if (o && typeof o.numberOfGhostComments === 'number' && o.numberOfGhostComments > WATCH_UI_MAX_GHOST_COMMENTS) o.numberOfGhostComments = WATCH_UI_MAX_GHOST_COMMENTS; };
   function buildGhostCommentsWrapper(orig) {
     if (!isFn(orig) || orig.__ytHyperOptWrapped) return orig;
     const wrapped = function hyperClampGhostComments(n) {
       if (config.enabled && (config.instantWatchPaint || config.disableHeavyTransitions)) {
-        if (this) { clampGhostProp(this); clampGhostProp(this.polymerController); clampGhostProp(this.inst); clampGhostProp(this.__data); }
-        if (typeof n === 'number' && n > WATCH_UI_MAX_GHOST_COMMENTS) {
-          if (WATCH_UI_MAX_GHOST_COMMENTS === 0) return undefined;
-          const args = Array.from(arguments); args[0] = WATCH_UI_MAX_GHOST_COMMENTS; return orig.apply(this, args);
+        const clamped = typeof n === 'number' && n > WATCH_UI_MAX_GHOST_COMMENTS ? WATCH_UI_MAX_GHOST_COMMENTS : n;
+        if (this && !this.polymerController && !this.inst && typeof this.numberOfGhostComments === 'number' && this.numberOfGhostComments > WATCH_UI_MAX_GHOST_COMMENTS) {
+          try { const d = Object.getOwnPropertyDescriptor(this, 'numberOfGhostComments'); if (!d || 'value' in d) this.numberOfGhostComments = WATCH_UI_MAX_GHOST_COMMENTS; } catch {}
         }
+        if (clamped !== n) { const args = Array.from(arguments); args[0] = clamped; return orig.apply(this, args); }
       }
       return orig.apply(this, arguments);
     };
@@ -594,6 +593,13 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
       if (installGhostTrap && isObj(proto)) installGhostCommentsProtoTrap(proto);
       if (isObj(proto)) {
+        for (const cProp of ['polymerController', 'inst']) {
+          if (Object.getOwnPropertyDescriptor(proto, cProp) || cProp in proto) continue;
+          try { Object.defineProperty(proto, cProp, { configurable: true, enumerable: true, get() { return undefined; }, set(v) {
+            try { Object.defineProperty(this, cProp, { value: v, writable: true, configurable: true, enumerable: true }); } catch {}
+            if (isObj(v)) { patchCtrlObj(v, this); patchOwnWatchMethods(v); }
+          } }); } catch {}
+        }
         if (isFn(proto.createElement)) {
           wrapMethod(proto, 'createElement', (orig) => function hyperWatchUiCreateEl() {
             const res = orig.apply(this, arguments);
