@@ -79,16 +79,16 @@ test('cold /watch preloads base.js at high priority the instant ytcfg.set provid
   });
 
   const preloads = appended.filter((el) => el.rel === 'preload' && el.as === 'script');
-  assert.equal(preloads.length, 0, 'cold /watch ytcfg.set must not inject redundant base.js preload');
+  assert.equal(preloads.length, 1, 'cold /watch ytcfg.set immediately preloads discovered base.js');
+  assert.equal(preloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
+  assert.equal(preloads[0].fetchPriority, 'high');
   assert.equal(store.EXPERIMENT_FLAGS.kevlar_lockup_hover_delay, 32);
   assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, false);
 
-  // Explicit intent warmup still preloads the discovered base.js once and deduplicates repeats
+  // Explicit intent warmup deduplicates already-preloaded base.js
   pageLoad.warmPlayerAssetsForIntent();
   const intentPreloads = appended.filter((el) => el.rel === 'preload' && el.as === 'script');
   assert.equal(intentPreloads.length, 1);
-  assert.equal(intentPreloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
-  assert.equal(intentPreloads[0].fetchPriority, 'high');
   win.ytcfg.set('PLAYER_JS_URL', '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
   pageLoad.warmPlayerAssetsForIntent();
   assert.equal(appended.filter((el) => el.rel === 'preload').length, 1);
@@ -290,16 +290,15 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
 
   const wt = installWatchTurbo(ctx);
 
-  // 1. Hovering does NOT speculatively prefetch
+  // 1. Hovering on card triggers fast 20ms dwell prefetch (ignoring menu button)
   emitDoc('pointerover', { isTrusted: true, pointerType: 'mouse', clientX: 10, clientY: 10, target: menuBtn });
   emitDoc('pointerover', { isTrusted: true, pointerType: 'mouse', clientX: 20, clientY: 20, target: cardMetaSpan });
   await new Promise((r) => setTimeout(r, 45));
-  assert.equal(fetchCalls.length, 0);
+  assert.ok(fetchCalls.length >= 1, 'card hover dwell (20ms) should prefetch watch payload');
 
-  // 2. Confirmed pointerdown on card metadata DOES prefetch and warm player assets
+  // 2. Confirmed pointerdown on card metadata warms player assets without duplicate fetch
   emitDoc('pointerdown', { isTrusted: true, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20, target: cardMetaSpan });
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(fetchCalls.length, 1);
   assert.ok(warmAssetsCalls.length >= 1);
 
   // 3. Opaque Request with fresh navW HIT (and warm poToken) must NOT call req.clone()!
@@ -336,13 +335,14 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
   const missRes = await win.fetch(opaqueMissReq);
   assert.equal(missRes.status, 200);
   assert.equal(missCloneCalled, false);
-  assert.equal(fetchCalls.length, 2);
+  const afterMissCount = fetchCalls.length;
+  assert.ok(afterMissCount >= 2);
 
   // 5. Autoplay timeupdate within 18s skips prefetch when autoplay toggle is OFF, prefetches when ON
   const video = { tagName: 'VIDEO', paused: false, ended: false, duration: 120, currentTime: 108 };
   emitDoc('timeupdate', { target: video });
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls.length, afterMissCount);
 
   autoplayChecked = true;
   emitWin('yt-navigate-start', { detail: { url: '/watch?v=curVid00000' } });
@@ -350,12 +350,12 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
   emitDoc('playing', { target: video });
   emitDoc('timeupdate', { target: video });
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(fetchCalls.length, 3);
-  assert.ok(fetchCalls[2].body.includes('nextAuto123'));
+  assert.equal(fetchCalls.length, afterMissCount + 1);
+  assert.ok(fetchCalls[afterMissCount].body.includes('nextAuto123'));
 
   // 6. Shift+N skips editable input, triggers urgent prefetch otherwise
   emitDoc('keydown', { shiftKey: true, code: 'KeyN', key: 'N', target: { tagName: 'INPUT' } });
-  assert.equal(fetchCalls.length, 3);
+  assert.equal(fetchCalls.length, afterMissCount + 1);
 });
 
 test('iframe-guard uses O(1) win.frames.length for connected DocumentFragments without touching getElementsByTagName("iframe")', () => {

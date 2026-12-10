@@ -275,15 +275,15 @@ test('predictive-next does not treat paused cold video as played and uses longer
   pred.onPageDataUpdated();
   assert.equal(timeouts.length, 0, 'Video with readyState < 3 must not count as played');
 
-  // 3. Playing video with readyState >= 3 on cold /watch schedules with longer cold settle delay (>= 1500ms)
+  // 3. Playing video with readyState >= 3 on cold /watch schedules with cold settle delay (400ms)
   videoEl = { paused: false, readyState: 3 };
   pred.onPageDataUpdated();
   assert.equal(timeouts.length, 1);
-  assert.ok(timeouts[0].ms >= 1500, `Expected cold settle delay >= 1500ms, got ${timeouts[0].ms}`);
+  assert.equal(timeouts[0].ms, 400, `Expected cold settle delay 400ms, got ${timeouts[0].ms}`);
 
-  // 4. After SPA navStart, settle delay returns to normal 320ms
+  // 4. After SPA navStart, settle delay drops to fast SPA settle (110ms)
   pred.onNavStart(null);
   pred.onPageDataUpdated();
   assert.equal(timeouts.length, 2);
-  assert.equal(timeouts[1].ms, 320);
+  assert.equal(timeouts[1].ms, 110);
 });

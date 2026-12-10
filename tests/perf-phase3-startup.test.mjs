@@ -124,12 +124,12 @@ test('bootstrap getStats uses cached DOM count from spa-heap-guard when availabl
   assert.equal(s1.domNodes, 123);
   assert.equal(env.getGetElementsByTagNameCalls(), 1);
 
-  // Trigger Phase B idle (installs spa-heap-guard) and spa-heap-guard idle DOM sample (uses querySelectorAll('*') -> 0)
+  // Trigger Phase B idle (installs spa-heap-guard) and spa-heap-guard idle DOM sample (uses getElementsByTagName('*') -> 123)
   env.runIdle();
   env.runIdle();
   const callsBefore = env.getGetElementsByTagNameCalls();
   const s2 = api.getStats();
-  assert.equal(s2.domNodes, 0);
+  assert.equal(s2.domNodes, 123);
   assert.equal(env.getGetElementsByTagNameCalls(), callsBefore, 'getStats must not scan DOM when cached count is fresh');
 });
 
@@ -234,14 +234,14 @@ test('head observer reads localStorage lazily, defers multiple Google Font links
   });
   const fontLink1 = makeLink('https://fonts.googleapis.com/css2?family=Roboto:wght@400&display=swap');
   obsCb([{ addedNodes: [fontLink1] }]);
-  assert.equal(lsReads, 1, 'localStorage read lazily once on first font link and cached in memory');
+  assert.equal(lsReads, 0, 'font-defer must not read localStorage (always defers unloaded Google Font links)');
   assert.equal(fontLink1.media, 'print', 'first Google Font link must be deferred');
   assert.equal(disconnected, 0, 'observer must remain attached until doc.body appears');
 
-  // Second Google Font link added later in <head> is also deferred without re-reading localStorage
+  // Second Google Font link added later in <head> is also deferred without reading localStorage
   const fontLink2 = makeLink('https://fonts.googleapis.com/css?family=YouTube+Sans');
   obsCb([{ addedNodes: [fontLink2] }]);
-  assert.equal(lsReads, 1, 'localStorage remains cached after single lazy read');
+  assert.equal(lsReads, 0, 'font-defer never reads localStorage');
   assert.equal(fontLink2.media, 'print', 'second Google Font link must also be deferred');
 
   // Once doc.body exists, observer disconnects immediately

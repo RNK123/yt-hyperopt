@@ -351,6 +351,7 @@ function runBuild() {
       )
     ),
     'content.css': minifyCss(fs.readFileSync(path.join(EXT_SRC, 'content.css'), 'utf8')),
+    'live-chat.css': minifyCss(fs.readFileSync(path.join(EXT_SRC, 'live-chat.css'), 'utf8')),
     'popup.css': minifyCss(readPopupCssSource(ROOT)),
     'dnr-telemetry.json': `${JSON.stringify(dnrRules)}\n`,
     'popup.html': minifyHtml(fs.readFileSync(path.join(EXT_SRC, 'popup.html'), 'utf8')),

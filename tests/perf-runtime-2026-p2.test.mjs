@@ -102,11 +102,11 @@ test('P2-1a: telemetry-collector prefers querySelectorAll(*) over getElementsByT
   assert.equal(gtnCalls, 0, 'flush must not synchronously call getElementsByTagName("*")');
   assert.equal(idleCbs.length, 1, 'should schedule idle DOM sample');
   idleCbs[0]();
-  assert.equal(qsaCalls, 1, 'idle sample should call querySelectorAll("*") first');
-  assert.equal(gtnCalls, 0, 'idle sample should not call getElementsByTagName("*") when querySelectorAll exists');
+  assert.equal(gtnCalls, 1, 'idle sample should call getElementsByTagName("*") first');
+  assert.equal(qsaCalls, 0, 'idle sample should not call querySelectorAll("*") when getElementsByTagName exists');
   stats1.spaNavCount += 1;
   collector.flush(true);
-  assert.equal(JSON.parse(dispatched[1]?.detail || '{}')?.resources?.domNodes, 42);
+  assert.equal(JSON.parse(dispatched[1]?.detail || '{}')?.resources?.domNodes, 99);
 
   // Fallback when querySelectorAll is absent
   let fbGtnCalls = 0;

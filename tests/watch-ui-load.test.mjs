@@ -972,7 +972,11 @@ test('watch-ui-load: deferred engagementPanels buffers and replays yt-set-active
       this.renderJobsMap_ = {};
     }
     addEventListener() {}
-    querySelector() { return null; }
+    querySelector(sel) {
+      const m = /^ytd-engagement-panel-section-list-renderer\[target-id="([^"]+)"\]$/.exec(sel || '');
+      if (m) return mountedPanels.find((p) => p.getAttribute?.('target-id') === m[1]) || null;
+      return null;
+    }
     querySelectorAll(sel) {
       return sel === 'ytd-engagement-panel-section-list-renderer' ? mountedPanels : [];
     }

@@ -72,21 +72,21 @@ test('RT-01: spa-heap-guard avoids Gecko live nsContentList via querySelectorAll
   };
 
   installSpaHeapGuard(ctx, {});
-  assert.ok(qsaCalls >= 1, 'should call querySelectorAll(*) to avoid Gecko live nsContentList overhead');
-  assert.equal(gtnCalls, 0, 'should not call getElementsByTagName(*) when querySelectorAll exists');
-  assert.equal(ctx.getCachedDomCount(), 4321);
+  assert.ok(gtnCalls >= 1, 'should call getElementsByTagName(*) first');
+  assert.equal(qsaCalls, 0, 'should not call querySelectorAll(*) when getElementsByTagName exists');
+  assert.equal(ctx.getCachedDomCount(), 1234);
 
-  // Fallback to getElementsByTagName(*) when querySelectorAll is unavailable
+  // Fallback to querySelectorAll(*) when getElementsByTagName is unavailable
   const fallbackCtx = {
     win,
-    doc: { getElementsByTagName: doc.getElementsByTagName, addEventListener() {} },
+    doc: { querySelectorAll: doc.querySelectorAll, addEventListener() {} },
     config: { ...DEFAULT_CONFIG },
     stats: createStats(),
     natives: makeNatives(),
   };
   installSpaHeapGuard(fallbackCtx, {});
-  assert.ok(gtnCalls >= 1, 'should fall back to getElementsByTagName(*)');
-  assert.equal(fallbackCtx.getCachedDomCount(), 1234);
+  assert.ok(qsaCalls >= 1, 'should fall back to querySelectorAll(*)');
+  assert.equal(fallbackCtx.getCachedDomCount(), 4321);
   assert.equal(byIdCalls, 0);
 });
 
@@ -494,7 +494,7 @@ test('RT-08: content.css adds layout+style containment for feed cards without pa
 test('RT-08b: content.css drops content-visibility paint clipping on hovered feed cards without :focus-within thrash', () => {
   assert.match(
     CONTENT_CSS,
-    /html\[data-ytho-contain="1"\]\s*:is\([^)]*ytd-rich-item-renderer[^)]*yt-lockup-view-model[^)]*\):hover\s*\{\s*content-visibility:\s*visible\s*!important;\s*\}/
+    /html\[data-ytho-contain="1"\](?::not\(\[data-ytho-scrolling="1"\]\))?\s*:is\([^)]*ytd-rich-item-renderer[^)]*yt-lockup-view-model[^)]*\):hover\s*\{\s*content-visibility:\s*visible\s*!important;\s*\}/
   );
   assert.equal(CONTENT_CSS.includes(':focus-within'), false);
 });

@@ -181,6 +181,9 @@ test('memory-reclaimer prunes hidden pages when offloadOffscreenImages=false, re
   assert.equal(win.ytInitialPlayerResponse, null);
   assert.equal(win.ytInitialData.contents, undefined);
   assert.equal(win.ytInitialData.topbar.desktopTopbarRenderer.logo.topbarLogoRenderer.iconImage.iconType, 'YOUTUBE_PREMIUM_LOGO');
+  // Performance resource entry trimming is throttled to every 3rd navigation
+  reclaimer.onNavigate();
+  reclaimer.onNavigate();
   assert.equal(clearedPerf, true);
 });
 

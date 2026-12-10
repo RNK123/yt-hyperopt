@@ -152,12 +152,10 @@ test('perf-2x-startup: page-load-accelerator preloads player assets once and ski
   });
   const before = createCount;
   pla.onPlayerAssetsDiscovered('/s/player/abcdef12/base.js', '/s/player/abcdef12/www-player.css');
-  assert.equal(createCount, before, 'cold /watch onPlayerAssetsDiscovered must not inject redundant preloads during ytcfg.set');
+  const afterDiscovered = createCount;
+  assert.equal(afterDiscovered - before, 2, 'cold /watch onPlayerAssetsDiscovered preloads player JS + CSS immediately');
   pla.warmPlayerAssetsForIntent();
-  const afterIntent = createCount;
-  assert.equal(afterIntent - before, 2);
-  pla.warmPlayerAssetsForIntent();
-  assert.equal(createCount, afterIntent, 'second intent warmup should skip already-preloaded assets');
+  assert.equal(createCount, afterDiscovered, 'intent warmup should skip already-preloaded assets');
 });
 
 test('perf-2x-startup: dist bundles exist and parse cleanly in node:vm', () => {

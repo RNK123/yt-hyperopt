@@ -593,14 +593,14 @@ test('spa-heap-guard & telemetry-collector use O(1) getElementsByTagName(*) on C
   assert.deepEqual(observedOpts[1], { entryTypes: ['longtask'] });
   collector.destroy();
 
-  // 2) Gecko (no win.chrome): preserves querySelectorAll('*')
+  // 2) Gecko (no win.chrome): also prefers O(1) getElementsByTagName('*') without UA/chrome branching
   const geckoWin = { ...win, chrome: undefined };
   geckoWin.top = geckoWin;
   const geckoCtx = { win: geckoWin, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives };
   installSpaHeapGuard(geckoCtx, null);
   idles.shift()();
-  assert.equal(qsaCalls, 1, 'Gecko spa-heap-guard must preserve querySelectorAll(*)');
-  assert.equal(gebtCalls, 2);
+  assert.equal(gebtCalls, 3, 'Gecko spa-heap-guard also prefers getElementsByTagName(*)');
+  assert.equal(qsaCalls, 0);
 });
 
 test('predictive-next warms top-2 sidebar cards when watch video played and was paused (currentTime > 0, readyState >= 3)', async () => {
@@ -694,8 +694,8 @@ test('predictive-next warms top-2 sidebar cards when watch video played and was 
 
   assert.deepEqual(
     fetchedBodies,
-    ['sideVid0001', 'sideVid0002'],
-    'Paused buffered video (readyState >= 3) must allow warming top-2 sidebar cards'
+    ['sideVid0001', 'sideVid0002', 'sideVid0003'],
+    'Paused buffered video (readyState >= 3) must allow warming top-3 sidebar cards'
   );
-  assert.equal(stats.watchNextPrefetched, 2);
+  assert.equal(stats.watchNextPrefetched, 3);
 });

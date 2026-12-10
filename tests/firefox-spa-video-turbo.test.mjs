@@ -8,6 +8,7 @@ import { createOptimisticWatchUi } from '../src/core/watch-turbo/optimistic-ui.j
 import { wtPreparseJson, wtMakeFastCachedResponse } from '../src/core/watch-turbo/constants.js';
 import { findMatchingWatchKey } from '../src/core/watch-turbo/body-utils.js';
 import { createPredictiveNextPrefetcher } from '../src/core/watch-turbo/predictive-next.js';
+import { createPredictiveBrowsePrefetcher } from '../src/core/watch-turbo/predictive-browse.js';
 import { createStreamScanner, extractOriginsFromPlayerObj } from '../src/core/watch-turbo/stream-scanner.js';
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { installMediaOptimizer } from '../src/core/media-optimizer.js';
@@ -643,4 +644,56 @@ test('7. micro-optimizations: media-optimizer fast-path, body-utils fast-path, s
   for (const fn of videoListeners.get('timeupdate') || []) fn({ target: video });
   assert.equal(video.currentTime, 80);
   assert.equal(statsSb.sponsorsSkipped, 1);
+});
+
+test('cross-module: snapshotInitialHome preserves all 31 items while warmups progressive Home hydration keeps 8 live', () => {
+  const allItems = Array.from({ length: 31 }, (_, i) => ({
+    richItemRenderer: { content: { videoRenderer: { videoId: `homeVid${String(i).padStart(4, '0')}` } } },
+  }));
+  const contItem = { continuationItemRenderer: { continuationEndpoint: {} } };
+  const liveContents = [...allItems.slice(0, 8), contItem];
+  const deferred = allItems.slice(8);
+  const ytInitialData = {
+    contents: {
+      twoColumnBrowseResultsRenderer: {
+        tabs: [{ tabRenderer: { content: { richGridRenderer: { contents: liveContents } } } }],
+      },
+    },
+  };
+  const win = {
+    location: { pathname: '/', origin: 'https://www.youtube.com', href: 'https://www.youtube.com/' },
+    ytInitialData,
+    navigator: { connection: { saveData: false } },
+    addEventListener() {},
+  };
+  const doc = { hidden: false, addEventListener() {} };
+  const ctx = {
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: { setTimeout, clearTimeout },
+    homeDeferredPlan: { data: ytInitialData, contents: liveContents, deferred },
+  };
+  const rt = {
+    homeRec: null,
+    homeWarmedAuth: null,
+    hiC: new Map(),
+    brC: new Map(),
+    brF: new Map(),
+    authKey: () => 'auth0',
+    navPending: false,
+    seekUntil: 0,
+    actPf: 0,
+    canStart: () => true,
+  };
+  const predBrowse = createPredictiveBrowsePrefetcher(ctx, rt, { browse() {} });
+  assert.equal(predBrowse.snapshotInitialHome(), true);
+  // Live array remains progressively trimmed (8 items + continuation)
+  assert.equal(liveContents.length, 9);
+  // Snapshot in rt.homeRec contains all 31 items + continuation (32 total) before continuationItemRenderer
+  const snapContents =
+    rt.homeRec.parsedObj.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents;
+  assert.equal(snapContents.length, 32);
+  assert.ok(snapContents[31].continuationItemRenderer !== undefined);
 });

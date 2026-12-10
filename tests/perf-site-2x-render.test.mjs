@@ -737,12 +737,12 @@ test('events & telemetry-collector: moviePlayer.contains fast-guards closest() a
   }
   assert.equal(tcClosestCalls, 0, 'onFsPointerIntent must skip closest() when target is outside cached #movie_player');
 
-  // Trigger flush -> schedules idle DOM sample -> preserves querySelectorAll('*') (Gecko live-nsContentList safety)
+  // Trigger flush -> schedules idle DOM sample -> prefers O(1) getElementsByTagName('*')
   collector.flush();
   assert.equal(idles.length, 1);
   idles.shift()();
-  assert.equal(qsaCalls, 1);
-  assert.equal(gebtCalls, 0);
+  assert.equal(gebtCalls, 1);
+  assert.equal(qsaCalls, 0);
 
   collector.destroy();
 });

@@ -24,7 +24,7 @@ const STATIC_ASSETS_LS_KEY = 'ytho:static_assets_v1';
 const STATIC_ASSETS_TTL_MS = 24 * 60 * 60 * 1000;
 const HOME_INITIAL_KEEP = 8;
 const HOME_FLUSH_CHUNK = 8;
-const HOME_GRID_MAX_RETRIES = 20;
+const HOME_GRID_MAX_RETRIES = 45;
 
 export function createPageLoadWarmups(
   ctx,
@@ -438,6 +438,7 @@ export function createPageLoadWarmups(
       rafId = null;
       try { win?.removeEventListener?.('yt-navigate-start', onNavCancel); } catch {}
       if (pendingHomeHydrationCancel === cancel) pendingHomeHydrationCancel = null;
+      if (ctx.homeDeferredPlan === plan && plan.deferred.length === 0) ctx.homeDeferredPlan = null;
     };
 
     const cancel = () => {
@@ -447,6 +448,7 @@ export function createPageLoadWarmups(
 
     const onNavCancel = () => cancel();
     pendingHomeHydrationCancel = cancel;
+    ctx.homeDeferredPlan = plan;
     win?.addEventListener?.('yt-navigate-start', onNavCancel, { once: true, passive: true });
 
     const flushChunk = () => {
@@ -491,6 +493,9 @@ export function createPageLoadWarmups(
       }
 
       const batch = plan.deferred.splice(0, HOME_FLUSH_CHUNK);
+      if (targetArr !== plan.contents) {
+        insertBeforeContinuation(plan.contents, batch);
+      }
       const toInsert = [];
       for (let i = 0; i < batch.length; i++) {
         if (!targetArr.includes(batch[i])) toInsert.push(batch[i]);
@@ -558,7 +563,10 @@ export function createPageLoadWarmups(
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     if ((p === '/' || p === '') && config.trimWatchPayload !== false && isLiveBrowserDom()) {
       const plan = extractDeferredHomeRichGridItems(val, HOME_INITIAL_KEEP);
-      if (plan) scheduleProgressiveHomeHydration(plan);
+      if (plan) {
+        plan.data = val;
+        scheduleProgressiveHomeHydration(plan);
+      }
     }
     if (!isMediaPath(p)) {
       preloadThumbs?.(val);
@@ -587,7 +595,10 @@ export function createPageLoadWarmups(
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     if (config.trimWatchPayload !== false && isLiveBrowserDom()) {
       const plan = extractDeferredHomeRichGridItems(resp, HOME_INITIAL_KEEP);
-      if (plan) scheduleProgressiveHomeHydration(plan);
+      if (plan) {
+        plan.data = resp;
+        scheduleProgressiveHomeHydration(plan);
+      }
     }
   }
 

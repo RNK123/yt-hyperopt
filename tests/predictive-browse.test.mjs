@@ -333,13 +333,13 @@ test('predictive-browse: hover /browse prefetch (45ms dwell, touch ignore, coold
   await wait(155);
   assert.equal(h.networkCalls.length, baseCalls, 'target=_blank must be skipped');
 
-  // Valid hover >= 45ms fires low-priority /browse
+  // Valid hover >= 15ms fires low-priority /browse
   const { anchor: chanA } = makeHoverAnchor('https://www.youtube.com/', { hostTag: 'ytd-topbar-logo-renderer' });
   h.emitDoc('pointerover', { pointerType: 'mouse', target: chanA });
-  await wait(15);
-  assert.equal(h.networkCalls.length, baseCalls, 'Must not fire before 45ms dwell');
-  await wait(55);
-  assert.equal(h.networkCalls.length, baseCalls + 1, 'Should fire /browse after 45ms dwell');
+  await wait(5);
+  assert.equal(h.networkCalls.length, baseCalls, 'Must not fire before 15ms dwell');
+  await wait(35);
+  assert.equal(h.networkCalls.length, baseCalls + 1, 'Should fire /browse after 15ms dwell');
   assert.equal(h.networkCalls[baseCalls].priority, 'low');
 
   // Hovering a second target aborts prior unclaimed speculative browse (max 1 in flight)

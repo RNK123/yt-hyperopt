@@ -21,14 +21,16 @@ test('DNR telemetry rules preserve full host parity for /pcs/activeview and /err
   const rules = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/dnr-telemetry.json'), 'utf8'));
   const r11 = rules.find((r) => r.id === 11);
   const r13 = rules.find((r) => r.id === 13);
-  const re11 = new RegExp(r11.condition.regexFilter);
-  const re13 = new RegExp(r13.condition.regexFilter);
-  assert.equal(re11.test('https://www.google.com/pcs/activeview?x=1'), true);
-  assert.equal(re11.test('https://www.youtube.com/pcs/activeview?x=1'), true);
-  assert.equal(re11.test('https://www.youtube.com/youtubei/v1/pcs/activeview?alt=json'), false);
-  assert.equal(re13.test('https://www.google.com/error_204?t=1'), true);
-  assert.equal(re13.test('https://www.youtube.com/error_204?t=1'), true);
-  assert.equal(re13.test('https://www.youtube.com/youtubei/v1/error_204?alt=json'), false);
+  const r31 = rules.find((r) => r.id === 31);
+  const r32 = rules.find((r) => r.id === 32);
+  assert.equal(r11?.condition?.urlFilter, '||youtube.com/pcs/activeview');
+  assert.equal(r13?.condition?.urlFilter, '||youtube.com/error_204');
+  assert.equal(r31?.condition?.urlFilter, '||google.com/pcs/activeview');
+  assert.equal(r32?.condition?.urlFilter, '||google.com/error_204');
+  for (const r of [r11, r13, r31, r32]) {
+    assert.equal(r.condition.regexFilter, undefined, `rule ${r.id} should use fast urlFilter instead of regexFilter`);
+    assert.equal(r.condition.urlFilter.includes('/youtubei/'), false);
+  }
 });
 
 test('background.js: early-returns non-audible/non-complete tabs.onUpdated, skips double hydrate, and flushes sbL2Writer on onSuspend', async () => {

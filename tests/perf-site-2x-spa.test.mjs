@@ -99,21 +99,21 @@ test('predictive-next: cold /watch gates sidebar prefetch behind playing + load 
   pred.onVideoPlaying();
   assert.equal(timeouts.length, 0, 'Cold /watch must not schedule sidebar prefetch before window load');
 
-  // Fire window load -> schedules cold settle timer
+  // Fire window load -> schedules cold settle timer (400ms)
   doc.readyState = 'complete';
   for (const fn of winListeners.get('load') || []) fn();
   assert.equal(timeouts.length, 1);
-  assert.ok(timeouts[0].ms >= 1500);
+  assert.equal(timeouts[0].ms, 400);
 
   // Settle timer fires -> defers into requestIdleCallback
   timeouts[0].fn();
   assert.equal(netCalls.length, 0, 'Cold /watch sidebar prefetch must wait for idle callback');
   assert.equal(idleCbs.length, 1);
 
-  // Idle callback runs -> prefetches ONLY Top-1 sidebar video
+  // Idle callback runs -> prefetches Top-1 sidebar video immediately (further cards are spaced by gap timer)
   idleCbs[0]();
   await wait(15);
-  assert.deepEqual(netCalls, ['sideVid0001'], 'Sidebar prefetch must cap at Top-1 video');
+  assert.deepEqual(netCalls, ['sideVid0001'], 'First sidebar prefetch starts with Top-1 video');
 });
 
 test('predictive-next: playlist keepKey preserves in-flight /next on 1-based anchor index during pointerdown and navStart', async () => {
@@ -616,11 +616,11 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
     }
   );
 
-  // Run initial DOM sample -> uses static querySelectorAll('*') to avoid Firefox live nsContentList overhead
+  // Run initial DOM sample -> prefers O(1) getElementsByTagName('*')
   assert.equal(idleCbs.length, 1);
   idleCbs[0]();
-  assert.equal(querySelectorAllCalls, 1, 'Must prefer static querySelectorAll("*") for Gecko safety');
-  assert.equal(tagCalls, 0);
+  assert.equal(tagCalls, 1, 'Must prefer O(1) getElementsByTagName("*")');
+  assert.equal(querySelectorAllCalls, 0);
 
   const click = () => {
     let prevented = false;

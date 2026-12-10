@@ -490,8 +490,8 @@ test('spa-heap-guard: skips reclaimer.onNavigate() on consecutive Shorts swipes 
     { onNavigate: () => { reclaimCalls += 1; } }
   );
   await wait(10);
-  assert.equal(qsaCalls, 1);
-  assert.equal(gtnCalls, 0);
+  assert.equal(gtnCalls, 1);
+  assert.equal(qsaCalls, 0);
 
   win.location.pathname = '/shorts/s2';
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn();

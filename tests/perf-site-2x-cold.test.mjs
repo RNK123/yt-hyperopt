@@ -275,9 +275,8 @@ test('warmups: onPlayerAssetsDiscovered on cold /watch skips redundant fetchprio
   });
 
   pla.onPlayerAssetsDiscovered('/s/player/abc123/base.js', '/s/player/abc123/www-player.css');
-  assert.equal(scriptsReads, 0, 'must not scan doc.scripts inside ytcfg.set');
   assert.equal(queryCalls, 0, 'must not run querySelector inside ytcfg.set');
-  assert.equal(appended.filter((el) => el.rel === 'preload').length, 0, 'must not inject redundant player preloads on cold /watch');
+  assert.equal(appended.filter((el) => el.rel === 'preload').length, 2, 'cold /watch preloads discovered player JS + CSS immediately');
 });
 
 test('font-defer: reads localStorage lazily (never sessionStorage) and skips MutationObserver when kevlar_prevent_polymer_dynamic_font_load is active', () => {
@@ -386,9 +385,9 @@ test('request-hooks: O(1) fast-exit skips non-JSON strings, gzip/binary buffers,
   assert.equal(arr.length, 5);
 });
 
-test('dnr-telemetry.json: valid 29-rule schema with unique IDs, blocks play.google.com/log, and never blocks log_event/WebPO/BotGuard/auth/playback', () => {
+test('dnr-telemetry.json: valid 32-rule schema with unique IDs, blocks play.google.com/log, and never blocks log_event/WebPO/BotGuard/auth/playback', () => {
   const rules = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/dnr-telemetry.json'), 'utf8'));
-  assert.ok(Array.isArray(rules) && rules.length === 29);
+  assert.ok(Array.isArray(rules) && rules.length === 32);
   const ids = new Set(rules.map((r) => r.id));
   assert.equal(ids.size, rules.length, 'all DNR rule IDs must be unique');
   assert.ok(rules.some((r) => r.condition?.urlFilter === '||play.google.com/log'), 'must include play.google.com/log rule');

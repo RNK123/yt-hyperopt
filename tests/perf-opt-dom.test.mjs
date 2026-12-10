@@ -29,7 +29,7 @@ function makeEventTarget() {
   };
 }
 
-test('telemetry-collector preserves Gecko-safe querySelectorAll("*") preference over live getElementsByTagName("*")', () => {
+test('telemetry-collector prefers O(1) getElementsByTagName("*") over querySelectorAll("*")', () => {
   const win = {
     ...makeEventTarget(),
     location: { pathname: '/watch', search: '?v=abc', href: 'https://www.youtube.com/watch?v=abc' },
@@ -59,8 +59,8 @@ test('telemetry-collector preserves Gecko-safe querySelectorAll("*") preference 
   const collector = installTelemetryCollector({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
   collector.recordEvent('test', 'ping', 'ok');
   collector.flush();
-  assert.ok(qsaCalls >= 1);
-  assert.equal(tagCalls, 0);
+  assert.ok(tagCalls >= 1);
+  assert.equal(qsaCalls, 0);
   collector.destroy();
 });
 
