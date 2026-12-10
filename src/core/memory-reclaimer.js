@@ -6,6 +6,55 @@ export const TRANSPARENT_1X1_GIF =
 const IMG_SELECTOR = 'img[src]';
 const IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
 
+function dom2IsExcludedImgAncestor(img) {
+  let el = img;
+  let sawPlayerWrapper = false;
+  while (el) {
+    const id = el.id;
+    if (id === 'movie_player' || id === 'shorts-player') return true;
+    const tag = el.tagName;
+    if (tag === 'YTD-MASTHEAD') return true;
+    if (
+      tag === 'YTD-RICH-ITEM-RENDERER' ||
+      tag === 'YTD-RICH-GRID-ROW' ||
+      tag === 'YTD-RICH-GRID-RENDERER' ||
+      tag === 'YTD-COMMENTS' ||
+      tag === 'YTD-APP' ||
+      tag === 'BODY' ||
+      tag === 'HTML'
+    ) {
+      return false;
+    }
+    if (
+      sawPlayerWrapper &&
+      (tag === 'YTD-REEL-VIDEO-RENDERER' || tag === 'YTD-REEL-VIDEO-RENDERER-COW')
+    ) {
+      return true;
+    }
+    const cls = el.className;
+    if (typeof cls === 'string' && cls.length > 0) {
+      if (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video')) {
+        const cl = el.classList;
+        if (cl) {
+          if (
+            cl.contains('html5-video-player') ||
+            cl.contains('ytp-tooltip-bg') ||
+            cl.contains('ytp-cued-thumbnail-overlay-image') ||
+            cl.contains('reel-video-in-sequence-new')
+          ) {
+            return true;
+          }
+          if (cl.contains('player-wrapper')) {
+            sawPlayerWrapper = true;
+          }
+        }
+      }
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
 // 0 = offloadable, 1 = temporarily not offloadable, 2 = permanently excluded
 function classifyOffloadableImage(img) {
   if (!img || img.tagName !== 'IMG') return 1;
@@ -19,7 +68,9 @@ function classifyOffloadableImage(img) {
   if (w > 0 && w <= 24 && h > 0 && h <= 24) {
     return 2;
   }
-  if (isFn(img.closest)) {
+  if (img.parentElement !== undefined) {
+    if (dom2IsExcludedImgAncestor(img)) return 2;
+  } else if (isFn(img.closest)) {
     const sel = img.__ythoNonPlayer ? 'ytd-masthead' : IMG_EXCLUDE_SELECTOR;
     if (img.closest(sel)) return 2;
   }
@@ -138,7 +189,7 @@ export function installMemoryReclaimer(ctx) {
     }
     const src = img.getAttribute('src');
     const srcset = img.getAttribute('srcset');
-    savedImages.set(img, { src, srcset });
+    savedImages.set(img, srcset ? { src, srcset } : src);
     img.setAttribute('data-ytho-offloaded', '1');
     img.setAttribute('src', TRANSPARENT_1X1_GIF);
     if (srcset) img.removeAttribute('srcset');
@@ -153,8 +204,12 @@ export function installMemoryReclaimer(ctx) {
     // Polymer recycling guard: only restore if still holding our 1x1 placeholder
     if (currentSrc === TRANSPARENT_1X1_GIF) {
       if (!img.decoding || img.decoding === 'auto') img.decoding = 'async';
-      img.setAttribute('src', saved.src);
-      if (saved.srcset) img.setAttribute('srcset', saved.srcset);
+      if (typeof saved === 'string') {
+        img.setAttribute('src', saved);
+      } else {
+        img.setAttribute('src', saved.src);
+        if (saved.srcset) img.setAttribute('srcset', saved.srcset);
+      }
       stats.imagesRestored += 1;
     }
     savedImages.delete(img);

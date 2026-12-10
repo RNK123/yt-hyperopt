@@ -22,6 +22,15 @@ function fbMakeBtnState() {
   return { wrap: null, btn: null, svg: null, bolt: null, slash: null, label: null, stateKey: -1 };
 }
 
+function dom2FbPctToDecimal(pct) {
+  if (pct >= 0 && pct <= 200 && (pct | 0) === pct) {
+    const whole = (pct / 100) | 0;
+    const frac = pct - whole * 100;
+    return frac < 10 ? `${whole}.0${frac}` : `${whole}.${frac}`;
+  }
+  return (pct * 0.01).toFixed(2);
+}
+
 function fbPackStateKey(isEnabled, brightPct, contrastPct) {
   return (isEnabled ? 1 : 0) | ((brightPct & 0xff) << 1) | ((contrastPct & 0xff) << 9);
 }
@@ -104,7 +113,10 @@ export function installFlashbangDefender(ctx) {
       whenDocRootReady(doc, win, syncFilterState);
     }
     const root = doc?.documentElement;
-    const { isEnabled, brightPct, contrastPct } = getEffectiveState();
+    const fbOn = previewState ? previewState.enabled : config.flashbangDefender;
+    const isEnabled = Boolean(config.enabled && fbOn);
+    const brightPct = (previewState ? previewState.brightness : config.flashbangBrightness) || FB_BRIGHT_DEFAULT;
+    const contrastPct = (previewState ? previewState.contrast : config.flashbangContrast) || FB_CONTRAST_DEFAULT;
     const filterKey = fbPackStateKey(isEnabled, brightPct, contrastPct);
     if (root && filterKey === lastFilterKey) return;
 
@@ -112,8 +124,8 @@ export function installFlashbangDefender(ctx) {
       lastFilterKey = filterKey;
       if (isEnabled) {
         root.setAttribute?.('data-ytho-fb', '1');
-        const bright = (brightPct / 100).toFixed(2);
-        const contrast = (contrastPct / 100).toFixed(2);
+        const bright = dom2FbPctToDecimal(brightPct);
+        const contrast = dom2FbPctToDecimal(contrastPct);
         const filterVal =
           contrastPct === 100 ? `brightness(${bright})` : `brightness(${bright}) contrast(${contrast})`;
         if (contrastPct !== 100) {
@@ -121,15 +133,16 @@ export function installFlashbangDefender(ctx) {
         } else {
           root.removeAttribute?.('data-ytho-fb-contrast');
         }
-        const setVar = (k, v) =>
-          isFn(root.style?.setProperty) ? root.style.setProperty(k, v) : (root.style[k] = v);
-        if (root.style) {
-          for (const [k, v] of [
-            ['--ytho-fb-bright', bright],
-            ['--ytho-fb-contrast', contrast],
-            ['--ytho-fb-filter', filterVal],
-          ]) {
-            setVar(k, v);
+        const style = root.style;
+        if (style) {
+          if (isFn(style.setProperty)) {
+            style.setProperty('--ytho-fb-bright', bright);
+            style.setProperty('--ytho-fb-contrast', contrast);
+            style.setProperty('--ytho-fb-filter', filterVal);
+          } else {
+            style['--ytho-fb-bright'] = bright;
+            style['--ytho-fb-contrast'] = contrast;
+            style['--ytho-fb-filter'] = filterVal;
           }
         }
       } else {
@@ -142,34 +155,41 @@ export function installFlashbangDefender(ctx) {
     stats.fbBrightnessPct = isEnabled ? brightPct : 100;
   }
 
+  function applyBtnVisual(st, isShorts, stateKey, isEnabled, ariaPressed, ariaLabel, labelText, labelColor) {
+    if (!st.btn || stateKey === st.stateKey) return;
+    st.stateKey = stateKey;
+    st.btn.setAttribute('aria-pressed', ariaPressed);
+    st.btn.setAttribute('aria-label', ariaLabel);
+    st.btn.removeAttribute?.('title');
+    if (st.svg?.style) st.svg.style.opacity = isEnabled ? '1' : '0.45';
+    if (st.bolt) st.bolt.setAttribute?.('fill', isEnabled ? '#ffb300' : 'currentColor');
+    if (st.slash?.style) st.slash.style.display = isEnabled ? 'none' : 'block';
+    if (st.label) {
+      st.label.textContent = labelText;
+      if (st.label.style) st.label.style.color = labelColor;
+    }
+    if (isShorts && st.btn.style) {
+      st.btn.style.boxShadow = isEnabled ? 'inset 0 0 0 1.5px rgba(255,179,0,0.65)' : 'none';
+    }
+  }
+
   function updateButtonVisual() {
-    const { isEnabled, brightPct, contrastPct } = getEffectiveState();
+    if (!watchBtn.btn && !shortsBtn.btn) return;
+    const fbOn = previewState ? previewState.enabled : config.flashbangDefender;
+    const isEnabled = Boolean(config.enabled && fbOn);
+    const brightPct = (previewState ? previewState.brightness : config.flashbangBrightness) || FB_BRIGHT_DEFAULT;
+    const contrastPct = (previewState ? previewState.contrast : config.flashbangContrast) || FB_CONTRAST_DEFAULT;
     const stateKey = fbPackStateKey(isEnabled, brightPct, contrastPct);
+    if ((!watchBtn.btn || watchBtn.stateKey === stateKey) && (!shortsBtn.btn || shortsBtn.stateKey === stateKey)) {
+      return;
+    }
     const ariaPressed = isEnabled ? 'true' : 'false';
     const ariaLabel = isEnabled ? `Flash Bang Defender (${brightPct}%)` : 'Flash Bang Defender (désactivé)';
     const labelText = isEnabled ? `${brightPct}%` : 'Off';
     const labelColor = isEnabled ? '#ffb300' : 'var(--yt-spec-text-secondary, #aaa)';
 
-    const applyVisual = (st, isShorts) => {
-      if (!st.btn || stateKey === st.stateKey) return;
-      st.stateKey = stateKey;
-      st.btn.setAttribute('aria-pressed', ariaPressed);
-      st.btn.setAttribute('aria-label', ariaLabel);
-      st.btn.removeAttribute?.('title');
-      if (st.svg?.style) st.svg.style.opacity = isEnabled ? '1' : '0.45';
-      if (st.bolt) st.bolt.setAttribute?.('fill', isEnabled ? '#ffb300' : 'currentColor');
-      if (st.slash?.style) st.slash.style.display = isEnabled ? 'none' : 'block';
-      if (st.label) {
-        st.label.textContent = labelText;
-        if (st.label.style) st.label.style.color = labelColor;
-      }
-      if (isShorts && st.btn.style) {
-        st.btn.style.boxShadow = isEnabled ? 'inset 0 0 0 1.5px rgba(255,179,0,0.65)' : 'none';
-      }
-    };
-
-    applyVisual(watchBtn, false);
-    applyVisual(shortsBtn, true);
+    applyBtnVisual(watchBtn, false, stateKey, isEnabled, ariaPressed, ariaLabel, labelText, labelColor);
+    applyBtnVisual(shortsBtn, true, stateKey, isEnabled, ariaPressed, ariaLabel, labelText, labelColor);
   }
 
   function syncPopoverControls(bright, contrast) {
