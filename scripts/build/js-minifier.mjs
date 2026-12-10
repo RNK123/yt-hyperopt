@@ -734,6 +734,14 @@ function mangleIifeTokens(tokens) {
           let multiDecl = false;
           for (let j = k + 2; j < n; j++) {
             const tj = tokens[j];
+            // A depth-0 newline after a token that can end a statement is an ASI boundary: the
+            // declaration ended there, so never let the dead span swallow the next statement.
+            if (j > k + 2 && tj.nlBefore) {
+              const pj = tokens[j - 1];
+              const prevContinues = pj.type === 'punct' && SAFE_NEWLINE_AFTER_TOK.has(pj.value);
+              const nextContinues = tj.type === 'punct' && SAFE_NEWLINE_BEFORE_TOK.has(tj.value) && tj.value !== '}';
+              if (!prevContinues && !nextContinues) break;
+            }
             if (tj.type === 'punct') {
               if (tj.value === ';') { semiIdx = j; break; }
               if (tj.value === ',') { multiDecl = true; break; }
@@ -1002,6 +1010,8 @@ function emitMinifiedTokens(tokens, mangled) {
     const firstCode = val.charCodeAt(0);
 
     if (out.length > 0 && lastTok) {
+      // `1 .toString()`: an integer literal glued to '.' would re-lex as a decimal point.
+      const numDotGlue = lastTok.type === 'num' && tok.type === 'punct' && tok.value === '.' && /^\d+$/.test(lastTok.value);
       if (tok.nlBefore) {
         const dropNl =
           (lastTok.type === 'punct' && SAFE_NEWLINE_AFTER_TOK.has(lastTok.value)) ||
@@ -1009,7 +1019,7 @@ function emitMinifiedTokens(tokens, mangled) {
           (lastTok.type === 'punct' && lastTok.value === '}' && tok.type === 'ident' && NO_NEWLINE_BEFORE_WORDS.has(val)) ||
           Boolean(lastTok.isStmtBlockClose);
         if (dropNl) {
-          if (needsSpaceBetweenCodes(lastCode, firstCode)) {
+          if (numDotGlue || needsSpaceBetweenCodes(lastCode, firstCode)) {
             out.push(' ');
             lastCode = 32;
           }
@@ -1017,7 +1027,7 @@ function emitMinifiedTokens(tokens, mangled) {
           out.push('\n');
           lastCode = 10;
         }
-      } else if (needsSpaceBetweenCodes(lastCode, firstCode)) {
+      } else if (numDotGlue || needsSpaceBetweenCodes(lastCode, firstCode)) {
         out.push(' ');
         lastCode = 32;
       }

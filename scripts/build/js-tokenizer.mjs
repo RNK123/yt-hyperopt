@@ -47,6 +47,7 @@ export const OBJ_PREFIX_PUNCTS = new Set([
   '=', '(', '[', ',', '?', '&&', '||', '??', '!', '~', '+', '-', '*', '/', '%', '**',
   '&', '|', '^', '<', '>', '<=', '>=', '==', '!=', '===', '!==',
   '+=', '-=', '*=', '/=', '%=', '**=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', '&&=', '||=', '??=',
+  '...', // `{ ...{ shorthand } }`: the spread operand is an object literal, not a block
 ]);
 const MULTI_CHAR_PUNCTS = [
   '>>>=', '===', '!==', '>>>', '**=', '<<=', '>>=', '&&=', '||=', '??=', '...',
@@ -252,7 +253,10 @@ export function tokenizeJs(source) {
       continue;
     }
 
-    if (isDigitCode(chCode)) {
+    // Leading-dot decimals (`.5`) must be one num token: as punct('.') + num, the emitter could
+    // drop the newline before '.' (`return\n.5` -> `return.5`) or glue it to a previous number.
+    const isLeadingDotNum = chCode === 46 && i + 1 < len && isDigitCode(source.charCodeAt(i + 1));
+    if (isDigitCode(chCode) || isLeadingDotNum) {
       const start = i;
       let baseKind = 0;
       if (chCode === 48 && i + 1 < len) {
@@ -279,8 +283,9 @@ export function tokenizeJs(source) {
           if (!isDigitCode(nc) && nc !== 95) break;
           i += 1;
         }
-        let hasDot = false;
+        let hasDot = isLeadingDotNum;
         if (
+          !hasDot &&
           i < len &&
           source.charCodeAt(i) === 46 &&
           source.charCodeAt(i + 1) !== 46 &&

@@ -82,8 +82,18 @@ for (const rel of files) {
       if (t.value === 'import' && tokens[j]?.type === 'str') {
         checkImport(tokens[j].value.slice(1, -1), full, rel);
       } else {
-        while (j < tokens.length && !(tokens[j].type === 'punct' && tokens[j].value === ';') && !tokens[j].nlBefore) {
-          if (tokens[j].type === 'ident' && tokens[j].value === 'from' && tokens[j + 1]?.type === 'str') {
+        // Track `{ ... }` depth so multi-line `import {\n a,\n b\n} from '...'` is still resolved.
+        let depth = 0;
+        while (j < tokens.length && !(tokens[j].type === 'punct' && tokens[j].value === ';')) {
+          const tj = tokens[j];
+          if (tj.nlBefore && depth === 0 && j > i + 1) {
+            const pj = tokens[j - 1];
+            const continues = (pj.type === 'punct' && (pj.value === '}' || pj.value === ',')) || (tj.type === 'ident' && tj.value === 'from');
+            if (!continues) break;
+          }
+          if (tj.type === 'punct' && tj.value === '{') depth += 1;
+          else if (tj.type === 'punct' && tj.value === '}') depth = Math.max(0, depth - 1);
+          if (depth === 0 && tj.type === 'ident' && tj.value === 'from' && tokens[j + 1]?.type === 'str') {
             checkImport(tokens[j + 1].value.slice(1, -1), full, rel);
             break;
           }
