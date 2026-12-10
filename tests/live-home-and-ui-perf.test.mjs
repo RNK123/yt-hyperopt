@@ -432,37 +432,41 @@ test('memory-reclaimer yt-navigate-finish does not treat Event object as scanAft
   assert.equal(observedCount, 0);
 });
 
-test('config v12 -> v14 migration restores warpHydrationBoost, disables fastFullscreen, and strips retired flags', () => {
-  assert.equal(CURRENT_CONFIG_VERSION, 14);
+test('config v12 -> v15 migration restores warpHydrationBoost, re-enables fastFullscreen, and strips retired flags', () => {
+  assert.equal(CURRENT_CONFIG_VERSION, 15);
   assert.equal(DEFAULT_CONFIG.warpHydrationBoost, true);
   assert.equal('boostIdleCallbacks' in DEFAULT_CONFIG, false);
-  assert.equal(DEFAULT_CONFIG.fastFullscreen, false);
+  assert.equal(DEFAULT_CONFIG.fastFullscreen, true);
   const migrated = migrateConfig({
     configVersion: 12,
     warpHydrationBoost: false,
-    fastFullscreen: true,
+    fastFullscreen: false,
     apiResponseCache: true,
     fastPointerNavigation: true,
     warpCommentsPrefetch: true,
     boostIdleCallbacks: true,
   });
-  assert.equal(migrated.configVersion, 14);
+  assert.equal(migrated.configVersion, 15);
   assert.equal(migrated.warpHydrationBoost, true);
-  assert.equal(migrated.fastFullscreen, false);
+  assert.equal(migrated.fastFullscreen, true);
   assert.equal('apiResponseCache' in migrated, false);
   assert.equal('fastPointerNavigation' in migrated, false);
   assert.equal('warpCommentsPrefetch' in migrated, false);
   assert.equal('boostIdleCallbacks' in migrated, false);
 
-  // v13 -> v14 disables legacy default fastFullscreen=true so fullscreen chapters/comments/chat work
-  const migrated13 = migrateConfig({ configVersion: 13, fastFullscreen: true });
-  assert.equal(migrated13.configVersion, 14);
-  assert.equal(migrated13.fastFullscreen, false);
+  // v13/v14 -> v15 re-enables fastFullscreen=true for fast fullscreen transitions
+  const migrated13 = migrateConfig({ configVersion: 13, fastFullscreen: false });
+  assert.equal(migrated13.configVersion, 15);
+  assert.equal(migrated13.fastFullscreen, true);
 
-  // Explicit opt-in on v14 is preserved
-  const optIn14 = migrateConfig({ configVersion: 14, fastFullscreen: true });
-  assert.equal(optIn14.configVersion, 14);
-  assert.equal(optIn14.fastFullscreen, true);
+  const migrated14 = migrateConfig({ configVersion: 14, fastFullscreen: false });
+  assert.equal(migrated14.configVersion, 15);
+  assert.equal(migrated14.fastFullscreen, true);
+
+  // Explicit opt-out on v15 is preserved
+  const optOut15 = migrateConfig({ configVersion: 15, fastFullscreen: false });
+  assert.equal(optOut15.configVersion, 15);
+  assert.equal(optOut15.fastFullscreen, false);
 });
 
 test('FEsubscriptions click with USER_SESSION_ID + EOM_VISITOR_DATA computes _u SAPISIDHASH and serves single-RTT hit', async () => {

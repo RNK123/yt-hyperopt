@@ -22,7 +22,7 @@ try {
 
   /* @ytho-strip-start */
   function createFallbackConfigApi() {
-    const CURRENT_CONFIG_VERSION = 14;
+    const CURRENT_CONFIG_VERSION = 15;
     const DEFAULT_CONFIG = Object.freeze({
       configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
       disableLottieAnimations: true, timerScheduler: true,
@@ -31,7 +31,7 @@ try {
       silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 75, domNodeResetThreshold: 55000,
       trimMediaBuffer: true, keepPastBufferSeconds: 30, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
       autoDiscardMinutes: 20, cdnPreconnect: true,
-      disableRipples: true, disableHeavyTransitions: true, fastFullscreen: false, warpWatchPrefetch: true,
+      disableRipples: true, disableHeavyTransitions: true, fastFullscreen: true, warpWatchPrefetch: true,
       warpBrowsePrefetch: true, warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: true, trimWatchPayload: true,
       cleanMenus: true, maxInitialSidebarItems: 12, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
@@ -79,8 +79,8 @@ try {
       if (ver === 12 && next.warpHydrationBoost === false) {
         next.warpHydrationBoost = true;
       }
-      if (ver < 14) {
-        next.fastFullscreen = false;
+      if (ver < 15) {
+        next.fastFullscreen = true;
       }
       next.configVersion = CURRENT_CONFIG_VERSION;
       return sanitizeConfig(next);
