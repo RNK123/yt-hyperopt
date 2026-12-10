@@ -93,11 +93,6 @@ html[data-ytho-fb="1"][dark] ytd-app {
 }
 
 /* 2. CSS Containment & content-visibility (cssContainment) — merged single-pass rules */
-html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #below,
-html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #secondary,
-html[data-ytho-contain="1"] ytd-watch-grid[fullscreen] :is(#below, #secondary) {
-  content-visibility: auto;
-}
 html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid) ytd-comments#comments {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 800px;
