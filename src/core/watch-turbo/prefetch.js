@@ -18,7 +18,9 @@ import {
   toUint8Array,
   wtBuildWatchContext,
   wtCreateAbortController,
+  wtIsJsonObjectText,
   wtTrimPayloadAndCount,
+  wtZeroBasedPlaylistIndex,
 } from './body-utils.js';
 import { canUseSplitWatch, shouldUseSplitWatch, startSplitWatchPrefetch } from './split-watch.js';
 import { createBrowsePrefetcher } from './predictive-browse.js';
@@ -46,10 +48,12 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
           return null;
         }
         const rawText = await res.text();
-        if ((transformText ? false : !rawText) || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
+        if (!rawText || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
           return null;
         }
         const bodyText = transformText ? transformText(rawText) : rawText;
+        // Never cache an empty/non-object body: serving it would break YouTube's JSON parse.
+        if (!wtIsJsonObjectText(bodyText)) return null;
         const rec = makeTextRecord(res, bodyText, ttlMs);
         setBounded(cacheMap, key, rec, maxEntries);
         onStored?.();
@@ -68,8 +72,11 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (!rt.canStart(2, urgent)) return;
     if (target.videoId === extractCurrentVideoId(win.location?.href)) return;
 
-    const key = getNextCacheKey(target.videoId, target.playlistId, target.playlistIndex);
+    const playlistIndex = wtZeroBasedPlaylistIndex(target);
+    const key = getNextCacheKey(target.videoId, target.playlistId, playlistIndex);
     if (getFreshCache(rt.nextC, key) || rt.nextF.has(key)) return;
+    // A speculative hover /next for the same target is already cached or in flight.
+    if (rt.hasSpecNext?.(target)) return;
 
     const payload = {
       context: rt.ctx(),
@@ -78,7 +85,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       contentCheckOk: false,
     };
     if (target.playlistId) payload.playlistId = target.playlistId;
-    if (target.playlistIndex !== null) payload.playlistIndex = target.playlistIndex;
+    if (playlistIndex !== null) payload.playlistIndex = playlistIndex;
 
     runWatchTextPrefetch({
       apiUrl: rt.apiUrl('next', rt.cap.apiUrl),

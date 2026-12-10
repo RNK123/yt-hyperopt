@@ -21,6 +21,7 @@ import {
   tapResponseClone,
   wakeStreamPull,
   wtBindAbortSignal,
+  wtClaimPrefetchedNext,
   wtTrimPayloadAndCount,
 } from './body-utils.js';
 import {
@@ -49,6 +50,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
           ? parsed.watchNextRequest.playlistIndex
           : null,
       startTimeSecs: parsed.playerRequest?.startTimeSecs || null,
+      indexIsZeroBased: true, // watchNextRequest.playlistIndex is 0-based
     };
   }
 
@@ -291,7 +293,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
 
     const preloadedNextPromise =
       !isSpeculative && opts?.parsedBody && canUseSplitWatch(win, rt)
-        ? rt.claimSpecNext?.(target, reqSignal)
+        ? rt.claimSpecNext?.(target, reqSignal) || wtClaimPrefetchedNext(rt, stats, target)
         : null;
     if (opts?.parsedBody && (shouldUseSplitWatch(win, rt) || preloadedNextPromise)) {
       return synthesizeColdSplitWatch(
@@ -381,7 +383,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         }
 
         const specNextPromise = rt.claimSpecNext?.(
-          { videoId: parsed.videoId, playlistId: parsed.playlistId || null, playlistIndex: parsed.playlistIndex ?? null },
+          { videoId: parsed.videoId, playlistId: parsed.playlistId || null, playlistIndex: parsed.playlistIndex ?? null, indexIsZeroBased: true },
           reqSignal
         );
         if (specNextPromise) {

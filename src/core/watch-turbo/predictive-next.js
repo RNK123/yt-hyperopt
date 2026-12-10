@@ -2,7 +2,6 @@ import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { clearTimer, extractCurrentVideoId, isFn, makeAbortError } from '../dom-helpers.js';
 import { WT_CARD_ACTION_BLOCK_SELECTOR, WT_VIDEO_CARD_SELECTOR, wt2FastPlainWatchTarget } from './constants.js';
 import {
-  getNextCacheKey,
   hasLinkedCommentParam,
   wtBindAbortSignal,
   wtBuildWatchContext,
@@ -10,8 +9,10 @@ import {
   wtCreateHoverDwell,
   wtIsJsonObjectBytes,
   wtIsJsonObjectText,
+  wtNextLookupKeys,
   wtSafeAbort,
   wtTrimPayloadAndCount,
+  wtZeroBasedPlaylistIndex,
 } from './body-utils.js';
 import { extractWatchTargetFromAnchor } from './extractors.js';
 
@@ -96,15 +97,8 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
     return true;
   }
 
-  function getLookupKeys(target) {
-    if (!target || !target.videoId) return [];
-    const exact = getNextCacheKey(target.videoId, target.playlistId, target.playlistIndex);
-    if (target.playlistIndex !== null && target.playlistIndex !== undefined) {
-      const fb = getNextCacheKey(target.videoId, target.playlistId, null);
-      return fb && fb !== exact ? [exact, fb] : [exact];
-    }
-    return [exact];
-  }
+  // Keys use the 0-based playlistIndex that YouTube's own /next request will carry.
+  const getLookupKeys = wtNextLookupKeys;
 
   function findFreshCacheKey(target) {
     if (specNextC.size === 0) return null;
@@ -189,11 +183,8 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi) {
       contentCheckOk: false,
     };
     if (target.playlistId) payload.playlistId = target.playlistId;
-    if (target.playlistIndex !== null && target.playlistIndex !== undefined) {
-      payload.playlistIndex = target.indexIsZeroBased
-        ? target.playlistIndex
-        : Math.max(0, target.playlistIndex - 1);
-    }
+    const zeroIdx = wtZeroBasedPlaylistIndex(target);
+    if (zeroIdx !== null) payload.playlistIndex = zeroIdx;
 
     const abortController = wtCreateAbortController(win);
     const startGen = rt.wGen;

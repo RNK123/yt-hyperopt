@@ -202,6 +202,45 @@ export function getNextCacheKey(videoId, playlistId, playlistIndex) {
   return `next:${videoId}:${playlistId || ''}:${playlistIndex ?? ''}`;
 }
 
+// /next requests carry a 0-based playlistIndex while anchor URLs carry a 1-based ?index=N.
+// Normalize once so prefetch payloads and cache keys match what YouTube actually requests.
+export function wtZeroBasedPlaylistIndex(target) {
+  const idx = target?.playlistIndex;
+  if (typeof idx !== 'number' || !Number.isFinite(idx)) return null;
+  return target.indexIsZeroBased ? idx : Math.max(0, idx - 1);
+}
+
+export function wtNextLookupKeys(target) {
+  if (!target || !target.videoId) return [];
+  const idx = wtZeroBasedPlaylistIndex(target);
+  const exact = getNextCacheKey(target.videoId, target.playlistId, idx);
+  return idx === null ? [exact] : [exact, getNextCacheKey(target.videoId, target.playlistId, null)];
+}
+
+// Claim a hover/pointer /next prefetch (rt.nextC / rt.nextF) for a get_watch split response so
+// the prefetched body is reused instead of firing a duplicate /next request.
+export function wtClaimPrefetchedNext(rt, stats, target) {
+  if (!rt?.nextC || !target?.videoId) return null;
+  const keys = wtNextLookupKeys(target);
+  const hitKey = findMatchingKey(rt.nextC, keys, true);
+  if (hitKey) {
+    const rec = rt.nextC.get(hitKey);
+    rt.nextC.delete(hitKey);
+    stats.watchNextHits += 1;
+    return Promise.resolve(rec);
+  }
+  const flightKey = rt.nextF ? findMatchingKey(rt.nextF, keys, false) : null;
+  if (!flightKey) return null;
+  const p = rt.nextF.get(flightKey);
+  rt.nextF.delete(flightKey);
+  return Promise.resolve(p).then((rec) => {
+    if (!rec) return null;
+    rt.nextC.delete(flightKey);
+    stats.watchNextHits += 1;
+    return rec;
+  });
+}
+
 function getWatchCacheKey(videoId, playlistId, playlistIndex, startTimeSecs) {
   return `gw:${videoId}:${playlistId || ''}:${playlistIndex ?? ''}:${startTimeSecs ?? ''}`;
 }

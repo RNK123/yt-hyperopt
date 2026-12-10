@@ -428,8 +428,7 @@ export function installPlayerShield(ctx) {
 
   if (doc) {
     if (doc.readyState === 'loading') runWhenDomReady(ctx, onDomReady);
-    else if (doc.readyState === 'interactive') onDomReady();
-    else recovery.attachObs();
+    else onDomReady(); // 'interactive' or 'complete' (late injection): still clean the initial response & check errors
 
     const onPlaybackResumed = (ev) => {
       if (ev?.target?.tagName !== 'VIDEO') return;

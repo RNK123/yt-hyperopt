@@ -177,6 +177,8 @@ export function createShieldDomRecovery(ctx, env) {
       const hidden = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
       for (let i = 0; i < hidden.length; i++) unhideToastEl(hidden[i]);
     } catch {}
+    // Keep the counter in sync: a stale non-zero count forces a full hidden-toast rescan on every scan.
+    if (root === doc) hiddenToastCount = 0;
   }
 
   function scanSnackbars(root) {

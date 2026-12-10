@@ -111,13 +111,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (config.domNodeResetThreshold > 0) {
       const now = Date.now();
       if (cachedDomAt === 0) {
+        // No sample yet: fall through to the JS heap check instead of returning early.
         scheduleDomSample(1000);
-        return false;
+      } else {
+        if (now - cachedDomAt > 30000) scheduleDomSample(1000);
+        if (cachedDomCount >= config.domNodeResetThreshold) return true;
       }
-      if (now - cachedDomAt > 30000) {
-        scheduleDomSample(1000);
-      }
-      if (cachedDomCount >= config.domNodeResetThreshold) return true;
     }
     if (
       config.jsHeapResetMB > 0 &&
