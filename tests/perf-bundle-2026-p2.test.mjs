@@ -203,18 +203,18 @@ test('P2-2: manifest.json excludes non-app frames from content.css while keeping
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
     const cssEntry = manifest.content_scripts.find((cs) => Array.isArray(cs.css) && cs.css.includes('content.css'));
     assert.ok(cssEntry, `Missing content.css entry in ${rel}`);
-    assert.equal(cssEntry.all_frames, true, `${rel}: content.css must keep all_frames: true for live_chat`);
+    assert.equal(cssEntry.all_frames, false, `${rel}: content.css must isolate to top frame (all_frames: false)`);
     assert.equal(cssEntry.run_at, 'document_start');
     assert.equal(cssEntry.world, undefined);
     assert.ok(Array.isArray(cssEntry.exclude_matches), `${rel}: content.css must define exclude_matches`);
     for (const pat of expectedExcludes) {
       assert.ok(cssEntry.exclude_matches.includes(pat), `${rel}: missing exclude_matches pattern ${pat}`);
     }
-    assert.equal(
-      cssEntry.exclude_matches.some((p) => p.includes('live_chat')),
-      false,
-      `${rel}: content.css must NOT exclude live_chat*`
-    );
+    const liveChatCss = manifest.content_scripts.find((cs) => Array.isArray(cs.css) && cs.css.includes('live-chat.css'));
+    assert.ok(liveChatCss, `Missing live-chat.css entry in ${rel}`);
+    assert.equal(liveChatCss.all_frames, true, `${rel}: live-chat.css must run in all_frames for live_chat`);
+    assert.equal(liveChatCss.run_at, 'document_start');
+    assert.equal(liveChatCss.world, undefined);
   }
 });
 

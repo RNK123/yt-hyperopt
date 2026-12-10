@@ -1,0 +1,584 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+import { DEFAULT_CONFIG } from '../src/core/config.js';
+import { createStats } from '../src/core/stats.js';
+import { enqueueMicrotask, forEachHeader } from '../src/core/dom-helpers.js';
+import {
+  extractDeferredHomeRichGridItems,
+  ptExtractThumbListFromItem,
+  stripAdsFromFeedData,
+  trimInitialDataObject,
+} from '../src/core/payload-trimmer/feed-ads.js';
+import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
+import { createGoogleFontDeferrer } from '../src/core/page-load-accelerator/font-defer.js';
+import { plaIsSafeStaticAssetUrl } from '../src/core/page-load-accelerator/cold-preload.js';
+import { installTelemetrySilencer } from '../src/core/telemetry-silencer.js';
+import { installShieldRequestHooks } from '../src/core/player-shield/request-hooks.js';
+import { bootHyperOpt } from '../src/core/bootstrap.js';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+
+function makeHomeFeedData(cardCount = 31) {
+  const contents = [];
+  for (let i = 0; i < cardCount; i++) {
+    contents.push({
+      richItemRenderer: {
+        content: {
+          lockupViewModel: {
+            contentId: `vid_${i}`,
+            contentImage: {
+              thumbnailViewModel: {
+                image: { sources: [{ url: `https://i.ytimg.com/vi/vid_${i}/hq720.jpg`, width: 720 }] },
+              },
+            },
+          },
+        },
+      },
+    });
+  }
+  contents.push({
+    continuationItemRenderer: {
+      continuationEndpoint: { continuationCommand: { token: 'home_cont_tok_123' } },
+    },
+  });
+  return {
+    contents: {
+      twoColumnBrowseResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              selected: true,
+              content: { richGridRenderer: { contents } },
+            },
+          },
+        ],
+      },
+    },
+  };
+}
+
+test('D1: manifest.json uses document_end for core-deferred.js and isolates live-chat.css to live_chat* frames', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8'));
+  const deferred = manifest.content_scripts.find((cs) => Array.isArray(cs.js) && cs.js.includes('core-deferred.js'));
+  assert.ok(deferred);
+  assert.equal(deferred.run_at, 'document_end');
+  assert.equal(deferred.all_frames, false);
+
+  const mainCss = manifest.content_scripts.find((cs) => Array.isArray(cs.css) && cs.css.includes('content.css'));
+  assert.ok(mainCss);
+  assert.equal(mainCss.all_frames, false);
+  assert.equal(mainCss.run_at, 'document_start');
+
+  const chatCss = manifest.content_scripts.find((cs) => Array.isArray(cs.css) && cs.css.includes('live-chat.css'));
+  assert.ok(chatCss);
+  assert.equal(chatCss.all_frames, true);
+  assert.equal(chatCss.run_at, 'document_start');
+  assert.equal(chatCss.world, undefined);
+  assert.ok(chatCss.matches.some((m) => m.includes('live_chat')));
+
+  const liveChatCssText = fs.readFileSync(path.join(ROOT, 'extension/live-chat.css'), 'utf8');
+  assert.ok(liveChatCssText.includes('yt-live-chat-renderer'));
+  assert.ok(liveChatCssText.includes('data-ytho-notrans'));
+  assert.ok(liveChatCssText.includes('data-ytho-noblur'));
+  assert.equal(liveChatCssText.includes('ytd-rich-item-renderer'), false);
+});
+
+test('D2: progressive Home richGrid hydration keeps pure trimmer intact, chunks 31->8 in live DOM, flushes 8/rAF before continuationItemRenderer, and cancels on yt-navigate-start', () => {
+  // 1. Pure unit contract unchanged
+  const pureData = makeHomeFeedData(31);
+  stripAdsFromFeedData(pureData, { ...DEFAULT_CONFIG });
+  assert.equal(pureData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents.length, 32);
+
+  const pureTrimData = makeHomeFeedData(31);
+  trimInitialDataObject(pureTrimData, { ...DEFAULT_CONFIG });
+  assert.equal(pureTrimData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents.length, 32);
+
+  // 2. Opt-in helper slices to 8 + continuation
+  const helperData = makeHomeFeedData(31);
+  const plan = extractDeferredHomeRichGridItems(helperData, 8);
+  assert.ok(plan);
+  assert.equal(plan.contents.length, 9);
+  assert.ok(plan.contents[8].continuationItemRenderer);
+  assert.equal(plan.deferred.length, 23);
+
+  // 3. Live DOM progressive hydration via Polymer ctrl.splice
+  const rafQueue = [];
+  const winListeners = new Map();
+  const initialData = makeHomeFeedData(31);
+  const gridContentsRef = initialData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents;
+
+  const spliceCalls = [];
+  const mockGrid = {
+    polymerController: {
+      contents: gridContentsRef,
+      splice(propPath, start, delCount, ...items) {
+        spliceCalls.push({ propPath, start, delCount, count: items.length });
+        assert.equal(propPath, 'contents');
+        this.contents.splice(start, delCount, ...items);
+      },
+    },
+  };
+
+  const doc = {
+    readyState: 'loading',
+    head: { children: [], appendChild() {} },
+    createElement: () => ({ rel: '', href: '', setAttribute() {}, addEventListener() {} }),
+    addEventListener() {},
+    querySelector: (sel) => (sel.includes('ytd-rich-grid-renderer') ? mockGrid : null),
+    querySelectorAll: () => [],
+  };
+  const win = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', protocol: 'https:' },
+    customElements: {},
+    requestAnimationFrame: (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {},
+    addEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener(type, fn) {
+      const list = winListeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx !== -1) list.splice(idx, 1);
+    },
+  };
+  const natives = {
+    requestAnimationFrame: win.requestAnimationFrame,
+    cancelAnimationFrame: win.cancelAnimationFrame,
+    setTimeout: () => 1,
+    clearTimeout() {},
+  };
+
+  installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
+  win.ytInitialData = initialData;
+
+  // Immediately after ytInitialData set: only 8 cards + 1 continuation
+  assert.equal(gridContentsRef.length, 9);
+  assert.ok(gridContentsRef[8].continuationItemRenderer);
+
+  // Drain rAFs: 2 paint frames + 3 chunks (8 + 8 + 7 = 23)
+  let guard = 0;
+  while (rafQueue.length > 0 && guard < 20) {
+    const fn = rafQueue.shift();
+    fn();
+    guard += 1;
+  }
+
+  assert.equal(gridContentsRef.length, 32, 'All 31 cards + 1 continuation must be present');
+  assert.ok(gridContentsRef[31].continuationItemRenderer, 'continuationItemRenderer must remain at tail');
+  assert.deepEqual(spliceCalls.map((c) => c.count), [8, 8, 7]);
+  const ids = gridContentsRef.slice(0, 31).map((x) => x.richItemRenderer.content.lockupViewModel.contentId);
+  assert.equal(new Set(ids).size, 31, 'No duplicate cards');
+
+  // 4. yt-navigate-start cancels pending flush cleanly
+  const spaData = makeHomeFeedData(20);
+  const spaContents = spaData.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents;
+  mockGrid.polymerController.contents = spaContents;
+  for (const fn of winListeners.get('yt-page-data-fetched') || []) {
+    fn({ detail: { pageData: { url: '/', response: spaData } } });
+  }
+  assert.equal(spaContents.length, 9);
+  for (const fn of [...(winListeners.get('yt-navigate-start') || [])]) {
+    fn();
+  }
+  while (rafQueue.length > 0) rafQueue.shift()();
+  assert.equal(spaContents.length, 9, 'Pending flush cancelled after yt-navigate-start');
+});
+
+test('D3: static asset preloader persists ytho:static_assets_v1, preloads at document_start, immediate on /watch, idle post-load on /', () => {
+  assert.equal(plaIsSafeStaticAssetUrl('/s/player/abc123/base.js', '/s/player/', '.js'), true);
+  assert.equal(plaIsSafeStaticAssetUrl('/s/desktop/xyz999/jsbin/desktop_polymer.vflset/desktop_polymer.js', '/s/desktop/', '.js'), true);
+  assert.equal(plaIsSafeStaticAssetUrl('https://evil.example/s/player/a/base.js', '/s/player/', '.js'), false);
+  assert.equal(plaIsSafeStaticAssetUrl('/s/player/abc/base.css', '/s/player/', '.js'), false);
+
+  const lsStore = new Map();
+  const localStorage = {
+    getItem: (k) => lsStore.get(k) ?? null,
+    setItem: (k, v) => lsStore.set(k, String(v)),
+  };
+
+  // Seed cache for warm boot on /watch
+  lsStore.set(
+    'ytho:static_assets_v1',
+    JSON.stringify({
+      playerJs: '/s/player/aa11bb22/player_ias.vflset/en_US/base.js',
+      playerCss: '/s/player/aa11bb22/www-player.css',
+      polymerJs: '/s/desktop/dd33ee44/jsbin/desktop_polymer.vflset/desktop_polymer.js',
+      ts: Date.now(),
+    })
+  );
+
+  const appended = [];
+  const docWatch = {
+    readyState: 'loading',
+    head: {
+      children: [],
+      appendChild(el) {
+        appended.push(el);
+      },
+    },
+    scripts: [],
+    createElement: () => ({ rel: '', as: '', href: '', fetchPriority: '', setAttribute() {} }),
+    addEventListener() {},
+  };
+  const winWatch = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', pathname: '/watch', protocol: 'https:' },
+    localStorage,
+    addEventListener() {},
+  };
+  const natives = { setTimeout: () => 1, clearTimeout() {}, requestIdleCallback: null };
+
+  installPageLoadAccelerator({ win: winWatch, doc: docWatch, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
+
+  const preloads = appended.filter((el) => el.rel === 'preload');
+  assert.equal(preloads.length, 3);
+  assert.equal(preloads[0].as, 'script');
+  assert.equal(preloads[0].href, '/s/desktop/dd33ee44/jsbin/desktop_polymer.vflset/desktop_polymer.js');
+  assert.equal(preloads[0].fetchPriority, '');
+  assert.equal(preloads[1].as, 'script');
+  assert.equal(preloads[1].href, '/s/player/aa11bb22/player_ias.vflset/en_US/base.js');
+  assert.equal(preloads[1].fetchPriority, 'high');
+  assert.equal(preloads[2].as, 'style');
+  assert.equal(preloads[2].href, '/s/player/aa11bb22/www-player.css');
+  assert.equal(preloads[2].fetchPriority, 'high');
+
+  // Non-media route (/): onPlayerAssetsDiscovered schedules post-load idle warmup (highPriority=false) + DCL scans polymer script
+  lsStore.clear();
+  const homeAppended = [];
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const idleCbs = [];
+  const docHome = {
+    readyState: 'loading',
+    head: {
+      children: [],
+      appendChild(el) {
+        homeAppended.push(el);
+      },
+    },
+    scripts: [
+      { getAttribute: () => 'https://www.youtube.com/s/desktop/ff5566/jsbin/desktop_polymer.vflset/desktop_polymer.js' },
+    ],
+    createElement: () => ({ rel: '', as: '', href: '', fetchPriority: '', setAttribute() {} }),
+    addEventListener(t, fn) {
+      const list = docListeners.get(t) || [];
+      list.push(fn);
+      docListeners.set(t, list);
+    },
+  };
+  const winHome = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', protocol: 'https:' },
+    localStorage,
+    addEventListener(t, fn) {
+      const list = winListeners.get(t) || [];
+      list.push(fn);
+      winListeners.set(t, list);
+    },
+  };
+  const homeHandle = installPageLoadAccelerator({
+    win: winHome,
+    doc: docHome,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: {
+      requestIdleCallback: (cb) => {
+        idleCbs.push(cb);
+        return idleCbs.length;
+      },
+      cancelIdleCallback() {},
+      setTimeout: () => 1,
+      clearTimeout() {},
+    },
+  });
+
+  homeHandle.onPlayerAssetsDiscovered('/s/player/new999/base.js', '/s/player/new999/www-player.css');
+  assert.equal(homeAppended.filter((el) => el.rel === 'preload').length, 0, 'Must not preload player assets before window.load on /');
+
+  // Trigger window.load -> rIC
+  for (const fn of winListeners.get('load') || []) fn();
+  assert.equal(idleCbs.length, 1);
+  idleCbs[0]();
+
+  const homePreloads = homeAppended.filter((el) => el.rel === 'preload');
+  assert.equal(homePreloads.length, 2);
+  assert.equal(homePreloads[0].href, '/s/player/new999/base.js');
+  assert.equal(homePreloads[0].fetchPriority, '');
+  assert.equal(homePreloads[1].href, '/s/player/new999/www-player.css');
+
+  // Trigger DOMContentLoaded -> polymerJs scanned & persisted
+  for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
+  const saved = JSON.parse(lsStore.get('ytho:static_assets_v1'));
+  assert.equal(saved.playerJs, '/s/player/new999/base.js');
+  assert.equal(saved.playerCss, '/s/player/new999/www-player.css');
+  assert.equal(saved.polymerJs, '/s/desktop/ff5566/jsbin/desktop_polymer.vflset/desktop_polymer.js');
+});
+
+test('D4: warmMediaOrigin fires deduplicated no-cors /generate_204 on googlevideo.com origins (max 6, respects saveData)', () => {
+  const fetchCalls = [];
+  const ctx = {
+    win: {
+      location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/watch?v=abc', pathname: '/watch', protocol: 'https:' },
+      navigator: { connection: { saveData: false } },
+      addEventListener() {},
+    },
+    doc: {
+      readyState: 'complete',
+      head: { appendChild() {}, children: [] },
+      createElement: () => ({ rel: '', href: '', setAttribute() {} }),
+      addEventListener() {},
+    },
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: {
+      fetch(url, opts) {
+        fetchCalls.push({ url, opts });
+        return Promise.resolve();
+      },
+      setTimeout: () => 1,
+      clearTimeout() {},
+    },
+  };
+
+  const handle = installPageLoadAccelerator(ctx);
+  assert.equal(typeof ctx.onWarmMediaOrigin, 'function');
+
+  handle.warmMediaFromResp({
+    streamingData: {
+      adaptiveFormats: [
+        { url: 'https://rr1---sn-test.googlevideo.com/videoplayback?itag=248', mimeType: 'video/webm' },
+        { url: 'https://rr2---sn-test.googlevideo.com/videoplayback?itag=251', mimeType: 'audio/webm' },
+      ],
+    },
+  });
+
+  assert.equal(fetchCalls.length, 2);
+  assert.equal(fetchCalls[0].url, 'https://rr1---sn-test.googlevideo.com/generate_204');
+  assert.deepEqual(fetchCalls[0].opts, { mode: 'no-cors', credentials: 'omit', cache: 'no-store' });
+
+  // Deduplicated within 45s TTL
+  ctx.onWarmMediaOrigin('https://rr1---sn-test.googlevideo.com');
+  assert.equal(fetchCalls.length, 2);
+
+  // Non-googlevideo origin does not fire /generate_204
+  ctx.onWarmMediaOrigin('https://example.com');
+  assert.equal(fetchCalls.length, 2);
+
+  // saveData=true suppresses fetch
+  ctx.win.navigator.connection.saveData = true;
+  ctx.onWarmMediaOrigin('https://rr3---sn-test.googlevideo.com');
+  assert.equal(fetchCalls.length, 2);
+});
+
+test('D5: font-defer never touches localStorage and defers warm Google Fonts unless link.sheet exists', () => {
+  let lsCalled = false;
+  const deferrer = createGoogleFontDeferrer({
+    win: {
+      location: { href: 'https://www.youtube.com/' },
+      localStorage: {
+        getItem() { lsCalled = true; return null; },
+        setItem() { lsCalled = true; },
+      },
+    },
+    doc: { readyState: 'loading' },
+    config: { ...DEFAULT_CONFIG },
+    natives: { setTimeout: () => 1, clearTimeout() {} },
+  });
+
+  const link = {
+    tagName: 'LINK',
+    rel: 'stylesheet',
+    media: '',
+    sheet: null,
+    getAttribute: (k) => (k === 'href' ? 'https://fonts.googleapis.com/css2?family=Roboto' : null),
+    setAttribute() {},
+    addEventListener() {},
+  };
+  assert.equal(deferrer.inspectNode(link), true);
+  assert.equal(link.media, 'print');
+  assert.equal(lsCalled, false);
+});
+
+test('D6: ptExtractThumbListFromItem extracts 2026 collectionThumbnailViewModel and shortsLockupViewModel sources', () => {
+  const collectionItem = {
+    richItemRenderer: {
+      content: {
+        lockupViewModel: {
+          contentImage: {
+            collectionThumbnailViewModel: {
+              primaryThumbnail: {
+                thumbnailViewModel: {
+                  image: { sources: [{ url: 'https://i.ytimg.com/vi/pl1/hqdefault.jpg', width: 480 }] },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  };
+  assert.equal(ptExtractThumbListFromItem(collectionItem)?.[0]?.url, 'https://i.ytimg.com/vi/pl1/hqdefault.jpg');
+
+  const shortsItem = {
+    richItemRenderer: {
+      content: {
+        shortsLockupViewModel: {
+          thumbnail: { sources: [{ url: 'https://i.ytimg.com/vi/sh1/oar2.jpg', width: 405 }] },
+        },
+      },
+    },
+  };
+  assert.equal(ptExtractThumbListFromItem(shortsItem)?.[0]?.url, 'https://i.ytimg.com/vi/sh1/oar2.jpg');
+});
+
+test('D7: SpiderMonkey hot-paths (enqueueMicrotask, forEachHeader, hyperShieldParse, hyperXhrOpen, dnr-telemetry.json, cfg digest parity)', async () => {
+  // enqueueMicrotask
+  let ran = false;
+  await new Promise((resolve) => {
+    enqueueMicrotask(globalThis, () => {
+      ran = true;
+      resolve();
+    });
+  });
+  assert.equal(ran, true);
+
+  // forEachHeader on plain object
+  const seen = [];
+  forEachHeader({ 'X-A': '1', 'X-B': '2' }, (k, v) => seen.push(`${k}:${v}`));
+  assert.deepEqual(seen, ['X-A:1', 'X-B:2']);
+
+  // hyperShieldParse handles small non-API JSON without scanning and still catches API objects
+  let feedCalls = 0;
+  const fakeJson = { parse: JSON.parse, stringify: JSON.stringify };
+  const fakeWin = { JSON: fakeJson };
+  installShieldRequestHooks(
+    {
+      win: fakeWin,
+      config: { ...DEFAULT_CONFIG },
+      onFeedParsed: () => { feedCalls += 1; },
+      onWatchNextParsed: () => {},
+      onMenuParsed: () => {},
+    },
+    {
+      isActiveForCurrentPage: () => true,
+      maybePatchObject: (o) => o,
+      handleParsedResponse: () => {},
+      patchedObjects: new WeakSet(),
+    }
+  );
+  const plain = fakeJson.parse('{"alpha":"beta","gamma":1234567890}');
+  assert.equal(plain.alpha, 'beta');
+  assert.equal(feedCalls, 0);
+  fakeJson.parse('{"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[]}}}');
+  assert.equal(feedCalls, 1);
+
+  // hyperXhrOpen fast-exits static CDN hosts
+  const opened = [];
+  function MockXhr() {}
+  MockXhr.prototype.open = function open(m, u) { opened.push(u); };
+  MockXhr.prototype.send = function send() {};
+  installTelemetrySilencer({
+    win: {
+      location: { href: 'https://www.youtube.com/' },
+      XMLHttpRequest: MockXhr,
+    },
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+  });
+  const xhr = new MockXhr();
+  xhr.open('GET', 'https://i.ytimg.com/vi/abc/hq720.jpg');
+  xhr.open('GET', 'https://www.gstatic.com/youtube/img/favicon.ico');
+  assert.equal(opened.length, 2);
+
+  // dnr-telemetry.json uses urlFilter (no regexFilter) and adds ||google.com/pagead/
+  const rules = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/dnr-telemetry.json'), 'utf8'));
+  assert.equal(rules.some((r) => Boolean(r.condition.regexFilter)), false, 'No regexFilter rules should remain');
+  const googlePagead = rules.find((r) => r.condition.urlFilter === '||google.com/pagead/');
+  assert.ok(googlePagead);
+  assert.deepEqual(googlePagead.condition.initiatorDomains, ['youtube.com', 'www.youtube.com', 'm.youtube.com']);
+
+  // bootstrap.js & bridge.js compute identical config digests
+  const attrs = new Map();
+  const bootWin = {
+    top: null,
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', protocol: 'https:' },
+    document: {
+      readyState: 'complete',
+      documentElement: {
+        setAttribute: (k, v) => attrs.set(k, v),
+        getAttribute: (k) => attrs.get(k) ?? null,
+        removeAttribute: (k) => attrs.delete(k),
+        style: { setProperty() {}, removeProperty() {} },
+      },
+      head: { appendChild() {}, children: [] },
+      createElement: () => ({ rel: '', href: '', setAttribute() {}, addEventListener() {} }),
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementsByTagName: () => [],
+    },
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    setInterval: globalThis.setInterval,
+    clearInterval: globalThis.clearInterval,
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+  };
+  bootWin.top = bootWin;
+  bootHyperOpt(bootWin, { skipDeferred: true });
+  const bootDigest = attrs.get('data-ytho-cfg');
+  assert.ok(bootDigest && bootDigest.length > 0);
+
+  // Run bridge.js in a sandbox and verify it skips SYNC_STORED_CONFIG when digest matches
+  let syncedToMain = false;
+  const bridgeSrc = fs.readFileSync(path.join(ROOT, 'extension/bridge.js'), 'utf8');
+  const bridgeWin = {
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent(ev) {
+      if (ev.type === 'yt-hyperopt:cmd') syncedToMain = true;
+    },
+  };
+  const bridgeSandbox = {
+    window: bridgeWin,
+    document: {
+      documentElement: {
+        getAttribute: (k) => (k === 'data-ytho-ready' ? '1' : k === 'data-ytho-cfg' ? bootDigest : null),
+      },
+    },
+    CustomEvent: class CustomEvent { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+    browser: {
+      storage: {
+        local: {
+          get: () => Promise.resolve({ ytHyperOptConfig: { ...DEFAULT_CONFIG } }),
+        },
+        onChanged: { addListener() {} },
+      },
+      runtime: { onMessage: { addListener() {} } },
+    },
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    Promise,
+    Object,
+    Array,
+    Map,
+    Math,
+    String,
+    JSON,
+  };
+  bridgeSandbox.globalThis = bridgeSandbox;
+  vm.runInNewContext(bridgeSrc, bridgeSandbox);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(syncedToMain, false, 'bridge.js digest must match bootstrap.js digest and skip redundant SYNC_STORED_CONFIG');
+});

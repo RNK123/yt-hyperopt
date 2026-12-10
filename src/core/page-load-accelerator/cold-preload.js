@@ -4,6 +4,19 @@ import { ptExtractThumbListFromItem } from '../payload-trimmer/feed-ads.js';
 export const plaIsYtimg = (u) => u.startsWith('https://i.ytimg.com/');
 export const plaIsAvatar = (u) => u.startsWith('https://yt3.ggpht.com/') || u.startsWith('https://yt3.googleusercontent.com/');
 
+const SAFE_STATIC_ASSET_RE = /^\/s\/(?:player|desktop)\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/;
+
+export function plaStripQuery(raw) {
+  const q = raw.indexOf('?');
+  return q === -1 ? raw : raw.slice(0, q);
+}
+
+export function plaIsSafeStaticAssetUrl(rawUrl, expectedPrefix, expectedExt) {
+  if (!isStr(rawUrl) || !rawUrl.startsWith(expectedPrefix)) return false;
+  if (!SAFE_STATIC_ASSET_RE.test(rawUrl)) return false;
+  return plaStripQuery(rawUrl).endsWith(expectedExt);
+}
+
 export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
   const link = doc.createElement('link');
   link.rel = 'preload';
@@ -186,6 +199,41 @@ export function createColdLoadPreloader(ctx) {
     return plaAppendPreloadLink(doc, head, 'image', href, highPriority);
   }
 
+  function hasDomStaticAsset(href, asType) {
+    const pathOnly = plaStripQuery(href);
+    if (asType === 'script' && doc?.scripts && typeof doc.scripts.length === 'number') {
+      try {
+        for (let i = 0; i < doc.scripts.length; i++) {
+          const s = doc.scripts[i];
+          const src = s?.getAttribute?.('src') || s?.src || '';
+          if (src && plaStripQuery(src).endsWith(pathOnly)) return true;
+        }
+      } catch {}
+    }
+    const children = doc?.head?.children || doc?.head?.childNodes;
+    if (children && typeof children.length === 'number') {
+      for (let i = 0; i < children.length; i++) {
+        const el = children[i];
+        if (!el) continue;
+        const raw = el.getAttribute?.('href') || el.getAttribute?.('src') || el.href || el.src || '';
+        if (raw && plaStripQuery(raw).endsWith(pathOnly)) return true;
+      }
+    }
+    return false;
+  }
+
+  function injectAssetPreload(asType, href, highPriority = false) {
+    if (!canPreload() || !href || preloadedUrls.has(href)) return null;
+    const head = doc?.head || doc?.documentElement;
+    if (!head || !isFn(doc.createElement)) return null;
+    if (hasDomStaticAsset(href, asType)) {
+      preloadedUrls.add(href);
+      return null;
+    }
+    preloadedUrls.add(href);
+    return plaAppendPreloadLink(doc, head, asType, href, highPriority);
+  }
+
   function initHeadPreloads(onExtraNode = null) {
     if (!config.enabled || !isFn(onExtraNode)) return;
     extraNodeCb = onExtraNode;
@@ -240,6 +288,7 @@ export function createColdLoadPreloader(ctx) {
     preloadWatchPoster,
     canPreload,
     injectPreloadLink,
+    injectAssetPreload,
     preloadedUrls,
   };
 }

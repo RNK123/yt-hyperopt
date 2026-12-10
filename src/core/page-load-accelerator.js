@@ -2,13 +2,16 @@ import {
   callFetch,
   getApiEndpoint,
   getRequestUrl,
+  getUrlHostname,
   isFn,
+  isGooglevideoHost,
   isJsonContentType,
   isObj,
   isStr,
   makeJsonResponse,
   onSharedEvent,
   runWhenDomReady,
+  setBounded,
   whenDocRootReady,
 } from './dom-helpers.js';
 import { plaCreateMenuHeightManager } from './page-load-accelerator/menu-height.js';
@@ -90,6 +93,35 @@ export function installPageLoadAccelerator(ctx) {
 
   const injectPreconnect = (origin, anonymous = true) => attachPreconnect(origin, anonymous, true);
 
+  const MEDIA_WARM_TTL_MS = 45000;
+  const MEDIA_WARM_MAX_ORIGINS = 6;
+  const warmedMediaOrigins = new Map();
+
+  function warmMediaOrigin(origin) {
+    if (!config.enabled || !config.cdnPreconnect || !isStr(origin) || !origin) return;
+    attachPreconnect(origin, true, true);
+    if (win.location?.protocol !== 'https:' || win.navigator?.connection?.saveData === true) return;
+    const nativeFetch = ctx.natives?.fetch;
+    if (!isFn(nativeFetch)) return;
+    if (!origin.startsWith('https://')) return;
+    const host = getUrlHostname(origin);
+    if (!host || !isGooglevideoHost(host)) return;
+    const now = Date.now();
+    const prev = warmedMediaOrigins.get(origin);
+    if (prev !== undefined && now - prev < MEDIA_WARM_TTL_MS) return;
+    setBounded(warmedMediaOrigins, origin, now, MEDIA_WARM_MAX_ORIGINS);
+    try {
+      const p = nativeFetch(`${origin}/generate_204`, {
+        mode: 'no-cors',
+        credentials: 'omit',
+        cache: 'no-store',
+      });
+      p?.catch?.(() => {});
+    } catch {}
+  }
+
+  ctx.onWarmMediaOrigin = warmMediaOrigin;
+
   const isColdWatchBoot =
     win.location?.pathname === '/watch' && (!doc?.readyState || doc.readyState === 'loading');
   if (isColdWatchBoot) {
@@ -131,8 +163,11 @@ export function installPageLoadAccelerator(ctx) {
     ctx,
     attachPreconnect,
     (data) => getColdPreload().preloadThumbs(data),
-    (pr) => getColdPreload().preloadWatchPoster(pr)
+    (pr) => getColdPreload().preloadWatchPoster(pr),
+    (asType, href, highPriority) => getColdPreload().injectAssetPreload(asType, href, highPriority),
+    warmMediaOrigin
   );
+  warmups.preloadCachedStaticAssets();
 
   let deferredWarmupsFactory = typeof plaCreateDeferredWarmups === 'function' ? plaCreateDeferredWarmups : null;
   let deferredWarmupsInst = null;
@@ -223,6 +258,7 @@ export function installPageLoadAccelerator(ctx) {
     runWhenDomReady(ctx, () => {
       stopSharedHeadObserver();
       warmups.warmMedia();
+      warmups.scanPolymerScript();
       getMenuHeights().restore();
     });
     onSharedEvent(win, 'yt-navigate-start', () => deferredWarmupsInst?.clearSpaPreloads(), { passive: true });
@@ -257,6 +293,7 @@ export function installPageLoadAccelerator(ctx) {
   return {
     handleFetch,
     injectPreconnect,
+    warmMediaOrigin,
     warmPlayerAssetsForIntent: () => getDeferredWarmups().warmAssetsForIntent(),
     onPlayerAssetsDiscovered: warmups.onAssetsDiscovered,
     warmInitialMediaOrigin: warmups.warmMedia,
@@ -282,6 +319,7 @@ export function installPageLoadAccelerator(ctx) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cdnPreconnect')) {
         if (!config.enabled || !config.cdnPreconnect) {
           stopSharedHeadObserver();
+          warmups.cancelPostLoadWarmup();
         } else {
           for (let i = 0; i < CDN_ORIGINS.length; i++) {
             attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);

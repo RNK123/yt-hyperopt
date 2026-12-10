@@ -102,8 +102,14 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
   const cssEntry = MANIFEST.content_scripts.find((cs) => Array.isArray(cs.css) && cs.css.includes('content.css'));
   assert.ok(cssEntry, 'Missing content.css content_scripts entry');
   assert.equal(cssEntry.run_at, 'document_start');
-  assert.equal(cssEntry.all_frames, true);
+  assert.equal(cssEntry.all_frames, false);
   assert.equal(cssEntry.world, undefined, 'CSS-only content script must not specify world');
+
+  const liveChatCssEntry = MANIFEST.content_scripts.find((cs) => Array.isArray(cs.css) && cs.css.includes('live-chat.css'));
+  assert.ok(liveChatCssEntry, 'Missing live-chat.css content_scripts entry');
+  assert.equal(liveChatCssEntry.run_at, 'document_start');
+  assert.equal(liveChatCssEntry.all_frames, true);
+  assert.equal(liveChatCssEntry.world, undefined, 'CSS-only content script must not specify world');
 
   const coreEntry = MANIFEST.content_scripts.find((cs) => Array.isArray(cs.js) && cs.js.includes('core.js'));
   assert.ok(coreEntry);
@@ -115,7 +121,7 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
   assert.ok(coreDeferredEntry, 'Missing core-deferred.js content_scripts entry');
   assert.equal(coreDeferredEntry.world, 'MAIN');
   assert.equal(coreDeferredEntry.all_frames, false);
-  assert.equal(coreDeferredEntry.run_at, 'document_idle');
+  assert.equal(coreDeferredEntry.run_at, 'document_end');
 
   const chatEntry = MANIFEST.content_scripts.find((cs) => Array.isArray(cs.js) && cs.js.includes('live-chat.js'));
   assert.ok(chatEntry);
@@ -124,9 +130,9 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
   assert.equal(chatEntry.run_at, 'document_idle');
 });
 
-test('MV3 dnr-telemetry.json: valid 29-rule schema, blocks EMPTY_204_PATHS, play.google.com/log & 3p ad scripts/frames, never blocks /generate_204, PRESERVE_PATHS, googlevideo, or youtubei log_event', () => {
+test('MV3 dnr-telemetry.json: valid 32-rule schema, blocks EMPTY_204_PATHS, play.google.com/log & 3p ad scripts/frames, never blocks /generate_204, PRESERVE_PATHS, googlevideo, or youtubei log_event', () => {
   assert.ok(Array.isArray(DNR_RULES));
-  assert.equal(DNR_RULES.length, 29);
+  assert.equal(DNR_RULES.length, 32);
 
   const ids = new Set();
   for (const rule of DNR_RULES) {
@@ -135,7 +141,11 @@ test('MV3 dnr-telemetry.json: valid 29-rule schema, blocks EMPTY_204_PATHS, play
     ids.add(rule.id);
     assert.equal(rule.priority, 1);
     assert.deepEqual(rule.action, { type: 'block' });
-    assert.deepEqual(rule.condition.initiatorDomains, ['www.youtube.com', 'm.youtube.com']);
+    if (rule.id === 30) {
+      assert.deepEqual(rule.condition.initiatorDomains, ['youtube.com', 'www.youtube.com', 'm.youtube.com']);
+    } else {
+      assert.deepEqual(rule.condition.initiatorDomains, ['www.youtube.com', 'm.youtube.com']);
+    }
     assert.ok(rule.condition.excludedRequestDomains.includes('googlevideo.com'));
     assert.ok(rule.condition.excludedRequestDomains.includes('c.youtube.com'));
     if ((rule.id >= 14 && rule.id <= 18) || (rule.id >= 25 && rule.id <= 28)) {

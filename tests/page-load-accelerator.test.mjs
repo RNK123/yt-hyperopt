@@ -259,22 +259,23 @@ test('page-load-accelerator records loaded Google Font in ytho:fonts_warm and sk
   link1.trigger('load');
   linkErr.trigger('error');
 
-  const warmData = JSON.parse(store.get('ytho:fonts_warm_v2'));
-  assert.deepEqual(warmData.urls, ['https://fonts.googleapis.com/css2?family=Roboto']);
+  // No localStorage warm-font bypass written; warm loads still defer unless link.sheet is already loaded
+  assert.equal(store.get('ytho:fonts_warm_v2'), undefined);
 
-  // Boot 2 (warm): same URL skips media='print', brand-new URL still defers
+  // Boot 2 (warm): unparsed link still defers (no render-blocking on warm loads), already-loaded sheet skips
   const link2 = makeFontLink('https://fonts.googleapis.com/css2?family=Roboto');
-  const linkNew = makeFontLink('https://fonts.googleapis.com/css2?family=NewFont');
+  const linkLoaded = makeFontLink('https://fonts.googleapis.com/css2?family=AlreadyLoaded');
+  linkLoaded.sheet = {};
   const doc2 = {
     readyState: 'loading',
-    head: { children: [link2, linkNew], appendChild() {} },
+    head: { children: [link2, linkLoaded], appendChild() {} },
     createElement: () => ({ rel: '', href: '', setAttribute() {}, addEventListener() {} }),
     addEventListener() {},
     querySelectorAll: () => [],
   };
   installPageLoadAccelerator({ win: win1, doc: doc2, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
-  assert.equal(link2.media, '');
-  assert.equal(linkNew.media, 'print');
+  assert.equal(link2.media, 'print');
+  assert.equal(linkLoaded.media, '');
 });
 
 test('page-load-accelerator preconnects i.ytimg.com at document_start on /watch, defers remaining 3 to DCL, and adds yt3.googleusercontent.com on /@YouTube', () => {

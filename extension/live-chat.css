@@ -1,0 +1,29 @@
+/* YT-HyperOpt — Isolated document_start CSS for live_chat* frames */
+
+html[data-ytho-contain="1"] yt-live-chat-renderer {
+  contain: layout style;
+}
+
+html[data-ytho-contain="1"] yt-live-chat-text-message-renderer,
+html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer,
+html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer,
+html[data-ytho-contain="1"] :is(yt-live-chat-paid-sticker-renderer, yt-live-chat-viewer-engagement-message-renderer) {
+  content-visibility: auto;
+  contain: layout style paint;
+  contain-intrinsic-block-size: auto 40px;
+}
+
+html[data-ytho-hidden="1"][data-ytho-contain="1"] yt-live-chat-item-list-renderer #item-scroller {
+  content-visibility: hidden !important;
+}
+
+html[data-ytho-notrans="1"] :is(yt-live-chat-text-message-renderer, yt-live-chat-paid-message-renderer, yt-live-chat-membership-item-renderer, yt-live-chat-ticker-renderer, yt-live-chat-banner-renderer, yt-live-chat-item-list-renderer #item-scroller) {
+  transition-duration: 0s !important;
+  animation-duration: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+html[data-ytho-noblur="1"] :is(yt-live-chat-header-renderer, yt-live-chat-banner-renderer, yt-live-chat-ticker-renderer, yt-live-chat-pinned-message-renderer, yt-live-chat-docked-message) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

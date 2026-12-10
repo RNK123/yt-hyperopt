@@ -147,7 +147,12 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
   if (!rawUrl || !isStr(rawUrl)) return null;
   const c0 = rawUrl.charCodeAt(0);
   if (c0 === 104) {
-    if (rawUrl.startsWith('https://i.ytimg.com/') || rawUrl.startsWith('https://yt3.ggpht.com/') || rawUrl.startsWith('https://fonts.gstatic.com/')) {
+    if (
+      rawUrl.startsWith('https://i.ytimg.com/') ||
+      rawUrl.startsWith('https://yt3.ggpht.com/') ||
+      rawUrl.startsWith('https://fonts.gstatic.com/') ||
+      rawUrl.startsWith('https://www.gstatic.com/')
+    ) {
       return null;
     }
     if (rawUrl.startsWith('https://www.youtube.com/youtubei/v1/')) {
@@ -377,8 +382,19 @@ export function installTelemetrySilencer(ctx) {
     xhrProto.open = function hyperXhrOpen(_, url) {
       const urlStr = isStr(url) ? url : String(url);
       let st = getXhrState(this);
-      if (!st && urlStr.includes('googlevideo.com') && !urlStr.includes('/youtubei/v1/')) {
-        return nativeOpen.apply(this, arguments);
+      if (!st) {
+        if (
+          urlStr.charCodeAt(0) === 104 &&
+          (urlStr.startsWith('https://i.ytimg.com/') ||
+            urlStr.startsWith('https://yt3.ggpht.com/') ||
+            urlStr.startsWith('https://fonts.gstatic.com/') ||
+            urlStr.startsWith('https://www.gstatic.com/'))
+        ) {
+          return nativeOpen.apply(this, arguments);
+        }
+        if (urlStr.includes('googlevideo.com') && !urlStr.includes('/youtubei/v1/')) {
+          return nativeOpen.apply(this, arguments);
+        }
       }
       const isYti =
         (isFn(ctx.onXhrSend) || isFn(ctx.onXhrHeader)) &&

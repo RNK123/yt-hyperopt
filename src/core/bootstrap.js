@@ -19,7 +19,22 @@ const BOOT_HANDOFF_SYM = Symbol.for('ytho.boot.v1');
 
 function bootComputeCfgDigest(cfg) {
   if (!cfg || typeof cfg !== 'object') return '';
-  const keys = Object.keys(cfg).sort();
+  const sortedDefault = boot2GetKeySets().configKeys;
+  let keys = sortedDefault;
+  let ownCount = 0;
+  for (const k in cfg) {
+    if (Object.hasOwn(cfg, k)) ownCount += 1;
+  }
+  if (ownCount !== sortedDefault.length) {
+    keys = Object.keys(cfg).sort();
+  } else {
+    for (let i = 0; i < sortedDefault.length; i++) {
+      if (!Object.hasOwn(cfg, sortedDefault[i])) {
+        keys = Object.keys(cfg).sort();
+        break;
+      }
+    }
+  }
   let h = 2166136261;
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
@@ -45,7 +60,7 @@ function boot2GetKeySets() {
       timer: new Set(['enabled', 'timerScheduler', 'backgroundIntervalFloorMs']),
       shield: new Set(['enabled', 'proactiveAdShield']),
       flashbang: new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']),
-      configKeys: Object.freeze(Object.keys(DEFAULT_CONFIG)),
+      configKeys: Object.freeze(Object.keys(DEFAULT_CONFIG).sort()),
     };
   }
   return boot2KeySets;
@@ -241,6 +256,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     syncEarlyFlashbang();
 
     ctx.onPreconnectOrigin = (origin) => pageLoadHandle.injectPreconnect(origin);
+    ctx.onWarmMediaOrigin = (origin) => pageLoadHandle.warmMediaOrigin(origin);
     ctx.onPlayerAssetsDiscovered = (jsUrl, cssUrl) =>
       pageLoadHandle.onPlayerAssetsDiscovered(jsUrl, cssUrl);
     ctx.onWarmPlayerAssets = () => pageLoadHandle.warmPlayerAssetsForIntent();
@@ -258,10 +274,12 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       pageLoadHandle.preloadSpaThumbs?.(feedObj);
     };
     ctx.onMenuParsed = (menuObj) => pageLoadHandle.trimMenuObject(menuObj);
-    pageLoadHandle.onPlayerAssetsDiscovered(
-      win.ytcfg?.get?.('PLAYER_JS_URL') || null,
-      win.ytcfg?.get?.('PLAYER_CSS_URL') || null
-    );
+    if (win.ytcfg) {
+      pageLoadHandle.onPlayerAssetsDiscovered(
+        win.ytcfg.get?.('PLAYER_JS_URL') || null,
+        win.ytcfg.get?.('PLAYER_CSS_URL') || null
+      );
+    }
   }
 
   const snapshotConfig = () => ({ ...config, sponsorBlockCategories: [...config.sponsorBlockCategories] });
