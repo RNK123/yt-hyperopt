@@ -119,22 +119,22 @@ test('cold-watch stall watchdog: never arms while doc.hidden, re-arms on visibil
   assert.equal(env.reloads[0].id, 'coldVid01');
 });
 
-test('cold-watch stall watchdog: never arms while doc.readyState !== complete or before readyState >= 2 / played', () => {
+test('cold-watch stall watchdog: never arms while doc.readyState !== complete, re-arms on load with 5000ms and recovers start stall', () => {
   const env = makeColdWatchEnv({ hidden: false, readyState: 'interactive' });
   installPlayerShield(env.ctx);
 
-  const video = { tagName: 'VIDEO', seeking: false, readyState: 0, closest: () => null };
+  const video = { tagName: 'VIDEO', seeking: false, readyState: 0, isConnected: true, closest: () => null };
   env.emitDoc('waiting', { target: video });
   assert.equal(env.timers.length, 0, 'must not arm while doc.readyState is interactive');
 
   env.doc.readyState = 'complete';
-  env.emitDoc('waiting', { target: video });
-  assert.equal(env.timers.length, 0, 'must not arm before video ever reached readyState>=2 or played');
-
-  env.emitDoc('canplay', { target: video });
-  env.emitDoc('waiting', { target: video });
-  assert.equal(env.timers.length, 1, 'must arm after video reached canplay');
+  env.emitWin('load');
+  assert.equal(env.timers.length, 1, 'must re-arm on window load once readyState is complete');
   assert.equal(env.timers[0].ms, SHIELD_STALL_UNPATCHED_MS);
+
+  env.timers[0].fn();
+  assert.equal(env.reloads.length, 1, 'genuine start stall on cold load still recovers after load+visible');
+  assert.equal(env.reloads[0].id, 'coldVid01');
 });
 
 test('cold-watch stall watchdog: SPA nav and patched videos still recover genuine stalls', () => {

@@ -36,22 +36,19 @@ export * from './player-shield/payload.js';
 function psCreateStallWatchdog(ctx, env) {
   const { doc, natives } = ctx;
   let stallTimer = null;
-  let pendingHiddenVideo = null;
+  let pendingColdVideo = null;
 
   function clearStall() {
-    pendingHiddenVideo = null;
+    pendingColdVideo = null;
     stallTimer = clearTimer(natives, stallTimer);
   }
 
   function isColdInitialBlocked(st, video) {
     if (env.hasSpaNav() || st.patchedOnce) return false;
-    if (video.readyState >= 2) st.hadPlayback = true;
-    if (doc?.hidden) {
-      pendingHiddenVideo = video;
+    if (doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) {
+      pendingColdVideo = video;
       return true;
     }
-    if (doc?.readyState && doc.readyState !== 'complete') return true;
-    if (!st.hadPlayback) return true;
     return false;
   }
 
@@ -66,7 +63,7 @@ function psCreateStallWatchdog(ctx, env) {
     const isSeeking = Boolean(video.seeking);
     if (!isSeeking && isColdInitialBlocked(st, video)) return;
     if (isSeeking && doc?.hidden) {
-      pendingHiddenVideo = video;
+      pendingColdVideo = video;
       return;
     }
 
@@ -101,15 +98,15 @@ function psCreateStallWatchdog(ctx, env) {
     }, delayMs);
   }
 
-  function onVisibilityChange() {
-    if (doc?.hidden || !pendingHiddenVideo) return;
-    const video = pendingHiddenVideo;
-    pendingHiddenVideo = null;
+  function rearmPending() {
+    if (!pendingColdVideo || doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) return;
+    const video = pendingColdVideo;
+    pendingColdVideo = null;
     if (video.isConnected === false || !env.isActive()) return;
     armWait(video);
   }
 
-  return { clearStall, armWait, onVisibilityChange };
+  return { clearStall, armWait, rearmPending };
 }
 
 export function installPlayerShield(ctx) {
@@ -208,7 +205,7 @@ export function installPlayerShield(ctx) {
     const key = videoId || '__default__';
     let st = videoModes.get(key);
     if (!st) {
-      st = { idx: 0, lastPatchedIdx: -1, retries: 0, lastReloadTs: 0, patchedOnce: false, hadPlayback: false, exhausted: false };
+      st = { idx: 0, lastPatchedIdx: -1, retries: 0, lastReloadTs: 0, patchedOnce: false, exhausted: false };
       setBounded(videoModes, key, st, SHIELD_MAX_TRACKED_VIDEOS);
     }
     return st;
@@ -466,17 +463,14 @@ export function installPlayerShield(ctx) {
 
     const onPlaybackResumed = (ev) => {
       if (ev?.target?.tagName !== 'VIDEO') return;
-      if (ev.type === 'playing' || ev.type === 'canplay') {
-        const vid = getCurrentWatchParams().videoId;
-        if (vid) getOrCreateVideoState(vid).hadPlayback = true;
-      }
       watchdog.clearStall();
       recovery.showErr();
     };
     for (const ev of ['playing', 'canplay', 'pause', 'ended']) {
       onSharedEvent(doc, ev, onPlaybackResumed, { passive: true, capture: true });
     }
-    onSharedEvent(doc, 'visibilitychange', () => watchdog.onVisibilityChange(), { passive: true });
+    onSharedEvent(doc, 'visibilitychange', () => watchdog.rearmPending(), { passive: true });
+    onSharedEvent(win, 'load', () => watchdog.rearmPending(), { passive: true });
     onSharedEvent(
       doc,
       'waiting',
