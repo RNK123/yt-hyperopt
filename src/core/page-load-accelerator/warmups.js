@@ -21,7 +21,9 @@ const COMMENTS_HINT_RETRY_MS = 1000;
 const COMMENTS_HINT_MAX_RETRIES = 3;
 const STATIC_ASSETS_LS_KEY = 'ytho:static_assets_v1';
 const STATIC_ASSETS_TTL_MS = 24 * 60 * 60 * 1000;
-const POST_DCL_PLAYER_WARMUP_DELAY_MS = 200;
+const POST_DCL_PLAYER_WARMUP_DELAY_MS = 260;
+const POST_DCL_PLAYER_WARMUP_POLL_MS = 80;
+const POST_DCL_PLAYER_WARMUP_CAP_MS = 520;
 
 export function createPageLoadWarmups(
   ctx,
@@ -138,6 +140,17 @@ export function createPageLoadWarmups(
     if (css && plaIsSafeStaticAssetUrl(css, '/s/player/', '.css')) injectStaticPreload('style', css, false);
   }
 
+  function isFeedHeroImgReady() {
+    if (!doc || !isFn(doc.querySelector)) return true;
+    try {
+      const img = doc.querySelector('ytd-rich-item-renderer img, ytd-video-renderer img');
+      if (!img) return true;
+      return Boolean(img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
+    } catch {
+      return true;
+    }
+  }
+
   function scheduleIdlePlayerWarmup() {
     if (postLoadIdleId != null || postLoadTimerId != null) return;
     const armIdle = () => {
@@ -152,7 +165,18 @@ export function createPageLoadWarmups(
       runPostLoadPlayerAssetWarmup();
     };
     if (isFn(natives.setTimeout)) {
-      postLoadTimerId = natives.setTimeout(armIdle, POST_DCL_PLAYER_WARMUP_DELAY_MS);
+      let elapsed = POST_DCL_PLAYER_WARMUP_DELAY_MS;
+      const checkHero = () => {
+        postLoadTimerId = null;
+        if (!canPreloadStatic()) return;
+        if (isFeedHeroImgReady() || elapsed >= POST_DCL_PLAYER_WARMUP_CAP_MS) {
+          armIdle();
+          return;
+        }
+        elapsed += POST_DCL_PLAYER_WARMUP_POLL_MS;
+        postLoadTimerId = natives.setTimeout(checkHero, POST_DCL_PLAYER_WARMUP_POLL_MS);
+      };
+      postLoadTimerId = natives.setTimeout(checkHero, POST_DCL_PLAYER_WARMUP_DELAY_MS);
     } else {
       armIdle();
     }

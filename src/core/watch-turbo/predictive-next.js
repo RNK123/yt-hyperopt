@@ -34,8 +34,10 @@ const SPEC_NEXT_HOVER_DWELL_MS = 20;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 110;
 const SPEC_NEXT_SIDEBAR_COLD_SETTLE_MS = 400;
-const SPEC_NEXT_FEED_SETTLE_MS = 100;
-const SPEC_NEXT_FEED_RETRY_MS = 200;
+const SPEC_NEXT_FEED_SETTLE_MS = 260;
+const SPEC_NEXT_FEED_HERO_POLL_MS = 80;
+const SPEC_NEXT_FEED_HERO_CAP_MS = 520;
+const SPEC_NEXT_FEED_RETRY_MS = 120;
 const SPEC_NEXT_FEED_MAX_RETRIES = 3;
 const SPEC_NEXT_SIDEBAR_GAP_MS = 150;
 const SPEC_NEXT_SIDEBAR_TOP_N = 3;
@@ -486,7 +488,18 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
 
   let feedDclWaitBound = false;
 
-  function maybeScheduleFeedPrefetch(retriesLeft = SPEC_NEXT_FEED_MAX_RETRIES, delayMs = SPEC_NEXT_FEED_SETTLE_MS) {
+  function isFeedHeroImgReady() {
+    if (!doc || !isFn(doc.querySelector)) return true;
+    try {
+      const img = doc.querySelector('ytd-rich-item-renderer img, ytd-video-renderer img');
+      if (!img) return true;
+      return Boolean(img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
+    } catch {
+      return true;
+    }
+  }
+
+  function maybeScheduleFeedPrefetch(retriesLeft = SPEC_NEXT_FEED_MAX_RETRIES, delayMs = SPEC_NEXT_FEED_SETTLE_MS, heroElapsed = SPEC_NEXT_FEED_SETTLE_MS) {
     if (!config.enabled || !config.warpWatchPrefetch || !config.predictiveWatchUi) return;
     const p = win.location?.pathname || '';
     if (!isFeedPrewarmPath(p) || doc?.hidden === true) return;
@@ -497,7 +510,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
           'DOMContentLoaded',
           () => {
             feedDclWaitBound = false;
-            maybeScheduleFeedPrefetch(SPEC_NEXT_FEED_MAX_RETRIES, SPEC_NEXT_FEED_SETTLE_MS);
+            maybeScheduleFeedPrefetch(SPEC_NEXT_FEED_MAX_RETRIES, SPEC_NEXT_FEED_SETTLE_MS, SPEC_NEXT_FEED_SETTLE_MS);
           },
           { once: true, passive: true }
         );
@@ -508,6 +521,11 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     const seqId = ++sidebarSeqGen;
     sidebarTimer = schedTimeout(() => {
       sidebarTimer = null;
+      if (seqId !== sidebarSeqGen || !isFeedPrewarmPath(win.location?.pathname || '')) return;
+      if (!isFeedHeroImgReady() && heroElapsed < SPEC_NEXT_FEED_HERO_CAP_MS) {
+        maybeScheduleFeedPrefetch(retriesLeft, SPEC_NEXT_FEED_HERO_POLL_MS, heroElapsed + SPEC_NEXT_FEED_HERO_POLL_MS);
+        return;
+      }
       const runStart = () => {
         if (
           seqId !== sidebarSeqGen ||
@@ -520,12 +538,12 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
         if (targets.length > 0) {
           runFeedSequence(seqId, targets, 0);
         } else if (retriesLeft > 0) {
-          maybeScheduleFeedPrefetch(retriesLeft - 1, SPEC_NEXT_FEED_RETRY_MS);
+          maybeScheduleFeedPrefetch(retriesLeft - 1, SPEC_NEXT_FEED_RETRY_MS, SPEC_NEXT_FEED_HERO_CAP_MS);
         }
       };
       const ric = natives?.requestIdleCallback || win.requestIdleCallback;
       if (isFn(ric)) {
-        ric(runStart, { timeout: 600 });
+        ric(runStart, { timeout: 400 });
       } else {
         runStart();
       }

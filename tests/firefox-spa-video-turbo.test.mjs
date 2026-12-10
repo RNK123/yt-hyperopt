@@ -396,8 +396,8 @@ test('4b. predictive-next: Top-4 feed prewarm (Top-2 split-watch) + runSidebarSe
     pf
   );
 
-  // Feed settle timer should be 100ms
-  assert.equal(timers[0].ms, 100);
+  // Feed settle timer should be 260ms (hero-image gated)
+  assert.equal(timers[0].ms, 260);
   // Drain feed sequence (4 cards: #0, #1 -> pf.getWatch; #2, #3 -> /next)
   while (timers.length > 0) {
     const t = timers.shift();

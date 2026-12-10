@@ -224,9 +224,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     }
     installPolymerOptimizer(ctx);
     ctx.installWatchUi = () => installDeferredWatchUi(ctx);
-    if (isMediaPath(win.location?.pathname || '')) {
-      ctx.installWatchUi();
-    }
+    ctx.installWatchUi();
     ctx.onWatchCommentsHint = (wnObj) => { earlyCommentsHint = wnObj; };
     ctx.onPoTokenCaptured = (sid) => { earlyPoToken = sid; };
     ctx.onXhrHeader = (name, value) => {
