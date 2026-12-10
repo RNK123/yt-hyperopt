@@ -1,9 +1,8 @@
 import { isObj, isStr } from './dom-helpers.js';
 import {
-  FEED_AD_OR_AMBIENT_SUBSTRING_RE,
-  FEED_AD_SUBSTRING_RE,
   hasAnyProp,
   ptTrimJsonPayload,
+  ptTrySpliceFeedAds,
   stripAdEngagementPanels,
   stripAdsFromFeedData,
   stripCinematicEffects,
@@ -187,12 +186,16 @@ export function trimInitialDataObject(data, config) {
 }
 
 export function trimBrowseOrSearchPayload(rawJsonText, config) {
-  const re = config?.disableAmbientMode ? FEED_AD_OR_AMBIENT_SUBSTRING_RE : FEED_AD_SUBSTRING_RE;
+  if (!config?.enabled || !config.trimWatchPayload || !rawJsonText || !isStr(rawJsonText)) {
+    return { text: rawJsonText, trimmedItems: 0 };
+  }
+  const spliced = ptTrySpliceFeedAds(rawJsonText, config);
+  if (spliced !== null) return spliced;
   return ptTrimJsonPayload(
     rawJsonText,
     config,
     'trimWatchPayload',
-    (s) => re.test(s),
+    () => true,
     (data) => (isObj(data) ? stripAdsFromFeedData(data, config) : null)
   );
 }
