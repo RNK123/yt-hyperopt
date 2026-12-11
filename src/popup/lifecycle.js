@@ -467,15 +467,38 @@ async function triggerUpdateCheck() {
   }
 }
 
-async function triggerUpdateInstall() {
+async function triggerUpdateInstall(sourceBtn) {
   if (!ext?.runtime?.sendMessage) return;
+  if (sourceBtn) sourceBtn.disabled = true;
   try {
     if (lastUpdateState?.nativeReadyVersion) {
-      await ext.runtime.sendMessage({ type: 'UPDATE_APPLY_NOW' });
-      return;
+      if (sourceBtn) showTemporaryFeedback(sourceBtn, 'Application…', 2000);
+      let res = null;
+      try {
+        res = await ext.runtime.sendMessage({ type: 'UPDATE_APPLY_NOW' });
+      } catch {
+        // Channel closes when background triggers runtime.reload() — treat as applying.
+        return;
+      }
+      if (res && res.ok) {
+        if (res.reloading && typeof ext?.runtime?.reload === 'function') {
+          setTimeout(() => {
+            try { ext.runtime.reload(); } catch {}
+          }, 250);
+        }
+        return;
+      }
+      await refreshUpdateState();
     }
-    await ext.runtime.sendMessage({ type: 'UPDATE_OPEN_DOWNLOAD' });
-  } catch {}
+    const dlRes = await ext.runtime.sendMessage({ type: 'UPDATE_OPEN_DOWNLOAD' });
+    if ((!dlRes || !dlRes.ok) && sourceBtn) {
+      showTemporaryFeedback(sourceBtn, 'Lien indisponible', 1600);
+    }
+  } catch {
+    if (sourceBtn) showTemporaryFeedback(sourceBtn, 'Erreur', 1500);
+  } finally {
+    if (sourceBtn) sourceBtn.disabled = false;
+  }
 }
 
 if (btnUpdateSave) {
@@ -505,10 +528,10 @@ if (btnUpdateCheck) {
   btnUpdateCheck.addEventListener('click', () => { triggerUpdateCheck(); });
 }
 if (btnUpdateDownload) {
-  btnUpdateDownload.addEventListener('click', () => { triggerUpdateInstall(); });
+  btnUpdateDownload.addEventListener('click', () => { triggerUpdateInstall(btnUpdateDownload); });
 }
 if (btnUpdateInstall) {
-  btnUpdateInstall.addEventListener('click', () => { triggerUpdateInstall(); });
+  btnUpdateInstall.addEventListener('click', () => { triggerUpdateInstall(btnUpdateInstall); });
 }
 if (updateDetails) {
   updateDetails.addEventListener('toggle', () => {

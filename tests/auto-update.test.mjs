@@ -565,4 +565,64 @@ test('bump-version resolves strictly higher MV3 versions and syncs repo files', 
   }
 });
 
+test('updater.js does not intercept runtime.onUpdateAvailable on Firefox and ignores stale local nativeReadyVersion', async () => {
+  const updaterCode = fs.readFileSync(path.join(ROOT, 'extension/updater.js'), 'utf8');
+  let onUpdateAvailableRegistered = false;
+  const storage = {
+    ytHyperOptUpdateStatus: {
+      latestVersion: '9.9.2',
+      nativeReadyVersion: '9.9.2',
+      updateAvailable: true,
+      downloadUrl: 'https://github.com/alice/yt-hyperopt/releases/download/v9.9.2/yt-hyperopt-firefox.xpi',
+      releaseUrl: 'https://github.com/alice/yt-hyperopt/releases/tag/v9.9.2',
+      checkedAt: Date.now(),
+    },
+  };
+
+  const extMock = {
+    runtime: {
+      getManifest: () => ({
+        version: '9.9.1',
+        browser_specific_settings: {
+          gecko: {
+            id: '{b8c9f4e2-7a31-4d58-9c6b-2e1f8a4d90c3}',
+            update_url: 'https://github.com/alice/yt-hyperopt/releases/latest/download/updates.json',
+          },
+        },
+      }),
+      onUpdateAvailable: {
+        addListener() {
+          onUpdateAvailableRegistered = true;
+        },
+      },
+      reload() {},
+    },
+    storage: {
+      local: {
+        async get(key) { return { [key]: storage[key] }; },
+        async set(obj) { Object.assign(storage, obj); },
+      },
+    },
+  };
+
+  const sandbox = { URL, AbortController, setTimeout, clearTimeout };
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(updaterCode, ctx);
+
+  const checker = ctx.__YTHO_UPDATER__.createUpdateChecker(extMock);
+  assert.equal(
+    onUpdateAvailableRegistered,
+    false,
+    'Firefox must not register onUpdateAvailable so AddonManager installs updates immediately'
+  );
+
+  const state = await checker.getState();
+  assert.equal(state.browser, 'firefox');
+  assert.equal(state.nativeReadyVersion, null, 'Stale local nativeReadyVersion must not trap Firefox in Appliquer mode');
+  assert.equal(state.updateAvailable, true);
+  assert.equal(state.latestVersion, '9.9.2');
+});
+
+
 

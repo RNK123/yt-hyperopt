@@ -5,6 +5,7 @@
   const UPDATE_CHECK_PERIOD_MINUTES = 720;
   const UPDATE_CONFIG_KEY = 'ytHyperOptUpdateConfig';
   const UPDATE_STATUS_KEY = 'ytHyperOptUpdateStatus';
+  const UPDATE_SESSION_READY_KEY = 'ytHyperOptNativeReady';
   const FIREFOX_ADDON_ID = '{b8c9f4e2-7a31-4d58-9c6b-2e1f8a4d90c3}';
   const GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/;
 
@@ -199,6 +200,7 @@
   function createUpdateChecker(ext, options = {}) {
     let cachedUpdateAvailable = false;
     let checkInFlight = null;
+    let sessionReadyVersion = null;
     const onStatusChange = typeof options.onStatusChange === 'function' ? options.onStatusChange : null;
 
     async function readUpdateConfig() {
@@ -254,10 +256,33 @@
       }
     }
 
+    async function readSessionReadyVersion() {
+      if (typeof sessionReadyVersion === 'string' && sessionReadyVersion) return sessionReadyVersion;
+      try {
+        if (ext?.storage?.session?.get) {
+          const data = await ext.storage.session.get(UPDATE_SESSION_READY_KEY);
+          if (typeof data?.[UPDATE_SESSION_READY_KEY] === 'string' && data[UPDATE_SESSION_READY_KEY]) {
+            sessionReadyVersion = data[UPDATE_SESSION_READY_KEY];
+            return sessionReadyVersion;
+          }
+        }
+      } catch {}
+      return null;
+    }
+
+    async function writeSessionReadyVersion(ver) {
+      sessionReadyVersion = typeof ver === 'string' && ver ? ver : null;
+      try {
+        if (ext?.storage?.session?.set) {
+          await ext.storage.session.set({ [UPDATE_SESSION_READY_KEY]: sessionReadyVersion });
+        }
+      } catch {}
+    }
+
     async function getState() {
       const cfg = await readUpdateConfig();
       const rawStatus = await readUpdateStatus();
-      const rawReady = typeof rawStatus?.nativeReadyVersion === 'string' ? rawStatus.nativeReadyVersion : null;
+      const rawReady = cfg.browser === 'firefox' ? null : await readSessionReadyVersion();
       const nativeReadyVersion = rawReady && compareVersions(rawReady, cfg.currentVersion) > 0 ? rawReady : null;
       const rawLatest = typeof rawStatus?.latestVersion === 'string' ? rawStatus.latestVersion : null;
       const latestVersion = nativeReadyVersion || rawLatest;
@@ -328,6 +353,7 @@
       const cfg = await readUpdateConfig();
       const nextVersion = String(details?.version || '').trim().replace(/^v/i, '');
       if (!nextVersion || compareVersions(nextVersion, cfg.currentVersion) <= 0) return;
+      await writeSessionReadyVersion(nextVersion);
       const prevStatus = (await readUpdateStatus()) || {};
       await writeUpdateStatus({
         ...prevStatus,
@@ -339,10 +365,11 @@
         error: null,
       });
 
-      // Auto-apply native Chromium/Firefox staged update immediately if no YouTube video is currently playing audio.
+      // Auto-apply native Chromium staged update immediately if no YouTube video is currently playing audio.
       if (cfg.autoApply && typeof ext?.runtime?.reload === 'function') {
         const playing = await hasAudibleYouTubeTab(ext);
         if (!playing) {
+          await writeSessionReadyVersion(null);
           try {
             ext.runtime.reload();
           } catch {}
@@ -351,6 +378,7 @@
     }
 
     async function onExtensionUpdated() {
+      await writeSessionReadyVersion(null);
       const cfg = await readUpdateConfig();
       const prev = await readUpdateStatus();
       if (!prev) return;
@@ -370,9 +398,17 @@
     async function applyNativeUpdate() {
       const state = await getState();
       if (state.nativeReadyVersion && typeof ext?.runtime?.reload === 'function') {
+        const readyVer = state.nativeReadyVersion;
+        await writeSessionReadyVersion(null);
+        const prevStatus = (await readUpdateStatus()) || {};
+        await writeUpdateStatus({
+          ...prevStatus,
+          nativeReadyVersion: null,
+          nativeDownloading: false,
+        });
         try {
           ext.runtime.reload();
-          return { ok: true, reloading: true, version: state.nativeReadyVersion };
+          return { ok: true, reloading: true, version: readyVer };
         } catch {
           return { ok: false, error: 'Échec du rechargement de l’extension.' };
         }
@@ -553,7 +589,10 @@
       return { ok: false, error: 'Impossible d’ouvrir un onglet.' };
     }
 
-    if (ext?.runtime?.onUpdateAvailable?.addListener) {
+    // Only listen to runtime.onUpdateAvailable on Chromium.
+    // On Firefox, registering this listener postpones native AddonManager updates instead of applying them immediately.
+    const bootManifestInfo = getManifestInfo(ext);
+    if (bootManifestInfo.browser !== 'firefox' && ext?.runtime?.onUpdateAvailable?.addListener) {
       ext.runtime.onUpdateAvailable.addListener((details) => {
         handleNativeUpdateAvailable(details).catch(() => {});
       });
