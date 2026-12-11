@@ -1,9 +1,18 @@
-import { isFn, isMediaPath } from '../dom-helpers.js';
+import { isFn, isMediaPath, onSharedEvent } from '../dom-helpers.js';
+
+const COLD_FEED_BOOST_PATHS = new Set(['/', '/feed/subscriptions']);
+const COLD_FEED_POST_DCL_CAP_MS = 1000;
 
 export function createIdleSchedulerBoost(ctx) {
   const { win, config, stats } = ctx;
   const initPath = win.location?.pathname || '';
-  let boostUntil = initPath === '/watch' || initPath.startsWith('/shorts/') ? Date.now() + 2500 : 0;
+  const isColdFeedBoot = COLD_FEED_BOOST_PATHS.has(initPath) && ctx.doc?.readyState === 'loading';
+  let coldFeedBoostActive = isColdFeedBoot;
+  let coldFeedBoostUntil = isColdFeedBoot ? Date.now() + 4000 : 0;
+  let boostUntil =
+    initPath === '/watch' || initPath.startsWith('/shorts/')
+      ? Date.now() + 2500
+      : coldFeedBoostUntil;
   let cachedActiveVideo = null;
   const getActiveVideo = () => {
     if (cachedActiveVideo && cachedActiveVideo.isConnected !== false) return cachedActiveVideo;
@@ -57,7 +66,45 @@ export function createIdleSchedulerBoost(ctx) {
     if (until > boostUntil) boostUntil = until;
   }
 
+  function disarmColdFeedBoost() {
+    if (!coldFeedBoostActive && coldFeedBoostUntil === 0) return;
+    coldFeedBoostActive = false;
+    coldFeedBoostUntil = 0;
+    if (!isMediaPath(win?.location?.pathname || '')) {
+      boostUntil = 0;
+    }
+  }
+
+  function isColdFeedBoostActive() {
+    if (!coldFeedBoostActive) return false;
+    if (Date.now() >= coldFeedBoostUntil) {
+      disarmColdFeedBoost();
+      return false;
+    }
+    return true;
+  }
+
+  if (isColdFeedBoot) {
+    const clampAtDcl = () => {
+      if (!coldFeedBoostActive) return;
+      const cap = Date.now() + COLD_FEED_POST_DCL_CAP_MS;
+      if (cap < coldFeedBoostUntil) coldFeedBoostUntil = cap;
+      if (boostUntil > coldFeedBoostUntil && !isMediaPath(win?.location?.pathname || '')) {
+        boostUntil = coldFeedBoostUntil;
+      }
+    };
+    if (isFn(ctx.onDomReady)) {
+      ctx.onDomReady(clampAtDcl);
+    } else if (isFn(ctx.doc?.addEventListener)) {
+      ctx.doc.addEventListener('DOMContentLoaded', clampAtDcl, { once: true });
+    }
+    if (isFn(win?.addEventListener)) {
+      onSharedEvent(win, 'yt-navigate-start', disarmColdFeedBoost, { passive: true });
+    }
+  }
+
   function markNavStart() {
+    disarmColdFeedBoost();
     navVideoReady = false;
     navStartedAt = Date.now();
     cachedActiveVideo = null;
@@ -151,7 +198,7 @@ export function createIdleSchedulerBoost(ctx) {
     if (isFn(inst.addJob)) {
       const origAddJob = inst.addJob;
       inst.addJob = function hyperAddJob(fn, priority, delayMs) {
-        if (boostUntil === 0 && !(ctx.fsExitUntil > 0) && watchPageDataUpdateDepth === 0) {
+        if (boostUntil === 0 && !(ctx.fsExitUntil > 0) && watchPageDataUpdateDepth === 0 && !coldFeedBoostActive) {
           return arguments.length <= 3
             ? origAddJob.call(this, fn, priority, delayMs)
             : origAddJob.apply(this, arguments);
@@ -161,9 +208,10 @@ export function createIdleSchedulerBoost(ctx) {
           const nextPrio = typeof priority === 'number' && priority > 3 ? priority : 3;
           return origAddJob.call(this, fn, nextPrio, 0);
         }
-        // Bypass priority-1/2/3 freeze for ytd-page-manager & ytd-watch-metadata/flexy updates via cancelable microtask
+        // Bypass priority-1/2/3 freeze for ytd-page-manager, watch metadata/flexy, and bounded cold-home hero stamping via cancelable microtask
+        const promoteMicro = watchPageDataUpdateDepth > 0 || isColdFeedBoostActive();
         if (
-          watchPageDataUpdateDepth > 0 &&
+          promoteMicro &&
           (priority === 1 || priority === 2 || priority === 3) &&
           (delayMs === undefined || delayMs === 0) &&
           microFlushPromotedCount < MAX_PROMOTED_MICRO_JOBS_PER_FLUSH &&
@@ -308,6 +356,8 @@ export function createIdleSchedulerBoost(ctx) {
     });
   }
   ctx.wrapYtScheduler = tryWrapYtScheduler;
+  ctx.isColdFeedBoostActive = isColdFeedBoostActive;
+  ctx.disarmColdFeedBoost = disarmColdFeedBoost;
 
   return {
     boost: activateBoost,
@@ -316,5 +366,7 @@ export function createIdleSchedulerBoost(ctx) {
     markNavPlaying,
     isVideoLoading,
     runWithWatchPageDataUpdate,
+    isColdFeedBoostActive,
+    disarmColdFeedBoost,
   };
 }

@@ -311,7 +311,7 @@ export function extractDeferredHomeRichGridItems(data, initialKeep = 8) {
     const item = contents[i];
     if (item?.continuationItemRenderer !== undefined) {
       continuations.push(item);
-    } else if (kept < initialKeep) {
+    } else if (kept < initialKeep && item?.richSectionRenderer === undefined) {
       initial.push(item);
       kept += 1;
     } else {

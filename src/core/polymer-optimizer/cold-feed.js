@@ -1,11 +1,22 @@
-import { isFn, isMediaPath, isObj, onSharedEvent } from '../dom-helpers.js';
+import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
+import { extractDeferredHomeRichGridItems } from '../payload-trimmer/feed-ads.js';
 
-export const COLD_FEED_INITIAL_ITEMS = 8;
+export const COLD_FEED_INITIAL_ITEMS = 6;
 export const COLD_FEED_SLICE_SIZE = 8;
 const COLD_FEED_SCROLL_DEFER_MS = 120;
 const COLD_FEED_HERO_POLL_MS = 50;
 const COLD_FEED_HERO_CAP_MS = 280;
+const COLD_CHROME_POST_DCL_CAP_MS = 400;
 const COLD_FEED_PATHS = new Set(['/', '/feed/subscriptions']);
+const COLD_HERO_PROMOTE_SLOTS = new Set(['contents', 'tabs', 'primary', 'content', 'data.contents', 'data.tabs']);
+const COLD_HERO_PROMOTE_CIDS = new Set(['contents', 'tabs', 'primary', 'content']);
+const COLD_APP_DEFER_SLOTS = new Set(['guide', 'mini-guide', 'miniGuide', 'popup', 'popupContainer']);
+const COLD_APP_DEFER_CIDS = new Set(['guide', 'mini-guide', 'popup']);
+const COLD_GRID_HEADER_SLOTS = new Set(['header', 'data.header']);
+const COLD_GRID_HEADER_CIDS = new Set(['header', 'chips-wrapper']);
+const COLD_HERO_IMG_SELECTOR =
+  'ytd-rich-item-renderer a#thumbnail img, ytd-rich-item-renderer yt-thumbnail-view-model img, ytd-rich-item-renderer img.ytCoreImageHost, ytd-rich-item-renderer img';
+const COLD_CHROME_WAKE_EVENTS = ['pointerdown', 'click', 'keydown'];
 
 function coldFeedHasOwn(obj, key) {
   return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
@@ -25,11 +36,63 @@ function coldFeedEnsureWritableSlot(ctrl, prop) {
   return ctrl.stampDom[prop];
 }
 
-function coldFeedDeferSlotPriority(ctrl, prop) {
+function coldFeedSaveOrigSlot(ctrl, prop, slot) {
+  if (!ctrl || !slot) return;
+  if (!ctrl.__ythoColdOrigSlots) ctrl.__ythoColdOrigSlots = Object.create(null);
+  if (ctrl.__ythoColdOrigSlots[prop]) return;
+  ctrl.__ythoColdOrigSlots[prop] = {
+    hasInit: coldFeedHasOwn(slot, 'initialRenderPriority'),
+    init: slot.initialRenderPriority,
+    hasPrio: coldFeedHasOwn(slot, 'renderPriority'),
+    prio: slot.renderPriority,
+  };
+}
+
+function coldFeedResetRenderJob(ctrl, cid) {
+  const map = ctrl?.renderJobsMap_;
+  if (!map || !cid || !map[cid]) return;
+  try { map[cid].cancel?.(); } catch {}
+  delete map[cid];
+}
+
+function coldFeedDeferSlotPriority(ctrl, prop, saveOrig = false) {
   const slot = coldFeedEnsureWritableSlot(ctrl, prop);
-  if (!slot) return;
+  if (!slot) return null;
+  if (saveOrig) coldFeedSaveOrigSlot(ctrl, prop, slot);
   slot.initialRenderPriority = 0;
   slot.renderPriority = 0;
+  return slot;
+}
+
+function coldFeedPromoteSlotPriority(ctrl, prop, promotedList = null) {
+  const slot = coldFeedEnsureWritableSlot(ctrl, prop);
+  if (!slot) return null;
+  coldFeedSaveOrigSlot(ctrl, prop, slot);
+  if (promotedList && !ctrl.__ythoColdPromoted?.[prop]) {
+    if (!ctrl.__ythoColdPromoted) ctrl.__ythoColdPromoted = Object.create(null);
+    ctrl.__ythoColdPromoted[prop] = true;
+    promotedList.push({ ctrl, prop });
+  }
+  slot.initialRenderPriority = 4;
+  slot.renderPriority = 4;
+  return slot;
+}
+
+function coldFeedRestoreSlotPriority(ctrl, prop, cid = null) {
+  const slot = coldFeedEnsureWritableSlot(ctrl, prop);
+  if (slot) {
+    const orig = ctrl?.__ythoColdOrigSlots?.[prop];
+    if (orig) {
+      if (orig.hasInit) slot.initialRenderPriority = orig.init;
+      else delete slot.initialRenderPriority;
+      if (orig.hasPrio) slot.renderPriority = orig.prio;
+      else slot.renderPriority = undefined;
+    } else {
+      delete slot.initialRenderPriority;
+      slot.renderPriority = undefined;
+    }
+  }
+  if (cid) coldFeedResetRenderJob(ctrl, cid);
 }
 
 function coldFeedIsRenderableCard(item) {
@@ -58,16 +121,186 @@ function coldFeedSplitInitialContents(contents) {
   return { head, tail };
 }
 
-export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod) {
-  const { win, config } = ctx || {};
+export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, watchUiApplyAppProto = null) {
+  const { win, doc, config } = ctx || {};
+  const initPath = win?.location?.pathname || '';
+  const isColdFeedRouteAtBoot = COLD_FEED_PATHS.has(initPath);
   let coldFeedSliceGen = 0;
   let coldFeedSliceRaf = null;
   let coldFeedSliceTimer = null;
   let coldFeedScrollActiveUntil = 0;
   let coldFeedNavigated = false;
+  let coldHeroBoostActive = isColdFeedRouteAtBoot && doc?.readyState === 'loading';
+  let coldChromeDeferActive = isColdFeedRouteAtBoot && doc?.readyState === 'loading';
+  let coldChromeSafetyTimer = null;
+  let coldChromeRestoreRaf = null;
+  let heroImgCleanup = null;
+  const preSlicedRichGrids = new WeakMap();
+  let pendingColdHomeTail = null;
+  const promotedHeroSlots = [];
+  const primedDeferredChrome = [];
+  const deferredChromeMap = new Map();
+
+  const isColdHeroStampActive = () =>
+    Boolean(
+      coldHeroBoostActive &&
+      !coldFeedNavigated &&
+      config.enabled &&
+      (config.instantWatchPaint || config.warpHydrationBoost) &&
+      COLD_FEED_PATHS.has(win?.location?.pathname || '') &&
+      (!isFn(ctx?.isColdFeedBoostActive) || ctx.isColdFeedBoostActive())
+    );
+
+  const isColdChromeDeferActive = () =>
+    Boolean(
+      coldChromeDeferActive &&
+      !coldFeedNavigated &&
+      config.enabled &&
+      config.instantWatchPaint &&
+      COLD_FEED_PATHS.has(win?.location?.pathname || '')
+    );
+
+  const runWithColdHeroBoost = (fn) => {
+    if (isColdHeroStampActive() && isFn(ctx?.runWithWatchPageDataUpdate)) {
+      return ctx.runWithWatchPageDataUpdate(fn);
+    }
+    return fn();
+  };
+
+  const disarmColdHeroBoost = () => {
+    if (coldHeroBoostActive) {
+      coldHeroBoostActive = false;
+      for (let i = 0; i < promotedHeroSlots.length; i++) {
+        const entry = promotedHeroSlots[i];
+        coldFeedRestoreSlotPriority(entry.ctrl, entry.prop);
+      }
+      promotedHeroSlots.length = 0;
+    }
+    ctx?.disarmColdFeedBoost?.();
+  };
+
+  const onChromeWakeInteraction = () => {
+    flushDeferredChrome(true);
+  };
+
+  let chromeWakeBound = false;
+  const unbindChromeWakeListeners = () => {
+    if (!chromeWakeBound || !isFn(win?.removeEventListener)) return;
+    chromeWakeBound = false;
+    for (let i = 0; i < COLD_CHROME_WAKE_EVENTS.length; i++) {
+      try { win.removeEventListener(COLD_CHROME_WAKE_EVENTS[i], onChromeWakeInteraction, true); } catch {}
+    }
+  };
+
+  const bindChromeWakeListeners = () => {
+    if (chromeWakeBound || !isFn(win?.addEventListener)) return;
+    chromeWakeBound = true;
+    for (let i = 0; i < COLD_CHROME_WAKE_EVENTS.length; i++) {
+      try { win.addEventListener(COLD_CHROME_WAKE_EVENTS[i], onChromeWakeInteraction, { capture: true, passive: true }); } catch {}
+    }
+  };
+
+  function flushDeferredChrome(reStamp = true) {
+    const hadPending = coldChromeDeferActive || primedDeferredChrome.length > 0 || deferredChromeMap.size > 0;
+    coldChromeDeferActive = false;
+    unbindChromeWakeListeners();
+    if (coldChromeSafetyTimer !== null) {
+      try { (ctx?.natives?.clearTimeout || clearTimeout)(coldChromeSafetyTimer); } catch {}
+      coldChromeSafetyTimer = null;
+    }
+    if (coldChromeRestoreRaf !== null) {
+      try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(coldChromeRestoreRaf); } catch {}
+      coldChromeRestoreRaf = null;
+    }
+    if (!hadPending) return;
+    for (let i = 0; i < primedDeferredChrome.length; i++) {
+      const p = primedDeferredChrome[i];
+      coldFeedRestoreSlotPriority(p.ctrl, p.prop, p.cid);
+    }
+    primedDeferredChrome.length = 0;
+    if (deferredChromeMap.size > 0) {
+      const entries = Array.from(deferredChromeMap.values());
+      deferredChromeMap.clear();
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        coldFeedRestoreSlotPriority(e.ctrl, e.prop, e.cid);
+        if (reStamp && isFn(e.origApply)) {
+          const host = e.ctrl?.hostElement || e.ctrl;
+          if (!host || host.isConnected !== false) {
+            try { e.origApply.call(e.ctrl, e.prop, e.cid, e.rec); } catch {}
+          }
+        }
+      }
+    }
+  }
+
+  const scheduleDeferredChromeRestore = () => {
+    if (!coldChromeDeferActive && deferredChromeMap.size === 0 && primedDeferredChrome.length === 0) return;
+    if (deferredChromeMap.size === 0 && primedDeferredChrome.length === 0) {
+      flushDeferredChrome(false);
+      return;
+    }
+    const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
+    if (isFn(raf)) {
+      if (coldChromeRestoreRaf !== null) return;
+      coldChromeRestoreRaf = raf(() => {
+        coldChromeRestoreRaf = null;
+        flushDeferredChrome(true);
+      });
+    } else {
+      flushDeferredChrome(true);
+    }
+  };
+
+  if (coldChromeDeferActive) {
+    bindChromeWakeListeners();
+    const armChromeSafetyCap = () => {
+      if (!coldChromeDeferActive || coldChromeSafetyTimer !== null) return;
+      const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+      if (isFn(st)) {
+        coldChromeSafetyTimer = st(() => {
+          coldChromeSafetyTimer = null;
+          flushDeferredChrome(true);
+        }, COLD_CHROME_POST_DCL_CAP_MS);
+      }
+    };
+    if (isFn(ctx?.onDomReady)) {
+      ctx.onDomReady(armChromeSafetyCap);
+    } else if (isFn(doc?.addEventListener)) {
+      doc.addEventListener('DOMContentLoaded', armChromeSafetyCap, { once: true });
+    }
+  }
+
+  const deferColdChromeSlot = (ctrl, prop, cid, rec, origApply) => {
+    const slot = coldFeedDeferSlotPriority(ctrl, prop, true);
+    if (!slot) return origApply.call(ctrl, prop, cid, rec);
+    const resolvedCid = cid || slot.id || slot.container || prop;
+    coldFeedResetRenderJob(ctrl, resolvedCid);
+    if (!ctrl.__ythoColdChromeKey) ctrl.__ythoColdChromeKey = `${prop}:${resolvedCid}`;
+    deferredChromeMap.set(`${ctrl.__ythoColdChromeKey}:${prop}:${resolvedCid}`, {
+      ctrl,
+      prop,
+      cid: resolvedCid,
+      rec,
+      origApply,
+    });
+    return origApply.call(ctrl, prop, cid, rec);
+  };
+
+  const primeColdChromeSlot = (ctrl, prop) => {
+    const slot = coldFeedDeferSlotPriority(ctrl, prop, true);
+    if (!slot) return;
+    const cid = slot.id || slot.container || null;
+    if (cid) coldFeedResetRenderJob(ctrl, cid);
+    primedDeferredChrome.push({ ctrl, prop, cid });
+  };
 
   const cancelColdFeedSlice = () => {
     coldFeedSliceGen += 1;
+    if (heroImgCleanup) {
+      heroImgCleanup();
+      heroImgCleanup = null;
+    }
     if (coldFeedSliceRaf !== null) {
       try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(coldFeedSliceRaf); } catch {}
       coldFeedSliceRaf = null;
@@ -85,16 +318,56 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod) {
   if (isFn(win?.addEventListener)) {
     onSharedEvent(win, 'yt-navigate-start', () => {
       coldFeedNavigated = true;
+      pendingColdHomeTail = null;
       cancelColdFeedSlice();
+      disarmColdHeroBoost();
+      flushDeferredChrome(false);
     }, { passive: true });
     onSharedEvent(win, 'scroll', onColdFeedScroll, { passive: true });
     onSharedEvent(win, 'wheel', onColdFeedScroll, { passive: true });
+  }
+
+  if (isObj(ctx)) {
+    ctx.onColdHomeInitialData = (initialData) => {
+      if (
+        coldFeedNavigated ||
+        !config.enabled ||
+        !config.instantWatchPaint ||
+        !COLD_FEED_PATHS.has(win?.location?.pathname || '')
+      ) {
+        return null;
+      }
+      const plan = extractDeferredHomeRichGridItems(initialData, COLD_FEED_INITIAL_ITEMS);
+      if (!plan || !plan.deferred.length) return null;
+      const movedConts = [];
+      while (
+        plan.contents.length > 0 &&
+        plan.contents[plan.contents.length - 1]?.continuationItemRenderer !== undefined
+      ) {
+        movedConts.unshift(plan.contents.pop());
+      }
+      if (movedConts.length > 0) plan.deferred.push(...movedConts);
+      const entry = {
+        deferred: plan.deferred,
+        targetId: plan.richGrid?.targetId || null,
+        consumed: false,
+      };
+      preSlicedRichGrids.set(plan.richGrid, entry);
+      pendingColdHomeTail = entry;
+      return plan;
+    };
   }
 
   function scheduleColdFeedPump(self, host, queue, targetId, myGen) {
     const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
     if (!isFn(raf)) return;
     const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+    const ct = ctx?.natives?.clearTimeout || clearTimeout;
+
+    const onHeroDone = () => {
+      disarmColdHeroBoost();
+      scheduleDeferredChromeRestore();
+    };
 
     const pumpNext = () => {
       coldFeedSliceRaf = null;
@@ -147,23 +420,69 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod) {
 
     const hasHeroQuery = Boolean(isFn(host?.querySelector) && isFn(host?.querySelectorAll) && isFn(st));
     if (!hasHeroQuery) {
-      // Wait two animation frames so initial 8-card cold paint completes first.
+      // Wait two animation frames so initial 6-card cold paint completes first.
       coldFeedSliceRaf = raf(() => {
         coldFeedSliceRaf = null;
         if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
         if (host && host.isConnected === false) return;
+        onHeroDone();
         coldFeedSliceRaf = raf(pumpNext);
       });
       return;
     }
+
+    let pumpStarted = false;
+    let boundHeroImg = null;
+    const clearHeroImgListener = () => {
+      if (heroImgCleanup) {
+        heroImgCleanup();
+        heroImgCleanup = null;
+      }
+      boundHeroImg = null;
+    };
+
+    const startPump = () => {
+      if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
+      if (host && host.isConnected === false) return;
+      pumpStarted = true;
+      clearHeroImgListener();
+      if (coldFeedSliceTimer !== null) {
+        try { ct(coldFeedSliceTimer); } catch {}
+        coldFeedSliceTimer = null;
+      }
+      onHeroDone();
+      coldFeedSliceRaf = raf(pumpNext);
+    };
+
+    const bindHeroImgListener = () => {
+      if (pumpStarted) return;
+      try {
+        const img = host.querySelector(COLD_HERO_IMG_SELECTOR);
+        if (!img || img === boundHeroImg) return;
+        if (img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0)) {
+          startPump();
+          return;
+        }
+        if (!isFn(img.addEventListener)) return;
+        clearHeroImgListener();
+        boundHeroImg = img;
+        const onImgSettled = () => startPump();
+        img.addEventListener('load', onImgSettled, { once: true, passive: true });
+        img.addEventListener('error', onImgSettled, { once: true, passive: true });
+        heroImgCleanup = () => {
+          try { img.removeEventListener?.('load', onImgSettled); } catch {}
+          try { img.removeEventListener?.('error', onImgSettled); } catch {}
+        };
+      } catch {}
+    };
 
     const startedAt = Date.now();
     const isHeroReady = () => {
       if ((Number(win?.scrollY) || 0) > 40) return true;
       if (Date.now() - startedAt >= COLD_FEED_HERO_CAP_MS) return true;
       try {
-        if (host.querySelectorAll('ytd-rich-item-renderer').length < 6) return false;
-        const img = host.querySelector('ytd-rich-item-renderer img');
+        if (host.querySelectorAll('ytd-rich-item-renderer').length < COLD_FEED_INITIAL_ITEMS) return false;
+        const img = host.querySelector(COLD_HERO_IMG_SELECTOR);
         return Boolean(img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
       } catch {
         return true;
@@ -171,94 +490,196 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod) {
     };
     const waitHeroOrCap = () => {
       coldFeedSliceTimer = null;
-      if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
+      if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
       if (host && host.isConnected === false) return;
       if (isHeroReady()) {
-        coldFeedSliceRaf = raf(pumpNext);
+        startPump();
         return;
       }
+      bindHeroImgListener();
+      if (pumpStarted) return;
       const rem = COLD_FEED_HERO_CAP_MS - (Date.now() - startedAt);
       coldFeedSliceTimer = st(waitHeroOrCap, Math.max(16, Math.min(COLD_FEED_HERO_POLL_MS, rem)));
     };
     coldFeedSliceRaf = raf(() => {
       coldFeedSliceRaf = null;
-      if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
+      if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
       if (host && host.isConnected === false) return;
       if (isHeroReady()) {
-        coldFeedSliceRaf = raf(pumpNext);
+        startPump();
       } else {
-        coldFeedSliceTimer = st(waitHeroOrCap, COLD_FEED_HERO_POLL_MS);
+        bindHeroImgListener();
+        if (!pumpStarted) coldFeedSliceTimer = st(waitHeroOrCap, COLD_FEED_HERO_POLL_MS);
       }
     });
   }
 
-  function applyBrowseProto(target) {
-    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperBrowseStamper(prop) {
-      if (config.enabled && config.trimPayloads && prop === 'data.survey') {
-        coldFeedDeferSlotPriority(this, prop);
+  function applyColdAppProto(target) {
+    if (isFn(watchUiApplyAppProto)) watchUiApplyAppProto(target);
+    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdAppStamper(prop, cid, rec) {
+      if (isColdChromeDeferActive() && (COLD_APP_DEFER_SLOTS.has(prop) || COLD_APP_DEFER_CIDS.has(cid))) {
+        return deferColdChromeSlot(this, prop, cid, rec, origApply);
       }
       return origApply.apply(this, arguments);
+    });
+  }
+
+  function primeColdAppInstance(ctrl) {
+    if (!ctrl || !isColdChromeDeferActive() || !isObj(ctrl.stampDom)) return;
+    const sd = ctrl.stampDom;
+    for (const prop of Object.keys(sd)) {
+      const slot = sd[prop];
+      if (!isObj(slot)) continue;
+      if (COLD_APP_DEFER_SLOTS.has(prop) || COLD_APP_DEFER_CIDS.has(slot.id) || COLD_APP_DEFER_CIDS.has(slot.container)) {
+        primeColdChromeSlot(ctrl, prop);
+      }
+    }
+  }
+
+  function primeHeroContainerInstance(ctrl) {
+    if (!ctrl || !isColdHeroStampActive() || !isObj(ctrl.stampDom)) return;
+    const sd = ctrl.stampDom;
+    for (const prop of COLD_HERO_PROMOTE_SLOTS) {
+      if (isObj(sd[prop])) coldFeedPromoteSlotPriority(ctrl, prop, promotedHeroSlots);
+    }
+  }
+
+  function applyBrowseProto(target) {
+    wrapMethod(target, 'dataChanged', (orig) => function hyperColdBrowseDataChanged() {
+      return runWithColdHeroBoost(() => orig.apply(this, arguments));
+    });
+    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperBrowseStamper(prop, cid) {
+      if (config.enabled && config.trimPayloads && prop === 'data.survey') {
+        coldFeedDeferSlotPriority(this, prop);
+        return origApply.apply(this, arguments);
+      }
+      if (isColdHeroStampActive() && (COLD_HERO_PROMOTE_SLOTS.has(prop) || COLD_HERO_PROMOTE_CIDS.has(cid))) {
+        coldFeedPromoteSlotPriority(this, prop, promotedHeroSlots);
+        return runWithColdHeroBoost(() => origApply.apply(this, arguments));
+      }
+      return runWithColdHeroBoost(() => origApply.apply(this, arguments));
     });
   }
 
   function primeBrowseInstance(ctrl) {
-    if (!ctrl || !config.enabled || !config.trimPayloads || !isObj(ctrl.stampDom)) return;
-    if (ctrl.stampDom['data.survey']) coldFeedDeferSlotPriority(ctrl, 'data.survey');
+    if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
+    if (config.trimPayloads && ctrl.stampDom['data.survey']) coldFeedDeferSlotPriority(ctrl, 'data.survey');
+    primeHeroContainerInstance(ctrl);
+  }
+
+  function applyTwoColBrowseProto(target) {
+    wrapMethod(target, 'dataChanged', (orig) => function hyperColdTwoColDataChanged() {
+      return runWithColdHeroBoost(() => orig.apply(this, arguments));
+    });
+    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdTwoColStamper(prop, cid) {
+      if (isColdHeroStampActive() && (COLD_HERO_PROMOTE_SLOTS.has(prop) || COLD_HERO_PROMOTE_CIDS.has(cid))) {
+        coldFeedPromoteSlotPriority(this, prop, promotedHeroSlots);
+      }
+      return runWithColdHeroBoost(() => origApply.apply(this, arguments));
+    });
+  }
+
+  function applyHeroCardProto(target) {
+    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdHeroCardStamper(prop, cid) {
+      if (isColdHeroStampActive() && (COLD_HERO_PROMOTE_SLOTS.has(prop) || COLD_HERO_PROMOTE_CIDS.has(cid))) {
+        coldFeedPromoteSlotPriority(this, prop, promotedHeroSlots);
+      }
+      return origApply.apply(this, arguments);
+    });
   }
 
   function applyRichGridProto(target) {
-    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperRichGridStamper(prop, cid) {
+    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperRichGridStamper(prop, cid, rec) {
       if (config.enabled && config.trimPayloads && (prop === 'mastheadData' || cid === 'masthead-ad')) {
         coldFeedDeferSlotPriority(this, prop);
+        return origApply.apply(this, arguments);
       }
-      return origApply.apply(this, arguments);
+      if (isColdChromeDeferActive() && (COLD_GRID_HEADER_SLOTS.has(prop) || COLD_GRID_HEADER_CIDS.has(cid))) {
+        return deferColdChromeSlot(this, prop, cid, rec, origApply);
+      }
+      if (isColdHeroStampActive() && (COLD_HERO_PROMOTE_SLOTS.has(prop) || COLD_HERO_PROMOTE_CIDS.has(cid))) {
+        coldFeedPromoteSlotPriority(this, prop, promotedHeroSlots);
+      }
+      return runWithColdHeroBoost(() => origApply.apply(this, arguments));
     });
 
     wrapMethod(target, 'dataChanged', (orig) => function hyperColdRichGridDataChanged() {
       const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
-      if (
+      const canSlice =
         !this.__ythoColdSliced &&
         !coldFeedNavigated &&
         config.enabled &&
         config.instantWatchPaint &&
         COLD_FEED_PATHS.has(win?.location?.pathname || '') &&
         Array.isArray(this.data?.contents) &&
-        this.data.contents.length > 10 &&
         (isFn(this.push) || isFn(this.handleAppendContinuationItemsAction)) &&
-        isFn(raf)
-      ) {
-        this.__ythoColdSliced = true;
-        const origData = this.data;
-        const { head, tail } = coldFeedSplitInitialContents(origData.contents);
-        if (head.length > 0 && tail.length > 0) {
-          const slicedData = { ...origData, contents: head };
-          try {
-            if (isObj(this.__data) && this.__data.data === origData) {
-              this.__data.data = slicedData;
-            } else {
-              this.data = slicedData;
-            }
-          } catch {
-            return orig.apply(this, arguments);
-          }
-          const args = Array.from(arguments);
-          if (args.length > 0 && args[0] === origData) args[0] = slicedData;
-          const res = orig.apply(this, args);
+        isFn(raf);
+
+      if (canSlice) {
+        let preEntry = (isObj(this.data) && preSlicedRichGrids.get(this.data)) || null;
+        if (
+          !preEntry &&
+          pendingColdHomeTail &&
+          !pendingColdHomeTail.consumed &&
+          this.data.contents.length > 0 &&
+          this.data.contents.length <= COLD_FEED_INITIAL_ITEMS + 2
+        ) {
+          preEntry = pendingColdHomeTail;
+        }
+        if (preEntry && !preEntry.consumed && preEntry.deferred.length > 0) {
+          preEntry.consumed = true;
+          if (pendingColdHomeTail === preEntry) pendingColdHomeTail = null;
+          this.__ythoColdSliced = true;
+          const res = runWithColdHeroBoost(() => orig.apply(this, arguments));
           const host = this.hostElement || this;
-          scheduleColdFeedPump(this, host, tail, origData.targetId || null, coldFeedSliceGen);
+          scheduleColdFeedPump(this, host, preEntry.deferred, this.data?.targetId || preEntry.targetId || null, coldFeedSliceGen);
           return res;
         }
+
+        if (this.data.contents.length > 10) {
+          this.__ythoColdSliced = true;
+          const origData = this.data;
+          const { head, tail } = coldFeedSplitInitialContents(origData.contents);
+          if (head.length > 0 && tail.length > 0) {
+            const slicedData = { ...origData, contents: head };
+            try {
+              if (isObj(this.__data) && this.__data.data === origData) {
+                this.__data.data = slicedData;
+              } else {
+                this.data = slicedData;
+              }
+            } catch {
+              return runWithColdHeroBoost(() => orig.apply(this, arguments));
+            }
+            const args = Array.from(arguments);
+            if (args.length > 0 && args[0] === origData) args[0] = slicedData;
+            const res = runWithColdHeroBoost(() => orig.apply(this, args));
+            const host = this.hostElement || this;
+            scheduleColdFeedPump(this, host, tail, origData.targetId || null, coldFeedSliceGen);
+            return res;
+          }
+        }
       }
-      return orig.apply(this, arguments);
+      return runWithColdHeroBoost(() => orig.apply(this, arguments));
     });
   }
 
   function primeRichGridInstance(ctrl) {
-    if (!ctrl || !config.enabled || !config.trimPayloads || !isObj(ctrl.stampDom)) return;
-    if (ctrl.stampDom.mastheadData) coldFeedDeferSlotPriority(ctrl, 'mastheadData');
+    if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
+    if (config.trimPayloads && ctrl.stampDom.mastheadData) coldFeedDeferSlotPriority(ctrl, 'mastheadData');
+    if (isColdChromeDeferActive()) {
+      for (const prop of COLD_GRID_HEADER_SLOTS) {
+        if (isObj(ctrl.stampDom[prop])) primeColdChromeSlot(ctrl, prop);
+      }
+    }
+    primeHeroContainerInstance(ctrl);
   }
 
-  const deferFeedTags = isMediaPath(win?.location?.pathname || '');
+  const deferFeedTags = !isColdFeedRouteAtBoot;
+  patchWatchComponent('ytd-app', applyColdAppProto, primeColdAppInstance, deferFeedTags);
   patchWatchComponent('ytd-browse', applyBrowseProto, primeBrowseInstance, deferFeedTags);
+  patchWatchComponent('ytd-two-column-browse-results-renderer', applyTwoColBrowseProto, primeHeroContainerInstance, deferFeedTags);
   patchWatchComponent('ytd-rich-grid-renderer', applyRichGridProto, primeRichGridInstance, deferFeedTags);
+  patchWatchComponent('ytd-rich-grid-row', applyHeroCardProto, primeHeroContainerInstance, deferFeedTags);
+  patchWatchComponent('ytd-rich-item-renderer', applyHeroCardProto, primeHeroContainerInstance, deferFeedTags);
 }

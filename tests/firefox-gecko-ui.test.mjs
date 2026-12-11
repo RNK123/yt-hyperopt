@@ -10,6 +10,7 @@ import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
 import { installFlashbangDefender } from '../src/core/flashbang-defender.js';
 import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
 import { installYtcfgPatcher } from '../src/core/ytcfg-patcher.js';
+import { createStats } from '../src/core/stats.js';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 
@@ -606,7 +607,7 @@ test('watch-ui: 2026 ytd-watch-metadata & ytd-watch-flexy slot promotion/deferra
   assert.equal(meta.stampDom['videoPrimaryInfoRenderer.videoActionsDuringAds'].renderPriority, 0);
 });
 
-test('cold-feed: ytd-rich-grid-renderer cold 8-card slice, lossless rAF continuation append, scroll defer, and nav cancel', () => {
+test('cold-feed: ytd-rich-grid-renderer cold 6-card slice, lossless rAF continuation append, scroll defer, and nav cancel', () => {
   const rafs = [];
   const timers = [];
   const defined = new Map();
@@ -672,9 +673,9 @@ test('cold-feed: ytd-rich-grid-renderer cold 8-card slice, lossless rAF continua
   grid.data = origData;
   grid.dataChanged(origData);
 
-  // Original ytInitialData object must NOT be mutated; initial stamp gets 8 cards
+  // Original ytInitialData object must NOT be mutated; initial stamp gets 6 cards
   assert.equal(origData.contents.length, 21, 'original data.contents must remain untouched');
-  assert.deepEqual(stampedInitialCounts, [8], 'initial cold dataChanged must stamp exactly 8 cards');
+  assert.deepEqual(stampedInitialCounts, [6], 'initial cold dataChanged must stamp exactly 6 cards');
   assert.equal(rafs.length, 1, 'should schedule first-paint rAF');
 
   // Step 1st rAF -> queues 2nd rAF (post first paint)
@@ -700,7 +701,7 @@ test('cold-feed: ytd-rich-grid-renderer cold 8-card slice, lossless rAF continua
     Date.now = realNow;
   }
 
-  let totalCards = 8;
+  let totalCards = 6;
   let sawCont = false;
   for (const cmd of appended) {
     assert.equal(cmd.targetId, 'home-grid');
@@ -861,7 +862,7 @@ test('cold-feed: prefers ctrl.push("data.contents", ...chunk) over no-op handleA
   const grid = new FakePolymerRichGrid();
   grid.data = origData;
   grid.dataChanged(origData);
-  assert.equal(grid.data.contents.length, 8, 'initial cold slice renders 8 cards');
+  assert.equal(grid.data.contents.length, 6, 'initial cold slice renders 6 cards');
 
   let guard = 0;
   while (rafs.length > 0 && guard++ < 15) rafs.shift()();
@@ -872,4 +873,260 @@ test('cold-feed: prefers ctrl.push("data.contents", ...chunk) over no-op handleA
   const conts = grid.data.contents.filter((it) => it.continuationItemRenderer);
   assert.equal(cards.length, 31, 'all 31 cards must be restored losslessly');
   assert.equal(conts.length, 1, 'trailing continuationItemRenderer must be preserved');
+});
+
+test('cold-home Phase 2: idle-scheduler cold-home micro-flush window, DCL+1000ms cap, and disarm', async () => {
+  const win = { ...makeEventTarget(), location: { pathname: '/' }, queueMicrotask };
+  let dclCb = null;
+  const doc = {
+    readyState: 'loading',
+    addEventListener(ev, fn) { if (ev === 'DOMContentLoaded') dclCb = fn; },
+  };
+  const stats = createStats();
+  const ctx = {
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true, warpHydrationBoost: true },
+    stats,
+  };
+  const idle = createIdleSchedulerBoost(ctx);
+  assert.equal(idle.isColdFeedBoostActive(), true, 'cold-home boost active on / while loading');
+
+  const nativeCalls = [];
+  win.yt = {
+    scheduler: {
+      instance: {
+        addJob(fn, prio, delay) { nativeCalls.push({ fn, prio, delay }); return nativeCalls.length; },
+        cancelJob() {},
+        cancelAllJobs() {},
+      },
+    },
+  };
+
+  const ran = [];
+  win.yt.scheduler.instance.addJob(() => ran.push('p2'), 2, 0);
+  win.yt.scheduler.instance.addJob(() => ran.push('p0'), 0, 0);
+  assert.equal(nativeCalls.length, 1, 'prio 0 stays native while prio 2 micro-flushes');
+  assert.equal(nativeCalls[0].prio, 0);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(ran, ['p2'], 'prio 2 job micro-flushed during cold-home boost');
+
+  // DCL clamps cap to +1000ms; disarm stops promotion immediately
+  dclCb?.();
+  idle.disarmColdFeedBoost();
+  assert.equal(idle.isColdFeedBoostActive(), false);
+  win.yt.scheduler.instance.addJob(() => ran.push('p2-after'), 2, 0);
+  assert.equal(nativeCalls.length, 2, 'after disarm prio 2 falls back to native scheduler');
+});
+
+test('cold-home Phase 2: pre-ingestion onColdHomeInitialData 6-card slice, hero load pump, chrome deferral/restore, and hero slot promotion', () => {
+  const rafs = [];
+  const timers = [];
+  const defined = new Map();
+  const win = {
+    ...makeEventTarget(),
+    location: { pathname: '/' },
+    customElements: {
+      get: (t) => defined.get(t),
+      define(name, ctor) { defined.set(name, ctor); },
+      whenDefined: () => new Promise(() => {}),
+    },
+    requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
+    cancelAnimationFrame() {},
+  };
+  let dclCb = null;
+  const doc = {
+    readyState: 'loading',
+    addEventListener(ev, fn) { if (ev === 'DOMContentLoaded') dclCb = fn; },
+    querySelectorAll: () => [],
+  };
+  let depthCalls = 0;
+  let boostActive = true;
+  const ctx = {
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true, warpHydrationBoost: true, trimPayloads: true },
+    natives: {
+      requestAnimationFrame: win.requestAnimationFrame,
+      cancelAnimationFrame() {},
+      setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+      clearTimeout() {},
+    },
+    runWithWatchPageDataUpdate(fn) { depthCalls += 1; return fn(); },
+    isColdFeedBoostActive: () => boostActive,
+    disarmColdFeedBoost: () => { boostActive = false; },
+  };
+  installDeferredWatchUi(ctx);
+  assert.equal(typeof ctx.onColdHomeInitialData, 'function');
+
+  // Pre-ingestion ytInitialData slicing: 31 richItemRenderers + 1 richSectionRenderer + 1 continuation
+  const rawContents = [
+    { richSectionRenderer: { id: 'shorts-shelf' } },
+    ...Array.from({ length: 31 }, (_, i) => ({ richItemRenderer: { id: i } })),
+    { continuationItemRenderer: { token: 'home-cont' } },
+  ];
+  const initialData = {
+    contents: {
+      twoColumnBrowseResultsRenderer: {
+        tabs: [{ tabRenderer: { selected: true, content: { richGridRenderer: { targetId: 'home-feed', contents: rawContents } } } }],
+      },
+    },
+  };
+  const plan = ctx.onColdHomeInitialData(initialData);
+  assert.ok(plan);
+  assert.equal(rawContents.length, 6, 'in-place pre-ingestion slice keeps 6 hero cards only');
+  assert.ok(rawContents.every((it) => it.richItemRenderer !== undefined), 'richSectionRenderer moved to tail');
+  assert.equal(plan.deferred.length, 27, '25 cards + 1 richSectionRenderer + 1 continuation queued');
+
+  // Sync ce.define traps must intercept ytd-app, ytd-browse, ytd-two-column-browse-results-renderer, ytd-rich-grid-renderer
+  const appStamps = [];
+  class FakeApp {
+    constructor() {
+      this.stampDom = {
+        guide: { id: 'guide', initialRenderPriority: 3, renderPriority: 3 },
+        'mini-guide': { id: 'mini-guide', initialRenderPriority: 3, renderPriority: 3 },
+      };
+    }
+    rendererStamperApplyChangeRecord_(prop) { appStamps.push({ prop, prio: this.stampDom[prop].renderPriority }); }
+  }
+  class FakePageMgr {
+    updatePageData() {}
+  }
+  class FakeBrowse {
+    constructor() { this.stampDom = { contents: { id: 'contents', initialRenderPriority: 2, renderPriority: 2 } }; }
+    dataChanged() {}
+    rendererStamperApplyChangeRecord_() {}
+  }
+  class FakeTwoCol {
+    constructor() { this.stampDom = { tabs: { id: 'tabs', initialRenderPriority: 2, renderPriority: 2 } }; }
+    dataChanged() {}
+    rendererStamperApplyChangeRecord_() {}
+  }
+  const heroImgListeners = {};
+  const fakeHeroImg = {
+    complete: false,
+    naturalWidth: 0,
+    addEventListener(ev, fn) { heroImgListeners[ev] = fn; },
+    removeEventListener(ev) { delete heroImgListeners[ev]; },
+  };
+  class FakeGrid {
+    constructor() {
+      this.isConnected = true;
+      this.stampDom = {
+        contents: { id: 'contents', initialRenderPriority: 2, renderPriority: 2 },
+        header: { id: 'header', initialRenderPriority: 3, renderPriority: 3 },
+      };
+    }
+    querySelectorAll() { return Array.from({ length: 6 }, () => ({})); }
+    querySelector() { return fakeHeroImg; }
+    dataChanged() {}
+    rendererStamperApplyChangeRecord_() {}
+    push(_path, ...items) { this.data.contents.push(...items); return this.data.contents.length; }
+  }
+  win.customElements.define('ytd-app', FakeApp);
+  win.customElements.define('ytd-page-manager', FakePageMgr);
+  win.customElements.define('ytd-browse', FakeBrowse);
+  win.customElements.define('ytd-two-column-browse-results-renderer', FakeTwoCol);
+  win.customElements.define('ytd-rich-grid-renderer', FakeGrid);
+
+  const pm = new FakePageMgr();
+  pm.updatePageData({ page: 'browse' });
+  const app = new FakeApp();
+  app.rendererStamperApplyChangeRecord_('guide', 'guide', { path: 'guide' });
+  assert.equal(app.stampDom.guide.renderPriority, 0, 'ytd-app guide slot deferred to prio 0 during cold hero stamp');
+
+  const browse = new FakeBrowse();
+  browse.rendererStamperApplyChangeRecord_('contents', 'contents', { path: 'contents' });
+  assert.equal(browse.stampDom.contents.renderPriority, 4, 'ytd-browse contents slot promoted to prio 4');
+
+  const twoCol = new FakeTwoCol();
+  twoCol.rendererStamperApplyChangeRecord_('tabs', 'tabs', { path: 'tabs' });
+  assert.equal(twoCol.stampDom.tabs.renderPriority, 4, 'ytd-two-column-browse-results-renderer tabs promoted to prio 4');
+
+  const grid = new FakeGrid();
+  grid.rendererStamperApplyChangeRecord_('header', 'header', { path: 'header' });
+  assert.equal(grid.stampDom.header.renderPriority, 0, 'ytd-rich-grid-renderer header chip-bar deferred to prio 0');
+
+  // Bind cloned richGrid object to verify fallback tail restoration works even when Polymer clones data
+  const clonedGridData = { targetId: 'home-feed', contents: rawContents.slice() };
+  grid.data = clonedGridData;
+  grid.dataChanged(clonedGridData);
+  assert.ok(depthCalls >= 4, 'page-manager, browse, two-col, and rich-grid ran inside runWithWatchPageDataUpdate');
+  assert.equal(rafs.length, 1);
+
+  // First rAF attaches one-shot load listener on hero <img>
+  rafs.shift()();
+  assert.equal(typeof heroImgListeners.load, 'function', 'one-shot load listener attached to first hero img');
+
+  // Hero img load triggers pump + disarms cold boost + schedules deferred chrome restore without waiting for 50ms poll
+  fakeHeroImg.complete = true;
+  fakeHeroImg.naturalWidth = 640;
+  heroImgListeners.load();
+  assert.equal(boostActive, false, 'cold-home boost disarmed once hero is ready and tail pump begins');
+
+  let guard = 0;
+  while (rafs.length > 0 && guard++ < 20) rafs.shift()();
+  const finalCards = grid.data.contents.filter((it) => it.richItemRenderer);
+  const finalSections = grid.data.contents.filter((it) => it.richSectionRenderer);
+  const finalConts = grid.data.contents.filter((it) => it.continuationItemRenderer);
+  assert.equal(finalCards.length, 31, 'all 31 cards restored losslessly from pre-sliced tail');
+  assert.equal(finalSections.length, 1, 'richSectionRenderer restored in tail');
+  assert.equal(finalConts.length, 1, 'continuationItemRenderer preserved at end');
+  assert.equal(app.stampDom.guide.renderPriority, 3, 'ytd-app guide slot priority restored after hero ready');
+  assert.equal(grid.stampDom.header.renderPriority, 3, 'ytd-rich-grid-renderer header slot priority restored after hero ready');
+  assert.ok(appStamps.some((s) => s.prop === 'guide' && s.prio === 3), 'deferred guide slot re-stamped on restore');
+  dclCb?.();
+});
+
+test('cold-home Phase 2: polymer-optimizer eager first-6 thumbnail loading=eager, fetchPriority=high, and eager img.src hydration', () => {
+  const defined = new Map();
+  const win = {
+    ...makeEventTarget(),
+    location: { pathname: '/' },
+    customElements: {
+      get: (t) => defined.get(t),
+      define(name, ctor) { defined.set(name, ctor); },
+    },
+  };
+  const doc = { readyState: 'loading', documentElement: { setAttribute() {}, removeAttribute() {} } };
+  installPolymerOptimizer({
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true },
+    stats: createStats(),
+  });
+
+  class FakeThumbVm {
+    connectedCallback() {}
+    onComponentDataChanged() {}
+  }
+  win.customElements.define('yt-thumbnail-view-model', FakeThumbVm);
+
+  for (let i = 0; i < 7; i++) {
+    const img = { tagName: 'IMG', src: '', complete: false, setAttribute(k, v) { this[k] = v; }, getAttribute(k) { return this[k] || ''; } };
+    const host = Object.assign(new FakeThumbVm(), {
+      isConnected: true,
+      firstElementChild: img,
+      data: {
+        image: {
+          sources: [
+            { url: `https://i.ytimg.com/vi/vid${i}/hqdefault.jpg`, width: 320 },
+            { url: `https://i.ytimg.com/vi/vid${i}/hq720.jpg`, width: 686 },
+          ],
+        },
+      },
+    });
+    host.connectedCallback();
+    if (i < 6) {
+      assert.equal(img.loading, 'eager', `hero thumb #${i} must be loading=eager`);
+      assert.equal(img.decoding, 'async', `hero thumb #${i} must be decoding=async`);
+      assert.equal(img.fetchPriority, 'high', `hero thumb #${i} must be fetchPriority=high`);
+      assert.equal(img.src, `https://i.ytimg.com/vi/vid${i}/hq720.jpg`, `hero thumb #${i} must eagerly hydrate best-fit 360-720w src`);
+    } else {
+      assert.equal(img.loading, 'lazy', 'thumb #6 (7th) must be lazy');
+      assert.equal(img.fetchPriority, 'low', 'thumb #6 (7th) must be low priority');
+      assert.equal(img.src, '', 'thumb #6 must not be eagerly hydrated');
+    }
+  }
 });

@@ -12,6 +12,58 @@ function dom2PoSetImgAttr(img, prop, attr, val) {
   if (!isFn(img.getAttribute) || img.getAttribute(attr) !== val) img.setAttribute?.(attr, val);
 }
 
+function poPickBestHeroThumbUrl(list) {
+  if (!Array.isArray(list) || list.length === 0) return '';
+  let best = '';
+  let bestDist = Infinity;
+  let fallback = '';
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    const url = entry?.url;
+    if (!isStr(url) || !url.startsWith('https://i.ytimg.com/')) continue;
+    if (!fallback) fallback = url;
+    const w = Number(entry.width) || 0;
+    if (w >= 360 && w <= 720) {
+      const dist = Math.abs(w - 480);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = url;
+      }
+    }
+  }
+  return best || fallback;
+}
+
+function poExtractThumbSources(hostEl) {
+  if (!isObj(hostEl)) return null;
+  const ctrl = hostEl.polymerController || hostEl.inst || null;
+  const d = hostEl.data || ctrl?.data || null;
+  if (isObj(d)) {
+    const list =
+      d.image?.sources ||
+      d.sources ||
+      d.thumbnails ||
+      d.thumbnail?.thumbnails ||
+      d.primaryThumbnail?.thumbnailViewModel?.image?.sources;
+    if (Array.isArray(list) && list.length > 0) return list;
+  }
+  const direct = hostEl.image?.sources || hostEl.sources || hostEl.thumbnail?.thumbnails || hostEl.thumbnails;
+  return Array.isArray(direct) && direct.length > 0 ? direct : null;
+}
+
+function poIsThumbShadowHost(hostEl) {
+  if (!hostEl || hostEl.tagName !== 'YT-IMG-SHADOW') return false;
+  if (hostEl.parentElement !== undefined) {
+    let el = hostEl.parentElement;
+    for (let depth = 0; el && depth < 4; depth++) {
+      if (el.tagName === 'YTD-THUMBNAIL' || el.id === 'thumbnail') return true;
+      el = el.parentElement;
+    }
+    return false;
+  }
+  return Boolean(isFn(hostEl.closest) && hostEl.closest('ytd-thumbnail, a#thumbnail'));
+}
+
 const RIPPLE_METHODS = ['uiDownAction', 'downAction', 'simulateRipple', 'animate', 'addRipple'];
 const THUMB_IMAGE_METHODS = ['render', 'connectedCallback', 'attached', 'onDataChanged', 'updateImage_', 'loadImage', 'onComponentDataChanged'];
 const THUMB_SECONDARY_SELECTOR = '#secondary, ytd-watch-next-secondary-results-renderer, ytd-comments, #comments';
@@ -24,10 +76,12 @@ export function installPolymerOptimizer(ctx) {
   let secondaryThumbCount = 0;
   let feedAvatarCount = 0;
   let secondaryAvatarCount = 0;
+  let hasNavigated = false;
   const initPath = win.location?.pathname;
   let cachedIsMediaRoute = isMediaPath(initPath || '');
 
   onSharedEvent(win, 'yt-navigate-start', () => {
+    hasNavigated = true;
     feedThumbCount = 0;
     secondaryThumbCount = 0;
     feedAvatarCount = 0;
@@ -114,6 +168,37 @@ export function installPolymerOptimizer(ctx) {
     return 0;
   }
 
+  function eagerHydrateHeroThumb(hostEl, imgEl) {
+    if (!config.enabled || !hostEl || hasNavigated || cachedIsMediaRoute || hostEl.__ythoHeroSrcHydrated || hostEl.__ythoHydrating) return;
+    if (!hostEl.__ythoHeroFeedThumb) return;
+    const img = imgEl || hostEl.img || hostEl.__ythoImgEl || hostEl.querySelector?.('img') || null;
+    if (!img || img.isConnected === false) return;
+    const curSrc = (isFn(img.getAttribute) ? img.getAttribute('src') : '') || img.src || '';
+    if (curSrc && !curSrc.startsWith('data:')) {
+      hostEl.__ythoHeroSrcHydrated = true;
+      return;
+    }
+    if (isFn(hostEl.updateImage_)) {
+      hostEl.__ythoHydrating = true;
+      try {
+        hostEl.updateImage_();
+      } catch {} finally {
+        hostEl.__ythoHydrating = false;
+      }
+      const afterSrc = (isFn(img.getAttribute) ? img.getAttribute('src') : '') || img.src || '';
+      if (afterSrc && !afterSrc.startsWith('data:')) {
+        hostEl.__ythoHeroSrcHydrated = true;
+        return;
+      }
+    }
+    const sources = poExtractThumbSources(hostEl);
+    const url = poPickBestHeroThumbUrl(sources);
+    if (url) {
+      dom2PoSetImgAttr(img, 'src', 'src', url);
+      hostEl.__ythoHeroSrcHydrated = true;
+    }
+  }
+
   function applyThumbnailHints(hostEl, isAvatarHost = false) {
     if (!config.enabled || !hostEl) return false;
     if (hostEl.__ythoImgHinted) return true;
@@ -154,7 +239,8 @@ export function installPolymerOptimizer(ctx) {
       dom2PoSetImgAttr(img, 'decoding', 'decoding', 'async');
     }
 
-    if (isAvatarHost) {
+    const effectiveAvatar = isAvatarHost && !poIsThumbShadowHost(hostEl);
+    if (effectiveAvatar) {
       if (ctxKind === 1) {
         const idx = secondaryAvatarCount++;
         if (idx >= 4 && (!img.loading || img.loading === 'auto')) {
@@ -186,13 +272,18 @@ export function installPolymerOptimizer(ctx) {
       }
     } else {
       const idx = feedThumbCount++;
-      if (idx >= 6 && (!img.loading || img.loading === 'auto')) {
-        dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
-      }
-      if (idx < 4 && !cachedIsMediaRoute) {
+      if (idx < 6 && !cachedIsMediaRoute) {
+        dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
         dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'high');
-      } else if (idx >= 6 && !img.complete) {
-        dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
+        hostEl.__ythoHeroFeedThumb = true;
+        img.__ythoHeroFeedThumb = true;
+      } else if (idx >= 6) {
+        if (!img.loading || img.loading === 'auto') {
+          dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
+        }
+        if (!img.complete) {
+          dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
+        }
       }
     }
     ctx.onThumbnailImage?.(img);
@@ -203,10 +294,19 @@ export function installPolymerOptimizer(ctx) {
     return (target) => {
       for (let i = 0; i < THUMB_IMAGE_METHODS.length; i++) {
         wrapMethod(target, THUMB_IMAGE_METHODS[i], (orig) => function hyperThumbHint() {
-          if (this && this.__ythoImgHinted) return orig.apply(this, arguments);
+          if (this && this.__ythoImgHinted) {
+            const res = orig.apply(this, arguments);
+            if (this.__ythoHeroFeedThumb && !this.__ythoHeroSrcHydrated) {
+              eagerHydrateHeroThumb(this, this.__ythoImgEl);
+            }
+            return res;
+          }
           const hinted = applyThumbnailHints(this, isAvatarHost);
           const res = orig.apply(this, arguments);
           if (!hinted) applyThumbnailHints(this, isAvatarHost);
+          if (this && this.__ythoHeroFeedThumb && !this.__ythoHeroSrcHydrated) {
+            eagerHydrateHeroThumb(this, this.__ythoImgEl);
+          }
           return res;
         });
       }

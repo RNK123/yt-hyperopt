@@ -295,7 +295,8 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
       wrapMethod(target, m, (orig) => function hyperFastWatchPageData(pageData) {
         const isWatchCall = (pageData?.page === 'watch' && !pageData.filler) ||
           (m !== 'updatePageData' && win?.location?.pathname === '/watch' && !pageData?.filler && (!pageData?.page || pageData.page === 'watch'));
-        if (config.enabled && (config.instantWatchPaint || config.warpHydrationBoost) && isWatchCall && isFn(ctx.runWithWatchPageDataUpdate)) {
+        const isColdBrowseCall = Boolean(ctx.isColdFeedBoostActive?.() && !pageData?.filler && (pageData?.page === 'browse' || !pageData?.page));
+        if (config.enabled && (config.instantWatchPaint || config.warpHydrationBoost) && (isWatchCall || isColdBrowseCall) && isFn(ctx.runWithWatchPageDataUpdate)) {
           return ctx.runWithWatchPageDataUpdate(() => orig.apply(this, arguments));
         }
         return orig.apply(this, arguments);
@@ -645,11 +646,10 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   const initPath = win?.location?.pathname;
   const deferWatchTags = typeof initPath === 'string' && !initPath.startsWith('/watch') && !initPath.startsWith('/live/');
   patchWatchComponent('ytd-masthead', applyMastheadProto, null, true);
-  patchWatchComponent('ytd-app', applyAppProto, null, true);
   patchWatchComponent('ytd-page-manager', applyPageManagerProto);
   patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-metadata', applyWatchMetadataProto, primeWatchMetadataInstance, deferWatchTags);
-  registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod);
+  registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, applyAppProto);
   patchWatchComponent('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
   patchWatchComponent('ytd-item-section-renderer', applyItemSectionProto, null, deferWatchTags, true);
