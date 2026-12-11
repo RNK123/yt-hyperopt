@@ -24,6 +24,12 @@ import {
 } from '../scripts/build/updater.mjs';
 import { runBuild } from '../scripts/build.mjs';
 import {
+  applyVersionToRepo,
+  incrementVersion,
+  parseVersionParts,
+  resolveNextVersion,
+} from '../scripts/bump-version.mjs';
+import {
   extractZipSafe,
   installSystemdTimer,
   readInstalledVersion,
@@ -475,4 +481,88 @@ test('extension/updater.js integrates native Chromium requestUpdateCheck, onUpda
   const cleaned = await checker.getState();
   assert.equal(cleaned.nativeReadyVersion, null);
 });
+
+test('bump-version resolves strictly higher MV3 versions and syncs repo files', () => {
+  assert.deepEqual(parseVersionParts('v9.9.1'), [9, 9, 1]);
+  assert.equal(parseVersionParts('invalid'), null);
+  assert.equal(parseVersionParts('1.0.70000'), null);
+
+  assert.equal(incrementVersion('9.9.1', 'patch'), '9.9.2');
+  assert.equal(incrementVersion('9.9.1', 'minor'), '9.10.0');
+  assert.equal(incrementVersion('9.9.1', 'major'), '10.0.0');
+  assert.equal(incrementVersion('9.9.65535', 'patch'), '9.10.0');
+
+  // 1. Initial release with no prior tags keeps currentVersion
+  const initial = resolveNextVersion({ currentVersion: '9.9.1', existingVersions: [] });
+  assert.equal(initial.version, '9.9.1');
+  assert.equal(initial.bumped, false);
+
+  // 2. Existing v9.9.1 release triggers automatic patch bump to 9.9.2
+  const autoPatch = resolveNextVersion({ currentVersion: '9.9.1', existingVersions: ['v9.9.1'] });
+  assert.equal(autoPatch.version, '9.9.2');
+  assert.equal(autoPatch.tag, 'v9.9.2');
+  assert.equal(autoPatch.bumped, true);
+
+  // 3. Even if package.json stayed at 9.9.1 (e.g. protected branch), bumps past highest tag v9.9.4 -> 9.9.5
+  const pastTags = resolveNextVersion({
+    currentVersion: '9.9.1',
+    existingVersions: ['v9.9.1', 'v9.9.4', 'v9.9.2'],
+  });
+  assert.equal(pastTags.version, '9.9.5');
+  assert.equal(pastTags.bumped, true);
+
+  // 4. Manual bump in package.json above latest tag is preserved without double-bumping
+  const manual = resolveNextVersion({
+    currentVersion: '9.10.0',
+    existingVersions: ['v9.9.1', 'v9.9.4'],
+  });
+  assert.equal(manual.version, '9.10.0');
+  assert.equal(manual.bumped, false);
+
+  // 5. Explicit tag push synchronizes to exact tag version
+  const tagged = resolveNextVersion({
+    currentVersion: '9.9.1',
+    existingVersions: ['v9.9.1'],
+    explicitTag: 'v10.0.0',
+  });
+  assert.equal(tagged.version, '10.0.0');
+  assert.equal(tagged.bumped, true);
+
+  // 6. Forced minor bump increments minor even when current > existing
+  const forced = resolveNextVersion({
+    currentVersion: '9.10.0',
+    existingVersions: ['v9.9.4'],
+    level: 'minor',
+    forceBump: true,
+  });
+  assert.equal(forced.version, '9.11.0');
+  assert.equal(forced.bumped, true);
+
+  // 7. File synchronization updates package.json, extension/manifest.json, and README.md cleanly
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytho-bump-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'extension'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      '{\n  "name": "yt-hyperopt",\n  "version": "9.9.1"\n}\n'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'extension', 'manifest.json'),
+      '{\n  "manifest_version": 3,\n  "version": "9.9.1"\n}\n'
+    );
+    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# YT-HyperOpt v9.9.1\n\nBody text\n');
+
+    const res = applyVersionToRepo(tmpDir, '9.9.2');
+    assert.deepEqual(res.changedFiles, ['package.json', 'extension/manifest.json', 'README.md']);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(tmpDir, 'package.json'), 'utf8')).version, '9.9.2');
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(tmpDir, 'extension', 'manifest.json'), 'utf8')).version,
+      '9.9.2'
+    );
+    assert.ok(fs.readFileSync(path.join(tmpDir, 'README.md'), 'utf8').startsWith('# YT-HyperOpt v9.9.2\n'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 

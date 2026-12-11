@@ -14,6 +14,7 @@
     "update": "node scripts/auto-update.mjs",
     "update:check": "node scripts/auto-update.mjs --check",
     "update:setup": "node scripts/auto-update.mjs --init-key",
+    "version:bump": "node scripts/bump-version.mjs",
     "verify": "node scripts/lint.mjs && node scripts/build.mjs && node --test tests/*.test.mjs"
   }
 }

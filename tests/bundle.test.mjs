@@ -57,11 +57,15 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   const ffManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/firefox-extension/manifest.json'), 'utf8'));
   const crManifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'dist/chromium-extension/manifest.json'), 'utf8'));
 
+  const pkgVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  const srcManifestVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8')).version;
+  assert.equal(srcManifestVersion, pkgVersion, 'extension/manifest.json version must match package.json');
+
   assert.equal(fs.existsSync(path.join(ROOT, 'dist/yt-hyperopt.user.js')), false, 'userscript must not be generated');
   assert.equal(ffCore, crCore, 'Firefox and Chromium core.js must match');
   assert.equal(ffDeferred, crDeferred, 'Firefox and Chromium core-deferred.js must match');
   assert.equal(ffManifest.manifest_version, 3);
-  assert.equal(ffManifest.version, '9.9.1');
+  assert.equal(ffManifest.version, pkgVersion);
   assert.equal(ffManifest.content_scripts[0].world, 'MAIN');
   assert.equal(ffManifest.content_scripts[0].all_frames, false);
   assert.equal(ffManifest.content_scripts[0].run_at, 'document_start');
@@ -72,7 +76,7 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.deepEqual(ffManifest.background, { scripts: ['config-shared.js', 'telemetry-store.js', 'updater.js', 'background.js'] });
 
   assert.equal(crManifest.manifest_version, 3);
-  assert.equal(crManifest.version, '9.9.1');
+  assert.equal(crManifest.version, pkgVersion);
   assert.equal(crManifest.minimum_chrome_version, '111');
   assert.equal(crManifest.browser_specific_settings, undefined);
   assert.deepEqual(crManifest.background, { service_worker: 'background.js' });

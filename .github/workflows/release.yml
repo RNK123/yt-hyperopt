@@ -8,6 +8,16 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version increment level (patch, minor, major)'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
@@ -18,15 +28,33 @@ concurrency:
 
 jobs:
   release:
+    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repository (with tags)
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Resolve and bump release version
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUMP_LEVEL: ${{ github.event.inputs.bump || 'patch' }}
+        run: |
+          EXISTING_RELEASES="$(gh release list --limit 100 --json tagName --jq '.[].tagName' 2>/dev/null | tr '\n' ',' || true)"
+          ARGS=(--bump="${BUMP_LEVEL}" --existing="${EXISTING_RELEASES}" --write-github-output)
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            ARGS+=(--tag="${GITHUB_REF_NAME}")
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && "${BUMP_LEVEL}" != "patch" ]]; then
+            ARGS+=(--force)
+          fi
+          node scripts/bump-version.mjs "${ARGS[@]}"
 
       - name: Lint, build (with auto-update manifests), and test
         env:
@@ -37,21 +65,33 @@ jobs:
           node scripts/build.mjs
           node --test tests/*.test.mjs
 
-      - name: Determine release tag
-        id: meta
+      - name: Commit bumped version to branch (best-effort)
+        id: commit
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUMPED: ${{ steps.meta.outputs.bumped }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            TAG="${GITHUB_REF_NAME}"
-          else
-            VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")"
-            TAG="v${VERSION}"
+          TARGET_SHA="${GITHUB_SHA}"
+          if [[ "${GITHUB_REF_TYPE}" == "branch" && "${BUMPED}" == "true" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package.json extension/manifest.json README.md
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(release): v${VERSION} [skip ci]"
+              if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+                TARGET_SHA="$(git rev-parse HEAD)"
+              else
+                echo "::warning::Could not push version bump commit (protected branch or concurrent push); release tag v${VERSION} still records the version."
+              fi
+            fi
           fi
-          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "target_sha=${TARGET_SHA}" >> "${GITHUB_OUTPUT}"
 
       - name: Publish Firefox XPI, Chromium ZIP/CRX, and auto-update manifests to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
+          TARGET_SHA: ${{ steps.commit.outputs.target_sha }}
         run: |
           ASSETS=(
             dist/yt-hyperopt-firefox.xpi
@@ -68,9 +108,11 @@ jobs:
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+            gh release edit "${TAG}" --latest
           else
             gh release create "${TAG}" "${ASSETS[@]}" \
-              --target "${GITHUB_SHA}" \
+              --target "${TARGET_SHA}" \
+              --latest \
               --title "yt-hyperopt ${TAG}" \
               --generate-notes
           fi
