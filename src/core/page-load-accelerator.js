@@ -46,6 +46,7 @@ const PLA_NOOP_DEFERRED_WARMUPS = {
 
 export function installPageLoadAccelerator(ctx) {
   const { win, doc, config, stats } = ctx;
+  const natives = ctx.natives || {};
 
   // 1. Early CDN Preconnect Warmup (deferred via one-shot root observer if head/html not yet parsed at document-start)
   const preconnected = new Map();
@@ -122,9 +123,11 @@ export function installPageLoadAccelerator(ctx) {
 
   ctx.onWarmMediaOrigin = warmMediaOrigin;
 
+  const isColdHomeBoot =
+    win.location?.pathname === '/' && (!doc?.readyState || doc.readyState === 'loading');
   const isColdWatchBoot =
     win.location?.pathname === '/watch' && (!doc?.readyState || doc.readyState === 'loading');
-  if (isColdWatchBoot) {
+  if (isColdWatchBoot || isColdHomeBoot) {
     // Preconnect i.ytimg.com (LCP poster) + fonts.gstatic.com (anonymous CORS pool for UI SVG icons) at document_start
     for (let i = 0; i < 2; i++) {
       const c = CDN_ORIGINS[i];
@@ -191,6 +194,44 @@ export function installPageLoadAccelerator(ctx) {
 
   let mediaWarmedOnFetch = false;
 
+  // Cold-home guide gate: release on 6 visible cards, guide-button interaction, or 900ms post-DCL.
+  let guideGate = null;
+  if (isColdHomeBoot && isFn(natives.setTimeout)) {
+    let release = null;
+    guideGate = new Promise((r) => { release = r; });
+    let done = false;
+    const open = () => {
+      if (done) return;
+      done = true;
+      guideGate = null;
+      release();
+    };
+    const cardsReady = () => {
+      try {
+        const items = doc.querySelectorAll('ytd-rich-item-renderer');
+        if (items.length < 6) return false;
+        const img = items[0].querySelector('img');
+        return !img || img.complete;
+      } catch { return true; }
+    };
+    const poll = () => {
+      if (done) return;
+      if (cardsReady()) return open();
+      natives.setTimeout(poll, 60);
+    };
+    const onDcl = () => {
+      natives.setTimeout(open, 900);
+      poll();
+    };
+    if (isFn(doc.addEventListener)) {
+      doc.addEventListener('DOMContentLoaded', onDcl, { once: true, passive: true });
+      for (const ev of ['pointerdown', 'click']) doc.addEventListener(ev, (e) => {
+        if (e?.target?.closest?.('#guide-button')) open();
+      }, { capture: true, passive: true });
+    } else open();
+    natives.setTimeout(open, 4000);
+  }
+
   // 2. Menu Payload Trimming (/guide & /account/account_menu)
   function handleFetch(input, init, urlStr, nativeFetch, thisArg, args, precomputedEndpoint = null) {
     if (!config.enabled) return null;
@@ -209,7 +250,9 @@ export function installPageLoadAccelerator(ctx) {
     const method = rawMethod === 'POST' || rawMethod === 'GET' ? rawMethod : rawMethod.toUpperCase();
     if (method !== 'GET' && method !== 'POST') return null;
 
-    return callFetch(nativeFetch, thisArg, input, init, args).then((res) => {
+    const gated = menuKey === 'guide' && guideGate;
+    const issue = () => callFetch(nativeFetch, thisArg, input, init, args);
+    return (gated ? gated.then(issue) : issue()).then((res) => {
       if (!res || res.status !== 200) return res;
       const contentType = res.headers?.get?.('Content-Type') || 'application/json';
       if (!isJsonContentType(contentType)) return res;

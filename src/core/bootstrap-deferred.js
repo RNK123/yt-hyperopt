@@ -277,7 +277,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           if (isFn(win?.addEventListener)) {
             win.addEventListener('load', onReadyToSchedule, { once: true, passive: true });
           }
-          if (isFn(natives.setTimeout)) {
+          if (win?.location?.pathname === '/' && isFn(win?.addEventListener)) {
+            // cold home: wait for window load (interaction wakeups remain instant)
+          } else if (isFn(natives.setTimeout)) {
             fallbackTimer = natives.setTimeout(onReadyToSchedule, 900);
           } else {
             onReadyToSchedule();

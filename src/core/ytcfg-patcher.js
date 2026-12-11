@@ -210,7 +210,7 @@ export function extractPlayerAssetsFromWpcc(wpcc) {
 }
 
 export function installYtcfgPatcher(ctx) {
-  const { win, config, stats } = ctx;
+  const { win, doc, config, stats } = ctx;
 
   let cache = {};
   let serializedMemo = null;
@@ -259,8 +259,16 @@ export function installYtcfgPatcher(ctx) {
     if (patched > 0) stats.ytcfgFlagsPatched += patched;
   }
 
-  function applyPlayerContextOverrides(wpcc) {
+  function applyPlayerContextOverrides(wpcc, forced = false) {
     if (!isObj(wpcc) || !config.enabled || !config.patchYtcfg) return;
+    if (!forced && doc?.readyState === 'loading' && !isMediaPath(win.location?.pathname || '') && isFn(doc.addEventListener)) {
+      // Cold non-media page: defer the 1000+ flag string scan out of <head> boot.
+      let run = false;
+      const go = () => { if (!run) { run = true; applyPlayerContextOverrides(wpcc, true); } };
+      doc.addEventListener('DOMContentLoaded', go, { once: true });
+      if (isFn(win.addEventListener)) win.addEventListener('yt-navigate-start', go, { once: true, capture: true });
+      return;
+    }
     let playerMap = null;
     let lastRaw = null;
     let lastRes = null;

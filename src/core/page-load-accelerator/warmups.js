@@ -144,6 +144,17 @@ export function createPageLoadWarmups(
   function isFeedHeroImgReady() {
     if (!doc || !isFn(doc.querySelector)) return true;
     try {
+      if (!isMediaPath(win.location?.pathname || '')) {
+        if (doc.readyState !== 'complete') return false;
+        if (isFn(doc.querySelectorAll)) {
+          const imgs = doc.querySelectorAll('ytd-rich-item-renderer img, ytd-video-renderer img');
+          let ok = 0;
+          for (let i = 0; i < imgs.length && ok < 6; i++) {
+            if (imgs[i].complete && (typeof imgs[i].naturalWidth !== 'number' || imgs[i].naturalWidth > 0)) ok++;
+          }
+          return ok >= Math.min(6, imgs.length);
+        }
+      }
       const img = doc.querySelector('ytd-rich-item-renderer img, ytd-video-renderer img');
       if (!img) {
         return Boolean(
@@ -175,7 +186,8 @@ export function createPageLoadWarmups(
       const checkHero = () => {
         postLoadTimerId = null;
         if (!canPreloadStatic()) return;
-        if (isFeedHeroImgReady() || elapsed >= POST_DCL_PLAYER_WARMUP_CAP_MS) {
+        const cap = isMediaPath(win.location?.pathname || '') ? POST_DCL_PLAYER_WARMUP_CAP_MS : 6000;
+        if (isFeedHeroImgReady() || elapsed >= cap) {
           armIdle();
           return;
         }
@@ -254,6 +266,7 @@ export function createPageLoadWarmups(
         for (let i = 0; i < links.length; i++) {
           const raw = links[i]?.getAttribute?.('href') || links[i]?.href || '';
           if (!raw || !raw.includes('www-main-desktop')) continue;
+          if (raw.includes('watch-page-skeleton')) continue;
           const c = toRelDesktop(raw);
           if (plaIsSafeStaticAssetUrl(c, '/s/desktop/', '.css')) {
             patch.desktopCss = c;
@@ -487,6 +500,7 @@ export function createPageLoadWarmups(
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     if (!isMediaPath(p)) {
       preloadThumbs?.(val);
+      if (!isMediaPath(win.location?.pathname || '')) ctx.onColdHomeInitialData?.(val);
     } else if (p === '/watch' || p.startsWith('/live/')) {
       deferWatchCommentsHint(val);
     }

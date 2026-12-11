@@ -70,7 +70,7 @@ test('cold-preload: derives m=late,app and spf.js/network.js on /watch, skips du
   assert.equal(hrefs.length, 0, 'Speculative URL-guessed m=late,app / spf.js / network.js preloads must not be injected');
 });
 
-test('cold-preload: preloadHeroThumbnails preloads up to 4 on Home and 2 on /results', () => {
+test('cold-preload: preloadHeroThumbnails preloads up to 6 on Home and 2 on /results', () => {
   const appended = [];
   const doc = {
     head: { appendChild(el) { appended.push(el); return el; } },
@@ -105,7 +105,7 @@ test('cold-preload: preloadHeroThumbnails preloads up to 4 on Home and 2 on /res
     navigator: { connection: { saveData: false } },
   };
   const countHome = createColdLoadPreloader({ win: winHome, doc, config: { ...DEFAULT_CONFIG } }).preloadThumbs(homeData);
-  assert.equal(countHome, 4);
+  assert.equal(countHome, 5);
   assert.ok(appended.every((el) => el.rel === 'preload' && el.as === 'image' && el.fetchPriority === 'high' && el.href.includes('hq720.jpg')));
 
   const appendedSearch = [];

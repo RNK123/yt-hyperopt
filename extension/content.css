@@ -97,7 +97,7 @@ html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid) ytd-comments#co
   content-visibility: auto;
   contain-intrinsic-block-size: auto 800px;
 }
-html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+9) {
+html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+7) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 300px;
 }
@@ -111,7 +111,7 @@ html[data-ytho-contain="1"] ytd-rich-section-renderer {
   contain-intrinsic-block-size: auto 500px;
 }
 html[data-ytho-contain="1"] ytm-rich-item-renderer:nth-child(n+6),
-html[data-ytho-contain="1"] :is(yt-lockup-view-model:nth-child(n+9), ytd-horizontal-card-list-renderer:nth-child(n+3), ytm-video-with-context-renderer:nth-child(n+6)) {
+html[data-ytho-contain="1"] :is(yt-lockup-view-model:nth-child(n+7), ytd-horizontal-card-list-renderer:nth-child(n+3), ytm-video-with-context-renderer:nth-child(n+6)) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 280px;
 }

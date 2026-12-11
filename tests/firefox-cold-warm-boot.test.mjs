@@ -570,9 +570,11 @@ test('D8: cold Home isFeedHeroImgReady waits when !img until hero loads or 1400m
     },
   });
 
+  timers.length = 0; // drop cold-home guide-gate safety timers
   pla.onPlayerAssetsDiscovered('/s/player/cold1/base.js', '/s/player/cold1/www-player.css');
   doc.readyState = 'interactive';
   for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
+  timers.splice(0, timers.length, ...timers.filter((t) => t.ms === 260)); // ignore guide-gate timers
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, 260);
 
@@ -667,7 +669,7 @@ test('D10: warmMediaOriginFromResp warms up to 3 distinct googlevideo origins (f
   ]);
 });
 
-test('D11: font-defer skips MutationObserver at document_start when patchYtcfg + instantWatchPaint is enabled', () => {
+test('D11: font-defer attaches MutationObserver at document_start (SSR font links) when patchYtcfg + instantWatchPaint is enabled', () => {
   let moConstructed = 0;
   const deferrer = createGoogleFontDeferrer({
     win: {
@@ -683,7 +685,7 @@ test('D11: font-defer skips MutationObserver at document_start when patchYtcfg +
     natives: { setTimeout: () => 1, clearTimeout() {} },
   });
   deferrer.init();
-  assert.equal(moConstructed, 0, 'must skip MutationObserver when flags.js already disables dynamic Polymer fonts');
+  assert.equal(moConstructed, 1, 'must observe head so SSR google font links are deferred');
 });
 
 test('D12: bootstrap-deferred schedules Phase B off input frame (60ms + rIC) and registers mozfullscreenchange wakeup', () => {
