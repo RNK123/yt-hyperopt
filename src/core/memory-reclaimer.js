@@ -86,7 +86,7 @@ export function installMemoryReclaimer(ctx) {
   const verifiedNonExcluded = new WeakSet();
   const purgedHiddenPages = new WeakSet();
   let observedImages = new WeakSet();
-  let lastAttrMask = -1;
+  let lastAttrMask = typeof ctx.__ythoCssAttrMask === 'number' ? ctx.__ythoCssAttrMask : -1;
   let io = null;
   let domObserver = null;
   let observedChatItems = null;
@@ -135,6 +135,7 @@ export function installMemoryReclaimer(ctx) {
     }
     if (mask === lastAttrMask) return;
     lastAttrMask = mask;
+    ctx.__ythoCssAttrMask = mask;
 
     for (let i = 0; i < CSS_ATTR_FLAGS.length; i++) {
       const attr = CSS_ATTR_FLAGS[i][0];

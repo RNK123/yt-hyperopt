@@ -48,6 +48,13 @@ function bootComputeCfgDigest(cfg) {
   return (h >>> 0).toString(36);
 }
 
+const BOOT_CSS_ATTR_FLAGS = [
+  ['data-ytho-enabled', 'enabled'], ['data-ytho-contain', 'cssContainment'],
+  ['data-ytho-instant', 'instantWatchPaint'], ['data-ytho-notrans', 'disableHeavyTransitions'],
+  ['data-ytho-noripples', 'disableRipples'], ['data-ytho-noblur', 'reduceBlurFilters'],
+  ['data-ytho-noambient', 'disableAmbientMode'], ['data-ytho-cleanmenus', 'cleanMenus'],
+];
+
 let boot2KeySets = null;
 function boot2GetKeySets() {
   if (!boot2KeySets) {
@@ -60,6 +67,10 @@ function boot2GetKeySets() {
       timer: new Set(['enabled', 'timerScheduler', 'backgroundIntervalFloorMs']),
       shield: new Set(['enabled', 'proactiveAdShield']),
       flashbang: new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']),
+      cssAttrs: new Set([
+        'enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions',
+        'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus',
+      ]),
       configKeys: Object.freeze(Object.keys(DEFAULT_CONFIG).sort()),
     };
   }
@@ -199,6 +210,34 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     stats.fbBrightnessPct = isEnabled ? brightPct : 100;
   }
 
+  let earlyCssAttrMask = -1;
+  function syncEarlyCssAttributes() {
+    const root = doc?.documentElement;
+    if (!root) {
+      if (doc && !doc.head) {
+        whenDocRootReady(doc, win, syncEarlyCssAttributes);
+      }
+      return;
+    }
+    let mask = 0;
+    if (config.enabled) {
+      for (let i = 0; i < BOOT_CSS_ATTR_FLAGS.length; i++) {
+        if (config[BOOT_CSS_ATTR_FLAGS[i][1]]) mask |= 1 << i;
+      }
+    }
+    if (mask === earlyCssAttrMask) return;
+    earlyCssAttrMask = mask;
+    ctx.__ythoCssAttrMask = mask;
+    for (let i = 0; i < BOOT_CSS_ATTR_FLAGS.length; i++) {
+      const attr = BOOT_CSS_ATTR_FLAGS[i][0];
+      if ((mask & (1 << i)) !== 0) {
+        root.setAttribute?.(attr, '1');
+      } else {
+        root.removeAttribute?.(attr);
+      }
+    }
+  }
+
   if (!isSubFrame) {
     ctx.recordDiagEvent = bufferEarlyDiagEvent;
     ctx.unifiedInitialPrHook = true;
@@ -253,6 +292,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       playerShield: playerShieldHandle,
     });
     syncEarlyFlashbang();
+    syncEarlyCssAttributes();
 
     ctx.onPreconnectOrigin = (origin) => pageLoadHandle.injectPreconnect(origin);
     ctx.onWarmMediaOrigin = (origin) => pageLoadHandle.warmMediaOrigin(origin);
@@ -319,6 +359,9 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     if (hasAnyKey(changedKeys, keySets.timer)) timerHandle.updateConfig();
     if (!isSubFrame && !deferredHandlers?.hasFlashbang?.() && hasAnyKey(changedKeys, keySets.flashbang)) {
       syncEarlyFlashbang();
+    }
+    if (!isSubFrame && hasAnyKey(changedKeys, keySets.cssAttrs)) {
+      syncEarlyCssAttributes();
     }
     deferredHandlers?.onConfigUpdate?.(changedKeys);
 

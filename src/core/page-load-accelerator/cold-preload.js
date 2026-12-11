@@ -178,6 +178,7 @@ export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false, ta
 export function createColdLoadPreloader(ctx) {
   const { win, doc, config } = ctx;
   const preloadedUrls = new Set();
+  ctx.preloadedHeroUrls = preloadedUrls;
   let stopped = false;
   let extraNodeCb = null;
 

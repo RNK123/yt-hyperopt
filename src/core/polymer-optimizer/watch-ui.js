@@ -404,7 +404,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     activeFlexyCtrl = ctrl;
     if (!config.enabled) return;
     const sd = ctrl.stampDom;
-    if (config.trimPayloads && isObj(sd)) {
+    if ((config.trimWatchPayload || config.trimPayloads) && isObj(sd)) {
       for (const prop of WATCH_UI_DEFERRED_AD_SLOTS) {
         const adSlot = watchUiEnsureWritableSlot(ctrl, prop);
         if (adSlot) { adSlot.initialRenderPriority = 0; adSlot.renderPriority = 0; }
@@ -621,7 +621,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         const slot = watchUiEnsureWritableSlot(this, prop);
         if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
         if (isFn(ctx?.runWithWatchPageDataUpdate)) return ctx.runWithWatchPageDataUpdate(() => origApply.apply(this, arguments));
-      } else if (config.enabled && (config.instantWatchPaint || config.trimPayloads) && prop === WATCH_META_ADS_SLOT) {
+      } else if (config.enabled && (config.instantWatchPaint || config.trimWatchPayload || config.trimPayloads) && prop === WATCH_META_ADS_SLOT) {
         const slot = watchUiEnsureWritableSlot(this, prop);
         if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
       }
@@ -637,7 +637,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
         if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
       }
     }
-    if (config.instantWatchPaint || config.trimPayloads) {
+    if (config.instantWatchPaint || config.trimWatchPayload || config.trimPayloads) {
       const adsSlot = watchUiEnsureWritableSlot(ctrl, WATCH_META_ADS_SLOT);
       if (adsSlot) { delete adsSlot.initialRenderPriority; adsSlot.renderPriority = 0; }
     }
@@ -733,6 +733,12 @@ export function installDeferredWatchUi(ctx) {
 
   const pendingMap = new Map();
   for (const tag of Object.keys(pendingTags)) pendingMap.set(tag, pendingTags[tag]);
+  if (doc?.readyState === 'loading' && ctx?.__ythoColdThumbSyncPatches instanceof Map) {
+    for (const [tag, patch] of ctx.__ythoColdThumbSyncPatches) {
+      if (!pendingMap.has(tag)) pendingMap.set(tag, patch);
+    }
+    ctx.__ythoColdThumbSyncPatches.clear();
+  }
   const extraMap = new Map(extraTagPatches);
   if (isFn(ce.get)) {
     const mountedSyncBatch = new Map();

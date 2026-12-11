@@ -194,7 +194,7 @@ export function installPageLoadAccelerator(ctx) {
 
   let mediaWarmedOnFetch = false;
 
-  // Cold-home guide gate: release on 6 visible cards, guide-button interaction, or 900ms post-DCL.
+  // Cold-home guide/account gate: release on hero-ready signal, 6 visible cards, topbar/guide click, or 900ms post-DCL.
   let guideGate = null;
   if (isColdHomeBoot && isFn(natives.setTimeout)) {
     let release = null;
@@ -204,8 +204,10 @@ export function installPageLoadAccelerator(ctx) {
       if (done) return;
       done = true;
       guideGate = null;
+      if (ctx.releaseColdHomeGate === open) ctx.releaseColdHomeGate = null;
       release();
     };
+    ctx.releaseColdHomeGate = open;
     const cardsReady = () => {
       try {
         const items = doc.querySelectorAll('ytd-rich-item-renderer');
@@ -226,7 +228,7 @@ export function installPageLoadAccelerator(ctx) {
     if (isFn(doc.addEventListener)) {
       doc.addEventListener('DOMContentLoaded', onDcl, { once: true, passive: true });
       for (const ev of ['pointerdown', 'click']) doc.addEventListener(ev, (e) => {
-        if (e?.target?.closest?.('#guide-button')) open();
+        if (e?.target?.closest?.('#guide-button, #avatar-btn, #buttons')) open();
       }, { capture: true, passive: true });
     } else open();
     natives.setTimeout(open, 4000);
@@ -250,7 +252,7 @@ export function installPageLoadAccelerator(ctx) {
     const method = rawMethod === 'POST' || rawMethod === 'GET' ? rawMethod : rawMethod.toUpperCase();
     if (method !== 'GET' && method !== 'POST') return null;
 
-    const gated = menuKey === 'guide' && guideGate;
+    const gated = (menuKey === 'guide' || menuKey === 'account_menu') && guideGate;
     const issue = () => callFetch(nativeFetch, thisArg, input, init, args);
     return (gated ? gated.then(issue) : issue()).then((res) => {
       if (!res || res.status !== 200) return res;
@@ -301,7 +303,8 @@ export function installPageLoadAccelerator(ctx) {
     runWhenDomReady(ctx, () => {
       stopSharedHeadObserver();
       warmups.warmMedia();
-      warmups.scanPolymerScript();
+      if (isColdHomeBoot) warmups.scheduleDeferredPolymerScan();
+      else warmups.scanPolymerScript();
       getMenuHeights().restore();
     });
     onSharedEvent(win, 'yt-navigate-start', () => deferredWarmupsInst?.clearSpaPreloads(), { passive: true });

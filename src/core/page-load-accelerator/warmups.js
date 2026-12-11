@@ -45,6 +45,8 @@ export function createPageLoadWarmups(
   let postLoadIdleId = null;
   let postLoadTimerId = null;
   let postLoadListenerBound = false;
+  let polymerScanned = false;
+  let polymerScanTimerId = null;
 
   function getLocalStorage() {
     if (cachedLs === undefined) cachedLs = getSafeStorage(win, 'localStorage');
@@ -134,6 +136,7 @@ export function createPageLoadWarmups(
   function runPostLoadPlayerAssetWarmup() {
     postLoadIdleId = null;
     postLoadTimerId = null;
+    if (!polymerScanned) scanPolymerScript();
     if (!canPreloadStatic()) return;
     const js = discoveredJsUrl || readStaticAssetsCache().playerJs;
     const css = discoveredCssUrl || readStaticAssetsCache().playerCss;
@@ -232,6 +235,8 @@ export function createPageLoadWarmups(
   }
 
   function scanPolymerScript() {
+    polymerScanned = true;
+    polymerScanTimerId = clearTimer(natives, polymerScanTimerId);
     const patch = {};
     const toRelDesktop = (raw) => {
       if (!raw) return null;
@@ -279,6 +284,18 @@ export function createPageLoadWarmups(
       persistStaticAssets(patch);
     }
     return patch.polymerJs || null;
+  }
+
+  function scheduleDeferredPolymerScan() {
+    if (polymerScanned || polymerScanTimerId != null) return;
+    if (isFn(natives.setTimeout)) {
+      polymerScanTimerId = natives.setTimeout(() => {
+        polymerScanTimerId = null;
+        if (!polymerScanned) scanPolymerScript();
+      }, 600);
+    } else {
+      scanPolymerScript();
+    }
   }
 
   function getDiscoveredAssets() {
@@ -532,6 +549,7 @@ export function createPageLoadWarmups(
       postLoadIdleId = null;
     }
     postLoadTimerId = clearTimer(natives, postLoadTimerId);
+    polymerScanTimerId = clearTimer(natives, polymerScanTimerId);
   }
 
   return {
@@ -539,6 +557,7 @@ export function createPageLoadWarmups(
     getDiscoveredAssets,
     preloadCachedStaticAssets,
     scanPolymerScript,
+    scheduleDeferredPolymerScan,
     cancelPostLoadWarmup,
     warmMedia: warmInitialMediaOrigin,
     warmMediaFromResp: warmMediaOriginFromResp,

@@ -198,7 +198,11 @@ export function installPolymerOptimizer(ctx) {
       }
     }
     const sources = poExtractThumbSources(hostEl);
-    const url = poPickBestHeroThumbUrl(sources, poCollectPreloadedImages(doc));
+    const preloaded =
+      ctx.preloadedHeroUrls && ctx.preloadedHeroUrls.size > 0
+        ? ctx.preloadedHeroUrls
+        : poCollectPreloadedImages(doc);
+    const url = poPickBestHeroThumbUrl(sources, preloaded);
     if (url) {
       dom2PoSetImgAttr(img, 'src', 'src', url);
       hostEl.__ythoHeroSrcHydrated = true;
@@ -373,9 +377,15 @@ export function installPolymerOptimizer(ctx) {
 
   if (hasWhenDefined) {
     // Patch via ce.get / ce.whenDefined directly — never wrap ce.define when whenDefined exists.
+    const patchThumbCtor = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
     extraTagPatches.set('tp-yt-paper-ripple', (ctor) => patchPolymerTarget(ctor, applyRippleMethods));
-    extraTagPatches.set('yt-image', (ctor) => patchPolymerTarget(ctor, applyImageMethods));
-    extraTagPatches.set('yt-thumbnail-view-model', (ctor) => patchPolymerTarget(ctor, applyImageMethods));
+    extraTagPatches.set('yt-image', patchThumbCtor);
+    extraTagPatches.set('yt-thumbnail-view-model', patchThumbCtor);
+    if (!cachedIsMediaRoute && doc?.readyState === 'loading') {
+      const syncMap = ctx.__ythoColdThumbSyncPatches || (ctx.__ythoColdThumbSyncPatches = new Map());
+      syncMap.set('yt-image', patchThumbCtor);
+      syncMap.set('yt-thumbnail-view-model', patchThumbCtor);
+    }
   } else {
     pendingTags.set('tp-yt-paper-ripple', (ctor) => patchPolymerTarget(ctor, applyRippleMethods));
     pendingTags.set('yt-image', (ctor) => patchPolymerTarget(ctor, applyImageMethods));

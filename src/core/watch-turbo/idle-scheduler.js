@@ -28,6 +28,7 @@ export function createIdleSchedulerBoost(ctx) {
   let microFlushScheduled = false;
   let microFlushPromotedCount = 0;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
+  const COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH = 256;
 
   const enqueueMicrotask =
     typeof win.queueMicrotask === 'function'
@@ -209,12 +210,18 @@ export function createIdleSchedulerBoost(ctx) {
           return origAddJob.call(this, fn, nextPrio, 0);
         }
         // Bypass priority-1/2/3 freeze for ytd-page-manager, watch metadata/flexy, and bounded cold-home hero stamping via cancelable microtask
-        const promoteMicro = watchPageDataUpdateDepth > 0 || isColdFeedBoostActive();
+        const coldFeedActive = isColdFeedBoostActive();
+        const promoteMicro = watchPageDataUpdateDepth > 0 || coldFeedActive;
+        const maxMicroJobs = coldFeedActive ? COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH : MAX_PROMOTED_MICRO_JOBS_PER_FLUSH;
+        const delayEligible =
+          delayMs === undefined ||
+          delayMs === 0 ||
+          (coldFeedActive && typeof delayMs === 'number' && delayMs > 0 && delayMs <= 16);
         if (
           promoteMicro &&
           (priority === 1 || priority === 2 || priority === 3) &&
-          (delayMs === undefined || delayMs === 0) &&
-          microFlushPromotedCount < MAX_PROMOTED_MICRO_JOBS_PER_FLUSH &&
+          delayEligible &&
+          microFlushPromotedCount < maxMicroJobs &&
           config.enabled &&
           (config.instantWatchPaint || config.warpHydrationBoost) &&
           isFn(fn)
