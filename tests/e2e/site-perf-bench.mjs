@@ -287,15 +287,23 @@ async function measureColdHome(cdp) {
 
   const deadline = Date.now() + 18000;
   let firstCardMs = null;
+  let feedHydratedMs = null;
   while (Date.now() < deadline) {
     const res = await cdp.send('Runtime.evaluate', {
       expression: `(() => {
         const nav = performance.getEntriesByType('navigation')[0];
-        const card = document.querySelector('ytd-rich-item-renderer a#thumbnail img');
+        const cards = Array.from(document.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer'));
+        let visCards = 0;
+        for (const c of cards) {
+          const r = c.getBoundingClientRect();
+          if (r.width > 50 && r.height > 50) visCards++;
+        }
+        const card = document.querySelector('ytd-rich-item-renderer a#thumbnail img, ytd-rich-item-renderer yt-thumbnail-view-model img, ytd-rich-item-renderer img.ytCoreImageHost');
         const cardReady = !!(card && card.complete && card.naturalWidth > 0);
         return {
           dcl: nav ? nav.domContentLoadedEventEnd : 0,
           load: nav ? nav.loadEventEnd : 0,
+          visCards,
           cardReady,
           now: performance.now(),
         };
@@ -303,8 +311,9 @@ async function measureColdHome(cdp) {
       returnByValue: true,
     }, sessionId);
     const v = res.result?.value || {};
-    if (v.cardReady && firstCardMs === null) firstCardMs = Math.round(v.now);
-    if (v.dcl > 0 && firstCardMs !== null && v.now > Math.max(2500, firstCardMs + 600)) break;
+    if ((v.cardReady || v.visCards >= 1) && firstCardMs === null) firstCardMs = Math.round(v.now);
+    if (v.visCards >= 6 && feedHydratedMs === null) feedHydratedMs = Math.round(v.now);
+    if (v.dcl > 0 && firstCardMs !== null && (feedHydratedMs !== null || v.now > 6500) && v.now > Math.max(2500, firstCardMs + 600)) break;
     await sleep(120);
   }
 
@@ -315,21 +324,33 @@ async function measureColdHome(cdp) {
       const nav = performance.getEntriesByType('navigation')[0];
       const b = window.__ythoBench || {};
       return {
+        responseEndMs: nav ? Math.round(nav.responseEnd) : null,
         dcl: nav ? Math.round(nav.domContentLoadedEventEnd) : null,
         fcp: b.fcp !== null ? Math.round(b.fcp) : null,
         lcp: b.lcp !== null ? Math.round(b.lcp) : null,
         longTasksMs: Math.round(b.longTasksMs || 0),
         longTaskCount: b.longTaskCount || 0,
+        cardCount: document.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer').length,
       };
     })()`,
     returnByValue: true,
   }, sessionId);
+  const fin = res.result?.value || {};
+  const postResponseToFirstCardMs = (firstCardMs !== null && fin.responseEndMs !== null) ? Math.max(0, firstCardMs - fin.responseEndMs) : null;
+  const postResponseToHydratedMs = (feedHydratedMs !== null && fin.responseEndMs !== null) ? Math.max(0, feedHydratedMs - fin.responseEndMs) : null;
+  const postDclToFirstCardMs = (firstCardMs !== null && fin.dcl !== null) ? Math.max(0, firstCardMs - fin.dcl) : null;
+  const postDclToHydratedMs = (feedHydratedMs !== null && fin.dcl !== null) ? Math.max(0, feedHydratedMs - fin.dcl) : null;
   const mem = await getHeapAndDom(cdp, sessionId);
   return {
     tab,
     metrics: {
-      ...res.result?.value,
+      ...fin,
       firstCardMs,
+      feedHydratedMs,
+      postResponseToFirstCardMs,
+      postResponseToHydratedMs,
+      postDclToFirstCardMs,
+      postDclToHydratedMs,
       coreCpuMs,
       ...mem,
     },
@@ -585,23 +606,26 @@ async function warmupBaseProfile(bin, baseProfileDir) {
       secure: true,
       expires,
     }, sessionId);
+    const dismissConsentExpr = `(() => {
+      const btns = Array.from(document.querySelectorAll('ytd-consent-bump-v2-lightbox button, form[action*="consent.youtube.com"] button'));
+      const visible = btns.filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      const target =
+        visible.find((b) => /reject all|refuse|decline|tout refuser/i.test(b.textContent || b.getAttribute('aria-label') || '')) ||
+        visible.find((b) => /accept all|agree|tout accepter/i.test(b.textContent || b.getAttribute('aria-label') || '')) ||
+        visible[0];
+      if (target) target.click();
+    })()`;
     await cdp.send('Page.navigate', { url: HOME_URL }, sessionId);
     await sleep(3500);
-    await cdp.send('Runtime.evaluate', {
-      expression: `(() => {
-        const btns = Array.from(document.querySelectorAll('ytd-consent-bump-v2-lightbox button, form[action*="consent.youtube.com"] button'));
-        const visible = btns.filter((b) => {
-          const r = b.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        });
-        const target =
-          visible.find((b) => /reject all|refuse|decline|tout refuser/i.test(b.textContent || b.getAttribute('aria-label') || '')) ||
-          visible.find((b) => /accept all|agree|tout accepter/i.test(b.textContent || b.getAttribute('aria-label') || '')) ||
-          visible[0];
-        if (target) target.click();
-      })()`,
-    }, sessionId);
+    await cdp.send('Runtime.evaluate', { expression: dismissConsentExpr }, sessionId);
     await sleep(1500);
+    await cdp.send('Page.navigate', { url: WATCH_URL }, sessionId);
+    await sleep(2500);
+    await cdp.send('Runtime.evaluate', { expression: dismissConsentExpr }, sessionId);
+    await sleep(1000);
   } finally {
     await closeBrowser(proc, cdp);
   }
