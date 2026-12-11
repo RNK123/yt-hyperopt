@@ -283,7 +283,7 @@ test('4a. bootstrap-deferred: arms card-aware watch-turbo at 100ms post-DCL with
   let wtInstalled = false;
   const ctx = {
     win: {
-      location: { pathname: '/', href: 'https://www.youtube.com/' },
+      location: { pathname: '/results', href: 'https://www.youtube.com/' },
       addEventListener(t, fn) {
         if (!winListeners.has(t)) winListeners.set(t, []);
         winListeners.get(t).push(fn);
