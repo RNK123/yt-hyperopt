@@ -7,6 +7,8 @@ const COLD_FEED_SCROLL_DEFER_MS = 120;
 const COLD_FEED_HERO_POLL_MS = 50;
 const COLD_FEED_HERO_CAP_MS = 280;
 const COLD_CHROME_POST_DCL_CAP_MS = 400;
+const COLD_FEED_ORPHAN_GUARD_MS = 2500;
+const COLD_FEED_HIDDEN_DRAIN_MS = 1000;
 const COLD_FEED_PATHS = new Set(['/', '/feed/subscriptions']);
 const COLD_HERO_PROMOTE_SLOTS = new Set(['contents', 'tabs', 'primary', 'content', 'data.contents', 'data.tabs']);
 const COLD_HERO_PROMOTE_CIDS = new Set(['contents', 'tabs', 'primary', 'content']);
@@ -137,6 +139,8 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   let heroImgCleanup = null;
   const preSlicedRichGrids = new WeakMap();
   let pendingColdHomeTail = null;
+  let lastRichGrid = null;
+  let activePump = null;
   const promotedHeroSlots = [];
   const primedDeferredChrome = [];
   const deferredChromeMap = new Map();
@@ -318,13 +322,46 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   if (isFn(win?.addEventListener)) {
     onSharedEvent(win, 'yt-navigate-start', () => {
       coldFeedNavigated = true;
+      restoreOrphanTail(pendingColdHomeTail);
       pendingColdHomeTail = null;
+      if (activePump && activePump.queue.length > 0) {
+        // Keep cached/back-nav data lossless: write unpumped tail straight into the data array.
+        const arr = activePump.self?.data?.contents;
+        if (Array.isArray(arr)) arr.push(...activePump.queue);
+        activePump.queue.length = 0;
+      }
+      activePump = null;
       cancelColdFeedSlice();
       disarmColdHeroBoost();
-      flushDeferredChrome(false);
+      flushDeferredChrome(true);
     }, { passive: true });
     onSharedEvent(win, 'scroll', onColdFeedScroll, { passive: true });
     onSharedEvent(win, 'wheel', onColdFeedScroll, { passive: true });
+  }
+
+  function restoreOrphanTail(entry) {
+    if (!entry || entry.consumed || entry.deferred.length === 0) return;
+    entry.consumed = true;
+    if (Array.isArray(entry.contents)) entry.contents.push(...entry.deferred);
+    entry.deferred.length = 0;
+  }
+
+  // Safety net: if the grid never consumed the pre-sliced tail, re-pump it or restore the array.
+  function armOrphanTailGuard(entry) {
+    const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+    if (!isFn(st)) return;
+    st(() => {
+      if (entry.consumed || coldFeedNavigated || entry.deferred.length === 0) return;
+      const g = lastRichGrid;
+      if (g && isObj(g.data) && g.data.contents === entry.contents && (isFn(g.push) || isFn(g.handleAppendContinuationItemsAction))) {
+        entry.consumed = true;
+        if (pendingColdHomeTail === entry) pendingColdHomeTail = null;
+        scheduleColdFeedPump(g, g.hostElement || g, entry.deferred, g.data?.targetId || entry.targetId || null, coldFeedSliceGen);
+        return;
+      }
+      restoreOrphanTail(entry);
+      if (pendingColdHomeTail === entry) pendingColdHomeTail = null;
+    }, COLD_FEED_ORPHAN_GUARD_MS);
   }
 
   if (isObj(ctx)) {
@@ -349,11 +386,13 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       if (movedConts.length > 0) plan.deferred.push(...movedConts);
       const entry = {
         deferred: plan.deferred,
+        contents: plan.contents,
         targetId: plan.richGrid?.targetId || null,
         consumed: false,
       };
       preSlicedRichGrids.set(plan.richGrid, entry);
       pendingColdHomeTail = entry;
+      armOrphanTailGuard(entry);
       return plan;
     };
   }
@@ -369,18 +408,9 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       scheduleDeferredChromeRestore();
     };
 
-    const pumpNext = () => {
-      coldFeedSliceRaf = null;
-      if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
-      if (host && host.isConnected === false) return;
-      const scrollRem = coldFeedScrollActiveUntil - Date.now();
-      if (scrollRem > 0 && isFn(st)) {
-        coldFeedSliceTimer = st(() => {
-          coldFeedSliceTimer = null;
-          if (myGen === coldFeedSliceGen && queue.length > 0) coldFeedSliceRaf = raf(pumpNext);
-        }, Math.min(COLD_FEED_SCROLL_DEFER_MS, scrollRem));
-        return;
-      }
+    activePump = { self, queue };
+
+    const appendChunk = () => {
       const chunk = queue.splice(0, COLD_FEED_SLICE_SIZE);
       if (queue.length === 1 && queue[0]?.continuationItemRenderer !== undefined) {
         chunk.push(queue.shift());
@@ -413,10 +443,35 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
           } catch {}
         }
       }
+    };
+
+    const pumpNext = () => {
+      coldFeedSliceRaf = null;
+      if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
+      if (host && host.isConnected === false) return;
+      const scrollRem = coldFeedScrollActiveUntil - Date.now();
+      if (scrollRem > 0 && isFn(st)) {
+        coldFeedSliceTimer = st(() => {
+          coldFeedSliceTimer = null;
+          if (myGen === coldFeedSliceGen && queue.length > 0) coldFeedSliceRaf = raf(pumpNext);
+        }, Math.min(COLD_FEED_SCROLL_DEFER_MS, scrollRem));
+        return;
+      }
+      appendChunk();
       if (queue.length > 0 && myGen === coldFeedSliceGen) {
         coldFeedSliceRaf = raf(pumpNext);
       }
     };
+
+    // Background tabs throttle rAF: drain via timer so cards 7+ and the continuation are never lost.
+    if (doc?.hidden === true && isFn(st)) {
+      st(() => {
+        if (doc.hidden !== true) return;
+        while (myGen === coldFeedSliceGen && config.enabled && queue.length > 0 && (!host || host.isConnected !== false)) {
+          appendChunk();
+        }
+      }, COLD_FEED_HIDDEN_DRAIN_MS);
+    }
 
     const hasHeroQuery = Boolean(isFn(host?.querySelector) && isFn(host?.querySelectorAll) && isFn(st));
     if (!hasHeroQuery) {
@@ -604,6 +659,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     });
 
     wrapMethod(target, 'dataChanged', (orig) => function hyperColdRichGridDataChanged() {
+      lastRichGrid = this;
       const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
       const canSlice =
         !this.__ythoColdSliced &&

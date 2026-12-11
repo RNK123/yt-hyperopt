@@ -1130,3 +1130,29 @@ test('cold-home Phase 2: polymer-optimizer eager first-6 thumbnail loading=eager
     }
   }
 });
+
+test('cold-home Phase 2: nav-start before dataChanged restores pre-sliced tail into ytInitialData losslessly', () => {
+  const defined = new Map();
+  const win = {
+    ...makeEventTarget(),
+    location: { pathname: '/' },
+    customElements: { get: (t) => defined.get(t), define(n, c) { defined.set(n, c); } },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  };
+  const ctx = {
+    win,
+    doc: { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] },
+    config: { enabled: true, instantWatchPaint: true },
+    natives: { requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame() {}, setTimeout: () => 1, clearTimeout() {} },
+  };
+  installDeferredWatchUi(ctx);
+  const rawContents = Array.from({ length: 31 }, (_, i) => ({ richItemRenderer: { id: i } }));
+  rawContents.push({ continuationItemRenderer: { token: 't' } });
+  const data = { contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { selected: true, content: { richGridRenderer: { contents: rawContents } } } }] } } };
+  ctx.onColdHomeInitialData(data);
+  assert.equal(rawContents.length, 6);
+  win.dispatch('yt-navigate-start');
+  assert.equal(rawContents.filter((i) => i.richItemRenderer).length, 31);
+  assert.equal(rawContents.filter((i) => i.continuationItemRenderer).length, 1);
+});

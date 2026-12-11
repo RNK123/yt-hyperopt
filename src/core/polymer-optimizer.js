@@ -12,26 +12,32 @@ function dom2PoSetImgAttr(img, prop, attr, val) {
   if (!isFn(img.getAttribute) || img.getAttribute(attr) !== val) img.setAttribute?.(attr, val);
 }
 
-function poPickBestHeroThumbUrl(list) {
+function poPickBestHeroThumbUrl(list, preloaded = null) {
   if (!Array.isArray(list) || list.length === 0) return '';
-  let best = '';
-  let bestDist = Infinity;
-  let fallback = '';
+  let atLeast = '';
+  let atLeastW = Infinity;
+  let largest = '';
+  let largestW = -1;
   for (let i = 0; i < list.length; i++) {
     const entry = list[i];
     const url = entry?.url;
     if (!isStr(url) || !url.startsWith('https://i.ytimg.com/')) continue;
-    if (!fallback) fallback = url;
+    // Reuse the cold-preload URL so the preload is consumed instead of downloading a second size.
+    if (preloaded && preloaded.has(url)) return url;
     const w = Number(entry.width) || 0;
-    if (w >= 360 && w <= 720) {
-      const dist = Math.abs(w - 480);
-      if (dist < bestDist) {
-        bestDist = dist;
-        best = url;
-      }
-    }
+    if (w >= 360 && w < atLeastW) { atLeastW = w; atLeast = url; }
+    if (w > largestW) { largestW = w; largest = url; }
   }
-  return best || fallback;
+  return atLeast || largest;
+}
+
+function poCollectPreloadedImages(doc) {
+  const out = new Set();
+  try {
+    const links = isFn(doc?.querySelectorAll) ? doc.querySelectorAll('link[rel="preload"][as="image"]') : null;
+    if (links) for (let i = 0; i < links.length; i++) if (links[i]?.href) out.add(links[i].href);
+  } catch {}
+  return out;
 }
 
 function poExtractThumbSources(hostEl) {
@@ -192,7 +198,7 @@ export function installPolymerOptimizer(ctx) {
       }
     }
     const sources = poExtractThumbSources(hostEl);
-    const url = poPickBestHeroThumbUrl(sources);
+    const url = poPickBestHeroThumbUrl(sources, poCollectPreloadedImages(doc));
     if (url) {
       dom2PoSetImgAttr(img, 'src', 'src', url);
       hostEl.__ythoHeroSrcHydrated = true;

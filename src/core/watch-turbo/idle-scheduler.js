@@ -198,7 +198,7 @@ export function createIdleSchedulerBoost(ctx) {
     if (isFn(inst.addJob)) {
       const origAddJob = inst.addJob;
       inst.addJob = function hyperAddJob(fn, priority, delayMs) {
-        if (boostUntil === 0 && !(ctx.fsExitUntil > 0) && watchPageDataUpdateDepth === 0 && !coldFeedBoostActive) {
+        if (boostUntil === 0 && !(ctx.fsExitUntil > 0) && watchPageDataUpdateDepth === 0 && !(coldFeedBoostActive && Date.now() < coldFeedBoostUntil)) {
           return arguments.length <= 3
             ? origAddJob.call(this, fn, priority, delayMs)
             : origAddJob.apply(this, arguments);
