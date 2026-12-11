@@ -1156,3 +1156,36 @@ test('cold-home Phase 2: nav-start before dataChanged restores pre-sliced tail i
   assert.equal(rawContents.filter((i) => i.richItemRenderer).length, 31);
   assert.equal(rawContents.filter((i) => i.continuationItemRenderer).length, 1);
 });
+
+test('cold-home Phase 2: canSlice=false grid (no push/append) gets tail restored by orphan guard', () => {
+  const defined = new Map();
+  const timers = [];
+  const win = {
+    ...makeEventTarget(),
+    location: { pathname: '/' },
+    customElements: { get: (t) => defined.get(t), define(n, c) { defined.set(n, c); } },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+  };
+  const ctx = {
+    win,
+    doc: { readyState: 'loading', addEventListener() {}, querySelectorAll: () => [] },
+    config: { enabled: true, instantWatchPaint: true },
+    natives: { requestAnimationFrame: win.requestAnimationFrame, cancelAnimationFrame() {}, setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {} },
+  };
+  installDeferredWatchUi(ctx);
+  class NoPushGrid { dataChanged() {} }
+  win.customElements.define('ytd-rich-grid-renderer', NoPushGrid);
+  const rawContents = Array.from({ length: 31 }, (_, i) => ({ richItemRenderer: { id: i } }));
+  rawContents.push({ continuationItemRenderer: { token: 't' } });
+  const data = { contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { selected: true, content: { richGridRenderer: { contents: rawContents } } } }] } } };
+  ctx.onColdHomeInitialData(data);
+  assert.equal(rawContents.length, 6);
+  const grid = new NoPushGrid();
+  grid.data = { contents: rawContents };
+  grid.dataChanged();
+  assert.equal(rawContents.length, 6, 'no pump possible without push/append');
+  timers.forEach((t) => t.fn());
+  assert.equal(rawContents.filter((i) => i.richItemRenderer).length, 31, 'orphan guard restores all cards');
+  assert.equal(rawContents.filter((i) => i.continuationItemRenderer).length, 1);
+});
