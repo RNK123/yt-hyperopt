@@ -1,0 +1,65 @@
+name: Release Extensions
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Lint, build, and test
+        run: |
+          node scripts/lint.mjs
+          node scripts/build.mjs
+          node --test tests/*.test.mjs
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")"
+            TAG="v${VERSION}"
+          fi
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Publish Firefox XPI and Chromium ZIP to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              dist/yt-hyperopt-firefox.xpi \
+              dist/yt-hyperopt-chromium.zip \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              dist/yt-hyperopt-firefox.xpi \
+              dist/yt-hyperopt-chromium.zip \
+              --target "${GITHUB_SHA}" \
+              --title "yt-hyperopt ${TAG}" \
+              --generate-notes
+          fi
