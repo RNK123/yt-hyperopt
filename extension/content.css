@@ -294,29 +294,6 @@ html[data-ytho-noblur="1"] .contribYtLightShapeStaticWashLight {
 html[data-ytho-noblur="1"] .contribYtLightShapeDynamicWashLight {
   filter: none !important;
 }
-
-/* 8. Optimistic Watch UI Pending State (predictiveWatchUi) */
-html[data-ytho-opt-pending="1"] ytd-watch-metadata #title h1 > yt-formatted-string,
-html[data-ytho-opt-pending="1"][data-ytho-opt-ch="1"] ytd-watch-metadata ytd-video-owner-renderer #channel-name #text-container > #text {
-  display: none !important;
-}
-#ytho-opt-title,
-#ytho-opt-channel {
-  display: none;
-  font: inherit;
-  color: inherit;
-  line-height: inherit;
-  letter-spacing: inherit;
-}
-html[data-ytho-opt-pending="1"] #ytho-opt-title,
-html[data-ytho-opt-pending="1"][data-ytho-opt-ch="1"] #ytho-opt-channel {
-  display: inline !important;
-}
-html[data-ytho-opt-pending="1"] #secondary #items,
-html[data-ytho-opt-pending="1"] ytd-watch-metadata #description-inline-expander {
-  opacity: 0.45 !important;
-  transition: none !important;
-}
 html[data-ytho-noblur="1"] .player-container-background-image {
   display: none !important;
 }
@@ -340,7 +317,30 @@ html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-pa
   height: var(--ytho-system-menu-h, 273px) !important;
 }
 
-/* 8. Keep Shorts Fullscreen Button Visible Above 100% Browser Zoom (overrides YouTube's max-height: 723px / max-width: 552px hide rule) */
+/* 8. Optimistic Watch UI Pending State (predictiveWatchUi) */
+html[data-ytho-opt-pending="1"] ytd-watch-metadata #title h1 > yt-formatted-string,
+html[data-ytho-opt-pending="1"][data-ytho-opt-ch="1"] ytd-watch-metadata ytd-video-owner-renderer #channel-name #text-container > #text {
+  display: none !important;
+}
+#ytho-opt-title,
+#ytho-opt-channel {
+  display: none;
+  font: inherit;
+  color: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+}
+html[data-ytho-opt-pending="1"] #ytho-opt-title,
+html[data-ytho-opt-pending="1"][data-ytho-opt-ch="1"] #ytho-opt-channel {
+  display: inline !important;
+}
+html[data-ytho-opt-pending="1"] #secondary #items,
+html[data-ytho-opt-pending="1"] ytd-watch-metadata #description-inline-expander {
+  opacity: 0.45 !important;
+  transition: none !important;
+}
+
+/* 9. Keep Shorts Fullscreen Button Visible Above 100% Browser Zoom (overrides YouTube's max-height: 723px / max-width: 552px hide rule) */
 html[data-ytho-enabled="1"] .ytdShortsPlayerControlsHost:not(.ytdShortsPlayerControlsIsAdsOverlay) .ytdShortsPlayerControlsFullscreenButtonShape:not([hidden]),
 html[data-ytho-enabled="1"] :is(ytd-shorts-player-controls, desktop-shorts-player-controls):not(.ytdShortsPlayerControlsIsAdsOverlay) #fullscreen-button-shape:not([hidden]) {
   display: block !important;

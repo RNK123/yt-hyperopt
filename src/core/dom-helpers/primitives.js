@@ -70,15 +70,6 @@ export function setBounded(map, key, val, max) {
   map.set(key, val);
 }
 
-export function filterLazy(arr, keepPred) {
-  let out = null;
-  for (let i = 0; i < arr.length; i++) {
-    if (keepPred(arr[i], i)) { if (out) out.push(arr[i]); }
-    else if (!out) out = arr.slice(0, i);
-  }
-  return out || arr;
-}
-
 export function getSafeStorage(win, prop) {
   try { return win?.[prop] || null; } catch { return null; }
 }

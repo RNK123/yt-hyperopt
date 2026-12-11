@@ -151,9 +151,9 @@
     const entries = Object.entries(byVersion);
     if (entries.length <= MAX_VERSIONS) return;
     entries.sort((a, b) => (a[1]?.lastSeen || 0) - (b[1]?.lastSeen || 0));
-    while (entries.length > MAX_VERSIONS) {
-      const [oldest] = entries.shift();
-      delete byVersion[oldest];
+    const excess = entries.length - MAX_VERSIONS;
+    for (let i = 0; i < excess; i += 1) {
+      delete byVersion[entries[i][0]];
     }
   }
 
@@ -249,9 +249,9 @@
 
   function pruneDailyMap(daily) {
     const keys = Object.keys(daily).sort();
-    while (keys.length > MAX_DAILY_DAYS) {
-      const oldest = keys.shift();
-      delete daily[oldest];
+    const excess = keys.length - MAX_DAILY_DAYS;
+    for (let i = 0; i < excess; i += 1) {
+      delete daily[keys[i]];
     }
   }
 
@@ -426,12 +426,12 @@
       if (isPosNum(r.jsHeapMB)) {
         const heap = Math.round(r.jsHeapMB);
         state.resources.lastJsHeapMB = heap;
-        if (state.resources.peakJsHeapMB === null || r.jsHeapMB > state.resources.peakJsHeapMB) state.resources.peakJsHeapMB = heap;
+        if (state.resources.peakJsHeapMB === null || heap > state.resources.peakJsHeapMB) state.resources.peakJsHeapMB = heap;
       }
       if (isPosNum(r.domNodes)) {
         const dom = Math.round(r.domNodes);
         state.resources.lastDomNodes = dom;
-        if (r.domNodes > state.resources.peakDomNodes) state.resources.peakDomNodes = dom;
+        if (dom > state.resources.peakDomNodes) state.resources.peakDomNodes = dom;
       }
       if (isPosNum(r.longTasks)) {
         const lt = Math.round(r.longTasks);

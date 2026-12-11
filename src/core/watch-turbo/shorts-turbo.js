@@ -1,4 +1,4 @@
-import { NATIVE_JSON_PARSE, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { wt2ReadJsonBool, wt2ReadJsonStr, wtMakeFastCachedResponse, wtScheduleIdlePreparse } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
@@ -119,7 +119,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       const fetchOpts = {
         method: 'POST',
         headers,
-        body: JSON.stringify(bodyObj),
+        body: NATIVE_JSON_STRINGIFY(bodyObj),
         credentials: 'include',
         priority: lowPriority ? 'low' : 'high',
       };
@@ -645,7 +645,8 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     }
     const entries = Array.isArray(data?.entries) ? data.entries : null;
     if (!entries || entries.length === 0) return;
-    const seen = new Set(seqQueue.map((x) => x.videoId));
+    const seen = new Set();
+    for (let i = 0; i < seqQueue.length; i++) seen.add(seqQueue[i].videoId);
     for (let i = 0; i < entries.length; i++) {
       const ep = entries[i]?.command?.reelWatchEndpoint || entries[i]?.reelWatchEndpoint;
       if (!ep || !isStr(ep.videoId) || !ep.videoId) continue;

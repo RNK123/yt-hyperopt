@@ -1,4 +1,4 @@
-import { isFn, isObj, isStr } from './dom-helpers/primitives.js';
+import { isObj, isStr } from './dom-helpers/primitives.js';
 
 export * from './dom-helpers/primitives.js';
 export * from './dom-helpers/events.js';
@@ -9,6 +9,15 @@ export const isChannelPath = (p) => p.startsWith('/@') || p.startsWith('/channel
 
 export function isGooglevideoHost(hostname) {
   return hostname === 'googlevideo.com' || hostname.endsWith('.googlevideo.com');
+}
+
+export function isStaticCdnOrigin(url) {
+  return (
+    url.startsWith('https://i.ytimg.com/') ||
+    url.startsWith('https://yt3.ggpht.com/') ||
+    url.startsWith('https://fonts.gstatic.com/') ||
+    url.startsWith('https://www.gstatic.com/')
+  );
 }
 
 export function getRequestUrl(input) {
@@ -80,25 +89,8 @@ export function hasApiEndpoint(urlStr, endpoint) {
 
 export function extractQueryParamFast(searchStr, name) {
   if (!searchStr || searchStr.length < name.length + 2) return undefined;
-  let pos = searchStr.charCodeAt(0) === 63 ? 1 : 0;
-  const len = searchStr.length;
-  const nLen = name.length;
-  while (pos <= len) {
-    let amp = searchStr.indexOf('&', pos);
-    if (amp === -1) amp = len;
-    if (amp - pos >= nLen) {
-      const eq = searchStr.indexOf('=', pos);
-      const keyEnd = eq !== -1 && eq < amp ? eq : amp;
-      if (keyEnd - pos === nLen && searchStr.startsWith(name, pos)) {
-        if (eq === -1 || eq >= amp) return '';
-        const raw = searchStr.slice(eq + 1, amp);
-        if (raw.includes('%') || raw.includes('+')) return undefined;
-        return raw;
-      }
-    }
-    pos = amp + 1;
-  }
-  return null;
+  const start = searchStr.charCodeAt(0) === 63 ? 1 : 0;
+  return dom2ExtractQueryParamRange(searchStr, start, searchStr.length, name);
 }
 
 function dom2ExtractQueryParamRange(str, start, end, name) {

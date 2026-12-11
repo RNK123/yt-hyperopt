@@ -171,3 +171,54 @@ test('dom-write-dedup bypasses ResizeObserver dampening during cold boot and SPA
     assert.equal(calls, callsBeforeNav + 1);
   });
 });
+
+test('dom-write-dedup resets expired fsPolishUntil so O(1) fast-path resumes after fullscreen exit', () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const roMock = makeMockResizeObserver();
+  let calls = 0;
+  let fsReads = 0;
+  let fsEl = null;
+  const win = {
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    ResizeObserver: roMock.ResizeObserver,
+  };
+  const doc = {
+    get fullscreenElement() {
+      fsReads += 1;
+      return fsEl;
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+  };
+  const natives = { setTimeout: () => 1, clearTimeout() {} };
+  const stats = createStats();
+
+  withMockedNow((advance) => {
+    installDomWriteDedup({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+    const ro = new win.ResizeObserver(() => { calls += 1; });
+    ro.observe({});
+
+    // Enter and exit fullscreen, then let the 32ms polish window expire
+    fsEl = { id: 'movie_player' };
+    for (const fn of docListeners.get('fullscreenchange') || []) fn();
+    fsEl = null;
+    for (const fn of docListeners.get('fullscreenchange') || []) fn();
+    advance(60);
+
+    // One observation expires fsPolishUntil -> 0; subsequent calls during nav bypass hit O(1) fast-path (no fullscreenElement reads)
+    for (const fn of winListeners.get('yt-navigate-start') || []) fn();
+    roMock.fire([]);
+    const readsAfterExpiry = fsReads;
+    roMock.fire([]);
+    roMock.fire([]);
+    assert.equal(fsReads, readsAfterExpiry);
+    assert.equal(calls, 3);
+  });
+});
+

@@ -18,7 +18,7 @@ const PS_TOAST_TITLE_SEL = '.snackbarViewModelTitle, yt-formatted-string#text.yt
 const PS_TOAST_HOST_SEL = 'snackbar-container, tp-yt-paper-toast, yt-notification-action-renderer, #toast';
 const PS_TOAST_SUBTREE_SEL = `${PS_TOAST_HOST_SEL}, ${PS_TOAST_TITLE_SEL}`;
 
-export function isPlayerBufferingEmpty(player, requireZeroRes = false) {
+function isPlayerBufferingEmpty(player, requireZeroRes = false) {
   try {
     if (!player?.getPlayerStateObject?.()?.isBuffering) return false;
     const st = player.getStatsForNerds?.();
@@ -28,7 +28,7 @@ export function isPlayerBufferingEmpty(player, requireZeroRes = false) {
   }
 }
 
-export function isPlayerStalledAtStart(player) {
+function isPlayerStalledAtStart(player) {
   if (!player) return false;
   try {
     const v = player.querySelector?.('video');

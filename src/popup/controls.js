@@ -275,14 +275,15 @@ function ensureAutoDiscardOption(minutes) {
   if (!autoDiscardMinSelect) return;
   const valStr = String(minutes);
   const rawChildren = autoDiscardMinSelect.options || autoDiscardMinSelect.children;
-  const children = rawChildren ? Array.from(rawChildren) : [];
-  const exists = children.some((opt) => String(opt.value) === valStr);
-  if (!exists) {
-    const opt = document.createElement('option');
-    opt.value = valStr;
-    opt.textContent = `${minutes} min`;
-    autoDiscardMinSelect.appendChild(opt);
+  if (rawChildren) {
+    for (let i = 0; i < rawChildren.length; i++) {
+      if (String(rawChildren[i].value) === valStr) return;
+    }
   }
+  const opt = document.createElement('option');
+  opt.value = valStr;
+  opt.textContent = `${minutes} min`;
+  autoDiscardMinSelect.appendChild(opt);
 }
 
 function updateAutoDiscardDelayUI() {

@@ -38,7 +38,8 @@ const SPONSORBLOCK_CATEGORIES = [
   ['outro', 'Outro'], ['music_offtopic', 'Hors-sujet'], ['preview', 'Aperçu'], ['filler', 'Remplissage'],
 ];
 
-const SPONSORBLOCK_CATEGORY_SET = new Set(SPONSORBLOCK_CATEGORIES.map((c) => c[0]));
+const SPONSORBLOCK_CATEGORY_IDS = SPONSORBLOCK_CATEGORIES.map((c) => c[0]);
+const SPONSORBLOCK_CATEGORY_SET = new Set(SPONSORBLOCK_CATEGORY_IDS);
 const AUTO_DISCARD_PRESETS = [10, 15, 20, 30, 60];
 const LIVE_POLL_INTERVAL_MS = 1500;
 
@@ -77,7 +78,7 @@ const ADVANCED_GROUPS = [
 ];
 
 function filterOrderedCategories(set) {
-  return SPONSORBLOCK_CATEGORIES.map((c) => c[0]).filter((id) => set.has(id));
+  return SPONSORBLOCK_CATEGORY_IDS.filter((id) => set.has(id));
 }
 
 function cloneDefaultConfig() {

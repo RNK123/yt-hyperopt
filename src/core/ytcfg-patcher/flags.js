@@ -108,7 +108,7 @@ export function buildExperimentFlags(c) {
   return f;
 }
 
-export function buildTopLevelOverrides(c) {
+function buildTopLevelOverrides(c) {
   const t = Object.create(null);
   if (c.enabled && c.patchYtcfg && c.elementPoolCap > 0 && c.elementPoolCap < 75) {
     t.ELEMENT_POOL_DEFAULT_CAP = c.elementPoolCap;

@@ -11,7 +11,7 @@ export const FEED_AD_KEY_SET = ptMkSet(
   'adSlotRenderer promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer'
 );
 
-export function hasAnyProp(obj, keys) {
+function hasAnyProp(obj, keys) {
   if (!isObj(obj)) return false;
   for (let i = 0; i < keys.length; i++) {
     if (obj[keys[i]] !== undefined) return true;
@@ -121,7 +121,7 @@ function stripAdsFromRichGrid(richGrid) {
   return removed;
 }
 
-export function stripCinematicEffects(data, config) {
+function stripCinematicEffects(data, config) {
   const fxList = config?.disableAmbientMode && Array.isArray(data.pageVisualEffects) ? data.pageVisualEffects : null;
   if (!fxList || fxList.length === 0) return 0;
   let w = 0;
@@ -153,7 +153,7 @@ export function stripServiceTrackingParams(data, config) {
   return 0;
 }
 
-export function stripAdEngagementPanels(data) {
+function stripAdEngagementPanels(data) {
   const panels = data?.engagementPanels;
   if (!Array.isArray(panels) || panels.length === 0) return 0;
   let w = 0;
@@ -172,7 +172,7 @@ export function stripAdEngagementPanels(data) {
   return len - w;
 }
 
-export function stripTopLevelAds(data) {
+function stripTopLevelAds(data) {
   let removed = 0;
   for (let i = 0; i < WATCH_NEXT_AD_KEYS.length; i++) {
     const key = WATCH_NEXT_AD_KEYS[i];

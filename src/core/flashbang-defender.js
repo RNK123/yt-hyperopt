@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, clearTimer, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isMediaPath, isShortsHref, isStr, onSharedEvent, runWhenDomReady, whenDocRootReady } from './dom-helpers.js';
+import { attachFullscreenListeners, clearTimer, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isMediaPath, isStr, onSharedEvent, runWhenDomReady, whenDocRootReady } from './dom-helpers.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const FB_KEYS = new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']);
@@ -115,10 +115,7 @@ export function installFlashbangDefender(ctx) {
       whenDocRootReady(doc, win, syncFilterState);
     }
     const root = doc?.documentElement;
-    const fbOn = previewState ? previewState.enabled : config.flashbangDefender;
-    const isEnabled = Boolean(config.enabled && fbOn);
-    const brightPct = (previewState ? previewState.brightness : config.flashbangBrightness) || FB_BRIGHT_DEFAULT;
-    const contrastPct = (previewState ? previewState.contrast : config.flashbangContrast) || FB_CONTRAST_DEFAULT;
+    const { isEnabled, brightPct, contrastPct } = getEffectiveState();
     const filterKey = fbPackStateKey(isEnabled, brightPct, contrastPct);
     if (root && filterKey === lastFilterKey) return;
 
@@ -177,10 +174,7 @@ export function installFlashbangDefender(ctx) {
 
   function updateButtonVisual() {
     if (!watchBtn.btn && !shortsBtn.btn) return;
-    const fbOn = previewState ? previewState.enabled : config.flashbangDefender;
-    const isEnabled = Boolean(config.enabled && fbOn);
-    const brightPct = (previewState ? previewState.brightness : config.flashbangBrightness) || FB_BRIGHT_DEFAULT;
-    const contrastPct = (previewState ? previewState.contrast : config.flashbangContrast) || FB_CONTRAST_DEFAULT;
+    const { isEnabled, brightPct, contrastPct } = getEffectiveState();
     const stateKey = fbPackStateKey(isEnabled, brightPct, contrastPct);
     if ((!watchBtn.btn || watchBtn.stateKey === stateKey) && (!shortsBtn.btn || shortsBtn.stateKey === stateKey)) {
       return;
@@ -577,10 +571,6 @@ export function installFlashbangDefender(ctx) {
     }
   };
 
-  function isGeckoEngine() {
-    return isGecko;
-  }
-
   function hasActiveVideoFilter() {
     const state = getEffectiveState();
     if (state.isEnabled && state.contrastPct !== 100) return true;
@@ -602,7 +592,7 @@ export function installFlashbangDefender(ctx) {
   }
 
   function nudgeVideoCompositor() {
-    if (!config.enabled || !isGeckoEngine() || !hasActiveVideoFilter()) return;
+    if (!config.enabled || !isGecko || !hasActiveVideoFilter()) return;
     const href = win.location?.href || '';
     const video = findActiveOrPrimaryVideo(doc, href);
     if (!video || !video.style || video.paused || video.ended || video.readyState < 2) return;
@@ -633,7 +623,7 @@ export function installFlashbangDefender(ctx) {
 
   function scheduleFullscreenVideoRefresh() {
     clearFsRefreshTimers();
-    if (!config.enabled || !isGeckoEngine() || !hasActiveVideoFilter()) return;
+    if (!config.enabled || !isGecko || !hasActiveVideoFilter()) return;
     if (isFn(natives.requestAnimationFrame)) {
       fsRefreshRaf = natives.requestAnimationFrame(() => {
         fsRefreshRaf = null;

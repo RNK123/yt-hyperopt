@@ -10,8 +10,9 @@ export function installTimerScheduler(ctx) {
   const COLD_BOOT_GRACE_MS = 5000;
   const bootMonoMs = monoNow(win);
   const isColdBoot = doc.readyState === 'loading' || doc.readyState === 'interactive';
-  let hasBeenVisible = !Boolean(doc.hidden) || !isColdBoot;
+  let hasBeenVisible = !doc.hidden || !isColdBoot;
   let coldGraceTimer = null;
+  const getFloor = () => Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
 
   function isBackgroundThrottleActive() {
     if (!config.enabled || !config.timerScheduler || !doc.hidden) return false;
@@ -63,7 +64,7 @@ export function installTimerScheduler(ctx) {
             minDelayCount = 0;
             syncMasterTicker(Infinity);
           } else {
-            const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+            const floor = getFloor();
             const removedDelay = entry.requestedDelay > floor ? entry.requestedDelay : floor;
             if (removedDelay <= masterTickerIntervalMs) {
               minDelayCount = minDelayCount > 0 ? minDelayCount - 1 : 0;
@@ -91,21 +92,22 @@ export function installTimerScheduler(ctx) {
   };
 
   function effectiveIntervalDelay(entry) {
+    const floor = getFloor();
     const shouldThrottle =
       isBackgroundThrottleActive() &&
-      entry.requestedDelay < config.backgroundIntervalFloorMs;
+      entry.requestedDelay < floor;
 
     if (shouldThrottle && !entry.throttled) {
       stats.backgroundTimersThrottled += 1;
     }
     entry.throttled = shouldThrottle;
     return shouldThrottle
-      ? Math.max(entry.requestedDelay, config.backgroundIntervalFloorMs)
+      ? Math.max(entry.requestedDelay, floor)
       : entry.requestedDelay;
   }
 
   function recomputeBucketedMinDelay() {
-    const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+    const floor = getFloor();
     let minDelay = Infinity;
     let count = 0;
     for (const entry of intervals.values()) {
@@ -132,7 +134,7 @@ export function installTimerScheduler(ctx) {
       }
       return;
     }
-    const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+    const floor = getFloor();
     const desired = Math.max(floor, desiredMinDelay);
     if (masterTickerId !== null && masterTickerIntervalMs === desired) return;
     if (masterTickerId !== null) {
@@ -146,7 +148,7 @@ export function installTimerScheduler(ctx) {
     if (bucketedCount === 0) return;
     const now = monoNow(win);
     const canThrottle = isBackgroundThrottleActive();
-    const floor = config.backgroundIntervalFloorMs;
+    const floor = getFloor();
     const dueCutoff = now + 4;
     for (const entry of intervals.values()) {
       if (!entry.bucketed) continue;
@@ -179,7 +181,7 @@ export function installTimerScheduler(ctx) {
       entry.nativeId = null;
       entry.nextRun = monoNow(win) + effectiveIntervalDelay(entry);
       if (!deferTickerSync) {
-        const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+        const floor = getFloor();
         const entryDelay = entry.requestedDelay > floor ? entry.requestedDelay : floor;
         if (masterTickerId === null || entryDelay < masterTickerIntervalMs) {
           minDelayCount = 1;
@@ -240,7 +242,7 @@ export function installTimerScheduler(ctx) {
   function rebalanceIntervals() {
     if (intervals.size === 0 && masterTickerId === null) return;
     const now = monoNow(win);
-    const floor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+    const floor = getFloor();
     let nextBucketedCount = 0;
     let minDelay = Infinity;
     let nextMinCount = 0;

@@ -1,10 +1,10 @@
 import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 
-export const WATCH_UI_MAX_GHOST_COMMENTS = 0;
-export const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
-export const WATCH_UI_COMMENTS_SLICE_SIZE = 4;
-export const WATCH_UI_SECONDARY_ANCESTOR = '#secondary, ytd-watch-next-secondary-results-renderer';
-export const WATCH_UI_COMMENTS_ANCESTOR = 'ytd-comments, #comments';
+const WATCH_UI_MAX_GHOST_COMMENTS = 0;
+const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
+const WATCH_UI_COMMENTS_SLICE_SIZE = 4;
+const WATCH_UI_SECONDARY_ANCESTOR = '#secondary, ytd-watch-next-secondary-results-renderer';
+const WATCH_UI_COMMENTS_ANCESTOR = 'ytd-comments, #comments';
 const WATCH_UI_GHOST_FN_SYM = Symbol('ythoGhostFn');
 
 export function createWatchCommentsHelpers(ctx, deps) {
@@ -288,6 +288,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
   }
 
   return {
+    pendingExpanders,
     patchedCtrlProtos,
     applyGhostCommentsProto,
     installGhostCommentsProtoTrap,

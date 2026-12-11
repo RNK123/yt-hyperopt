@@ -1,9 +1,9 @@
 import { getRequestUrl, getUrlHostname, hasApiEndpoint, isFn, isObj, isStr } from '../dom-helpers.js';
 
-export const SHIELD_PARAM_FIRST = 'eAFgAQ';
-export const SHIELD_PARAM_SECOND = '8AUB';
-export const SHIELD_SKIP_PARAM_PREFIX = 'YAHI';
-export const SHIELD_CHANNEL_SCREEN = 'CHANNEL';
+const SHIELD_PARAM_FIRST = 'eAFgAQ';
+const SHIELD_PARAM_SECOND = '8AUB';
+const SHIELD_SKIP_PARAM_PREFIX = 'YAHI';
+const SHIELD_CHANNEL_SCREEN = 'CHANNEL';
 export const SHIELD_GENUINE_ERROR_LINK = '//support.google.com/youtube/answer/2802245';
 export const SHIELD_UBO_UA_TAG_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/i;
 const SHIELD_UBO_UA_TAG_G_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/gi;
@@ -14,22 +14,14 @@ export const SHIELD_STALL_PATCHED_MS = 1500;
 export const SHIELD_SEEK_STALL_MS = 2000;
 export const SHIELD_POST_PATCH_SEEK_STALL_MS = 4000;
 
-export const SHIELD_AD_KEYS = ['adPlacements', 'adSlots', 'playerAds'];
-
 export const SHIELD_PRESERVE_STATUSES = new Set([
   'LOGIN_REQUIRED',
   'CONTENT_CHECK_REQUIRED',
   'LIVE_STREAM_OFFLINE',
 ]);
 
-export const SHIELD_INTERRUPTION_RE =
+const SHIELD_INTERRUPTION_RE =
   /^(?:votre lecteur se bloque|des interruptions|experiencing interruptions|experiencing playback issues|having trouble playing|возникли неполадки|film nie odtwarza si[eę] p[łl]ynnie|wiedergabe unterbrochen|st[öo]rungen bei der wiedergabe|¿tienes interrupciones|interrupciones en la reproducci[oó]n|kesintiler mi ya[sş][ıi]yorsun|interruzioni nella riproduzione|está sofrendo interrupções|재생이 중단)/i;
-
-export const SHIELD_DEFAULT_RATES = Object.freeze(
-  [['1.0', 100, 5], ['1.25', 125, 2], ['1.5', 150, 3], ['1.75', 175, 0], ['2.0', 200, 4]].map(
-    ([label, value, priority]) => Object.freeze({ label, value, isPremiumUpsell: false, priority })
-  )
-);
 
 export const SHIELD_MODES = Object.freeze([
   'param_first',
@@ -41,14 +33,6 @@ export const SHIELD_MODES = Object.freeze([
 ]);
 
 const SHIELD_EXCLUDED_RE = /\/shorts\/|\/embed\/|youtube\.com\/tv|\/live_chat/;
-const PT_TRACKING_KEYS = [
-  'qoeUrl',
-  'atrUrl',
-  'ptrackingUrl',
-  'videostatsDelayplayUrl',
-  'youtubeRemarketingUrl',
-  'googleRemarketingUrl',
-];
 
 export function stripUboUaTag(ua) {
   return isStr(ua) && SHIELD_UBO_UA_TAG_RE.test(ua) ? ua.replace(SHIELD_UBO_UA_TAG_G_RE, '') : ua;
@@ -102,38 +86,6 @@ export function psWrapRequestCtor(targetWin, isActive, patchRequestBody) {
         }
       },
     true
-  );
-}
-
-export function psWrapJsonStringify(jsonObj, config, { onPoToken, patchedObjects, maybePatchObject, onPatchedStr }) {
-  return psTryWrapProp(jsonObj, 'stringify', (nativeStringify) =>
-    function hyperShieldStringify(value, replacer, space) {
-      if (
-        value !== null &&
-        typeof value === 'object' &&
-        value.context !== undefined &&
-        (value.playbackContext !== undefined || value.playerRequest !== undefined) &&
-        config.enabled &&
-        !Array.isArray(value)
-      ) {
-        if (onPoToken) {
-          const sid = value.serviceIntegrityDimensions || value.playerRequest?.serviceIntegrityDimensions;
-          if (sid) onPoToken(sid);
-        }
-        if (
-          config.proactiveAdShield &&
-          value.context?.client !== undefined &&
-          (!patchedObjects || !patchedObjects.has(value))
-        ) {
-          const patched = maybePatchObject(value);
-          if (patched !== value) {
-            const out = nativeStringify.call(this, patched, replacer, space);
-            return onPatchedStr ? onPatchedStr(out) : out;
-          }
-        }
-      }
-      return arguments.length <= 1 ? nativeStringify.call(this, value) : nativeStringify.call(this, value, replacer, space);
-    }
   );
 }
 

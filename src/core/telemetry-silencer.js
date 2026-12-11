@@ -1,4 +1,4 @@
-import { SAFE_YTI_HEADERS, getRequestUrl, isFn, isGooglevideoHost, isStr } from './dom-helpers.js';
+import { SAFE_YTI_HEADERS, getRequestUrl, isFn, isGooglevideoHost, isStaticCdnOrigin, isStr } from './dom-helpers.js';
 
 const PRESERVE_PATH_RE =
   /\/(?:api\/(?:timedtext|stats\/(?:watchtime|playback)|jnn\/|drm\/)|youtubei\/v1\/(?:att\/|get_watch|reel\/|player|next|browse|search|feedback|comment|live_chat))/;
@@ -11,7 +11,6 @@ const EMPTY_204_PATH_RE =
 const TELEMETRY_HINT_RE = /log_event|log_interaction|play\.google\.com\/log|stats\/|ptracking|get_midroll_info|activeview|pagead\/|_204/;
 
 const YTI_PRESERVE_PREFIXES = 'att/ get_watch reel/ player next browse search feedback comment live_chat'.split(' ');
-const YTI_JSON200_PREFIXES = 'log_event log_interaction pcs/activeview error_204'.split(' ');
 const STATS_EMPTY204_PREFIXES = 'qoe atr delayplay ads'.split(' ');
 const PAGEAD_EMPTY204_PREFIXES = 'interaction adview paralleladview viewthroughconversion conversion gen_204 1p-user-list/ lvz ad_status'.split(' ');
 
@@ -143,41 +142,27 @@ function classifyTelemetryFallback(rawUrl, baseHref) {
   return null;
 }
 
+function isHotPreservedYtiAt(rawUrl, pos) {
+  const c = rawUrl.charCodeAt(pos);
+  return (
+    (c === 112 && rawUrl.startsWith('player', pos)) ||
+    (c === 110 && rawUrl.startsWith('next', pos)) ||
+    (c === 103 && rawUrl.startsWith('get_watch', pos)) ||
+    (c === 98 && rawUrl.startsWith('browse', pos)) ||
+    (c === 115 && rawUrl.startsWith('search', pos))
+  );
+}
+
 export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
   if (!rawUrl || !isStr(rawUrl)) return null;
   const c0 = rawUrl.charCodeAt(0);
   if (c0 === 104) {
-    if (
-      rawUrl.startsWith('https://i.ytimg.com/') ||
-      rawUrl.startsWith('https://yt3.ggpht.com/') ||
-      rawUrl.startsWith('https://fonts.gstatic.com/') ||
-      rawUrl.startsWith('https://www.gstatic.com/')
-    ) {
+    if (isStaticCdnOrigin(rawUrl)) return null;
+    if (rawUrl.startsWith('https://www.youtube.com/youtubei/v1/') && isHotPreservedYtiAt(rawUrl, 36)) {
       return null;
     }
-    if (rawUrl.startsWith('https://www.youtube.com/youtubei/v1/')) {
-      const c = rawUrl.charCodeAt(36);
-      if (
-        (c === 112 && rawUrl.startsWith('player', 36)) ||
-        (c === 110 && rawUrl.startsWith('next', 36)) ||
-        (c === 103 && rawUrl.startsWith('get_watch', 36)) ||
-        (c === 98 && rawUrl.startsWith('browse', 36)) ||
-        (c === 115 && rawUrl.startsWith('search', 36))
-      ) {
-        return null;
-      }
-    }
-  } else if (c0 === 47 && rawUrl.startsWith('/youtubei/v1/')) {
-    const c = rawUrl.charCodeAt(13);
-    if (
-      (c === 112 && rawUrl.startsWith('player', 13)) ||
-      (c === 110 && rawUrl.startsWith('next', 13)) ||
-      (c === 103 && rawUrl.startsWith('get_watch', 13)) ||
-      (c === 98 && rawUrl.startsWith('browse', 13)) ||
-      (c === 115 && rawUrl.startsWith('search', 13))
-    ) {
-      return null;
-    }
+  } else if (c0 === 47 && rawUrl.startsWith('/youtubei/v1/') && isHotPreservedYtiAt(rawUrl, 13)) {
+    return null;
   }
   if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
   if (!scanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
@@ -383,13 +368,7 @@ export function installTelemetrySilencer(ctx) {
       const urlStr = isStr(url) ? url : String(url);
       let st = getXhrState(this);
       if (!st) {
-        if (
-          urlStr.charCodeAt(0) === 104 &&
-          (urlStr.startsWith('https://i.ytimg.com/') ||
-            urlStr.startsWith('https://yt3.ggpht.com/') ||
-            urlStr.startsWith('https://fonts.gstatic.com/') ||
-            urlStr.startsWith('https://www.gstatic.com/'))
-        ) {
+        if (urlStr.charCodeAt(0) === 104 && isStaticCdnOrigin(urlStr)) {
           return nativeOpen.apply(this, arguments);
         }
         if (urlStr.includes('googlevideo.com') && !urlStr.includes('/youtubei/v1/')) {
@@ -507,7 +486,7 @@ export function installTelemetrySilencer(ctx) {
         }
         return;
       }
-      if (st && st.url && isFn(ctx.onXhrSend) && arguments.length > 0 && arguments[0] != null) {
+      if (st.url && isFn(ctx.onXhrSend) && arguments.length > 0 && arguments[0] != null) {
         const nextBody = ctx.onXhrSend(st.url, arguments[0]);
         if (nextBody !== arguments[0]) {
           arguments[0] = nextBody;

@@ -1,8 +1,8 @@
 import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 import { extractDeferredHomeRichGridItems } from '../payload-trimmer/feed-ads.js';
 
-export const COLD_FEED_INITIAL_ITEMS = 6;
-export const COLD_FEED_SLICE_SIZE = 8;
+const COLD_FEED_INITIAL_ITEMS = 6;
+const COLD_FEED_SLICE_SIZE = 8;
 const COLD_FEED_SCROLL_DEFER_MS = 120;
 const COLD_FEED_HERO_POLL_MS = 25;
 const COLD_FEED_HERO_CAP_MS = 280;

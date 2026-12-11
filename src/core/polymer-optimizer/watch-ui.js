@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, bumpDeadline, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, enqueueMicrotask, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 import { createWatchCommentsHelpers } from './watch-comments.js';
 import { registerColdFeedPatches } from './cold-feed.js';
 
@@ -21,7 +21,7 @@ const WATCH_UI_PANEL_OPEN_ACTIONS = new Set([
 const WATCH_UI_PANEL_CIDS = new Set(['panels', 'inline-panels']);
 const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
 const WATCH_UI_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
-function watchUiMarkWrapped(fn) {
+export function poMarkWrapped(fn) {
   try { fn.__ytHyperOptWrapped = true; } catch { try { Object.defineProperty(fn, '__ytHyperOptWrapped', { value: true }); } catch {} }
   return fn;
 }
@@ -135,7 +135,7 @@ function watchUiFlushAllPending(ctrl, origApply, filterCids = null) {
   for (let i = 0; i < cids.length; i++) watchUiFlushPendingCid(ctrl, cids[i], origApply);
 }
 
-export function registerWatchUiPatches(ctx, pendingTags, helpers) {
+function registerWatchUiPatches(ctx, pendingTags, helpers) {
   const { win, doc, config } = ctx;
   const { wrapMethod, patchPolymerTarget, isInFsPolishWindow, deferAfterFsPolish, extraTagPatches } = helpers;
 
@@ -143,6 +143,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   let activeFlexyCtrl = null, awaitingPanelsStamp = false, replayingActivePanelItem = false, replayScheduled = false;
 
   const {
+    pendingExpanders,
     patchedCtrlProtos,
     applyGhostCommentsProto,
     installGhostCommentsProtoTrap,
@@ -153,7 +154,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
     applyItemSectionProto,
   } = createWatchCommentsHelpers(ctx, {
     wrapMethod,
-    markWrapped: watchUiMarkWrapped,
+    markWrapped: poMarkWrapped,
     markOwn: watchUiMarkOwn,
     hasOwnMarker: watchUiHasOwnMarker,
     setSidebarInitialCount: (inst, apply, targetCount) => setSidebarInitialCount(inst, apply, targetCount),
@@ -191,10 +192,7 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   function scheduleActivePanelItemReplay(host) {
     if (replayScheduled || pendingActivePanelItems.size === 0) return;
     replayScheduled = true;
-    const run = () => { replayScheduled = false; replayPendingActivePanelItems(host); };
-    if (isFn(win?.queueMicrotask)) win.queueMicrotask(run);
-    else if (typeof queueMicrotask === 'function') queueMicrotask(run);
-    else Promise.resolve().then(run);
+    enqueueMicrotask(win, () => { replayScheduled = false; replayPendingActivePanelItems(host); });
   }
   if (win && isFn(win.addEventListener)) {
     onSharedEvent(win, 'yt-action', (ev) => {
@@ -661,30 +659,50 @@ export function registerWatchUiPatches(ctx, pendingTags, helpers) {
   }
 }
 
-function watchUiMarkPatched(proto) {
+export function poMarkPatched(proto) {
   if (!proto || proto.__ytHyperOptPatched) return false;
   try { Object.defineProperty(proto, '__ytHyperOptPatched', { value: true, configurable: true }); } catch {}
   return true;
 }
-function watchUiWrapMethod(target, method, buildWrapper) {
+export function poWrapMethod(target, method, buildWrapper) {
   if (!isObj(target)) return;
   const orig = target[method];
   if (!isFn(orig) || orig.__ytHyperOptWrapped) return;
-  const wrapped = watchUiMarkWrapped(buildWrapper(orig));
+  const wrapped = poMarkWrapped(buildWrapper(orig));
   try { target[method] = wrapped; } catch {}
 }
-function watchUiPatchPolymerTarget(ctor, applyToTarget) {
+// Polymer.legacyOptimizations=true (watch.html) defers copying methods from ctor.generatedFrom onto ctor.prototype until _registered() runs on first instantiation.
+export function poPatchPolymerTarget(ctor, applyToTarget) {
   const proto = ctor?.prototype;
-  if (!watchUiMarkPatched(proto)) return;
+  if (!poMarkPatched(proto)) return;
   if (isObj(ctor.generatedFrom)) applyToTarget(ctor.generatedFrom);
   applyToTarget(proto);
   if (isFn(proto._registered)) {
-    watchUiWrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
+    poWrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
       const res = origRegistered.apply(this, arguments);
       applyToTarget(proto);
       return res;
     });
   }
+}
+export function poDeferAfterFsPolish(win, getUntil, instance, slotKey, invoke) {
+  let state = instance[slotKey];
+  if (!state) {
+    state = { pending: false, invoke: null };
+    try { Object.defineProperty(instance, slotKey, { value: state, configurable: true, writable: true }); }
+    catch { instance[slotKey] = state; }
+  }
+  state.invoke = invoke;
+  if (state.pending) return;
+  state.pending = true;
+  const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
+  const runAfterWindow = () => {
+    const rem = getUntil() - Date.now();
+    if (rem > 0) { scheduleTimer(runAfterWindow, rem); return; }
+    const raf = isFn(win.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : (cb) => scheduleTimer(cb, 0);
+    raf(() => { state.pending = false; const fn = state.invoke; state.invoke = null; if (isFn(fn)) fn(); });
+  };
+  scheduleTimer(runAfterWindow, Math.max(0, getUntil() - Date.now()));
 }
 
 export function installDeferredWatchUi(ctx) {
@@ -703,32 +721,13 @@ export function installDeferredWatchUi(ctx) {
     }, null);
   }
   const isInFsPolishWindow = () => { const until = getFsPolishUntil(); return until > 0 && Date.now() < until; };
-
-  function deferAfterFsPolish(instance, slotKey, invoke) {
-    let state = instance[slotKey];
-    if (!state) {
-      state = { pending: false, invoke: null };
-      try { Object.defineProperty(instance, slotKey, { value: state, configurable: true, writable: true }); }
-      catch { instance[slotKey] = state; }
-    }
-    state.invoke = invoke;
-    if (state.pending) return;
-    state.pending = true;
-    const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
-    const runAfterWindow = () => {
-      const rem = getFsPolishUntil() - Date.now();
-      if (rem > 0) { scheduleTimer(runAfterWindow, rem); return; }
-      const raf = isFn(win.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : (cb) => scheduleTimer(cb, 0);
-      raf(() => { state.pending = false; const fn = state.invoke; state.invoke = null; if (isFn(fn)) fn(); });
-    };
-    scheduleTimer(runAfterWindow, Math.max(0, getFsPolishUntil() - Date.now()));
-  }
+  const deferAfterFsPolish = (instance, slotKey, invoke) => poDeferAfterFsPolish(win, getFsPolishUntil, instance, slotKey, invoke);
 
   const pendingTags = Object.create(null);
-  const extraTagPatches = new Map();
+  const extraMap = new Map();
   registerWatchUiPatches(ctx, pendingTags, {
-    markPatched: watchUiMarkPatched, wrapMethod: watchUiWrapMethod, patchPolymerTarget: watchUiPatchPolymerTarget,
-    isInFsPolishWindow, deferAfterFsPolish, extraTagPatches,
+    markPatched: poMarkPatched, wrapMethod: poWrapMethod, patchPolymerTarget: poPatchPolymerTarget,
+    isInFsPolishWindow, deferAfterFsPolish, extraTagPatches: extraMap,
   });
 
   const pendingMap = new Map();
@@ -739,7 +738,6 @@ export function installDeferredWatchUi(ctx) {
     }
     ctx.__ythoColdThumbSyncPatches.clear();
   }
-  const extraMap = new Map(extraTagPatches);
   if (isFn(ce.get)) {
     const mountedSyncBatch = new Map();
     for (const [tag, patch] of pendingMap) { const existing = ce.get(tag); if (existing) { patch(existing, mountedSyncBatch); pendingMap.delete(tag); } }

@@ -498,10 +498,7 @@ export function installMemoryReclaimer(ctx) {
     const kids = container.children;
     if (kids.length <= minThreshold) return 0;
     // Preserve trailing continuationItemRenderer so scrolling reloads if user navigates back
-    let endIdx = kids.length;
-    while (endIdx > keepCount && kids[endIdx - 1]?.tagName === 'YTD-CONTINUATION-ITEM-RENDERER') {
-      endIdx -= 1;
-    }
+    const endIdx = trimTrailingContinuations(kids, keepCount);
     if (endIdx <= keepCount) return 0;
     const removeCount = endIdx - keepCount;
     let offloadedRemoved = 0;

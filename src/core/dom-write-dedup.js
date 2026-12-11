@@ -135,11 +135,11 @@ export function installDomWriteDedup(ctx) {
           this._debounceTimer = null;
           if (this._disconnected) return;
           const now = Date.now();
+          if (fsPolishUntil > 0 && now >= fsPolishUntil) fsPolishUntil = 0;
           if (
             config.enabled &&
             config.resizeLoopGuard &&
             fsPolishUntil > 0 &&
-            now < fsPolishUntil &&
             this._pendingEntries &&
             this._pendingEntries.size > 0 &&
             dwdIsTargetListNonPlayer(this._pendingEntries.keys(), doc)
@@ -192,15 +192,15 @@ export function installDomWriteDedup(ctx) {
             seenFsEpoch = fullscreenEpoch;
             lastFullscreen = curFullscreen;
             if (fsFlipped) {
-              setFsPolishWindow();
+              fsPolishUntil = bumpDeadline(fsPolishUntil, DWD_FS_POLISH_WINDOW_MS, now);
             }
           }
+          if (fsPolishUntil > 0 && now >= fsPolishUntil) fsPolishUntil = 0;
           if (!config.enabled || !config.resizeLoopGuard) {
             deliverNow(entries);
             return;
           }
-          const inFsWindow = fsPolishUntil > 0 && now < fsPolishUntil;
-          if (inFsWindow) {
+          if (fsPolishUntil > 0) {
             if (dwdIsBatchNonPlayer(entries, doc)) {
               queueEntries(entries);
               if (this._debounceTimer === null) {

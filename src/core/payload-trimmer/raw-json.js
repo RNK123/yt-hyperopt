@@ -14,7 +14,7 @@ export const FEED_AD_OR_AMBIENT_SUBSTRING_RE = new RegExp(`${FEED_AD_SUBSTRING_S
 
 const hasWatchNextMarker = (s) => s.includes('twoColumnWatchNextResults') || s.includes('singleColumnWatchNextResults');
 
-export function parseJsonSafe(rawText) {
+function parseJsonSafe(rawText) {
   try { return NATIVE_JSON_PARSE(rawText); } catch { return null; }
 }
 
@@ -59,7 +59,7 @@ function ptExpandCommaRange(raw, start, end, openContainerCh, closeContainerCh) 
 
 const FEED_SPLICE_SPECIAL_G_RE = /"(?:onResponseReceived|overlay"|playerAds"|adSlots"|adPlacements"|engagementPanels"|pageVisualEffects")/g;
 
-export function ptTrySpliceFeedAds(raw, config) {
+function ptTrySpliceFeedAds(raw, config) {
   let hasEngagementPanels = false;
   FEED_SPLICE_SPECIAL_G_RE.lastIndex = 0;
   let spec;
@@ -101,11 +101,7 @@ export function ptTrySpliceFeedAds(raw, config) {
       if (afterQ < raw.length && raw.charCodeAt(afterQ) === 58) {
         const keyName = raw.slice(keyStart + 1, pos + 8);
         if (FEED_AD_KEY_SET.has(keyName)) {
-          const prefix32 = keyStart >= 32 ? raw.slice(keyStart - 32, keyStart) : '';
-          const prefix35 = keyStart >= 35 ? raw.slice(keyStart - 35, keyStart) : '';
-          const prefix12 = keyStart >= 12 ? raw.slice(keyStart - 12, keyStart) : '';
-
-          if (prefix32 === '{"richItemRenderer":{"content":{') {
+          if (keyStart >= 32 && raw.startsWith('{"richItemRenderer":{"content":{', keyStart - 32)) {
             const objStart = keyStart - 32;
             const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
             if (objEnd === -1) return null;
@@ -115,7 +111,7 @@ export function ptTrySpliceFeedAds(raw, config) {
             uiTrimmed += 1;
             pos = raw.indexOf('Renderer"', objEnd + 1);
             continue;
-          } else if (prefix35 === '{"richSectionRenderer":{"content":{') {
+          } else if (keyStart >= 35 && raw.startsWith('{"richSectionRenderer":{"content":{', keyStart - 35)) {
             const objStart = keyStart - 35;
             const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
             if (objEnd === -1) return null;
@@ -125,7 +121,7 @@ export function ptTrySpliceFeedAds(raw, config) {
             uiTrimmed += 1;
             pos = raw.indexOf('Renderer"', objEnd + 1);
             continue;
-          } else if (prefix12 === '"masthead":{') {
+          } else if (keyStart >= 12 && raw.startsWith('"masthead":{', keyStart - 12)) {
             const propStart = keyStart - 12;
             const valEnd = ptFindJsonClose(raw, keyStart - 1, 123, 125);
             if (valEnd === -1) return null;

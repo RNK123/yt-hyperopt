@@ -1,4 +1,5 @@
-import { isFn, isObj, isStr, onSharedEvent } from '../dom-helpers.js';
+import { isFn, isStr, onSharedEvent } from '../dom-helpers.js';
+import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from './watch-ui.js';
 
 const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
 const SHORTS_WHEEL_EXCLUDE_SELECTOR =
@@ -24,78 +25,15 @@ export function installDeferredShortsSnap(ctx) {
   const initPath = win.location?.pathname;
   let shortsNavGen = 0;
 
-  const isInFsPolishWindow = () => (ctx.fsPolishUntil || 0) > 0 && Date.now() < ctx.fsPolishUntil;
-
-  function deferAfterFsPolish(instance, slotKey, invoke) {
-    let state = instance[slotKey];
-    if (!state) {
-      state = { pending: false, invoke: null };
-      try {
-        Object.defineProperty(instance, slotKey, { value: state, configurable: true, writable: true });
-      } catch {
-        instance[slotKey] = state;
-      }
-    }
-    state.invoke = invoke;
-    if (state.pending) return;
-    state.pending = true;
-
-    const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
-    const runAfterWindow = () => {
-      const rem = (ctx.fsPolishUntil || 0) - Date.now();
-      if (rem > 0) {
-        scheduleTimer(runAfterWindow, rem);
-        return;
-      }
-      const raf = isFn(win.requestAnimationFrame)
-        ? win.requestAnimationFrame.bind(win)
-        : (cb) => scheduleTimer(cb, 0);
-      raf(() => {
-        state.pending = false;
-        const fn = state.invoke;
-        state.invoke = null;
-        if (isFn(fn)) fn();
-      });
-    };
-
-    scheduleTimer(runAfterWindow, Math.max(0, (ctx.fsPolishUntil || 0) - Date.now()));
-  }
+  const getFsPolishUntil = () => ctx.fsPolishUntil || 0;
+  const isInFsPolishWindow = () => getFsPolishUntil() > 0 && Date.now() < getFsPolishUntil();
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     shortsNavGen += 1;
   }, { passive: true });
 
-  function ssMarkPatched(proto) {
-    if (!proto || proto.__ytHyperOptPatched) return false;
-    try { Object.defineProperty(proto, '__ytHyperOptPatched', { value: true, configurable: true }); } catch {}
-    return true;
-  }
-
-  function ssWrapMethod(target, method, buildWrapper) {
-    if (!isObj(target)) return;
-    const orig = target[method];
-    if (!isFn(orig) || orig.__ytHyperOptWrapped) return;
-    const wrapped = buildWrapper(orig);
-    try { Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true }); } catch {}
-    try { target[method] = wrapped; } catch {}
-  }
-
-  function ssPatchPolymerTarget(ctor, applyToTarget) {
-    const proto = ctor?.prototype;
-    if (!ssMarkPatched(proto)) return;
-    if (isObj(ctor.generatedFrom)) applyToTarget(ctor.generatedFrom);
-    applyToTarget(proto);
-    if (isFn(proto._registered)) {
-      ssWrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
-        const res = origRegistered.apply(this, arguments);
-        applyToTarget(proto);
-        return res;
-      });
-    }
-  }
-
   function wrapShortsScrollThrottle(instance) {
-    ssWrapMethod(instance?.scrollToVideoThrottle, 'fire', (origFire) => function hyperInstantShortsScroll(index, behavior) {
+    poWrapMethod(instance?.scrollToVideoThrottle, 'fire', (origFire) => function hyperInstantShortsScroll(index, behavior) {
       if (
         config.enabled &&
         config.disableHeavyTransitions &&
@@ -331,19 +269,19 @@ export function installDeferredShortsSnap(ctx) {
 
   function applyShortsMethods(target) {
     for (let i = 0; i < SHORTS_CINEMATIC_METHODS.length; i++) {
-      ssWrapMethod(target, SHORTS_CINEMATIC_METHODS[i], (orig) => function hyperShortsNoAmbient() {
+      poWrapMethod(target, SHORTS_CINEMATIC_METHODS[i], (orig) => function hyperShortsNoAmbient() {
         if (config.enabled && config.disableAmbientMode) {
           return undefined;
         }
         return orig.apply(this, arguments);
       });
     }
-    ssWrapMethod(target, 'created', (origCreated) => function hyperShortsCreated() {
+    poWrapMethod(target, 'created', (origCreated) => function hyperShortsCreated() {
       const res = origCreated.apply(this, arguments);
       wrapShortsScrollThrottle(this);
       return res;
     });
-    ssWrapMethod(target, 'attached', (origAttached) => function hyperShortsAttached() {
+    poWrapMethod(target, 'attached', (origAttached) => function hyperShortsAttached() {
       const res = origAttached.apply(this, arguments);
       attachShortsWheelSnap(this);
       return res;
@@ -352,8 +290,8 @@ export function installDeferredShortsSnap(ctx) {
 
   function rewriteSmoothScrollMethod(ctor, method) {
     const proto = ctor?.prototype;
-    if (!ssMarkPatched(proto)) return;
-    ssWrapMethod(proto, method, (orig) => function hyperInstantScroll(arg) {
+    if (!poMarkPatched(proto)) return;
+    poWrapMethod(proto, method, (orig) => function hyperInstantScroll(arg) {
       if (
         config.enabled &&
         config.disableHeavyTransitions &&
@@ -368,7 +306,7 @@ export function installDeferredShortsSnap(ctx) {
   }
 
   function applyOverlayMethods(target) {
-    ssWrapMethod(target, 'refit', (orig) => function hyperOverlayRefit() {
+    poWrapMethod(target, 'refit', (orig) => function hyperOverlayRefit() {
       if (!config.enabled || !config.disableHeavyTransitions) {
         return orig.apply(this, arguments);
       }
@@ -378,7 +316,7 @@ export function installDeferredShortsSnap(ctx) {
       if (isInFsPolishWindow()) {
         const self = this;
         const args = Array.from(arguments);
-        deferAfterFsPolish(self, '__ythoFsRefit', () => {
+        poDeferAfterFsPolish(win, getFsPolishUntil, self, '__ythoFsRefit', () => {
           if (self.opened !== false) orig.apply(self, args);
         });
         return undefined;
@@ -391,7 +329,7 @@ export function installDeferredShortsSnap(ctx) {
   const hasWhenDefined = isFn(ce.whenDefined);
   const isInitialShorts = isStr(initPath) && initPath.startsWith('/shorts/');
   const patchShortsCtor = (ctor) => {
-    ssPatchPolymerTarget(ctor, applyShortsMethods);
+    poPatchPolymerTarget(ctor, applyShortsMethods);
     if (doc && doc.readyState !== 'loading' && isFn(doc.querySelector)) {
       const mounted = doc.querySelector('ytd-shorts');
       if (mounted) {
@@ -407,7 +345,7 @@ export function installDeferredShortsSnap(ctx) {
     ['ytd-shorts-carousel', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollTo'), isInitialShorts],
   ];
   for (let i = 0; i < POLYMER_OVERLAY_TAGS.length; i++) {
-    shortsEntries.push([POLYMER_OVERLAY_TAGS[i], (ctor) => ssPatchPolymerTarget(ctor, applyOverlayMethods), false]);
+    shortsEntries.push([POLYMER_OVERLAY_TAGS[i], (ctor) => poPatchPolymerTarget(ctor, applyOverlayMethods), false]);
   }
 
   // Share installPolymerOptimizer's single self-unwrapping customElements hook when available

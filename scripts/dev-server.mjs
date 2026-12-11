@@ -11,9 +11,6 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const DIST_DIR = path.join(ROOT, 'dist');
-const FIREFOX_DIR = path.join(DIST_DIR, 'firefox-extension');
-const CHROMIUM_DIR = path.join(DIST_DIR, 'chromium-extension');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',

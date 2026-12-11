@@ -21,7 +21,6 @@ const RESERVED_SHORT = new Set([
 ]);
 
 const RESTRICTED_PREV = new Set(['return', 'throw', 'break', 'continue', 'yield']);
-const NO_MERGE_ASI_PREV = new Set(['return', 'throw', 'break', 'continue', 'yield', '++', '--']);
 
 const MANGLE_ALPHA = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$';
 const MANGLE_PART = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$';

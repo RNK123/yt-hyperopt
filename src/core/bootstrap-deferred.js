@@ -21,6 +21,8 @@ const INTERACTION_WAKEUP_EVENTS = [
   'fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange',
 ];
 const PHASE_B_WAKEUP_EVENTS = ['scroll', 'wheel', 'click', 'keydown', 'touchstart'];
+const isMediaPathname = (p) =>
+  p === '/watch' || p.startsWith('/shorts') || p.startsWith('/live') || p.startsWith('/embed');
 
 export function bootHyperOptDeferred(win = globalThis, opts = null) {
   const boot = win?.[Symbol.for('ytho.boot.v1')];
@@ -132,6 +134,20 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
     };
 
+    const installWatchUiNow = () => {
+      if (watchUiInstalled || ctx.__ythoWatchUiInstalled) {
+        watchUiInstalled = true;
+        return;
+      }
+      const fn = isFn(ctx.installWatchUi)
+        ? ctx.installWatchUi
+        : (typeof installDeferredWatchUi === 'function' ? () => installDeferredWatchUi(ctx) : null);
+      if (typeof fn === 'function') {
+        watchUiInstalled = true;
+        fn();
+      }
+    };
+
     const ensureInteractionPhaseA = () => {
       if (interactionPhaseAInstalled) return;
       interactionPhaseAInstalled = true;
@@ -141,26 +157,11 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
 
       ensureWatchTurbo();
-      const curPath = win.location?.pathname || '';
-      if (curPath === '/watch' || curPath.startsWith('/shorts') || curPath.startsWith('/live') || curPath.startsWith('/embed')) {
+      if (isMediaPathname(win.location?.pathname || '')) {
         ensureMediaOptimizer();
       }
 
       fbHandle = installFlashbangDefender(ctx);
-
-      const installWatchUiNow = () => {
-        if (watchUiInstalled || ctx.__ythoWatchUiInstalled) {
-          watchUiInstalled = true;
-          return;
-        }
-        const fn = isFn(ctx.installWatchUi)
-          ? ctx.installWatchUi
-          : (typeof installDeferredWatchUi === 'function' ? () => installDeferredWatchUi(ctx) : null);
-        if (typeof fn === 'function') {
-          watchUiInstalled = true;
-          fn();
-        }
-      };
 
       // Install fullscreen before watch-ui so watch-ui's !ctx.__ythoFsInstalled listener dedup triggers.
       if (typeof installDeferredFullscreen === 'function') {
@@ -200,11 +201,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
 
     const pathname = win.location?.pathname || '';
     const isMediaRoute =
-      Boolean(extractCurrentVideoId(win.location?.href)) ||
-      pathname === '/watch' ||
-      pathname.startsWith('/shorts') ||
-      pathname.startsWith('/live') ||
-      pathname.startsWith('/embed');
+      Boolean(extractCurrentVideoId(win.location?.href)) || isMediaPathname(pathname);
     if (isMediaRoute || eager) {
       if (domReadyFlushed() || isMediaRoute) {
         ensureMediaOptimizer();
@@ -223,13 +220,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     } else {
       if (isMediaRoute && !watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
         if (ctx.fsPolishUntil === undefined) ctx.fsPolishUntil = 0;
-        const fn = isFn(ctx.installWatchUi)
-          ? ctx.installWatchUi
-          : (typeof installDeferredWatchUi === 'function' ? () => installDeferredWatchUi(ctx) : null);
-        if (typeof fn === 'function') {
-          watchUiInstalled = true;
-          fn();
-        }
+        installWatchUiNow();
       }
       if (isFn(win?.addEventListener)) {
         const captureOpts = { capture: true, passive: true };
@@ -250,15 +241,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         if (watchTurboInstalled) return;
         const launch = () => {
           if (!watchTurboInstalled) ensureWatchTurbo();
-          if (!watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
-            const fn = isFn(ctx.installWatchUi)
-              ? ctx.installWatchUi
-              : (typeof installDeferredWatchUi === 'function' ? () => installDeferredWatchUi(ctx) : null);
-            if (typeof fn === 'function') {
-              watchUiInstalled = true;
-              fn();
-            }
-          }
+          installWatchUiNow();
         };
         const isColdLoad = !boot.wasCompleteAtBoot && doc?.readyState !== 'complete';
         if (isColdLoad) {

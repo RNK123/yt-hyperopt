@@ -1,4 +1,4 @@
-import { callFetch, getApiEndpoint, getRequestUrl, getUrlHostname, isFn, isGooglevideoHost } from './dom-helpers.js';
+import { callFetch, getApiEndpoint, getRequestUrl, getUrlHostname, isFn, isGooglevideoHost, isStaticCdnOrigin } from './dom-helpers.js';
 
 const PASSTHROUGH_HOSTS = new Set([
   'i.ytimg.com',
@@ -93,14 +93,7 @@ export function installNetPipeline(ctx, handlers) {
     }
 
     const fastUrl = typeof input === 'string' ? input : input?.url;
-    if (
-      typeof fastUrl === 'string' &&
-      fastUrl.charCodeAt(0) === 104 &&
-      (fastUrl.startsWith('https://fonts.gstatic.com/') ||
-        fastUrl.startsWith('https://i.ytimg.com/') ||
-        fastUrl.startsWith('https://www.gstatic.com/') ||
-        fastUrl.startsWith('https://yt3.ggpht.com/'))
-    ) {
+    if (typeof fastUrl === 'string' && fastUrl.charCodeAt(0) === 104 && isStaticCdnOrigin(fastUrl)) {
       return init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init);
     }
 

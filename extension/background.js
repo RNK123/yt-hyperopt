@@ -137,11 +137,12 @@ try {
 
   function recordBackgroundError(code, err) {
     if (!telemetryStore) return;
+    const now = Date.now();
     const msg = String(err?.message || err || '').slice(0, 120);
     telemetryStore
       .ingest({
-        ts: Date.now(),
-        events: [{ ts: Date.now(), mod: 'background', code: String(code || 'error').slice(0, 48), msg }],
+        ts: now,
+        events: [{ ts: now, mod: 'background', code: String(code || 'error').slice(0, 48), msg }],
       })
       .catch(() => {});
   }
@@ -693,8 +694,9 @@ try {
 
         for (const tab of tabs) {
           if (typeof tab.id !== 'number') continue;
+          const tabKey = String(tab.id);
           if (tab.active || tab.audible) {
-            activityMap[String(tab.id)] = now;
+            activityMap[tabKey] = now;
             activityDirty = true;
             continue;
           }
@@ -702,12 +704,12 @@ try {
             continue;
           }
 
-          const trackedTs = Number(activityMap[String(tab.id)]) || 0;
+          const trackedTs = Number(activityMap[tabKey]) || 0;
           const accessedTs = Number(tab.lastAccessed) || 0;
           const lastSeen = Math.max(trackedTs, accessedTs);
 
           if (lastSeen === 0) {
-            activityMap[String(tab.id)] = now;
+            activityMap[tabKey] = now;
             activityDirty = true;
             continue;
           }

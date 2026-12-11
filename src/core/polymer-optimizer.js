@@ -1,4 +1,5 @@
 import { PLAYER_EXCLUDE_SELECTOR, isFn, isMediaPath, isObj, isStr, onSharedEvent } from './dom-helpers.js';
+import { poPatchPolymerTarget, poWrapMethod } from './polymer-optimizer/watch-ui.js';
 import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
 
 export * from './polymer-optimizer/watch-comments.js';
@@ -303,7 +304,7 @@ export function installPolymerOptimizer(ctx) {
   function buildImageMethodApplier(isAvatarHost) {
     return (target) => {
       for (let i = 0; i < THUMB_IMAGE_METHODS.length; i++) {
-        wrapMethod(target, THUMB_IMAGE_METHODS[i], (orig) => function hyperThumbHint() {
+        poWrapMethod(target, THUMB_IMAGE_METHODS[i], (orig) => function hyperThumbHint() {
           if (this && this.__ythoImgHinted) {
             const res = orig.apply(this, arguments);
             if (this.__ythoHeroFeedThumb && !this.__ythoHeroSrcHydrated) {
@@ -325,41 +326,9 @@ export function installPolymerOptimizer(ctx) {
   const applyImageMethods = buildImageMethodApplier(false);
   const applyAvatarImageMethods = buildImageMethodApplier(true);
 
-  function markPatched(proto) {
-    if (!proto || proto.__ytHyperOptPatched) return false;
-    try { Object.defineProperty(proto, '__ytHyperOptPatched', { value: true, configurable: true }); } catch {}
-    return true;
-  }
-
-  function wrapMethod(target, method, buildWrapper) {
-    if (!isObj(target)) return;
-    const orig = target[method];
-    if (!isFn(orig) || orig.__ytHyperOptWrapped) return;
-    const wrapped = buildWrapper(orig);
-    try { wrapped.__ytHyperOptWrapped = true; } catch {
-      try { Object.defineProperty(wrapped, '__ytHyperOptWrapped', { value: true }); } catch {}
-    }
-    try { target[method] = wrapped; } catch {}
-  }
-
-  // Polymer.legacyOptimizations=true (watch.html) defers copying methods from ctor.generatedFrom onto ctor.prototype until _registered() runs on first instantiation.
-  function patchPolymerTarget(ctor, applyToTarget) {
-    const proto = ctor?.prototype;
-    if (!markPatched(proto)) return;
-    if (isObj(ctor.generatedFrom)) applyToTarget(ctor.generatedFrom);
-    applyToTarget(proto);
-    if (isFn(proto._registered)) {
-      wrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
-        const res = origRegistered.apply(this, arguments);
-        applyToTarget(proto);
-        return res;
-      });
-    }
-  }
-
   function applyRippleMethods(target) {
     for (let i = 0; i < RIPPLE_METHODS.length; i++) {
-      wrapMethod(target, RIPPLE_METHODS[i], (orig) => function hyperRippleNoop() {
+      poWrapMethod(target, RIPPLE_METHODS[i], (orig) => function hyperRippleNoop() {
         if (config.enabled && config.disableRipples) {
           stats.ripplesNeutralized += 1;
           return undefined;
@@ -377,8 +346,8 @@ export function installPolymerOptimizer(ctx) {
 
   if (hasWhenDefined) {
     // Patch via ce.get / ce.whenDefined directly — never wrap ce.define when whenDefined exists.
-    const patchThumbCtor = (ctor) => patchPolymerTarget(ctor, applyImageMethods);
-    extraTagPatches.set('tp-yt-paper-ripple', (ctor) => patchPolymerTarget(ctor, applyRippleMethods));
+    const patchThumbCtor = (ctor) => poPatchPolymerTarget(ctor, applyImageMethods);
+    extraTagPatches.set('tp-yt-paper-ripple', (ctor) => poPatchPolymerTarget(ctor, applyRippleMethods));
     extraTagPatches.set('yt-image', patchThumbCtor);
     extraTagPatches.set('yt-thumbnail-view-model', patchThumbCtor);
     if (!cachedIsMediaRoute && doc?.readyState === 'loading') {
@@ -387,12 +356,12 @@ export function installPolymerOptimizer(ctx) {
       syncMap.set('yt-thumbnail-view-model', patchThumbCtor);
     }
   } else {
-    pendingTags.set('tp-yt-paper-ripple', (ctor) => patchPolymerTarget(ctor, applyRippleMethods));
-    pendingTags.set('yt-image', (ctor) => patchPolymerTarget(ctor, applyImageMethods));
-    pendingTags.set('yt-thumbnail-view-model', (ctor) => patchPolymerTarget(ctor, applyImageMethods));
+    pendingTags.set('tp-yt-paper-ripple', (ctor) => poPatchPolymerTarget(ctor, applyRippleMethods));
+    pendingTags.set('yt-image', (ctor) => poPatchPolymerTarget(ctor, applyImageMethods));
+    pendingTags.set('yt-thumbnail-view-model', (ctor) => poPatchPolymerTarget(ctor, applyImageMethods));
   }
   for (const tag of ['yt-img-shadow', 'yt-avatar-shape', 'yt-decorated-avatar-view-model']) {
-    extraTagPatches.set(tag, (ctor) => patchPolymerTarget(ctor, applyAvatarImageMethods));
+    extraTagPatches.set(tag, (ctor) => poPatchPolymerTarget(ctor, applyAvatarImageMethods));
   }
   if (isFn(ce.get)) {
     for (const [tag, patch] of pendingTags) {

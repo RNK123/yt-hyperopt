@@ -1,5 +1,8 @@
 import { attachFullscreenListeners, bumpDeadline, clearTimer, findActiveOrPrimaryVideo, findPlayingVideo, getPrimaryPlayer, isFn, isStr, onSharedEvent, readJsonStorage, runWhenDomReady, writeJsonStorage } from './dom-helpers.js';
 
+const MO_RE_AV1 = /av0?1/i;
+const MO_RE_AV1_VP = /av0?1|vp0?[89]/i;
+
 export function installMediaOptimizer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
@@ -74,9 +77,8 @@ export function installMediaOptimizer(ctx) {
 
   function isCodecAllowed(mime) {
     if (!config.enabled || (config.codecPolicy === 'auto' && !autoBlockAv1) || !isStr(mime)) return true;
-    const lower = mime.toLowerCase();
-    if (config.codecPolicy === 'auto' || config.codecPolicy === 'blockAV1') return !/av0?1/.test(lower);
-    if (config.codecPolicy === 'forceH264') return !/av0?1|vp0?[89]/.test(lower);
+    if (config.codecPolicy === 'auto' || config.codecPolicy === 'blockAV1') return !MO_RE_AV1.test(mime);
+    if (config.codecPolicy === 'forceH264') return !MO_RE_AV1_VP.test(mime);
     return true;
   }
 
