@@ -12,9 +12,12 @@ export { tokenizeJs, minifyJs, minifyCss };
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const DIST = path.join(ROOT, 'dist');
+const RELEASES = path.join(ROOT, 'releases');
 const EXT_SRC = path.join(ROOT, 'extension');
 const FIREFOX_DIST = path.join(DIST, 'firefox-extension');
 const CHROMIUM_DIST = path.join(DIST, 'chromium-extension');
+const FIREFOX_RELEASE = path.join(RELEASES, 'firefox-extension');
+const CHROMIUM_RELEASE = path.join(RELEASES, 'chromium-extension');
 
 export const CORE_BOOT_FILES = [
   'src/core/config.js',
@@ -363,9 +366,14 @@ function runBuild() {
   }
 
   const { browser_specific_settings: _ignored, ...chromiumBase } = manifestPkg;
+  const firefoxManifest = { ...manifestPkg, background: { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] } };
+  const chromiumManifest = { ...chromiumBase, minimum_chrome_version: '111', background: { service_worker: 'background.js' } };
+  fs.mkdirSync(RELEASES, { recursive: true });
   const targets = [
-    [FIREFOX_DIST, { ...manifestPkg, background: { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] } }],
-    [CHROMIUM_DIST, { ...chromiumBase, minimum_chrome_version: '111', background: { service_worker: 'background.js' } }],
+    [FIREFOX_DIST, firefoxManifest],
+    [CHROMIUM_DIST, chromiumManifest],
+    [FIREFOX_RELEASE, firefoxManifest],
+    [CHROMIUM_RELEASE, chromiumManifest],
   ];
   for (const [dir, manifest] of targets) writeExtensionTarget(dir, manifest, filesMap);
 
@@ -378,6 +386,10 @@ function runBuild() {
   const zipDeflateCache = new Map();
   zipDirectory(FIREFOX_DIST, xpiPath, zipDeflateCache);
   zipDirectory(CHROMIUM_DIST, chromiumZipPath, zipDeflateCache);
+  const releaseXpiPath = path.join(RELEASES, 'yt-hyperopt-firefox.xpi');
+  const releaseChromiumZipPath = path.join(RELEASES, 'yt-hyperopt-chromium.zip');
+  fs.copyFileSync(xpiPath, releaseXpiPath);
+  fs.copyFileSync(chromiumZipPath, releaseChromiumZipPath);
 
   const outputs = [
     path.join(FIREFOX_DIST, 'core.js'),
@@ -388,6 +400,8 @@ function runBuild() {
     path.join(FIREFOX_DIST, 'content.css'),
     xpiPath,
     chromiumZipPath,
+    releaseXpiPath,
+    releaseChromiumZipPath,
   ];
   for (const out of outputs) {
     console.log(`Built ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1024).toFixed(1)} KB)`);
