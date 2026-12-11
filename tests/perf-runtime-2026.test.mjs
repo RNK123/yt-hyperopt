@@ -565,7 +565,7 @@ test('RT-09: polymer-optimizer skips redundant setAttribute when reflected prope
 
   assert.equal(img.__ythoNonPlayer, true);
   assert.equal(walkedPastGrid, false, 'should early-exit at YTD-RICH-ITEM-RENDERER without walking higher');
-  assert.equal(setAttrCalls, 0, 'should skip redundant setAttribute when reflected property already updated attribute');
+  assert.equal(setAttrCalls, 1, 'only loading=eager (plain mock property, no reflection) needs setAttribute; decoding/fetchPriority reflect');
 });
 
 test('RT-10: hot-path cleanups in events.js, media-optimizer.js, flashbang-defender.js, live-chat.js, and timer-scheduler.js', () => {
