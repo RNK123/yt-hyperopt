@@ -28,7 +28,10 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Lint, build, and test
+      - name: Lint, build (with auto-update manifests), and test
+        env:
+          YTHO_GITHUB_REPO: ${{ github.repository }}
+          CRX_PRIVATE_KEY: ${{ secrets.CRX_PRIVATE_KEY }}
         run: |
           node scripts/lint.mjs
           node scripts/build.mjs
@@ -45,20 +48,28 @@ jobs:
           fi
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
 
-      - name: Publish Firefox XPI and Chromium ZIP to GitHub Release
+      - name: Publish Firefox XPI, Chromium ZIP/CRX, and auto-update manifests to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
         run: |
+          ASSETS=(
+            dist/yt-hyperopt-firefox.xpi
+            dist/yt-hyperopt-chromium.zip
+            dist/updates.json
+            dist/update-meta.json
+          )
+          if [[ -f dist/yt-hyperopt-chromium.crx ]]; then
+            ASSETS+=(dist/yt-hyperopt-chromium.crx)
+          fi
+          if [[ -f dist/update.xml ]]; then
+            ASSETS+=(dist/update.xml)
+          fi
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" \
-              dist/yt-hyperopt-firefox.xpi \
-              dist/yt-hyperopt-chromium.zip \
-              --clobber
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
           else
-            gh release create "${TAG}" \
-              dist/yt-hyperopt-firefox.xpi \
-              dist/yt-hyperopt-chromium.zip \
+            gh release create "${TAG}" "${ASSETS[@]}" \
               --target "${GITHUB_SHA}" \
               --title "yt-hyperopt ${TAG}" \
               --generate-notes

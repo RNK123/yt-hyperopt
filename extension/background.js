@@ -2,6 +2,7 @@ try {
   if (typeof importScripts === 'function') {
     if (!globalThis.__YTHO_CONFIG__) importScripts('config-shared.js');
     if (!globalThis.__YTHO_TELEMETRY_STORE__) importScripts('telemetry-store.js');
+    if (!globalThis.__YTHO_UPDATER__) importScripts('updater.js');
   }
 } catch {
   // Standalone VM test or environment without importScripts
@@ -135,6 +136,17 @@ try {
       ? globalThis.__YTHO_TELEMETRY_STORE__.createTelemetryStore(ext)
       : null;
 
+  let lastBadgeMode = null;
+  const updateChecker =
+    globalThis.__YTHO_UPDATER__?.createUpdateChecker
+      ? globalThis.__YTHO_UPDATER__.createUpdateChecker(ext, {
+          onStatusChange: async () => {
+            const cfg = sanitizeConfig(await readStoredConfigRaw());
+            await syncActionBadge(cfg, true);
+          },
+        })
+      : null;
+
   function recordBackgroundError(code, err) {
     if (!telemetryStore) return;
     const now = Date.now();
@@ -234,12 +246,21 @@ try {
     try {
       if (!ext?.action?.setBadgeText) return;
       const disabled = cfg?.enabled === false;
-      if (!force && lastBadgeDisabled === disabled) return;
+      const hasUpdate = !disabled && Boolean(updateChecker?.hasUpdateAvailable?.());
+      const nextMode = disabled ? 'off' : hasUpdate ? 'update' : 'clear';
+      if (!force && lastBadgeDisabled === disabled && lastBadgeMode === nextMode) return;
       lastBadgeDisabled = disabled;
-      await ext.action.setBadgeText({ text: disabled ? 'OFF' : '' });
-      if (disabled) {
+      lastBadgeMode = nextMode;
+      if (nextMode === 'off') {
+        await ext.action.setBadgeText({ text: 'OFF' });
         await ext.action.setBadgeBackgroundColor?.({ color: '#ef4444' });
         await ext.action.setBadgeTextColor?.({ color: '#ffffff' });
+      } else if (nextMode === 'update') {
+        await ext.action.setBadgeText({ text: 'MAJ' });
+        await ext.action.setBadgeBackgroundColor?.({ color: '#16a34a' });
+        await ext.action.setBadgeTextColor?.({ color: '#ffffff' });
+      } else {
+        await ext.action.setBadgeText({ text: '' });
       }
     } catch {}
   }
@@ -276,6 +297,10 @@ try {
     initPromise = (async () => {
       try {
         const cfg = await migrateStoredConfigIfNeeded();
+        if (updateChecker) {
+          await updateChecker.getState().catch(() => {});
+          await updateChecker.syncAlarm().catch(() => {});
+        }
         await syncAllFromConfig(cfg, true);
       } finally {
         initPromise = null;
@@ -588,9 +613,15 @@ try {
   }
 
   // --- Lifecycle & Storage Listeners ---
-  for (const evName of ['onInstalled', 'onStartup']) {
-    ext?.runtime?.[evName]?.addListener?.(() => { hydrateOnWakeup().catch(() => {}); });
-  }
+  ext?.runtime?.onInstalled?.addListener?.((details) => {
+    if (details?.reason === 'update') {
+      updateChecker?.onExtensionUpdated?.().catch(() => {});
+    }
+    hydrateOnWakeup().catch(() => {});
+  });
+  ext?.runtime?.onStartup?.addListener?.(() => {
+    hydrateOnWakeup().catch(() => {});
+  });
 
   if (ext?.runtime?.onSuspend?.addListener) {
     ext.runtime.onSuspend.addListener(() => {
@@ -622,6 +653,13 @@ try {
     ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || typeof msg.type !== 'string') return undefined;
       if (msg.type === 'SB_FETCH_SEGMENTS') return replyAsync(fetchSponsorBlockSegments(msg.videoId, msg.categories), sendResponse, { ok: false });
+      if (updateChecker) {
+        if (msg.type === 'UPDATE_GET_STATE') return replyAsync(updateChecker.getState().then((state) => ({ ok: true, state })), sendResponse, { ok: false, state: null });
+        if (msg.type === 'UPDATE_SET_CONFIG') return replyAsync(updateChecker.setConfig(msg.payload || {}), sendResponse, { ok: false });
+        if (msg.type === 'UPDATE_CHECK_NOW') return replyAsync(updateChecker.checkForUpdate(msg.source), sendResponse, { ok: false });
+        if (msg.type === 'UPDATE_APPLY_NOW') return replyAsync(updateChecker.applyNativeUpdate(), sendResponse, { ok: false });
+        if (msg.type === 'UPDATE_OPEN_DOWNLOAD') return replyAsync(updateChecker.openDownload(msg.url), sendResponse, { ok: false });
+      }
       if (!telemetryStore) return undefined;
       if (msg.type === 'TELEMETRY_INGEST') return replyAsync(telemetryStore.ingest(msg.payload), sendResponse, { ok: false });
       if (msg.type === 'TELEMETRY_GET_REPORT') return replyAsync(telemetryStore.getReport(), sendResponse, { ok: false, report: null }, true);
@@ -670,10 +708,17 @@ try {
     });
   }
 
-  // --- On-Demand Auto-Discard Alarm ---
+  // --- On-Demand Auto-Discard & Auto-Update Alarms ---
   if (ext?.alarms?.onAlarm?.addListener) {
     ext.alarms.onAlarm.addListener(async (alarm) => {
-      if (!alarm || alarm.name !== ALARM_NAME) return;
+      if (!alarm) return;
+      if (updateChecker && alarm.name === updateChecker.ALARM_NAME) {
+        try {
+          await updateChecker.checkForUpdate();
+        } catch {}
+        return;
+      }
+      if (alarm.name !== ALARM_NAME) return;
       try {
         const stored = await readStoredConfigRaw();
         const cfg = sanitizeConfig(stored);

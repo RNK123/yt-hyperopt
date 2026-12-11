@@ -54,7 +54,33 @@ Génère d'abord les paquets dans `dist/` (voir [Développement & Tests](#dével
 
 ### Chromium / Brave / Helium (111+)
 - **Non empaquetée (développement)** : ouvrir `chrome://extensions` (ou `brave://extensions`) → activer le **Mode développeur** → *Charger l'extension non empaquetée* → sélectionner le dossier `dist/chromium-extension`.
-- **Archive** : `dist/yt-hyperopt-chromium.zip`.
+- **Archive** : `dist/yt-hyperopt-chromium.zip` (et `dist/yt-hyperopt-chromium.crx` lorsqu’une clé `.crx-key.pem` est présente).
+
+## Mises à jour automatiques (Firefox & Chromium)
+
+Le projet génère nativement les manifestes de mise à jour (`updates.json` pour Firefox, `update.xml` + `.crx` signé CRX3 pour Chromium/Brave/Helium, et `update-meta.json`) lors du build et dans GitHub Actions (`.github/workflows/release.yml`).
+
+### 1. Configuration initiale (une seule fois)
+```bash
+# 1) Générer la clé RSA-2048 locale (.crx-key.pem, ignorée par git) et afficher l'ID Chromium permanent
+node scripts/auto-update.mjs --init-key
+
+# 2) Associer votre dépôt GitHub (crée update.config.json et recompile avec update_url)
+node scripts/auto-update.mjs --configure --repo=<utilisateur>/<depot>
+```
+Ajoutez le contenu de `.crx-key.pem` dans le secret GitHub Actions **`CRX_PRIVATE_KEY`** : chaque release publiera automatiquement `.xpi`, `.zip`, `.crx`, `updates.json`, `update.xml` et `update-meta.json`.
+
+### 2. Firefox (extensions non signées autorisées)
+- Installez `dist/yt-hyperopt-firefox.xpi` (ou depuis GitHub Releases) : `browser_specific_settings.gecko.update_url` pointe vers `updates.json` avec vérification `sha256` et Firefox met à jour l’extension automatiquement.
+
+### 3. Chromium / Brave / Helium
+- **Méthode native CRX3 (`update.xml`)** : `node scripts/auto-update.mjs --setup-chromium` enregistre `External Extensions/<appid>.json` pour les navigateurs détectés.
+- **Méthode dossier non empaqueté (sans politique système) + Firefox** : installez le timer `systemd --user` (toutes les 6 h + démarrage, vérification SHA-256 et remplacement atomique) :
+```bash
+node scripts/auto-update.mjs --install-timer
+```
+- **Dans la popup** : onglet *Avancé* → **Mises à jour** pour configurer la source, activer le contrôle auto (12 h) ou vérifier/installer en un clic.
+
 
 ## Développement & Tests
 

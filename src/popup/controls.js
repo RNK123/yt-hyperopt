@@ -34,6 +34,18 @@ const btnReset = document.getElementById('btn-reset');
 const btnPurge = document.getElementById('btn-purge');
 const btnReload = document.getElementById('btn-reload');
 
+const updateBanner = document.getElementById('update-banner');
+const updateBannerText = document.getElementById('update-banner-text');
+const btnUpdateInstall = document.getElementById('btn-update-install');
+const updateDetails = document.getElementById('update-details');
+const updateVersionBadge = document.getElementById('update-version-badge');
+const updateStatusText = document.getElementById('update-status-text');
+const updateSourceInput = document.getElementById('update-source-input');
+const btnUpdateSave = document.getElementById('btn-update-save');
+const toggleUpdateAuto = document.getElementById('opt-update-auto');
+const btnUpdateCheck = document.getElementById('btn-update-check');
+const btnUpdateDownload = document.getElementById('btn-update-download');
+
 // Dynamically created control references
 let sbCatToggleBtn = null;
 let sbCatCountEl = null;
@@ -58,6 +70,7 @@ const feedbackTimers = new Map();
 const feedbackDefaultLabels = new WeakMap();
 const lastRenderedText = new Map();
 let lastDiagReport = null;
+let lastUpdateState = null;
 
 const checkboxes = new Map();
 const sbCategoryChips = new Map();

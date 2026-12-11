@@ -23,6 +23,8 @@ const MIME_TYPES = {
   '.svg': 'image/svg+xml',
   '.zip': 'application/zip',
   '.xpi': 'application/x-xpinstall',
+  '.crx': 'application/x-chrome-extension',
+  '.xml': 'application/xml; charset=utf-8',
 };
 
 function ensureBuilt() {
@@ -236,6 +238,26 @@ const PREVIEW_SHIM_JS = `(() => {
     recentEvents: [{ type: 'watch_ready', ms: 268 }],
   };
 
+  const previewBrowser = params.get('browser') === 'chromium' ? 'chromium' : 'firefox';
+  let updateState = {
+    currentVersion: '9.9.1',
+    browser: previewBrowser,
+    source: '',
+    effectiveSource: '',
+    autoCheck: true,
+    autoApply: true,
+    hasNativeUpdateUrl: true,
+    canRequestNativeCheck: previewBrowser === 'chromium',
+    latestVersion: null,
+    nativeReadyVersion: null,
+    nativeDownloading: false,
+    updateAvailable: false,
+    downloadUrl: null,
+    releaseUrl: null,
+    checkedAt: null,
+    error: null,
+  };
+
   function getFullConfig() {
     const api = globalThis.__YTHO_CONFIG__;
     const defaults = api?.DEFAULT_CONFIG ? { ...api.DEFAULT_CONFIG } : {};
@@ -318,6 +340,58 @@ const PREVIEW_SHIM_JS = `(() => {
           diagReport = null;
           return { ok: true, report: null };
         }
+        if (msg.type === 'UPDATE_GET_STATE') {
+          return { ok: true, state: { ...updateState } };
+        }
+        if (msg.type === 'UPDATE_SET_CONFIG') {
+          const p = msg.payload || {};
+          if (typeof p.source === 'string') {
+            updateState.source = p.source.trim();
+            updateState.effectiveSource = updateState.source;
+          }
+          if (typeof p.autoCheck === 'boolean') {
+            updateState.autoCheck = p.autoCheck;
+          }
+          if (typeof p.autoApply === 'boolean') {
+            updateState.autoApply = p.autoApply;
+          }
+          updateState.error = null;
+          return { ok: true, state: { ...updateState } };
+        }
+        if (msg.type === 'UPDATE_CHECK_NOW') {
+          const src = (typeof msg.source === 'string' && msg.source.trim()) || updateState.effectiveSource;
+          updateState.checkedAt = Date.now();
+          if (updateState.browser === 'chromium' && updateState.hasNativeUpdateUrl) {
+            updateState.error = null;
+            updateState.latestVersion = '9.10.0';
+            updateState.nativeReadyVersion = '9.10.0';
+            updateState.updateAvailable = true;
+            return { ok: true, native: true, state: { ...updateState } };
+          }
+          if (!src) {
+            updateState.error = 'Aucune source configurée (ex. utilisateur/yt-hyperopt).';
+            updateState.updateAvailable = false;
+            return { ok: false, error: updateState.error, state: { ...updateState } };
+          }
+          updateState.error = null;
+          updateState.latestVersion = '9.10.0';
+          updateState.updateAvailable = true;
+          updateState.downloadUrl = '/dist/yt-hyperopt-firefox.xpi';
+          updateState.releaseUrl = '/dist/update-meta.json';
+          return { ok: true, state: { ...updateState } };
+        }
+        if (msg.type === 'UPDATE_APPLY_NOW') {
+          if (updateState.nativeReadyVersion) {
+            updateState.currentVersion = updateState.nativeReadyVersion;
+            updateState.nativeReadyVersion = null;
+            updateState.updateAvailable = false;
+            return { ok: true, reloading: true };
+          }
+          return { ok: false };
+        }
+        if (msg.type === 'UPDATE_OPEN_DOWNLOAD') {
+          return { ok: true, url: updateState.downloadUrl || '/dist/yt-hyperopt-firefox.xpi' };
+        }
         return { ok: false };
       },
     },
@@ -369,13 +443,22 @@ const server = http.createServer((req, res) => {
 
   if (pathname.startsWith('/dist/')) {
     const fileName = pathname.slice('/dist/'.length);
-    if (fileName === 'yt-hyperopt-firefox.xpi' || fileName === 'yt-hyperopt-chromium.zip') {
+    const allowedDist = new Set([
+      'yt-hyperopt-firefox.xpi',
+      'yt-hyperopt-chromium.zip',
+      'yt-hyperopt-chromium.crx',
+      'updates.json',
+      'update.xml',
+      'update-meta.json',
+    ]);
+    if (allowedDist.has(fileName)) {
       const target = path.join(DIST_DIR, fileName);
       if (fs.existsSync(target)) {
         const ext = path.extname(target).toLowerCase();
+        const isDownload = ext === '.xpi' || ext === '.zip' || ext === '.crx';
         res.writeHead(200, {
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-          'Content-Disposition': `attachment; filename="${fileName}"`,
+          ...(isDownload ? { 'Content-Disposition': `attachment; filename="${fileName}"` } : { 'Cache-Control': 'no-cache' }),
         });
         fs.createReadStream(target).pipe(res);
         return;

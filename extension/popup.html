@@ -55,6 +55,12 @@
         <p class="banner-text">Ouvrez YouTube pour les stats en direct. Vos réglages restent modifiables.</p>
       </div>
 
+      <div id="update-banner" class="banner update-banner hidden" role="status" aria-live="polite">
+        <span class="banner-dot update-banner-dot" aria-hidden="true"></span>
+        <p id="update-banner-text" class="banner-text update-banner-text">Mise à jour disponible</p>
+        <button id="btn-update-install" class="update-banner-btn" type="button">Installer</button>
+      </div>
+
       <div id="kpi-strip" class="kpi-strip hidden" aria-label="Statistiques en direct">
         <div class="kpi-card">
           <span id="kpi-mem-val" class="kpi-val">—</span>
@@ -115,6 +121,47 @@
           <div class="diag-actions">
             <button id="btn-copy-diag" class="btn-diag" type="button">Copier diagnostic JSON</button>
             <button id="btn-reset-diag" class="btn-diag btn-diag-danger" type="button">Vider</button>
+          </div>
+        </div>
+      </details>
+
+      <details id="update-details" class="adv-group">
+        <summary class="adv-summary">
+          <span>Mises à jour</span>
+          <span class="adv-meta">
+            <span id="update-version-badge" class="adv-count">v…</span>
+            <span class="adv-chevron" aria-hidden="true"></span>
+          </span>
+        </summary>
+        <div class="adv-body update-body">
+          <p id="update-status-text" class="update-status-line">Version locale · non vérifiée</p>
+          <div class="update-field">
+            <label class="update-label" for="update-source-input">Source (dépôt GitHub ou URL HTTPS)</label>
+            <div class="update-input-row">
+              <input
+                id="update-source-input"
+                class="text-input"
+                type="text"
+                placeholder="utilisateur/yt-hyperopt"
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <button id="btn-update-save" class="btn-diag update-save-btn" type="button">OK</button>
+            </div>
+          </div>
+          <div class="toggle-row update-toggle-row">
+            <div class="toggle-info">
+              <label class="toggle-title" for="opt-update-auto">Vérification automatique</label>
+              <span class="toggle-desc">Contrôle toutes les 12 h en arrière-plan</span>
+            </div>
+            <label class="switch">
+              <input id="opt-update-auto" type="checkbox" checked>
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="update-actions">
+            <button id="btn-update-check" class="btn-diag" type="button">Vérifier maintenant</button>
+            <button id="btn-update-download" class="btn-diag btn-diag-accent hidden" type="button">Installer la MAJ</button>
           </div>
         </div>
       </details>

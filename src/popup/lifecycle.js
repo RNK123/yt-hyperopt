@@ -404,6 +404,118 @@ if (btnReset) {
   });
 }
 
+async function refreshUpdateState() {
+  if (!ext?.runtime?.sendMessage) return null;
+  try {
+    const res = await ext.runtime.sendMessage({ type: 'UPDATE_GET_STATE' });
+    if (res && res.ok && res.state) {
+      renderUpdateState(res.state);
+      return res.state;
+    }
+  } catch {}
+  return null;
+}
+
+async function saveUpdateSource() {
+  if (!ext?.runtime?.sendMessage || !updateSourceInput) return;
+  const source = String(updateSourceInput.value || '').trim();
+  try {
+    const res = await ext.runtime.sendMessage({
+      type: 'UPDATE_SET_CONFIG',
+      payload: { source, autoCheck: toggleUpdateAuto ? Boolean(toggleUpdateAuto.checked) : true },
+    });
+    if (res && res.ok && res.state) {
+      renderUpdateState(res.state);
+      showTemporaryFeedback(btnUpdateSave, 'OK ✓', 1200);
+    } else if (res && res.error && updateStatusText) {
+      setTextIfChanged(updateStatusText, 'updateStatusText', res.error);
+      setClass(updateStatusText, 'is-error', true);
+    }
+  } catch {}
+}
+
+async function triggerUpdateCheck() {
+  if (!ext?.runtime?.sendMessage || !btnUpdateCheck) return;
+  btnUpdateCheck.disabled = true;
+  if (updateStatusText) {
+    setTextIfChanged(updateStatusText, 'updateStatusText', 'Vérification en cours…');
+    setClass(updateStatusText, 'is-error', false);
+  }
+  try {
+    const typedSource = updateSourceInput ? String(updateSourceInput.value || '').trim() : '';
+    if (typedSource) {
+      await ext.runtime.sendMessage({
+        type: 'UPDATE_SET_CONFIG',
+        payload: { source: typedSource },
+      }).catch(() => {});
+    }
+    const res = await ext.runtime.sendMessage({ type: 'UPDATE_CHECK_NOW', source: typedSource || undefined });
+    if (res && res.state) renderUpdateState(res.state);
+    if (res && res.ok) {
+      showTemporaryFeedback(
+        btnUpdateCheck,
+        res.state?.updateAvailable ? `v${res.state.latestVersion} !` : 'À jour ✓',
+        1600
+      );
+    } else {
+      showTemporaryFeedback(btnUpdateCheck, 'Échec', 1500);
+    }
+  } catch {
+    showTemporaryFeedback(btnUpdateCheck, 'Erreur', 1500);
+  } finally {
+    btnUpdateCheck.disabled = false;
+  }
+}
+
+async function triggerUpdateInstall() {
+  if (!ext?.runtime?.sendMessage) return;
+  try {
+    if (lastUpdateState?.nativeReadyVersion) {
+      await ext.runtime.sendMessage({ type: 'UPDATE_APPLY_NOW' });
+      return;
+    }
+    await ext.runtime.sendMessage({ type: 'UPDATE_OPEN_DOWNLOAD' });
+  } catch {}
+}
+
+if (btnUpdateSave) {
+  btnUpdateSave.addEventListener('click', () => { saveUpdateSource(); });
+}
+if (updateSourceInput) {
+  updateSourceInput.addEventListener('keydown', (ev) => {
+    if (ev && ev.key === 'Enter') {
+      ev.preventDefault?.();
+      saveUpdateSource();
+    }
+  });
+}
+if (toggleUpdateAuto) {
+  toggleUpdateAuto.addEventListener('change', async () => {
+    if (!ext?.runtime?.sendMessage) return;
+    try {
+      const res = await ext.runtime.sendMessage({
+        type: 'UPDATE_SET_CONFIG',
+        payload: { autoCheck: Boolean(toggleUpdateAuto.checked) },
+      });
+      if (res && res.ok && res.state) renderUpdateState(res.state);
+    } catch {}
+  });
+}
+if (btnUpdateCheck) {
+  btnUpdateCheck.addEventListener('click', () => { triggerUpdateCheck(); });
+}
+if (btnUpdateDownload) {
+  btnUpdateDownload.addEventListener('click', () => { triggerUpdateInstall(); });
+}
+if (btnUpdateInstall) {
+  btnUpdateInstall.addEventListener('click', () => { triggerUpdateInstall(); });
+}
+if (updateDetails) {
+  updateDetails.addEventListener('toggle', () => {
+    if (updateDetails.open) refreshUpdateState().catch(() => {});
+  });
+}
+
 if (ext?.storage?.onChanged?.addListener) {
   ext.storage.onChanged.addListener(handleStorageChanged);
 }
@@ -462,6 +574,7 @@ async function init() {
     }
   }
   scheduleAdvancedGroupsBuild();
+  refreshUpdateState().catch(() => {});
 }
 
 init();

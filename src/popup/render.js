@@ -131,6 +131,81 @@ function renderTelemetryReport(report) {
   setTextIfChanged(diagBox, 'diagBox', nextText);
 }
 
+function renderUpdateState(state) {
+  if (!state || typeof state !== 'object') return;
+  lastUpdateState = state;
+  const curVer = state.currentVersion ? `v${state.currentVersion}` : 'v?';
+  const isNativeReady = Boolean(state.nativeReadyVersion);
+  const isNativeDownloading = Boolean(state.nativeDownloading && !isNativeReady);
+  const hasUpdate = Boolean((state.updateAvailable || isNativeReady) && state.latestVersion);
+  const isFirefox = state.browser === 'firefox';
+  const canAct = isNativeReady || Boolean(state.downloadUrl || state.releaseUrl);
+
+  if (updateVersionBadge) {
+    setTextIfChanged(
+      updateVersionBadge,
+      'updateVersionBadge',
+      hasUpdate ? `v${state.latestVersion} ↑` : curVer
+    );
+    setClass(updateVersionBadge, 'is-update', hasUpdate);
+  }
+
+  if (updateBanner) {
+    setClass(updateBanner, 'hidden', !hasUpdate);
+  }
+  if (hasUpdate && updateBannerText) {
+    const bannerMsg = isNativeReady
+      ? `Mise à jour v${state.latestVersion} prête`
+      : isNativeDownloading
+        ? `Téléchargement v${state.latestVersion}…`
+        : `Mise à jour v${state.latestVersion} disponible`;
+    setTextIfChanged(updateBannerText, 'updateBannerText', bannerMsg);
+  }
+  if (btnUpdateInstall) {
+    btnUpdateInstall.textContent = isNativeReady ? 'Appliquer' : isFirefox ? 'Installer' : 'Télécharger';
+    btnUpdateInstall.disabled = isNativeDownloading || !canAct;
+  }
+
+  if (updateSourceInput && document.activeElement !== updateSourceInput) {
+    const val = state.source || state.effectiveSource || '';
+    if (updateSourceInput.value !== val) updateSourceInput.value = val;
+  }
+  if (toggleUpdateAuto) {
+    toggleUpdateAuto.checked = state.autoCheck !== false;
+  }
+
+  if (btnUpdateDownload) {
+    setClass(btnUpdateDownload, 'hidden', !hasUpdate || isNativeDownloading);
+    btnUpdateDownload.textContent = isNativeReady
+      ? `Appliquer v${state.latestVersion}`
+      : isFirefox
+        ? `Installer v${state.latestVersion}`
+        : `Télécharger v${state.latestVersion}`;
+    btnUpdateDownload.disabled = !canAct;
+  }
+
+  if (updateStatusText) {
+    const nativeNote = state.hasNativeUpdateUrl ? ' · Auto-MAJ native active' : '';
+    let msg;
+    if (state.error) {
+      msg = `${curVer} · ${state.error}`;
+    } else if (isNativeReady) {
+      msg = `${curVer} → v${state.latestVersion} prête · Cliquez Appliquer`;
+    } else if (isNativeDownloading) {
+      msg = `${curVer} → v${state.latestVersion} · Téléchargement natif en cours…`;
+    } else if (hasUpdate) {
+      msg = `${curVer} → v${state.latestVersion} disponible${nativeNote}`;
+    } else if (state.checkedAt) {
+      msg = `${curVer} · À jour${nativeNote}`;
+    } else {
+      msg = `${curVer} · Prêt${nativeNote}`;
+    }
+    setTextIfChanged(updateStatusText, 'updateStatusText', msg);
+    setClass(updateStatusText, 'is-update', hasUpdate && !state.error);
+    setClass(updateStatusText, 'is-error', Boolean(state.error));
+  }
+}
+
 function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
   const source = cfg && typeof cfg === 'object' ? cfg : {};
   const merged = mergeWithDefaults

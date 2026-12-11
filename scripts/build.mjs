@@ -7,6 +7,14 @@ import { readPopupCssSource, readPopupSource } from '../src/popup/files.mjs';
 import { tokenizeJs } from './build/js-tokenizer.mjs';
 import { minifyJs } from './build/js-minifier.mjs';
 import { minifyCss, minifyHtml } from './build/css-minifier.mjs';
+import { deriveCrxKeyInfo, loadCrxPrivateKey, packCrx3 } from './build/crx3.mjs';
+import {
+  buildChromiumUpdateXml,
+  buildFirefoxUpdatesJson,
+  buildUpdateMetaJson,
+  resolveUpdateConfig,
+  sha256FileHex,
+} from './build/updater.mjs';
 
 export { tokenizeJs, minifyJs, minifyCss };
 
@@ -14,10 +22,6 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 const RELEASES = path.join(ROOT, 'releases');
 const EXT_SRC = path.join(ROOT, 'extension');
-const FIREFOX_DIST = path.join(DIST, 'firefox-extension');
-const CHROMIUM_DIST = path.join(DIST, 'chromium-extension');
-const FIREFOX_RELEASE = path.join(RELEASES, 'firefox-extension');
-const CHROMIUM_RELEASE = path.join(RELEASES, 'chromium-extension');
 
 export const CORE_BOOT_FILES = [
   'src/core/config.js',
@@ -325,7 +329,24 @@ function writeExtensionTarget(targetDir, manifest, filesMap) {
   return targetDir;
 }
 
-function runBuild() {
+function parseBuildCliArgs(argv) {
+  const opts = {};
+  for (const arg of argv) {
+    if (arg.startsWith('--repo=')) opts.repo = arg.slice('--repo='.length);
+    else if (arg.startsWith('--update-url=')) opts.updateBaseUrl = arg.slice('--update-url='.length);
+    else if (arg.startsWith('--crx-key=')) opts.keyPath = arg.slice('--crx-key='.length);
+  }
+  return opts;
+}
+
+export function runBuild(options = {}) {
+  const distDir = options.distDir ? path.resolve(options.distDir) : DIST;
+  const releasesDir = options.releasesDir ? path.resolve(options.releasesDir) : RELEASES;
+  const firefoxDist = path.join(distDir, 'firefox-extension');
+  const chromiumDist = path.join(distDir, 'chromium-extension');
+  const firefoxRelease = path.join(releasesDir, 'firefox-extension');
+  const chromiumRelease = path.join(releasesDir, 'chromium-extension');
+
   const { version: VERSION } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   const manifestPkg = JSON.parse(fs.readFileSync(path.join(EXT_SRC, 'manifest.json'), 'utf8'));
   if (manifestPkg.version !== VERSION) {
@@ -335,7 +356,12 @@ function runBuild() {
   if (!Array.isArray(dnrRules) || dnrRules.length === 0) {
     throw new Error('extension/dnr-telemetry.json must be a non-empty JSON array of rules');
   }
-  fs.mkdirSync(DIST, { recursive: true });
+  fs.mkdirSync(distDir, { recursive: true });
+  fs.mkdirSync(releasesDir, { recursive: true });
+
+  const updateCfg = resolveUpdateConfig(ROOT, VERSION, options);
+  const crxPrivateKey = loadCrxPrivateKey(ROOT, options);
+  const crxKeyInfo = crxPrivateKey ? deriveCrxKeyInfo(crxPrivateKey) : null;
 
   const sharedBootSymbols = computeBootDeferredBridge(CORE_BOOT_FILES, CORE_DEFERRED_FILES);
   const bootFooter = `  bootHyperOpt(globalThis, { exports: { ${sharedBootSymbols.join(', ')} } });`;
@@ -361,53 +387,187 @@ function runBuild() {
     'popup.html': minifyHtml(fs.readFileSync(path.join(EXT_SRC, 'popup.html'), 'utf8')),
     'popup.js': minifyJs(`(() => {\n${stripBuildBlocks(readPopupSource(ROOT))}\n})();\n`),
   };
-  for (const name of ['bridge.js', 'telemetry-store.js', 'background.js', 'live-chat.js']) {
+  for (const name of ['bridge.js', 'telemetry-store.js', 'updater.js', 'background.js', 'live-chat.js']) {
     filesMap[name] = minifyJs(stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8')));
   }
 
-  const { browser_specific_settings: _ignored, ...chromiumBase } = manifestPkg;
-  const firefoxManifest = { ...manifestPkg, background: { scripts: ['config-shared.js', 'telemetry-store.js', 'background.js'] } };
-  const chromiumManifest = { ...chromiumBase, minimum_chrome_version: '111', background: { service_worker: 'background.js' } };
-  fs.mkdirSync(RELEASES, { recursive: true });
+  const { browser_specific_settings: rawBss, ...chromiumBase } = manifestPkg;
+  const firefoxGecko = {
+    ...(rawBss?.gecko || {}),
+    ...(updateCfg.firefoxUpdateUrl ? { update_url: updateCfg.firefoxUpdateUrl } : {}),
+  };
+  const firefoxManifest = {
+    ...manifestPkg,
+    browser_specific_settings: {
+      ...rawBss,
+      gecko: firefoxGecko,
+    },
+    background: { scripts: ['config-shared.js', 'telemetry-store.js', 'updater.js', 'background.js'] },
+  };
+  const chromiumManifest = {
+    ...chromiumBase,
+    minimum_chrome_version: '111',
+    ...(crxKeyInfo ? { key: crxKeyInfo.publicKeyBase64 } : {}),
+    ...(updateCfg.chromiumUpdateUrl && crxKeyInfo ? { update_url: updateCfg.chromiumUpdateUrl } : {}),
+    background: { service_worker: 'background.js' },
+  };
+
   const targets = [
-    [FIREFOX_DIST, firefoxManifest],
-    [CHROMIUM_DIST, chromiumManifest],
-    [FIREFOX_RELEASE, firefoxManifest],
-    [CHROMIUM_RELEASE, chromiumManifest],
+    [firefoxDist, firefoxManifest],
+    [chromiumDist, chromiumManifest],
+    [firefoxRelease, firefoxManifest],
+    [chromiumRelease, chromiumManifest],
   ];
   for (const [dir, manifest] of targets) writeExtensionTarget(dir, manifest, filesMap);
 
-  for (const name of ['core.js', 'core-deferred.js', 'config-shared.js', 'telemetry-store.js', 'bridge.js', 'background.js', 'live-chat.js', 'popup.js']) {
+  for (const name of [
+    'core.js',
+    'core-deferred.js',
+    'config-shared.js',
+    'telemetry-store.js',
+    'updater.js',
+    'bridge.js',
+    'background.js',
+    'live-chat.js',
+    'popup.js',
+  ]) {
     new vm.Script(filesMap[name], { filename: name });
   }
 
-  const xpiPath = path.join(DIST, 'yt-hyperopt-firefox.xpi');
-  const chromiumZipPath = path.join(DIST, 'yt-hyperopt-chromium.zip');
+  const xpiPath = path.join(distDir, 'yt-hyperopt-firefox.xpi');
+  const chromiumZipPath = path.join(distDir, 'yt-hyperopt-chromium.zip');
   const zipDeflateCache = new Map();
-  zipDirectory(FIREFOX_DIST, xpiPath, zipDeflateCache);
-  zipDirectory(CHROMIUM_DIST, chromiumZipPath, zipDeflateCache);
-  const releaseXpiPath = path.join(RELEASES, 'yt-hyperopt-firefox.xpi');
-  const releaseChromiumZipPath = path.join(RELEASES, 'yt-hyperopt-chromium.zip');
+  zipDirectory(firefoxDist, xpiPath, zipDeflateCache);
+  zipDirectory(chromiumDist, chromiumZipPath, zipDeflateCache);
+  const releaseXpiPath = path.join(releasesDir, 'yt-hyperopt-firefox.xpi');
+  const releaseChromiumZipPath = path.join(releasesDir, 'yt-hyperopt-chromium.zip');
   fs.copyFileSync(xpiPath, releaseXpiPath);
   fs.copyFileSync(chromiumZipPath, releaseChromiumZipPath);
 
+  const xpiSha256 = sha256FileHex(xpiPath);
+  const chromiumZipSha256 = sha256FileHex(chromiumZipPath);
+
   const outputs = [
-    path.join(FIREFOX_DIST, 'core.js'),
-    path.join(FIREFOX_DIST, 'core-deferred.js'),
-    path.join(CHROMIUM_DIST, 'core.js'),
-    path.join(CHROMIUM_DIST, 'core-deferred.js'),
-    path.join(FIREFOX_DIST, 'config-shared.js'),
-    path.join(FIREFOX_DIST, 'content.css'),
+    path.join(firefoxDist, 'core.js'),
+    path.join(firefoxDist, 'core-deferred.js'),
+    path.join(chromiumDist, 'core.js'),
+    path.join(chromiumDist, 'core-deferred.js'),
+    path.join(firefoxDist, 'config-shared.js'),
+    path.join(firefoxDist, 'content.css'),
     xpiPath,
     chromiumZipPath,
     releaseXpiPath,
     releaseChromiumZipPath,
   ];
-  for (const out of outputs) {
-    console.log(`Built ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1024).toFixed(1)} KB)`);
+
+  // Optional signed CRX3 for Chromium / Brave / Helium native auto-update
+  let crxResult = null;
+  const crxPath = path.join(distDir, 'yt-hyperopt-chromium.crx');
+  const releaseCrxPath = path.join(releasesDir, 'yt-hyperopt-chromium.crx');
+  if (crxPrivateKey) {
+    crxResult = packCrx3(fs.readFileSync(chromiumZipPath), crxPrivateKey);
+    fs.writeFileSync(crxPath, crxResult.crxBuffer);
+    fs.copyFileSync(crxPath, releaseCrxPath);
+    outputs.push(crxPath, releaseCrxPath);
+  } else {
+    fs.rmSync(crxPath, { force: true });
+    fs.rmSync(releaseCrxPath, { force: true });
   }
+
+  // Firefox native updates.json (when update base URL / GitHub repo is configured)
+  const updatesJsonPath = path.join(distDir, 'updates.json');
+  const releaseUpdatesJsonPath = path.join(releasesDir, 'updates.json');
+  if (updateCfg.assetBaseUrl && firefoxGecko.id) {
+    const updatesJson = buildFirefoxUpdatesJson({
+      addonId: firefoxGecko.id,
+      version: VERSION,
+      xpiUrl: `${updateCfg.assetBaseUrl}/yt-hyperopt-firefox.xpi`,
+      xpiSha256,
+      minGecko: firefoxGecko.strict_min_version || '140.0',
+      minGeckoAndroid: rawBss?.gecko_android?.strict_min_version || '142.0',
+      releaseNotesUrl: updateCfg.releasePageUrl,
+    });
+    const body = `${JSON.stringify(updatesJson, null, 2)}\n`;
+    fs.writeFileSync(updatesJsonPath, body, 'utf8');
+    fs.writeFileSync(releaseUpdatesJsonPath, body, 'utf8');
+    outputs.push(updatesJsonPath);
+  } else {
+    fs.rmSync(updatesJsonPath, { force: true });
+    fs.rmSync(releaseUpdatesJsonPath, { force: true });
+  }
+
+  // Chromium native update.xml (when update base URL + CRX3 signing key are configured)
+  const updateXmlPath = path.join(distDir, 'update.xml');
+  const releaseUpdateXmlPath = path.join(releasesDir, 'update.xml');
+  if (updateCfg.assetBaseUrl && crxResult) {
+    const xmlBody = buildChromiumUpdateXml({
+      appId: crxResult.appId,
+      version: VERSION,
+      crxUrl: `${updateCfg.assetBaseUrl}/yt-hyperopt-chromium.crx`,
+      crxSha256: crxResult.sha256,
+      minChrome: chromiumManifest.minimum_chrome_version || '111',
+    });
+    fs.writeFileSync(updateXmlPath, xmlBody, 'utf8');
+    fs.writeFileSync(releaseUpdateXmlPath, xmlBody, 'utf8');
+    outputs.push(updateXmlPath);
+  } else {
+    fs.rmSync(updateXmlPath, { force: true });
+    fs.rmSync(releaseUpdateXmlPath, { force: true });
+  }
+
+  // Universal update-meta.json (always emitted with SHA-256 checksums for CLI / popup / server)
+  const updateMeta = buildUpdateMetaJson({
+    version: VERSION,
+    tag: updateCfg.tag,
+    repo: updateCfg.repo,
+    releasePageUrl: updateCfg.releasePageUrl,
+    firefox: {
+      id: firefoxGecko.id,
+      file: 'yt-hyperopt-firefox.xpi',
+      url: updateCfg.assetBaseUrl ? `${updateCfg.assetBaseUrl}/yt-hyperopt-firefox.xpi` : null,
+      sha256: xpiSha256,
+      updateManifestUrl: updateCfg.firefoxUpdateUrl,
+      minVersion: firefoxGecko.strict_min_version || '140.0',
+    },
+    chromium: {
+      id: crxResult?.appId || null,
+      crxFile: crxResult ? 'yt-hyperopt-chromium.crx' : null,
+      crxUrl: crxResult && updateCfg.assetBaseUrl ? `${updateCfg.assetBaseUrl}/yt-hyperopt-chromium.crx` : null,
+      crxSha256: crxResult?.sha256 || null,
+      zipFile: 'yt-hyperopt-chromium.zip',
+      zipUrl: updateCfg.assetBaseUrl ? `${updateCfg.assetBaseUrl}/yt-hyperopt-chromium.zip` : null,
+      zipSha256: chromiumZipSha256,
+      updateManifestUrl: crxResult ? updateCfg.chromiumUpdateUrl : null,
+      minVersion: chromiumManifest.minimum_chrome_version || '111',
+    },
+  });
+  const metaBody = `${JSON.stringify(updateMeta, null, 2)}\n`;
+  const metaPath = path.join(distDir, 'update-meta.json');
+  const releaseMetaPath = path.join(releasesDir, 'update-meta.json');
+  fs.writeFileSync(metaPath, metaBody, 'utf8');
+  fs.writeFileSync(releaseMetaPath, metaBody, 'utf8');
+  outputs.push(metaPath);
+
+  if (!options.silent) {
+    for (const out of outputs) {
+      console.log(`Built ${path.relative(ROOT, out)} (${(fs.statSync(out).size / 1024).toFixed(1)} KB)`);
+    }
+    if (updateCfg.firefoxUpdateUrl) {
+      console.log(`Auto-update Firefox: ${updateCfg.firefoxUpdateUrl}`);
+    }
+    if (crxResult) {
+      console.log(`Auto-update Chromium CRX3: appid=${crxResult.appId}${updateCfg.chromiumUpdateUrl ? ` (${updateCfg.chromiumUpdateUrl})` : ''}`);
+    }
+  }
+
+  return {
+    version: VERSION,
+    updateCfg,
+    crxAppId: crxResult?.appId || null,
+    updateMeta,
+  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  runBuild();
+  runBuild(parseBuildCliArgs(process.argv.slice(2)));
 }

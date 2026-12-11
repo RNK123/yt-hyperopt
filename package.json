@@ -11,6 +11,9 @@
     "test": "node --test tests/*.test.mjs",
     "test:e2e": "node tests/e2e/chromium-logs.mjs",
     "telemetry": "node scripts/read-telemetry.mjs",
+    "update": "node scripts/auto-update.mjs",
+    "update:check": "node scripts/auto-update.mjs --check",
+    "update:setup": "node scripts/auto-update.mjs --init-key",
     "verify": "node scripts/lint.mjs && node scripts/build.mjs && node --test tests/*.test.mjs"
   }
 }
