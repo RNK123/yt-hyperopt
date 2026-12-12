@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "YT-HyperOpt",
-  "version": "9.9.6",
+  "version": "9.9.7",
   "description": "Optimiseur CPU, RAM, chargement, SponsorBlock et confort visuel pour YouTube.",
   "browser_specific_settings": {
     "gecko": {
