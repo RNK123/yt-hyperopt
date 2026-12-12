@@ -1,10 +1,12 @@
-// Scope-aware JS minifier for yt-hyperopt extension bundles:
-// - Fixed-point dead top-level IIFE function & pure-const elimination
-// - Scope-aware identifier mangling (with 1-char reuse across sibling scopes, braceless loops, destructuring)
-// - Safe boolean (true->!0, false->!1) and standalone undefined (void 0) constant folding
-// - Adjacent const/let statement merging
-// - Statement-block newline stripping while preserving ASI & restricted-production newlines
-
+/**
+ * Zero-dependency scope-aware JavaScript minifier for yt-hyperopt bundles.
+ * Features:
+ *  - Fixed-point dead top-level IIFE function & pure const stripping (ASI-safe)
+ *  - Adjacent semicolon-terminated const/let merging
+ *  - Lexical scope-aware identifier mangling with sibling 1-char reuse & var hoisting
+ *  - Safe constant folding (undefined -> void 0, true -> !0, false -> !1)
+ *  - Statement-block newline elision with ASI and numeric-dot preservation
+ */
 import { tokenizeJs } from './js-tokenizer.mjs';
 
 const KEYWORDS = new Set([
@@ -13,48 +15,42 @@ const KEYWORDS = new Set([
   'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'let',
   'new', 'null', 'return', 'static', 'super', 'switch', 'this', 'throw',
   'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
-  'arguments', 'eval', 'async', 'of', 'as', 'from', 'get', 'set',
+  'arguments', 'eval', 'undefined', 'NaN', 'Infinity', 'as', 'of', 'from',
+  'get', 'set', 'async',
 ]);
 
 const RESERVED_SHORT = new Set([
-  'do', 'if', 'in', 'of', 'for', 'let', 'new', 'try', 'var',
+  'do', 'if', 'in', 'of', 'as', 'for', 'let', 'new', 'try', 'var', 'get', 'set',
 ]);
 
-const RESTRICTED_PREV = new Set(['return', 'throw', 'break', 'continue', 'yield']);
+const ALPHABET_START = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$';
+const ALPHABET_PART = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$';
 
-const MANGLE_ALPHA = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$';
-const MANGLE_PART = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$';
-
-function mangleNameForIndex(idx) {
-  if (idx < MANGLE_ALPHA.length) return MANGLE_ALPHA[idx];
-  let n = idx - MANGLE_ALPHA.length;
-  let out = MANGLE_ALPHA[n % MANGLE_ALPHA.length];
-  n = Math.floor(n / MANGLE_ALPHA.length);
-  while (true) {
-    out += MANGLE_PART[n % MANGLE_PART.length];
-    if (n < MANGLE_PART.length) break;
-    n = Math.floor(n / MANGLE_PART.length) - 1;
+function* shortNameGenerator(forbidden) {
+  for (let i = 0; i < ALPHABET_START.length; i += 1) {
+    const c = ALPHABET_START[i];
+    if (!forbidden.has(c)) yield c;
   }
-  return out;
+  for (let i = 0; i < ALPHABET_START.length; i += 1) {
+    for (let j = 0; j < ALPHABET_PART.length; j += 1) {
+      const name = ALPHABET_START[i] + ALPHABET_PART[j];
+      if (!RESERVED_SHORT.has(name) && !forbidden.has(name)) yield name;
+    }
+  }
+  for (let n = 0; ; n += 1) {
+    const name = `_$${n.toString(36)}`;
+    if (!forbidden.has(name)) yield name;
+  }
 }
 
-function isIdentOrNum(t) {
-  return t && (t.type === 'ident' || t.type === 'num');
-}
-
-function isMemberKey(tokens, i) {
-  const prev = i > 0 ? tokens[i - 1] : null;
-  return Boolean(prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.'));
-}
-
-function findMatching(tokens, openIdx, openVal, closeVal) {
+function findMatching(tokens, startIdx, openVal, closeVal) {
   let depth = 0;
-  for (let i = openIdx; i < tokens.length; i++) {
+  for (let i = startIdx; i < tokens.length; i += 1) {
     const t = tokens[i];
     if (t.type === 'punct') {
-      if (t.value === openVal) depth++;
+      if (t.value === openVal) depth += 1;
       else if (t.value === closeVal) {
-        depth--;
+        depth -= 1;
         if (depth === 0) return i;
       }
     }
@@ -62,1311 +58,1321 @@ function findMatching(tokens, openIdx, openVal, closeVal) {
   return -1;
 }
 
-// Detect if the file is a single top-level IIFE `(() => { ... })()` or `(function(){ ... })()`
-function findTopIifeBody(tokens) {
-  if (tokens.length < 6) return null;
-  if (!(tokens[0].type === 'punct' && tokens[0].value === '(')) return null;
-  let openBrace = -1;
-  if (
-    tokens[1].type === 'punct' && tokens[1].value === '(' &&
-    tokens[2].type === 'punct' && tokens[2].value === ')' &&
-    tokens[3].type === 'punct' && tokens[3].value === '=>' &&
-    tokens[4].type === 'punct' && tokens[4].value === '{'
-  ) {
-    openBrace = 4;
-  } else if (tokens[1].type === 'ident' && tokens[1].value === 'async' && tokens[2].type === 'punct' && tokens[2].value === '(') {
-    const closeP = findMatching(tokens, 2, '(', ')');
-    if (closeP !== -1 && tokens[closeP + 1]?.value === '=>' && tokens[closeP + 2]?.value === '{') {
-      openBrace = closeP + 2;
-    }
-  } else if (tokens[1].type === 'ident' && tokens[1].value === 'function') {
-    let p = 2;
-    if (tokens[p]?.type === 'ident') p++;
-    if (tokens[p]?.value === '(') {
-      const closeP = findMatching(tokens, p, '(', ')');
-      if (closeP !== -1 && tokens[closeP + 1]?.value === '{') openBrace = closeP + 1;
-    }
-  }
-  if (openBrace === -1) return null;
-  const closeBrace = findMatching(tokens, openBrace, '{', '}');
-  if (closeBrace === -1) return null;
-  return { start: openBrace + 1, end: closeBrace };
-}
+const VALUE_END_KEYWORDS = new Set(['this', 'true', 'false', 'null', 'super']);
+const EXPR_PREFIX_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'in', 'of', 'instanceof', 'typeof', 'void',
+  'delete', 'new', 'yield', 'await', 'else', 'do', 'export', 'default', 'extends',
+]);
+const BINARY_OR_OPEN_PUNCT = new Set([
+  '(', '[', ',', '=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=',
+  '&=', '|=', '^=', '&&=', '||=', '??=', '&&', '||', '??', '?', ':', '=>',
+  '!', '~', '+', '-', '*', '/', '%', '**', '&', '|', '^', '<', '>', '<=', '>=',
+  '==', '!=', '===', '!==', '<<', '>>', '>>>', '...',
+]);
 
-// Find end index (exclusive) of a top-level `const x = <expr>` statement inside IIFE, respecting ASI
-function findConstStmtEnd(tokens, startIdx, limit) {
-  let paren = 0;
-  let bracket = 0;
-  let brace = 0;
-  let i = startIdx + 1;
-  let sawEq = false;
-  while (i < limit) {
+/**
+ * Determines whether a `{` token at index `idx` starts an object literal (expression)
+ * rather than a statement / function / class / switch block.
+ */
+function classifyBraces(tokens) {
+  // Returns Map<openIdx, { kind: 'stmt' | 'fn' | 'fnExpr' | 'class' | 'switch' | 'obj' | 'destruct', closeIdx }>
+  const braceInfo = new Map();
+  const stack = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
-    if (paren === 0 && bracket === 0 && brace === 0) {
-      if (t.type === 'punct' && t.value === ';') return i + 1;
-      if (t.type === 'punct' && t.value === '=') sawEq = true;
-      if (t.nlBefore && sawEq && i > startIdx + 2) {
-        const prev = tokens[i - 1];
-        const prevCanEndExpr =
-          prev.type === 'ident' || prev.type === 'num' || prev.type === 'str' ||
-          prev.type === 'tpl' || prev.type === 'tpl_tail' || prev.type === 'regex' ||
-          (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '}' || prev.value === '++' || prev.value === '--'));
-        const currContinues =
-          (t.type === 'punct' && (
-            t.value === '.' || t.value === '?.' || t.value === '?' || t.value === ':' ||
-            t.value === '&&' || t.value === '||' || t.value === '??' || t.value === ',' ||
-            t.value === '+' || t.value === '-' || t.value === '*' || t.value === '/' ||
-            t.value === '===' || t.value === '!==' || t.value === '==' || t.value === '!='
-          ));
-        if (prevCanEndExpr && !currContinues) return i;
-      }
-    }
-    if (t.type === 'punct') {
-      if (t.value === '(') paren++;
-      else if (t.value === ')') paren = Math.max(0, paren - 1);
-      else if (t.value === '[') bracket++;
-      else if (t.value === ']') bracket = Math.max(0, bracket - 1);
-      else if (t.value === '{') brace++;
-      else if (t.value === '}') brace = Math.max(0, brace - 1);
-    }
-    i++;
-  }
-  return i;
-}
+    if (t.type !== 'punct') continue;
 
-const PURE_CTORS = new Set(['Set', 'Map', 'RegExp', 'WeakSet', 'WeakMap', 'Uint8Array', 'Uint16Array', 'Uint32Array', 'Int32Array', 'Float64Array']);
-const SIDE_EFFECT_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=', '++', '--']);
+    if (t.value === '{') {
+      const prev = i > 0 ? tokens[i - 1] : null;
+      let kind = 'stmt';
 
-function isPureConstInit(tokens, initStart, initEnd) {
-  if (initStart >= initEnd) return false;
-  const first = tokens[initStart];
-  // Arrow function or function expression is pure at definition time
-  if (first.type === 'ident' && (first.value === 'function' || first.value === 'async')) {
-    return true;
-  }
-  if (first.type === 'punct' && first.value === '(') {
-    const closeP = findMatching(tokens, initStart, '(', ')');
-    if (closeP !== -1 && closeP < initEnd && tokens[closeP + 1]?.type === 'punct' && tokens[closeP + 1].value === '=>') {
-      return true;
-    }
-  }
-  if (first.type === 'ident' && initStart + 1 < initEnd && tokens[initStart + 1].type === 'punct' && tokens[initStart + 1].value === '=>') {
-    return true;
-  }
-
-  // Scan initializer tokens for side effects
-  for (let i = initStart; i < initEnd; i++) {
-    const t = tokens[i];
-    if (t.type === 'punct' && SIDE_EFFECT_OPS.has(t.value)) return false;
-    if (t.type === 'ident' && (t.value === 'delete' || t.value === 'await' || t.value === 'yield')) return false;
-    if (t.type === 'punct' && t.value === '(') {
-      const prev = i > initStart ? tokens[i - 1] : null;
-      const prev2 = i > initStart + 1 ? tokens[i - 2] : null;
-      const prev3 = i > initStart + 2 ? tokens[i - 3] : null;
-      // Allow `new Set(...)`, `new Map(...)`, `new RegExp(...)`
-      if (prev?.type === 'ident' && PURE_CTORS.has(prev.value) && prev2?.type === 'ident' && prev2.value === 'new') {
-        continue;
-      }
-      // Allow `Object.freeze(...)`, `Object.create(null)`, `Symbol(...)`, `Symbol.for(...)`
-      if (
-        prev?.type === 'ident' &&
-        (prev.value === 'freeze' || prev.value === 'create' || prev.value === 'for') &&
-        prev2?.type === 'punct' && prev2.value === '.' &&
-        prev3?.type === 'ident' && (prev3.value === 'Object' || prev3.value === 'Symbol')
-      ) {
-        continue;
-      }
-      if (prev?.type === 'ident' && prev.value === 'Symbol') continue;
-      // Grouping paren `(a + b)` is fine if prev is not ident/)/]
-      if (!prev || (prev.type === 'punct' && prev.value !== ')' && prev.value !== ']')) {
-        continue;
-      }
-      return false;
-    }
-  }
-  return true;
-}
-
-// Fixed-point dead top-level IIFE function & pure const removal
-function stripDeadIifeDecls(tokens) {
-  let cur = tokens;
-  for (let pass = 0; pass < 12; pass++) {
-    const body = findTopIifeBody(cur);
-    if (!body) break;
-
-    // Collect top-level candidate declarations (depth === 0 inside IIFE)
-    const decls = [];
-    let brace = 0;
-    let paren = 0;
-    let bracket = 0;
-    for (let i = body.start; i < body.end; i++) {
-      const t = cur[i];
-      if (brace === 0 && paren === 0 && bracket === 0) {
-        const prev = i > body.start ? cur[i - 1] : null;
-        const atStmt = !prev || t.nlBefore || (prev.type === 'punct' && (prev.value === ';' || prev.value === '}'));
-        if (atStmt && t.type === 'ident') {
-          // `function foo(...) { ... }` or `async function foo(...) { ... }`
-          let fnIdx = i;
-          if (t.value === 'async' && cur[i + 1]?.type === 'ident' && cur[i + 1].value === 'function') {
-            fnIdx = i + 1;
+      // Check parent context
+      const parent = stack.length > 0 ? stack[stack.length - 1] : null;
+      if (prev && prev.type === 'punct' && prev.value === '=>') {
+        kind = 'fnExpr';
+      } else if (prev && prev.type === 'punct' && prev.value === ')') {
+        // Find matching '('
+        let depth = 1;
+        let pIdx = i - 2;
+        while (pIdx >= 0 && depth > 0) {
+          if (tokens[pIdx].type === 'punct') {
+            if (tokens[pIdx].value === ')') depth += 1;
+            else if (tokens[pIdx].value === '(') depth -= 1;
           }
-          if (cur[fnIdx].value === 'function') {
-            let nameIdx = fnIdx + 1;
-            if (cur[nameIdx]?.type === 'punct' && cur[nameIdx].value === '*') nameIdx++;
-            if (cur[nameIdx]?.type === 'ident' && cur[nameIdx + 1]?.type === 'punct' && cur[nameIdx + 1].value === '(') {
-              const closeP = findMatching(cur, nameIdx + 1, '(', ')');
-              if (closeP !== -1 && cur[closeP + 1]?.type === 'punct' && cur[closeP + 1].value === '{') {
-                const closeB = findMatching(cur, closeP + 1, '{', '}');
-                if (closeB !== -1 && closeB < body.end) {
-                  decls.push({ name: cur[nameIdx].value, nameIdx, start: i, end: closeB + 1 });
-                  i = closeB;
-                  continue;
-                }
-              }
-            }
-          }
-          // `const FOO = <pure>;` (single declarator only)
-          if (t.value === 'const' && cur[i + 1]?.type === 'ident' && cur[i + 2]?.type === 'punct' && cur[i + 2].value === '=') {
-            const stmtEnd = findConstStmtEnd(cur, i, body.end);
-            // Make sure it's a single declarator (no top-level comma)
-            let hasTopComma = false;
-            let p2 = 0, b2 = 0, c2 = 0;
-            for (let k = i + 3; k < stmtEnd; k++) {
-              const tk = cur[k];
-              if (tk.type === 'punct') {
-                if (tk.value === '(') p2++;
-                else if (tk.value === ')') p2--;
-                else if (tk.value === '[') b2++;
-                else if (tk.value === ']') b2--;
-                else if (tk.value === '{') c2++;
-                else if (tk.value === '}') c2--;
-                else if (tk.value === ',' && p2 === 0 && b2 === 0 && c2 === 0) {
-                  hasTopComma = true;
-                  break;
-                }
-              }
-            }
-            const initEnd = cur[stmtEnd - 1]?.type === 'punct' && cur[stmtEnd - 1].value === ';' ? stmtEnd - 1 : stmtEnd;
-            if (!hasTopComma && isPureConstInit(cur, i + 3, initEnd)) {
-              decls.push({ name: cur[i + 1].value, nameIdx: i + 1, start: i, end: stmtEnd });
-              i = stmtEnd - 1;
-              continue;
-            }
-          }
+          pIdx -= 1;
         }
-      }
-      if (t.type === 'punct') {
-        if (t.value === '{') brace++;
-        else if (t.value === '}') brace = Math.max(0, brace - 1);
-        else if (t.value === '(') paren++;
-        else if (t.value === ')') paren = Math.max(0, paren - 1);
-        else if (t.value === '[') bracket++;
-        else if (t.value === ']') bracket = Math.max(0, bracket - 1);
-      }
-    }
-
-    if (decls.length === 0) break;
-
-    // Count references to candidate names across entire token stream (excluding their own declaration ranges)
-    const candNames = new Set(decls.map((d) => d.name));
-    const refCounts = new Map();
-    for (const name of candNames) refCounts.set(name, 0);
-
-    // Map each token index to its owning decl if any
-    const ownerOf = new Int32Array(cur.length).fill(-1);
-    for (let d = 0; d < decls.length; d++) {
-      for (let k = decls[d].start; k < decls[d].end; k++) ownerOf[k] = d;
-    }
-
-    for (let i = 0; i < cur.length; i++) {
-      const t = cur[i];
-      if (t.type !== 'ident' || !candNames.has(t.value)) continue;
-      if (isMemberKey(cur, i)) continue;
-      const own = ownerOf[i];
-      if (own !== -1 && decls[own].name === t.value) continue;
-      refCounts.set(t.value, refCounts.get(t.value) + 1);
-    }
-
-    const deadRanges = decls.filter((d) => refCounts.get(d.name) === 0);
-    if (deadRanges.length === 0) break;
-
-    const skip = new Uint8Array(cur.length);
-    for (const d of deadRanges) {
-      for (let k = d.start; k < d.end; k++) skip[k] = 1;
-    }
-    const next = [];
-    for (let i = 0; i < cur.length; i++) {
-      if (!skip[i]) next.push(cur[i]);
-    }
-    cur = next;
-  }
-  return cur;
-}
-
-// =============================================================================
-// Scope-Aware AST-Lite Analyzer & Mangler
-// =============================================================================
-
-function createScope(parent, kind) {
-  return {
-    parent,
-    kind, // 'global' | 'fn' | 'block'
-    bindings: new Map(), // name -> { name, mangled, count, isParam, noMangle }
-    refs: [],            // { index, name, isShorthandObjKey, isShorthandDestruct }
-    freeRefs: new Set(), // names referenced here or in children that aren't declared locally
-    children: [],
-    hasEvalOrWith: false,
-  };
-}
-
-function getVarScope(scope) {
-  let s = scope;
-  while (s && s.kind === 'block') s = s.parent;
-  return s || scope;
-}
-
-function declareBinding(scope, name, isVar = false, opts = null) {
-  if (!name || KEYWORDS.has(name)) return;
-  const target = isVar ? getVarScope(scope) : scope;
-  if (target.kind === 'global') return;
-  let info = target.bindings.get(name);
-  if (!info) {
-    info = { name, mangled: null, count: 0, isParam: Boolean(opts?.isParam), noMangle: Boolean(opts?.noMangle) };
-    target.bindings.set(name, info);
-  }
-  if (opts?.noMangle) info.noMangle = true;
-}
-
-// Check if `(` at idx starts an arrow function parameter list `( ... ) =>`
-function isArrowParen(tokens, openIdx) {
-  const closeIdx = findMatching(tokens, openIdx, '(', ')');
-  if (closeIdx === -1) return -1;
-  if (tokens[closeIdx + 1]?.type === 'punct' && tokens[closeIdx + 1].value === '=>') {
-    return closeIdx;
-  }
-  return -1;
-}
-
-// Check if a `{` at idx is an object literal vs a statement/function/class block
-function isObjectLiteralBrace(tokens, i, braceMeta) {
-  if (i === 0) return false;
-  const prev = tokens[i - 1];
-  if (prev.type === 'ident') {
-    if (prev.value === 'return' || prev.value === 'throw' || prev.value === 'yield' || prev.value === 'await' || prev.value === 'typeof' || prev.value === 'void' || prev.value === 'delete' || prev.value === 'in' || prev.value === 'of' || prev.value === 'instanceof' || prev.value === 'case') {
-      return true;
-    }
-    return false;
-  }
-  if (prev.type === 'punct') {
-    if (prev.value === ')' || prev.value === '}') {
-      return false;
-    }
-    if (prev.value === ':') {
-      // `case 1: { ... }` or `default: { ... }` or `lbl: { ... }` -> block!
-      // Inside object literal `{ a: { ... } }` or ternary `c ? a : { ... }` -> object literal!
-      const parentKind = braceMeta.length > 0 ? braceMeta[braceMeta.length - 1].kind : 'block';
-      if (parentKind === 'obj') return true;
-      // Check if this colon is part of ternary `? ... :` vs switch/label
-      const prev2 = i >= 2 ? tokens[i - 2] : null;
-      if (prev2 && prev2.type === 'ident' && prev2.value === 'default') return false;
-      // Look backward within statement for `?` or `case`
-      let p = 0, b = 0, c = 0;
-      for (let k = i - 2; k >= 0; k--) {
-        const tk = tokens[k];
-        if (tk.type === 'punct') {
-          if (tk.value === ')') p++;
-          else if (tk.value === '(') { if (p === 0) return true; p--; }
-          else if (tk.value === ']') b++;
-          else if (tk.value === '[') { if (b === 0) return true; b--; }
-          else if (tk.value === '}') c++;
-          else if (tk.value === '{') { if (c === 0) break; c--; }
-          else if (p === 0 && b === 0 && c === 0) {
-            if (tk.value === '?') return true;
-            if (tk.value === ';') break;
+        const openParen = pIdx + 1;
+        const beforeParen = openParen > 0 ? tokens[openParen - 1] : null;
+        if (beforeParen && beforeParen.type === 'ident') {
+          if (beforeParen.value === 'switch') {
+            kind = 'switch';
+          } else if (
+            beforeParen.value === 'if' ||
+            beforeParen.value === 'while' ||
+            beforeParen.value === 'for' ||
+            beforeParen.value === 'with' ||
+            beforeParen.value === 'catch'
+          ) {
+            kind = 'stmt';
+          } else if (beforeParen.value === 'await' && openParen >= 2 && tokens[openParen - 2]?.value === 'for') {
+            kind = 'stmt';
+          } else if (beforeParen.value === 'function') {
+            kind = isFunctionDecl(tokens, openParen - 1) ? 'fn' : 'fnExpr';
+          } else {
+            // Named function `function foo() {}` or class/object method `foo() {}`
+            const beforeName = openParen >= 2 ? tokens[openParen - 2] : null;
+            if (beforeName && beforeName.type === 'ident' && beforeName.value === 'function') {
+              kind = isFunctionDecl(tokens, openParen - 2) ? 'fn' : 'fnExpr';
+            } else if (
+              beforeName &&
+              beforeName.type === 'punct' &&
+              beforeName.value === '*' &&
+              openParen >= 3 &&
+              tokens[openParen - 3]?.value === 'function'
+            ) {
+              kind = isFunctionDecl(tokens, openParen - 3) ? 'fn' : 'fnExpr';
+            } else if (parent && (parent.kind === 'class' || parent.kind === 'obj')) {
+              kind = 'fnExpr';
+            } else {
+              kind = 'fn';
+            }
           }
-        } else if (p === 0 && b === 0 && c === 0 && tk.type === 'ident' && tk.value === 'case') {
+        } else if (beforeParen && beforeParen.type === 'punct' && beforeParen.value === '*') {
+          // `function*() {}`
+          const kw = openParen >= 2 ? tokens[openParen - 2] : null;
+          if (kw && kw.type === 'ident' && kw.value === 'function') {
+            kind = isFunctionDecl(tokens, openParen - 2) ? 'fn' : 'fnExpr';
+          } else {
+            kind = 'fnExpr';
+          }
+        } else {
+          // Computed method `[expr]() {}` in class/object
+          kind = 'fnExpr';
+        }
+      } else if (isClassOpenBrace(tokens, i)) {
+        kind = 'class';
+      } else if (prev && prev.type === 'ident' && (prev.value === 'try' || prev.value === 'finally' || prev.value === 'else' || prev.value === 'do' || prev.value === 'catch')) {
+        kind = 'stmt';
+      } else if (prev && prev.type === 'ident' && prev.value === 'static' && parent?.kind === 'class') {
+        kind = 'stmt';
+      } else if (prev && prev.type === 'punct' && prev.value === ':') {
+        // Distinguish label `lbl: { ... }` / `case 1: { ... }` / `default: { ... }` from object property `{ a: { ... } }` or ternary `c ? { ... } : { ... }`
+        const beforeColon = i >= 2 ? tokens[i - 2] : null;
+        if (parent && parent.kind === 'switch') {
+          kind = 'stmt';
+        } else if (parent && parent.kind === 'obj') {
+          kind = 'obj';
+        } else if (beforeColon && beforeColon.type === 'ident' && isLabelBeforeColon(tokens, i - 2)) {
+          kind = 'stmt';
+        } else {
+          kind = 'obj';
+        }
+      } else if (prev && prev.type === 'ident' && (prev.value === 'const' || prev.value === 'let' || prev.value === 'var')) {
+        kind = 'destruct';
+      } else if (prev && ((prev.type === 'punct' && BINARY_OR_OPEN_PUNCT.has(prev.value)) || (prev.type === 'ident' && EXPR_PREFIX_KEYWORDS.has(prev.value)))) {
+        kind = 'obj';
+      } else if (parent && (parent.kind === 'obj' || parent.kind === 'destruct')) {
+        kind = parent.kind;
+      } else {
+        kind = 'stmt';
+      }
+
+      const info = { kind, openIdx: i, closeIdx: -1 };
+      braceInfo.set(i, info);
+      stack.push(info);
+    } else if (t.value === '}') {
+      if (stack.length > 0) {
+        const top = stack.pop();
+        top.closeIdx = i;
+        braceInfo.set(i, top);
+      }
+    }
+  }
+
+  return braceInfo;
+}
+
+function isFunctionDecl(tokens, fnKwIdx) {
+  let start = fnKwIdx;
+  if (start > 0 && tokens[start - 1].type === 'ident' && tokens[start - 1].value === 'async' && !tokens[start].nlBefore) {
+    start -= 1;
+  }
+  if (start === 0) return true;
+  const prev = tokens[start - 1];
+  if (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}')) {
+    return true;
+  }
+  if (prev.type === 'punct' && prev.value === ':') {
+    return isLabelBeforeColon(tokens, start - 2);
+  }
+  if (prev.type === 'ident' && (prev.value === 'export' || prev.value === 'default' || prev.value === 'else')) {
+    return true;
+  }
+  if (tokens[start].nlBefore && prev.type !== 'punct') return true;
+  return false;
+}
+
+function isClassOpenBrace(tokens, braceIdx) {
+  // Scan backward up to expression tokens for `class` keyword at same paren/bracket depth
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let j = braceIdx - 1; j >= 0; j -= 1) {
+    const tk = tokens[j];
+    if (tk.type === 'punct') {
+      if (tk.value === ')') parenDepth += 1;
+      else if (tk.value === '(') {
+        if (parenDepth === 0) return false;
+        parenDepth -= 1;
+      } else if (tk.value === ']') bracketDepth += 1;
+      else if (tk.value === '[') {
+        if (bracketDepth === 0) return false;
+        bracketDepth -= 1;
+      } else if (parenDepth === 0 && bracketDepth === 0) {
+        if (tk.value === ';' || tk.value === '{' || tk.value === '}' || tk.value === '=' || tk.value === ',' || tk.value === ':') {
           return false;
         }
       }
-      // Label at statement start: `lbl: {`
-      if (prev2 && prev2.type === 'ident') {
-        const prev3 = i >= 3 ? tokens[i - 3] : null;
-        const atStmt = !prev3 || prev2.nlBefore || (prev3.type === 'punct' && (prev3.value === ';' || prev3.value === '{' || prev3.value === '}'));
-        if (atStmt) return false;
+    } else if (parenDepth === 0 && bracketDepth === 0 && tk.type === 'ident') {
+      if (tk.value === 'class') {
+        const before = j > 0 ? tokens[j - 1] : null;
+        if (before && before.type === 'punct' && (before.value === '.' || before.value === '?.')) return false;
+        return true;
       }
-      return true;
+      if (tk.value === 'function' || tk.value === 'return' || tk.value === 'const' || tk.value === 'let' || tk.value === 'var') {
+        return false;
+      }
     }
-    if (prev.value === ';') return false;
-    if (prev.value === '{') return false;
-    if (prev.value === '=>') return false; // arrow block body
-    // After `=`, `(`, `[`, `,`, `...`, `?`, operators -> object literal!
-    return true;
   }
   return false;
 }
 
-// Parse a binding pattern (identifier, [a, b], { k: v, short = def, [comp]: v })
-// Returns index after the pattern, recording bindings and default/computed expressions!
-function parseBindingPattern(tokens, idx, scope, isVar, opts, ctx, allowDefault = true) {
-  const t = tokens[idx];
-  if (!t) return idx;
-
-  if (t.type === 'punct' && t.value === '...') {
-    return parseBindingPattern(tokens, idx + 1, scope, isVar, opts, ctx, allowDefault);
-  }
-
-  if (t.type === 'ident') {
-    const noMangle = t.value === 'undefined' || t.value.length === 1;
-    declareBinding(scope, t.value, isVar, { ...opts, noMangle });
-    scope.refs.push({ index: idx, name: t.value, isDecl: true });
-    idx++;
-    if (allowDefault && tokens[idx]?.type === 'punct' && tokens[idx].value === '=') {
-      idx = parseExprUntil(tokens, idx + 1, scope, ctx, new Set([',', ')', ']', '}']));
-    }
-    return idx;
-  }
-
-  if (t.type === 'punct' && t.value === '[') {
-    let i = idx + 1;
-    while (i < tokens.length && !(tokens[i].type === 'punct' && tokens[i].value === ']')) {
-      if (tokens[i].type === 'punct' && tokens[i].value === ',') { i++; continue; }
-      const nextI = parseBindingPattern(tokens, i, scope, isVar, opts, ctx, true);
-      if (nextI === i) i++;
-      else i = nextI;
-      if (tokens[i]?.type === 'punct' && tokens[i].value === ',') i++;
-    }
-    if (tokens[i]?.type === 'punct' && tokens[i].value === ']') i++;
-    if (allowDefault && tokens[i]?.type === 'punct' && tokens[i].value === '=') {
-      i = parseExprUntil(tokens, i + 1, scope, ctx, new Set([',', ')', ']', '}']));
-    }
-    return i;
-  }
-
-  if (t.type === 'punct' && t.value === '{') {
-    let i = idx + 1;
-    while (i < tokens.length && !(tokens[i].type === 'punct' && tokens[i].value === '}')) {
-      if (tokens[i].type === 'punct' && tokens[i].value === ',') { i++; continue; }
-      if (tokens[i].type === 'punct' && tokens[i].value === '...') {
-        i = parseBindingPattern(tokens, i + 1, scope, isVar, opts, ctx);
-        if (tokens[i]?.type === 'punct' && tokens[i].value === ',') i++;
-        continue;
-      }
-      // Computed property key: `{ [expr]: binding }`
-      if (tokens[i].type === 'punct' && tokens[i].value === '[') {
-        const closeB = findMatching(tokens, i, '[', ']');
-        if (closeB !== -1) {
-          scanRange(tokens, i + 1, closeB, scope, ctx);
-          i = closeB + 1;
-          if (tokens[i]?.type === 'punct' && tokens[i].value === ':') {
-            i = parseBindingPattern(tokens, i + 1, scope, isVar, opts, ctx);
-          }
-        } else {
-          i++;
-        }
-      } else if (tokens[i].type === 'ident' || tokens[i].type === 'str' || tokens[i].type === 'num') {
-        if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === ':') {
-          // `{ origKey: alias }` -> origKey is a property key (do NOT mangle), alias is binding
-          ctx.propKeyIndices.add(i);
-          i = parseBindingPattern(tokens, i + 2, scope, isVar, opts, ctx);
-        } else if (tokens[i].type === 'ident') {
-          // Shorthand destructuring `{ longProp }` or `{ longProp = def }`
-          const name = tokens[i].value;
-          const noMangle = name === 'undefined' || name.length === 1;
-          declareBinding(scope, name, isVar, { ...opts, noMangle });
-          scope.refs.push({ index: i, name, isDecl: true, isShorthandDestruct: true });
-          i++;
-          if (tokens[i]?.type === 'punct' && tokens[i].value === '=') {
-            i = parseExprUntil(tokens, i + 1, scope, ctx, new Set([',', '}']));
-          }
-        } else {
-          i++;
-        }
-      } else {
-        i++;
-      }
-      if (tokens[i]?.type === 'punct' && tokens[i].value === ',') i++;
-    }
-    if (tokens[i]?.type === 'punct' && tokens[i].value === '}') i++;
-    if (allowDefault && tokens[i]?.type === 'punct' && tokens[i].value === '=') {
-      i = parseExprUntil(tokens, i + 1, scope, ctx, new Set([',', ')', ']', '}']));
-    }
-    return i;
-  }
-
-  return idx;
+function isLabelBeforeColon(tokens, identIdx) {
+  if (identIdx < 0) return false;
+  const t = tokens[identIdx];
+  if (t.type !== 'ident' || KEYWORDS.has(t.value)) return false;
+  if (identIdx === 0) return true;
+  const prev = tokens[identIdx - 1];
+  if (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}')) return true;
+  if (t.nlBefore && prev.type === 'punct' && prev.value === ')') return true;
+  if (t.nlBefore && (prev.type === 'ident' || prev.type === 'num' || prev.type === 'str')) return true;
+  return false;
 }
 
-function parseExprUntil(tokens, startIdx, scope, ctx, stopPuncts) {
-  let p = 0, b = 0, c = 0;
-  let i = startIdx;
-  while (i < tokens.length) {
-    const t = tokens[i];
-    if (p === 0 && b === 0 && c === 0 && t.type === 'punct' && stopPuncts.has(t.value)) {
-      break;
-    }
-    if (t.type === 'punct') {
-      if (t.value === '(') p++;
-      else if (t.value === ')') p--;
-      else if (t.value === '[') b++;
-      else if (t.value === ']') b--;
-      else if (t.value === '{') c++;
-      else if (t.value === '}') c--;
-    }
-    i++;
-  }
-  scanRange(tokens, startIdx, i, scope, ctx);
-  return i;
-}
+// --- Pass 1: Fixed-point dead top-level IIFE function & pure const stripping ---
 
-// Find end of a single statement (handling braceless `for`, `if`/`else`, `while`, `do`, blocks, ASI)
-function findSingleStmtEnd(tokens, startIdx, limit) {
-  if (startIdx >= limit) return startIdx;
-  const first = tokens[startIdx];
-
-  // Empty statement `;`
-  if (first.type === 'punct' && first.value === ';') return startIdx + 1;
-
-  // Block statement `{ ... }`
-  if (first.type === 'punct' && first.value === '{') {
-    const closeB = findMatching(tokens, startIdx, '{', '}');
-    return closeB !== -1 && closeB < limit ? closeB + 1 : limit;
-  }
-
-  // `for (...) stmt` or `for await (...) stmt`
-  if (first.type === 'ident' && (first.value === 'for' || first.value === 'while' || first.value === 'with')) {
-    let p = startIdx + 1;
-    if (first.value === 'for' && tokens[p]?.type === 'ident' && tokens[p].value === 'await') p++;
-    if (tokens[p]?.type === 'punct' && tokens[p].value === '(') {
-      const closeP = findMatching(tokens, p, '(', ')');
-      if (closeP !== -1 && closeP < limit) {
-        return findSingleStmtEnd(tokens, closeP + 1, limit);
-      }
-    }
-  }
-
-  // `if (...) stmt [else stmt]`
-  if (first.type === 'ident' && first.value === 'if' && tokens[startIdx + 1]?.value === '(') {
-    const closeP = findMatching(tokens, startIdx + 1, '(', ')');
-    if (closeP !== -1 && closeP < limit) {
-      let end = findSingleStmtEnd(tokens, closeP + 1, limit);
-      if (end < limit && tokens[end].type === 'ident' && tokens[end].value === 'else') {
-        end = findSingleStmtEnd(tokens, end + 1, limit);
-      }
-      return end;
-    }
-  }
-
-  // Expression / declaration statement ending at `;` or ASI newline
-  let p = 0, b = 0, c = 0;
-  let i = startIdx;
-  while (i < limit) {
-    const t = tokens[i];
-    if (p === 0 && b === 0 && c === 0) {
-      if (t.type === 'punct' && t.value === ';') return i + 1;
-      if (i > startIdx && t.nlBefore) {
-        const prev = tokens[i - 1];
-        const prevCanEnd =
-          prev.type === 'ident' || prev.type === 'num' || prev.type === 'str' ||
-          prev.type === 'tpl' || prev.type === 'tpl_tail' || prev.type === 'regex' ||
-          (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '}' || prev.value === '++' || prev.value === '--'));
-        const prevIsNoEndKw =
-          prev.type === 'ident' && (prev.value === 'const' || prev.value === 'let' || prev.value === 'var' || prev.value === 'typeof' || prev.value === 'void' || prev.value === 'delete' || prev.value === 'new' || prev.value === 'in' || prev.value === 'of' || prev.value === 'instanceof' || prev.value === 'else' || prev.value === 'await');
-        const currCont =
-          t.type === 'punct' && (
-            t.value === '.' || t.value === '?.' || t.value === '?' || t.value === ':' ||
-            t.value === '&&' || t.value === '||' || t.value === '??' || t.value === ',' ||
-            t.value === '+' || t.value === '-' || t.value === '*' || t.value === '/' ||
-            t.value === '===' || t.value === '!==' || t.value === '==' || t.value === '!='
-          );
-        if (prevCanEnd && !prevIsNoEndKw && !currCont) return i;
-      }
-    }
-    if (t.type === 'punct') {
-      if (t.value === '(') p++;
-      else if (t.value === ')') p = Math.max(0, p - 1);
-      else if (t.value === '[') b++;
-      else if (t.value === ']') b = Math.max(0, b - 1);
-      else if (t.value === '{') c++;
-      else if (t.value === '}') c = Math.max(0, c - 1);
-    }
-    i++;
-  }
-  return i;
-}
-
-// Find end of an arrow expression body `x => <AssignmentExpression>`
-function findArrowExprEnd(tokens, startIdx, limit) {
-  let p = 0, b = 0, c = 0;
-  let i = startIdx;
-  let ternaryDepth = 0;
-  while (i < limit) {
-    const t = tokens[i];
-    if (p === 0 && b === 0 && c === 0) {
-      if (t.type === 'punct') {
-        if (t.value === '?' ) ternaryDepth++;
-        else if (t.value === ':') {
-          if (ternaryDepth > 0) ternaryDepth--;
-          else return i;
-        } else if (t.value === ',' || t.value === ';' || t.value === ')' || t.value === ']' || t.value === '}') {
-          return i;
-        }
-      }
-      if (i > startIdx && t.nlBefore) {
-        const prev = tokens[i - 1];
-        const prevCanEnd =
-          prev.type === 'ident' || prev.type === 'num' || prev.type === 'str' ||
-          prev.type === 'tpl' || prev.type === 'tpl_tail' || prev.type === 'regex' ||
-          (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '}' || prev.value === '++' || prev.value === '--'));
-        const currCont =
-          t.type === 'punct' && (
-            t.value === '.' || t.value === '?.' || t.value === '?' || t.value === ':' ||
-            t.value === '&&' || t.value === '||' || t.value === '??' ||
-            t.value === '+' || t.value === '-' || t.value === '*' || t.value === '/' ||
-            t.value === '===' || t.value === '!==' || t.value === '==' || t.value === '!='
-          );
-        if (prevCanEnd && !currCont) return i;
-      }
-    }
-    if (t.type === 'punct') {
-      if (t.value === '(') p++;
-      else if (t.value === ')') p = Math.max(0, p - 1);
-      else if (t.value === '[') b++;
-      else if (t.value === ']') b = Math.max(0, b - 1);
-      else if (t.value === '{') c++;
-      else if (t.value === '}') c = Math.max(0, c - 1);
-    }
-    i++;
-  }
-  return i;
-}
-
-// Parse class body `{ field = expr; method(a) { ... } }`
-function scanClassBody(tokens, openBrace, closeBrace, scope, ctx) {
-  let i = openBrace + 1;
-  while (i < closeBrace) {
-    const t = tokens[i];
-    if (t.type === 'punct' && t.value === ';') { i++; continue; }
-    // `static { ... }` static initialization block
-    if (t.type === 'ident' && t.value === 'static' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '{') {
-      const cb = findMatching(tokens, i + 1, '{', '}');
-      if (cb !== -1 && cb < closeBrace) {
-        const blockScope = createScope(scope, 'block');
-        scope.children.push(blockScope);
-        scanRange(tokens, i + 2, cb, blockScope, ctx);
-        i = cb + 1;
-        continue;
-      }
-    }
-    // Skip modifiers: static, async, get, set, *
-    while (
-      i < closeBrace &&
-      ((tokens[i].type === 'ident' &&
-        (tokens[i].value === 'static' || tokens[i].value === 'async' || tokens[i].value === 'get' || tokens[i].value === 'set') &&
-        tokens[i + 1] &&
-        !(tokens[i + 1].type === 'punct' && (tokens[i + 1].value === '(' || tokens[i + 1].value === '=' || tokens[i + 1].value === ';'))) ||
-        (tokens[i].type === 'punct' && tokens[i].value === '*'))
-    ) {
-      i++;
-    }
-    if (i >= closeBrace) break;
-
-    // Property/method name
-    if (tokens[i].type === 'punct' && tokens[i].value === '[') {
-      const closeB = findMatching(tokens, i, '[', ']');
-      if (closeB !== -1 && closeB < closeBrace) {
-        scanRange(tokens, i + 1, closeB, scope, ctx);
-        i = closeB + 1;
-      } else {
-        i++;
-      }
-    } else if (tokens[i].type === 'punct' && tokens[i].value === '#' && tokens[i + 1]?.type === 'ident') {
-      ctx.propKeyIndices.add(i + 1);
-      i += 2;
-    } else if (tokens[i].type === 'ident' || tokens[i].type === 'str' || tokens[i].type === 'num') {
-      ctx.propKeyIndices.add(i);
-      i++;
-    } else {
-      i++;
-      continue;
-    }
-
-    if (i >= closeBrace) break;
-    // Method: `(params) { body }`
-    if (tokens[i].type === 'punct' && tokens[i].value === '(') {
-      const closeP = findMatching(tokens, i, '(', ')');
-      if (closeP !== -1 && closeP < closeBrace && tokens[closeP + 1]?.type === 'punct' && tokens[closeP + 1].value === '{') {
-        const bodyClose = findMatching(tokens, closeP + 1, '{', '}');
-        if (bodyClose !== -1 && bodyClose < closeBrace) {
-          const fnScope = createScope(scope, 'fn');
-          scope.children.push(fnScope);
-          parseParamList(tokens, i + 1, closeP, fnScope, ctx);
-          scanRange(tokens, closeP + 2, bodyClose, fnScope, ctx);
-          i = bodyClose + 1;
-          continue;
-        }
-      }
-    }
-    // Class field initializer: `= expr` (ends at `;` or newline!)
-    if (tokens[i].type === 'punct' && tokens[i].value === '=') {
-      const endField = findSingleStmtEnd(tokens, i + 1, closeBrace);
-      scanRange(tokens, i + 1, endField, scope, ctx);
-      i = endField;
-      continue;
-    }
-    if (tokens[i]?.type === 'punct' && tokens[i].value === ';') i++;
-  }
-}
-
-function parseParamList(tokens, startIdx, endIdx, fnScope, ctx) {
-  let i = startIdx;
-  while (i < endIdx) {
-    if (tokens[i].type === 'punct' && tokens[i].value === ',') { i++; continue; }
-    const nextI = parseBindingPattern(tokens, i, fnScope, false, { isParam: true }, ctx);
-    if (nextI === i) i++;
-    else i = nextI;
-    if (tokens[i]?.type === 'punct' && tokens[i].value === ',') i++;
-  }
-}
-
-// Parse object literal `{ k: v, short, method(a){}, *gen(){}, [comp]: v, ...spread }`
-function scanObjectLiteral(tokens, openBrace, closeBrace, scope, ctx) {
-  let i = openBrace + 1;
-  while (i < closeBrace) {
-    const t = tokens[i];
-    if (t.type === 'punct' && t.value === ',') { i++; continue; }
-
-    // Spread `...expr`
-    if (t.type === 'punct' && t.value === '...') {
-      i = parseExprUntil(tokens, i + 1, scope, ctx, new Set([',', '}']));
-      continue;
-    }
-
-    // Method prefixes: `async`, `get`, `set`, `*`
-    let hasMethodPrefix = false;
-    if (
-      (t.type === 'punct' && t.value === '*') ||
-      (t.type === 'ident' &&
-        (t.value === 'async' || t.value === 'get' || t.value === 'set') &&
-        tokens[i + 1] &&
-        !(tokens[i + 1].type === 'punct' && (tokens[i + 1].value === ':' || tokens[i + 1].value === ',' || tokens[i + 1].value === '}' || tokens[i + 1].value === '(')))
-    ) {
-      hasMethodPrefix = true;
-      i++;
-      if (tokens[i]?.type === 'punct' && tokens[i].value === '*') i++;
-    }
-
-    if (i >= closeBrace) break;
-
-    // Computed key `[expr]`
-    if (tokens[i].type === 'punct' && tokens[i].value === '[') {
-      const closeB = findMatching(tokens, i, '[', ']');
-      if (closeB !== -1 && closeB < closeBrace) {
-        scanRange(tokens, i + 1, closeB, scope, ctx);
-        i = closeB + 1;
-      } else {
-        i++;
-      }
-    } else if (tokens[i].type === 'ident' || tokens[i].type === 'str' || tokens[i].type === 'num') {
-      const next = tokens[i + 1];
-      if (!hasMethodPrefix && tokens[i].type === 'ident' && next && next.type === 'punct' && (next.value === ',' || next.value === '}')) {
-        // Shorthand property `{ longName }` or `{ undefined }`
-        const name = tokens[i].value;
-        ctx.shorthandObjIndices.add(i);
-        scope.refs.push({ index: i, name, isShorthandObjKey: true });
-        i++;
-        continue;
-      }
-      // Property key or method name -> NEVER mangle or fold!
-      ctx.propKeyIndices.add(i);
-      i++;
-    } else {
-      i++;
-      continue;
-    }
-
-    if (i >= closeBrace) break;
-    if (tokens[i].type === 'punct' && tokens[i].value === ':') {
-      i = parseExprUntil(tokens, i + 1, scope, ctx, new Set([',', '}']));
-    } else if (tokens[i].type === 'punct' && tokens[i].value === '(') {
-      const closeP = findMatching(tokens, i, '(', ')');
-      if (closeP !== -1 && closeP < closeBrace && tokens[closeP + 1]?.type === 'punct' && tokens[closeP + 1].value === '{') {
-        const bodyClose = findMatching(tokens, closeP + 1, '{', '}');
-        if (bodyClose !== -1 && bodyClose < closeBrace) {
-          const fnScope = createScope(scope, 'fn');
-          scope.children.push(fnScope);
-          parseParamList(tokens, i + 1, closeP, fnScope, ctx);
-          scanRange(tokens, closeP + 2, bodyClose, fnScope, ctx);
-          i = bodyClose + 1;
-        }
-      }
-    }
-  }
-}
-
-// Parse `const` / `let` / `var` declaration list (single or multi-declarator, stopping at ASI / `;` / `in` / `of`)
-function scanVarDecl(tokens, startIdx, limit, scope, isVar, ctx) {
-  let i = startIdx + 1;
-  while (i < limit) {
-    const nextI = parseBindingPattern(tokens, i, scope, isVar, { isParam: false }, ctx, false);
-    if (nextI === i) break;
-    i = nextI;
-
-    // `for (const x of arr)` / `for (let k in obj)`
-    if (i < limit && tokens[i].type === 'ident' && (tokens[i].value === 'of' || tokens[i].value === 'in')) {
-      return i;
-    }
-
-    // `= initializer`
-    if (i < limit && tokens[i].type === 'punct' && tokens[i].value === '=') {
-      let p = 0, b = 0, c = 0;
-      let j = i + 1;
-      while (j < limit) {
-        const t = tokens[j];
-        if (p === 0 && b === 0 && c === 0) {
-          if (t.type === 'punct' && (t.value === ',' || t.value === ';')) break;
-          if (j > i + 1 && t.nlBefore) {
-            const prev = tokens[j - 1];
-            const prevCanEnd =
-              prev.type === 'ident' || prev.type === 'num' || prev.type === 'str' ||
-              prev.type === 'tpl' || prev.type === 'tpl_tail' || prev.type === 'regex' ||
-              (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '}' || prev.value === '++' || prev.value === '--'));
-            const currCont =
-              t.type === 'punct' && (
-                t.value === '.' || t.value === '?.' || t.value === '?' || t.value === ':' ||
-                t.value === '&&' || t.value === '||' || t.value === '??' ||
-                t.value === '+' || t.value === '-' || t.value === '*' || t.value === '/' ||
-                t.value === '===' || t.value === '!==' || t.value === '==' || t.value === '!='
-              );
-            if (prevCanEnd && !currCont) break;
-          }
-        }
-        if (t.type === 'punct') {
-          if (t.value === '(') p++;
-          else if (t.value === ')') p = Math.max(0, p - 1);
-          else if (t.value === '[') b++;
-          else if (t.value === ']') b = Math.max(0, b - 1);
-          else if (t.value === '{') c++;
-          else if (t.value === '}') c = Math.max(0, c - 1);
-        }
-        j++;
-      }
-      scanRange(tokens, i + 1, j, scope, ctx);
-      i = j;
-    }
-
-    if (i < limit && tokens[i].type === 'punct' && tokens[i].value === ',') {
-      i++;
-      continue;
-    }
-    break;
-  }
-  return i;
-}
-
-function scanRange(tokens, start, end, scope, ctx) {
+function isPureExpression(tokens, start, end) {
+  if (start >= end) return false;
+  const PURE_CONSTRUCTORS = new Set(['Set', 'Map', 'RegExp', 'Uint8Array', 'Uint16Array', 'Uint32Array', 'Int32Array', 'Float64Array']);
   let i = start;
   while (i < end) {
     const t = tokens[i];
-
-    // Skip member property names (`obj.foo`, `obj?.bar`)
-    if (t.type === 'ident' && isMemberKey(tokens, i)) {
-      ctx.propKeyIndices.add(i);
-      i++;
+    if (t.type === 'num' || t.type === 'str' || t.type === 'regex' || t.type === 'tpl') {
+      i += 1;
       continue;
     }
-
-    // Track eval/with to disable mangling in unsafe scopes
-    if (t.type === 'ident' && (t.value === 'eval' || t.value === 'with')) {
-      scope.hasEvalOrWith = true;
-      i++;
-      continue;
-    }
-
-    // `for` / `for await` loop scope (handles both braced and braceless loops!)
-    if (t.type === 'ident' && t.value === 'for') {
-      let p = i + 1;
-      if (tokens[p]?.type === 'ident' && tokens[p].value === 'await') p++;
-      if (tokens[p]?.type === 'punct' && tokens[p].value === '(') {
-        const closeP = findMatching(tokens, p, '(', ')');
-        if (closeP !== -1 && closeP < end) {
-          const loopScope = createScope(scope, 'block');
-          scope.children.push(loopScope);
-          scanRange(tokens, p + 1, closeP, loopScope, ctx);
-          const bodyStart = closeP + 1;
-          if (bodyStart < end && tokens[bodyStart].type === 'punct' && tokens[bodyStart].value === '{') {
-            const closeB = findMatching(tokens, bodyStart, '{', '}');
-            if (closeB !== -1 && closeB < end) {
-              ctx.stmtCloseBraces.add(closeB);
-              scanRange(tokens, bodyStart + 1, closeB, loopScope, ctx);
-              i = closeB + 1;
-              continue;
-            }
-          } else {
-            const stmtEnd = findSingleStmtEnd(tokens, bodyStart, end);
-            scanRange(tokens, bodyStart, stmtEnd, loopScope, ctx);
-            i = stmtEnd;
-            continue;
-          }
-        }
-      }
-      i++;
-      continue;
-    }
-
-    // `if` / `while` / `with` / `switch` statement blocks (mark closing braces as statement blocks!)
-    if (t.type === 'ident' && (t.value === 'if' || t.value === 'while' || t.value === 'switch')) {
-      if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
-        const closeP = findMatching(tokens, i + 1, '(', ')');
-        if (closeP !== -1 && closeP < end) {
-          scanRange(tokens, i + 2, closeP, scope, ctx);
-          const nextIdx = closeP + 1;
-          if (nextIdx < end && tokens[nextIdx].type === 'punct' && tokens[nextIdx].value === '{') {
-            const closeB = findMatching(tokens, nextIdx, '{', '}');
-            if (closeB !== -1 && closeB < end) {
-              ctx.stmtCloseBraces.add(closeB);
-              const blockScope = createScope(scope, 'block');
-              scope.children.push(blockScope);
-              scanRange(tokens, nextIdx + 1, closeB, blockScope, ctx);
-              i = closeB + 1;
-              continue;
-            }
-          }
-          i = nextIdx;
-          continue;
-        }
-      }
-      i++;
-      continue;
-    }
-
-    // `else` / `try` / `finally` / `do` block
-    if (t.type === 'ident' && (t.value === 'else' || t.value === 'try' || t.value === 'finally' || t.value === 'do')) {
-      if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '{') {
-        const closeB = findMatching(tokens, i + 1, '{', '}');
-        if (closeB !== -1 && closeB < end) {
-          if (t.value !== 'do') ctx.stmtCloseBraces.add(closeB);
-          const blockScope = createScope(scope, 'block');
-          scope.children.push(blockScope);
-          scanRange(tokens, i + 2, closeB, blockScope, ctx);
-          i = closeB + 1;
-          continue;
-        }
-      }
-      i++;
-      continue;
-    }
-
-    // `catch (err) { ... }` or `catch { ... }` (note: `.catch(...)` already skipped above via isMemberKey!)
-    if (t.type === 'ident' && t.value === 'catch') {
-      let nextIdx = i + 1;
-      const catchScope = createScope(scope, 'block');
-      scope.children.push(catchScope);
-      if (tokens[nextIdx]?.type === 'punct' && tokens[nextIdx].value === '(') {
-        const closeP = findMatching(tokens, nextIdx, '(', ')');
-        if (closeP !== -1 && closeP < end) {
-          parseParamList(tokens, nextIdx + 1, closeP, catchScope, ctx);
-          nextIdx = closeP + 1;
-        }
-      }
-      if (tokens[nextIdx]?.type === 'punct' && tokens[nextIdx].value === '{') {
-        const closeB = findMatching(tokens, nextIdx, '{', '}');
-        if (closeB !== -1 && closeB < end) {
-          ctx.stmtCloseBraces.add(closeB);
-          scanRange(tokens, nextIdx + 1, closeB, catchScope, ctx);
-          i = closeB + 1;
-          continue;
-        }
-      }
-      i++;
-      continue;
-    }
-
-    // `function` declaration or expression (including `async function`, `function*`)
-    if (
-      t.type === 'ident' &&
-      (t.value === 'function' || (t.value === 'async' && tokens[i + 1]?.type === 'ident' && tokens[i + 1].value === 'function'))
-    ) {
-      const prev = i > 0 ? tokens[i - 1] : null;
-      const isDecl =
-        !prev ||
-        (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}' || prev.value === ':')) ||
-        (prev.type === 'ident' && (prev.value === 'export' || prev.value === 'default' || prev.value === 'else')) ||
-        (t.nlBefore && prev.type !== 'punct');
-      let fnKw = t.value === 'async' ? i + 1 : i;
-      let p = fnKw + 1;
-      if (tokens[p]?.type === 'punct' && tokens[p].value === '*') p++;
-      let fnNameIdx = -1;
-      if (tokens[p]?.type === 'ident') {
-        fnNameIdx = p;
-        p++;
-      }
-      if (tokens[p]?.type === 'punct' && tokens[p].value === '(') {
-        const closeP = findMatching(tokens, p, '(', ')');
-        if (closeP !== -1 && closeP < end && tokens[closeP + 1]?.type === 'punct' && tokens[closeP + 1].value === '{') {
-          const closeB = findMatching(tokens, closeP + 1, '{', '}');
-          if (closeB !== -1 && closeB < end) {
-            if (isDecl) ctx.stmtCloseBraces.add(closeB);
-            const fnScope = createScope(scope, 'fn');
-            scope.children.push(fnScope);
-            if (fnNameIdx !== -1) {
-              const name = tokens[fnNameIdx].value;
-              if (isDecl) {
-                declareBinding(scope, name, false);
-                scope.refs.push({ index: fnNameIdx, name, isDecl: true });
-              } else {
-                declareBinding(fnScope, name, false);
-                fnScope.refs.push({ index: fnNameIdx, name, isDecl: true });
-              }
-            }
-            parseParamList(tokens, p + 1, closeP, fnScope, ctx);
-            scanRange(tokens, closeP + 2, closeB, fnScope, ctx);
-            i = closeB + 1;
-            continue;
-          }
-        }
-      }
-      i++;
-      continue;
-    }
-
-    // `class Name [extends Expr] { ... }`
-    if (t.type === 'ident' && t.value === 'class') {
-      const prev = i > 0 ? tokens[i - 1] : null;
-      const isDecl =
-        !prev ||
-        (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}')) ||
-        (t.nlBefore && prev.type !== 'punct');
-      let p = i + 1;
-      let clsNameIdx = -1;
-      if (tokens[p]?.type === 'ident' && tokens[p].value !== 'extends') {
-        clsNameIdx = p;
-        p++;
-      }
-      let bodyOpen = p;
-      if (tokens[p]?.type === 'ident' && tokens[p].value === 'extends') {
-        // Scan extends expression until `{` at depth 0
-        let ep = 0, eb = 0, ec = 0;
-        let k = p + 1;
-        while (k < end) {
-          const tk = tokens[k];
-          if (ep === 0 && eb === 0 && ec === 0 && tk.type === 'punct' && tk.value === '{') break;
-          if (tk.type === 'punct') {
-            if (tk.value === '(') ep++;
-            else if (tk.value === ')') ep--;
-            else if (tk.value === '[') eb++;
-            else if (tk.value === ']') eb--;
-            else if (tk.value === '{') ec++;
-            else if (tk.value === '}') ec--;
-          }
-          k++;
-        }
-        scanRange(tokens, p + 1, k, scope, ctx);
-        bodyOpen = k;
-      }
-      if (bodyOpen < end && tokens[bodyOpen]?.type === 'punct' && tokens[bodyOpen].value === '{') {
-        const bodyClose = findMatching(tokens, bodyOpen, '{', '}');
-        if (bodyClose !== -1 && bodyClose < end) {
-          if (isDecl) ctx.stmtCloseBraces.add(bodyClose);
-          const clsScope = createScope(scope, 'block');
-          scope.children.push(clsScope);
-          if (clsNameIdx !== -1) {
-            const name = tokens[clsNameIdx].value;
-            if (isDecl) {
-              declareBinding(scope, name, false);
-              scope.refs.push({ index: clsNameIdx, name, isDecl: true });
-            } else {
-              declareBinding(clsScope, name, false);
-              clsScope.refs.push({ index: clsNameIdx, name, isDecl: true });
-            }
-          }
-          scanClassBody(tokens, bodyOpen, bodyClose, clsScope, ctx);
-          i = bodyClose + 1;
-          continue;
-        }
-      }
-      i++;
-      continue;
-    }
-
-    // `const` / `let` / `var` declarations
-    if (t.type === 'ident' && (t.value === 'const' || t.value === 'let' || t.value === 'var')) {
-      const nextI = scanVarDecl(tokens, i, end, scope, t.value === 'var', ctx);
-      i = nextI;
-      continue;
-    }
-
-    // Arrow function with paren params: `(a, b) => ...` or `async (a, b) => ...`
-    if (
-      (t.type === 'punct' && t.value === '(') ||
-      (t.type === 'ident' && t.value === 'async' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(')
-    ) {
-      const openP = t.type === 'ident' ? i + 1 : i;
-      const closeP = isArrowParen(tokens, openP);
-      if (closeP !== -1 && closeP < end) {
-        const fnScope = createScope(scope, 'fn');
-        scope.children.push(fnScope);
-        parseParamList(tokens, openP + 1, closeP, fnScope, ctx);
-        const bodyStart = closeP + 2; // after `=>`
-        if (bodyStart < end && tokens[bodyStart].type === 'punct' && tokens[bodyStart].value === '{') {
-          const closeB = findMatching(tokens, bodyStart, '{', '}');
-          if (closeB !== -1 && closeB < end) {
-            scanRange(tokens, bodyStart + 1, closeB, fnScope, ctx);
-            i = closeB + 1;
-            continue;
-          }
-        } else {
-          const exprEnd = findArrowExprEnd(tokens, bodyStart, end);
-          scanRange(tokens, bodyStart, exprEnd, fnScope, ctx);
-          i = exprEnd;
-          continue;
-        }
-      }
-    }
-
-    // Arrow function with single unparenthesized param: `x => ...` or `async x => ...`
-    if (
-      (t.type === 'ident' && !KEYWORDS.has(t.value) && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '=>') ||
-      (t.type === 'ident' && t.value === 'async' && tokens[i + 1]?.type === 'ident' && !KEYWORDS.has(tokens[i + 1].value) && tokens[i + 2]?.type === 'punct' && tokens[i + 2].value === '=>')
-    ) {
-      const paramIdx = t.value === 'async' ? i + 1 : i;
-      const arrowIdx = paramIdx + 1;
-      const fnScope = createScope(scope, 'fn');
-      scope.children.push(fnScope);
-      const paramName = tokens[paramIdx].value;
-      declareBinding(fnScope, paramName, false, { isParam: true, noMangle: paramName === 'undefined' || paramName.length === 1 });
-      fnScope.refs.push({ index: paramIdx, name: paramName, isDecl: true });
-      const bodyStart = arrowIdx + 1;
-      if (bodyStart < end && tokens[bodyStart].type === 'punct' && tokens[bodyStart].value === '{') {
-        const closeB = findMatching(tokens, bodyStart, '{', '}');
-        if (closeB !== -1 && closeB < end) {
-          scanRange(tokens, bodyStart + 1, closeB, fnScope, ctx);
-          i = closeB + 1;
-          continue;
-        }
-      } else {
-        const exprEnd = findArrowExprEnd(tokens, bodyStart, end);
-        scanRange(tokens, bodyStart, exprEnd, fnScope, ctx);
-        i = exprEnd;
+    if (t.type === 'ident') {
+      if (t.value === 'true' || t.value === 'false' || t.value === 'null' || t.value === 'undefined' || t.value === 'void' || t.value === 'typeof') {
+        i += 1;
         continue;
       }
+      if (t.value === 'new') {
+        const ctor = tokens[i + 1];
+        if (!ctor || ctor.type !== 'ident' || !PURE_CONSTRUCTORS.has(ctor.value)) return false;
+        const openP = i + 2;
+        if (openP >= end || tokens[openP].type !== 'punct' || tokens[openP].value !== '(') return false;
+        const closeP = findMatching(tokens, openP, '(', ')');
+        if (closeP < 0 || closeP >= end) return false;
+        if (closeP > openP + 1 && !isPureExpression(tokens, openP + 1, closeP)) return false;
+        i = closeP + 1;
+        continue;
+      }
+      if (t.value === 'function' || (t.value === 'async' && (tokens[i + 1]?.value === 'function' || tokens[i + 1]?.value === '(' || tokens[i + 1]?.type === 'ident'))) {
+        // Function or arrow expression value is pure to define
+        return true;
+      }
+      if (t.value === 'Object' && tokens[i + 1]?.value === '.' && tokens[i + 2]?.value === 'freeze' && tokens[i + 3]?.value === '(') {
+        const closeP = findMatching(tokens, i + 3, '(', ')');
+        if (closeP < 0 || closeP >= end) return false;
+        if (!isPureExpression(tokens, i + 4, closeP)) return false;
+        i = closeP + 1;
+        continue;
+      }
+      // Arrow function with single param: `x => ...`
+      if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '=>') {
+        return true;
+      }
+      // Object literal key `key: val`
+      if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === ':') {
+        i += 2;
+        continue;
+      }
+      return false;
     }
-
-    // `{ ... }` either object literal or standalone block scope
-    if (t.type === 'punct' && t.value === '{') {
-      const closeB = findMatching(tokens, i, '{', '}');
-      if (closeB !== -1 && closeB < end) {
-        if (isObjectLiteralBrace(tokens, i, ctx.braceMeta)) {
-          ctx.braceMeta.push({ kind: 'obj' });
-          scanObjectLiteral(tokens, i, closeB, scope, ctx);
-          ctx.braceMeta.pop();
-        } else {
-          ctx.stmtCloseBraces.add(closeB);
-          ctx.braceMeta.push({ kind: 'block' });
-          const blockScope = createScope(scope, 'block');
-          scope.children.push(blockScope);
-          scanRange(tokens, i + 1, closeB, blockScope, ctx);
-          ctx.braceMeta.pop();
+    if (t.type === 'punct') {
+      if (t.value === '(') {
+        const closeP = findMatching(tokens, i, '(', ')');
+        if (closeP < 0 || closeP >= end) return false;
+        if (tokens[closeP + 1]?.type === 'punct' && tokens[closeP + 1].value === '=>') {
+          return true;
         }
+        if (!isPureExpression(tokens, i + 1, closeP)) return false;
+        i = closeP + 1;
+        continue;
+      }
+      if (t.value === '[') {
+        const closeB = findMatching(tokens, i, '[', ']');
+        if (closeB < 0 || closeB >= end) return false;
+        if (closeB > i + 1 && !isPureExpression(tokens, i + 1, closeB)) return false;
         i = closeB + 1;
         continue;
       }
-    }
-
-    // Labeled statement `lbl: ...` or `break lbl` / `continue lbl` -> never mangle label name
-    if (t.type === 'ident') {
-      const prev = i > 0 ? tokens[i - 1] : null;
-      const next = i + 1 < end ? tokens[i + 1] : null;
-      if (prev && prev.type === 'ident' && (prev.value === 'break' || prev.value === 'continue') && !t.nlBefore) {
-        ctx.labelIndices.add(i);
-        i++;
+      if (t.value === '{') {
+        const closeC = findMatching(tokens, i, '{', '}');
+        if (closeC < 0 || closeC >= end) return false;
+        if (closeC > i + 1 && !isPureExpression(tokens, i + 1, closeC)) return false;
+        i = closeC + 1;
         continue;
       }
-      if (next && next.type === 'punct' && next.value === ':') {
-        const atStmt = !prev || t.nlBefore || (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}'));
-        if (atStmt) {
-          ctx.labelIndices.add(i);
+      if (t.value === ',' || t.value === ':' || t.value === '+' || t.value === '-' || t.value === '*' || t.value === '/' || t.value === '%' || t.value === '!' || t.value === '~' || t.value === '|' || t.value === '&' || t.value === '^' || t.value === '<<' || t.value === '>>' || t.value === '>>>') {
+        i += 1;
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+  return true;
+}
+
+function findConstStmtEnd(tokens, declStart, bodyEnd) {
+  // Scan from `const name = ...` respecting brackets/parens/braces and ASI boundaries
+  let depthP = 0;
+  let depthB = 0;
+  let depthC = 0;
+  let i = declStart;
+  while (i < bodyEnd) {
+    const t = tokens[i];
+    if (depthP === 0 && depthB === 0 && depthC === 0) {
+      if (t.type === 'punct' && t.value === ';') return i + 1;
+      if (i > declStart && t.nlBefore) {
+        const prev = tokens[i - 1];
+        const prevContinues =
+          (prev.type === 'punct' && BINARY_OR_OPEN_PUNCT.has(prev.value) && prev.value !== '++' && prev.value !== '--') ||
+          (prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) ||
+          (prev.type === 'ident' && EXPR_PREFIX_KEYWORDS.has(prev.value));
+        const currContinues =
+          t.type === 'punct' &&
+          (t.value === '.' || t.value === '?.' || t.value === '?' || t.value === ':' || t.value === '&&' || t.value === '||' || t.value === '??' || t.value === ',' || t.value === ')' || t.value === ']' || t.value === '}');
+        if (!prevContinues && !currContinues) return i;
+      }
+    }
+    if (t.type === 'punct') {
+      if (t.value === '(') depthP += 1;
+      else if (t.value === ')') depthP -= 1;
+      else if (t.value === '[') depthB += 1;
+      else if (t.value === ']') depthB -= 1;
+      else if (t.value === '{') depthC += 1;
+      else if (t.value === '}') depthC -= 1;
+    }
+    i += 1;
+  }
+  return bodyEnd;
+}
+
+function stripDeadIifeDecls(tokens) {
+  // Detect outer IIFE: `(() => { ... })()` or `(function() { ... })()`
+  if (tokens.length < 10) return tokens;
+  let bodyStart = -1;
+  if (
+    tokens[0].value === '(' &&
+    tokens[1].value === '(' &&
+    tokens[2].value === ')' &&
+    tokens[3].value === '=>' &&
+    tokens[4].value === '{'
+  ) {
+    bodyStart = 4;
+  } else if (
+    tokens[0].value === '(' &&
+    tokens[1].value === 'function' &&
+    tokens[2].value === '(' &&
+    tokens[3].value === ')' &&
+    tokens[4].value === '{'
+  ) {
+    bodyStart = 4;
+  }
+  if (bodyStart < 0) return tokens;
+
+  let cur = tokens;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const bodyEnd = findMatching(cur, bodyStart, '{', '}');
+    if (bodyEnd < 0) break;
+
+    // Collect top-level candidate declarations inside [bodyStart + 1, bodyEnd)
+    const candidates = [];
+    let i = bodyStart + 1;
+    while (i < bodyEnd) {
+      const t = cur[i];
+      if (t.type === 'punct' && t.value === ';') {
+        i += 1;
+        continue;
+      }
+      // `function name(...) { ... }` / `async function name(...) { ... }` / `function* name(...) { ... }`
+      let fnIdx = i;
+      if (t.type === 'ident' && t.value === 'async' && cur[i + 1]?.type === 'ident' && cur[i + 1].value === 'function' && !cur[i + 1].nlBefore) {
+        fnIdx = i + 1;
+      }
+      if (cur[fnIdx]?.type === 'ident' && cur[fnIdx].value === 'function') {
+        let nameIdx = fnIdx + 1;
+        if (cur[nameIdx]?.type === 'punct' && cur[nameIdx].value === '*') nameIdx += 1;
+        if (cur[nameIdx]?.type === 'ident' && cur[nameIdx + 1]?.type === 'punct' && cur[nameIdx + 1].value === '(') {
+          const closeP = findMatching(cur, nameIdx + 1, '(', ')');
+          if (closeP > 0 && cur[closeP + 1]?.type === 'punct' && cur[closeP + 1].value === '{') {
+            const closeB = findMatching(cur, closeP + 1, '{', '}');
+            if (closeB > 0 && closeB < bodyEnd) {
+              candidates.push({ kind: 'fn', name: cur[nameIdx].value, start: i, end: closeB + 1 });
+              i = closeB + 1;
+              continue;
+            }
+          }
+        }
+      }
+      // Single-declarator `const NAME = <pure>;`
+      if (t.type === 'ident' && t.value === 'const' && cur[i + 1]?.type === 'ident' && cur[i + 2]?.type === 'punct' && cur[i + 2].value === '=') {
+        const end = findConstStmtEnd(cur, i, bodyEnd);
+        const exprEnd = cur[end - 1]?.type === 'punct' && cur[end - 1].value === ';' ? end - 1 : end;
+        // Check no top-level comma (multi-declarator) in [i + 3, exprEnd)
+        let hasTopComma = false;
+        let dp = 0;
+        let db = 0;
+        let dc = 0;
+        for (let k = i + 3; k < exprEnd; k += 1) {
+          const tk = cur[k];
+          if (tk.type === 'punct') {
+            if (tk.value === '(') dp += 1;
+            else if (tk.value === ')') dp -= 1;
+            else if (tk.value === '[') db += 1;
+            else if (tk.value === ']') db -= 1;
+            else if (tk.value === '{') dc += 1;
+            else if (tk.value === '}') dc -= 1;
+            else if (tk.value === ',' && dp === 0 && db === 0 && dc === 0) {
+              hasTopComma = true;
+              break;
+            }
+          }
+        }
+        if (!hasTopComma && isPureExpression(cur, i + 3, exprEnd)) {
+          candidates.push({ kind: 'const', name: cur[i + 1].value, start: i, end });
+        }
+        i = end;
+        continue;
+      }
+      // Skip statement to next top-level point
+      if (t.type === 'punct' && t.value === '{') {
+        const c = findMatching(cur, i, '{', '}');
+        i = c > 0 ? c + 1 : i + 1;
+      } else if (t.type === 'punct' && t.value === '(') {
+        const c = findMatching(cur, i, '(', ')');
+        i = c > 0 ? c + 1 : i + 1;
+      } else if (t.type === 'punct' && t.value === '[') {
+        const c = findMatching(cur, i, '[', ']');
+        i = c > 0 ? c + 1 : i + 1;
+      } else {
+        i += 1;
+      }
+    }
+
+    if (candidates.length === 0) break;
+
+    // Count identifier occurrences outside each candidate's own span
+    const candNames = new Set(candidates.map((c) => c.name));
+    const totalRefs = new Map();
+    for (let k = 0; k < cur.length; k += 1) {
+      const tk = cur[k];
+      if (tk.type !== 'ident' || !candNames.has(tk.value)) continue;
+      const prev = k > 0 ? cur[k - 1] : null;
+      if (prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) continue;
+      const next = k + 1 < cur.length ? cur[k + 1] : null;
+      if (next && next.type === 'punct' && next.value === ':' && prev && (prev.value === '{' || prev.value === ',')) continue;
+      totalRefs.set(tk.value, (totalRefs.get(tk.value) || 0) + 1);
+    }
+
+    const toRemove = [];
+    for (const cand of candidates) {
+      let ownRefs = 0;
+      for (let k = cand.start; k < cand.end; k += 1) {
+        const tk = cur[k];
+        if (tk.type !== 'ident' || tk.value !== cand.name) continue;
+        const prev = k > 0 ? cur[k - 1] : null;
+        if (prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) continue;
+        const next = k + 1 < cur.length ? cur[k + 1] : null;
+        if (next && next.type === 'punct' && next.value === ':' && prev && (prev.value === '{' || prev.value === ',')) continue;
+        ownRefs += 1;
+      }
+      if ((totalRefs.get(cand.name) || 0) <= ownRefs) {
+        toRemove.push(cand);
+      }
+    }
+
+    if (toRemove.length === 0) break;
+    const nextTokens = [];
+    let rIdx = 0;
+    for (let k = 0; k < cur.length; k += 1) {
+      while (rIdx < toRemove.length && k >= toRemove[rIdx].end) rIdx += 1;
+      if (rIdx < toRemove.length && k >= toRemove[rIdx].start) continue;
+      nextTokens.push(cur[k]);
+    }
+    cur = nextTokens;
+  }
+
+  return cur;
+}
+
+// --- Pass 2: Merge adjacent semicolon-terminated const / let declarations ---
+
+function mergeAdjacentDecls(tokens) {
+  const out = [];
+  const len = tokens.length;
+  let i = 0;
+  const delimStack = [];
+  let activeDeclKind = null;
+  let activeDeclDepth = -1;
+
+  while (i < len) {
+    const t = tokens[i];
+    const prevOut = out.length > 0 ? out[out.length - 1] : null;
+    const topDelim = delimStack.length > 0 ? delimStack[delimStack.length - 1] : null;
+    const inStmtContainer = topDelim === null || topDelim === '{';
+
+    // Detect start of statement-level `const` or `let` (never inside `for(...)` parens)
+    if (
+      activeDeclKind === null &&
+      inStmtContainer &&
+      t.type === 'ident' &&
+      (t.value === 'const' || t.value === 'let') &&
+      (!prevOut ||
+        (prevOut.type === 'punct' && (prevOut.value === ';' || prevOut.value === '{' || prevOut.value === '}')) ||
+        t.nlBefore)
+    ) {
+      activeDeclKind = t.value;
+      activeDeclDepth = delimStack.length;
+      out.push(t);
+      i += 1;
+      continue;
+    }
+
+    if (activeDeclKind !== null && delimStack.length === activeDeclDepth) {
+      if (t.type === 'punct' && t.value === ';') {
+        const next = i + 1 < len ? tokens[i + 1] : null;
+        if (next && next.type === 'ident' && next.value === activeDeclKind) {
+          // Merge `; const` or `; let` into `,`
+          out.push({ type: 'punct', value: ',', line: t.line, nlBefore: false });
           i += 2;
           continue;
         }
-      }
-      // Regular identifier reference
-      if (!KEYWORDS.has(t.value)) {
-        scope.refs.push({ index: i, name: t.value });
+        activeDeclKind = null;
+        activeDeclDepth = -1;
+      } else if (t.nlBefore && prevOut) {
+        // ASI boundary ends activeDeclKind so we never mis-merge following statements
+        const prevContinues =
+          (prevOut.type === 'punct' && BINARY_OR_OPEN_PUNCT.has(prevOut.value) && prevOut.value !== '++' && prevOut.value !== '--') ||
+          (prevOut.type === 'punct' && (prevOut.value === '.' || prevOut.value === '?.')) ||
+          (prevOut.type === 'ident' && EXPR_PREFIX_KEYWORDS.has(prevOut.value));
+        const currContinues =
+          t.type === 'punct' &&
+          (t.value === '.' || t.value === '?.' || t.value === '?' || t.value === ':' || t.value === '&&' || t.value === '||' || t.value === '??' || t.value === ',');
+        if (!prevContinues && !currContinues) {
+          activeDeclKind = null;
+          activeDeclDepth = -1;
+        }
       }
     }
 
-    i++;
+    if (t.type === 'tpl') {
+      if (t.kind === 'tpl_head') delimStack.push('tpl');
+      else if (t.kind === 'tpl_tail' && delimStack[delimStack.length - 1] === 'tpl') delimStack.pop();
+    } else if (t.type === 'punct') {
+      if (t.value === '(' || t.value === '[' || t.value === '{') delimStack.push(t.value);
+      else if (t.value === ')' || t.value === ']' || t.value === '}') {
+        if (delimStack.length > 0) delimStack.pop();
+        if (activeDeclKind !== null && delimStack.length < activeDeclDepth) {
+          activeDeclKind = null;
+          activeDeclDepth = -1;
+        }
+      }
+    }
+    out.push(t);
+    i += 1;
   }
+
+  return out;
+}
+
+// --- Pass 3: Scope-aware identifier mangling ---
+
+function createScope(parent, isFn, canMangle = true) {
+  const scope = {
+    parent,
+    isFn,
+    canMangle,
+    children: [],
+    decls: new Map(), // origName -> { orig, kind, mangleable, mangled }
+    refs: new Set(),  // all identifier names referenced in this scope
+    tainted: false,
+  };
+  if (parent) parent.children.push(scope);
+  return scope;
+}
+
+function nearestFnScope(scope) {
+  let s = scope;
+  while (s && !s.isFn) s = s.parent;
+  return s || scope;
+}
+
+function addDecl(scope, name, kind) {
+  if (!name) return;
+  const target = kind === 'var' ? nearestFnScope(scope) : scope;
+  if (name === 'undefined') {
+    target.hasUndefinedBinding = true;
+    return;
+  }
+  if (KEYWORDS.has(name)) return;
+  if (!target.canMangle) return;
+  if (!target.decls.has(name)) {
+    target.decls.set(name, {
+      orig: name,
+      kind,
+      mangleable: name.length > 1,
+      mangled: null,
+    });
+  }
+}
+
+function hasUndefinedInChain(scope) {
+  let s = scope;
+  while (s) {
+    if (s.hasUndefinedBinding) return true;
+    s = s.parent;
+  }
+  return false;
 }
 
 function resolveBinding(scope, name) {
   let s = scope;
   while (s) {
-    if (s.bindings.has(name)) return { scope: s, info: s.bindings.get(name) };
+    const b = s.decls.get(name);
+    if (b) return { scope: s, binding: b };
     s = s.parent;
   }
   return null;
 }
 
-// Compute freeRefs bottom-up and propagate eval/with flags
-function finalizeScopes(scope) {
-  for (const child of scope.children) {
-    finalizeScopes(child);
-    if (child.hasEvalOrWith) scope.hasEvalOrWith = true;
-  }
-  for (const ref of scope.refs) {
-    if (scope.bindings.has(ref.name)) {
-      scope.bindings.get(ref.name).count += 1;
-    } else {
-      scope.freeRefs.add(ref.name);
-    }
-  }
-  for (const child of scope.children) {
-    for (const name of child.freeRefs) {
-      if (scope.bindings.has(name)) {
-        scope.bindings.get(name).count += 1;
-      } else {
-        scope.freeRefs.add(name);
-      }
-    }
-  }
-}
-
-// Assign short mangled names top-down, reusing 1-char names across sibling scopes
-// while never colliding with:
-// - any ancestor's mangled/unmangled names that are captured in this scope or descendants
-// - any free/global identifier referenced in this scope or descendants
-// - any unmangled binding (e.g. 1-char param `a`) in this scope or descendants!
-function collectDescendantForbidden(scope, out) {
-  for (const name of scope.freeRefs) out.add(name);
-  for (const [name, info] of scope.bindings) {
-    if (info.noMangle) out.add(name);
-  }
-  for (const child of scope.children) collectDescendantForbidden(child, out);
-}
-
-function assignMangledNames(scope, ancestorReserved) {
-  if (scope.hasEvalOrWith) return;
-
-  // Determine which names are forbidden for bindings declared in THIS scope
-  const forbidden = new Set(ancestorReserved);
-  collectDescendantForbidden(scope, forbidden);
-
-  // Sort bindings by usage frequency (most frequent get 1-char names first)
-  const list = [...scope.bindings.values()].sort((a, b) => b.count - a.count);
-  let nextIdx = 0;
-
-  for (const info of list) {
-    if (info.noMangle) {
-      info.mangled = info.name;
-      forbidden.add(info.name);
-      continue;
-    }
-    let cand;
-    while (true) {
-      cand = mangleNameForIndex(nextIdx++);
-      if (!KEYWORDS.has(cand) && !RESERVED_SHORT.has(cand) && !forbidden.has(cand)) break;
-    }
-    info.mangled = cand;
-    forbidden.add(cand);
-  }
-
-  for (const child of scope.children) {
-    // Only ancestor bindings that `child` (or its descendants) actually reference as freeRefs
-    // need to remain reserved inside `child`! Sibling scopes can freely reuse 1-char names!
-    const childReserved = new Set();
-    for (const freeName of child.freeRefs) {
-      const res = resolveBinding(scope, freeName);
-      if (res && res.info.mangled) {
-        childReserved.add(res.info.mangled);
-      } else {
-        childReserved.add(freeName);
-      }
-    }
-    assignMangledNames(child, childReserved);
-  }
-}
-
-function applyScopeMangling(tokens, rootScope, ctx) {
-  const replacements = new Map(); // tokenIndex -> { text, prefix? }
-
-  function walk(scope) {
-    for (const ref of scope.refs) {
-      const res = resolveBinding(scope, ref.name);
-      if (!res || !res.info.mangled) continue;
-      if (res.info.mangled === ref.name) continue;
-      if (ref.isShorthandObjKey || ref.isShorthandDestruct) {
-        replacements.set(ref.index, `${ref.name}:${res.info.mangled}`);
-      } else {
-        replacements.set(ref.index, res.info.mangled);
-      }
-    }
-    for (const child of scope.children) walk(child);
-  }
-  walk(rootScope);
-
-  // Apply replacements & record which `undefined` occurrences are shadowed by a local binding
-  const shadowedUndefined = new Set();
-  function markShadowed(scope) {
-    for (const ref of scope.refs) {
-      if (ref.name === 'undefined' && resolveBinding(scope, 'undefined')) {
-        shadowedUndefined.add(ref.index);
-      }
-    }
-    for (const child of scope.children) markShadowed(child);
-  }
-  markShadowed(rootScope);
-
-  const out = [];
-  for (let i = 0; i < tokens.length; i++) {
+function collectPatternBindings(tokens, start, end, scope, kind, tokenScopes, tokenRoles) {
+  // Recursively collects bindings in `[a, b = expr, ...rest]` or `{ key: alias = expr, short, [comp]: alias }`
+  let i = start;
+  while (i < end) {
     const t = tokens[i];
-    if (replacements.has(i)) {
-      const rep = replacements.get(i);
-      const colonIdx = rep.indexOf(':');
-      if (colonIdx !== -1) {
-        out.push({ type: 'ident', value: rep.slice(0, colonIdx), nlBefore: t.nlBefore, line: t.line });
-        out.push({ type: 'punct', value: ':', nlBefore: false, line: t.line });
-        out.push({ type: 'ident', value: rep.slice(colonIdx + 1), nlBefore: false, line: t.line });
-      } else {
-        out.push({ ...t, value: rep });
+    if (t.type === 'punct' && (t.value === ',' || t.value === '...')) {
+      i += 1;
+      continue;
+    }
+    if (t.type === 'punct' && t.value === '[') {
+      const close = findMatching(tokens, i, '[', ']');
+      if (close < 0 || close >= end) break;
+      collectPatternBindings(tokens, i + 1, close, scope, kind, tokenScopes, tokenRoles);
+      i = close + 1;
+      if (i < end && tokens[i].type === 'punct' && tokens[i].value === '=') {
+        i = skipDefaultExpr(tokens, i + 1, end, scope, tokenScopes);
       }
       continue;
     }
+    if (t.type === 'punct' && t.value === '{') {
+      const close = findMatching(tokens, i, '{', '}');
+      if (close < 0 || close >= end) break;
+      collectObjectPatternBindings(tokens, i + 1, close, scope, kind, tokenScopes, tokenRoles);
+      i = close + 1;
+      if (i < end && tokens[i].type === 'punct' && tokens[i].value === '=') {
+        i = skipDefaultExpr(tokens, i + 1, end, scope, tokenScopes);
+      }
+      continue;
+    }
+    if (t.type === 'ident') {
+      addDecl(scope, t.value, kind);
+      tokenScopes[i] = kind === 'var' ? nearestFnScope(scope) : scope;
+      tokenRoles[i] = 'decl';
+      i += 1;
+      if (i < end && tokens[i].type === 'punct' && tokens[i].value === '=') {
+        i = skipDefaultExpr(tokens, i + 1, end, scope, tokenScopes);
+      }
+      continue;
+    }
+    i += 1;
+  }
+}
 
-    // Fold standalone `true` -> `!0`, `false` -> `!1`, `undefined` -> `void 0`
+function collectObjectPatternBindings(tokens, start, end, scope, kind, tokenScopes, tokenRoles) {
+  let i = start;
+  while (i < end) {
+    const t = tokens[i];
+    if (t.type === 'punct' && t.value === ',') {
+      i += 1;
+      continue;
+    }
+    if (t.type === 'punct' && t.value === '...') {
+      if (i + 1 < end && tokens[i + 1].type === 'ident') {
+        addDecl(scope, tokens[i + 1].value, kind);
+        tokenScopes[i + 1] = kind === 'var' ? nearestFnScope(scope) : scope;
+        tokenRoles[i + 1] = 'decl';
+        i += 2;
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    // Computed key `[expr]: pattern`
+    if (t.type === 'punct' && t.value === '[') {
+      const close = findMatching(tokens, i, '[', ']');
+      if (close < 0 || close >= end) break;
+      i = close + 1;
+      if (i < end && tokens[i].type === 'punct' && tokens[i].value === ':') {
+        i += 1;
+        const valEnd = findCommaOrEnd(tokens, i, end);
+        collectPatternBindings(tokens, i, valEnd, scope, kind, tokenScopes, tokenRoles);
+        i = valEnd;
+      }
+      continue;
+    }
+    // `key: pattern` or shorthand `prop` / `prop = default`
+    if (t.type === 'ident' || t.type === 'str' || t.type === 'num') {
+      const next = i + 1 < end ? tokens[i + 1] : null;
+      if (next && next.type === 'punct' && next.value === ':') {
+        tokenRoles[i] = 'propKey';
+        i += 2;
+        const valEnd = findCommaOrEnd(tokens, i, end);
+        collectPatternBindings(tokens, i, valEnd, scope, kind, tokenScopes, tokenRoles);
+        i = valEnd;
+      } else if (t.type === 'ident') {
+        addDecl(scope, t.value, kind);
+        tokenScopes[i] = kind === 'var' ? nearestFnScope(scope) : scope;
+        tokenRoles[i] = 'destructShorthand';
+        i += 1;
+        if (i < end && tokens[i].type === 'punct' && tokens[i].value === '=') {
+          i = skipDefaultExpr(tokens, i + 1, end);
+        }
+      } else {
+        i += 1;
+      }
+      continue;
+    }
+    i += 1;
+  }
+}
+
+function findCommaOrEnd(tokens, start, end) {
+  let dp = 0;
+  let db = 0;
+  let dc = 0;
+  for (let i = start; i < end; i += 1) {
+    const t = tokens[i];
+    if (t.type === 'punct') {
+      if (t.value === '(') dp += 1;
+      else if (t.value === ')') dp -= 1;
+      else if (t.value === '[') db += 1;
+      else if (t.value === ']') db -= 1;
+      else if (t.value === '{') dc += 1;
+      else if (t.value === '}') dc -= 1;
+      else if (t.value === ',' && dp === 0 && db === 0 && dc === 0) return i;
+    }
+  }
+  return end;
+}
+
+function skipDefaultExpr(tokens, start, end) {
+  return findCommaOrEnd(tokens, start, end);
+}
+
+/**
+ * Finds the end index (exclusive) of a single JS statement starting at `startIdx`,
+ * used to scope braceless `for (let x ...) stmt` and nested `if`/`else`/`for`/`while`.
+ */
+function findSingleStmtEnd(tokens, startIdx, braceInfo) {
+  const len = tokens.length;
+  let i = startIdx;
+  if (i >= len) return len;
+
+  const t = tokens[i];
+  if (t.type === 'punct' && t.value === ';') return i + 1;
+  if (t.type === 'punct' && t.value === '{') {
+    const info = braceInfo.get(i);
+    return info && info.closeIdx >= 0 ? info.closeIdx + 1 : i + 1;
+  }
+
+  // `for (...) stmt` / `for await (...) stmt` / `while (...) stmt` / `with (...) stmt`
+  if (t.type === 'ident' && (t.value === 'for' || t.value === 'while' || t.value === 'with')) {
+    let p = i + 1;
+    if (t.value === 'for' && tokens[p]?.type === 'ident' && tokens[p].value === 'await') p += 1;
+    if (tokens[p]?.type === 'punct' && tokens[p].value === '(') {
+      const closeP = findMatching(tokens, p, '(', ')');
+      if (closeP > 0) return findSingleStmtEnd(tokens, closeP + 1, braceInfo);
+    }
+  }
+
+  // `if (...) stmt [else stmt]`
+  if (t.type === 'ident' && t.value === 'if') {
+    if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '(') {
+      const closeP = findMatching(tokens, i + 1, '(', ')');
+      if (closeP > 0) {
+        let afterThen = findSingleStmtEnd(tokens, closeP + 1, braceInfo);
+        if (afterThen < len && tokens[afterThen]?.type === 'ident' && tokens[afterThen].value === 'else') {
+          afterThen = findSingleStmtEnd(tokens, afterThen + 1, braceInfo);
+        }
+        return afterThen;
+      }
+    }
+  }
+
+  // `do stmt while (...);`
+  if (t.type === 'ident' && t.value === 'do') {
+    const afterBody = findSingleStmtEnd(tokens, i + 1, braceInfo);
+    if (tokens[afterBody]?.type === 'ident' && tokens[afterBody].value === 'while' && tokens[afterBody + 1]?.value === '(') {
+      const closeP = findMatching(tokens, afterBody + 1, '(', ')');
+      if (closeP > 0) return tokens[closeP + 1]?.value === ';' ? closeP + 2 : closeP + 1;
+    }
+    return afterBody;
+  }
+
+  // Simple expression/return/throw/break/continue statement terminated by `;`, `}`, or ASI newline
+  let dp = 0;
+  let db = 0;
+  let dc = 0;
+  while (i < len) {
+    const tk = tokens[i];
+    if (dp === 0 && db === 0 && dc === 0) {
+      if (tk.type === 'punct' && tk.value === ';') return i + 1;
+      if (tk.type === 'punct' && tk.value === '}') return i;
+      if (i > startIdx && tk.nlBefore) {
+        const prev = tokens[i - 1];
+        const prevContinues =
+          (prev.type === 'punct' && BINARY_OR_OPEN_PUNCT.has(prev.value) && prev.value !== '++' && prev.value !== '--') ||
+          (prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) ||
+          (prev.type === 'ident' && EXPR_PREFIX_KEYWORDS.has(prev.value) && prev.value !== 'return' && prev.value !== 'throw' && prev.value !== 'yield');
+        const currContinues =
+          tk.type === 'punct' &&
+          (tk.value === '.' || tk.value === '?.' || tk.value === '?' || tk.value === ':' || tk.value === '&&' || tk.value === '||' || tk.value === '??');
+        if (!prevContinues && !currContinues) return i;
+      }
+    }
+    if (tk.type === 'punct') {
+      if (tk.value === '(') dp += 1;
+      else if (tk.value === ')') dp -= 1;
+      else if (tk.value === '[') db += 1;
+      else if (tk.value === ']') db -= 1;
+      else if (tk.value === '{') dc += 1;
+      else if (tk.value === '}') dc -= 1;
+    }
+    i += 1;
+  }
+  return len;
+}
+
+/**
+ * Finds the end index (exclusive) of an expression-body arrow `(x) => <expr>`.
+ */
+function findArrowExprEnd(tokens, startIdx) {
+  const len = tokens.length;
+  let dp = 0;
+  let db = 0;
+  let dc = 0;
+  let ternaryDepth = 0;
+  let i = startIdx;
+  while (i < len) {
+    const t = tokens[i];
+    if (dp === 0 && db === 0 && dc === 0) {
+      if (t.type === 'punct') {
+        if (t.value === ';' || t.value === ',' || t.value === ')' || t.value === ']' || t.value === '}') {
+          return i;
+        }
+        if (t.value === '?') {
+          ternaryDepth += 1;
+        } else if (t.value === ':') {
+          if (ternaryDepth === 0) return i;
+          ternaryDepth -= 1;
+        }
+      }
+      if (i > startIdx && t.nlBefore) {
+        const prev = tokens[i - 1];
+        const prevContinues =
+          (prev.type === 'punct' && BINARY_OR_OPEN_PUNCT.has(prev.value) && prev.value !== '++' && prev.value !== '--') ||
+          (prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) ||
+          (prev.type === 'ident' && EXPR_PREFIX_KEYWORDS.has(prev.value));
+        const currContinues =
+          t.type === 'punct' &&
+          (t.value === '.' || t.value === '?.' || t.value === '?' || t.value === ':' || t.value === '&&' || t.value === '||' || t.value === '??');
+        if (!prevContinues && !currContinues) return i;
+      }
+    }
+    if (t.type === 'punct') {
+      if (t.value === '(') dp += 1;
+      else if (t.value === ')') dp -= 1;
+      else if (t.value === '[') db += 1;
+      else if (t.value === ']') db -= 1;
+      else if (t.value === '{') dc += 1;
+      else if (t.value === '}') dc -= 1;
+    }
+    i += 1;
+  }
+  return len;
+}
+
+function mangleIdentifiers(tokens, braceInfo) {
+  const len = tokens.length;
+  const rootScope = createScope(null, true, false); // never mangle top-level globals
+  const tokenScopes = new Array(len).fill(null);
+  const tokenRoles = new Array(len).fill(null); // 'decl' | 'destructShorthand' | 'objShorthand' | 'propKey' | 'noMangle'
+  const closeTriggers = new Map(); // tokenIdx -> count of scopes to pop
+  const openTriggers = new Map(); // tokenIdx -> scope to enter at tokenIdx
+  const delimStack = []; // tracks active `{`, `(`, `[`, template `${`
+
+  const pushCloseTrigger = (endIdx, count = 1) => {
+    closeTriggers.set(endIdx, (closeTriggers.get(endIdx) || 0) + count);
+  };
+
+  let curScope = rootScope;
+
+  for (let i = 0; i < len; i += 1) {
+    const closesHere = closeTriggers.get(i);
+    if (closesHere) {
+      for (let c = 0; c < closesHere; c += 1) {
+        if (curScope.parent) curScope = curScope.parent;
+      }
+    }
+    if (openTriggers.has(i)) {
+      curScope = openTriggers.get(i);
+      openTriggers.delete(i);
+    }
+
+    const t = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const next = i + 1 < len ? tokens[i + 1] : null;
+    const activeDelim = delimStack.length > 0 ? delimStack[delimStack.length - 1] : null;
+    const inDirectObj = Boolean(activeDelim && activeDelim.kind === 'brace' && activeDelim.info.kind === 'obj');
+    const inDirectClass = Boolean(activeDelim && activeDelim.kind === 'brace' && activeDelim.info.kind === 'class');
+
+    // Track template interpolation delimiters
+    if (t.type === 'tpl') {
+      if (t.kind === 'tpl_head') {
+        delimStack.push({ kind: 'tpl' });
+      } else if (t.kind === 'tpl_tail') {
+        if (delimStack.length > 0 && delimStack[delimStack.length - 1].kind === 'tpl') delimStack.pop();
+      }
+      if (!tokenScopes[i]) tokenScopes[i] = curScope;
+      continue;
+    }
+
+    // Track bracket delimiters
+    if (t.type === 'punct' && t.value === '[') {
+      delimStack.push({ kind: 'bracket' });
+      if (!tokenScopes[i]) tokenScopes[i] = curScope;
+      continue;
+    }
+    if (t.type === 'punct' && t.value === ']') {
+      if (delimStack.length > 0 && delimStack[delimStack.length - 1].kind === 'bracket') delimStack.pop();
+      if (!tokenScopes[i]) tokenScopes[i] = curScope;
+      continue;
+    }
+
+    // Track closing paren delimiter
+    if (t.type === 'punct' && t.value === ')') {
+      if (delimStack.length > 0 && delimStack[delimStack.length - 1].kind === 'paren') delimStack.pop();
+      if (!tokenScopes[i]) tokenScopes[i] = curScope;
+      continue;
+    }
+
+    // Pop/push brace stack & block/function scopes
+    if (t.type === 'punct' && t.value === '{') {
+      const info = braceInfo.get(i) || { kind: 'stmt', openIdx: i, closeIdx: -1 };
+      delimStack.push({ kind: 'brace', info });
+      if (info.kind === 'stmt' || info.kind === 'switch') {
+        curScope = createScope(curScope, false, curScope !== rootScope);
+        if (info.closeIdx >= 0) pushCloseTrigger(info.closeIdx + 1);
+      }
+      if (!tokenScopes[i]) tokenScopes[i] = curScope;
+      continue;
+    }
+    if (t.type === 'punct' && t.value === '}') {
+      if (!tokenScopes[i]) tokenScopes[i] = curScope;
+      if (delimStack.length > 0 && delimStack[delimStack.length - 1].kind === 'brace') delimStack.pop();
+      continue;
+    }
+
+    // Arrow function: `(params) => ...` (must also push paren delimiter!)
+    if (t.type === 'punct' && t.value === '(') {
+      delimStack.push({ kind: 'paren' });
+      const closeP = findMatching(tokens, i, '(', ')');
+      if (closeP > 0 && tokens[closeP + 1]?.type === 'punct' && tokens[closeP + 1].value === '=>') {
+        const fnScope = createScope(curScope, true, true);
+        collectPatternBindings(tokens, i + 1, closeP, fnScope, 'let', tokenScopes, tokenRoles);
+        const bodyStart = closeP + 2;
+        if (tokens[bodyStart]?.type === 'punct' && tokens[bodyStart].value === '{') {
+          const bInfo = braceInfo.get(bodyStart);
+          if (bInfo && bInfo.closeIdx >= 0) {
+            curScope = fnScope;
+            pushCloseTrigger(bInfo.closeIdx + 1);
+          }
+        } else {
+          const exprEnd = findArrowExprEnd(tokens, bodyStart);
+          curScope = fnScope;
+          pushCloseTrigger(exprEnd);
+        }
+      }
+      if (!tokenScopes[i]) tokenScopes[i] = curScope;
+      continue;
+    }
+
+    if (!tokenScopes[i]) tokenScopes[i] = curScope;
+
+    // Detect `eval(` or `with (` -> taint current and ancestor scopes
     if (
       t.type === 'ident' &&
-      (t.value === 'true' || t.value === 'false' || t.value === 'undefined') &&
-      !ctx.propKeyIndices.has(i) &&
-      !ctx.shorthandObjIndices.has(i) &&
-      !ctx.labelIndices.has(i) &&
-      !isMemberKey(tokens, i)
+      !(prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) &&
+      ((t.value === 'eval' && next?.value === '(') || (t.value === 'with' && next?.value === '('))
     ) {
-      const next = i + 1 < tokens.length ? tokens[i + 1] : null;
-      const isFollowedByMember = next && next.type === 'punct' && (next.value === '.' || next.value === '?.' || next.value === '[');
-      const isFollowedByColon = next && next.type === 'punct' && next.value === ':';
-      const isMethodOrField = next && next.type === 'punct' && (next.value === '(' || next.value === '=');
+      let s = curScope;
+      while (s) { s.tainted = true; s = s.parent; }
+    }
 
-      if (t.value === 'true' || t.value === 'false') {
-        // Ternary `cond ? true : false` -> `:` after `true` is ternary separator (NOT object key, since object keys are in propKeyIndices!)
-        if (!isFollowedByMember && !isMethodOrField) {
-          out.push({ type: 'punct', value: '!', nlBefore: t.nlBefore, line: t.line });
-          out.push({ type: 'num', value: t.value === 'true' ? '0' : '1', nlBefore: false, line: t.line });
-          continue;
+    // `for (let/const ...)` or `for await (let/const ...)` -> create lexical loop scope
+    if (t.type === 'ident' && t.value === 'for' && !(prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.'))) {
+      let p = i + 1;
+      if (tokens[p]?.type === 'ident' && tokens[p].value === 'await') p += 1;
+      if (tokens[p]?.type === 'punct' && tokens[p].value === '(') {
+        const closeP = findMatching(tokens, p, '(', ')');
+        if (closeP > 0) {
+          const bodyStart = closeP + 1;
+          const bodyEnd = findSingleStmtEnd(tokens, bodyStart, braceInfo);
+          const loopScope = createScope(curScope, false, curScope !== rootScope);
+          curScope = loopScope;
+          pushCloseTrigger(bodyEnd);
         }
-      } else if (t.value === 'undefined') {
-        if (!shadowedUndefined.has(i) && !isFollowedByMember && !isMethodOrField && !(isFollowedByColon && ctx.propKeyIndices.has(i))) {
-          // Verify previous token isn't `typeof`? Actually `typeof void 0 === 'undefined'` is valid & true!
-          out.push({ type: 'ident', value: 'void', nlBefore: t.nlBefore, line: t.line });
-          out.push({ type: 'num', value: '0', nlBefore: false, line: t.line });
+      }
+      continue;
+    }
+
+    // `catch (err) { ... }` (skip `.catch(...)` method calls!)
+    if (t.type === 'ident' && t.value === 'catch' && !(prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.'))) {
+      if (next && next.type === 'punct' && next.value === '(') {
+        const closeP = findMatching(tokens, i + 1, '(', ')');
+        if (closeP > 0 && tokens[closeP + 1]?.value === '{') {
+          const bInfo = braceInfo.get(closeP + 1);
+          if (bInfo && bInfo.closeIdx >= 0) {
+            const catchScope = createScope(curScope, false, curScope !== rootScope);
+            collectPatternBindings(tokens, i + 2, closeP, catchScope, 'let', tokenScopes, tokenRoles);
+            openTriggers.set(i + 1, catchScope);
+            pushCloseTrigger(bInfo.closeIdx + 1);
+          }
+        }
+      }
+      continue;
+    }
+
+    // `function [name](params) { ... }`
+    if (t.type === 'ident' && t.value === 'function' && !(prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.'))) {
+      const isDecl = isFunctionDecl(tokens, i);
+      let p = i + 1;
+      if (tokens[p]?.type === 'punct' && tokens[p].value === '*') p += 1;
+      let nameIdx = -1;
+      if (tokens[p]?.type === 'ident') {
+        nameIdx = p;
+        p += 1;
+      }
+      if (tokens[p]?.type === 'punct' && tokens[p].value === '(') {
+        const closeP = findMatching(tokens, p, '(', ')');
+        if (closeP > 0 && tokens[closeP + 1]?.value === '{') {
+          const bInfo = braceInfo.get(closeP + 1);
+          if (bInfo && bInfo.closeIdx >= 0) {
+            const fnScope = createScope(curScope, true, true);
+            if (nameIdx >= 0) {
+              if (isDecl) {
+                addDecl(curScope, tokens[nameIdx].value, 'let');
+                tokenScopes[nameIdx] = curScope;
+                tokenRoles[nameIdx] = 'decl';
+              } else {
+                addDecl(fnScope, tokens[nameIdx].value, 'let');
+                tokenScopes[nameIdx] = fnScope;
+                tokenRoles[nameIdx] = 'decl';
+              }
+            }
+            collectPatternBindings(tokens, p + 1, closeP, fnScope, 'let', tokenScopes, tokenRoles);
+            openTriggers.set(p, fnScope);
+            pushCloseTrigger(bInfo.closeIdx + 1);
+          }
+        }
+      }
+      continue;
+    }
+
+    // Class / object method: `foo(params) { ... }` or `*gen(params) { ... }` or `async foo(params) { ... }` or `get foo() { ... }`
+    if (
+      (inDirectClass || inDirectObj) &&
+      t.type === 'ident' &&
+      next &&
+      next.type === 'punct' &&
+      next.value === '(' &&
+      !(prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) &&
+      !(prev && prev.type === 'ident' && prev.value === 'function')
+    ) {
+      const closeP = findMatching(tokens, i + 1, '(', ')');
+      if (closeP > 0 && tokens[closeP + 1]?.value === '{') {
+        const bInfo = braceInfo.get(closeP + 1);
+        if (bInfo && bInfo.closeIdx >= 0) {
+          tokenRoles[i] = 'propKey';
+          const fnScope = createScope(curScope, true, true);
+          collectPatternBindings(tokens, i + 2, closeP, fnScope, 'let', tokenScopes, tokenRoles);
+          openTriggers.set(i + 1, fnScope);
+          pushCloseTrigger(bInfo.closeIdx + 1);
           continue;
         }
       }
     }
 
-    // Preserve stmtCloseBrace marker on token object
-    if (ctx.stmtCloseBraces.has(i)) {
-      out.push({ ...t, _stmtClose: true });
+    // Single-param arrow: `ident => ...`
+    if (t.type === 'ident' && next && next.type === 'punct' && next.value === '=>' && !tokenRoles[i]) {
+      const fnScope = createScope(curScope, true, true);
+      addDecl(fnScope, t.value, 'let');
+      tokenScopes[i] = fnScope;
+      tokenRoles[i] = 'decl';
+      const bodyStart = i + 2;
+      if (tokens[bodyStart]?.type === 'punct' && tokens[bodyStart].value === '{') {
+        const bInfo = braceInfo.get(bodyStart);
+        if (bInfo && bInfo.closeIdx >= 0) {
+          curScope = fnScope;
+          pushCloseTrigger(bInfo.closeIdx + 1);
+        }
+      } else {
+        const exprEnd = findArrowExprEnd(tokens, bodyStart);
+        curScope = fnScope;
+        pushCloseTrigger(exprEnd);
+      }
+      continue;
+    }
+
+    // Class declaration: `class Name [extends ...] { ... }`
+    if (t.type === 'ident' && t.value === 'class' && !(prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.'))) {
+      if (next && next.type === 'ident' && next.value !== 'extends') {
+        const isDecl = !prev || (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}')) || t.nlBefore;
+        if (isDecl) {
+          addDecl(curScope, next.value, 'let');
+          tokenScopes[i + 1] = curScope;
+          tokenRoles[i + 1] = 'decl';
+        }
+      }
+      continue;
+    }
+
+    // Class field name inside class body: `foo = expr` or `foo;` or `foo\n`
+    if (
+      inDirectClass &&
+      t.type === 'ident' &&
+      !tokenRoles[i] &&
+      (!prev || (prev.type === 'punct' && (prev.value === '{' || prev.value === ';')) || t.nlBefore || (prev.type === 'ident' && prev.value === 'static'))
+    ) {
+      if (next && ((next.type === 'punct' && (next.value === '=' || next.value === ';' || next.value === '}')) || next.nlBefore)) {
+        tokenRoles[i] = 'propKey';
+        continue;
+      }
+    }
+
+    // Variable declarations: `const` / `let` / `var`
+    if (
+      t.type === 'ident' &&
+      (t.value === 'const' || t.value === 'let' || t.value === 'var') &&
+      !(prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.'))
+    ) {
+      const kind = t.value;
+      let k = i + 1;
+      while (k < len) {
+        const tk = tokens[k];
+        if (tk.type === 'ident') {
+          addDecl(curScope, tk.value, kind);
+          tokenScopes[k] = kind === 'var' ? nearestFnScope(curScope) : curScope;
+          tokenRoles[k] = 'decl';
+          k += 1;
+        } else if (tk.type === 'punct' && tk.value === '[') {
+          const closeB = findMatching(tokens, k, '[', ']');
+          if (closeB < 0) break;
+          collectPatternBindings(tokens, k + 1, closeB, curScope, kind, tokenScopes, tokenRoles);
+          k = closeB + 1;
+        } else if (tk.type === 'punct' && tk.value === '{') {
+          const closeC = findMatching(tokens, k, '{', '}');
+          if (closeC < 0) break;
+          collectObjectPatternBindings(tokens, k + 1, closeC, curScope, kind, tokenScopes, tokenRoles);
+          k = closeC + 1;
+        } else {
+          break;
+        }
+
+        if (k < len && tokens[k].type === 'punct' && tokens[k].value === '=') {
+          k += 1;
+          let dp = 0;
+          let db = 0;
+          let dc = 0;
+          while (k < len) {
+            const it = tokens[k];
+            if (dp === 0 && db === 0 && dc === 0) {
+              if (it.type === 'punct' && (it.value === ',' || it.value === ';' || it.value === ')' || it.value === '}')) break;
+              if (it.nlBefore && k > i + 2) {
+                const pIt = tokens[k - 1];
+                const pCont =
+                  (pIt.type === 'punct' && BINARY_OR_OPEN_PUNCT.has(pIt.value) && pIt.value !== '++' && pIt.value !== '--') ||
+                  (pIt.type === 'punct' && (pIt.value === '.' || pIt.value === '?.')) ||
+                  (pIt.type === 'ident' && EXPR_PREFIX_KEYWORDS.has(pIt.value));
+                const cCont =
+                  it.type === 'punct' &&
+                  (it.value === '.' || it.value === '?.' || it.value === '?' || it.value === ':' || it.value === '&&' || it.value === '||' || it.value === '??');
+                if (!pCont && !cCont) break;
+              }
+            }
+            if (it.type === 'punct') {
+              if (it.value === '(') dp += 1;
+              else if (it.value === ')') dp -= 1;
+              else if (it.value === '[') db += 1;
+              else if (it.value === ']') db -= 1;
+              else if (it.value === '{') dc += 1;
+              else if (it.value === '}') dc -= 1;
+            }
+            k += 1;
+          }
+        }
+
+        if (k < len && tokens[k].type === 'punct' && tokens[k].value === ',') {
+          k += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+
+    // Classify remaining identifiers: property access, labels, object literal keys / shorthand
+    if (t.type === 'ident' && !tokenRoles[i]) {
+      if (prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) {
+        tokenRoles[i] = 'noMangle';
+      } else if (prev && prev.type === 'ident' && (prev.value === 'break' || prev.value === 'continue') && !t.nlBefore) {
+        tokenRoles[i] = 'noMangle';
+      } else if (next && next.type === 'punct' && next.value === ':') {
+        if (inDirectObj && prev && prev.type === 'punct' && (prev.value === '{' || prev.value === ',')) {
+          tokenRoles[i] = 'propKey';
+        } else if (!inDirectObj && isLabelBeforeColon(tokens, i)) {
+          tokenRoles[i] = 'noMangle';
+        }
+      } else if (
+        inDirectObj &&
+        prev &&
+        prev.type === 'punct' &&
+        (prev.value === '{' || prev.value === ',') &&
+        next &&
+        next.type === 'punct' &&
+        (next.value === ',' || next.value === '}')
+      ) {
+        tokenRoles[i] = 'objShorthand';
+      }
+    }
+  }
+
+  // Record all references in their lexical scopes
+  const refTargets = new Array(len).fill(null); // resolved { scope, binding } for each ref/decl token
+  for (let i = 0; i < len; i += 1) {
+    const t = tokens[i];
+    if (t.type !== 'ident' || KEYWORDS.has(t.value)) continue;
+    const role = tokenRoles[i];
+    if (role === 'propKey' || role === 'noMangle') continue;
+    const sc = tokenScopes[i] || rootScope;
+    const resolved = resolveBinding(sc, t.value);
+    if (resolved) {
+      refTargets[i] = resolved;
+      // Propagate binding usage up from `sc` to `resolved.scope` so intermediate scopes know it's captured!
+      let walk = sc;
+      while (walk && walk !== resolved.scope) {
+        if (!walk.capturedBindings) walk.capturedBindings = new Set();
+        walk.capturedBindings.add(resolved.binding);
+        walk = walk.parent;
+      }
+    } else {
+      // External / global / unmangled reference -> forbid its name in `sc` and all ancestors!
+      let walk = sc;
+      while (walk) {
+        walk.refs.add(t.value);
+        walk = walk.parent;
+      }
+    }
+  }
+
+  // Propagate unmangled 1-char declaration names UP to ancestor scopes so outer bindings never shadow inner unmangled 1-char params/vars!
+  function propagateInnerUnmangled(scope) {
+    const innerFixed = new Set();
+    for (const [name, b] of scope.decls) {
+      if (!b.mangleable || scope.tainted || !scope.canMangle) innerFixed.add(name);
+    }
+    for (const child of scope.children) {
+      for (const n of propagateInnerUnmangled(child)) innerFixed.add(n);
+    }
+    scope.innerFixedNames = innerFixed;
+    return innerFixed;
+  }
+  propagateInnerUnmangled(rootScope);
+
+  // Assign mangled names top-down
+  function assignScopeNames(scope) {
+    if (scope.canMangle && !scope.tainted && scope.decls.size > 0) {
+      const forbidden = new Set();
+      for (const r of scope.refs) forbidden.add(r);
+      for (const n of scope.innerFixedNames) forbidden.add(n);
+      // Any captured binding from an ancestor referenced in this scope or its descendants
+      const collectCaptured = (sc) => {
+        if (sc.capturedBindings) {
+          for (const b of sc.capturedBindings) {
+            forbidden.add(b.mangled || b.orig);
+          }
+        }
+        for (const ch of sc.children) collectCaptured(ch);
+      };
+      collectCaptured(scope);
+
+      const toMangle = [];
+      for (const b of scope.decls.values()) {
+        if (b.mangleable) toMangle.push(b);
+      }
+      const gen = shortNameGenerator(forbidden);
+      for (const b of toMangle) {
+        const nextName = gen.next().value;
+        b.mangled = nextName;
+        forbidden.add(nextName);
+      }
+    }
+    for (const child of scope.children) {
+      assignScopeNames(child);
+    }
+  }
+  assignScopeNames(rootScope);
+
+  // Rewrite tokens with mangled names (expanding object & destructuring shorthands!)
+  const out = [];
+  for (let i = 0; i < len; i += 1) {
+    const t = tokens[i];
+    const resolved = refTargets[i];
+    if (resolved && resolved.binding.mangled && resolved.binding.mangled !== t.value) {
+      const role = tokenRoles[i];
+      const mangled = resolved.binding.mangled;
+      if (role === 'objShorthand' || role === 'destructShorthand') {
+        out.push({ ...t }); // preserve property key verbatim
+        out.push({ type: 'punct', value: ':', line: t.line, nlBefore: false });
+        out.push({ type: 'ident', value: mangled, line: t.line, nlBefore: false });
+      } else {
+        out.push({ ...t, value: mangled });
+      }
+    } else if (t.type === 'ident' && t.value === 'undefined' && hasUndefinedInChain(tokenScopes[i] || rootScope)) {
+      out.push({ ...t, keepUndefined: true });
     } else {
       out.push(t);
     }
@@ -1374,183 +1380,221 @@ function applyScopeMangling(tokens, rootScope, ctx) {
   return out;
 }
 
-// Merge adjacent `;`-separated `const ...;const ...` and `let ...;let ...` statements
-function mergeAdjacentDecls(tokens) {
-  const out = [];
-  let i = 0;
-  let localParen = 0;
-  const parenStack = [];
+// --- Pass 4: Safe constant folding (undefined -> void 0, true -> !0, false -> !1) ---
 
-  while (i < tokens.length) {
+const BOOL_FOLD_PREV_PUNCT = new Set([
+  '(', '[', ',', '=', '===', '!==', '==', '!=', '?', ':', '&&', '||', '??', '!', '=>',
+]);
+const BOOL_FOLD_PREV_KW = new Set(['return', 'throw', 'case', 'yield', 'await', 'typeof']);
+const BOOL_FOLD_FORBID_NEXT = new Set(['.', '?.', '[', '(', '=', '++', '--']);
+
+function foldConstants(tokens, braceInfo) {
+  const out = [];
+  const delimStack = [];
+  const len = tokens.length;
+
+  for (let i = 0; i < len; i += 1) {
     const t = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const next = i + 1 < len ? tokens[i + 1] : null;
+
+    if (t.type === 'tpl') {
+      if (t.kind === 'tpl_head') delimStack.push({ kind: 'tpl' });
+      else if (t.kind === 'tpl_tail' && delimStack.length > 0 && delimStack[delimStack.length - 1].kind === 'tpl') delimStack.pop();
+      out.push(t);
+      continue;
+    }
     if (t.type === 'punct') {
-      if (t.value === '(') localParen++;
-      else if (t.value === ')') localParen = Math.max(0, localParen - 1);
-      else if (t.value === '{') { parenStack.push(localParen); localParen = 0; }
-      else if (t.value === '}') { localParen = parenStack.length > 0 ? parenStack.pop() : 0; }
+      if (t.value === '{') {
+        delimStack.push({ kind: 'brace', info: braceInfo.get(i) || { kind: 'stmt' } });
+        out.push(t);
+        continue;
+      }
+      if (t.value === '}') {
+        if (delimStack.length > 0 && delimStack[delimStack.length - 1].kind === 'brace') delimStack.pop();
+        out.push(t);
+        continue;
+      }
+      if (t.value === '(') {
+        delimStack.push({ kind: 'paren' });
+        out.push(t);
+        continue;
+      }
+      if (t.value === ')') {
+        if (delimStack.length > 0 && delimStack[delimStack.length - 1].kind === 'paren') delimStack.pop();
+        out.push(t);
+        continue;
+      }
+      if (t.value === '[') {
+        delimStack.push({ kind: 'bracket' });
+        out.push(t);
+        continue;
+      }
+      if (t.value === ']') {
+        if (delimStack.length > 0 && delimStack[delimStack.length - 1].kind === 'bracket') delimStack.pop();
+        out.push(t);
+        continue;
+      }
     }
 
-    // Only merge at statement boundaries outside parens in the current block (never inside `for (let a=0; ...)`)
-    const prev = out.length > 0 ? out[out.length - 1] : null;
-    const atStmt = !prev || t.nlBefore || (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}'));
-    if (localParen === 0 && atStmt && t.type === 'ident' && (t.value === 'const' || t.value === 'let')) {
-      const kw = t.value;
-      const endIdx = findDeclEnd(tokens, i);
-      for (let k = i; k < endIdx; k++) out.push(tokens[k]);
-      i = endIdx;
+    const activeDelim = delimStack.length > 0 ? delimStack[delimStack.length - 1] : null;
+    const inDirectObj = Boolean(activeDelim && activeDelim.kind === 'brace' && activeDelim.info.kind === 'obj');
+    const inDirectClass = Boolean(activeDelim && activeDelim.kind === 'brace' && activeDelim.info.kind === 'class');
 
-      while (
-        out.length > 0 &&
-        out[out.length - 1].type === 'punct' &&
-        out[out.length - 1].value === ';' &&
-        i < tokens.length &&
-        tokens[i].type === 'ident' &&
-        tokens[i].value === kw
-      ) {
-        const nextEnd = findDeclEnd(tokens, i);
-        out[out.length - 1] = { type: 'punct', value: ',', nlBefore: false, line: tokens[i].line };
-        for (let k = i + 1; k < nextEnd; k++) out.push(tokens[k]);
-        i = nextEnd;
+    // 1. Fold standalone `undefined` -> `void 0`
+    if (t.type === 'ident' && t.value === 'undefined' && !t.keepUndefined) {
+      const afterDot = prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.');
+      const isObjKey =
+        inDirectObj &&
+        prev &&
+        prev.type === 'punct' &&
+        (prev.value === '{' || prev.value === ',') &&
+        next &&
+        next.type === 'punct' &&
+        (next.value === ':' || next.value === ',' || next.value === '}');
+      const isClassMember = inDirectClass && (!prev || prev.value === '{' || prev.value === ';' || t.nlBefore);
+      const isBinding =
+        (prev && prev.type === 'ident' && (prev.value === 'const' || prev.value === 'let' || prev.value === 'var' || prev.value === 'function' || prev.value === 'class')) ||
+        (next && next.type === 'punct' && (next.value === '=' || next.value === '=>')) ||
+        (prev && prev.type === 'punct' && (prev.value === '(' || prev.value === ',') && isInsideParamList(tokens, i));
+
+      if (!afterDot && !isObjKey && !isClassMember && !isBinding && !(next?.value === '(' && inDirectObj)) {
+        out.push({ type: 'ident', value: 'void', line: t.line, nlBefore: t.nlBefore });
+        out.push({ type: 'num', value: '0', line: t.line, nlBefore: false });
+        continue;
       }
-      continue;
+    }
+
+    // 2. Fold `true` -> `!0`, `false` -> `!1`
+    if (t.type === 'ident' && (t.value === 'true' || t.value === 'false')) {
+      const prevOk =
+        prev &&
+        ((prev.type === 'punct' && BOOL_FOLD_PREV_PUNCT.has(prev.value)) ||
+          (prev.type === 'ident' && BOOL_FOLD_PREV_KW.has(prev.value)));
+      const nextBad =
+        next &&
+        next.type === 'punct' &&
+        (BOOL_FOLD_FORBID_NEXT.has(next.value) ||
+          (next.value === ':' && prev?.value !== '?'));
+      const isClassMember = inDirectClass && (!prev || prev.value === '{' || prev.value === ';' || t.nlBefore);
+
+      if (prevOk && !nextBad && !isClassMember) {
+        out.push({ type: 'punct', value: '!', line: t.line, nlBefore: t.nlBefore });
+        out.push({ type: 'num', value: t.value === 'true' ? '0' : '1', line: t.line, nlBefore: false });
+        continue;
+      }
     }
 
     out.push(t);
-    i++;
   }
+
   return out;
 }
 
-function findDeclEnd(tokens, startIdx) {
-  let p = 0, b = 0, c = 0;
-  let i = startIdx + 1;
-  while (i < tokens.length) {
-    const t = tokens[i];
-    if (p === 0 && b === 0 && c === 0) {
-      if (t.type === 'punct' && t.value === ';') return i + 1;
-      if (t.type === 'punct' && t.value === '}') return i;
-      if (i > startIdx + 1 && t.nlBefore) {
-        const prev = tokens[i - 1];
-        const prevCanEnd =
-          prev.type === 'ident' || prev.type === 'num' || prev.type === 'str' ||
-          prev.type === 'tpl' || prev.type === 'tpl_tail' || prev.type === 'regex' ||
-          (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '}' || prev.value === '++' || prev.value === '--'));
-        const prevIsDeclKw = prev.type === 'ident' && (prev.value === 'const' || prev.value === 'let' || prev.value === 'void' || prev.value === 'typeof' || prev.value === 'new');
-        const currCont =
-          t.type === 'punct' && (
-            t.value === '.' || t.value === '?.' || t.value === '?' || t.value === ':' ||
-            t.value === '&&' || t.value === '||' || t.value === '??' || t.value === ',' ||
-            t.value === '+' || t.value === '-' || t.value === '*' || t.value === '/' ||
-            t.value === '===' || t.value === '!==' || t.value === '==' || t.value === '!='
-          );
-        if (prevCanEnd && !prevIsDeclKw && !currCont) return i;
+function isInsideParamList(tokens, identIdx) {
+  // Check if `identIdx` is inside `(...) =>` or `function ...(...)`
+  let depth = 0;
+  for (let j = identIdx - 1; j >= 0; j -= 1) {
+    const tk = tokens[j];
+    if (tk.type === 'punct') {
+      if (tk.value === ')') depth += 1;
+      else if (tk.value === '(') {
+        if (depth === 0) {
+          const closeP = findMatching(tokens, j, '(', ')');
+          if (closeP > 0 && tokens[closeP + 1]?.value === '=>') return true;
+          const before = j > 0 ? tokens[j - 1] : null;
+          if (before?.value === 'function' || before?.value === 'catch') return true;
+          if (before?.type === 'ident' && j >= 2 && tokens[j - 2]?.value === 'function') return true;
+          return false;
+        }
+        depth -= 1;
+      } else if (tk.value === ';' || tk.value === '{' || tk.value === '}') {
+        return false;
       }
     }
-    if (t.type === 'punct') {
-      if (t.value === '(') p++;
-      else if (t.value === ')') p = Math.max(0, p - 1);
-      else if (t.value === '[') b++;
-      else if (t.value === ']') b = Math.max(0, b - 1);
-      else if (t.value === '{') c++;
-      else if (t.value === '}') c = Math.max(0, c - 1);
-    }
-    i++;
   }
-  return i;
+  return false;
 }
 
-// Determine whether a newline before `curr` (following `prev`) MUST be preserved for ASI / restricted productions
-function mustKeepNewline(prev, curr) {
-  if (!prev || !curr.nlBefore) return false;
-  // After explicit `;`, `,`, `{`, `(`, `[`, operators -> no ASI newline needed
-  if (prev.type === 'punct') {
-    if (prev.value === ';') return false;
-    if (prev.value === '{' || prev.value === '(' || prev.value === '[' || prev.value === ',') return false;
-    if (prev.value === '}') {
-      // Statement block closing brace (`if(){}`, `for(){}`, `function f(){}`, `try{}catch{}finally{}`) needs NO newline!
-      if (prev._stmtClose) return false;
-      // Before `)` `]` `}` `;` `,` `.` `?.` -> no newline needed
-      if (curr.type === 'punct' && (curr.value === ')' || curr.value === ']' || curr.value === '}' || curr.value === ';' || curr.value === ',' || curr.value === '.' || curr.value === '?.')) {
-        return false;
-      }
-      // Expression closing brace (`const o = { a: 1 }\nconst b = 2`, `const fn = function(){}\nconst ...`) MUST keep newline!
-      return true;
-    }
-    if (prev.value === '++' || prev.value === '--') return true;
-    if (prev.value === ')' || prev.value === ']') {
-      // `return (x)\nfoo()` or `a[0]\nbar()`
-      if (curr.type === 'punct' && (curr.value === ';' || curr.value === ',' || curr.value === ')' || curr.value === ']' || curr.value === '}' || curr.value === '.' || curr.value === '?.' || curr.value === '{' || curr.value === '?' || curr.value === ':' || curr.value === '&&' || curr.value === '||' || curr.value === '??')) {
-        return false;
-      }
-      return true;
-    }
-    // Most binary/unary operators don't terminate a statement
-    return false;
-  }
+// --- Pass 5: Serializer (statement-block newline elision + ASI & numeric-dot safety) ---
 
-  // Restricted productions: `return\n.5`, `throw\nx`, `break\nlbl`, `continue\nlbl`, `yield\nx`
-  if (prev.type === 'ident' && RESTRICTED_PREV.has(prev.value)) {
-    return true;
-  }
-
-  // Any value token (`ident`, `num`, `str`, `tpl`, `tpl_tail`, `regex`) followed by a new statement without `;`
-  if (curr.type === 'punct' && (curr.value === ';' || curr.value === ',' || curr.value === ')' || curr.value === ']' || curr.value === '}' || curr.value === ':' || curr.value === '?')) {
-    return false;
-  }
-  if (curr.type === 'punct' && (curr.value === '++' || curr.value === '--')) {
-    return true; // restricted production: `a\n++b`
-  }
-  if (curr.type === 'punct' && (curr.value === '.' || curr.value === '?.' || curr.value === '&&' || curr.value === '||' || curr.value === '??' || curr.value === '===' || curr.value === '!==' || curr.value === '==' || curr.value === '!=' || curr.value === '<' || curr.value === '>' || curr.value === '<=' || curr.value === '>=' || curr.value === '*' || curr.value === '%' || curr.value === '**')) {
-    return false;
-  }
-  // Safe conservative ASI preservation for ident/num/str/tpl/regex at line break
-  if (
-    prev.type === 'ident' &&
-    (prev.value === 'const' || prev.value === 'let' || prev.value === 'var' || prev.value === 'typeof' || prev.value === 'void' || prev.value === 'delete' || prev.value === 'new' || prev.value === 'case' || prev.value === 'else' || prev.value === 'in' || prev.value === 'of' || prev.value === 'instanceof' || prev.value === 'async' || prev.value === 'await' || prev.value === 'function' || prev.value === 'class' || prev.value === 'extends' || prev.value === 'import' || prev.value === 'export')
-  ) {
-    return false;
-  }
-  return true;
+function isWordLike(t) {
+  return t.type === 'ident' || t.type === 'num' || t.type === 'regex';
 }
 
 function needsSpaceBetween(prev, curr) {
   if (!prev) return false;
-  // Identifier / number adjacency
-  if (isIdentOrNum(prev) && isIdentOrNum(curr)) return true;
-  // Integer literal followed by `.` (e.g. `1 .toString()` must NOT become `1.toString()`)
-  if (prev.type === 'num' && !prev.value.includes('.') && !/[eExXbBoOn]/.test(prev.value) && curr.type === 'punct' && curr.value === '.') {
+  if (isWordLike(prev) && isWordLike(curr)) return true;
+  // Integer literal followed by `.` (e.g. `1 .toString()`): decimal point would be parsed as float!
+  if (prev.type === 'num' && curr.type === 'punct' && curr.value === '.' && !/[.eExXbBoOn]/.test(prev.value)) {
     return true;
   }
-  // `+` / `++` or `-` / `--` adjacency
   if (prev.type === 'punct' && curr.type === 'punct') {
-    if ((prev.value === '+' || prev.value === '++') && (curr.value === '+' || curr.value === '++')) return true;
-    if ((prev.value === '-' || prev.value === '--') && (curr.value === '-' || curr.value === '--')) return true;
-    if (prev.value === '/' && (curr.value === '/' || curr.value === '*')) return true;
-    if (prev.value === '!' && curr.value === '=') return true;
-    if (prev.value === '<' && curr.value === '!') return true;
+    const p = prev.value;
+    const c = curr.value;
+    if ((p === '+' || p === '++') && (c === '+' || c === '++')) return true;
+    if ((p === '-' || p === '--') && (c === '-' || c === '--')) return true;
+    if (p === '/' && (c === '/' || c === '*')) return true;
   }
-  // Keyword/ident followed by regex literal (e.g. `return /foo/`)
-  if (prev.type === 'ident' && curr.type === 'regex') return true;
-  // Division followed by regex or vice versa
   if (prev.type === 'punct' && prev.value === '/' && curr.type === 'regex') return true;
   return false;
 }
 
-function emitTokens(tokens) {
+const NO_ASI_PREV_PUNCT = new Set([
+  ';', '{', '(', '[', ',', ':', '?', '=', '+=', '-=', '*=', '/=', '%=', '**=',
+  '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=', '&&', '||', '??',
+  '!', '~', '+', '-', '*', '/', '%', '**', '&', '|', '^', '<', '>', '<=', '>=',
+  '==', '!=', '===', '!==', '<<', '>>', '>>>', '=>', '.', '?.', '...',
+]);
+
+const NO_ASI_NEXT_PUNCT = new Set([
+  ';', '}', ')', ']', ',', '.', '?.', '?', ':', '&&', '||', '??',
+  '==', '!=', '===', '!==', '<', '>', '<=', '>=', '*', '/', '%', '**',
+  '&', '|', '^', '<<', '>>', '>>>', '=', '+=', '-=', '*=', '/=', '%=',
+]);
+
+const RESTRICTED_NL_KEYWORDS = new Set(['return', 'throw', 'break', 'continue', 'yield', 'async']);
+
+function canDropNewline(prev, curr, prevBraceInfo) {
+  if (!prev) return true;
+  // Restricted production keywords (`return\n.5`, `return\nx`, `throw\nx`, `break\nlbl`, `async\nfunction`)
+  if (prev.type === 'ident' && RESTRICTED_NL_KEYWORDS.has(prev.value)) {
+    if (curr.type === 'punct' && (curr.value === ';' || curr.value === '}')) return true;
+    return false;
+  }
+  // Never drop newline before postfix/prefix `++` / `--` unless preceded by `;`/`{`
+  if (curr.type === 'punct' && (curr.value === '++' || curr.value === '--')) {
+    return prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '(' || prev.value === ',');
+  }
+  // Statement-closing `}` (`if`, `for`, `while`, `try`/`catch`/`finally`, `switch`, `function` decl, `class` decl)
+  if (prev.type === 'punct' && prev.value === '}') {
+    if (prevBraceInfo && (prevBraceInfo.kind === 'stmt' || prevBraceInfo.kind === 'fn' || prevBraceInfo.kind === 'switch' || prevBraceInfo.kind === 'class')) {
+      return true;
+    }
+    // Expression-closing `}` (object literal, function expression, arrow block) -> drop ONLY if next token cannot start a new statement
+    if (curr.type === 'punct' && NO_ASI_NEXT_PUNCT.has(curr.value)) return true;
+    return false;
+  }
+  // Inside expressions or after punctuation that cannot trigger ASI
+  if (prev.type === 'punct' && NO_ASI_PREV_PUNCT.has(prev.value)) return true;
+  if (curr.type === 'punct' && NO_ASI_NEXT_PUNCT.has(curr.value)) return true;
+  // Leading-dot number after `return` already handled; after `;` handled; otherwise preserve ASI newline
+  if (prev.type === 'ident' && EXPR_PREFIX_KEYWORDS.has(prev.value) && !RESTRICTED_NL_KEYWORDS.has(prev.value)) {
+    return true;
+  }
+  return false;
+}
+
+function serializeTokens(tokens, braceInfo) {
   let out = '';
   let prev = null;
-  for (let i = 0; i < tokens.length; i++) {
+  let prevIdx = -1;
+
+  for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i];
-    // Drop redundant `;` directly before `}` (except empty loop body `while (c);` which is NOT followed by `}`? Wait: `if (true) { while (--count > 0); }` HAS `;` before `}` and NEEDS that `;`!)
-    if (t.type === 'punct' && t.value === ';' && tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '}') {
-      const prevIsCtrlClose = prev && prev.type === 'punct' && prev.value === ')' && prev._isCtrlParenClose;
-      const prevIsEmptyBody = prev && prev.type === 'ident' && (prev.value === 'else' || prev.value === 'do');
-      if (!prevIsCtrlClose && !prevIsEmptyBody) {
-        continue;
-      }
-    }
     if (prev) {
-      if (mustKeepNewline(prev, t)) {
+      const prevInfo = prev.type === 'punct' && prev.value === '}' ? braceInfo.get(prevIdx) : null;
+      if (t.nlBefore && !canDropNewline(prev, t, prevInfo)) {
         out += '\n';
       } else if (needsSpaceBetween(prev, t)) {
         out += ' ';
@@ -1558,35 +1602,24 @@ function emitTokens(tokens) {
     }
     out += t.value;
     prev = t;
+    prevIdx = i;
   }
+
   return out;
 }
 
 export function minifyJs(source) {
-  if (!source) return '';
+  if (typeof source !== 'string' || !source) return '';
   let tokens = tokenizeJs(source);
   if (tokens.length === 0) return '';
 
-  // 1. Fixed-point dead top-level IIFE function & pure-const stripping
   tokens = stripDeadIifeDecls(tokens);
-
-  // 2. Scope analysis & mangling + boolean/undefined constant folding
-  const globalScope = createScope(null, 'global');
-  const ctx = {
-    propKeyIndices: new Set(),
-    shorthandObjIndices: new Set(),
-    labelIndices: new Set(),
-    stmtCloseBraces: new Set(),
-    braceMeta: [],
-  };
-  scanRange(tokens, 0, tokens.length, globalScope, ctx);
-  finalizeScopes(globalScope);
-  assignMangledNames(globalScope, new Set());
-  tokens = applyScopeMangling(tokens, globalScope, ctx);
-
-  // 3. Merge adjacent const/let declarations
   tokens = mergeAdjacentDecls(tokens);
+  let braceInfo = classifyBraces(tokens);
+  tokens = mangleIdentifiers(tokens, braceInfo);
+  braceInfo = classifyBraces(tokens);
+  tokens = foldConstants(tokens, braceInfo);
+  braceInfo = classifyBraces(tokens);
 
-  // 4. Emit compact JS preserving ASI & syntax safety
-  return emitTokens(tokens);
+  return serializeTokens(tokens, braceInfo);
 }

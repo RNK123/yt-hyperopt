@@ -1,7 +1,5 @@
 /**
- * Zero-dependency CRX3 packager and cryptographic verifier using Node.js `node:crypto`.
- * Implements the official Chromium CRX3 format:
- *   magic ("Cr24") | version (uint32 LE = 3) | header_size (uint32 LE) | CrxFileHeader (protobuf) | zip_archive
+ * Zero-dependency CRX3 key generator, packager, and verifier for Chromium / Brave / Helium.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -9,7 +7,7 @@ import path from 'node:path';
 
 const CRX3_MAGIC = Buffer.from('Cr24', 'ascii');
 const CRX3_VERSION = 3;
-const CRX3_SIGNED_DATA_PREFIX = Buffer.from('CRX3 SignedData\0', 'ascii');
+const CRX3_SIGNED_DATA_PREFIX = Buffer.from('CRX3 SignedData\x00', 'ascii');
 
 function encodeVarint(value) {
   let v = value >>> 0;
@@ -22,92 +20,86 @@ function encodeVarint(value) {
   return Buffer.from(bytes);
 }
 
-function decodeVarint(buf, offset) {
-  let result = 0;
-  let shift = 0;
-  let pos = offset;
-  while (pos < buf.length && shift <= 28) {
-    const b = buf[pos++];
-    result |= (b & 0x7f) << shift;
-    if ((b & 0x80) === 0) return { value: result >>> 0, offset: pos };
-    shift += 7;
-  }
-  throw new Error('Invalid protobuf varint in CRX3 header');
-}
-
-function encodeLengthDelimited(fieldNumber, payload) {
+function encodeLengthDelimitedField(fieldNumber, payload) {
   const tag = encodeVarint((fieldNumber << 3) | 2);
   const len = encodeVarint(payload.length);
   return Buffer.concat([tag, len, payload]);
 }
 
-function parseProtoFields(buf) {
+function decodeVarint(buf, offset) {
+  let val = 0;
+  let shift = 0;
+  let pos = offset;
+  while (pos < buf.length && shift <= 35) {
+    const b = buf[pos++];
+    val += (b & 0x7f) * (2 ** shift);
+    if ((b & 0x80) === 0) return { value: val, next: pos };
+    shift += 7;
+  }
+  return null;
+}
+
+function decodeProtobufFields(buf) {
   const fields = [];
   let pos = 0;
   while (pos < buf.length) {
     const tagRes = decodeVarint(buf, pos);
-    pos = tagRes.offset;
-    const fieldNumber = tagRes.value >>> 3;
-    const wireType = tagRes.value & 0x07;
+    if (!tagRes) return null;
+    pos = tagRes.next;
+    const fieldNumber = Math.floor(tagRes.value / 8);
+    const wireType = tagRes.value & 7;
     if (wireType === 2) {
       const lenRes = decodeVarint(buf, pos);
-      pos = lenRes.offset;
-      if (pos + lenRes.value > buf.length) {
-        throw new Error(`Truncated protobuf field ${fieldNumber}`);
-      }
-      fields.push({ fieldNumber, wireType, value: buf.subarray(pos, pos + lenRes.value) });
+      if (!lenRes || pos + lenRes.value > buf.length) return null;
+      pos = lenRes.next;
+      const data = buf.subarray(pos, pos + lenRes.value);
       pos += lenRes.value;
+      fields.push({ fieldNumber, wireType, data });
     } else if (wireType === 0) {
-      const valRes = decodeVarint(buf, pos);
-      pos = valRes.offset;
-      fields.push({ fieldNumber, wireType, value: valRes.value });
+      const vRes = decodeVarint(buf, pos);
+      if (!vRes) return null;
+      pos = vRes.next;
+      fields.push({ fieldNumber, wireType, value: vRes.value });
+    } else if (wireType === 1) {
+      if (pos + 8 > buf.length) return null;
+      pos += 8;
+    } else if (wireType === 5) {
+      if (pos + 4 > buf.length) return null;
+      pos += 4;
     } else {
-      throw new Error(`Unsupported protobuf wire type ${wireType} in CRX3 header`);
+      return null;
     }
   }
   return fields;
 }
 
-/**
- * Converts the 16-byte CRX ID into the 32-character Chromium extension ID (`a`..`p` alphabet).
- */
 export function crxIdBytesToAppId(crxIdBytes) {
-  if (!Buffer.isBuffer(crxIdBytes) || crxIdBytes.length < 16) {
-    throw new Error('crxIdBytes must be a Buffer of at least 16 bytes');
+  if (!Buffer.isBuffer(crxIdBytes) || crxIdBytes.length !== 16) {
+    throw new Error('CRX ID must be a 16-byte Buffer');
   }
   let out = '';
   for (let i = 0; i < 16; i += 1) {
     const b = crxIdBytes[i];
-    out += String.fromCharCode(97 + ((b >>> 4) & 0x0f));
+    out += String.fromCharCode(97 + ((b >> 4) & 0x0f));
     out += String.fromCharCode(97 + (b & 0x0f));
   }
   return out;
 }
 
-/**
- * Generates a fresh RSA-2048 private key in PKCS#8 PEM format suitable for CRX3 signing.
- */
 export function generateCrxKeyPair() {
   const { privateKey } = crypto.generateKeyPairSync('rsa', {
     modulusLength: 2048,
-    publicKeyEncoding: { type: 'spki', format: 'der' },
     privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
   });
   return privateKey;
 }
 
-/**
- * Derives the DER SPKI public key, base64 manifest `key`, 16-byte CRX ID, and 32-char Chromium App ID.
- */
 export function deriveCrxKeyInfo(privateKeyPem) {
-  if (!privateKeyPem || typeof privateKeyPem !== 'string') {
-    throw new Error('Missing CRX private key PEM');
-  }
-  const privKeyObj = crypto.createPrivateKey(privateKeyPem);
-  const pubKeyObj = crypto.createPublicKey(privKeyObj);
+  const keyObj = crypto.createPrivateKey(privateKeyPem);
+  const pubKeyObj = crypto.createPublicKey(keyObj);
   const publicKeyDer = pubKeyObj.export({ type: 'spki', format: 'der' });
-  const digest = crypto.createHash('sha256').update(publicKeyDer).digest();
-  const crxIdBytes = digest.subarray(0, 16);
+  const crxIdBytes = crypto.createHash('sha256').update(publicKeyDer).digest().subarray(0, 16);
   return {
     publicKeyDer,
     publicKeyBase64: publicKeyDer.toString('base64'),
@@ -116,158 +108,110 @@ export function deriveCrxKeyInfo(privateKeyPem) {
   };
 }
 
-/**
- * Packages a ZIP buffer into a cryptographically signed CRX3 buffer.
- */
-export function packCrx3(zipBuffer, privateKeyPem) {
-  if (!Buffer.isBuffer(zipBuffer) || zipBuffer.length < 22) {
-    throw new Error('zipBuffer must be a valid ZIP Buffer');
+export function loadCrxPrivateKey(rootDir, options = {}) {
+  if (typeof options.privateKeyPem === 'string' && options.privateKeyPem.trim()) {
+    return options.privateKeyPem.trim();
   }
-  const { publicKeyDer, publicKeyBase64, crxIdBytes, appId } = deriveCrxKeyInfo(privateKeyPem);
-
-  // SignedData { bytes crx_id = 1; }
-  const signedHeaderData = encodeLengthDelimited(1, crxIdBytes);
-  const signedHeaderLen = Buffer.alloc(4);
-  signedHeaderLen.writeUInt32LE(signedHeaderData.length, 0);
-
-  // Signature over "CRX3 SignedData\0" + uint32le(len(signedHeaderData)) + signedHeaderData + zip
-  const signer = crypto.createSign('RSA-SHA256');
-  signer.update(CRX3_SIGNED_DATA_PREFIX);
-  signer.update(signedHeaderLen);
-  signer.update(signedHeaderData);
-  signer.update(zipBuffer);
-  const signature = signer.sign(privateKeyPem);
-
-  // AsymmetricKeyProof { bytes public_key = 1; bytes signature = 2; }
-  const keyProof = Buffer.concat([
-    encodeLengthDelimited(1, publicKeyDer),
-    encodeLengthDelimited(2, signature),
-  ]);
-
-  // CrxFileHeader { repeated AsymmetricKeyProof sha256_with_rsa = 2; bytes signed_header_data = 10000; }
-  const crxHeader = Buffer.concat([
-    encodeLengthDelimited(2, keyProof),
-    encodeLengthDelimited(10000, signedHeaderData),
-  ]);
-
-  const prelude = Buffer.alloc(12);
-  CRX3_MAGIC.copy(prelude, 0);
-  prelude.writeUInt32LE(CRX3_VERSION, 4);
-  prelude.writeUInt32LE(crxHeader.length, 8);
-
-  const crxBuffer = Buffer.concat([prelude, crxHeader, zipBuffer]);
-  const sha256 = crypto.createHash('sha256').update(crxBuffer).digest('hex');
-
-  return { crxBuffer, appId, publicKeyBase64, sha256 };
+  const envInline = process.env.CRX_PRIVATE_KEY;
+  if (typeof envInline === 'string' && envInline.includes('PRIVATE KEY')) {
+    return envInline.trim();
+  }
+  const candidates = [];
+  if (options.keyPath) candidates.push(path.resolve(options.keyPath));
+  if (process.env.CRX_KEY_PATH) candidates.push(path.resolve(process.env.CRX_KEY_PATH));
+  if (rootDir) candidates.push(path.join(rootDir, '.crx-key.pem'));
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) {
+      const content = fs.readFileSync(p, 'utf8').trim();
+      if (content) return content;
+    }
+  }
+  return null;
 }
 
-/**
- * Parses and cryptographically verifies a CRX3 buffer.
- */
-export function verifyCrx3(crxBuffer) {
-  if (!Buffer.isBuffer(crxBuffer) || crxBuffer.length < 16) {
-    return { valid: false, reason: 'Buffer too short' };
-  }
-  if (!crxBuffer.subarray(0, 4).equals(CRX3_MAGIC)) {
-    return { valid: false, reason: 'Invalid CRX3 magic' };
-  }
-  const version = crxBuffer.readUInt32LE(4);
-  if (version !== CRX3_VERSION) {
-    return { valid: false, reason: `Unsupported CRX version ${version}` };
-  }
-  const headerLen = crxBuffer.readUInt32LE(8);
-  if (12 + headerLen > crxBuffer.length) {
-    return { valid: false, reason: 'Truncated CRX3 header' };
-  }
+function buildSignedInput(signedHeaderData, zipBuffer) {
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32LE(signedHeaderData.length, 0);
+  return Buffer.concat([CRX3_SIGNED_DATA_PREFIX, lenBuf, signedHeaderData, zipBuffer]);
+}
 
-  const headerBuf = crxBuffer.subarray(12, 12 + headerLen);
-  const zipBuffer = crxBuffer.subarray(12 + headerLen);
+export function packCrx3(zipBuffer, privateKeyPem) {
+  const zip = Buffer.isBuffer(zipBuffer) ? zipBuffer : Buffer.from(zipBuffer);
+  const info = deriveCrxKeyInfo(privateKeyPem);
+  const signedHeaderData = encodeLengthDelimitedField(1, info.crxIdBytes);
+  const signedInput = buildSignedInput(signedHeaderData, zip);
+  const signature = crypto.sign('sha256', signedInput, privateKeyPem);
 
-  let headerFields;
-  try {
-    headerFields = parseProtoFields(headerBuf);
-  } catch (err) {
-    return { valid: false, reason: err.message };
-  }
+  const proof = Buffer.concat([
+    encodeLengthDelimitedField(1, info.publicKeyDer),
+    encodeLengthDelimitedField(2, signature),
+  ]);
+  const header = Buffer.concat([
+    encodeLengthDelimitedField(2, proof),
+    encodeLengthDelimitedField(10000, signedHeaderData),
+  ]);
 
-  const signedHeaderField = headerFields.find((f) => f.fieldNumber === 10000 && f.wireType === 2);
-  const rsaProofFields = headerFields.filter((f) => f.fieldNumber === 2 && f.wireType === 2);
-  if (!signedHeaderField || rsaProofFields.length === 0) {
-    return { valid: false, reason: 'Missing signed_header_data or sha256_with_rsa proof' };
-  }
+  const prefix = Buffer.alloc(12);
+  CRX3_MAGIC.copy(prefix, 0);
+  prefix.writeUInt32LE(CRX3_VERSION, 4);
+  prefix.writeUInt32LE(header.length, 8);
 
-  const signedHeaderData = signedHeaderField.value;
-  let signedDataFields;
-  try {
-    signedDataFields = parseProtoFields(signedHeaderData);
-  } catch (err) {
-    return { valid: false, reason: err.message };
-  }
-  const crxIdField = signedDataFields.find((f) => f.fieldNumber === 1 && f.wireType === 2);
-  if (!crxIdField || crxIdField.value.length !== 16) {
-    return { valid: false, reason: 'Missing or invalid crx_id' };
-  }
-  const crxIdBytes = crxIdField.value;
-
-  const signedHeaderLen = Buffer.alloc(4);
-  signedHeaderLen.writeUInt32LE(signedHeaderData.length, 0);
-
-  let matchedKeyDer = null;
-  for (const proofField of rsaProofFields) {
-    let proofFields;
-    try {
-      proofFields = parseProtoFields(proofField.value);
-    } catch {
-      continue;
-    }
-    const pubField = proofFields.find((f) => f.fieldNumber === 1 && f.wireType === 2);
-    const sigField = proofFields.find((f) => f.fieldNumber === 2 && f.wireType === 2);
-    if (!pubField || !sigField) continue;
-
-    const derivedId = crypto.createHash('sha256').update(pubField.value).digest().subarray(0, 16);
-    if (!derivedId.equals(crxIdBytes)) continue;
-
-    try {
-      const pubKey = crypto.createPublicKey({ key: pubField.value, format: 'der', type: 'spki' });
-      const verifier = crypto.createVerify('RSA-SHA256');
-      verifier.update(CRX3_SIGNED_DATA_PREFIX);
-      verifier.update(signedHeaderLen);
-      verifier.update(signedHeaderData);
-      verifier.update(zipBuffer);
-      if (verifier.verify(pubKey, sigField.value)) {
-        matchedKeyDer = pubField.value;
-        break;
-      }
-    } catch {
-      // Try next proof
-    }
-  }
-
-  if (!matchedKeyDer) {
-    return { valid: false, reason: 'Signature verification failed' };
-  }
-
+  const crxBuffer = Buffer.concat([prefix, header, zip]);
+  const sha256 = crypto.createHash('sha256').update(crxBuffer).digest('hex');
   return {
-    valid: true,
-    appId: crxIdBytesToAppId(crxIdBytes),
-    publicKeyBase64: matchedKeyDer.toString('base64'),
-    zipBuffer,
+    crxBuffer,
+    appId: info.appId,
+    publicKeyBase64: info.publicKeyBase64,
+    sha256,
   };
 }
 
-/**
- * Loads a CRX3 RSA private key PEM from options, environment, or `<rootDir>/.crx-key.pem`.
- * Returns null if no signing key is configured.
- */
-export function loadCrxPrivateKey(rootDir, opts = {}) {
-  const inline = opts.privateKeyPem || process.env.YTHO_CRX_PRIVATE_KEY || process.env.CRX_PRIVATE_KEY || '';
-  if (inline.trim()) {
-    return inline.includes('\\n') && !inline.includes('\n') ? inline.replace(/\\n/g, '\n') : inline;
+export function verifyCrx3(crxBuffer) {
+  try {
+    if (!Buffer.isBuffer(crxBuffer) || crxBuffer.length < 12) return { valid: false };
+    if (!crxBuffer.subarray(0, 4).equals(CRX3_MAGIC)) return { valid: false };
+    if (crxBuffer.readUInt32LE(4) !== CRX3_VERSION) return { valid: false };
+    const headerLen = crxBuffer.readUInt32LE(8);
+    if (12 + headerLen > crxBuffer.length) return { valid: false };
+
+    const headerBuf = crxBuffer.subarray(12, 12 + headerLen);
+    const zipBuffer = crxBuffer.subarray(12 + headerLen);
+    const headerFields = decodeProtobufFields(headerBuf);
+    if (!headerFields) return { valid: false };
+
+    const signedDataField = headerFields.find((f) => f.fieldNumber === 10000 && f.wireType === 2);
+    if (!signedDataField) return { valid: false };
+    const signedHeaderData = signedDataField.data;
+    const signedFields = decodeProtobufFields(signedHeaderData);
+    if (!signedFields) return { valid: false };
+    const crxIdField = signedFields.find((f) => f.fieldNumber === 1 && f.wireType === 2);
+    if (!crxIdField || crxIdField.data.length !== 16) return { valid: false };
+    const crxIdBytes = crxIdField.data;
+
+    const proofs = headerFields.filter((f) => f.fieldNumber === 2 && f.wireType === 2);
+    const signedInput = buildSignedInput(signedHeaderData, zipBuffer);
+
+    for (const p of proofs) {
+      const pFields = decodeProtobufFields(p.data);
+      if (!pFields) continue;
+      const pubField = pFields.find((f) => f.fieldNumber === 1 && f.wireType === 2);
+      const sigField = pFields.find((f) => f.fieldNumber === 2 && f.wireType === 2);
+      if (!pubField || !sigField) continue;
+      const expectedCrxId = crypto.createHash('sha256').update(pubField.data).digest().subarray(0, 16);
+      if (!expectedCrxId.equals(crxIdBytes)) continue;
+      const pubKey = crypto.createPublicKey({ key: pubField.data, format: 'der', type: 'spki' });
+      const ok = crypto.verify('sha256', signedInput, pubKey, sigField.data);
+      if (ok) {
+        return {
+          valid: true,
+          appId: crxIdBytesToAppId(crxIdBytes),
+          publicKeyBase64: pubField.data.toString('base64'),
+          zipBuffer,
+        };
+      }
+    }
+    return { valid: false };
+  } catch {
+    return { valid: false };
   }
-  const keyPath = opts.keyPath || process.env.YTHO_CRX_KEY_PATH || path.join(rootDir, '.crx-key.pem');
-  if (keyPath && fs.existsSync(keyPath)) {
-    const raw = fs.readFileSync(keyPath, 'utf8').trim();
-    if (raw) return raw;
-  }
-  return null;
 }

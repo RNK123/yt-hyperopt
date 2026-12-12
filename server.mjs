@@ -11,8 +11,9 @@ import { execFileSync } from 'node:child_process';
 const ROOT = import.meta.dirname;
 const DIST_DIR = path.join(ROOT, 'dist');
 const EXT_DIR = path.join(DIST_DIR, 'chromium-extension');
-const PORT = Number(process.env.PORT || 3000);
+const PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 3000;
 const HOST = '0.0.0.0';
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '0.0.0';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -220,7 +221,7 @@ const PREVIEW_SHIM_JS = `(() => {
   let diagReport = {
     daysTracked: 3,
     sessions: 9,
-    extensionVersion: '9.9.1',
+    extensionVersion: ${JSON.stringify(PKG_VERSION)},
     timings: {
       spaNavToWatchPlayingMs: { p50Ms: 268, p95Ms: 412 },
       spaNavToFinishMs: { p50Ms: 142, p95Ms: 245 },
@@ -240,7 +241,7 @@ const PREVIEW_SHIM_JS = `(() => {
 
   const previewBrowser = params.get('browser') === 'chromium' ? 'chromium' : 'firefox';
   let updateState = {
-    currentVersion: '9.9.1',
+    currentVersion: ${JSON.stringify(PKG_VERSION)},
     browser: previewBrowser,
     source: '',
     effectiveSource: '',
@@ -403,30 +404,66 @@ const PREVIEW_SHIM_JS = `(() => {
 `;
 
 function safeJoin(baseDir, reqPath) {
-  const decoded = decodeURIComponent(reqPath);
+  let decoded;
+  try {
+    decoded = decodeURIComponent(reqPath);
+  } catch {
+    return { badRequest: true, target: null };
+  }
+  if (decoded.includes('\0')) return { badRequest: true, target: null };
   const resolved = path.resolve(baseDir, '.' + decoded);
   if (!resolved.startsWith(baseDir + path.sep) && resolved !== baseDir) {
-    return null;
+    return { badRequest: false, target: null };
   }
-  return resolved;
+  return { badRequest: false, target: resolved };
+}
+
+function streamFile(req, res, target, headers) {
+  res.writeHead(200, headers);
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  const stream = fs.createReadStream(target);
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    }
+    res.end();
+  });
+  stream.pipe(res);
 }
 
 ensureBuilt();
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { 'Content-Type': 'text/plain; charset=utf-8', Allow: 'GET, HEAD' });
+    res.end('Method Not Allowed');
+    return;
+  }
+
+  let url;
+  try {
+    url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
   const pathname = url.pathname;
+  const isHead = req.method === 'HEAD';
 
   if (pathname === '/' || pathname === '/index.html') {
     const html = renderHostHtml(getBuildSummary());
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(html);
+    res.end(isHead ? undefined : html);
     return;
   }
 
   if (pathname === '/preview-shim.js') {
     res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(PREVIEW_SHIM_JS);
+    res.end(isHead ? undefined : PREVIEW_SHIM_JS);
     return;
   }
 
@@ -437,7 +474,7 @@ const server = http.createServer((req, res) => {
       '<script src="/preview-shim.js"></script><script src="config-shared.js"></script>'
     );
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-    res.end(injected);
+    res.end(isHead ? undefined : injected);
     return;
   }
 
@@ -456,32 +493,35 @@ const server = http.createServer((req, res) => {
       if (fs.existsSync(target)) {
         const ext = path.extname(target).toLowerCase();
         const isDownload = ext === '.xpi' || ext === '.zip' || ext === '.crx';
-        res.writeHead(200, {
+        streamFile(req, res, target, {
           'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
           ...(isDownload ? { 'Content-Disposition': `attachment; filename="${fileName}"` } : { 'Cache-Control': 'no-cache' }),
         });
-        fs.createReadStream(target).pipe(res);
         return;
       }
     }
     res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Not Found');
+    res.end(isHead ? undefined : 'Not Found');
     return;
   }
 
-  const target = safeJoin(EXT_DIR, pathname);
+  const { badRequest, target } = safeJoin(EXT_DIR, pathname);
+  if (badRequest) {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(isHead ? undefined : 'Bad Request');
+    return;
+  }
   if (target && fs.existsSync(target) && fs.statSync(target).isFile()) {
     const ext = path.extname(target).toLowerCase();
-    res.writeHead(200, {
+    streamFile(req, res, target, {
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
       'Cache-Control': 'no-cache',
     });
-    fs.createReadStream(target).pipe(res);
     return;
   }
 
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('Not Found');
+  res.end(isHead ? undefined : 'Not Found');
 });
 
 server.listen(PORT, HOST, () => {
