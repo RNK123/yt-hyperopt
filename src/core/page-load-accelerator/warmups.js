@@ -50,7 +50,7 @@ export function createPageLoadWarmups(
     if (isStr(cssUrl) && cssUrl) discoveredCssUrl = cssUrl;
     if (!validJs && !validCss || !canPreloadStatic()) return;
     if (isMediaPath(win.location?.pathname || '')) {
-      if (validJs) injectStaticPreload('script', validJs, false);
+      if (validJs) injectStaticPreload('script', validJs, true);
       if (validCss) injectStaticPreload('style', validCss, true);
     }
   }
@@ -106,7 +106,7 @@ export function createPageLoadWarmups(
       if (lastAudioUrl) rawUrls.push(lastAudioUrl);
     }
     const isColdPreDcl = !fromSpa && doc?.readyState === 'loading';
-    const maxOrigins = isColdPreDcl ? 1 : 2;
+    const maxOrigins = 2;
     const warmedOrigins = new Set();
     for (let i = 0; i < rawUrls.length && warmedOrigins.size < maxOrigins; i++) {
       try {

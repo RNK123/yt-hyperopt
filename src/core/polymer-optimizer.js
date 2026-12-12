@@ -267,6 +267,9 @@ export function installPolymerOptimizer(ctx) {
           if (!img.loading || img.loading === 'auto' || img.loading === 'lazy') {
             dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
           }
+          if (!img.complete) {
+            dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
+          }
         } else if (idx >= (cachedIsMediaRoute ? 2 : 6)) {
           if (!img.loading || img.loading === 'auto') {
             dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
@@ -282,6 +285,9 @@ export function installPolymerOptimizer(ctx) {
         if (!img.loading || img.loading === 'auto' || img.loading === 'lazy') {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
         }
+        if (!img.complete) {
+          dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
+        }
       } else if (idx >= 6) {
         if (!img.loading || img.loading === 'auto') {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
@@ -289,6 +295,8 @@ export function installPolymerOptimizer(ctx) {
         if (!img.complete) {
           dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
         }
+      } else if (cachedIsMediaRoute && !img.complete) {
+        dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
       }
     } else {
       const idx = feedThumbCount++;
@@ -300,6 +308,9 @@ export function installPolymerOptimizer(ctx) {
       } else if (cachedIsMediaRoute && idx < 2) {
         if (!img.loading || img.loading === 'auto') {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
+        }
+        if (!img.complete) {
+          dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
         }
       } else if (idx >= 6) {
         if (!img.loading || img.loading === 'auto') {

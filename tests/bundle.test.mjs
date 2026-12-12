@@ -150,7 +150,7 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.ok(migEv);
   assert.deepEqual(JSON.parse(migEv.detail).result, { ok: true });
   const migCfg = s3.__YT_HYPEROPT__.getConfig();
-  assert.equal(migCfg.configVersion, 16);
+  assert.equal(migCfg.configVersion, 17);
   assert.equal('fastFullscreen' in migCfg, false);
   assert.equal(migCfg.spaNavResetThreshold, 55);
   assert.equal(migCfg.domNodeResetThreshold, 38000);
@@ -159,8 +159,8 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.equal(migCfg.keepPastBufferSeconds, 15);
   assert.equal(migCfg.imageOffloadMarginPx, 600);
   assert.equal(migCfg.maxInlinePreviewPlayers, 0);
-  assert.equal(migCfg.warpWatchPrefetch, false);
-  assert.equal(migCfg.warpBrowsePrefetch, false);
+  assert.equal(migCfg.warpWatchPrefetch, true);
+  assert.equal(migCfg.warpBrowsePrefetch, true);
   assert.equal(migCfg.predictiveWatchUi, false);
   assert.equal('warpImagePrewarm' in migCfg, false);
   assert.equal('speculativePrefetch' in migCfg, false);

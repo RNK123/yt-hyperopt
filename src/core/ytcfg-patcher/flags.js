@@ -61,7 +61,7 @@ export function buildExperimentFlags(c) {
     ytcfgSetF(f, true, 'BHX_service_Cd KC_HX_in_sequence BHearly_continuaD Khome_skeleton Kprevent_polymer_dynamic_font_load');
     Object.assign(f, {
       web_page_transition_type: 'none',
-      prefetch_coordinator_max_inflight_requests: c.warpWatchPrefetch ? 2 : 0,
+      prefetch_coordinator_max_inflight_requests: 0,
       web_shorts_early_continuation_number_prior_to_last_short: 2,
       web_shorts_overlay_render_priority: 'IMMEDIATE',
     });

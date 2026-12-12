@@ -221,6 +221,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       if (!rt.navW || !rt.navW.confirmed) {
         rt.navW = null;
         rt.setPend(null);
+        rt.abortHover?.(null, { includeUrgent: true });
       }
     },
     { passive: true, capture: true }
@@ -247,6 +248,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       ) {
         rt.navW = null;
         rt.setPend(null);
+        rt.abortHover?.(null, { includeUrgent: true });
       }
       lastPointerDownAnchor = null;
       lastPointerDownVid = null;

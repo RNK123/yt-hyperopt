@@ -306,7 +306,7 @@ test('polymer-optimizer: /watch thumbnail hints prioritize owner avatar & top-4 
   assert.equal(ownerAv.img.loading, 'eager');
   assert.notEqual(ownerAv.img.fetchPriority, 'high');
 
-  // Top 4 #secondary sidebar thumbnails: eager; #5-#6 neutral; #7+ lazy + low
+  // Top 4 #secondary sidebar thumbnails: eager + low priority so they never steal bandwidth from video boot; #5-#6 neutral loading + low; #7+ lazy + low
   const secImgs = [];
   for (let i = 0; i < 8; i++) {
     const item = makeImgHost({ proto: YtImage.prototype, inSecondary: true });
@@ -315,7 +315,7 @@ test('polymer-optimizer: /watch thumbnail hints prioritize owner avatar & top-4 
   }
   for (let i = 0; i < 4; i++) {
     assert.equal(secImgs[i].loading, 'eager', `sidebar card ${i} should load eagerly`);
-    assert.notEqual(secImgs[i].fetchPriority, 'low');
+    assert.equal(secImgs[i].fetchPriority, 'low', `sidebar card ${i} must stay low priority behind video startup`);
   }
   assert.notEqual(secImgs[4].loading, 'lazy');
   assert.notEqual(secImgs[5].loading, 'lazy');

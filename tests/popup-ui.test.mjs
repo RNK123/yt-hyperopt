@@ -691,8 +691,8 @@ test('all 21 active boolean toggles are rendered (unused/cheat options removed),
   const getGroupCounts = () =>
     advDetails.map((d) => d.queryAll((n) => n.classList.contains('adv-count'))[0].textContent);
 
-  // Initial defaults: speed=2/4 (warpWatchPrefetch & warpBrowsePrefetch off by default), ui=5/5, memory=4/4, privacy=1/2
-  assert.deepEqual(getGroupCounts(), ['2/4', '5/5', '4/4', '1/2']);
+  // Initial defaults: speed=4/4 (confirmed-click warpWatchPrefetch & warpBrowsePrefetch enabled), ui=5/5, memory=4/4, privacy=1/2
+  assert.deepEqual(getGroupCounts(), ['4/4', '5/5', '4/4', '1/2']);
 
   // Verify every single one of the 21 toggles exists, matches DEFAULT_CONFIG, and persists on change
   for (const key of expected21Keys) {
@@ -710,9 +710,9 @@ test('all 21 active boolean toggles are rendered (unused/cheat options removed),
     assert.equal(sent.payload[key], nextVal, `UPDATE_CONFIG missing ${key}=${nextVal}`);
   }
 
-  // After inverting every toggle, counts invert cleanly: 2/4, 0/5, 0/4, 1/2
-  assert.deepEqual(getGroupCounts(), ['2/4', '0/5', '0/4', '1/2']);
-  assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
+  // After inverting every toggle, counts invert cleanly: 0/4, 0/5, 0/4, 1/2
+  assert.deepEqual(getGroupCounts(), ['0/4', '0/5', '0/4', '1/2']);
+  assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
   assert.equal(advDetails[1].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
   assert.equal(advDetails[3].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
 });

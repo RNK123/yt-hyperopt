@@ -298,11 +298,12 @@ test('page-load-accelerator preconnects i.ytimg.com at document_start on /watch,
   };
   const natives = { fetch: () => Promise.resolve({ ok: true }), setTimeout: () => 1, clearTimeout() {}, requestIdleCallback: null };
   installPageLoadAccelerator({ win: winWatch, doc: docWatch, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
-  assert.deepEqual(appendedWatch, ['https://i.ytimg.com', 'https://fonts.gstatic.com']);
+  assert.deepEqual(appendedWatch, ['https://i.ytimg.com', 'https://www.gstatic.com']);
   docWatch.readyState = 'interactive';
   for (const fn of watchDocListeners.get('DOMContentLoaded') || []) fn();
   assert.equal(appendedWatch.includes('https://yt3.googleusercontent.com'), false);
-  assert.equal(appendedWatch.includes('https://www.gstatic.com'), true);
+  assert.equal(appendedWatch.includes('https://fonts.gstatic.com'), true);
+  assert.equal(appendedWatch.includes('https://yt3.ggpht.com'), true);
   assert.equal(appendedWatch.length, 4);
 
   const appendedChan = [];

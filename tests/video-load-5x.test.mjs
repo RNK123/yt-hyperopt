@@ -44,7 +44,7 @@ function makeLinkFactory(appended) {
   };
 }
 
-test('cold /watch preloads base.js at normal priority the instant ytcfg.set provides PLAYER_JS_URL', () => {
+test('cold /watch preloads base.js at high priority the instant ytcfg.set provides PLAYER_JS_URL', () => {
   const appended = [];
   const doc = makeLinkFactory(appended);
   doc.readyState = 'loading';
@@ -81,7 +81,7 @@ test('cold /watch preloads base.js at normal priority the instant ytcfg.set prov
   const preloads = appended.filter((el) => el.rel === 'preload' && el.as === 'script');
   assert.equal(preloads.length, 1, 'cold /watch ytcfg.set immediately preloads discovered base.js');
   assert.equal(preloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
-  assert.equal(preloads[0].fetchPriority, undefined);
+  assert.equal(preloads[0].fetchPriority, 'high');
   assert.equal(store.EXPERIMENT_FLAGS.kevlar_lockup_hover_delay, 32);
   assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, false);
 
@@ -491,7 +491,7 @@ test('in-place JSON.parse watchNextResponse trimming, low-priority all sidebar t
   assert.equal(parsed[0].watchNextResponse.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results.length, 6);
   assert.equal(stats.payloadItemsTrimmed, 8);
 
-  // 2. polymer-optimizer keeps top-6 visible /watch sidebar thumbnails at normal priority and marks below-the-fold (idx >= 6) lazy + low
+  // 2. polymer-optimizer keeps top-6 visible /watch sidebar thumbnails non-lazy at low fetchPriority behind video startup and marks below-the-fold (idx >= 6) lazy + low
   const polyWin = {
     location: { pathname: '/watch' },
     customElements: {
@@ -529,7 +529,7 @@ test('in-place JSON.parse watchNextResponse trimming, low-priority all sidebar t
   };
   for (let i = 0; i < 6; i++) {
     const { img, attrs } = makeSecondaryHost();
-    assert.notEqual(img.fetchPriority, 'low', `Above-the-fold sidebar thumb #${i} must not be starved at low`);
+    assert.equal(img.fetchPriority, 'low', `Sidebar thumb #${i} must yield network priority to video chunks`);
     assert.notEqual(attrs.loading, 'lazy', `Above-the-fold sidebar thumb #${i} must not be lazy`);
   }
   const belowFold = makeSecondaryHost();

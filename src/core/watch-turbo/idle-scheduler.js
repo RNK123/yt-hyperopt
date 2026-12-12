@@ -22,13 +22,19 @@ export function createIdleSchedulerBoost(ctx) {
   let navVideoReady = !isMediaPath(initPath);
   let navStartedAt = 0;
   let watchPageDataUpdateDepth = 0;
+  let watchUiUpdateDepth = 0;
   let syntheticJobSeq = -900_000_000;
   const microIds = [];
   const microFns = [];
   let microFlushScheduled = false;
   let microFlushPromotedCount = 0;
+  const deferredUiIds = [];
+  const deferredUiFns = [];
+  let deferredUiTimer = null;
+  let deferredUiFlushScheduled = false;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
   const COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH = 256;
+  const WATCH_UI_VIDEO_GUARD_MS = 450;
 
   const enqueueMicrotask =
     typeof win.queueMicrotask === 'function'
@@ -36,6 +42,66 @@ export function createIdleSchedulerBoost(ctx) {
       : typeof globalThis.queueMicrotask === 'function'
         ? (fn) => globalThis.queueMicrotask(fn)
         : (fn) => Promise.resolve().then(fn);
+
+  function clearDeferredUiTimer() {
+    if (deferredUiTimer !== null) {
+      try {
+        (ctx.natives?.clearTimeout || win.clearTimeout || clearTimeout)(deferredUiTimer);
+      } catch {}
+      deferredUiTimer = null;
+    }
+  }
+
+  function clearDeferredUiJobs() {
+    clearDeferredUiTimer();
+    deferredUiIds.length = 0;
+    deferredUiFns.length = 0;
+    deferredUiFlushScheduled = false;
+  }
+
+  function flushDeferredUiJobs() {
+    deferredUiFlushScheduled = false;
+    clearDeferredUiTimer();
+    if (deferredUiFns.length === 0) return;
+    const fns = deferredUiFns.splice(0, deferredUiFns.length);
+    deferredUiIds.length = 0;
+    watchUiUpdateDepth += 1;
+    try {
+      for (let i = 0; i < fns.length; i++) {
+        const cb = fns[i];
+        if (!cb) continue;
+        try {
+          cb();
+        } catch (err) {
+          win.yt?.logging?.errors?.log?.(err);
+        }
+      }
+    } finally {
+      watchUiUpdateDepth -= 1;
+    }
+  }
+
+  function scheduleDeferredUiFlush(preferRaf = true) {
+    if (deferredUiFlushScheduled || deferredUiFns.length === 0) return;
+    deferredUiFlushScheduled = true;
+    clearDeferredUiTimer();
+    const raf = preferRaf ? (ctx.natives?.requestAnimationFrame || win.requestAnimationFrame) : null;
+    if (isFn(raf)) {
+      raf(flushDeferredUiJobs);
+    } else {
+      enqueueMicrotask(flushDeferredUiJobs);
+    }
+  }
+
+  function armDeferredUiSafetyTimer() {
+    if (deferredUiTimer !== null || deferredUiFlushScheduled) return;
+    const st = ctx.natives?.setTimeout || win.setTimeout || setTimeout;
+    if (!isFn(st)) return;
+    deferredUiTimer = st(() => {
+      deferredUiTimer = null;
+      flushDeferredUiJobs();
+    }, WATCH_UI_VIDEO_GUARD_MS);
+  }
 
   function flushMicroJobs() {
     watchPageDataUpdateDepth += 1;
@@ -106,6 +172,7 @@ export function createIdleSchedulerBoost(ctx) {
 
   function markNavStart() {
     disarmColdFeedBoost();
+    clearDeferredUiJobs();
     navVideoReady = false;
     navStartedAt = Date.now();
     cachedActiveVideo = null;
@@ -127,6 +194,14 @@ export function createIdleSchedulerBoost(ctx) {
         }
       }
     }
+    if (deferredUiFns.length > 0) {
+      scheduleDeferredUiFlush(Boolean(fromVideoPlaying));
+    }
+    if (fromVideoPlaying) {
+      try {
+        ctx.onWatchVideoReady?.();
+      } catch {}
+    }
   }
 
   function runWithWatchPageDataUpdate(fn) {
@@ -138,10 +213,20 @@ export function createIdleSchedulerBoost(ctx) {
     }
   }
 
+  function runWithWatchUiUpdate(fn) {
+    watchUiUpdateDepth += 1;
+    try {
+      return fn();
+    } finally {
+      watchUiUpdateDepth -= 1;
+    }
+  }
+
   function isVideoLoading() {
     if (navVideoReady) return false;
+    const path = ctx.win?.location?.pathname || '';
     if (navStartedAt === 0) {
-      if (isMediaPath(ctx.win?.location?.pathname || '')) {
+      if (isMediaPath(path)) {
         if (ctx.doc?.readyState && ctx.doc.readyState !== 'complete') return true;
         const v = getActiveVideo();
         if (!v) return isFn(ctx.doc?.querySelector) && Date.now() < boostUntil;
@@ -153,7 +238,9 @@ export function createIdleSchedulerBoost(ctx) {
       navVideoReady = true;
       return false;
     }
-    return Boolean(getActiveVideo());
+    const v = getActiveVideo();
+    if (v) return true;
+    return isMediaPath(path) || Boolean(ctx.isWatchNavActive?.()) || Boolean(ctx.isShortsNavActive?.());
   }
 
   let wrappedInst = null;
@@ -199,7 +286,13 @@ export function createIdleSchedulerBoost(ctx) {
     if (isFn(inst.addJob)) {
       const origAddJob = inst.addJob;
       inst.addJob = function hyperAddJob(fn, priority, delayMs) {
-        if (boostUntil === 0 && !(ctx.fsExitUntil > 0) && watchPageDataUpdateDepth === 0 && !(coldFeedBoostActive && Date.now() < coldFeedBoostUntil)) {
+        if (
+          boostUntil === 0 &&
+          !(ctx.fsExitUntil > 0) &&
+          watchPageDataUpdateDepth === 0 &&
+          watchUiUpdateDepth === 0 &&
+          !(coldFeedBoostActive && Date.now() < coldFeedBoostUntil)
+        ) {
           return arguments.length <= 3
             ? origAddJob.call(this, fn, priority, delayMs)
             : origAddJob.apply(this, arguments);
@@ -209,33 +302,52 @@ export function createIdleSchedulerBoost(ctx) {
           const nextPrio = typeof priority === 'number' && priority > 3 ? priority : 3;
           return origAddJob.call(this, fn, nextPrio, 0);
         }
-        // Bypass priority-1/2/3 freeze for ytd-page-manager, watch metadata/flexy, and bounded cold-home hero stamping via cancelable microtask
+        // Promote priority-1/2/3 jobs:
+        // - Critical routing (ytd-page-manager) & cold Home hero stamp immediately via microtask.
+        // - Surrounding watch UI (watch-flexy/metadata/secondary) yields while video is loading,
+        //   parking in deferredUiFns so video startup never starves, then flushes on first video frame (<=450ms cap).
         const coldFeedActive = isColdFeedBoostActive();
-        const promoteMicro = watchPageDataUpdateDepth > 0 || coldFeedActive;
+        const immediatePromote = watchPageDataUpdateDepth > 0 || coldFeedActive;
+        const watchUiPromote = !immediatePromote && watchUiUpdateDepth > 0;
+        const promoteEligible = immediatePromote || watchUiPromote;
         const maxMicroJobs = coldFeedActive ? COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH : MAX_PROMOTED_MICRO_JOBS_PER_FLUSH;
         const delayEligible =
           delayMs === undefined ||
           delayMs === 0 ||
-          (promoteMicro && typeof delayMs === 'number' && delayMs > 0 && delayMs <= 16);
+          (promoteEligible && typeof delayMs === 'number' && delayMs > 0 && delayMs <= 16);
         if (
-          promoteMicro &&
+          promoteEligible &&
           (priority === 1 || priority === 2 || priority === 3) &&
           delayEligible &&
-          microFlushPromotedCount < maxMicroJobs &&
           config.enabled &&
           (config.instantWatchPaint || config.warpHydrationBoost) &&
           isFn(fn)
         ) {
-          microFlushPromotedCount += 1;
-          const jobId = --syntheticJobSeq;
-          microIds.push(jobId);
-          microFns.push(fn);
-          stats.schedulerJobsPromoted += 1;
-          if (!microFlushScheduled) {
-            microFlushScheduled = true;
-            enqueueMicrotask(flushMicroJobs);
+          if (watchUiPromote && isVideoLoading()) {
+            if (deferredUiFns.length < MAX_PROMOTED_MICRO_JOBS_PER_FLUSH) {
+              const jobId = --syntheticJobSeq;
+              deferredUiIds.push(jobId);
+              deferredUiFns.push(fn);
+              stats.schedulerJobsPromoted += 1;
+              armDeferredUiSafetyTimer();
+              return jobId;
+            }
+            return arguments.length <= 3
+              ? origAddJob.call(this, fn, priority, delayMs)
+              : origAddJob.apply(this, arguments);
           }
-          return jobId;
+          if (microFlushPromotedCount < maxMicroJobs) {
+            microFlushPromotedCount += 1;
+            const jobId = --syntheticJobSeq;
+            microIds.push(jobId);
+            microFns.push(fn);
+            stats.schedulerJobsPromoted += 1;
+            if (!microFlushScheduled) {
+              microFlushScheduled = true;
+              enqueueMicrotask(flushMicroJobs);
+            }
+            return jobId;
+          }
         }
         // Accelerate only YouTube's 1000ms QUZ comments job on /watch; leave priority 0 DEFERRED_DETACH in idle
         if (
@@ -284,12 +396,22 @@ export function createIdleSchedulerBoost(ctx) {
     if (isFn(inst.cancelJob)) {
       const origCancelJob = inst.cancelJob;
       inst.cancelJob = function hyperCancelJob(jobId) {
-        if (jobId < 0 && microIds.length > 0) {
-          const idx = microIds.indexOf(jobId);
-          if (idx !== -1) {
-            microIds[idx] = 0;
-            microFns[idx] = null;
-            return;
+        if (jobId < 0) {
+          if (microIds.length > 0) {
+            const idx = microIds.indexOf(jobId);
+            if (idx !== -1) {
+              microIds[idx] = 0;
+              microFns[idx] = null;
+              return;
+            }
+          }
+          if (deferredUiIds.length > 0) {
+            const dIdx = deferredUiIds.indexOf(jobId);
+            if (dIdx !== -1) {
+              deferredUiIds[dIdx] = 0;
+              deferredUiFns[dIdx] = null;
+              return;
+            }
           }
         }
         return arguments.length === 1 ? origCancelJob.call(this, jobId) : origCancelJob.apply(this, arguments);
@@ -302,6 +424,7 @@ export function createIdleSchedulerBoost(ctx) {
         microIds.length = 0;
         microFns.length = 0;
         microFlushPromotedCount = 0;
+        clearDeferredUiJobs();
         return origCancelAll.apply(this, arguments);
       };
     }
@@ -365,6 +488,8 @@ export function createIdleSchedulerBoost(ctx) {
   ctx.wrapYtScheduler = tryWrapYtScheduler;
   ctx.isColdFeedBoostActive = isColdFeedBoostActive;
   ctx.disarmColdFeedBoost = disarmColdFeedBoost;
+  ctx.isVideoLoading = isVideoLoading;
+  ctx.runWithWatchUiUpdate = runWithWatchUiUpdate;
 
   return {
     boost: activateBoost,
@@ -373,6 +498,7 @@ export function createIdleSchedulerBoost(ctx) {
     markNavPlaying,
     isVideoLoading,
     runWithWatchPageDataUpdate,
+    runWithWatchUiUpdate,
     isColdFeedBoostActive,
     disarmColdFeedBoost,
   };

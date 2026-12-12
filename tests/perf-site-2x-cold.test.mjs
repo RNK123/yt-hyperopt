@@ -196,7 +196,7 @@ test('warmups + cold-preload: never fires speculative onWatchCommentsHint and pr
   for (const cb of [...idleCbs]) cb();
   assert.equal(commentsHints, 0, 'speculative offscreen comments hint must never fire');
 
-  // 2. Cold /watch ytInitialPlayerResponse preloads optimal poster with fetchpriority="high" and skips querySelector('video') while loading
+  // 2. Cold /watch ytInitialPlayerResponse preloads optimal poster at normal priority (never competing at fetchpriority="high" with base.js/video chunks) and skips querySelector('video') while loading
   doc.readyState = 'loading';
   videoQueryCount = 0;
   win.ytInitialPlayerResponse = {
@@ -214,7 +214,7 @@ test('warmups + cold-preload: never fires speculative onWatchCommentsHint and pr
   const posterLinks = appended.filter((el) => el.rel === 'preload' && el.as === 'image');
   assert.equal(posterLinks.length, 1);
   assert.equal(posterLinks[0].href, 'https://i.ytimg.com/vi/posterVid1/maxresdefault.jpg');
-  assert.equal(posterLinks[0].fetchPriority, 'high');
+  assert.notEqual(posterLinks[0].fetchPriority, 'high');
 
   // Deduplicates repeat poster preload
   assert.equal(pla.preloadWatchPoster(win.ytInitialPlayerResponse), false);

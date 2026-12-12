@@ -37,6 +37,8 @@ export function installWatchTurbo(ctx) {
   // 1. Warp Hydration Boost (Watch QUZ comments scheduler promotion + watch updatePageData unblock)
   const boost = ctx.idleBoost || createIdleSchedulerBoost(ctx);
   ctx.runWithWatchPageDataUpdate = boost.runWithWatchPageDataUpdate;
+  ctx.runWithWatchUiUpdate = boost.runWithWatchUiUpdate;
+  ctx.isVideoLoading = boost.isVideoLoading;
 
   // 2. Shared Runtime State (caches, auth/context capture, active SPA navigation targets)
   const nativeFetch = natives.fetch || (isFn(win.fetch) ? win.fetch.bind(win) : null);

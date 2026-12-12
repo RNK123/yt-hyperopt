@@ -289,7 +289,7 @@ export function createColdLoadPreloader(ctx) {
     const wantW = Math.min(1280, Math.round((viewportW > 0 ? Math.min(960, viewportW) : 640) * dpr));
     const url = plaPickBestUrl(thumbs, wantW, plaIsYtimg);
     if (!url) return false;
-    return Boolean(injectPreloadLink(url, true));
+    return Boolean(injectPreloadLink(url, false));
   }
 
   return {

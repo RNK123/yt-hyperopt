@@ -840,9 +840,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       return shorts.handlePlayer(input, init, urlStr, baseFetch, thisArg, callArgs);
     }
     if (c0 === 103 && ep === 'get_watch') {
-      return config.warpWatchPrefetch
-        ? handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, callArgs)
-        : callFetch(baseFetch, thisArg, input, init, args);
+      return handleGetWatchFetch(input, init, urlStr, baseFetch, thisArg, callArgs);
     }
     if (c0 === 114 && ep === 'reel/reel_item_watch') {
       return config.warpWatchPrefetch

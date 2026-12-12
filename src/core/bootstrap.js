@@ -249,6 +249,8 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     const idleBoost = createIdleSchedulerBoost(ctx);
     ctx.idleBoost = idleBoost;
     ctx.runWithWatchPageDataUpdate = idleBoost.runWithWatchPageDataUpdate;
+    ctx.runWithWatchUiUpdate = idleBoost.runWithWatchUiUpdate;
+    ctx.isVideoLoading = idleBoost.isVideoLoading;
     idleBoost.wrapYt();
     win.addEventListener?.('script-load-dpj', idleBoost.wrapYt);
     onDomReady(idleBoost.wrapYt);

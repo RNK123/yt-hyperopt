@@ -432,11 +432,11 @@ test('memory-reclaimer yt-navigate-finish does not treat Event object as scanAft
   assert.equal(observedCount, 0);
 });
 
-test('config v12 -> v16 migration restores warpHydrationBoost, enforces zero-prefetch defaults, and strips retired flags', () => {
-  assert.equal(CURRENT_CONFIG_VERSION, 16);
+test('config v12 -> v17 migration restores warpHydrationBoost, keeps confirmed-click launch, disables fake UI, and strips retired flags', () => {
+  assert.equal(CURRENT_CONFIG_VERSION, 17);
   assert.equal(DEFAULT_CONFIG.warpHydrationBoost, true);
-  assert.equal(DEFAULT_CONFIG.warpWatchPrefetch, false);
-  assert.equal(DEFAULT_CONFIG.warpBrowsePrefetch, false);
+  assert.equal(DEFAULT_CONFIG.warpWatchPrefetch, true);
+  assert.equal(DEFAULT_CONFIG.warpBrowsePrefetch, true);
   assert.equal('boostIdleCallbacks' in DEFAULT_CONFIG, false);
   assert.equal('fastFullscreen' in DEFAULT_CONFIG, false);
   const migrated = migrateConfig({
@@ -451,10 +451,10 @@ test('config v12 -> v16 migration restores warpHydrationBoost, enforces zero-pre
     warpCommentsPrefetch: true,
     boostIdleCallbacks: true,
   });
-  assert.equal(migrated.configVersion, 16);
+  assert.equal(migrated.configVersion, 17);
   assert.equal(migrated.warpHydrationBoost, true);
-  assert.equal(migrated.warpWatchPrefetch, false);
-  assert.equal(migrated.warpBrowsePrefetch, false);
+  assert.equal(migrated.warpWatchPrefetch, true);
+  assert.equal(migrated.warpBrowsePrefetch, true);
   assert.equal(migrated.predictiveWatchUi, false);
   assert.equal('fastFullscreen' in migrated, false);
   assert.equal('apiResponseCache' in migrated, false);

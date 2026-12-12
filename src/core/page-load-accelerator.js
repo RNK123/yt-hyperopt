@@ -99,7 +99,18 @@ export function installPageLoadAccelerator(ctx) {
     win.location?.pathname === '/' && (!doc?.readyState || doc.readyState === 'loading');
   const isColdWatchBoot =
     win.location?.pathname === '/watch' && (!doc?.readyState || doc.readyState === 'loading');
-  if (isColdWatchBoot || isColdHomeBoot) {
+  if (isColdWatchBoot) {
+    for (const idx of [0, 3]) {
+      const c = CDN_ORIGINS[idx];
+      attachPreconnect(c.origin, c.anonymous, false, c.key);
+    }
+    runWhenDomReady(ctx, () => {
+      for (const idx of [1, 2]) {
+        const c = CDN_ORIGINS[idx];
+        attachPreconnect(c.origin, c.anonymous, false, c.key);
+      }
+    });
+  } else if (isColdHomeBoot) {
     for (let i = 0; i < 2; i++) {
       const c = CDN_ORIGINS[i];
       attachPreconnect(c.origin, c.anonymous, false, c.key);

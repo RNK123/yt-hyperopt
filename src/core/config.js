@@ -1,5 +1,5 @@
 export const STORAGE_KEY = '__yt_hyperopt_cfg_v1';
-export const CURRENT_CONFIG_VERSION = 16;
+export const CURRENT_CONFIG_VERSION = 17;
 
 export const DEFAULT_CONFIG = Object.freeze({
   configVersion: CURRENT_CONFIG_VERSION,
@@ -28,8 +28,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   cdnPreconnect: true,
   disableRipples: true,
   disableHeavyTransitions: true,
-  warpWatchPrefetch: false,
-  warpBrowsePrefetch: false,
+  warpWatchPrefetch: true,
+  warpBrowsePrefetch: true,
   warpHydrationBoost: true,
   instantWatchPaint: true,
   predictiveWatchUi: false,
@@ -177,8 +177,10 @@ export function migrateConfig(raw) {
   if (ver === 12 && next.warpHydrationBoost === false) {
     next.warpHydrationBoost = true;
   }
-  if (next.warpWatchPrefetch === true) next.warpWatchPrefetch = false;
-  if (next.warpBrowsePrefetch === true) next.warpBrowsePrefetch = false;
+  if (ver === 16) {
+    if (next.warpWatchPrefetch === false) next.warpWatchPrefetch = true;
+    if (next.warpBrowsePrefetch === false) next.warpBrowsePrefetch = true;
+  }
   if (next.predictiveWatchUi === true) next.predictiveWatchUi = false;
   next.configVersion = CURRENT_CONFIG_VERSION;
   return sanitizeConfig(next);

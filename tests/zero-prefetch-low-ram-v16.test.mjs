@@ -24,10 +24,10 @@ function loadPopupToggleKeys() {
   return sandbox.__keys;
 }
 
-test('v16 defaults: zero speculative prefetching, zero UI cheats, and strict low-RAM caps', () => {
-  assert.equal(CURRENT_CONFIG_VERSION, 16);
-  assert.equal(DEFAULT_CONFIG.warpWatchPrefetch, false);
-  assert.equal(DEFAULT_CONFIG.warpBrowsePrefetch, false);
+test('v17 defaults: confirmed-click launch, zero speculative prefetching, zero UI cheats, and strict low-RAM caps', () => {
+  assert.equal(CURRENT_CONFIG_VERSION, 17);
+  assert.equal(DEFAULT_CONFIG.warpWatchPrefetch, true);
+  assert.equal(DEFAULT_CONFIG.warpBrowsePrefetch, true);
   assert.equal(DEFAULT_CONFIG.predictiveWatchUi, false);
   assert.equal(DEFAULT_CONFIG.maxInlinePreviewPlayers, 0);
   assert.equal(DEFAULT_CONFIG.keepPastBufferSeconds, 15);
@@ -39,12 +39,12 @@ test('v16 defaults: zero speculative prefetching, zero UI cheats, and strict low
   assert.equal(DEFAULT_CONFIG.jsHeapResetMB, 850);
   assert.equal(DEFAULT_CONFIG.spaNavResetThreshold, 55);
 
-  // Legacy v15 storage upgrades cleanly to v16 low-RAM zero-prefetch defaults
-  const migrated = migrateConfig({ configVersion: 15, warpWatchPrefetch: true, warpBrowsePrefetch: true, predictiveWatchUi: true });
-  assert.equal(migrated.configVersion, 16);
-  assert.equal(migrated.warpWatchPrefetch, false);
-  assert.equal(migrated.warpBrowsePrefetch, false);
-  assert.equal(migrated.predictiveWatchUi, false);
+  // Legacy v16 storage upgrades confirmed-click flags back to true while keeping predictiveWatchUi=false and low-RAM caps
+  const migratedFromV16 = migrateConfig({ configVersion: 16, warpWatchPrefetch: false, warpBrowsePrefetch: false, predictiveWatchUi: true });
+  assert.equal(migratedFromV16.configVersion, 17);
+  assert.equal(migratedFromV16.warpWatchPrefetch, true);
+  assert.equal(migratedFromV16.warpBrowsePrefetch, true);
+  assert.equal(migratedFromV16.predictiveWatchUi, false);
 
   // Popup exposes 19 genuine feature toggles (4 essential + 15 advanced) without fake predictiveWatchUi
   const popupKeys = loadPopupToggleKeys();
@@ -64,7 +64,7 @@ test('v16 defaults: zero speculative prefetching, zero UI cheats, and strict low
   assert.equal(playerFlags.get('web_prefetch_preload_video'), 'false');
 });
 
-test('v16 runtime: DEFAULT_CONFIG triggers 0 prefetches across hover/focus/touch/click/autoplay, 0 fake DOM overlays, and 0 reel_watch_sequence hijacks', async () => {
+test('v17 runtime: DEFAULT_CONFIG triggers 0 speculative prefetches (hover/focus/touch/autoplay/sequence), 0 fake DOM overlays, and aborts cancelled pointerdown', async () => {
   const winListeners = new Map();
   const docListeners = new Map();
   const netCalls = [];
@@ -77,7 +77,7 @@ test('v16 runtime: DEFAULT_CONFIG triggers 0 prefetches across hover/focus/touch
       data_: {
         EXPERIMENT_FLAGS: { web_streaming_watch: true },
         INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.2026' } },
-        INNERTUBE_API_KEY: 'KEY_V16',
+        INNERTUBE_API_KEY: 'KEY_V17',
         LOGGED_IN: false,
       },
     },
@@ -113,8 +113,8 @@ test('v16 runtime: DEFAULT_CONFIG triggers 0 prefetches across hover/focus/touch
     config: { ...DEFAULT_CONFIG },
     stats: createStats(),
     natives: {
-      fetch: async (url) => {
-        netCalls.push(String(url));
+      fetch: async (url, init) => {
+        netCalls.push({ url: String(url), signal: init?.signal || null });
         return new Response(JSON.stringify({ entries: [{ command: { reelWatchEndpoint: { videoId: 'shortSeq001' } } }] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
@@ -142,22 +142,34 @@ test('v16 runtime: DEFAULT_CONFIG triggers 0 prefetches across hover/focus/touch
     },
   };
 
+  // Speculative gestures (hover, focus, touch, playing, near-end timeupdate) must trigger 0 requests
   for (const fn of docListeners.get('pointerover') || []) fn({ pointerType: 'mouse', target: watchAnchor });
   for (const fn of docListeners.get('pointerover') || []) fn({ pointerType: 'mouse', target: browseAnchor });
   for (const fn of docListeners.get('focusin') || []) fn({ target: watchAnchor });
   for (const fn of docListeners.get('touchstart') || []) fn({ target: watchAnchor });
-  for (const fn of docListeners.get('pointerdown') || []) fn({ button: 0, target: watchAnchor });
-  for (const fn of docListeners.get('pointerdown') || []) fn({ button: 0, target: browseAnchor });
   for (const fn of docListeners.get('playing') || []) fn({ target: { tagName: 'VIDEO', closest: () => null } });
   for (const fn of docListeners.get('timeupdate') || []) {
     fn({ target: { tagName: 'VIDEO', duration: 120, currentTime: 112, paused: false, seeking: false } });
   }
   await new Promise((r) => setTimeout(r, 90));
 
-  assert.equal(netCalls.length, 0, 'DEFAULT_CONFIG must trigger 0 background, hover, focus, touch, click, or near-end prefetches');
+  assert.equal(netCalls.length, 0, 'Speculative hover/focus/touch/playing/near-end must trigger 0 network requests');
   assert.equal(domAttrs.size, 0, 'Must never set fake optimistic UI attributes');
 
+  // Confirmed pointerdown initiates immediate click-launch, and pointercancel aborts it cleanly
+  for (const fn of docListeners.get('pointerdown') || []) fn({ button: 0, target: watchAnchor });
+  assert.equal(netCalls.length, 1, 'Confirmed pointerdown launches target video fetch immediately');
+  assert.equal(
+    netCalls[0].url.includes('/youtubei/v1/get_watch') ||
+      netCalls[0].url.includes('/youtubei/v1/player') ||
+      netCalls[0].url.includes('/youtubei/v1/next'),
+    true
+  );
+  for (const fn of docListeners.get('pointercancel') || []) fn({});
+  assert.equal(netCalls[0].signal?.aborted, true, 'pointercancel must immediately abort unclaimed click-launch fetch');
+
   // Real reel_watch_sequence request returns genuine upstream JSON (never fake "{}") and triggers 0 background sequence prefetches
+  const beforeSeq = netCalls.length;
   win.location.pathname = '/shorts/shortCurr01';
   win.location.href = 'https://www.youtube.com/shorts/shortCurr01';
   const seqRes = await win.fetch('https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence?prettyPrint=false', {
@@ -166,7 +178,7 @@ test('v16 runtime: DEFAULT_CONFIG triggers 0 prefetches across hover/focus/touch
   });
   const seqJson = await seqRes.json();
   assert.equal(seqJson.entries.length, 1, 'reel_watch_sequence must return real sequence entries, never fake "{}"');
-  assert.equal(netCalls.length, 1, 'reel_watch_sequence must not trigger background upcoming Shorts prefetches');
+  assert.equal(netCalls.length, beforeSeq + 1, 'reel_watch_sequence must not trigger background upcoming Shorts prefetches');
 });
 
 test('v16 memory-reclaimer: caps ResourceTiming buffer at 40, stops inline preview video, and releases hydrated ytInitialData after load', () => {

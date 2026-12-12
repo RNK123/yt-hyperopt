@@ -5,14 +5,14 @@ const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
 
 /* @ytho-strip-start */
 const FALLBACK_DEFAULT_CONFIG = Object.freeze({
-  configVersion: 16, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
+  configVersion: 17, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
   timerScheduler: true, backgroundIntervalFloorMs: 1000, resizeLoopGuard: true,
   cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 600,
   pruneLiveChat: true, maxLiveChatMessages: 80, silenceTelemetry: true, smartSpaHeapReset: true,
   spaNavResetThreshold: 55, domNodeResetThreshold: 38000, trimMediaBuffer: true, keepPastBufferSeconds: 15,
   codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,
   disableRipples: true, disableHeavyTransitions: true,
-  warpWatchPrefetch: false, warpBrowsePrefetch: false, warpHydrationBoost: true,
+  warpWatchPrefetch: true, warpBrowsePrefetch: true, warpHydrationBoost: true,
   instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 10,
   proactiveAdShield: true, sponsorBlock: true,
   sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
@@ -54,8 +54,8 @@ const ADVANCED_GROUPS = [
   ['speed', 'Vitesse & Navigation', true, [
     ['instantWatchPaint', 'Rendu immédiat de la page', 'Affiche les pages sans animations ni délais superflus'],
     ['trimWatchPayload', 'Allègement des réponses JSON', 'Élimine les blocs publicitaires et données inutiles'],
-    ['warpWatchPrefetch', 'Amorçage vidéo au clic (optionnel)', 'Lance la requête vidéo dès le clic confirmé uniquement'],
-    ['warpBrowsePrefetch', 'Amorçage pages au clic (optionnel)', 'Lance la requête de page dès le clic confirmé uniquement'],
+    ['warpWatchPrefetch', 'Amorçage vidéo au clic', 'Lance la vidéo dès le clic confirmé (zéro préchargement au survol)'],
+    ['warpBrowsePrefetch', 'Amorçage pages au clic', 'Lance la page ou recherche dès le clic confirmé (zéro survol)'],
   ]],
   ['ui', 'Interface & Effets', false, [
     ['disableAmbientMode', 'Couper le mode Ambiant', 'Supprime le halo lumineux autour du lecteur'],

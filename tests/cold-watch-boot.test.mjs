@@ -44,7 +44,7 @@ test('flags: does not force watch scheduler/UI deferral off, keeps player module
   assert.equal(playerMap.get('html5_defer_modules_on_ads_only'), 'false');
 });
 
-test('page-load-accelerator: cold /watch preconnects i.ytimg.com + fonts.gstatic.com at document_start and defers rest to DCL', () => {
+test('page-load-accelerator: cold /watch preconnects i.ytimg.com + www.gstatic.com at document_start and defers fonts/avatars to DCL', () => {
   const links = [];
   const docListeners = new Map();
   const doc = {
@@ -73,19 +73,19 @@ test('page-load-accelerator: cold /watch preconnects i.ytimg.com + fonts.gstatic
   installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
 
   const preconnectLinksBefore = links.filter((l) => l.rel === 'preconnect');
-  assert.deepEqual(preconnectLinksBefore.map((l) => l.href), ['https://i.ytimg.com', 'https://fonts.gstatic.com']);
-  assert.equal(preconnectLinksBefore[1].crossOrigin, 'anonymous');
+  assert.deepEqual(preconnectLinksBefore.map((l) => l.href), ['https://i.ytimg.com', 'https://www.gstatic.com']);
 
   doc.readyState = 'interactive';
   for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
 
-  const preconnectsAfter = links.filter((l) => l.rel === 'preconnect').map((l) => l.href);
-  assert.deepEqual(preconnectsAfter, [
+  const preconnectLinksAfter = links.filter((l) => l.rel === 'preconnect');
+  assert.deepEqual(preconnectLinksAfter.map((l) => l.href), [
     'https://i.ytimg.com',
+    'https://www.gstatic.com',
     'https://fonts.gstatic.com',
     'https://yt3.ggpht.com',
-    'https://www.gstatic.com',
   ]);
+  assert.equal(preconnectLinksAfter[2].crossOrigin, 'anonymous');
 });
 
 test('page-load-accelerator: both cold and SPA /watch skip speculative sidebar/avatar image preloads', () => {
