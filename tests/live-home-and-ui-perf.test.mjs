@@ -94,7 +94,7 @@ function createBaseEnv({
     removeEventListener: (t, fn) => winListeners.get(t)?.delete(fn),
   };
 
-  const config = { ...DEFAULT_CONFIG };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true };
   const stats = createStats();
   const ctx = {
     win,
@@ -432,22 +432,30 @@ test('memory-reclaimer yt-navigate-finish does not treat Event object as scanAft
   assert.equal(observedCount, 0);
 });
 
-test('config v12 -> v15 migration restores warpHydrationBoost and strips retired flags including fastFullscreen', () => {
-  assert.equal(CURRENT_CONFIG_VERSION, 15);
+test('config v12 -> v16 migration restores warpHydrationBoost, enforces zero-prefetch defaults, and strips retired flags', () => {
+  assert.equal(CURRENT_CONFIG_VERSION, 16);
   assert.equal(DEFAULT_CONFIG.warpHydrationBoost, true);
+  assert.equal(DEFAULT_CONFIG.warpWatchPrefetch, false);
+  assert.equal(DEFAULT_CONFIG.warpBrowsePrefetch, false);
   assert.equal('boostIdleCallbacks' in DEFAULT_CONFIG, false);
   assert.equal('fastFullscreen' in DEFAULT_CONFIG, false);
   const migrated = migrateConfig({
     configVersion: 12,
     warpHydrationBoost: false,
+    warpWatchPrefetch: true,
+    warpBrowsePrefetch: true,
+    predictiveWatchUi: true,
     fastFullscreen: true,
     apiResponseCache: true,
     fastPointerNavigation: true,
     warpCommentsPrefetch: true,
     boostIdleCallbacks: true,
   });
-  assert.equal(migrated.configVersion, 15);
+  assert.equal(migrated.configVersion, 16);
   assert.equal(migrated.warpHydrationBoost, true);
+  assert.equal(migrated.warpWatchPrefetch, false);
+  assert.equal(migrated.warpBrowsePrefetch, false);
+  assert.equal(migrated.predictiveWatchUi, false);
   assert.equal('fastFullscreen' in migrated, false);
   assert.equal('apiResponseCache' in migrated, false);
   assert.equal('fastPointerNavigation' in migrated, false);
@@ -866,13 +874,9 @@ test('preloadSpaThumbs preloads top 4 Subscriptions List/Grid thumbnails and cle
   };
 
   const count = acc.preloadSpaThumbs(subsListData);
-  assert.equal(count, 4);
+  assert.equal(count, 0);
   const preloads = headChildren.filter((el) => el.rel === 'preload' && el.as === 'image');
-  assert.equal(preloads.length, 4);
-  assert.ok(preloads.every((el) => el.fetchPriority === 'high' && el.href.includes('hq720.jpg')));
-
-  for (const fn of winListeners.get('yt-navigate-start') || []) fn();
-  assert.equal(headChildren.filter((el) => el.rel === 'preload').length, 0, 'SPA preload links must be removed on yt-navigate-start');
+  assert.equal(preloads.length, 0, 'SPA navigation must not inject speculative <link rel="preload" as="image"> floods');
 });
 
 test('extractBrowseTargetFromAnchor extracts /@handle channel browseId from ytd-channel-name runs and __data guide host', () => {

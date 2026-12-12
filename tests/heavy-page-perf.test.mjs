@@ -144,7 +144,7 @@ test('history-cache tap trims live SPA browse JSON once and serves trimmed respo
   assert.equal(outJson.responseContext.serviceTrackingParams, undefined);
   assert.equal(outJson.contents.sectionListRenderer.contents.length, 1);
   assert.ok(stats.payloadItemsTrimmed >= 2);
-  assert.ok(rt.hiC.has('browse:FEwhat_to_watch::anon'));
+  assert.equal(rt.hiC.size, 0, 'history-cache must trim feed payload in place without retaining multi-MB hiC buffers');
 });
 
 test('telemetry-silencer covers log_interaction (json200) and pagead conversion endpoints (empty204)', () => {
@@ -313,9 +313,9 @@ test('media-optimizer trims paused background-tab MSE buffers on visibilitychang
   msInstance.addSourceBuffer('video/mp4');
   doc.hidden = true;
   for (const fn of visListeners) fn();
-  assert.equal(removedRange, null, 'Hidden tab trim must be debounced by 20s');
+  assert.equal(removedRange, null, 'Hidden tab trim must be debounced by 10s');
   assert.equal(scheduledTimers.length, 1);
-  assert.equal(scheduledTimers[0].ms, 20000);
+  assert.equal(scheduledTimers[0].ms, 10000);
   scheduledTimers[0].fn();
   assert.deepEqual(removedRange, [0, 60]);
   assert.equal(stats.mseTrimsPerformed, 1);
@@ -555,11 +555,11 @@ test('real-perf: memory-reclaimer prunes hidden ytd-watch-flexy comments and sid
   });
 
   reclaimer.purgeNow();
-  assert.equal(commentNodes.filter((n) => !n.removed).length, 6, 'Top 6 hidden comments preserved');
-  assert.equal(commentNodes.filter((n) => n.removed).length, 24, '24 excess hidden comments pruned');
+  assert.equal(commentNodes.filter((n) => !n.removed).length, 2, 'Top 2 hidden comments preserved');
+  assert.equal(commentNodes.filter((n) => n.removed).length, 28, '28 excess hidden comments pruned');
   assert.equal(contNode.removed, false, 'Comments continuation renderer preserved');
-  assert.equal(sidebarNodes.filter((n) => !n.removed).length, 6, 'Top 6 hidden sidebar items preserved');
-  assert.equal(sidebarNodes.filter((n) => n.removed).length, 18, '18 excess hidden sidebar items pruned');
+  assert.equal(sidebarNodes.filter((n) => !n.removed).length, 2, 'Top 2 hidden sidebar items preserved');
+  assert.equal(sidebarNodes.filter((n) => n.removed).length, 22, '22 excess hidden sidebar items pruned');
   assert.equal(sidebarCont.removed, false, 'Sidebar continuation renderer preserved');
 });
 

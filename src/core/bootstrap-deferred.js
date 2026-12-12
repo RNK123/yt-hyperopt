@@ -120,14 +120,6 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       if (earlyHints) {
         if (earlyHints.xhrHeaders) watchTurboHandle.captureHeaders?.(earlyHints.xhrHeaders);
         if (earlyHints.poToken) watchTurboHandle.capturePoToken?.(earlyHints.poToken);
-        if (earlyHints.commentsHint) {
-          // Never fire /next synchronously at document_idle; gate on load + flexy visible + idle
-          if (isFn(pageLoad?.deferWatchCommentsHint)) {
-            pageLoad.deferWatchCommentsHint(earlyHints.commentsHint);
-          } else {
-            scheduleAfterDomIdle(() => watchTurboHandle?.prefetchWatchComments?.(earlyHints.commentsHint), 2500);
-          }
-        }
         if (earlyHints.watchTargetHint) {
           ensureSponsorBlock().prefetchForVideo(earlyHints.watchTargetHint);
         }

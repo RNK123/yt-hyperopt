@@ -35,7 +35,7 @@ function makeSplitEnv(nfImpl) {
   const ctx = {
     win,
     doc: { hidden: false },
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: { setTimeout, clearTimeout },
     hasJsonParseHook: true,
@@ -297,7 +297,7 @@ test('P2-4: shorts-turbo stores raw Uint8Array bytes via arrayBuffer(), rejects 
   const ctx = {
     win,
     doc: { hidden: false },
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: { setTimeout, clearTimeout },
     onPreconnectOrigin: (o) => preconnects.push(o),
@@ -387,7 +387,7 @@ test('P2-4: shorts-turbo stores raw Uint8Array bytes via arrayBuffer(), rejects 
   assert.equal(rt.shPC.has('shortBad0003'), false, 'Missing streamingData must not be cached in shPC');
 });
 
-test('P2-5: history-cache skips live clone teeing when hidden, video loading, or fresh (<15s), but records on isHomeSelfRefresh and serves popstate', async () => {
+test('P2-5: history-cache never calls Response.clone() or retains hiC buffers, and popstate/refresh fetch fresh from network', async () => {
   let videoLoading = false;
   const doc = { hidden: false };
   const win = {
@@ -426,6 +426,7 @@ test('P2-5: history-cache skips live clone teeing when hidden, video loading, or
       status: 200,
       statusText: 'OK',
       headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+      json: async () => payload,
       clone() {
         cloned += 1;
         return { arrayBuffer: async () => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) };
@@ -435,33 +436,19 @@ test('P2-5: history-cache skips live clone teeing when hidden, video loading, or
     return res;
   };
 
-  // 1. doc.hidden === true -> skip clone
-  doc.hidden = true;
-  const rHidden = makeTrackedRes({ page: 'hidden' });
-  hist.tap(rHidden, 'browse:FEsubscriptions::u0');
-  assert.equal(rHidden.getClonedCount(), 0);
+  for (const state of ['hidden', 'loading', 'visible']) {
+    doc.hidden = state === 'hidden';
+    videoLoading = state === 'loading';
+    const r = makeTrackedRes({ page: state });
+    const out = hist.tap(r, 'browse:FEsubscriptions::u0');
+    assert.equal(out, r);
+    assert.equal(r.getClonedCount(), 0);
+  }
   doc.hidden = false;
-
-  // 2. rt.isVideoLoading() === true -> skip clone
-  videoLoading = true;
-  const rLoading = makeTrackedRes({ page: 'loading' });
-  hist.tap(rLoading, 'browse:FEsubscriptions::u0');
-  assert.equal(rLoading.getClonedCount(), 0);
   videoLoading = false;
+  assert.equal(rt.hiC.size, 0);
+  assert.equal(hist.lookup('browse:FEsubscriptions::u0'), null);
 
-  // 3. Normal tap records entry into hiC
-  const rFirst = makeTrackedRes({ page: 'first' });
-  hist.tap(rFirst, 'browse:FEsubscriptions::u0');
-  assert.equal(rFirst.getClonedCount(), 1);
-  await new Promise((r) => setTimeout(r, 10));
-  assert.ok(rt.hiC.has('browse:FEsubscriptions::u0'));
-
-  // 4. Second tap within 15s skips redundant clone teeing
-  const rFreshDup = makeTrackedRes({ page: 'dup' });
-  hist.tap(rFreshDup, 'browse:FEsubscriptions::u0');
-  assert.equal(rFreshDup.getClonedCount(), 0);
-
-  // 5. popstate hits hiC with 0 network calls
   rt.popUntil = Date.now() + 5000;
   let netCalls = 0;
   const baseFetch = async () => {
@@ -476,30 +463,8 @@ test('P2-5: history-cache skips live clone teeing when hidden, video loading, or
     win,
     ['/youtubei/v1/browse', {}]
   );
-  assert.equal(netCalls, 0);
-  assert.deepEqual(await popRes.json(), { page: 'first' });
-
-  // 6. isHomeSelfRefresh invalidates old hiC entry so refreshed Home feed IS recorded
-  rt.popUntil = 0;
-  win.location.pathname = '/';
-  const rHomeOld = makeTrackedRes({ home: 'v1' });
-  hist.tap(rHomeOld, 'browse:FEwhat_to_watch::u0');
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(rHomeOld.getClonedCount(), 1);
-
-  const rHomeNew = makeTrackedRes({ home: 'v2' });
-  await handlers.handleBrowse(
-    '/youtubei/v1/browse',
-    { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) },
-    '/youtubei/v1/browse',
-    async () => rHomeNew,
-    win,
-    ['/youtubei/v1/browse', {}]
-  );
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(rHomeNew.getClonedCount(), 1, 'isHomeSelfRefresh must invalidate old hiC and record refreshed Home');
-  const lookup = hist.lookup('browse:FEwhat_to_watch::u0');
-  assert.deepEqual(await lookup.response.json(), { home: 'v2' });
+  assert.equal(netCalls, 1);
+  assert.deepEqual(await popRes.json(), { page: 'net' });
 });
 
 test('P2-6: bootstrap defers memory-reclaimer (always) and media-optimizer (on non-media routes), and interactions defers secondary listeners while readyState is loading', () => {
@@ -613,13 +578,14 @@ test('P2-6: bootstrap defers memory-reclaimer (always) and media-optimizer (on n
   );
 
   assert.ok((docListeners.get('pointerdown') || []).length >= 1, 'pointerdown must be attached immediately');
-  assert.equal((docListeners.get('focusin') || []).length, 0, 'focusin must be deferred while loading');
+  assert.equal((docListeners.get('focusin') || []).length, 0, 'focusin speculative listener is never attached');
   assert.equal((docListeners.get('submit') || []).length, 0, 'submit must be deferred while loading');
-  assert.equal((docListeners.get('touchstart') || []).length, 0, 'touchstart must be deferred while loading');
+  assert.equal((docListeners.get('touchstart') || []).length, 0, 'touchstart speculative listener is never attached');
 
-  // Flush onDomReady -> secondary listeners attach
+  // Flush onDomReady -> confirmed secondary listeners (submit, keydown) attach without focusin/touchstart
   for (const fn of readyCbs) fn();
-  assert.ok((docListeners.get('focusin') || []).length >= 1, 'focusin attaches on DOMContentLoaded');
+  assert.equal((docListeners.get('focusin') || []).length, 0, 'focusin remains detached');
   assert.ok((docListeners.get('submit') || []).length >= 1, 'submit attaches on DOMContentLoaded');
-  assert.ok((docListeners.get('touchstart') || []).length >= 1, 'touchstart attaches on DOMContentLoaded');
+  assert.ok((docListeners.get('keydown') || []).length >= 1, 'keydown attaches on DOMContentLoaded');
+  assert.equal((docListeners.get('touchstart') || []).length, 0, 'touchstart remains detached');
 });

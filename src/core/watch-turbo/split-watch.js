@@ -36,9 +36,7 @@ function isFirefoxEnv(win) {
 }
 
 export function canUseSplitWatch(win, rt) {
-  if (!rt) return false;
-  const RS = win?.ReadableStream || globalThis.ReadableStream;
-  if (typeof RS !== 'function' || !isFn(win?.Response)) return false;
+  if (!rt || !isFn(win?.ReadableStream) || !isFn(win?.Response)) return false;
   return Boolean(rt.enc?.());
 }
 

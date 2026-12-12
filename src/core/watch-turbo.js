@@ -1,5 +1,4 @@
-import { clearTimer, extractCurrentVideoId, getRequestUrl, getYtcfgValue, isFn, isObj, isStr, onSharedEvent, runWhenDomReady, scheduleIdle } from './dom-helpers.js';
-import { extractCommentsTokenFromWatchNext } from './payload-trimmer.js';
+import { extractCurrentVideoId, getRequestUrl, getYtcfgValue, isFn, isObj, isStr, onSharedEvent, runWhenDomReady, scheduleIdle } from './dom-helpers.js';
 import {
   LOCAL_ONLY_BROWSE_IDS,
   getBrowseCacheKey,
@@ -27,7 +26,6 @@ import { createWatchTurboPrefetcher } from './watch-turbo/prefetch.js';
 import { createShortsTurbo } from './watch-turbo/shorts-turbo.js';
 import { createPredictiveNextPrefetcher } from './watch-turbo/predictive-next.js';
 import { createPredictiveBrowsePrefetcher } from './watch-turbo/predictive-browse.js';
-import { createOptimisticWatchUi } from './watch-turbo/optimistic-ui.js';
 import { createWatchTurboFetchHandlers } from './watch-turbo/fetch-handlers.js';
 import { attachAutoplayPrefetch, attachWatchTurboInteractions } from './watch-turbo/interactions.js';
 
@@ -66,7 +64,6 @@ export function installWatchTurbo(ctx) {
   let shorts = null;
   let predNext = null;
   let predBrowse = null;
-  let optUi = null;
   let poTokenProbeMisses = 0;
 
   const auth = createWatchTurboAuthContext(ctx, () => {
@@ -378,14 +375,11 @@ export function installWatchTurbo(ctx) {
 
   function clearWatchCaches() {
     rt.wGen += 1;
-    pendingCommentsToken = null;
-    commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
     cancelUnclaimedGetWatchStreams();
     shorts?.abortInFlight?.();
     for (let i = 0; i < wt2WatchClearMaps.length; i++) releaseAndClearMap(wt2WatchClearMaps[i]);
     shorts?.resetSequence?.();
     predNext?.clearAll?.();
-    optUi?.clear?.();
   }
 
   function clearBrowseCaches() {
@@ -453,72 +447,13 @@ export function installWatchTurbo(ctx) {
   const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
   predNext = createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf);
   predBrowse = createPredictiveBrowsePrefetcher(ctx, rt, pf);
-  optUi = createOptimisticWatchUi(ctx);
-  if ((win.location?.pathname || '') === '/') {
-    runWhenDomReady(ctx, () => {
-      scheduleIdle(natives, () => predBrowse.snapshotInitialHome(), 1200, 0, win);
-    });
-  }
   rt.hasSpecNext = predNext.hasSpecNext;
   rt.claimSpecNext = predNext.claimSpecNext;
-  let optPointerActivatedAt = 0;
-  rt.onPredictivePointerDown = (anchor, target) => {
+  rt.onPredictivePointerDown = (_anchor, target) => {
     predNext.onPointerDown(target);
     predBrowse.onPointerDown(null);
-    optUi.captureFromCard(anchor, target);
-    if (target?.videoId && wtIsWatchOrLivePath(win)) {
-      if (optUi.activate(target.videoId, { failsafeMs: 600 })) {
-        optPointerActivatedAt = Date.now();
-      }
-    }
   };
-  if (doc && isFn(doc.addEventListener)) {
-    onSharedEvent(doc, 'pointercancel', () => {
-      if (!rt.navPending && optUi.isActive()) optUi.clear();
-    }, { passive: true, capture: true });
-  }
-  let pendingCommentsToken = null;
-  let pendingCommentsGen = 0;
-  let commentsDeferTimer = null;
-  let watchVideoPlayedForNav = false;
-
-  function flushPendingWatchComments() {
-    const tok = pendingCommentsToken;
-    const gen = pendingCommentsGen;
-    pendingCommentsToken = null;
-    if (!tok || gen !== rt.wGen) return false;
-    return pf.comments(tok);
-  }
-
-  function scheduleDeferredWatchComments() {
-    if (!pendingCommentsToken || pendingCommentsGen !== rt.wGen) return;
-    if (!config.enabled || !config.warpWatchPrefetch || rt.navPending || !watchVideoPlayedForNav) return;
-    if (!wtIsWatchOrLivePath(win) || doc?.hidden === true) return;
-    commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
-    const gen = rt.wGen;
-    const sched = natives?.setTimeout || setTimeout;
-    commentsDeferTimer = sched(() => {
-      commentsDeferTimer = null;
-      if (rt.wGen !== gen || rt.navPending || !pendingCommentsToken || doc?.hidden === true) return;
-      scheduleIdle(
-        natives,
-        () => {
-          if (rt.wGen !== gen || rt.navPending || !pendingCommentsToken || doc?.hidden === true) return;
-          flushPendingWatchComments();
-        },
-        1500,
-        0,
-        win
-      );
-    }, 1500);
-  }
-
   rt.onPredictiveVideoPlaying = () => {
-    if (watchVideoPlayedForNav) return;
-    if (!doc?.hidden && win.navigator?.connection?.saveData !== true) {
-      watchVideoPlayedForNav = true;
-    }
-    scheduleDeferredWatchComments();
     predNext.onVideoPlaying();
     predBrowse.onVideoPlaying();
   };
@@ -529,13 +464,7 @@ export function installWatchTurbo(ctx) {
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     const destUrl = ev?.detail?.url || '';
     const navUrl = typeof destUrl === 'string' ? destUrl : '';
-    if ((win.location?.pathname || '') === '/' && navUrl && navUrl !== '/') {
-      predBrowse.snapshotInitialHome();
-    }
     autoplay.reset();
-    pendingCommentsToken = null;
-    commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
-    watchVideoPlayedForNav = false;
     commentsCache.clear();
     commentsInFlight.clear();
     rt.lastNavStartAt = Date.now();
@@ -581,17 +510,10 @@ export function installWatchTurbo(ctx) {
         abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
       }
       predNext.onNavStart(rt.navW?.target || null);
-      const destWatchVid = rt.navW?.target?.videoId || extractNavVideoId(navUrl);
-      if (destWatchVid) {
-        optUi.activate(destWatchVid, { fromNavStart: true });
-      } else if (!(optUi.isActive() && Date.now() - optPointerActivatedAt < 500)) {
-        optUi.clear();
-      }
       hist.invFeed();
     } else {
       abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
       predNext.onNavStart(null);
-      optUi.clear();
       if (isShortsDest && rt.navS?.videoId) shorts.markId(rt.navS.videoId);
     }
     predBrowse.onNavStart(rt.navB?.key || null);
@@ -605,14 +527,7 @@ export function installWatchTurbo(ctx) {
     boost.wrapYt();
   }, { passive: true });
 
-  function prefetchWatchComments(wnData) {
-    if (!config.enabled || !config.warpWatchPrefetch || !isObj(wnData)) return false;
-    if (scannerApi.isLcFor()) return false;
-    const tok = extractCommentsTokenFromWatchNext(wnData);
-    if (!tok) return false;
-    pendingCommentsToken = tok;
-    pendingCommentsGen = rt.wGen;
-    scheduleDeferredWatchComments();
+  function prefetchWatchComments() {
     return false;
   }
 
@@ -622,47 +537,33 @@ export function installWatchTurbo(ctx) {
     const isWatchPage = curPath === '/watch' || (isStr(pd?.url) && pd.url.includes('/watch'));
     if (!isWatchPage) return;
     boost.boost(2500);
-    if (isObj(pd?.response)) {
-      prefetchWatchComments(pd.response);
-    }
   }, { passive: true });
 
   onSharedEvent(win, 'yt-page-data-updated', () => {
-    optUi.onNavReady();
     predNext.onPageDataUpdated();
     predBrowse.onPageDataUpdated();
   }, { passive: true });
 
   onSharedEvent(win, 'yt-navigate-finish', () => {
-    optUi.onNavReady();
     rt.navPending = false;
     rt.pendNav = null;
     rt.navW = null;
     rt.navB = null;
     rt.navS = null;
-    if (auth.isLoggedIn() && (!auth.captured.hasAuth || auth.getAuthAgeMs() > 180_000)) {
-      auth.refreshSapisidAuth({ force: true });
+    if (config.warpWatchPrefetch || config.warpBrowsePrefetch) {
+      if (auth.isLoggedIn() && (!auth.captured.hasAuth || auth.getAuthAgeMs() > 180_000)) {
+        auth.refreshSapisidAuth({ force: true });
+      }
     }
     abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
     if (wtIsWatchOrLivePath(win)) {
       boost.boost(2500);
       hist.invFeed();
-      if (!watchVideoPlayedForNav) {
-        const v = doc?.querySelector?.('#movie_player video');
-        if (v && v.readyState >= 2) {
-          rt.onPredictiveVideoPlaying();
-        }
-      }
-      scheduleDeferredWatchComments();
     } else if ((win.location?.pathname || '').startsWith('/shorts/')) {
       boost.boost(2500);
       const curShortVid = getCachedCurrentVideoId();
       if (curShortVid) shorts.markId(curShortVid);
       shorts.onShortsNavFinish(curShortVid);
-      const activeShortVideo = doc?.querySelector?.('#shorts-player video');
-      if (activeShortVideo && activeShortVideo.readyState >= 2 && !activeShortVideo.paused) {
-        rt.onShortsPlaying?.();
-      }
     }
     pruneExpiredCaches(false);
     boost.wrapYt();
@@ -695,44 +596,41 @@ export function installWatchTurbo(ctx) {
     };
   }
 
-  // 5. Confirmed-intent navigation listeners (pointerdown, touchstart, focusin, Enter, submit, seek/fullscreen)
+  // 5. Confirmed-intent navigation listeners (pointerdown, click, Enter, submit, seek/fullscreen)
   attachWatchTurboInteractions(ctx, rt, pf, boost);
-  if (wtIsWatchOrLivePath(win)) {
-    let coldAuthWarmed = false;
-    const warmColdAuth = () => {
-      if (coldAuthWarmed) return;
-      coldAuthWarmed = true;
-      auth.refreshSapisidAuth();
-    };
-    const scheduleColdAuthIdle = () => {
-      if (coldAuthWarmed) return;
-      scheduleIdle(natives, warmColdAuth, 2000, 0, win);
-    };
-    if (!doc || !doc.readyState || doc.readyState === 'complete' || !isFn(win.addEventListener)) {
-      scheduleColdAuthIdle();
+  if (config.warpWatchPrefetch || config.warpBrowsePrefetch) {
+    if (wtIsWatchOrLivePath(win)) {
+      let coldAuthWarmed = false;
+      const warmColdAuth = () => {
+        if (coldAuthWarmed) return;
+        coldAuthWarmed = true;
+        auth.refreshSapisidAuth();
+      };
+      const scheduleColdAuthIdle = () => {
+        if (coldAuthWarmed) return;
+        scheduleIdle(natives, warmColdAuth, 2000, 0, win);
+      };
+      if (!doc || !doc.readyState || doc.readyState === 'complete' || !isFn(win.addEventListener)) {
+        scheduleColdAuthIdle();
+      } else {
+        win.addEventListener('load', scheduleColdAuthIdle, { once: true, passive: true });
+      }
     } else {
-      win.addEventListener('load', scheduleColdAuthIdle, { once: true, passive: true });
+      runWhenDomReady(ctx, () => auth.refreshSapisidAuth());
     }
-  } else {
-    runWhenDomReady(ctx, () => auth.refreshSapisidAuth());
   }
 
   function updateConfig() {
     if (!config.enabled || !config.warpWatchPrefetch) clearWatchCaches();
-    if (!config.enabled || !config.predictiveWatchUi) {
-      predNext?.clearAll?.();
-      optUi?.clear?.();
-    }
-    if (!config.enabled || !config.warpBrowsePrefetch || !config.predictiveWatchUi) {
-      predBrowse?.clearAll?.();
-    }
     if (!config.enabled || !config.warpBrowsePrefetch) clearBrowseCaches();
+    if (config.enabled && (config.warpWatchPrefetch || config.warpBrowsePrefetch) && auth.isLoggedIn() && !auth.captured.hasAuth) {
+      auth.refreshSapisidAuth();
+    }
   }
 
   let hiddenPurgeTimer = null;
   onSharedEvent(doc, 'visibilitychange', () => {
     if (doc.hidden) {
-      commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
       cancelUnclaimedGetWatchStreams();
       predBrowse?.onHidden?.();
       pruneExpiredCaches(false);
@@ -740,11 +638,14 @@ export function installWatchTurbo(ctx) {
         hiddenPurgeTimer = natives.setTimeout(() => {
           hiddenPurgeTimer = null;
           if (doc.hidden) pruneExpiredCaches(true);
-        }, 6_000);
+        }, 4_000);
       }
     } else {
-      hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer);
-      if (config.enabled && auth.isAuthStale()) {
+      if (hiddenPurgeTimer !== null && isFn(natives.clearTimeout)) {
+        natives.clearTimeout(hiddenPurgeTimer);
+        hiddenPurgeTimer = null;
+      }
+      if (config.enabled && (config.warpWatchPrefetch || config.warpBrowsePrefetch) && auth.isAuthStale()) {
         auth.refreshSapisidAuth({ force: true });
       }
     }

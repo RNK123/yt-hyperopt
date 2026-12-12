@@ -91,7 +91,7 @@ function makeHarness({ streaming, config = {}, onPreconnectOrigin = null }) {
   const ctx = {
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, ...config },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true, ...config },
     stats,
     natives,
     onWatchTargetHint: (vid) => hints.push(vid),
@@ -116,23 +116,18 @@ test('watch-turbo (streaming /get_watch mode) prefetches /get_watch on hover, se
   });
   const callsAfterAuth = h.networkCalls.length;
 
-  // Hover >= 65ms: prefetches /get_watch (NOT /next), no SponsorBlock hint
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorFor('hoverVid') } });
-  await wait(120);
+  // Confirmed pointerdown: prefetches /get_watch (NOT /next), streaming stays ON, no speculative SponsorBlock hint
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchorFor('hoverVid') } });
+  await wait(40);
   assert.equal(h.networkCalls.length, callsAfterAuth + 1);
   assert.ok(h.networkCalls[callsAfterAuth].url.includes('/youtubei/v1/get_watch'));
   assert.equal(h.stats.watchNextPrefetched, 0);
-  assert.equal(h.hints.length, 0);
-
-  // Click: streaming stays ON, SponsorBlock hinted once
-  h.docListeners.get('pointerdown')({ target: { closest: () => anchorFor('hoverVid') } });
-  await wait(20);
   assert.equal(h.expFlags.web_streaming_watch, true);
-  assert.deepEqual(h.hints, ['hoverVid']);
+  assert.deepEqual(h.hints, []);
 
-  // Right-click / modifier clicks do not hint
+  // Right-click / modifier clicks do not prefetch or hint
   h.docListeners.get('pointerdown')({ button: 2, target: { closest: () => anchorFor('other') } });
-  assert.deepEqual(h.hints, ['hoverVid']);
+  assert.equal(h.networkCalls.length, callsAfterAuth + 1);
 
   // /get_watch miss passes straight through synchronously (same Promise object as baseFetch result)
   h.winListeners.get('yt-navigate-start')({
@@ -166,8 +161,8 @@ test('watch-turbo (legacy /next mode) prefetches on touchstart, serves 0ms cache
     body: '{}',
   });
 
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorFor('nextVid') } });
-  await wait(120);
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchorFor('nextVid') } });
+  await wait(40);
   assert.equal(h.stats.watchNextPrefetched, 1);
 
   const beforeCalls = h.networkCalls.length;
@@ -259,8 +254,8 @@ test('watch-turbo v9 /get_watch 0ms cache hit on opaque body + googlevideo preco
   await h.win.fetch('/youtubei/v1/browse', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
   const callsAfterAuth = h.networkCalls.length;
 
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorFor('gwVid01') } });
-  await wait(120);
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchorFor('gwVid01') } });
+  await wait(40);
   assert.equal(h.networkCalls.length, callsAfterAuth + 1);
   assert.equal(h.stats.getWatchPrefetched, 1);
 
@@ -299,8 +294,8 @@ test('watch-turbo v9 /browse prefetch, 0ms hit, and continuation bypass', async 
   const callsAfterAuth = h.networkCalls.length;
 
   const subsAnchor = { href: 'https://www.youtube.com/feed/subscriptions', target: '', hasAttribute: () => false };
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => subsAnchor } });
-  await wait(120);
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => subsAnchor } });
+  await wait(40);
   assert.equal(h.stats.browsePrefetched, 1);
   assert.equal(h.networkCalls.length, callsAfterAuth + 1);
 
@@ -332,9 +327,10 @@ test('watch-turbo handles gzipped Request bodies for /get_watch and /browse when
   const h = makeHarness({ streaming: true });
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
 
-  // Hover to warm /get_watch cache, without setting activeNavWatch via pointerdown
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorFor('gzipVid01') } });
-  await wait(120);
+  // Click to warm /get_watch cache, then clear activeNav via pointercancel to test gzipped Request fallback
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchorFor('gzipVid01') } });
+  await wait(40);
+  h.docListeners.get('pointercancel')?.({});
   assert.equal(h.stats.getWatchPrefetched, 1);
 
   const gzBody = gzipSync(Buffer.from(JSON.stringify({ playerRequest: { videoId: 'gzipVid01' } })));
@@ -362,8 +358,8 @@ test('watch-turbo prefetches /shorts/<id> via reel_item_watch, serves 0ms hit, a
   const callsAfterAuth = h.networkCalls.length;
 
   const shortsAnchor = { href: 'https://www.youtube.com/shorts/shortVid123', target: '', hasAttribute: () => false };
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => shortsAnchor } });
-  await wait(120);
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => shortsAnchor } });
+  await wait(40);
   assert.equal(h.stats.getWatchPrefetched, 1);
   assert.equal(h.networkCalls.length, callsAfterAuth + 2);
   assert.ok(h.networkCalls[callsAfterAuth].url.includes('/youtubei/v1/reel/reel_item_watch'));
@@ -406,8 +402,8 @@ test('watch-turbo forwards captionParams in prefetchGetWatch from yt-player-capt
   };
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
 
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorFor('capVid01') } });
-  await wait(120);
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchorFor('capVid01') } });
+  await wait(40);
 
   const gwCall = h.networkCalls.find((c) => c.url.includes('/youtubei/v1/get_watch'));
   assert.ok(gwCall);
@@ -448,14 +444,14 @@ test('watch-turbo /get_watch in-flight claim after headers returns unconsumed Re
   const handle = installWatchTurbo({
     win: h.win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
   });
 
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorFor('raceVid01') } });
-  await wait(80);
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchorFor('raceVid01') } });
+  await wait(30);
   assert.equal(gwCalls, 1);
 
   // Claim while headers already arrived and arrayBuffer() is still pending
@@ -500,11 +496,11 @@ test('watch-turbo prefetchShorts sends auth/content-type headers, respects warpW
 
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
 
-  // warpWatchPrefetch = false -> no prefetch
+  // warpWatchPrefetch = false -> no prefetch even on pointerdown
   cfg.warpWatchPrefetch = false;
   const anchorA = { href: 'https://www.youtube.com/shorts/shortVidAAA', target: '', hasAttribute: () => false };
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorA } });
-  await wait(90);
+  docListeners.get('pointerdown')({ target: { closest: () => anchorA }, pointerType: 'mouse', button: 0 });
+  await wait(30);
   assert.equal(capturedHeaders.length, 0);
 
   // warpWatchPrefetch = true -> prefetches with content-type: application/json
@@ -528,50 +524,31 @@ test('watch-turbo prefetchShorts sends auth/content-type headers, respects warpW
   assert.equal(stats.getWatchHits, 0);
 });
 
-test('watch-turbo seek boost yields background prefetches during seeking/progress-bar/hotkeys and resumes on seeked', async () => {
+test('watch-turbo detaches speculative focusin prefetch while allowing urgent click-confirmed pointerdown during seeking', async () => {
   const h = makeHarness({ streaming: true });
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
   const callsAfterAuth = h.networkCalls.length;
 
-  const focusTarget = (vid) => ({ matches: (sel) => sel === ':focus-visible', closest: () => anchorFor(vid) });
-
-  // 1. seeking event yields background focus prefetch
+  assert.equal(h.docListeners.get('focusin'), undefined, 'focusin speculative listener must not be attached');
   h.docListeners.get('seeking')({});
-  h.docListeners.get('focusin')({ target: focusTarget('seekYield01') });
-  await wait(160);
-  assert.equal(h.stats.getWatchPrefetched, 0);
+  h.docListeners.get('keydown')({ code: 'ArrowRight', key: 'ArrowRight', target: { tagName: 'BODY' } });
   assert.equal(h.networkCalls.length, callsAfterAuth);
 
-  // 2. seeked resumes prefetching
-  h.docListeners.get('seeked')({});
-  h.docListeners.get('focusin')({ target: focusTarget('seekYield02') });
-  await wait(160);
+  // Urgent confirmed click still prefetches immediately
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchorFor('seekUrgent01') } });
+  await wait(30);
   assert.equal(h.stats.getWatchPrefetched, 1);
-
-  // 3. keydown inside INPUT does NOT trigger seek yield
-  h.docListeners.get('keydown')({ code: 'ArrowRight', key: 'ArrowRight', target: { tagName: 'INPUT' } });
-  h.docListeners.get('focusin')({ target: focusTarget('seekYield03') });
-  await wait(160);
-  assert.equal(h.stats.getWatchPrefetched, 2);
-
-  // 4. keydown ArrowRight outside input yields prefetch
-  h.docListeners.get('keydown')({ code: 'ArrowRight', key: 'ArrowRight', target: { tagName: 'BODY' } });
-  h.docListeners.get('focusin')({ target: focusTarget('seekYield04') });
-  await wait(160);
-  assert.equal(h.stats.getWatchPrefetched, 2);
 });
 
-test('watch-turbo pruneExpiredCaches(true) bumps cache generations so in-flight prefetches do not re-populate hidden tab', async () => {
+test('watch-turbo pruneExpiredCaches(true) bumps cache generations and clears cached watch entries on hidden tab', async () => {
   const h = makeHarness({ streaming: true });
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
 
-  // Trigger a hover prefetch, then immediately hide tab before it resolves
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchorFor('hideTab01') } });
-  await wait(75);
+  h.docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchorFor('hideTab01') } });
   h.handle.pruneExpiredCaches(true);
-  await wait(60);
+  await wait(40);
 
-  // Subsequent /get_watch should miss cache because generation was bumped
+  // Subsequent /get_watch should miss cache because generation was bumped / cache cleared
   const callsBefore = h.networkCalls.length;
   await h.handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -585,25 +562,16 @@ test('watch-turbo pruneExpiredCaches(true) bumps cache generations so in-flight 
   assert.equal(h.networkCalls.length, callsBefore + 1);
 });
 
-test('watch-turbo fullscreen boost yields background prefetches on KeyF, dblclick, and fullscreenchange', async () => {
+test('watch-turbo fullscreen transitions do not trigger any background focusin prefetches on KeyF, dblclick, or fullscreenchange', async () => {
   const h = makeHarness({ streaming: true });
   await h.win.fetch('/youtubei/v1/next', { method: 'POST', headers: { Authorization: 'SAPISIDHASH xyz' }, body: '{}' });
 
-  const focusTarget = (vid) => ({ matches: (sel) => sel === ':focus-visible', closest: () => anchorFor(vid) });
-
-  // 1. KeyF outside input yields background prefetch
   h.docListeners.get('keydown')({ code: 'KeyF', key: 'f', target: { tagName: 'BODY' } });
-  h.docListeners.get('focusin')({ target: focusTarget('fsYield01') });
-  await wait(160);
-  assert.equal(h.stats.getWatchPrefetched, 0);
-
-  // 2. dblclick on .html5-video-player (not chrome) yields background prefetch
   h.docListeners.get('fullscreenchange')({});
   h.docListeners.get('dblclick')({
     target: { closest: (sel) => (sel === '.html5-video-player' ? {} : null) },
   });
-  h.docListeners.get('focusin')({ target: focusTarget('fsYield02') });
-  await wait(160);
+  assert.equal(h.docListeners.get('focusin'), undefined);
   assert.equal(h.stats.getWatchPrefetched, 0);
 });
 

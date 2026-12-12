@@ -105,7 +105,7 @@ function createWatchTestEnv({
   };
   win.top = win;
 
-  const config = { ...DEFAULT_CONFIG };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true };
   const stats = createStats();
   const natives = {
     fetch: nativeFetch,

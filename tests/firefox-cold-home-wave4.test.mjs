@@ -348,7 +348,7 @@ test('W4.4: yt-image/yt-thumbnail-view-model patch synchronously pre-upgrade on 
   assert.equal(qsaCalls, 0, 'O(1) ctx.preloadedHeroUrls lookup must avoid doc.querySelectorAll completely');
 });
 
-test('W4.5: page-load-accelerator exposes preloadedHeroUrls, defers scanPolymerScript off DCL on cold Home, and gates account_menu until releaseColdHomeGate or avatar click', async () => {
+test('W4.5: page-load-accelerator avoids localStorage static-asset persistence and never stalls account_menu on cold Home', async () => {
   const lsStore = new Map();
   const localStorage = {
     getItem: (k) => lsStore.get(k) ?? null,
@@ -402,25 +402,13 @@ test('W4.5: page-load-accelerator exposes preloadedHeroUrls, defers scanPolymerS
   };
 
   installPageLoadAccelerator(ctx);
-  assert.equal(typeof ctx.releaseColdHomeGate, 'function', 'Cold Home must expose ctx.releaseColdHomeGate');
 
-  // Trigger DCL: scanPolymerScript must NOT write localStorage synchronously on cold Home DCL
   for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
-  assert.equal(lsStore.has('ytho:static_assets_v1'), false, 'scanPolymerScript must be deferred off synchronous DCL on cold Home');
+  for (const t of [...timers]) t.fn();
+  assert.equal(lsStore.has('ytho:static_assets_v1'), false, 'Static asset bundle URLs must never be persisted in localStorage');
 
-  // /account/account_menu must wait on the cold-home gate until released
+  // /account/account_menu must proceed immediately without artificial cold-home gating
   const menuPromise = win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' });
-  assert.equal(fetchCalls.length, 0, 'account_menu fetch must be gated during cold Home hero boot');
-
-  // Calling ctx.releaseColdHomeGate() immediately releases it
-  ctx.releaseColdHomeGate();
+  assert.equal(fetchCalls.length, 1, 'account_menu fetch must never be artificially stalled');
   await menuPromise;
-  assert.equal(fetchCalls.length, 1, 'ctx.releaseColdHomeGate() must immediately release gated account_menu fetch');
-
-  // Running the 600ms deferred polymer scan fallback persists polymerJs off the DCL hot path
-  const scanTimer = timers.find((t) => t.ms === 600);
-  assert.ok(scanTimer, 'Must schedule 600ms fallback timer for deferred scanPolymerScript');
-  scanTimer.fn();
-  const saved = JSON.parse(lsStore.get('ytho:static_assets_v1'));
-  assert.equal(saved.polymerJs, '/s/desktop/aabbcc/jsbin/desktop_polymer.vflset/desktop_polymer.js');
 });

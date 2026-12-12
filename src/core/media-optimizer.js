@@ -37,7 +37,7 @@ export function installMediaOptimizer(ctx) {
   function ensureTrimTimer() {
     if (trimTimer !== null) return;
     if (!config.enabled || !config.trimMediaBuffer || trackedBuffers.size === 0) return;
-    trimTimer = natives.setInterval.call(win, trimPastBuffers, 60000);
+    trimTimer = natives.setInterval.call(win, trimPastBuffers, 30000);
   }
 
   function pruneDeadBuffers() {
@@ -206,10 +206,10 @@ export function installMediaOptimizer(ctx) {
     if (video.seeking || video.readyState < minReadyState || (video.duration !== Infinity && (!Number.isFinite(video.duration) || video.duration <= 0))) return;
 
     const currentTime = video.currentTime;
-    const safeBackMargin = Math.max(config.keepPastBufferSeconds || 30, 30);
+    const safeBackMargin = Math.max(config.keepPastBufferSeconds || 15, 10);
     const safeCutoff = currentTime - safeBackMargin;
     if (safeCutoff <= 0) return;
-    const minForwardBufferSec = allowPausedHidden && doc.hidden ? 10 : 25;
+    const minForwardBufferSec = allowPausedHidden && doc.hidden ? 8 : 15;
     const videoSrc = video.currentSrc || video.src || '';
     const videoSrcObject = video.srcObject || null;
 
@@ -241,7 +241,7 @@ export function installMediaOptimizer(ctx) {
           const rEnd = Math.min(buffered.end(r), safeCutoff);
           if (rEnd > rStart) freedSec += rEnd - rStart;
         }
-        const minFreedSec = allowPausedHidden && doc.hidden ? 25 : 60;
+        const minFreedSec = allowPausedHidden && doc.hidden ? 10 : 20;
         if (freedSec >= minFreedSec) {
           sb.remove(start, safeCutoff);
           errorCounts.delete(sb);
@@ -268,7 +268,7 @@ export function installMediaOptimizer(ctx) {
     onSharedEvent(doc, 'timeupdate', () => {
       if (!config.enabled || !config.trimMediaBuffer || trackedBuffers.size === 0 || doc.hidden) return;
       const now = Date.now();
-      if (now - lastOpportunisticTrimAt < 30_000 || now < fullscreenPauseUntil || now < seekCooldownUntil) return;
+      if (now - lastOpportunisticTrimAt < 20_000 || now < fullscreenPauseUntil || now < seekCooldownUntil) return;
       lastOpportunisticTrimAt = now;
       trimPastBuffers(false);
     }, { capture: true, passive: true });
@@ -294,7 +294,7 @@ export function installMediaOptimizer(ctx) {
         hiddenTrimTimer = sched.call(win, () => {
           hiddenTrimTimer = null;
           if (doc.hidden) trimPastBuffers(true);
-        }, 20000);
+        }, 10000);
       }
     }, { passive: true });
   }

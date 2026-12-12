@@ -19,7 +19,7 @@ test('modern Shorts cards extract params+playerParams, prefetch reel_item_watch 
   const winListeners = new Map();
   const networkCalls = [];
   const preconnected = [];
-  const config = { ...DEFAULT_CONFIG };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true };
   const stats = createStats();
 
   const doc = {
@@ -261,27 +261,23 @@ test('proactive Home pre-warm on /watch, pinned against brC eviction, 0ms logo c
   );
   handle.captureFromFetch('/youtubei/v1/next', { headers: { Authorization: 'SAPISIDHASH xyz' } });
 
-  // Trigger playing on /watch -> pre-warms FEwhat_to_watch at low priority when predictiveWatchUi is true
-  docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
-  await wait(45);
-  const homeWarm = networkCalls.find((c) => c.url.includes('/browse') && c.body.includes('FEwhat_to_watch'));
-  assert.ok(homeWarm, 'Home FEwhat_to_watch should be warmed on calm /watch when predictiveWatchUi is true');
-  assert.equal(homeWarm.priority, 'low');
-
-  // With predictiveWatchUi: false, Home FEwhat_to_watch must NOT be speculatively pre-warmed
-  config.predictiveWatchUi = false;
-  handle.updateConfig();
-  const callsBeforeDisabled = networkCalls.length;
+  // Trigger playing on /watch -> fires 0 background FEwhat_to_watch warmups
+  const callsAfterAuth = networkCalls.length;
   docListeners.get('playing')({ target: { tagName: 'VIDEO', closest: () => null } });
   await wait(45);
   assert.equal(
-    networkCalls.slice(callsBeforeDisabled).find((c) => c.url.includes('/browse') && c.body.includes('FEwhat_to_watch')),
+    networkCalls.slice(callsAfterAuth).find((c) => c.url.includes('/browse') && c.body.includes('FEwhat_to_watch')),
     undefined,
-    'Home FEwhat_to_watch must not be speculatively pre-warmed when predictiveWatchUi is false'
+    'Home FEwhat_to_watch must never be speculatively pre-warmed in background on /watch'
   );
 
-  // Clicking logo (/) from /watch must NOT warm player assets/media origin!
+  // Confirmed pointerdown on logo with warpBrowsePrefetch: true prefetches FEwhat_to_watch without warming player/media
+  config.warpBrowsePrefetch = true;
+  handle.updateConfig();
   const warmBeforeLogo = warmedAssets + warmedMedia;
+  docListeners.get('pointerdown')({ button: 0, target: { closest: (s) => (s === 'a[href]' ? logoAnchor : null) } });
+  await wait(30);
+  assert.ok(networkCalls.find((c) => c.url.includes('/browse') && c.body.includes('FEwhat_to_watch')));
   winListeners.get('yt-navigate-start')({
     detail: { url: '/', endpoint: { browseEndpoint: { browseId: 'FEwhat_to_watch' } } },
   });
@@ -389,8 +385,9 @@ test('SPA Home yt-page-data-fetched stages grid to 8 cards, memory-reclaimer res
   assert.equal(guard.isResetArmed(), false, 'Consecutive Shorts swipes must not arm hard reset');
 });
 
-test('shorts-turbo: reel_item_watch metadata-only hits cache when playerRequest.params is omitted, and sequence prefetches 2 upcoming Shorts', async () => {
+test('shorts-turbo: reel_watch_sequence performs zero background lookahead prefetches, while click-confirmed Short hits metadata-only cache even without playerRequest.params', async () => {
   const networkCalls = [];
+  const docListeners = new Map();
   const win = {
     location: { href: 'https://www.youtube.com/shorts/curShort001', origin: 'https://www.youtube.com', pathname: '/shorts/curShort001', search: '' },
     ytcfg: {
@@ -404,7 +401,11 @@ test('shorts-turbo: reel_item_watch metadata-only hits cache when playerRequest.
     addEventListener: () => {},
     removeEventListener: () => {},
   };
-  const doc = { hidden: false, addEventListener: () => {}, removeEventListener: () => {} };
+  const doc = {
+    hidden: false,
+    addEventListener: (t, fn) => docListeners.set(t, fn),
+    removeEventListener: () => {},
+  };
   const baseFetch = async (url, init) => {
     const urlStr = typeof url === 'string' ? url : url.url;
     const body = typeof init?.body === 'string' ? init.body : '';
@@ -414,7 +415,6 @@ test('shorts-turbo: reel_item_watch metadata-only hits cache when playerRequest.
         entries: [
           { command: { reelWatchEndpoint: { videoId: 'seqShort001', params: 'P1', playerParams: '8AEB' } } },
           { command: { reelWatchEndpoint: { videoId: 'seqShort002', params: 'P2', playerParams: '8AEB' } } },
-          { command: { reelWatchEndpoint: { videoId: 'seqShort003', params: 'P3', playerParams: '8AEB' } } },
         ],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -427,32 +427,37 @@ test('shorts-turbo: reel_item_watch metadata-only hits cache when playerRequest.
   const handle = installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: { setTimeout: fastTimeout, clearTimeout: globalThis.clearTimeout, fetch: baseFetch },
     useUnifiedFetch: true,
     useUnifiedPointer: false,
   });
 
-  // Capture shortsDefaultPlayerParams='8AEB' from /player
-  await handle.handleFetch('/youtubei/v1/player', {
-    method: 'POST',
-    body: JSON.stringify({ videoId: 'curShort001', params: '8AEB' }),
-  }, '/youtubei/v1/player', baseFetch, win, ['/youtubei/v1/player', { method: 'POST', body: JSON.stringify({ videoId: 'curShort001', params: '8AEB' }) }]);
-
-  // Trigger reel_watch_sequence -> should prefetch seqShort001 AND seqShort002 (not seqShort003)
-  await handle.handleFetch('/youtubei/v1/reel/reel_watch_sequence', {
+  // Trigger reel_watch_sequence -> passes straight through with 0 background upcoming Short prefetches
+  const seqRes = await handle.handleFetch('/youtubei/v1/reel/reel_watch_sequence', {
     method: 'POST',
     body: '{}',
   }, '/youtubei/v1/reel/reel_watch_sequence', baseFetch, win, ['/youtubei/v1/reel/reel_watch_sequence', { method: 'POST', body: '{}' }]);
-  await wait(80);
+  const seqJson = await seqRes.json();
+  assert.equal(seqJson.entries.length, 2);
+  await wait(50);
+  assert.equal(networkCalls.filter((c) => c.url.includes('reel_item_watch')).length, 0, 'Must perform 0 speculative background Short prefetches');
 
-  const prefetchedReels = networkCalls.filter((c) => c.url.includes('reel_item_watch')).map((c) => JSON.parse(c.body).playerRequest.videoId);
-  assert.ok(prefetchedReels.includes('seqShort001'), 'Should prefetch immediate next Short #1');
-  assert.ok(prefetchedReels.includes('seqShort002'), 'Should prefetch next Short #2 (SHORTS_SEQ_PREFETCH_COUNT=2)');
-  assert.equal(prefetchedReels.includes('seqShort003'), false, 'Should stop at +2 Short lookahead window');
+  // Confirmed pointerdown on a Short card prefetches reel_item_watch and hits 0ms cache even when playerRequest.params is omitted
+  const shortAnchor = {
+    href: 'https://www.youtube.com/shorts/seqShort001',
+    target: '',
+    hasAttribute: () => false,
+    data: { reelWatchEndpoint: { videoId: 'seqShort001', params: 'P1', playerParams: '8AEB' } },
+  };
+  docListeners.get('pointerdown')({
+    button: 0,
+    target: { closest: (s) => (s === 'a[href]' ? shortAnchor : null) },
+  });
+  await wait(45);
+  assert.equal(networkCalls.filter((c) => c.url.includes('reel_item_watch')).length, 1);
 
-  // Real reel_item_watch with disablePlayerResponse:true and OMITTED playerRequest.params must still hit 0ms cache
   const callsBeforeHit = networkCalls.length;
   const hitRes = await handle.handleFetch('/youtubei/v1/reel/reel_item_watch', {
     method: 'POST',
@@ -500,17 +505,13 @@ test('spa-heap-guard: skips reclaimer.onNavigate() on consecutive Shorts swipes 
   assert.equal(guard.isResetArmed(), false);
 });
 
-test('shorts-turbo: decouples seeded reel_watch_sequence with warpWatchPrefetch=false and hydrates ytd-shorts asynchronously', async () => {
-  const winListeners = new Map();
+test('shorts-turbo: passes reel_watch_sequence straight through without fake "{}" hijacking or DOM property injection', async () => {
   const shortsEl = { firstShortsData: { videoId: 'seedVid001' }, reelWatchSequenceResponse: null, cachedReelWatchSequenceResponse: null };
   const win = {
     location: { href: 'https://www.youtube.com/shorts/seedVid001', origin: 'https://www.youtube.com', pathname: '/shorts/seedVid001', search: '' },
     ytcfg: { get: () => ({}), d: () => ({}) },
     Response: globalThis.Response,
-    addEventListener: (t, fn) => {
-      if (!winListeners.has(t)) winListeners.set(t, []);
-      winListeners.get(t).push(fn);
-    },
+    addEventListener: () => {},
     removeEventListener: () => {},
   };
   const doc = {
@@ -520,77 +521,29 @@ test('shorts-turbo: decouples seeded reel_watch_sequence with warpWatchPrefetch=
     querySelector: (sel) => (sel === 'ytd-shorts' ? shortsEl : null),
   };
 
-  let resolveSeq;
+  const seqPayload = { entries: [{ command: { reelWatchEndpoint: { videoId: 'nextShort01' } } }] };
   let seqCalls = 0;
   const baseFetch = () => {
     seqCalls += 1;
-    return new Promise((r) => { resolveSeq = r; });
+    return Promise.resolve(new Response(JSON.stringify(seqPayload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
   };
   const handle = installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: false },
+    config: { ...DEFAULT_CONFIG },
     stats: createStats(),
     natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, fetch: baseFetch },
     useUnifiedFetch: true,
     useUnifiedPointer: false,
   });
 
-  // 1. Seeded string-body request returns 200 {} immediately before baseFetch resolves
   const seqUrl = '/youtubei/v1/reel/reel_watch_sequence';
   const seqInit = { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ_SEED' }) };
-  const immediateRes = await handle.handleFetch(seqUrl, seqInit, seqUrl, baseFetch, win, [seqUrl, seqInit]);
-  assert.equal(immediateRes.status, 200);
-  assert.equal(await immediateRes.text(), '{}');
+  const res = await handle.handleFetch(seqUrl, seqInit, seqUrl, baseFetch, win, [seqUrl, seqInit]);
   assert.equal(seqCalls, 1);
-  assert.equal(shortsEl.reelWatchSequenceResponse, null);
-
-  // When real fetch resolves, ytd-shorts is hydrated asynchronously
-  const seqPayload = { entries: [{ command: { reelWatchEndpoint: { videoId: 'nextShort01' } } }] };
-  resolveSeq(new Response(JSON.stringify(seqPayload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-  await wait(20);
-  assert.deepEqual(shortsEl.reelWatchSequenceResponse, seqPayload);
-  assert.deepEqual(shortsEl.cachedReelWatchSequenceResponse, seqPayload);
-
-  // 2. Opaque Request body with firstShortsData arriving on yt-navigate-finish
-  shortsEl.firstShortsData = null;
-  shortsEl.reelWatchSequenceResponse = null;
-  shortsEl.cachedReelWatchSequenceResponse = null;
-  const reqObj = new Request('https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence', {
-    method: 'POST',
-    body: JSON.stringify({ sequenceParams: 'SEQ_OPAQUE' }),
-  });
-  const opaqueRes = await handle.handleFetch(reqObj, undefined, seqUrl, baseFetch, win, [reqObj]);
-  assert.equal(await opaqueRes.text(), '{}');
-  assert.equal(seqCalls, 2);
-
-  resolveSeq(new Response(JSON.stringify(seqPayload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
-  await wait(10);
-  assert.equal(shortsEl.reelWatchSequenceResponse, null, 'Must wait until firstShortsData is set');
-  shortsEl.firstShortsData = { videoId: 'seedVid001' };
-  for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
-  assert.deepEqual(shortsEl.reelWatchSequenceResponse, seqPayload);
-
-  // 3. Continuation and seedless requests must NOT decouple
-  const contInit = { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ', continuation: 'CONT_TOK' }) };
-  const contPromise = handle.handleFetch(seqUrl, contInit, seqUrl, baseFetch, win, [seqUrl, contInit]);
-  resolveSeq(new Response(JSON.stringify({ entries: ['cont'] }), { status: 200 }));
-  assert.deepEqual(await (await contPromise).json(), { entries: ['cont'] });
-
-  const seedlessInit = { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ', inputType: 'REEL_WATCH_INPUT_TYPE_SEEDLESS_SEQUENCE' }) };
-  const seedlessPromise = handle.handleFetch(seqUrl, seedlessInit, seqUrl, baseFetch, win, [seqUrl, seedlessInit]);
-  resolveSeq(new Response(JSON.stringify({ entries: ['seedless'] }), { status: 200 }));
-  assert.deepEqual(await (await seedlessPromise).json(), { entries: ['seedless'] });
-
-  // 4. Navigating away from /shorts/ cancels pending delivery
-  shortsEl.reelWatchSequenceResponse = null;
-  const abortInit = { method: 'POST', body: JSON.stringify({ sequenceParams: 'SEQ_ABORT' }) };
-  await handle.handleFetch(seqUrl, abortInit, seqUrl, baseFetch, win, [seqUrl, abortInit]);
-  win.location.pathname = '/';
-  for (const fn of winListeners.get('yt-navigate-start') || []) fn({ detail: { url: '/' } });
-  resolveSeq(new Response(JSON.stringify(seqPayload), { status: 200 }));
-  await wait(20);
-  assert.equal(shortsEl.reelWatchSequenceResponse, null, 'Navigating away must cancel stale sequence delivery');
+  assert.deepEqual(await res.json(), seqPayload);
+  assert.equal(shortsEl.reelWatchSequenceResponse, null, 'Must never mutate private ytd-shorts sequence properties');
+  assert.equal(shortsEl.cachedReelWatchSequenceResponse, null);
 });
 
 test('content.css includes COW Shorts UI selectors for instant paint and containment', async () => {

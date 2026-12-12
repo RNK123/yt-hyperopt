@@ -79,7 +79,7 @@ test('sponsorblock computes 4-char sha256 prefix, skips active segment, and supp
   assert.equal(stats.sponsorsSkipped, 2);
 });
 
-test('sponsorblock defers cold lookup until DOMContentLoaded while firing hover prefetch immediately', async () => {
+test('sponsorblock defers cold lookup until DOMContentLoaded and rejects speculative prefetch for non-active videos', async () => {
   const listeners = new Map();
   let fetchCount = 0;
   const doc = {
@@ -109,16 +109,21 @@ test('sponsorblock defers cold lookup until DOMContentLoaded while firing hover 
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(fetchCount, 0);
 
-  // Hover prefetch fires immediately even while loading
+  // Speculative prefetch for a non-active video is strictly ignored
   sb.prefetchForVideo('sbPrefetch1');
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(fetchCount, 1);
+  assert.equal(fetchCount, 0);
 
-  // Firing DOMContentLoaded unblocks cold lookup
+  // Firing DOMContentLoaded unblocks lookup for the active video only
   doc.readyState = 'interactive';
   listeners.get('DOMContentLoaded')?.();
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(fetchCount, 2);
+  assert.equal(fetchCount, 1);
+
+  // Calling prefetchForVideo for the active video deduplicates cleanly
+  sb.prefetchForVideo('sbCold00001');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fetchCount, 1);
 });
 
 test('sponsorblock precisionTimer skips active segment without ReferenceError when not ad-showing', async () => {

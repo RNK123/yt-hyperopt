@@ -12,7 +12,7 @@ function makeHarness() {
   const docListeners = new Map();
   const winListeners = new Map();
   const networkCalls = [];
-  const config = { ...DEFAULT_CONFIG };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true };
   const stats = createStats();
 
   const doc = {
@@ -71,45 +71,25 @@ async function primeAuth(h) {
   return h.networkCalls.length;
 }
 
-test('watch-turbo v9.8 popstate historyCache serves on popstate, bypasses normal nav, isolates accounts, and invalidates on mutation', async () => {
+test('watch-turbo v9.8 zero-retention browse path always fetches fresh on normal nav, popstate, account switch, and after mutation', async () => {
   const h = makeHarness();
   await primeAuth(h);
 
-  // 1. Live /browse populates historyCache
   await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
   await wait(15);
   const callsAfterBrowse = h.networkCalls.length;
 
-  // 2. Normal navigation (no popstate) bypasses historyCache when predictiveWatchUi is false
-  h.config.predictiveWatchUi = false;
-  h.handle.updateConfig();
   await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
   assert.equal(h.networkCalls.length, callsAfterBrowse + 1);
-  await wait(15);
 
-  // 2b. With predictiveWatchUi: true, explicit forward click hits historyCache (0 network calls)
-  h.config.predictiveWatchUi = true;
-  h.handle.updateConfig();
-  const explicitHit = await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
-  assert.equal(explicitHit.status, 200);
-  assert.equal(h.networkCalls.length, callsAfterBrowse + 1);
-
-  // 3. popstate hits historyCache (0 network calls)
   h.winListeners.get('popstate')({});
-  const hit = await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
-  assert.equal(hit.status, 200);
-  assert.equal(h.networkCalls.length, callsAfterBrowse + 1);
-
-  // 4. Account switch misses historyCache
-  h.win.ytcfg.data_.SESSION_INDEX = '1';
-  await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
+  const popRes = await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
+  assert.equal(popRes.status, 200);
   assert.equal(h.networkCalls.length, callsAfterBrowse + 2);
 
-  // 5. Mutation invalidates historyCache
-  await h.handle.handleFetch('/youtubei/v1/subscription/subscribe', { method: 'POST', body: '{}' }, '/youtubei/v1/subscription/subscribe', h.baseFetch, h.win, ['/youtubei/v1/subscription/subscribe', { method: 'POST', body: '{}' }]);
-  h.winListeners.get('popstate')({});
+  h.win.ytcfg.data_.SESSION_INDEX = '1';
   await h.handle.handleFetch('/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }, '/youtubei/v1/browse', h.baseFetch, h.win, ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]);
-  assert.equal(h.networkCalls.length, callsAfterBrowse + 4);
+  assert.equal(h.networkCalls.length, callsAfterBrowse + 3);
 });
 
 test('watch-turbo v9.8 explicit Search Enter/submit prefetches /search, serves 0ms hit, and rejects params/continuation/non-Enter', async () => {
@@ -142,23 +122,16 @@ test('watch-turbo v9.8 explicit Search Enter/submit prefetches /search, serves 0
   assert.equal(h.networkCalls.length, callsAfterAuth + 2);
 });
 
-test('watch-turbo v9.8 touchstart, :focus-visible focusin, and a#logo prefetch', async () => {
+test('watch-turbo v9.8 confirmed pointerdown on a#logo prefetches FEwhat_to_watch while unconfirmed touchstart/focusin stay detached', async () => {
   const h = makeHarness();
   const callsAfterAuth = await primeAuth(h);
 
-  // touchstart on a#logo (/) prefetches FEwhat_to_watch
+  assert.equal(h.docListeners.get('touchstart'), undefined);
+  assert.equal(h.docListeners.get('focusin'), undefined);
+
+  // Confirmed pointerdown on a#logo (/) from /watch prefetches FEwhat_to_watch
   const logoAnchor = { href: 'https://www.youtube.com/', target: '', hasAttribute: () => false };
-  h.docListeners.get('touchstart')({ touches: [{}], target: { closest: (sel) => (sel === 'a[href]' ? logoAnchor : null) } });
+  h.docListeners.get('pointerdown')({ button: 0, pointerType: 'mouse', target: { closest: (sel) => (sel === 'a[href]' ? logoAnchor : null) } });
   await wait(15);
   assert.equal(h.networkCalls.length, callsAfterAuth + 1);
-
-  // :focus-visible focusin prefetches after 120ms
-  const vidAnchor = {
-    href: 'https://www.youtube.com/watch?v=focusVid001',
-    matches: (sel) => sel === ':focus-visible',
-    closest: (sel) => (sel === 'a[href]' ? vidAnchor : null),
-  };
-  h.docListeners.get('focusin')({ target: vidAnchor });
-  await wait(140);
-  assert.equal(h.networkCalls.length, callsAfterAuth + 2);
 });

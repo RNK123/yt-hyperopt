@@ -44,8 +44,8 @@ test('ytcfg-patcher patches 2026 EXPERIMENT_FLAGS, top-level caps, ytcfg.d(), an
     },
   };
 
-  assert.equal(DEFAULT_CONFIG.elementPoolCap, 40);
-  assert.equal(store.ELEMENT_POOL_DEFAULT_CAP, 40);
+  assert.equal(DEFAULT_CONFIG.elementPoolCap, 16);
+  assert.equal(store.ELEMENT_POOL_DEFAULT_CAP, 16);
   assert.equal(store.VISIBILITY_TIME_BETWEEN_JOBS_MS, 100);
   assert.equal(store.EXPERIMENT_FLAGS.kevlar_watch_cinematics, false);
   assert.equal(store.EXPERIMENT_FLAGS.web_animated_actions_v2, false);
@@ -57,12 +57,12 @@ test('ytcfg-patcher patches 2026 EXPERIMENT_FLAGS, top-level caps, ytcfg.d(), an
   assert.equal(store.EXPERIMENT_FLAGS.web_thumbnail_to_watch_transition, false);
   assert.equal(store.EXPERIMENT_FLAGS.web_thumbnail_to_watch_transition_continuous, false);
   assert.equal(store.EXPERIMENT_FLAGS.desktop_delay_player_resizing, true);
-  assert.equal(store.EXPERIMENT_FLAGS.prefetch_coordinator_max_inflight_requests, 3);
-  assert.equal(store.EXPERIMENT_FLAGS.web_imp_prefetch_hover_delay_ms, 30);
-  assert.equal(store.EXPERIMENT_FLAGS.web_imp_prefetch_pointer_intent_settle_delay_ms, 30);
+  assert.equal(store.EXPERIMENT_FLAGS.prefetch_coordinator_max_inflight_requests, 0);
+  assert.equal(store.EXPERIMENT_FLAGS.web_imp_prefetch_hover_delay_ms, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.web_imp_prefetch_pointer_intent_settle_delay_ms, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_watch_clear_data_on_page_dispose, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_attributed_string_unmonitor_visibility_on_unmount, true);
-  assert.equal(store.EXPERIMENT_FLAGS.web_concurrent_inline_playback_max_players, 1);
+  assert.equal(store.EXPERIMENT_FLAGS.web_concurrent_inline_playback_max_players, 0);
   assert.equal(store.EXPERIMENT_FLAGS.compress_gel, false);
   assert.equal(store.EXPERIMENT_FLAGS.logging_avoid_blocking_during_navigation, true);
   assert.equal(store.EXPERIMENT_FLAGS.wil_icon_load_immediately, undefined);
@@ -137,8 +137,8 @@ test('ytcfg-patcher patches Ultra-Fast Seek flags in WEB_PLAYER_CONTEXT_CONFIGS'
   assert.ok(!serialized.includes('html5_onesie_defer_content_loader_ms='));
   assert.ok(serialized.includes('html5_reset_backoff_on_user_seek=true'));
   assert.ok(serialized.includes('html5_reset_rate_limiter_on_user_seek=true'));
-  assert.ok(serialized.includes('html5_min_readbehind_secs=20'));
-  assert.ok(serialized.includes('html5_min_readbehind_cap_secs=30'));
+  assert.ok(serialized.includes('html5_min_readbehind_secs=10'));
+  assert.ok(serialized.includes('html5_min_readbehind_cap_secs=15'));
   assert.ok(serialized.includes('unified_seek_reveal_duration_ms=0'));
   assert.ok(serialized.includes('unified_seek_shrink_duration_ms=0'));
   assert.ok(serialized.includes('unified_seek_bounce_duration_ms=0'));

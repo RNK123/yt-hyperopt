@@ -119,7 +119,7 @@ test('iframe-guard: zero Node/Element prototype wrappers; contentWindow, content
   assert.notEqual(loadCw.fetch, origLoadFetch);
 });
 
-test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until load + flexy visible + 1500ms/scroll + idle and preloads LCP poster', () => {
+test('warmups + cold-preload: never fires speculative onWatchCommentsHint and preloads cold /watch LCP poster', () => {
   const appended = [];
   const docListeners = new Map();
   const winListeners = new Map();
@@ -187,31 +187,14 @@ test('warmups + cold-preload: defers cold /watch onWatchCommentsHint until load 
     onWatchCommentsHint: () => { commentsHints += 1; },
   });
 
-  // 1. Cold /watch ytInitialData must NOT fire onWatchCommentsHint synchronously during HTML parse
+  // 1. Cold /watch ytInitialData and window.load must NEVER fire speculative onWatchCommentsHint
   win.ytInitialData = { contents: { twoColumnWatchNextResults: { results: { results: { contents: [] } } } } };
-  assert.equal(commentsHints, 0, 'comments hint must be deferred during cold /watch HTML parse');
-  assert.equal(idleCbs.length, 0, 'must not schedule idle before window.load');
-
-  // After window.load, waits for >= 1500ms delay before checking flexy visibility
   doc.readyState = 'complete';
-  for (const fn of winListeners.get('load') || []) fn();
-  assert.equal(commentsHints, 0);
-  assert.equal(idleCbs.length, 0);
-  assert.equal(timers.length, 1);
-  assert.ok(timers[0].ms >= 1500, 'post-load delay must be >= 1500ms');
-
-  // If flexy is still not visible (offsetHeight <= 100), retries instead of firing
-  flexyEl = { offsetHeight: 40 };
-  timers[0].fn();
-  assert.equal(idleCbs.length, 0, 'must not fire before ytd-watch-flexy is visible');
-  assert.equal(timers.length, 2, 'schedules retry when flexy not yet visible');
-
-  // Once flexy is visible (offsetHeight > 100), schedules idle callback
   flexyEl = { offsetHeight: 620 };
-  timers[1].fn();
-  assert.equal(idleCbs.length, 1);
-  idleCbs[0]();
-  assert.equal(commentsHints, 1, 'comments hint runs once idle after load + flexy visible + delay');
+  for (const fn of winListeners.get('load') || []) fn();
+  for (const t of [...timers]) t.fn();
+  for (const cb of [...idleCbs]) cb();
+  assert.equal(commentsHints, 0, 'speculative offscreen comments hint must never fire');
 
   // 2. Cold /watch ytInitialPlayerResponse preloads optimal poster with fetchpriority="high" and skips querySelector('video') while loading
   doc.readyState = 'loading';

@@ -340,6 +340,16 @@ export function hasEmptyBody(input, init) {
   return isStr(input.href) && !('url' in input);
 }
 
+export function hasUninspectableInitBody(init) {
+  return Boolean(
+    init &&
+      init.body !== undefined &&
+      init.body !== null &&
+      !isStr(init.body) &&
+      !hasBinaryInitBody(init)
+  );
+}
+
 export function getRequestSignal(input, init) {
   if (init && 'signal' in init) return init.signal || null;
   if (input && !isStr(input) && input.signal) return input.signal;

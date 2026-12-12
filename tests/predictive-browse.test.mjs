@@ -12,7 +12,7 @@ function makeWatchTurboHarness(configOverrides = {}, { fastTimers = true } = {})
   const docListeners = new Map();
   const winListeners = new Map();
   const networkCalls = [];
-  const config = { ...DEFAULT_CONFIG, ...configOverrides };
+  const config = { ...DEFAULT_CONFIG, warpBrowsePrefetch: true, ...configOverrides };
   const stats = createStats();
 
   const doc = {
@@ -116,77 +116,33 @@ async function primeAuth(h) {
   return h.networkCalls.length;
 }
 
-test('predictive-browse: explicit-click hiC reuse TTLs (Home 150s/300s, Subs 75s/120s), predictiveWatchUi gate, and FEhistory/VLLL exclusion', async () => {
-  const realNow = Date.now;
-  let fakeNow = realNow();
-  Date.now = () => fakeNow;
+test('predictive-browse: zero multi-MB hiC RAM retention — explicit clicks and popstate always fetch fresh', async () => {
+  const h = makeWatchTurboHarness();
+  await primeAuth(h);
 
-  try {
-    const h = makeWatchTurboHarness();
-    await primeAuth(h);
+  const fetchBrowse = (browseId) =>
+    h.handle.handleFetch(
+      '/youtubei/v1/browse',
+      { method: 'POST', body: JSON.stringify({ browseId }) },
+      '/youtubei/v1/browse',
+      h.baseFetch,
+      h.win,
+      ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId }) }]
+    );
 
-    const fetchBrowse = (browseId) =>
-      h.handle.handleFetch(
-        '/youtubei/v1/browse',
-        { method: 'POST', body: JSON.stringify({ browseId }) },
-        '/youtubei/v1/browse',
-        h.baseFetch,
-        h.win,
-        ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId }) }]
-      );
+  await fetchBrowse('FEwhat_to_watch');
+  await wait(15);
+  await fetchBrowse('FEsubscriptions');
+  await wait(15);
+  const baseCalls = h.networkCalls.length;
 
-    // Populate Home and Subs
-    await fetchBrowse('FEwhat_to_watch');
-    await wait(15);
-    await fetchBrowse('FEsubscriptions');
-    await wait(15);
-    const baseCalls = h.networkCalls.length;
+  await fetchBrowse('FEwhat_to_watch');
+  await fetchBrowse('FEsubscriptions');
+  assert.equal(h.networkCalls.length, baseCalls + 2, 'Explicit browse clicks must fetch fresh without multi-MB hiC retention');
 
-    // < 75s: both Home (< 150s) and Subs (< 75s) explicit clicks hit hiC (0 network calls)
-    const homeHit0 = await fetchBrowse('FEwhat_to_watch');
-    assert.equal(homeHit0.status, 200);
-    assert.equal(h.networkCalls.length, baseCalls, 'Home explicit click at 0s should hit hiC');
-
-    fakeNow += 50_000;
-    const homeHit = await fetchBrowse('FEwhat_to_watch');
-    assert.equal(homeHit.status, 200);
-    assert.equal(h.networkCalls.length, baseCalls, 'Home explicit click < 150s should hit hiC');
-
-    const subsHit = await fetchBrowse('FEsubscriptions');
-    assert.equal(subsHit.status, 200);
-    assert.equal(h.networkCalls.length, baseCalls, 'Subs explicit click < 75s should hit hiC');
-
-    // >= 75s (but < 120s): Subs explicit click misses, popstate still hits
-    fakeNow += 30_000; // 80s since Subs refresh
-    await fetchBrowse('FEsubscriptions');
-    assert.equal(h.networkCalls.length, baseCalls + 1, 'Subs explicit click >= 75s should miss hiC');
-
-    // Advance to 160s from Home refresh (>= 150s, < 300s): Home explicit click misses, popstate hits
-    const callsBeforeHomeExpiry = h.networkCalls.length;
-    fakeNow += 80_000; // 160s since last Home refresh
-    h.emitWin('popstate', {});
-    await fetchBrowse('FEwhat_to_watch');
-    assert.equal(h.networkCalls.length, callsBeforeHomeExpiry, 'Home popstate < 300s should still hit hiC');
-
-    // predictiveWatchUi: false always misses explicit click (after popstate window expires)
-    fakeNow += 5_000;
-    h.config.predictiveWatchUi = false;
-    h.handle.updateConfig();
-    await fetchBrowse('FEwhat_to_watch');
-    assert.equal(h.networkCalls.length, callsBeforeHomeExpiry + 1, 'predictiveWatchUi: false must bypass hiC on explicit click');
-
-    // FEhistory & VLLL always miss even on popstate
-    h.config.predictiveWatchUi = true;
-    h.handle.updateConfig();
-    const callsBeforeExcluded = h.networkCalls.length;
-    h.emitWin('popstate', {});
-    await fetchBrowse('FEhistory');
-    h.emitWin('popstate', {});
-    await fetchBrowse('VLLL');
-    assert.equal(h.networkCalls.length, callsBeforeExcluded + 2, 'FEhistory and VLLL must always miss');
-  } finally {
-    Date.now = realNow;
-  }
+  h.emitWin('popstate', {});
+  await fetchBrowse('FEwhat_to_watch');
+  assert.equal(h.networkCalls.length, baseCalls + 3, 'popstate must not retain cloned multi-MB feed payloads in hiC');
 });
 
 test('predictive-browse: self-refresh guard on / and /feed/subscriptions clears cache and fetches fresh', async () => {
@@ -259,21 +215,10 @@ test('predictive-browse: opaque Request continuation is NOT cloned when hiC/home
   assert.equal(cloned, false, 'Opaque Request continuation must not be cloned without matching freshNavB');
 });
 
-test('predictive-browse: pointerdown dedup skips urgent pf.browse on fresh explicit-click cache, fires on miss or self-refresh', async () => {
+test('predictive-browse: confirmed pointerdown fires urgent pf.browse on Home and Subscriptions when warpBrowsePrefetch is enabled', async () => {
   const h = makeWatchTurboHarness();
   await primeAuth(h);
-
-  // Warm Home hiC
-  await h.handle.handleFetch(
-    '/youtubei/v1/browse',
-    { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) },
-    '/youtubei/v1/browse',
-    h.baseFetch,
-    h.win,
-    ['/youtubei/v1/browse', { method: 'POST', body: JSON.stringify({ browseId: 'FEwhat_to_watch' }) }]
-  );
-  await wait(15);
-  const callsAfterWarm = h.networkCalls.length;
+  const callsAfterAuth = h.networkCalls.length;
 
   const homeAnchor = {
     href: 'https://www.youtube.com/',
@@ -281,12 +226,9 @@ test('predictive-browse: pointerdown dedup skips urgent pf.browse on fresh expli
     hasAttribute: () => false,
     closest: (sel) => (sel.includes('a') ? homeAnchor : null),
   };
-
-  // Pointerdown on Home from /watch -> skipped because fresh explicit cache exists
   h.emitDoc('pointerdown', { button: 0, target: homeAnchor });
-  assert.equal(h.networkCalls.length, callsAfterWarm, 'pointerdown should skip urgent pf.browse when fresh explicit cache exists');
+  assert.equal(h.networkCalls.length, callsAfterAuth + 1, 'confirmed pointerdown on Home fires urgent pf.browse');
 
-  // Pointerdown on uncached channel -> fires urgent pf.browse
   const chanAnchor = {
     href: 'https://www.youtube.com/feed/subscriptions',
     target: '',
@@ -294,10 +236,10 @@ test('predictive-browse: pointerdown dedup skips urgent pf.browse on fresh expli
     closest: (sel) => (sel.includes('a') ? chanAnchor : null),
   };
   h.emitDoc('pointerdown', { button: 0, target: chanAnchor });
-  assert.equal(h.networkCalls.length, callsAfterWarm + 1, 'pointerdown on uncached browse target must fire urgent pf.browse');
+  assert.equal(h.networkCalls.length, callsAfterAuth + 2, 'confirmed pointerdown on Subscriptions fires urgent pf.browse');
 });
 
-test('predictive-browse: hover /browse prefetch (45ms dwell, touch ignore, cooldown, 1-inflight cap, aborts)', async () => {
+test('predictive-browse: pointerover hover never triggers speculative /browse prefetch', async () => {
   const h = makeWatchTurboHarness({}, { fastTimers: false });
   await primeAuth(h);
   const baseCalls = h.networkCalls.length;
@@ -321,64 +263,30 @@ test('predictive-browse: hover /browse prefetch (45ms dwell, touch ignore, coold
     return { anchor, host };
   };
 
-  // Touch pointerType is ignored
-  const { anchor: touchAnchor } = makeHoverAnchor('https://www.youtube.com/@touchchan');
-  h.emitDoc('pointerover', { pointerType: 'touch', target: touchAnchor });
-  await wait(155);
-  assert.equal(h.networkCalls.length, baseCalls, 'Touch pointerover must not trigger hover browse prefetch');
-
-  // target="_blank" and download are skipped
-  const { anchor: blankAnchor } = makeHoverAnchor('https://www.youtube.com/@blank', { target: '_blank' });
-  h.emitDoc('pointerover', { pointerType: 'mouse', target: blankAnchor });
-  await wait(155);
-  assert.equal(h.networkCalls.length, baseCalls, 'target=_blank must be skipped');
-
-  // Valid hover >= 15ms fires low-priority /browse
   const { anchor: chanA } = makeHoverAnchor('https://www.youtube.com/', { hostTag: 'ytd-topbar-logo-renderer' });
   h.emitDoc('pointerover', { pointerType: 'mouse', target: chanA });
-  await wait(5);
-  assert.equal(h.networkCalls.length, baseCalls, 'Must not fire before 15ms dwell');
-  await wait(35);
-  assert.equal(h.networkCalls.length, baseCalls + 1, 'Should fire /browse after 15ms dwell');
-  assert.equal(h.networkCalls[baseCalls].priority, 'low');
+  await wait(80);
+  assert.equal(h.networkCalls.length, baseCalls, 'Hover pointerover must never fire speculative /browse');
 
-  // Hovering a second target aborts prior unclaimed speculative browse (max 1 in flight)
   const { anchor: chanB } = makeHoverAnchor('https://www.youtube.com/feed/subscriptions', { hostTag: 'ytd-guide-entry-renderer' });
   h.emitDoc('pointerover', { pointerType: 'mouse', target: chanB });
-  await wait(155);
-  assert.equal(h.networkCalls.length, baseCalls + 2);
-
-  // yt-navigate-start clears pending hover state cleanly
-  h.emitWin('yt-navigate-start', { detail: { url: '/watch?v=other' } });
+  await wait(80);
+  assert.equal(h.networkCalls.length, baseCalls);
 });
 
-test('predictive-browse: calm /watch background Home warm-up respects settle, doc.hidden, saveData, and predictiveWatchUi', async () => {
+test('predictive-browse: /watch playing never speculatively pre-warms Home FEwhat_to_watch in background', async () => {
   const h = makeWatchTurboHarness();
   await primeAuth(h);
   const baseCalls = h.networkCalls.length;
 
-  // doc.hidden skips warm-up
-  h.doc.hidden = true;
-  h.emitDoc('playing', { target: { tagName: 'VIDEO', closest: () => null } });
-  await wait(40);
-  assert.equal(h.networkCalls.length, baseCalls, 'doc.hidden must skip calm /watch Home warm-up');
-
-  // saveData skips warm-up
   h.doc.hidden = false;
-  h.win.navigator.connection.saveData = true;
-  h.emitDoc('playing', { target: { tagName: 'VIDEO', closest: () => null } });
-  await wait(40);
-  assert.equal(h.networkCalls.length, baseCalls, 'saveData must skip calm /watch Home warm-up');
-
-  // Valid calm /watch playing warms FEwhat_to_watch at low priority
   h.win.navigator.connection.saveData = false;
   h.emitDoc('playing', { target: { tagName: 'VIDEO', closest: () => null } });
-  await wait(40);
-  assert.equal(h.networkCalls.length, baseCalls + 1, 'Calm /watch playing should warm FEwhat_to_watch');
-  assert.equal(h.networkCalls[baseCalls].priority, 'low');
+  await wait(50);
+  assert.equal(h.networkCalls.length, baseCalls, '/watch playing must fire 0 background FEwhat_to_watch requests');
 });
 
-test('predictive-browse: SPA Browse/Search hero thumbnail preload deduplicates via WeakSet', () => {
+test('predictive-browse: SPA Browse/Search yt-page-data-fetched injects zero speculative hero thumbnail preloads', () => {
   const winListeners = new Map();
   const appended = [];
   const doc = {
@@ -396,7 +304,7 @@ test('predictive-browse: SPA Browse/Search hero thumbnail preload deduplicates v
     removeEventListener: () => {},
   };
 
-  const handle = installPageLoadAccelerator({
+  installPageLoadAccelerator({
     win,
     doc,
     config: { ...DEFAULT_CONFIG, cdnPreconnect: true },
@@ -432,17 +340,9 @@ test('predictive-browse: SPA Browse/Search hero thumbnail preload deduplicates v
     },
   };
 
-  // First yt-page-data-fetched preloads thumbnail
   for (const fn of winListeners.get('yt-page-data-fetched') || []) {
     fn({ detail: { pageData: { response: browseResponse } } });
   }
-  const countAfterFirst = appended.filter((el) => el.rel === 'preload' && el.as === 'image').length;
-  assert.ok(countAfterFirst >= 1, 'yt-page-data-fetched should preload hero thumbnail');
-
-  // Second call via yt-page-data-fetched on the SAME object is deduplicated by WeakSet
-  for (const fn of winListeners.get('yt-page-data-fetched') || []) {
-    fn({ detail: { pageData: { response: browseResponse } } });
-  }
-  const countAfterSecond = appended.filter((el) => el.rel === 'preload' && el.as === 'image').length;
-  assert.equal(countAfterSecond, countAfterFirst, 'WeakSet must deduplicate repeated preload calls on the same response object');
+  const preloadCount = appended.filter((el) => el.rel === 'preload' && el.as === 'image').length;
+  assert.equal(preloadCount, 0, 'yt-page-data-fetched must not flood head with speculative hero thumbnail preloads');
 });

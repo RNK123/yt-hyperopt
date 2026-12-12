@@ -88,7 +88,7 @@ test('page-load-accelerator: cold /watch preconnects i.ytimg.com + fonts.gstatic
   ]);
 });
 
-test('page-load-accelerator: cold /watch skips sidebar/avatar image preloads while SPA keeps them', () => {
+test('page-load-accelerator: both cold and SPA /watch skip speculative sidebar/avatar image preloads', () => {
   const links = [];
   const winListeners = new Map();
   const doc = {
@@ -159,13 +159,13 @@ test('page-load-accelerator: cold /watch skips sidebar/avatar image preloads whi
 
   const coldPreloads = links.filter((l) => l.rel === 'preload' && l.as === 'image');
   assert.equal(coldPreloads.length, 0);
-  assert.equal(commentsHintCalled, 0, 'cold /watch defers comments hint past HTML parse');
+  assert.equal(commentsHintCalled, 0, 'never fires speculative comments hint');
 
   for (const fn of winListeners.get('yt-page-data-fetched') || []) {
     fn({ detail: { pageData: { response: watchData } } });
   }
   const spaPreloads = links.filter((l) => l.rel === 'preload' && l.as === 'image');
-  assert.equal(spaPreloads.length, 2);
+  assert.equal(spaPreloads.length, 0);
 });
 
 test('font-defer: always defers unparsed Google Fonts without localStorage bypass, skipping only when link.sheet exists', () => {

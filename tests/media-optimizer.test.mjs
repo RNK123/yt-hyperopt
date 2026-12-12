@@ -92,9 +92,9 @@ test('media-optimizer preserves AV1/VP9 in auto mode and trims old MSE buffer', 
   ms.addSourceBuffer('video/mp4');
   handle.trimNow();
 
-  assert.deepEqual(removed, [[0, 150]]);
+  assert.deepEqual(removed, [[0, 165]]);
   assert.equal(stats.mseTrimsPerformed, 1);
-  assert.equal(stats.mseSecondsFreed, 150);
+  assert.equal(stats.mseSecondsFreed, 165);
 });
 
 test('media-optimizer does not send speculative googlevideo prewarm on scrub/seek and never mutates video.preload', () => {

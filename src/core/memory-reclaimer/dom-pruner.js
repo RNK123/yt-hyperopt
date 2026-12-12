@@ -197,11 +197,11 @@ export function mrPruneHiddenEngagementPanels(doc, stats, page) {
     if (!panel || !isFn(panel.querySelector)) continue;
     const isr = panel.querySelector('ytd-item-section-renderer');
     if (isr) {
-      mrSpliceOrPrune(doc, stats, isr, 6, 12, () => isr.querySelector?.('#contents'));
+      mrSpliceOrPrune(doc, stats, isr, 2, 4, () => isr.querySelector?.('#contents'));
     }
     const transcriptSegments = panel.querySelector('ytd-transcript-segment-list-renderer #segments-container');
     if (transcriptSegments) {
-      mrPruneHiddenContainerChildren(doc, stats, transcriptSegments, 6, 20);
+      mrPruneHiddenContainerChildren(doc, stats, transcriptSegments, 2, 4);
     }
   }
 }
@@ -212,19 +212,19 @@ export function mrPruneHiddenPageDom(doc, stats, page) {
   if (tag === 'YTD-BROWSE' || tag === 'YTD-CHANNEL-PAGE') {
     const grids = mrQueryAllOrOne(page, 'ytd-rich-grid-renderer');
     for (let i = 0; i < grids.length; i++) {
-      mrSpliceOrPrune(doc, stats, grids[i], 6, 8, () => grids[i].querySelector?.('#contents'), 6, 8);
+      mrSpliceOrPrune(doc, stats, grids[i], 2, 4, () => grids[i].querySelector?.('#contents'), 2, 4);
     }
     if (grids.length === 0 || tag === 'YTD-CHANNEL-PAGE') {
-      for (const el of mrQueryAllOrOne(page, 'ytd-section-list-renderer')) mrSplicePolymerContents(el, 6, 8);
-      for (const el of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) mrSplicePolymerContents(el, 6, 8);
+      for (const el of mrQueryAllOrOne(page, 'ytd-section-list-renderer')) mrSplicePolymerContents(el, 2, 4);
+      for (const el of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) mrSplicePolymerContents(el, 2, 4);
     }
   } else if (tag === 'YTD-SEARCH') {
-    for (const el of mrQueryAllOrOne(page, 'ytd-section-list-renderer')) mrSplicePolymerContents(el, 6, 8);
+    for (const el of mrQueryAllOrOne(page, 'ytd-section-list-renderer')) mrSplicePolymerContents(el, 2, 4);
     for (const el of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) {
-      mrSpliceOrPrune(doc, stats, el, 6, 8, () => el.querySelector?.('#contents'));
+      mrSpliceOrPrune(doc, stats, el, 2, 4, () => el.querySelector?.('#contents'));
     }
   } else if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') {
-    mrPruneWatchSections(doc, stats, page, 6, 8, 6, 8);
+    mrPruneWatchSections(doc, stats, page, 2, 4, 2, 4);
     mrPruneHiddenEngagementPanels(doc, stats, page);
   }
 }

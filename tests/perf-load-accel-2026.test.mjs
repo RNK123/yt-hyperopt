@@ -71,7 +71,7 @@ function makeWatchTurboEnv({
     TextDecoder,
     TextEncoder,
   };
-  const config = { ...DEFAULT_CONFIG, ...configOverrides };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true, ...configOverrides };
   const stats = createStats();
   const natives = {
     fetch: fetchImpl,
@@ -343,29 +343,30 @@ test('L3: handleSearchFetch hits srC, in-flight srF (with AbortController), and 
   let resolveSlowSearch = null;
   let abortedSignals = 0;
   let searchNetworkCalls = 0;
-  const fetchImpl = (url, init) => {
-    if (String(url).includes('/search')) {
+  const fetchImpl = async (url, init) => {
+    const u = typeof url === 'string' ? url : url.url;
+    if (u.includes('/search')) {
       searchNetworkCalls += 1;
-      if (init?.signal) {
-        init.signal.addEventListener('abort', () => {
+      const sig = init?.signal || (typeof url === 'object' ? url?.signal : null);
+      if (sig) {
+        sig.addEventListener('abort', () => {
           abortedSignals += 1;
         });
       }
-      const parsed = JSON.parse(init.body);
+      const rawBody = typeof init?.body === 'string' ? init.body : await url.clone().text();
+      const parsed = JSON.parse(rawBody);
       if (parsed.query === 'slow-abort') {
         return new Promise((resolve) => {
           resolveSlowSearch = () =>
             resolve(new Response(JSON.stringify({ query: 'slow-abort' }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
         });
       }
-      return Promise.resolve(
-        new Response(JSON.stringify({ contents: { q: parsed.query } }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      );
+      return new Response(JSON.stringify({ contents: { q: parsed.query } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
-    return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
 
   const { win, stats, emitDoc, emitWin } = makeWatchTurboEnv({ fetchImpl, hasJsonParseHook: true });
@@ -390,7 +391,7 @@ test('L3: handleSearchFetch hits srC, in-flight srF (with AbortController), and 
   assert.equal(searchNetworkCalls, 1, 'Opaque search Request must hit prefetched cache without duplicate fetch');
   assert.equal(stats.browseHits, 1);
 
-  // 2. popstate back-nav opaque search Request hits historyCache (hiC)
+  // 2. popstate back-nav opaque search Request fetches fresh network response (zero multi-MB hiC buffering)
   emitWin('popstate', {});
   const opaqueBackReq = new Request('https://www.youtube.com/youtubei/v1/search?prettyPrint=false', {
     method: 'POST',
@@ -399,8 +400,8 @@ test('L3: handleSearchFetch hits srC, in-flight srF (with AbortController), and 
   const resBack = await win.fetch(opaqueBackReq);
   const dataBack = await resBack.json();
   assert.equal(dataBack.contents.q, 'rust lang');
-  assert.equal(searchNetworkCalls, 1, 'popstate opaque search must hit hiC');
-  assert.equal(stats.browseHits, 2);
+  assert.equal(searchNetworkCalls, 2, 'popstate opaque search must fetch fresh without stale hiC');
+  assert.equal(stats.browseHits, 1);
 
   // 3. In-flight search abort propagates to prefetch AbortController
   const inpSlow = { name: 'search_query', value: 'slow-abort', closest: () => ({}) };

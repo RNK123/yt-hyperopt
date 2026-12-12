@@ -22,9 +22,9 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
     },
   };
 
-  assert.equal(DEFAULT_CONFIG.spaNavResetThreshold, 75);
-  assert.equal(DEFAULT_CONFIG.domNodeResetThreshold, 55000);
-  assert.equal(DEFAULT_CONFIG.jsHeapResetMB, 1200);
+  assert.equal(DEFAULT_CONFIG.spaNavResetThreshold, 55);
+  assert.equal(DEFAULT_CONFIG.domNodeResetThreshold, 38000);
+  assert.equal(DEFAULT_CONFIG.jsHeapResetMB, 850);
 
   const stats = createStats();
   stats.spaNavCount = 12;

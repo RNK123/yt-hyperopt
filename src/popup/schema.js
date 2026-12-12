@@ -5,19 +5,19 @@ const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
 
 /* @ytho-strip-start */
 const FALLBACK_DEFAULT_CONFIG = Object.freeze({
-  configVersion: 15, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
+  configVersion: 16, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
   timerScheduler: true, backgroundIntervalFloorMs: 1000, resizeLoopGuard: true,
-  cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 900,
-  pruneLiveChat: true, maxLiveChatMessages: 120, silenceTelemetry: true, smartSpaHeapReset: true,
-  spaNavResetThreshold: 75, domNodeResetThreshold: 55000, trimMediaBuffer: true, keepPastBufferSeconds: 30,
+  cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 600,
+  pruneLiveChat: true, maxLiveChatMessages: 80, silenceTelemetry: true, smartSpaHeapReset: true,
+  spaNavResetThreshold: 55, domNodeResetThreshold: 38000, trimMediaBuffer: true, keepPastBufferSeconds: 15,
   codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,
   disableRipples: true, disableHeavyTransitions: true,
-  warpWatchPrefetch: true, warpBrowsePrefetch: true, warpHydrationBoost: true,
-  instantWatchPaint: true, predictiveWatchUi: true, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 12,
+  warpWatchPrefetch: false, warpBrowsePrefetch: false, warpHydrationBoost: true,
+  instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 10,
   proactiveAdShield: true, sponsorBlock: true,
   sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
-  flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 1200,
-  elementPoolCap: 40, maxInlinePreviewPlayers: 1,
+  flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 850,
+  elementPoolCap: 16, maxInlinePreviewPlayers: 0,
 });
 /* @ytho-strip-end */
 
@@ -52,11 +52,10 @@ const ESSENTIAL_ITEMS = [
 
 const ADVANCED_GROUPS = [
   ['speed', 'Vitesse & Navigation', true, [
-    ['warpWatchPrefetch', 'Démarrage vidéo au clic', 'Prépare la vidéo dès le clic confirmé'],
-    ['warpBrowsePrefetch', 'Navigation rapide des pages', 'Prépare chaînes et flux dès le clic'],
-    ['instantWatchPaint', 'Rendu immédiat de la page', 'Affiche l’interface vidéo sans délai inutile'],
-    ['predictiveWatchUi', 'Interface vidéo instantanée (survol + aperçu)', 'Pré-charge /next, cache Accueil/Abos et survol pages/chaînes'],
-    ['trimWatchPayload', 'Allègement des réponses vidéo', 'Filtre les données superflues avant affichage'],
+    ['instantWatchPaint', 'Rendu immédiat de la page', 'Affiche les pages sans animations ni délais superflus'],
+    ['trimWatchPayload', 'Allègement des réponses JSON', 'Élimine les blocs publicitaires et données inutiles'],
+    ['warpWatchPrefetch', 'Amorçage vidéo au clic (optionnel)', 'Lance la requête vidéo dès le clic confirmé uniquement'],
+    ['warpBrowsePrefetch', 'Amorçage pages au clic (optionnel)', 'Lance la requête de page dès le clic confirmé uniquement'],
   ]],
   ['ui', 'Interface & Effets', false, [
     ['disableAmbientMode', 'Couper le mode Ambiant', 'Supprime le halo lumineux autour du lecteur'],

@@ -1,4 +1,4 @@
-import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, addBoundedSet, clearTimer, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { NATIVE_JSON_STRINGIFY, addBoundedSet, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, setBounded } from '../dom-helpers.js';
 import { wt2ReadJsonBool, wt2ReadJsonStr, wtMakeFastCachedResponse, wtScheduleIdlePreparse } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
@@ -9,6 +9,7 @@ import {
   getFreshCache,
   getRequestSignal,
   hasEmptyBody,
+  hasUninspectableInitBody,
   makeTextRecord,
   parseInitJsonBody,
   readRequestBodyJson,
@@ -19,23 +20,16 @@ import {
 } from './body-utils.js';
 import { claimSplitWatchPlayer } from './split-watch.js';
 
-const SHORTS_CACHE_MAX_ENTRIES = 4;
-const SHORTS_CACHE_TTL_MS = 60_000;
-const SHORTS_MAX_TRACKED_IDS = 128;
-const SHORTS_SEQ_QUEUE_CAP = 12;
-const SHORTS_SEQ_PREFETCH_COUNT = 2;
+const SHORTS_CACHE_MAX_ENTRIES = 2;
+const SHORTS_CACHE_TTL_MS = 30_000;
+const SHORTS_MAX_TRACKED_IDS = 64;
 const SHORTS_BYTES_STREAMING_DATA = [34, 115, 116, 114, 101, 97, 109, 105, 110, 103, 68, 97, 116, 97, 34]; // "streamingData"
 const SHORTS_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
 const SHORTS_BYTES_LOGIN_REQUIRED = [34, 76, 79, 71, 73, 78, 95, 82, 69, 81, 85, 73, 82, 69, 68, 34]; // "LOGIN_REQUIRED"
 
 export function createShortsTurbo(ctx, rt, com, boost) {
-  const { win, doc, config, stats, natives } = ctx;
+  const { win, config, stats } = ctx;
 
-  let seqQueue = [];
-  let seqTimer = null;
-  let seqNavToken = 0;
-  let pendingSeqDelivery = null;
-  let seqDeliverTimer = null;
   let poTokenProbeMisses = 0;
 
   function markShortId(videoId) {
@@ -143,14 +137,10 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         .finally(() => {
           rt.actPf = Math.max(0, rt.actPf - 1);
           if (flightMap.get(videoId) === flightEntry) flightMap.delete(videoId);
-          if (seqQueue.length > 0 && seqTimer === null && win.location?.pathname?.startsWith('/shorts/')) {
-            scheduleSequencePrefetch(80);
-          }
         });
       flightMap.set(videoId, flightEntry);
     };
 
-    // Channel 1: reel/reel_item_watch
     const matchesReelMeta = (entry) =>
       Boolean(
         entry &&
@@ -190,7 +180,6 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       }
     }
 
-    // Channel 2: /youtubei/v1/player in parallel when Desktop disablePlayerResponse === true
     if (disablePlayerResponse === true) {
       const cachedPr = getFreshCache(rt.shPC, videoId);
       const prCacheHit = Boolean(cachedPr && (cachedPr.playerParams || null) === effectivePlayerParams);
@@ -267,7 +256,6 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       null;
     return {
       videoId,
-      // Proto3 bool defaults to false when omitted: only explicit true requests metadata-only
       requirePlayerResponse: parsed.disablePlayerResponse !== true,
       params,
       playerParams,
@@ -385,7 +373,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       }
       return baseFetch.apply(thisArg, args);
     }
-    if (hasEmptyBody(input, init)) return baseFetch.apply(thisArg, args);
+    if (hasEmptyBody(input, init) || hasUninspectableInitBody(init)) return baseFetch.apply(thisArg, args);
     if ((rt.shC.size > 0 || rt.shF.size > 0) && canInspectOpaqueBody(input, init)) {
       const fallbackNav = rt.navS;
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
@@ -565,9 +553,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       );
     }
 
-    const needPoTokenProbe = !rt.getPoToken?.() && (onShortsRoute || poTokenProbeMisses < 2);
+    const needPoTokenProbe = config.warpWatchPrefetch && !rt.getPoToken?.() && (onShortsRoute || poTokenProbeMisses < 2);
     if (
-      (needPoTokenProbe || (onShortsRoute && !rt.cap.shortsDefaultPlayerParams)) &&
+      (needPoTokenProbe || (config.warpWatchPrefetch && onShortsRoute && !rt.cap.shortsDefaultPlayerParams)) &&
       canInspectOpaqueBody(input, init)
     ) {
       readRequestBodyJson(win, rt.dec, input, init)
@@ -583,239 +571,8 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, onShortsRoute);
   }
 
-  function clearSeqTimer() {
-    seqTimer = clearTimer(natives, seqTimer, win);
-  }
-
-  function clearSeqDeliverTimer() {
-    seqDeliverTimer = clearTimer(natives, seqDeliverTimer, win);
-  }
-
-  function getSeededShortsVideoId() {
-    if (win.location?.pathname?.startsWith('/shorts/')) {
-      return extractCurrentVideoId(win.location.href) || null;
-    }
-    if (rt.navS?.videoId && Date.now() - rt.navS.ts < 2500) {
-      return rt.navS.videoId;
-    }
-    return null;
-  }
-
-  function isDecoupleEligibleBody(parsed) {
-    return Boolean(
-      isObj(parsed) &&
-        isStr(parsed.sequenceParams) &&
-        parsed.sequenceParams &&
-        !parsed.continuation &&
-        parsed.inputType !== 'REEL_WATCH_INPUT_TYPE_SEEDLESS_SEQUENCE'
-    );
-  }
-
-  function flushPendingSequenceDelivery() {
-    if (!pendingSeqDelivery) return false;
-    const onShorts = Boolean(win.location?.pathname?.startsWith('/shorts/'));
-    // Home/Watch -> Shorts: the decoupled response can land before pushState updates the URL.
-    const enteringShorts = !onShorts && Boolean(rt.navS?.videoId && Date.now() - rt.navS.ts < 2500);
-    if (pendingSeqDelivery.token !== seqNavToken || !config.enabled || (!onShorts && !enteringShorts)) {
-      pendingSeqDelivery = null;
-      clearSeqDeliverTimer();
-      return false;
-    }
-    if (!onShorts) return false;
-    const sh = doc?.querySelector?.('ytd-shorts');
-    if (sh && sh.firstShortsData) {
-      const data = pendingSeqDelivery.data;
-      pendingSeqDelivery = null;
-      clearSeqDeliverTimer();
-      sh.reelWatchSequenceResponse = data;
-      sh.cachedReelWatchSequenceResponse = data;
-      return true;
-    }
-    return false;
-  }
-
-  function ingestSequenceEntries(data) {
-    if (
-      !config.enabled ||
-      !config.warpWatchPrefetch ||
-      doc?.hidden === true ||
-      win.navigator?.connection?.saveData === true
-    ) {
-      return;
-    }
-    const entries = Array.isArray(data?.entries) ? data.entries : null;
-    if (!entries || entries.length === 0) return;
-    const seen = new Set();
-    for (let i = 0; i < seqQueue.length; i++) seen.add(seqQueue[i].videoId);
-    for (let i = 0; i < entries.length; i++) {
-      const ep = entries[i]?.command?.reelWatchEndpoint || entries[i]?.reelWatchEndpoint;
-      if (!ep || !isStr(ep.videoId) || !ep.videoId) continue;
-      markShortId(ep.videoId);
-      if (!seen.has(ep.videoId) && seqQueue.length < SHORTS_SEQ_QUEUE_CAP) {
-        seen.add(ep.videoId);
-        seqQueue.push({
-          videoId: ep.videoId,
-          params: isStr(ep.params) && ep.params ? ep.params : null,
-          playerParams: isStr(ep.playerParams) && ep.playerParams ? ep.playerParams : null,
-        });
-      }
-    }
-    scheduleSequencePrefetch(120);
-  }
-
-  function passthroughSequence(baseFetch, thisArg, args) {
-    const promise = baseFetch.apply(thisArg, args);
-    if (
-      !config.enabled ||
-      !config.warpWatchPrefetch ||
-      doc?.hidden === true ||
-      win.navigator?.connection?.saveData === true ||
-      !promise ||
-      !isFn(promise.then)
-    ) {
-      return promise;
-    }
-    const startGen = rt.wGen;
-    return promise.then((res) => {
-      if (res && res.status === 200 && isFn(res.clone)) {
-        try {
-          res
-            .clone()
-            .text()
-            .then((text) => {
-              if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return;
-              if (!text || !text.includes('"reelWatchEndpoint"')) return;
-              let data;
-              try {
-                data = NATIVE_JSON_PARSE(text);
-              } catch {
-                return;
-              }
-              ingestSequenceEntries(data);
-            })
-            .catch(() => {});
-        } catch {
-          // Ignore clone failure
-        }
-      }
-      return res;
-    });
-  }
-
-  // ytd-shorts may need well over 150ms to get firstShortsData: retry (bounded, ~3s) instead of once,
-  // otherwise the decoupled sequence is never delivered and swiping to the next Short breaks.
-  function scheduleSeqDeliveryRetry(attempt) {
-    if (flushPendingSequenceDelivery() || !pendingSeqDelivery || attempt >= 25 || !isFn(natives.setTimeout)) return;
-    clearSeqDeliverTimer();
-    const delayMs = attempt === 0 ? 30 : attempt === 1 ? 60 : 120;
-    seqDeliverTimer = natives.setTimeout.call(win, () => {
-      seqDeliverTimer = null;
-      scheduleSeqDeliveryRetry(attempt + 1);
-    }, delayMs);
-  }
-
-  function launchDecoupledSequence(baseFetch, thisArg, args) {
-    const startGen = rt.wGen;
-    const startToken = ++seqNavToken;
-    pendingSeqDelivery = null;
-    clearSeqDeliverTimer();
-    const realPromise = baseFetch.apply(thisArg, args);
-    if (realPromise && isFn(realPromise.then)) {
-      realPromise
-        .then((res) => {
-          if (!res || res.status !== 200 || !isFn(res.text)) return;
-          return res.text().then((text) => {
-            if (!config.enabled || rt.wGen !== startGen || startToken !== seqNavToken || !text) return;
-            let data;
-            try {
-              data = NATIVE_JSON_PARSE(text);
-            } catch {
-              return;
-            }
-            if (
-              !isObj(data) ||
-              (!Array.isArray(data.entries) && !data.continuationEndpoint && !Array.isArray(data.prevEntries))
-            ) {
-              return;
-            }
-            pendingSeqDelivery = { token: startToken, data };
-            scheduleSeqDeliveryRetry(0);
-            ingestSequenceEntries(data);
-          });
-        })
-        .catch(() => {});
-    }
-    return makeJsonResponse(win, { bodyText: '{}', status: 200, statusText: 'OK', contentType: 'application/json' });
-  }
-
-  function prefetchUpcomingSequence() {
-    seqTimer = null;
-    if (!config.enabled || !config.warpWatchPrefetch || doc?.hidden === true) return;
-    if (win.navigator?.connection?.saveData === true) return;
-    const p = win.location?.pathname || '';
-    if (!p.startsWith('/shorts/')) return;
-    const curVid = extractCurrentVideoId(win.location?.href);
-    let ready = 0;
-    for (let i = 0; i < seqQueue.length && ready < SHORTS_SEQ_PREFETCH_COUNT; i++) {
-      const item = seqQueue[i];
-      if (!item || !item.videoId || item.videoId === curVid) continue;
-      if (getFreshCache(rt.shC, item.videoId) || rt.shF.has(item.videoId)) {
-        ready += 1;
-        continue;
-      }
-      if (prefetchShorts(item, null, { urgent: false, lowPriority: true })) {
-        ready += 1;
-      } else {
-        break;
-      }
-    }
-  }
-
-  function scheduleSequencePrefetch(delayMs) {
-    clearSeqTimer();
-    if (seqQueue.length === 0 || !isFn(natives.setTimeout)) return;
-    seqTimer = natives.setTimeout.call(win, prefetchUpcomingSequence, delayMs);
-  }
-
-  function handleSequenceFetch(input, init, baseFetch, thisArg, args) {
-    const canDecouple = Boolean(
-      config.enabled &&
-        (config.instantWatchPaint || config.warpHydrationBoost) &&
-        isFn(win.Response) &&
-        getSeededShortsVideoId()
-    );
-    if (canDecouple) {
-      if (init && isStr(init.body)) {
-        const body = init.body;
-        const seqParams = wt2ReadJsonStr(body, '"sequenceParams"');
-        if (seqParams !== undefined) {
-          if (
-            seqParams &&
-            !body.includes('"continuation"') &&
-            !body.includes('REEL_WATCH_INPUT_TYPE_SEEDLESS_SEQUENCE')
-          ) {
-            return Promise.resolve(launchDecoupledSequence(baseFetch, thisArg, args));
-          }
-          return passthroughSequence(baseFetch, thisArg, args);
-        }
-        const parsed = parseInitJsonBody(init);
-        if (isDecoupleEligibleBody(parsed)) {
-          return Promise.resolve(launchDecoupledSequence(baseFetch, thisArg, args));
-        }
-        return passthroughSequence(baseFetch, thisArg, args);
-      }
-      if (canInspectOpaqueBody(input, init)) {
-        const reqSignal = getRequestSignal(input, init);
-        return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
-          if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
-          if (isDecoupleEligibleBody(parsed) && getSeededShortsVideoId()) {
-            return launchDecoupledSequence(baseFetch, thisArg, args);
-          }
-          return passthroughSequence(baseFetch, thisArg, args);
-        });
-      }
-    }
-    return passthroughSequence(baseFetch, thisArg, args);
+  function handleSequenceFetch(_input, _init, baseFetch, thisArg, args) {
+    return baseFetch.apply(thisArg, args);
   }
 
   function abortInFlight() {
@@ -836,37 +593,12 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     handleSequence: handleSequenceFetch,
     abortInFlight,
     onShortsNavStart(isShortsDest) {
-      if (!isShortsDest) {
-        abortInFlight();
-        seqNavToken += 1;
-        pendingSeqDelivery = null;
-        clearSeqDeliverTimer();
-        // Leaving Shorts: the previous feed's queue must not be prefetched on the next Shorts visit.
-        clearSeqTimer();
-        seqQueue.length = 0;
-      }
+      if (!isShortsDest) abortInFlight();
     },
-    onShortsPlaying() {
-      scheduleSequencePrefetch(50);
-    },
+    onShortsPlaying() {},
     onShortsNavFinish(curVid) {
-      flushPendingSequenceDelivery();
-      if (curVid) {
-        markShortId(curVid);
-        if (seqQueue.length > 0) {
-          seqQueue = seqQueue.filter((item) => item.videoId !== curVid);
-        }
-      }
-      if (seqQueue.length > 0) {
-        scheduleSequencePrefetch(120);
-      }
+      if (curVid) markShortId(curVid);
     },
-    resetSequence() {
-      clearSeqTimer();
-      clearSeqDeliverTimer();
-      seqNavToken += 1;
-      pendingSeqDelivery = null;
-      seqQueue.length = 0;
-    },
+    resetSequence() {},
   };
 }

@@ -309,7 +309,7 @@ test('watch-turbo streams /get_watch incrementally: preconnects on Chunk 0, deli
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG, disableAmbientMode: true },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true, disableAmbientMode: true },
     stats,
     natives: { setTimeout, clearTimeout },
     onPreconnectOrigin: (o) => preconnects.push(o),
@@ -321,9 +321,9 @@ test('watch-turbo streams /get_watch incrementally: preconnects on Chunk 0, deli
     ['https://rr1---sn-a.googlevideo.com', 'https://rr2---sn-a.googlevideo.com']
   );
 
-  // Hover starts streaming /get_watch
+  // Confirmed pointerdown starts streaming /get_watch
   const anchor = { href: 'https://www.youtube.com/watch?v=streamVid01', target: '', hasAttribute: () => false };
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => anchor } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => anchor } });
   await wait(85);
   assert.equal(networkCalls.length, 1);
 
@@ -416,13 +416,13 @@ test('watch-turbo cancels unclaimed streaming /get_watch on pruneExpiredCaches(t
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: { setTimeout, clearTimeout },
   });
 
-  docListeners.get('touchstart')({
-    touches: [{}],
+  docListeners.get('pointerdown')({
+    button: 0,
     target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=cancelVid1', target: '', hasAttribute: () => false }) },
   });
   await wait(85);
@@ -515,12 +515,12 @@ test('watch-turbo resolves /@handle and guide browseEndpoints with exact browseI
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpBrowsePrefetch: true },
     stats,
     natives: { setTimeout, clearTimeout },
   });
 
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => guideYouAnchor } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => guideYouAnchor } });
   await wait(100);
   assert.equal(stats.browsePrefetched, 1);
   assert.equal(JSON.parse(calls[0]).params, 'KgN5b3U%3D');
@@ -622,7 +622,7 @@ test('ytcfg-patcher clears ZWIEBACK_PING_URLS, applies verified 2026 flags, and 
   assert.equal(store.EXPERIMENT_FLAGS.enable_attention_logging_measure_on_shown, false);
   assert.equal(store.EXPERIMENT_FLAGS.qoe_send_and_write, false);
   assert.equal(store.EXPERIMENT_FLAGS.mweb_delay_response_received_actions, 0);
-  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_early_continuation_number_prior_to_last_short, 4);
+  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_early_continuation_number_prior_to_last_short, 2);
 
   // Subsequent ytcfg.set('ZWIEBACK_PING_URLS', [...]) also cleared
   win.ytcfg.set('ZWIEBACK_PING_URLS', ['https://www.google.com/pagead/lvz?evtid=2']);
@@ -761,14 +761,14 @@ test('watch-turbo pre-headers claim taps clone incrementally and cancels early; 
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: { setTimeout, clearTimeout },
     onPreconnectOrigin: (o) => preconnects.push(o),
   });
 
   // 1. Pre-headers claim: taps clone incrementally without blocking primary stream
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=preHdr01', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=preHdr01', target: '', hasAttribute: () => false }) } });
   await wait(80);
   const claimP = handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -790,7 +790,7 @@ test('watch-turbo pre-headers claim taps clone incrementally and cancels early; 
   assert.ok((await res1.text()).endsWith('TAIL_OK'));
 
   // 2. Mid-stream consumer cancel cancels underlying prefetch reader
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=consCancel2', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=consCancel2', target: '', hasAttribute: () => false }) } });
   await wait(80);
   const res2 = await handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -806,7 +806,7 @@ test('watch-turbo pre-headers claim taps clone incrementally and cancels early; 
   assert.ok(ctrl2);
 
   // 3. Unclaimed single-chunk stream caches zero-copy and serves 0ms hit
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=singleCh3', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=singleCh3', target: '', hasAttribute: () => false }) } });
   await wait(95);
   assert.equal(stats.getWatchPrefetched, 1);
   const gwBefore = gwSeq;
@@ -942,7 +942,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
   };
   win.fetch = baseFetch;
 
-  const config = { ...DEFAULT_CONFIG };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true };
   const stats = createStats();
   const preconnects = [];
   const handle = installWatchTurbo({
@@ -955,7 +955,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
   });
 
   // 1. Oversized (>8 MiB) immediately cancels reader and falls back cleanly
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=bigVid01', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=bigVid01', target: '', hasAttribute: () => false }) } });
   await wait(95);
   assert.equal(oversizedCancelled, true);
   mode = 'fresh';
@@ -971,7 +971,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
 
   // 2. Pre-aborted signal does NOT consume cached/in-flight response; mid-stream abort errors stream & cancels upstream
   mode = 'abort';
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=abVid02', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=abVid02', target: '', hasAttribute: () => false }) } });
   await wait(85);
   const preAc = new AbortController();
   preAc.abort();
@@ -1008,7 +1008,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
 
   // 3. Mid-stream upstream error propagates to claimed consumer stream
   mode = 'miderr';
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=errVid03', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=errVid03', target: '', hasAttribute: () => false }) } });
   await wait(85);
   const errRes = await handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -1025,7 +1025,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
 
   // 4. updateConfig({ warpWatchPrefetch: false }) cancels unclaimed streaming reader
   mode = 'cfg';
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=cfgVid04', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=cfgVid04', target: '', hasAttribute: () => false }) } });
   await wait(85);
   config.warpWatchPrefetch = false;
   handle.updateConfig();
@@ -1036,7 +1036,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
 
   // 5. Pre-headers stale generation cancels response body immediately on arrival
   mode = 'stale';
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=staleVid05', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=staleVid05', target: '', hasAttribute: () => false }) } });
   await wait(80);
   handle.pruneExpiredCaches(true);
   resolveStale(new Response(new ReadableStream({ cancel() { staleBodyCancelled = true; } }), { status: 200 }));
@@ -1045,7 +1045,7 @@ test('regression: streaming /get_watch cancels oversized streams (>8 MiB), respe
 
   // 6. tapResponseClone stops early after finding 2 googlevideo origins
   mode = 'nocom';
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=noCom06', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=noCom06', target: '', hasAttribute: () => false }) } });
   await wait(80);
   const noComP = handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -1104,16 +1104,16 @@ test('regression: mid-stream /get_watch claim releases activePrefetches slot so 
   const handle = installWatchTurbo({
     win,
     doc: { addEventListener: (t, fn) => docListeners.set(t, fn) },
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true },
     stats,
     natives: { setTimeout, clearTimeout },
   });
 
   // Occupy slot 1 with an in-flight /browse prefetch
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/feed/subscriptions', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/feed/subscriptions', target: '', hasAttribute: () => false }) } });
   await wait(90);
   // Occupy slot 2 with a streaming /get_watch prefetch (activePrefetches === 2)
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=slotVid1', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=slotVid1', target: '', hasAttribute: () => false }) } });
   await wait(85);
   assert.equal(gwBodies.length, 1);
 
@@ -1127,7 +1127,7 @@ test('regression: mid-stream /get_watch claim releases activePrefetches slot so 
     ['/youtubei/v1/get_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'slotVid1' } }) }]
   );
   // While /browse prefetch AND slotVid1's claimed stream are STILL open, another /watch prefetch must not be starved
-  docListeners.get('touchstart')({ touches: [{}], target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=slotVid2', target: '', hasAttribute: () => false }) } });
+  docListeners.get('pointerdown')({ button: 0, target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=slotVid2', target: '', hasAttribute: () => false }) } });
   await wait(85);
   assert.equal(gwBodies.length, 2);
   assert.ok(gwBodies[1].includes('slotVid2'));

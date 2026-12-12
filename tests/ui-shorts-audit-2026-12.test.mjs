@@ -37,20 +37,14 @@ function makeShortsEnv({ pathname = '/', seqBody }) {
 const flush = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const SEQ_INIT = { method: 'POST', body: JSON.stringify({ sequenceParams: 'CgtzZWVk' }) };
 
-test('shorts-turbo: decoupled sequence arriving before pushState (Home -> Shorts) is still delivered', async () => {
+test('shorts-turbo: handleSequence passes reel_watch_sequence straight through without fake "{}" hijacking', async () => {
   const seqBody = { entries: [{ command: { reelWatchEndpoint: { videoId: 'nextShort01' } } }] };
   const env = makeShortsEnv({ pathname: '/', seqBody });
   const res = await env.shorts.handleSequence('/youtubei/v1/reel/reel_watch_sequence', SEQ_INIT, env.baseFetch, env.win, []);
-  assert.equal(await res.text(), '{}'); // decoupled placeholder
+  assert.deepEqual(await res.json(), seqBody);
   await flush();
-  // URL is now updated and ytd-shorts initializes later than the first 150ms retry.
-  env.win.location.pathname = '/shorts/seedShort001';
-  env.win.location.href = 'https://www.youtube.com/shorts/seedShort001';
-  env.timers.shift()?.();
+  assert.equal(env.timers.length, 0);
   assert.equal(env.shortsEl.reelWatchSequenceResponse, undefined);
-  env.shortsEl.firstShortsData = {};
-  env.runTimers();
-  assert.deepEqual(env.shortsEl.reelWatchSequenceResponse, seqBody);
 });
 
 test('shorts-turbo: leaving Shorts drops the previous feed prefetch queue', async () => {

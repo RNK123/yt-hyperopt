@@ -1,4 +1,4 @@
-import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, clearTimer, extractCurrentVideoId, isEditableTarget, isFn, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+import { SEEK_KEYS, SEEK_KEY_CODES, attachFullscreenListeners, extractCurrentVideoId, isEditableTarget, isFn, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
 import {
   SEARCH_FORM_SELECTOR,
   WT_CARD_ACTION_BLOCK_SELECTOR,
@@ -23,9 +23,6 @@ import {
 import { canUseSplitWatch } from './split-watch.js';
 
 const CARD_FALLBACK_SELECTOR = `${WT_VIDEO_CARD_SELECTOR}, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2`;
-const AUTOPLAY_PREFETCH_LEAD_SECS = 18;
-const AUTOPLAY_MIN_DURATION_SECS = 15;
-const AUTOPLAY_CHECK_INTERVAL_MS = 2000;
 
 function isSeedlessShortsHref(href, origin) {
   const u = parseOriginUrl(href, origin || 'https://www.youtube.com');
@@ -62,7 +59,7 @@ function isPrimaryUnmodifiedClick(ev) {
 }
 
 export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
-  const { win, doc, config, natives } = ctx;
+  const { win, doc, config } = ctx;
   if (!doc || !isFn(doc.addEventListener)) return;
 
   let lastPointerDownAnchor = null;
@@ -92,29 +89,6 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
   };
   onSharedEvent(doc, 'playing', onWatchVideoReady, { passive: true, capture: true });
   onSharedEvent(doc, 'loadeddata', onWatchVideoReady, { passive: true, capture: true });
-
-  const prefetchAnchorTarget = (anchor, eagerWatch, allowSplit = true) => {
-    const origin = win.location?.origin;
-    const watchTarget = extractWatchTargetFromAnchor(anchor, origin);
-    if (watchTarget && config.warpWatchPrefetch) {
-      if (eagerWatch) ctx.onWarmPlayerAssets?.();
-      if (allowSplit ? shouldPrefetchGetWatch(win, rt) : rt.isStream()) pf.getWatch(watchTarget);
-      else pf.next(watchTarget);
-      return true;
-    }
-    const shortsTarget = extractShortsTargetFromAnchor(anchor, origin);
-    if (shortsTarget && config.warpWatchPrefetch) {
-      if (eagerWatch) ctx.onWarmPlayerAssets?.();
-      pf.shorts(shortsTarget);
-      return true;
-    }
-    const browseTarget = extractBrowseTargetFromAnchor(anchor, origin);
-    if (browseTarget && config.warpBrowsePrefetch) {
-      pf.browse(browseTarget, anchor.href);
-      return true;
-    }
-    return false;
-  };
 
   const beginMediaNav = (href, vid, { clearPending = false, withBoost = false } = {}) => {
     rt.clrNav(clearPending);
@@ -151,7 +125,6 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     }
   );
 
-  // Keep pointer/click capture listeners immediate so early clicks during HTML stream still trigger urgent prefetch.
   onSharedEvent(
     doc,
     'pointerdown',
@@ -187,7 +160,6 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
                 pf.next(previewTarget, { urgent: true });
               }
             }
-            ctx.onWatchTargetHint?.(previewTarget.videoId);
             return;
           }
           const interactiveTarget = extractBrowseTargetFromInteractive(ev.target);
@@ -236,7 +208,6 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           if (browseTarget) activateBrowseNav(browseTarget, anchor.href);
         }
       }
-      if (sbVid) ctx.onWatchTargetHint?.(sbVid);
     },
     { passive: true, capture: true }
   );
@@ -247,7 +218,10 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       lastPointerDownAnchor = null;
       lastPointerDownVid = null;
       lastPointerDownCard = null;
-      if (rt.navW && !rt.navW.confirmed) rt.navW = null;
+      if (!rt.navW || !rt.navW.confirmed) {
+        rt.navW = null;
+        rt.setPend(null);
+      }
     },
     { passive: true, capture: true }
   );
@@ -269,10 +243,10 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         upAnchor !== lastPointerDownAnchor &&
         (!lastPointerDownVid || upVid !== lastPointerDownVid) &&
         !sameCard &&
-        rt.navW &&
-        !rt.navW.confirmed
+        (!rt.navW || !rt.navW.confirmed)
       ) {
         rt.navW = null;
+        rt.setPend(null);
       }
       lastPointerDownAnchor = null;
       lastPointerDownVid = null;
@@ -309,7 +283,6 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       rt.warmKnownGv?.();
       beginMediaNav(href, target.videoId, { withBoost: true });
       rt.navW = { target, ts: now, confirmed: true };
-      ctx.onWatchTargetHint?.(target.videoId);
       if (config.warpWatchPrefetch) {
         if (shouldPrefetchGetWatch(win, rt)) {
           pf.getWatch(target, { urgent: true });
@@ -325,50 +298,6 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
   const attachDeferredInteractiveListeners = () => {
     if (deferredInteractiveAttached) return;
     deferredInteractiveAttached = true;
-
-    let focusTimer = null;
-    doc.addEventListener(
-      'focusin',
-      (ev) => {
-        if (!config.enabled) return;
-        const t = ev.target;
-        if (!t || !isFn(t.matches)) return;
-        let isFocusVisible = false;
-        try {
-          isFocusVisible = t.matches(':focus-visible');
-        } catch {
-          isFocusVisible = false;
-        }
-        if (!isFocusVisible) return;
-        if (focusTimer !== null) natives.clearTimeout(focusTimer);
-        focusTimer = natives.setTimeout(() => {
-          focusTimer = null;
-          const anchor = wtClosestAnchor(t, true);
-          if (anchor && anchor.href && prefetchAnchorTarget(anchor, false)) return;
-          if (config.warpBrowsePrefetch) {
-            const interactiveTarget = extractBrowseTargetFromInteractive(t);
-            if (interactiveTarget) pf.browse(interactiveTarget);
-          }
-        }, 120);
-      },
-      { passive: true, capture: true }
-    );
-    doc.addEventListener(
-      'focusout',
-      () => { focusTimer = clearTimer(natives, focusTimer); },
-      { passive: true, capture: true }
-    );
-
-    doc.addEventListener(
-      'touchstart',
-      (ev) => {
-        if (!config.enabled || ev.touches?.length !== 1) return;
-        const anchor = wtClosestAnchor(ev.target, true);
-        if (!anchor || !anchor.href) return;
-        prefetchAnchorTarget(anchor, true, false);
-      },
-      { passive: true, capture: true }
-    );
 
     doc.addEventListener(
       'submit',
@@ -387,28 +316,28 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       if (ev.key === 'Enter') {
         const t = ev.target;
         if (t?.name === 'search_query' && isFn(t.closest) && t.closest(SEARCH_FORM_SELECTOR)) {
-          pf.search(t.value);
+          if (config.warpBrowsePrefetch) pf.search(t.value);
           return;
         }
         const anchor = wtClosestAnchor(t, true);
         if (anchor && anchor.href) {
           const watchTarget = extractWatchTargetFromAnchor(anchor, win.location?.origin);
-          if (watchTarget && config.warpWatchPrefetch) {
+          if (watchTarget) {
             rt.onPredictivePointerDown?.(anchor, watchTarget);
             rt.warmKnownGv?.();
-            beginMediaNav(anchor.href, watchTarget.videoId);
+            beginMediaNav(anchor.href, watchTarget.videoId, { withBoost: true });
             rt.navW = { target: watchTarget, ts: Date.now(), confirmed: true };
-            ctx.onWatchTargetHint?.(watchTarget.videoId);
-            if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(watchTarget, { urgent: true });
-            else pf.next(watchTarget, { urgent: true });
+            if (config.warpWatchPrefetch) {
+              if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(watchTarget, { urgent: true });
+              else pf.next(watchTarget, { urgent: true });
+            }
             return;
           }
           const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
-          if (shortsTarget && config.warpWatchPrefetch) {
-            beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true });
+          if (shortsTarget) {
+            beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true });
             rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
-            ctx.onWatchTargetHint?.(shortsTarget.videoId);
-            pf.shorts(shortsTarget, null, { urgent: true });
+            if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
           }
         }
       }
@@ -426,12 +355,6 @@ function findNextPlaylistAnchor(doc) {
     }
   }
   return null;
-}
-
-function isAutoplayEnabled(win, doc) {
-  if (win?.location?.search?.includes('list=') && findNextPlaylistAnchor(doc)) return true;
-  const toggle = doc?.querySelector?.('.ytp-autonav-toggle-button');
-  return Boolean(toggle && toggle.getAttribute?.('aria-checked') === 'true');
 }
 
 function findNextWatchTarget(win, doc, curVid = extractCurrentVideoId(win?.location?.href)) {
@@ -455,51 +378,6 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
     return { reset() {} };
   }
 
-  let lastCheckAt = 0;
-  let lastPrefetchedPair = '';
-
-  function prefetchNextWatch({ urgent = false } = {}) {
-    if (!config.enabled || !config.warpWatchPrefetch || win.location?.pathname !== '/watch') return false;
-    if (!urgent && (doc.hidden === true || win.navigator?.connection?.saveData === true || !isAutoplayEnabled(win, doc))) {
-      return false;
-    }
-    const curVid = extractCurrentVideoId(win.location?.href);
-    const target = findNextWatchTarget(win, doc, curVid);
-    if (!target || !target.videoId) return false;
-    const pairKey = `${curVid || ''}>${target.videoId}:${target.playlistId || ''}:${target.playlistIndex ?? ''}`;
-    if (!urgent && pairKey === lastPrefetchedPair) return false;
-    lastPrefetchedPair = pairKey;
-    ctx.onWatchTargetHint?.(target.videoId);
-    if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(target, { urgent });
-    else pf.next(target, { urgent });
-    return true;
-  }
-
-  onSharedEvent(
-    doc,
-    'timeupdate',
-    (ev) => {
-      if (!config.enabled || !config.warpWatchPrefetch || win.location?.pathname !== '/watch' || rt.isVideoLoading?.()) return;
-      const now = Date.now();
-      if (now - lastCheckAt < AUTOPLAY_CHECK_INTERVAL_MS) return;
-      lastCheckAt = now;
-      if (rt.isAuthStale?.()) rt.refreshAuth?.({ force: true });
-      const video = ev?.target;
-      if (!video || video.tagName !== 'VIDEO' || video.paused || video.ended || (typeof video.readyState === 'number' && video.readyState < 3)) {
-        return;
-      }
-      if (video.closest?.('#inline-preview-player')) return;
-      const dur = video.duration;
-      const cur = video.currentTime;
-      if (!Number.isFinite(dur) || !Number.isFinite(cur) || dur < AUTOPLAY_MIN_DURATION_SECS) return;
-      const remaining = dur - cur;
-      if (remaining > 0 && remaining <= AUTOPLAY_PREFETCH_LEAD_SECS) {
-        prefetchNextWatch({ urgent: false });
-      }
-    },
-    { passive: true, capture: true }
-  );
-
   onSharedEvent(
     doc,
     'keydown',
@@ -508,15 +386,16 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
       if (!ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
       if (ev.code !== 'KeyN' && ev.key !== 'N' && ev.key !== 'n') return;
       if (isEditableTarget(ev.target)) return;
-      prefetchNextWatch({ urgent: true });
+      if (win.location?.pathname !== '/watch') return;
+      const target = findNextWatchTarget(win, doc);
+      if (!target || !target.videoId) return;
+      if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(target, { urgent: true });
+      else pf.next(target, { urgent: true });
     },
     { passive: true, capture: true }
   );
 
   return {
-    reset() {
-      lastCheckAt = 0;
-      lastPrefetchedPair = '';
-    },
+    reset() {},
   };
 }

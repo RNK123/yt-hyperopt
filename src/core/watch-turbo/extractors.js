@@ -186,6 +186,7 @@ export function extractShortsId(rawHref, origin = 'https://www.youtube.com') {
 function readAnchorShortsEndpoint(anchor) {
   if (!isObj(anchor)) return null;
   const pickEp = (obj) =>
+    obj?.reelWatchEndpoint ||
     obj?.navigationEndpoint?.reelWatchEndpoint ||
     obj?.onTap?.innertubeCommand?.reelWatchEndpoint ||
     obj?.entity?.onTap?.innertubeCommand?.reelWatchEndpoint ||

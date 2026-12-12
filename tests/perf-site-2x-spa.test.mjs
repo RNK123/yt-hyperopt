@@ -12,7 +12,7 @@ import { installSponsorBlock } from '../src/core/sponsorblock.js';
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('predictive-next: cold /watch gates sidebar prefetch behind playing + load + idle and caps at Top-1', async () => {
+test('predictive-next: zero-prefetch stub schedules 0 background sidebar timers or fetches on cold /watch', async () => {
   const winListeners = new Map();
   const timeouts = [];
   const idleCbs = [];
@@ -94,31 +94,19 @@ test('predictive-next: cold /watch gates sidebar prefetch behind playing + load 
     { isLcFor: () => false }
   );
 
-  // Before page load: playing + pageDataUpdated must NOT schedule sidebar prefetch
   pred.onPageDataUpdated();
   pred.onVideoPlaying();
-  assert.equal(timeouts.length, 0, 'Cold /watch must not schedule sidebar prefetch before window load');
-
-  // Fire window load -> schedules cold settle timer (400ms)
   doc.readyState = 'complete';
   for (const fn of winListeners.get('load') || []) fn();
-  assert.equal(timeouts.length, 1);
-  assert.equal(timeouts[0].ms, 400);
-
-  // Settle timer fires -> defers into requestIdleCallback
-  timeouts[0].fn();
-  assert.equal(netCalls.length, 0, 'Cold /watch sidebar prefetch must wait for idle callback');
-  assert.equal(idleCbs.length, 1);
-
-  // Idle callback runs -> prefetches Top-1 sidebar video immediately (further cards are spaced by gap timer)
-  idleCbs[0]();
   await wait(15);
-  assert.deepEqual(netCalls, ['sideVid0001'], 'First sidebar prefetch starts with Top-1 video');
+  assert.equal(timeouts.length, 0, 'Predictive-next stub must schedule 0 background sidebar timers');
+  assert.equal(idleCbs.length, 0, 'Predictive-next stub must schedule 0 background idle callbacks');
+  assert.equal(netCalls.length, 0, 'Predictive-next stub must issue 0 speculative /next fetches');
 });
 
-test('predictive-next: playlist keepKey preserves in-flight /next on 1-based anchor index during pointerdown and navStart', async () => {
+test('predictive-next: zero-prefetch stub starts 0 in-flight hover prefetches on playlist anchors', async () => {
   const abortedUrls = [];
-  let resolvePlaylistNext;
+  const docListeners = new Map();
   const win = {
     location: {
       href: 'https://www.youtube.com/watch?v=currVid0001&list=PL_TEST&index=1',
@@ -133,7 +121,10 @@ test('predictive-next: playlist keepKey preserves in-flight /next on 1-based anc
     hidden: false,
     querySelector: () => null,
     querySelectorAll: () => [],
-    addEventListener() {},
+    addEventListener(t, fn) {
+      if (!docListeners.has(t)) docListeners.set(t, []);
+      docListeners.get(t).push(fn);
+    },
   };
   const rt = {
     wGen: 1,
@@ -143,29 +134,20 @@ test('predictive-next: playlist keepKey preserves in-flight /next on 1-based anc
     nextC: new Map(),
     nextF: new Map(),
     cap: { apiUrl: 'https://www.youtube.com/youtubei/v1/next' },
-    nf: (_url, opts) =>
-      new Promise((resolve) => {
-        opts.signal?.addEventListener('abort', () => abortedUrls.push(JSON.parse(opts.body).videoId));
-        resolvePlaylistNext = () =>
-          resolve({
-            status: 200,
-            statusText: 'OK',
-            headers: { get: () => 'application/json' },
-            text: async () => '{"ok":true}',
-          });
-      }),
+    nf: async (_url, opts) => {
+      opts.signal?.addEventListener('abort', () => abortedUrls.push(JSON.parse(opts.body).videoId));
+      return {
+        status: 200,
+        statusText: 'OK',
+        headers: { get: () => 'application/json' },
+        text: async () => '{"ok":true}',
+      };
+    },
     ctx: () => ({ client: { clientName: 'WEB' } }),
     apiUrl: () => 'https://www.youtube.com/youtubei/v1/next',
     authHdr: () => ({}),
     canPf: () => true,
     isVideoLoading: () => false,
-  };
-
-  // Trigger a hover prefetch for playlist item index=2 (1-based URL -> 0-based index 1)
-  const docListeners = new Map();
-  doc.addEventListener = (t, fn) => {
-    if (!docListeners.has(t)) docListeners.set(t, []);
-    docListeners.get(t).push(fn);
   };
   const pred = createPredictiveNextPrefetcher(
     {
@@ -188,21 +170,14 @@ test('predictive-next: playlist keepKey preserves in-flight /next on 1-based anc
   for (const fn of docListeners.get('pointerover') || []) {
     fn({ pointerType: 'mouse', target: anchor });
   }
-  await wait(165);
-  assert.equal(pred.getStatsSnapshot().inFlight, 1, 'Playlist hover /next should be in flight');
+  await wait(60);
+  assert.equal(pred.getStatsSnapshot().inFlight, 0, 'Hover must start 0 speculative playlist prefetches');
 
-  // Pointerdown + navStart with 1-based playlistIndex=2 MUST keep the 0-based in-flight key alive
   const target1Based = { videoId: 'plVid000002', playlistId: 'PL_TEST', playlistIndex: 2 };
   pred.onPointerDown(target1Based);
-  assert.equal(abortedUrls.length, 0, 'onPointerDown must NOT abort clicked playlist video');
-  assert.equal(pred.getStatsSnapshot().inFlight, 1);
-
   pred.onNavStart(target1Based);
-  assert.equal(abortedUrls.length, 0, 'onNavStart must NOT abort clicked playlist video');
-  assert.equal(pred.getStatsSnapshot().inFlight, 1);
-
-  resolvePlaylistNext();
-  await wait(10);
+  assert.equal(abortedUrls.length, 0);
+  assert.equal(pred.getStatsSnapshot().inFlight, 0);
 });
 
 test('watch-turbo: confirmed freshNav cold split-watch skips opaque body read, serves cached split via microtask, warms known gv, and separates split stats', async () => {
@@ -272,7 +247,7 @@ test('watch-turbo: confirmed freshNav cold split-watch skips opaque body read, s
   const wt = installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: {
       fetch: nativeFetch,
@@ -430,7 +405,7 @@ test('watch-turbo: cold /watch defers SAPISID SHA-1 auth refresh until load + id
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: {
       fetch: async () => new Response('{}', { status: 200 }),
@@ -456,7 +431,7 @@ test('watch-turbo: cold /watch defers SAPISID SHA-1 auth refresh until load + id
   assert.ok(digestCalls >= 1, 'SAPISID SHA-1 auth refresh runs once idle after load');
 });
 
-test('media-optimizer: 60s trim interval, readyState>=4, 60s freedSec, >=25s forward guard, 20s hidden debounce, no future deletion', () => {
+test('media-optimizer: 30s trim interval, readyState>=4, 20s freedSec, >=15s forward guard, 10s hidden debounce, no future deletion', () => {
   const docListeners = new Map();
   const intervals = [];
   const timeouts = [];
@@ -521,7 +496,7 @@ test('media-optimizer: 60s trim interval, readyState>=4, 60s freedSec, >=25s for
   });
   const ms = new win.MediaSource();
   ms.addSourceBuffer('video/mp4');
-  assert.equal(intervals[0], 60000, 'MSE trim interval must be 60s');
+  assert.equal(intervals[0], 30000, 'MSE trim interval must be 30s');
 
   // 1. readyState < 4 -> must NOT trim
   video.readyState = 3;
@@ -530,28 +505,28 @@ test('media-optimizer: 60s trim interval, readyState>=4, 60s freedSec, >=25s for
   assert.equal(removed.length, 0, 'Must skip trim when readyState < 4');
   video.readyState = 4;
 
-  // 2. Forward buffer < 25s -> must NOT trim
-  ranges = [[0, 120]]; // only 20s ahead of currentTime=100
+  // 2. Forward buffer < 15s -> must NOT trim
+  ranges = [[0, 112]]; // only 12s ahead of currentTime=100
   handle.trimNow();
-  assert.equal(removed.length, 0, 'Must skip trim when forward buffer < 25s');
+  assert.equal(removed.length, 0, 'Must skip trim when forward buffer < 15s');
 
-  // 3. freedSec < 60s -> must NOT trim (safeCutoff=70, start=20 -> freedSec=50)
-  ranges = [[20, 150]];
+  // 3. freedSec < 20s -> must NOT trim (safeCutoff=70, start=55 -> freedSec=15)
+  ranges = [[55, 150]];
   handle.trimNow();
-  assert.equal(removed.length, 0, 'Must skip trim when freedSec < 60s');
+  assert.equal(removed.length, 0, 'Must skip trim when freedSec < 20s');
 
   // 4. Future buffered range (> currentTime + 120) must NEVER be deleted
-  ranges = [[50, 150], [260, 320]];
+  ranges = [[55, 150], [260, 320]];
   handle.trimNow();
   assert.equal(removed.length, 0, 'Must never delete future scrub-ahead ranges');
 
-  // 5. visibilitychange hidden debounce: 20s delay, cancelled if tab becomes visible
+  // 5. visibilitychange hidden debounce: 10s delay, cancelled if tab becomes visible
   ranges = [[0, 150]];
   doc.hidden = true;
   for (const fn of docListeners.get('visibilitychange') || []) fn();
   assert.equal(removed.length, 0, 'Hidden tab must NOT trim immediately');
   assert.equal(timeouts.length, 1);
-  assert.equal(timeouts[0].ms, 20000, 'Hidden tab trim must be debounced by 20s');
+  assert.equal(timeouts[0].ms, 10000, 'Hidden tab trim must be debounced by 10s');
   doc.hidden = false;
   for (const fn of docListeners.get('visibilitychange') || []) fn();
   assert.equal(timeouts[0].cleared, true, 'Returning to visible tab must cancel hidden trim timer');
@@ -567,7 +542,7 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
   let querySelectorAllCalls = 0;
   let tagCalls = 0;
   let reclaimCalls = 0;
-  let domCount = 44000; // 80% of 55k (< 85%)
+  let domCount = 30000; // < 85% of 38k (32,300)
   let assignedUrl = null;
   const idleCbs = [];
 
@@ -595,7 +570,7 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
     },
   };
   const stats = createStats();
-  stats.spaNavCount = 75;
+  stats.spaNavCount = 55;
   installSpaHeapGuard(
     {
       win,
@@ -611,7 +586,7 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
     {
       onNavigate() {
         reclaimCalls += 1;
-        domCount = 30000; // Reclaim brings DOM safely below threshold
+        domCount = 20000; // Reclaim brings DOM safely below threshold
       },
     }
   );
@@ -638,21 +613,16 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
     return prevented;
   };
 
-  // At 75 navs with 44k DOM (< 85% of 55k), must NOT hard-reset
-  assert.equal(click(), false, '44k DOM (< 85% of 55k) at 75 navs must not trigger unnecessary hard reload');
+  // At 55 navs with 30k DOM (< 85% of 38k), must NOT hard-reset
+  assert.equal(click(), false, '30k DOM (< 85% of 38k) at 55 navs must not trigger unnecessary hard reload');
   assert.equal(assignedUrl, null);
+  assert.equal(reclaimCalls, 0);
 
-  // When DOM exceeds 55k threshold, reclaim runs first and re-samples -> avoids hard reset if reclaim succeeded
-  domCount = 60000;
-  idleCbs.length = 0;
-  // Force a fresh sample above threshold via getCachedDomCount
-  stats.spaNavCount = 10;
-  // Simulate cached sample update by invoking onNavigate? Instead sample directly via 2nd click after threshold
-  // Trigger a fresh DOM sample by advancing Date.now or calling another guard instance with high initial DOM
+  // When DOM exceeds 38k threshold, reclaim runs first and re-samples -> avoids hard reset if reclaim succeeded
   const stats2 = createStats();
   const idleCbs2 = [];
   const listeners2 = new Map();
-  let domCount2 = 60000;
+  let domCount2 = 42000;
   let reclaim2 = 0;
   let assigned2 = null;
   const win2 = {
@@ -686,11 +656,11 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
     {
       onNavigate() {
         reclaim2 += 1;
-        domCount2 = 30000;
+        domCount2 = 20000;
       },
     }
   );
-  idleCbs2[0](); // samples 60000
+  idleCbs2[0](); // samples 42000
   let prevented2 = false;
   listeners2.get('click')({
     defaultPrevented: false,
@@ -707,8 +677,8 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
   assert.equal(prevented2, false, 'Successful reclaim below threshold must prevent hard reset');
   assert.equal(assigned2, null);
 
-  // At 2x threshold (150 navs), DOES hard-reset to protect long-running sessions
-  stats.spaNavCount = 150;
+  // At 2x threshold (110 navs), DOES hard-reset to protect long-running sessions
+  stats.spaNavCount = 110;
   assert.equal(click(), true, '2x nav threshold must still trigger protective hard reset');
   assert.equal(assignedUrl, 'https://www.youtube.com/watch?v=222');
 });
@@ -851,16 +821,15 @@ test('sponsorblock: renderMarkers memoizes (videoId, duration, segments.length) 
   assert.equal(barRemoveCalls, 1);
 });
 
-test('watch-turbo: desktop hover dwell pre-warms both /player + /next, aborts on pointerout, and split-watch streams via microtask', async () => {
+test('watch-turbo: desktop hover fires 0 requests while confirmed pointerdown with warpWatchPrefetch pre-warms /player + /next and split-watch streams via microtask', async () => {
   const docListeners = new Map();
   const winListeners = new Map();
   const netCalls = [];
-  const abortedUrls = [];
   let setTimeoutCallsDuringColdSplit = 0;
   let trackSplitTimers = false;
 
   const win = {
-    navigator: { userAgent: 'Mozilla/5.0 Chrome/135.0', connection: { saveData: false } },
+    navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0', connection: { saveData: false } },
     location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
     ytcfg: {
       data_: {
@@ -892,14 +861,9 @@ test('watch-turbo: desktop hover dwell pre-warms both /player + /next, aborts on
     },
   };
 
-  let holdPending = false;
   const nativeFetch = (url, opts = {}) => {
     const u = String(url);
     netCalls.push({ u, priority: opts.priority, body: opts.body });
-    opts.signal?.addEventListener?.('abort', () => abortedUrls.push(u));
-    if (holdPending) {
-      return new Promise(() => {});
-    }
     if (u.includes('/youtubei/v1/player')) {
       const body = JSON.parse(opts.body || '{}');
       return Promise.resolve(
@@ -921,7 +885,7 @@ test('watch-turbo: desktop hover dwell pre-warms both /player + /next, aborts on
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, predictiveWatchUi: true },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: {
       fetch: nativeFetch,
@@ -933,10 +897,10 @@ test('watch-turbo: desktop hover dwell pre-warms both /player + /next, aborts on
     },
   });
 
-  // 1. Hover dwell >= 150ms warms BOTH /next and /player into gwC (0ms RTT on click)
+  // 1. Hover dwell fires 0 speculative requests
   const card = { contains: () => false };
   const anchor = {
-    href: 'https://www.youtube.com/watch?v=hoverBoth01',
+    href: 'https://www.youtube.com/watch?v=clickBoth01',
     target: '',
     hasAttribute: () => false,
     closest: (sel) => (sel === 'a[href]' ? anchor : sel.includes('yt-lockup-view-model') ? card : null),
@@ -945,45 +909,30 @@ test('watch-turbo: desktop hover dwell pre-warms both /player + /next, aborts on
     fn({ pointerType: 'mouse', target: anchor });
   }
   await wait(190);
-  assert.ok(netCalls.some((c) => c.u.includes('/youtubei/v1/next')), 'Hover dwell must warm /next');
-  assert.ok(netCalls.some((c) => c.u.includes('/youtubei/v1/player')), 'Hover dwell must also warm /player');
-  assert.equal(stats.watchNextHits, 0, 'Speculative hover split must not inflate watchNextHits before click');
+  assert.equal(netCalls.length, 0, 'Hover dwell must issue 0 speculative requests');
 
-  // 2. pointerout aborts in-flight hover /player + /next immediately
-  holdPending = true;
-  netCalls.length = 0;
-  abortedUrls.length = 0;
-  const anchor2 = {
-    href: 'https://www.youtube.com/watch?v=hoverAbt002',
-    target: '',
-    hasAttribute: () => false,
-    closest: (sel) => (sel === 'a[href]' ? anchor2 : sel.includes('yt-lockup-view-model') ? card : null),
-  };
-  for (const fn of docListeners.get('pointerover') || []) {
-    fn({ pointerType: 'mouse', target: anchor2 });
+  // 2. Confirmed pointerdown warms BOTH /next and /player into gwC
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: anchor });
   }
-  await wait(175);
-  assert.equal(netCalls.length, 2, 'Both /next and /player should be in flight');
-  for (const fn of docListeners.get('pointerout') || []) {
-    fn({ target: anchor2, relatedTarget: null });
-  }
-  assert.ok(abortedUrls.length >= 2, 'pointerout must abort both unclaimed hover /next and /player');
+  await wait(30);
+  assert.ok(netCalls.some((c) => c.u.includes('/youtubei/v1/next')), 'Confirmed pointerdown must warm /next');
+  assert.ok(netCalls.some((c) => c.u.includes('/youtubei/v1/player')), 'Confirmed pointerdown must warm /player');
 
-  // 3. Split-watch delivery uses microtask (0 setTimeout calls during cold split-watch response)
-  holdPending = false;
+  // 3. Split-watch delivery uses microtask (0 setTimeout calls during split-watch response)
   trackSplitTimers = true;
   const splitRes = await win.fetch('/youtubei/v1/get_watch?prettyPrint=false', {
     method: 'POST',
     body: JSON.stringify({
       context: { client: { clientName: 'WEB' } },
-      playerRequest: { videoId: 'hoverBoth01' },
-      watchNextRequest: { videoId: 'hoverBoth01' },
+      playerRequest: { videoId: 'clickBoth01' },
+      watchNextRequest: { videoId: 'clickBoth01' },
     }),
   });
   const splitArr = await splitRes.json();
   trackSplitTimers = false;
   assert.equal(splitArr.length, 2);
-  assert.equal(splitArr[0].playerResponse.videoDetails.videoId, 'hoverBoth01');
+  assert.equal(splitArr[0].playerResponse.videoDetails.videoId, 'clickBoth01');
   assert.equal(setTimeoutCallsDuringColdSplit, 0, 'Split-watch delivery must use microtask, never setTimeout(0)');
 });
 
@@ -1028,7 +977,7 @@ test('watch-turbo: pointerdown preserves watchEndpoint metadata, pointerup keeps
   const wt = installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: {
       fetch: async (url, opts = {}) => {
@@ -1111,7 +1060,7 @@ test('watch-turbo: pointerdown preserves watchEndpoint metadata, pointerup keeps
   assert.equal(opaqueRead, false, 'popstate /watch must hit sync freshNav fast-path without reading opaque body');
 });
 
-test('watch-turbo: historyCache caches UC* channels and VL* playlists up to 6 entries on popstate while excluding VLLL', async () => {
+test('watch-turbo: historyCache performs 0 multi-MB Response.clone() buffering and fetches fresh on popstate', async () => {
   const winListeners = new Map();
   let netCalls = 0;
   const win = {
@@ -1153,7 +1102,7 @@ test('watch-turbo: historyCache caches UC* channels and VL* playlists up to 6 en
   await wait(20);
   assert.equal(netCalls, 6);
 
-  // All 6 UC*/VL* entries must hit hiC on popstate (cap raised 3 -> 6)
+  // Zero multi-MB Response.clone() history cache -> popstate fetches fresh cleanly
   for (const fn of winListeners.get('popstate') || []) fn({});
   for (const browseId of browseIds) {
     const res = await win.fetch('/youtubei/v1/browse', {
@@ -1162,10 +1111,10 @@ test('watch-turbo: historyCache caches UC* channels and VL* playlists up to 6 en
     });
     await res.json();
   }
-  assert.equal(netCalls, 6, 'All 6 UC*/VL* entries must be served from hiC on popstate');
+  assert.equal(netCalls, 12, 'Zero-clone historyCache must not retain multi-MB browse snapshots in RAM');
 });
 
-test('watch-turbo: hover dwell on yt-lockup-view-model and ytd-video-renderer warms /next + /player without duplicate /next even when isStream() is false and INNERTUBE_CONTEXT is absent', async () => {
+test('watch-turbo: hover fires 0 requests on yt-lockup-view-model and ytd-video-renderer while confirmed pointerdown with warpWatchPrefetch warms /next + /player', async () => {
   const docListeners = new Map();
   const calls = [];
   const win = {
@@ -1173,7 +1122,6 @@ test('watch-turbo: hover dwell on yt-lockup-view-model and ytd-video-renderer wa
     location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
     ytcfg: {
       data_: {
-        // Deliberately omit web_streaming_watch and INNERTUBE_CONTEXT to test cold / and /results fallback
         INNERTUBE_CLIENT_NAME: 'WEB',
         INNERTUBE_CONTEXT_CLIENT_VERSION: '2.20260401.00.00',
         INNERTUBE_API_KEY: 'KEY_HOME',
@@ -1202,7 +1150,7 @@ test('watch-turbo: hover dwell on yt-lockup-view-model and ytd-video-renderer wa
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: {
       fetch: async (url, opts = {}) => {
@@ -1225,7 +1173,7 @@ test('watch-turbo: hover dwell on yt-lockup-view-model and ytd-video-renderer wa
     },
   });
 
-  // 1. Hover yt-lockup-view-model on /
+  // 1. Hover on yt-lockup-view-model fires 0 requests; confirmed pointerdown warms /next + /player
   const lockupAnchor = {
     href: 'https://www.youtube.com/watch?v=lockupVid01',
     target: '',
@@ -1242,21 +1190,22 @@ test('watch-turbo: hover dwell on yt-lockup-view-model and ytd-video-renderer wa
   for (const fn of docListeners.get('pointerover') || []) {
     fn({ pointerType: 'mouse', target: lockupCard });
   }
-  await wait(165);
+  await wait(80);
+  assert.equal(calls.length, 0, 'Hover on yt-lockup-view-model must issue 0 requests');
 
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: lockupAnchor });
+  }
+  await wait(30);
   const lockupNext = calls.filter((c) => c.videoId === 'lockupVid01' && c.url.includes('/youtubei/v1/next'));
   const lockupPlayer = calls.filter((c) => c.videoId === 'lockupVid01' && c.url.includes('/youtubei/v1/player'));
-  assert.equal(lockupNext.length, 1, 'Hover on yt-lockup-view-model must send exactly 1 /next (no duplicate)');
-  assert.equal(lockupPlayer.length, 1, 'Hover on yt-lockup-view-model must also warm /player even before isStream()');
+  assert.equal(lockupNext.length, 1);
+  assert.equal(lockupPlayer.length, 1);
   assert.equal(lockupNext[0].clientName, 'WEB', 'Fallback ytcfg context must populate client.clientName');
 
-  // Leave card cleanly, then hover ytd-video-renderer on /results
-  for (const fn of docListeners.get('pointerout') || []) {
-    fn({ target: lockupCard, relatedTarget: null });
-  }
+  // 2. Hover on ytd-video-renderer on /results fires 0 requests; confirmed pointerdown warms /next + /player
   win.location.pathname = '/results';
   win.location.href = 'https://www.youtube.com/results?search_query=test';
-
   const searchAnchor = {
     href: 'https://www.youtube.com/watch?v=searchVid02',
     target: '',
@@ -1273,15 +1222,18 @@ test('watch-turbo: hover dwell on yt-lockup-view-model and ytd-video-renderer wa
   for (const fn of docListeners.get('pointerover') || []) {
     fn({ pointerType: 'mouse', target: searchCard });
   }
-  await wait(165);
+  await wait(80);
+  assert.equal(calls.filter((c) => c.videoId === 'searchVid02').length, 0);
 
-  const searchNext = calls.filter((c) => c.videoId === 'searchVid02' && c.url.includes('/youtubei/v1/next'));
-  const searchPlayer = calls.filter((c) => c.videoId === 'searchVid02' && c.url.includes('/youtubei/v1/player'));
-  assert.equal(searchNext.length, 1, 'Hover on ytd-video-renderer must send exactly 1 /next');
-  assert.equal(searchPlayer.length, 1, 'Hover on ytd-video-renderer must also warm /player on /results');
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: searchAnchor });
+  }
+  await wait(30);
+  assert.equal(calls.filter((c) => c.videoId === 'searchVid02' && c.url.includes('/youtubei/v1/next')).length, 1);
+  assert.equal(calls.filter((c) => c.videoId === 'searchVid02' && c.url.includes('/youtubei/v1/player')).length, 1);
 });
 
-test('watch-turbo: pointer moving onto ytd-video-preview / #inline-preview-player does NOT abort hover prefetch', async () => {
+test('watch-turbo: pointer moving onto ytd-video-preview / #inline-preview-player fires 0 hover requests', async () => {
   const docListeners = new Map();
   let aborted = 0;
   const calls = [];
@@ -1316,7 +1268,7 @@ test('watch-turbo: pointer moving onto ytd-video-preview / #inline-preview-playe
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: {
       fetch: async (url, opts = {}) => {
@@ -1345,7 +1297,6 @@ test('watch-turbo: pointer moving onto ytd-video-preview / #inline-preview-playe
   anchor.closest = (sel) => (sel === 'a[href]' ? anchor : sel.includes('ytd-rich-item-renderer') ? card : null);
   card.closest = (sel) => (sel.includes('ytd-rich-item-renderer') ? card : null);
 
-  // Sibling overlay outside card DOM tree
   const previewPlayer = {
     id: 'inline-preview-player',
     closest: (sel) => (sel.includes('ytd-video-preview') || sel.includes('#inline-preview-player') ? previewPlayer : null),
@@ -1355,18 +1306,16 @@ test('watch-turbo: pointer moving onto ytd-video-preview / #inline-preview-playe
     fn({ pointerType: 'mouse', target: anchor });
   }
   await wait(40);
-  // Pointer transitions from card onto sibling #inline-preview-player overlay BEFORE dwell finishes
   for (const fn of docListeners.get('pointerout') || []) {
     fn({ target: anchor, relatedTarget: previewPlayer });
   }
-  await wait(140);
+  await wait(80);
 
-  assert.equal(aborted, 0, 'Moving onto #inline-preview-player must NOT abort hover prefetch');
-  assert.ok(calls.some((u) => u.includes('/youtubei/v1/next')), 'Hover /next must still fire after moving onto preview overlay');
-  assert.ok(calls.some((u) => u.includes('/youtubei/v1/player')), 'Hover /player must still fire after moving onto preview overlay');
+  assert.equal(aborted, 0);
+  assert.equal(calls.length, 0, 'Hover + inline preview transition must issue 0 speculative requests');
 });
 
-test('watch-turbo: a.click() without prior pointerdown sets confirmed navW and hits hover cache / split-watch fast path', async () => {
+test('watch-turbo: a.click() without prior pointerdown sets confirmed navW and hits click-capture fast path when warpWatchPrefetch is enabled', async () => {
   const docListeners = new Map();
   const netCalls = [];
   const win = {
@@ -1401,7 +1350,7 @@ test('watch-turbo: a.click() without prior pointerdown sets confirmed navW and h
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: {
       fetch: async (url, opts = {}) => {
@@ -1437,12 +1386,10 @@ test('watch-turbo: a.click() without prior pointerdown sets confirmed navW and h
   };
   anchor.closest = (sel) => (sel === 'a[href]' ? anchor : null);
 
-  // Programmatic a.click() WITHOUT any prior pointerdown
   for (const fn of docListeners.get('click') || []) {
     fn({ button: 0, target: anchor });
   }
 
-  // Immediately YouTube's bubble-phase router calls fetch('/youtubei/v1/get_watch') with opaque Request
   const opaqueReq = {
     url: 'https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false',
     method: 'POST',
@@ -1471,7 +1418,7 @@ test('watch-turbo: a.click() without prior pointerdown sets confirmed navW and h
   assert.ok(stats.getWatchHits >= 1, 'Expected getWatchHits >= 1 from click-capture prefetch');
 });
 
-test('watch-turbo: yt-page-data-updated does not suppress immediate sidebar hover prefetch', async () => {
+test('watch-turbo: yt-page-data-updated fires 0 sidebar hover requests while immediate confirmed pointerdown triggers split-watch', async () => {
   const docListeners = new Map();
   const winListeners = new Map();
   const netCalls = [];
@@ -1521,7 +1468,7 @@ test('watch-turbo: yt-page-data-updated does not suppress immediate sidebar hove
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, enabled: true, warpWatchPrefetch: true, predictiveWatchUi: true },
+    config: { ...DEFAULT_CONFIG, enabled: true, warpWatchPrefetch: true },
     stats,
     natives: {
       fetch: async (url) => {
@@ -1537,11 +1484,8 @@ test('watch-turbo: yt-page-data-updated does not suppress immediate sidebar hove
     },
   });
 
-  // Fire yt-page-data-updated (as happens right after spa-home-watch finishes)
   for (const fn of winListeners.get('yt-page-data-updated') || []) fn();
-
-  // Wait 90ms (> 80ms onPageDataUpdated cooldown, < old 250ms cooldown) then hover sidebar
-  await wait(90);
+  await wait(40);
   const sidebarAnchor = {
     href: 'https://www.youtube.com/watch?v=sideHover01',
     target: '',
@@ -1552,14 +1496,20 @@ test('watch-turbo: yt-page-data-updated does not suppress immediate sidebar hove
   for (const fn of docListeners.get('pointerover') || []) {
     fn({ pointerType: 'mouse', target: sidebarAnchor });
   }
-  await wait(190);
+  await wait(80);
+  assert.equal(netCalls.length, 0, 'Sidebar hover must issue 0 requests');
+
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: sidebarAnchor });
+  }
+  await wait(30);
   assert.ok(
     netCalls.some((u) => u.includes('/youtubei/v1/next')),
-    'Immediate sidebar hover after yt-page-data-updated must not be suppressed by cooldown'
+    'Immediate sidebar pointerdown after yt-page-data-updated must not be suppressed'
   );
   assert.ok(
     netCalls.some((u) => u.includes('/youtubei/v1/player')),
-    'Immediate sidebar hover after yt-page-data-updated must also trigger split-watch /player'
+    'Immediate sidebar pointerdown after yt-page-data-updated must also trigger split-watch /player'
   );
 });
 

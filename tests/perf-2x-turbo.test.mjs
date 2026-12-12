@@ -217,7 +217,7 @@ test('installWatchTurbo fast-path fetch handlers preserve context capture and ca
   assert.equal(r2.status, 200);
   assert.equal(fetchCalls, 2);
 
-  // Shorts sequence decouple fast path
+  // Shorts sequence passes straight through without fake '{}' hijacking
   const seqBody = JSON.stringify({ context: ytData.INNERTUBE_CONTEXT, sequenceParams: 'CAAQARgB' });
   const seqRes = await turbo.handleFetch(
     'https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence',
@@ -228,5 +228,6 @@ test('installWatchTurbo fast-path fetch handlers preserve context capture and ca
     ['https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence', { method: 'POST', body: seqBody }]
   );
   assert.equal(seqRes.status, 200);
-  assert.equal(await seqRes.text(), '{}');
+  assert.equal(await seqRes.text(), '{"ok":true}');
+  assert.equal(fetchCalls, 3);
 });

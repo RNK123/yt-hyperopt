@@ -5,6 +5,7 @@ import {
   getFreshCache,
   getRequestSignal,
   hasEmptyBody,
+  hasUninspectableInitBody,
   parseInitJsonBody,
   readRequestBodyJson,
   wtHasFreshExplicitBrowseHist,
@@ -33,7 +34,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       const parsed = parseInitJsonBody(init);
       return parsed ? extractBrowseIdFromBody(parsed) : null;
     }
-    if (hasEmptyBody(input, init)) return null;
+    if (hasEmptyBody(input, init) || hasUninspectableInitBody(init)) return null;
     if (rt.navB) {
       const nav = rt.navB;
       rt.navB = null;
@@ -164,7 +165,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       const browseId = parsed ? extractBrowseIdFromBody(parsed) : null;
       return serveOrLookupBrowse(browseId, baseFetch, thisArg, args);
     }
-    if (hasEmptyBody(input, init)) {
+    if (hasEmptyBody(input, init) || hasUninspectableInitBody(init)) {
       return baseFetch.apply(thisArg, args);
     }
     const now = Date.now();
@@ -266,7 +267,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     if (init && isStr(init.body)) {
       return serveParsedSearch(parseInitJsonBody(init), baseFetch, thisArg, args);
     }
-    if (hasEmptyBody(input, init)) {
+    if (hasEmptyBody(input, init) || hasUninspectableInitBody(init)) {
       return baseFetch.apply(thisArg, args);
     }
     const canUseHist = rt.hiC.size > 0 && Date.now() < rt.popUntil;

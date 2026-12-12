@@ -184,7 +184,7 @@ test('watch-ui-load: split-watch dispatches /player before /next and uses auto p
   assert.equal(calls.find((c) => c.url.includes('/next')).priority, 'auto');
 });
 
-test('watch-ui-load: early comments continuation prefetch serves 0ms hit on opaque /next and clears on nav-start or ?lc=', async () => {
+test('watch-ui-load: zero-prefetch comments policy fires 0 speculative /next continuation prefetches', async () => {
   const token = 'Eg0SC1doV2MzYjNLaG5ZGAYyJSIRIgtXaFdjM2IzS2huWTAAeAJCEGNvbW1lbnRzLXNlY3Rpb24%3D';
   const wn = makeWatchNextFixture(token);
   assert.equal(extractCommentsTokenFromWatchNext(wn), token);
@@ -254,24 +254,21 @@ test('watch-ui-load: early comments continuation prefetch serves 0ms hit on opaq
     },
   });
 
-  // Trigger yt-page-data-fetched + yt-navigate-finish + playing + 1500ms settle + idle -> starts comments continuation prefetch
+  // Trigger yt-page-data-fetched + yt-navigate-finish + playing + timers/idle -> 0 speculative comments prefetches
   for (const fn of winListeners.get('yt-page-data-fetched') || []) {
     fn({ detail: { pageData: { url: '/watch?v=WhWc3b3KhnY', response: wn } } });
   }
-  assert.equal(networkCalls.length, 0, 'Comments prefetch must defer off yt-page-data-fetched');
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn({});
   for (const fn of docListeners.get('playing') || []) fn({ target: { tagName: 'VIDEO', closest: () => null } });
-  const cTimer = timeouts.find((t) => !t.cleared && t.ms === 1500);
-  assert.ok(cTimer, 'Comments prefetch must schedule 1500ms settle timer');
-  cTimer.fn();
+  for (const t of timeouts) {
+    if (!t.cleared) t.fn();
+  }
   while (idleCbs.length > 0) idleCbs.shift()();
   await new Promise((r) => setTimeout(r, 20));
-  assert.equal(networkCalls.length, 1);
-  assert.ok(networkCalls[0].url.includes('/youtubei/v1/next'));
-  assert.equal(networkCalls[0].priority, 'low');
-  assert.equal(JSON.parse(networkCalls[0].body).continuation, token);
+  assert.equal(networkCalls.length, 0, 'Must never speculatively prefetch /next comments continuation');
+  assert.equal(wt.prefetchWatchComments(wn), false);
 
-  // YouTube's subsequent opaque Request /next with same continuation token gets a 0ms cache hit (no second network call!)
+  // YouTube's real on-demand comments request passes through cleanly
   const req = new Request('https://www.youtube.com/youtubei/v1/next?prettyPrint=false', {
     method: 'POST',
     body: JSON.stringify({ context: { client: { clientName: 'WEB' } }, continuation: token }),
@@ -279,16 +276,10 @@ test('watch-ui-load: early comments continuation prefetch serves 0ms hit on opaq
   const res = await win.fetch(req);
   const data = await res.json();
   assert.equal(data.onResponseReceivedEndpoints[0].commentsLoaded, true);
-  assert.equal(networkCalls.length, 1, 'Comments /next must be served from prefetch cache without duplicate fetch');
-
-  // Linked comment (?lc=) must NOT prefetch comments
-  win.location.href = 'https://www.youtube.com/watch?v=WhWc3b3KhnY&lc=Ugz123';
-  win.location.search = '?v=WhWc3b3KhnY&lc=Ugz123';
-  assert.equal(wt.prefetchWatchComments(makeWatchNextFixture('OtherToken1234567890')), false);
   assert.equal(networkCalls.length, 1);
 });
 
-test('watch-ui-load: page-load-accelerator preloads watch owner avatar + top 4 sidebar thumbs at auto priority and cleans up on nav-start', () => {
+test('watch-ui-load: page-load-accelerator avoids speculative watch hero image preloads on both cold and SPA watch', () => {
   const appended = [];
   const winListeners = new Map();
   let commentHintCalls = 0;
@@ -327,28 +318,21 @@ test('watch-ui-load: page-load-accelerator preloads watch owner avatar + top 4 s
     onWatchCommentsHint() { commentHintCalls += 1; },
   });
 
-  // 1. Cold ytInitialData on /watch skips image preloads and defers comments hint during HTML parse to avoid competing with player startup / LCP
+  // 1. Cold ytInitialData on /watch skips image preloads and comments hint
   win.ytInitialData = makeWatchNextFixture();
   const coldPreloads = appended.filter((el) => el.rel === 'preload' && el.as === 'image');
   assert.equal(coldPreloads.length, 0, 'Cold /watch must not eagerly preload sidebar/avatar images');
-  assert.equal(commentHintCalls, 0, 'Cold /watch must defer comments hint during HTML parse');
+  assert.equal(commentHintCalls, 0, 'Cold /watch must not trigger speculative comments hint');
 
-  // 2. SPA yt-page-data-fetched preloads next watch hero images and removes them on next yt-navigate-start
+  // 2. SPA yt-page-data-fetched also avoids speculative hero image preloads
   appended.length = 0;
   const spaWn = makeWatchNextFixture();
-  spaWn.contents.twoColumnWatchNextResults.results.results.contents[1].videoSecondaryInfoRenderer.owner.videoOwnerRenderer.thumbnail.thumbnails = [
-    { url: 'https://yt3.ggpht.com/spaAvatar=s48', width: 48 },
-  ];
-  spaWn.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results = [
-    { compactVideoRenderer: { thumbnail: { thumbnails: [{ url: 'https://i.ytimg.com/vi/spaRec00001/hqdefault.jpg', width: 168 }] } } },
-  ];
   for (const fn of winListeners.get('yt-page-data-fetched') || []) {
     fn({ detail: { pageData: { url: '/watch?v=spaVid', response: spaWn } } });
   }
   const spaPreloads = appended.filter((el) => el.rel === 'preload' && el.as === 'image');
-  assert.equal(spaPreloads.length, 2);
-  for (const fn of winListeners.get('yt-navigate-start') || []) fn({});
-  assert.ok(spaPreloads.every((el) => el.removed), 'SPA watch hero preload links must be cleaned up on yt-navigate-start');
+  assert.equal(spaPreloads.length, 0, 'SPA /watch must not inject speculative hero preload links');
+  assert.equal(commentHintCalls, 0);
 });
 
 test('watch-ui-load: content.css defers sidebar content-visibility to nth-child(n+9) and flags disable mweb scheduler stop', () => {
@@ -626,13 +610,13 @@ test('watch-ui-load: PolySi structured description defers while hidden and flush
   assert.equal(commentsIsr.polymerController.initialCount, 2, 'Must leave non-secondary item-section-renderer initialCount untouched');
 });
 
-test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll cooldown, 1-inflight cap, and promotes Chromium get_watch to 0ms /next hit', async () => {
+test('watch-ui-load: hover fires 0 requests while confirmed pointerdown with warpWatchPrefetch warms /player + /next into 0ms get_watch cache', async () => {
   const netCalls = [];
   const winListeners = new Map();
   const docListeners = new Map();
   const win = {
     location: { href: 'https://www.youtube.com/watch?v=currVid0001', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=currVid0001' },
-    navigator: { userAgent: 'Mozilla/5.0 Chrome/135.0.0.0 Safari/537.36', connection: { saveData: false } },
+    navigator: { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0', connection: { saveData: false } },
     ytcfg: {
       get(k) {
         if (k === 'INNERTUBE_CONTEXT') return { client: { clientName: 'WEB', clientVersion: '2.2026' } };
@@ -657,7 +641,7 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
       const body = init?.body ? JSON.parse(init.body) : {};
       netCalls.push({ url: u, priority: init?.priority, videoId: body.videoId || body.playerRequest?.videoId });
       if (u.includes('/youtubei/v1/next')) {
-        return new Response(JSON.stringify({ contents: { twoColumnWatchNextResults: { hoverHit: body.videoId } } }), {
+        return new Response(JSON.stringify({ contents: { twoColumnWatchNextResults: { clickHit: body.videoId } } }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -685,7 +669,7 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
     for (const fn of docListeners.get(t) || []) fn(ev);
   };
   const stats = createStats();
-  const config = { ...DEFAULT_CONFIG, predictiveWatchUi: true };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true };
   installWatchTurbo({
     win,
     doc,
@@ -700,52 +684,47 @@ test('watch-ui-load: Option 1 hover /next-only prefetch respects dwell, scroll c
     return a;
   };
 
-  // 1. Hover canceled before 52ms dwell -> 0 requests
+  // 1. Hover (both brief and stabilized dwell) fires 0 speculative requests
   const aQuick = makeCardAnchor('quickVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aQuick });
   await new Promise((r) => setTimeout(r, 15));
   emitDoc('pointerout', { relatedTarget: null });
-  await new Promise((r) => setTimeout(r, 70));
-  assert.equal(netCalls.length, 0);
-
-  // 2. Stabilized hover >= 52ms -> warms BOTH /next (auto) and /player (high) into gwC
-  const aHover = makeCardAnchor('hoverVid001');
+  const aHover = makeCardAnchor('clickVid001');
   emitDoc('pointerover', { pointerType: 'mouse', target: aHover });
-  await new Promise((r) => setTimeout(r, 90));
-  assert.equal(netCalls.length, 2);
-  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'auto' && c.videoId === 'hoverVid001'));
-  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/player') && c.priority === 'high' && c.videoId === 'hoverVid001'));
-  assert.equal(stats.getWatchPrefetched, 1);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(netCalls.length, 0, 'Hover must never issue speculative /next or /player fetches');
 
-  // 3. Click (pointerdown + get_watch) on Chromium serves BOTH /player and /next from 0ms cache without duplicate fetches!
+  // 2. Confirmed pointerdown warms BOTH /next (auto) and /player (high) into gwC, and get_watch hits 0ms cache
   emitDoc('pointerdown', { button: 0, target: aHover });
   await new Promise((r) => setTimeout(r, 30));
+  assert.equal(netCalls.length, 2);
+  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'auto' && c.videoId === 'clickVid001'));
+  assert.ok(netCalls.some((c) => c.url.includes('/youtubei/v1/player') && c.priority === 'high' && c.videoId === 'clickVid001'));
+  assert.equal(stats.getWatchPrefetched, 1);
+
   const gwRes = await win.fetch('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
     method: 'POST',
     body: JSON.stringify({
       context: { client: { clientName: 'WEB' } },
-      playerRequest: { videoId: 'hoverVid001' },
-      watchNextRequest: { videoId: 'hoverVid001' },
+      playerRequest: { videoId: 'clickVid001' },
+      watchNextRequest: { videoId: 'clickVid001' },
     }),
   });
   const gwText = await gwRes.text();
-  assert.ok(gwText.includes('"hoverHit":"hoverVid001"'), 'Split-watch response must contain hover-prefetched watchNextResponse');
-  assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/next')).length, 1, 'Must NOT issue duplicate /next request on click');
-  assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/player')).length, 1, 'Must NOT issue duplicate /player request on click');
+  assert.ok(gwText.includes('"clickHit":"clickVid001"'), 'Split-watch response must contain pointerdown-prefetched watchNextResponse');
+  assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/next')).length, 1, 'Must NOT issue duplicate /next request on get_watch');
+  assert.equal(netCalls.filter((c) => c.url.includes('/youtubei/v1/player')).length, 1, 'Must NOT issue duplicate /player request on get_watch');
   assert.equal(stats.getWatchHits, 1);
 });
 
-test('watch-ui-load: Option 2 Top-2 sidebar /next prefetch runs sequentially only after video.playing + yt-page-data-updated and skips current/?lc=', async () => {
+test('watch-ui-load: zero-prefetch sidebar policy fires 0 background /next or /player prefetches on video.playing', async () => {
   const netCalls = [];
   const winListeners = new Map();
   const docListeners = new Map();
   const sidebarLinks = [
-    { href: 'https://www.youtube.com/watch?v=currVid0001' }, // current video -> skip
+    { href: 'https://www.youtube.com/watch?v=currVid0001' },
     { href: 'https://www.youtube.com/watch?v=topOne00001' },
-    { href: 'https://www.youtube.com/watch?v=topOne00001' }, // duplicate -> skip
-    { href: 'https://www.youtube.com/watch?v=lcSkip00001&lc=Ugz123' }, // linked comment -> skip
     { href: 'https://www.youtube.com/watch?v=topTwo00002' },
-    { href: 'https://www.youtube.com/watch?v=topThr00003' }, // #3 -> must NOT prefetch (Top 2 cap!)
   ];
   const win = {
     location: { href: 'https://www.youtube.com/watch?v=currVid0001', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=currVid0001' },
@@ -782,44 +761,26 @@ test('watch-ui-load: Option 2 Top-2 sidebar /next prefetch runs sequentially onl
       docListeners.get(t).push(fn);
     },
   };
-  const stats = createStats();
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, predictiveWatchUi: true },
-    stats,
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
+    stats: createStats(),
     natives: { fetch: win.fetch, setTimeout, clearTimeout },
     hasJsonParseHook: true,
   });
 
-  // Trigger nav start -> page updated -> playing
   for (const fn of winListeners.get('yt-navigate-start') || []) fn({ detail: { url: '/watch?v=currVid0001' } });
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn({});
   for (const fn of winListeners.get('yt-page-data-updated') || []) fn({});
-  // Before video.playing, nothing should fire
-  await new Promise((r) => setTimeout(r, 520));
-  assert.equal(netCalls.length, 0, 'Top-2 sidebar prefetch must wait for video.playing');
-
-  // Fire real video playing -> waits 110ms settle before prefetching Top-1 sidebar video
   for (const fn of docListeners.get('playing') || []) {
     fn({ target: { tagName: 'VIDEO', closest: () => null } });
   }
   await new Promise((r) => setTimeout(r, 200));
-  assert.ok(
-    netCalls.length > 0 && netCalls.every((c) => c.videoId === 'topOne00001'),
-    'Must prefetch Top 1 distinct non-?lc sidebar video'
-  );
-  assert.ok(
-    netCalls.some((c) => c.url.includes('/youtubei/v1/next') && c.priority === 'low'),
-    'Must prefetch Top 1 sidebar /next at low priority'
-  );
-  assert.ok(
-    netCalls.some((c) => c.url.includes('/youtubei/v1/player')),
-    'Must also split-watch pre-warm Top 1 sidebar /player'
-  );
+  assert.equal(netCalls.length, 0, 'Must never speculatively prefetch sidebar videos in the background');
 });
 
-test('watch-ui-load: Option 3 optimistic Watch UI shows clicked card title/channel immediately on nav-start and cleans up cleanly on yt-page-data-updated', () => {
+test('watch-ui-load: zero-cheat Watch UI policy never injects fake #ytho-opt-title / #ytho-opt-channel DOM overlays', () => {
   const attrs = new Map();
   const nodesById = new Map();
   const h1Children = [];
@@ -838,10 +799,6 @@ test('watch-ui-load: Option 3 optimistic Watch UI shows clicked card title/chann
       setAttribute(k, v) { this.attrs.set(k, v); },
       remove() {
         nodesById.delete(this._id);
-        const i1 = h1Children.indexOf(this);
-        if (i1 >= 0) h1Children.splice(i1, 1);
-        const i2 = chChildren.indexOf(this);
-        if (i2 >= 0) chChildren.splice(i2, 1);
       },
     };
     return el;
@@ -886,21 +843,13 @@ test('watch-ui-load: Option 3 optimistic Watch UI shows clicked card title/chann
     natives: { setTimeout, clearTimeout },
   });
 
-  // Mock 2026 yt-lockup-view-model card
   const card = {
     querySelector(sel) {
       if (sel === 'h3[title]') return { getAttribute: () => 'Nouvelle Vidéo Super Rapide' };
       return null;
     },
-    querySelectorAll(sel) {
-      if (sel.includes('yt-content-metadata-view-model')) {
-        return [
-          { textContent: '12:34', closest: () => null },
-          { textContent: 'Ma Chaîne Test', closest: () => null },
-          { textContent: '45K views', closest: () => null },
-        ];
-      }
-      return [];
+    querySelectorAll() {
+      return [{ textContent: 'Ma Chaîne Test', closest: () => null }];
     },
   };
   const anchor = {
@@ -912,21 +861,12 @@ test('watch-ui-load: Option 3 optimistic Watch UI shows clicked card title/chann
     },
   };
 
-  // Pointerdown captures metadata; yt-navigate-start activates optimistic title + channel immediately
   for (const fn of docListeners.get('pointerdown') || []) fn({ button: 0, target: anchor });
   for (const fn of winListeners.get('yt-navigate-start') || []) fn({ detail: { url: '/watch?v=newVid00002' } });
-
-  assert.equal(attrs.get('data-ytho-opt-pending'), '1');
-  assert.equal(attrs.get('data-ytho-opt-ch'), '1');
-  assert.equal(nodesById.get('ytho-opt-title')?.textContent, 'Nouvelle Vidéo Super Rapide');
-  assert.equal(nodesById.get('ytho-opt-channel')?.textContent, 'Ma Chaîne Test');
-
-  // yt-page-data-updated removes optimistic attributes and nodes cleanly
   for (const fn of winListeners.get('yt-page-data-updated') || []) fn({});
-  assert.equal(attrs.has('data-ytho-opt-pending'), false);
-  assert.equal(attrs.has('data-ytho-opt-ch'), false);
-  assert.equal(nodesById.has('ytho-opt-title'), false);
-  assert.equal(nodesById.has('ytho-opt-channel'), false);
+
+  assert.equal(attrs.size, 0, 'Must never set fake data-ytho-opt-* attributes');
+  assert.equal(nodesById.size, 0, 'Must never create fake #ytho-opt-title / #ytho-opt-channel DOM nodes');
   assert.equal(h1Children.length, 0);
   assert.equal(chChildren.length, 0);
 });

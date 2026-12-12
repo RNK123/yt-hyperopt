@@ -138,7 +138,7 @@ test('D2: Home initialData & SPA trimming strip ads without slicing richGridRend
   assert.ok(gridContentsRef[31].continuationItemRenderer);
 });
 
-test('D3: static asset preloader persists ytho:static_assets_v1, preloads at document_start, immediate on /watch, idle post-load on /', () => {
+test('D3: static asset preloader skips localStorage bundle preloads on boot and preloads player assets only on active media route or confirmed intent', () => {
   assert.equal(plaIsSafeStaticAssetUrl('/s/player/abc123/base.js', '/s/player/', '.js'), true);
   assert.equal(plaIsSafeStaticAssetUrl('/s/desktop/xyz999/jsbin/desktop_polymer.vflset/desktop_polymer.js', '/s/desktop/', '.js'), true);
   assert.equal(plaIsSafeStaticAssetUrl('https://evil.example/s/player/a/base.js', '/s/player/', '.js'), false);
@@ -150,7 +150,7 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
     setItem: (k, v) => lsStore.set(k, String(v)),
   };
 
-  // Seed cache for warm boot on /watch
+  // Seed legacy localStorage entry -> must NOT be preloaded speculatively at document_start
   lsStore.set(
     'ytho:static_assets_v1',
     JSON.stringify({
@@ -182,25 +182,12 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
   const natives = { setTimeout: () => 1, clearTimeout() {}, requestIdleCallback: null };
 
   installPageLoadAccelerator({ win: winWatch, doc: docWatch, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
+  assert.equal(appended.filter((el) => el.rel === 'preload').length, 0, 'Must never preload stale localStorage bundle URLs at document_start');
 
-  const preloads = appended.filter((el) => el.rel === 'preload');
-  assert.equal(preloads.length, 3);
-  assert.equal(preloads[0].as, 'script');
-  assert.equal(preloads[0].href, '/s/desktop/dd33ee44/jsbin/desktop_polymer.vflset/desktop_polymer.js');
-  assert.equal(preloads[0].fetchPriority, 'high');
-  assert.equal(preloads[1].as, 'script');
-  assert.equal(preloads[1].href, '/s/player/aa11bb22/player_ias.vflset/en_US/base.js');
-  assert.equal(preloads[1].fetchPriority, '');
-  assert.equal(preloads[2].as, 'style');
-  assert.equal(preloads[2].href, '/s/player/aa11bb22/www-player.css');
-  assert.equal(preloads[2].fetchPriority, 'high');
-
-  // Non-media route (/): onPlayerAssetsDiscovered schedules post-load idle warmup (highPriority=false) + DCL scans polymer script
+  // Non-media route (/): onPlayerAssetsDiscovered records URLs without background idle download, and warmPlayerAssetsForIntent preloads on confirmed click
   lsStore.clear();
   const homeAppended = [];
-  const winListeners = new Map();
   const docListeners = new Map();
-  const idleCbs = [];
   const docHome = {
     readyState: 'loading',
     head: {
@@ -209,9 +196,7 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
         homeAppended.push(el);
       },
     },
-    scripts: [
-      { getAttribute: () => 'https://www.youtube.com/s/desktop/ff5566/jsbin/desktop_polymer.vflset/desktop_polymer.js' },
-    ],
+    scripts: [],
     createElement: () => ({ rel: '', as: '', href: '', fetchPriority: '', setAttribute() {} }),
     addEventListener(t, fn) {
       const list = docListeners.get(t) || [];
@@ -222,58 +207,37 @@ test('D3: static asset preloader persists ytho:static_assets_v1, preloads at doc
   const winHome = {
     location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', protocol: 'https:' },
     localStorage,
-    addEventListener(t, fn) {
-      const list = winListeners.get(t) || [];
-      list.push(fn);
-      winListeners.set(t, list);
-    },
+    addEventListener() {},
   };
-  const delayTimers = [];
   const homeHandle = installPageLoadAccelerator({
     win: winHome,
     doc: docHome,
     config: { ...DEFAULT_CONFIG },
     stats: createStats(),
     natives: {
-      requestIdleCallback: (cb) => {
-        idleCbs.push(cb);
-        return idleCbs.length;
-      },
+      requestIdleCallback: (cb) => { cb(); return 1; },
       cancelIdleCallback() {},
-      setTimeout: (fn, ms) => {
-        delayTimers.push({ fn, ms });
-        return delayTimers.length;
-      },
+      setTimeout: (fn) => { fn(); return 1; },
       clearTimeout() {},
     },
   });
 
   homeHandle.onPlayerAssetsDiscovered('/s/player/new999/base.js', '/s/player/new999/www-player.css');
-  assert.equal(homeAppended.filter((el) => el.rel === 'preload').length, 0, 'Must not preload player assets before window.load on /');
-
-  // Trigger DOMContentLoaded -> 260ms delay -> rIC (+ polymerJs scanned & persisted)
   for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
-  assert.equal(idleCbs.length, 0, 'Must delay 260ms after DOMContentLoaded before arming idle player warmup');
-  const postDclTimer = delayTimers.find((t) => t.ms === 260);
-  assert.ok(postDclTimer, 'Must schedule 260ms post-DCL delay timer');
-  postDclTimer.fn();
-  assert.equal(idleCbs.length, 1);
-  idleCbs[0]();
+  assert.equal(homeAppended.filter((el) => el.rel === 'preload').length, 0, 'Must not preload 3MB player bundle in background on Home');
+  assert.equal(lsStore.has('ytho:static_assets_v1'), false);
 
+  // Confirmed video click intent preloads discovered player assets
+  homeHandle.warmPlayerAssetsForIntent();
   const homePreloads = homeAppended.filter((el) => el.rel === 'preload');
   assert.equal(homePreloads.length, 2);
   assert.equal(homePreloads[0].href, '/s/player/new999/base.js');
-  assert.equal(homePreloads[0].fetchPriority, '');
   assert.equal(homePreloads[1].href, '/s/player/new999/www-player.css');
-
-  const saved = JSON.parse(lsStore.get('ytho:static_assets_v1'));
-  assert.equal(saved.playerJs, '/s/player/new999/base.js');
-  assert.equal(saved.playerCss, '/s/player/new999/www-player.css');
-  assert.equal(saved.polymerJs, '/s/desktop/ff5566/jsbin/desktop_polymer.vflset/desktop_polymer.js');
 });
 
-test('D4: warmMediaOrigin fires deduplicated no-cors /generate_204 on googlevideo.com origins (max 6, respects saveData)', () => {
+test('D4: warmMediaOrigin injects deduplicated <link rel="preconnect"> on googlevideo.com origins with zero /generate_204 fetch pings', () => {
   const fetchCalls = [];
+  const appended = [];
   const ctx = {
     win: {
       location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/watch?v=abc', pathname: '/watch', protocol: 'https:' },
@@ -282,8 +246,8 @@ test('D4: warmMediaOrigin fires deduplicated no-cors /generate_204 on googlevide
     },
     doc: {
       readyState: 'complete',
-      head: { appendChild() {}, children: [] },
-      createElement: () => ({ rel: '', href: '', setAttribute() {} }),
+      head: { appendChild(el) { appended.push(el); }, children: [] },
+      createElement: () => ({ rel: '', href: '', crossOrigin: '', setAttribute() {} }),
       addEventListener() {},
     },
     config: { ...DEFAULT_CONFIG },
@@ -310,22 +274,16 @@ test('D4: warmMediaOrigin fires deduplicated no-cors /generate_204 on googlevide
     },
   });
 
-  assert.equal(fetchCalls.length, 2);
-  assert.equal(fetchCalls[0].url, 'https://rr1---sn-test.googlevideo.com/generate_204');
-  assert.deepEqual(fetchCalls[0].opts, { mode: 'no-cors', credentials: 'omit', cache: 'no-store' });
+  assert.equal(fetchCalls.length, 0, 'Must fire zero /generate_204 fetch pings');
+  const gvPreconnects = appended.filter((el) => el.rel === 'preconnect' && el.href.includes('googlevideo.com'));
+  assert.deepEqual(gvPreconnects.map((el) => el.href), [
+    'https://rr1---sn-test.googlevideo.com',
+    'https://rr2---sn-test.googlevideo.com',
+  ]);
 
-  // Deduplicated within 45s TTL
+  // Deduplicated on repeat call
   ctx.onWarmMediaOrigin('https://rr1---sn-test.googlevideo.com');
-  assert.equal(fetchCalls.length, 2);
-
-  // Non-googlevideo origin does not fire /generate_204
-  ctx.onWarmMediaOrigin('https://example.com');
-  assert.equal(fetchCalls.length, 2);
-
-  // saveData=true suppresses fetch
-  ctx.win.navigator.connection.saveData = true;
-  ctx.onWarmMediaOrigin('https://rr3---sn-test.googlevideo.com');
-  assert.equal(fetchCalls.length, 2);
+  assert.equal(appended.filter((el) => el.rel === 'preconnect' && el.href.includes('googlevideo.com')).length, 2);
 });
 
 test('D5: font-defer never touches localStorage and defers warm Google Fonts unless link.sheet exists', () => {
@@ -533,19 +491,17 @@ test('D7: SpiderMonkey hot-paths (enqueueMicrotask, forEachHeader, hyperShieldPa
   assert.equal(syncedToMain, false, 'bridge.js digest must match bootstrap.js digest and skip redundant SYNC_STORED_CONFIG');
 });
 
-test('D8: cold Home isFeedHeroImgReady waits when !img until hero loads or 1400ms cap, and allows empty complete feed', () => {
+test('D8: cold Home schedules zero background player-bundle preload timers on DOMContentLoaded', () => {
   const appended = [];
   const docListeners = new Map();
   const timers = [];
   const idleCbs = [];
-  let heroImg = null;
-  let cards = [{ tagName: 'YTD-RICH-ITEM-RENDERER' }];
   const doc = {
     readyState: 'loading',
     head: { children: [], appendChild: (el) => appended.push(el) },
     scripts: [],
-    querySelector: (sel) => (sel.includes('img') ? heroImg : null),
-    querySelectorAll: () => cards,
+    querySelector: () => null,
+    querySelectorAll: () => [{ tagName: 'YTD-RICH-ITEM-RENDERER' }],
     createElement: () => ({ rel: '', as: '', href: '', fetchPriority: '', setAttribute() {} }),
     addEventListener(t, fn) {
       const list = docListeners.get(t) || [];
@@ -570,24 +526,12 @@ test('D8: cold Home isFeedHeroImgReady waits when !img until hero loads or 1400m
     },
   });
 
-  timers.length = 0; // drop cold-home guide-gate safety timers
   pla.onPlayerAssetsDiscovered('/s/player/cold1/base.js', '/s/player/cold1/www-player.css');
   doc.readyState = 'interactive';
   for (const fn of docListeners.get('DOMContentLoaded') || []) fn();
-  timers.splice(0, timers.length, ...timers.filter((t) => t.ms === 260)); // ignore guide-gate timers
-  assert.equal(timers.length, 1);
-  assert.equal(timers[0].ms, 260);
-
-  // !img while interactive must NOT fire idle warmup yet (re-polls at 80ms)
-  timers[0].fn();
-  assert.equal(idleCbs.length, 0, 'must not preload base.js when !img before complete/cap');
-  assert.equal(timers[timers.length - 1].ms, 80);
-
-  // Empty feed after doc.readyState === complete unlocks warmup immediately
-  doc.readyState = 'complete';
-  cards = [];
-  timers[timers.length - 1].fn();
-  assert.equal(idleCbs.length, 1, 'empty complete feed unlocks idle player warmup');
+  for (const t of [...timers]) t.fn();
+  for (const cb of [...idleCbs]) cb();
+  assert.equal(appended.filter((el) => el.rel === 'preload').length, 0);
 });
 
 test('D9: preloadWatchPoster skips duplicate when SSR <head> already preloads Watch poster image', () => {
@@ -629,8 +573,9 @@ test('D9: preloadWatchPoster skips duplicate when SSR <head> already preloads Wa
   assert.equal(appended.filter((el) => el.rel === 'preload' && el.as === 'image').length, 0);
 });
 
-test('D10: warmMediaOriginFromResp warms up to 3 distinct googlevideo origins (fmts[0], mid-res 360-720p, audio)', () => {
+test('D10: warmMediaOriginFromResp preconnects up to 2 distinct googlevideo origins with zero /generate_204 fetch pings', () => {
   const fetchUrls = [];
+  const appended = [];
   const pla = installPageLoadAccelerator({
     win: {
       location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/watch?v=abc', pathname: '/watch', protocol: 'https:' },
@@ -639,8 +584,8 @@ test('D10: warmMediaOriginFromResp warms up to 3 distinct googlevideo origins (f
     },
     doc: {
       readyState: 'complete',
-      head: { appendChild() {}, children: [] },
-      createElement: () => ({ rel: '', href: '', setAttribute() {} }),
+      head: { appendChild(el) { appended.push(el); }, children: [] },
+      createElement: () => ({ rel: '', href: '', crossOrigin: '', setAttribute() {} }),
       addEventListener() {},
     },
     config: { ...DEFAULT_CONFIG },
@@ -662,11 +607,14 @@ test('D10: warmMediaOriginFromResp warms up to 3 distinct googlevideo origins (f
     },
   });
 
-  assert.deepEqual(fetchUrls, [
-    'https://rr1---sn-a.googlevideo.com/generate_204',
-    'https://rr2---sn-b.googlevideo.com/generate_204',
-    'https://rr3---sn-c.googlevideo.com/generate_204',
-  ]);
+  assert.deepEqual(fetchUrls, []);
+  assert.deepEqual(
+    appended.filter((el) => el.rel === 'preconnect' && el.href.includes('googlevideo.com')).map((el) => el.href),
+    [
+      'https://rr1---sn-a.googlevideo.com',
+      'https://rr2---sn-b.googlevideo.com',
+    ]
+  );
 });
 
 test('D11: font-defer attaches MutationObserver at document_start (SSR font links) when patchYtcfg + instantWatchPaint is enabled', () => {

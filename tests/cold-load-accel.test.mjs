@@ -70,7 +70,7 @@ test('cold-preload: derives m=late,app and spf.js/network.js on /watch, skips du
   assert.equal(hrefs.length, 0, 'Speculative URL-guessed m=late,app / spf.js / network.js preloads must not be injected');
 });
 
-test('cold-preload: preloadHeroThumbnails preloads up to 6 on Home and 2 on /results', () => {
+test('cold-preload: preloadThumbs injects zero speculative feed thumbnail preloads on Home and /results', () => {
   const appended = [];
   const doc = {
     head: { appendChild(el) { appended.push(el); return el; } },
@@ -105,8 +105,8 @@ test('cold-preload: preloadHeroThumbnails preloads up to 6 on Home and 2 on /res
     navigator: { connection: { saveData: false } },
   };
   const countHome = createColdLoadPreloader({ win: winHome, doc, config: { ...DEFAULT_CONFIG } }).preloadThumbs(homeData);
-  assert.equal(countHome, 5);
-  assert.ok(appended.every((el) => el.rel === 'preload' && el.as === 'image' && el.fetchPriority === 'high' && el.href.includes('hq720.jpg')));
+  assert.equal(countHome, 0);
+  assert.equal(appended.length, 0);
 
   const appendedSearch = [];
   const searchDoc = {
@@ -126,7 +126,8 @@ test('cold-preload: preloadHeroThumbnails preloads up to 6 on Home and 2 on /res
   };
   const winSearch = { ...winHome, location: { pathname: '/results' } };
   const countSearch = createColdLoadPreloader({ win: winSearch, doc: searchDoc, config: { ...DEFAULT_CONFIG } }).preloadThumbs(searchData);
-  assert.equal(countSearch, 2);
+  assert.equal(countSearch, 0);
+  assert.equal(appendedSearch.length, 0);
 });
 
 test('font-defer: disconnects on DOMContentLoaded and defers dynamic Google Font links', () => {

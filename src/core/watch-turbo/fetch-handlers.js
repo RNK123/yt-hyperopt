@@ -12,6 +12,7 @@ import {
   getRequestSignal,
   hasAnyKeyForVideoId,
   hasEmptyBody,
+  hasUninspectableInitBody,
   isHistoryMutationEndpoint,
   isJsonResponse,
   isLightInteractionMutationEndpoint,
@@ -62,7 +63,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       const target = extractTargetFromGetWatchBody(parseInitJsonBody(init));
       return target && !scannerApi.isLcFor(target.videoId) ? target : null;
     }
-    if (hasEmptyBody(input, init)) return null;
+    if (hasEmptyBody(input, init) || hasUninspectableInitBody(init)) return null;
     if (rt.navW) {
       const nav = rt.navW;
       rt.navW = null;

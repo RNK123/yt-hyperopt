@@ -595,7 +595,7 @@ test('spa-heap-guard & telemetry-collector use O(1) getElementsByTagName(*) on C
   assert.equal(qsaCalls, 0);
 });
 
-test('predictive-next warms top-2 sidebar cards when watch video played and was paused (currentTime > 0, readyState >= 3)', async () => {
+test('predictive-next performs zero background sidebar prefetches on cold or paused /watch', async () => {
   const timers = [];
   const winListeners = new Map();
   const fetchedBodies = [];
@@ -663,31 +663,17 @@ test('predictive-next warms top-2 sidebar cards when watch video played and was 
     authHdr: () => ({}),
   };
 
-  createPredictiveNextPrefetcher(
-    { win, doc, config: { ...DEFAULT_CONFIG, enabled: true, warpWatchPrefetch: true, predictiveWatchUi: true }, stats, natives },
+  const pred = createPredictiveNextPrefetcher(
+    { win, doc, config: { ...DEFAULT_CONFIG, enabled: true, warpWatchPrefetch: true }, stats, natives },
     rt,
     { isLcFor: () => false }
   );
 
-  // Fire cold window load while video is paused with readyState >= 3
   doc.readyState = 'complete';
-  const loadHandlers = winListeners.get('load') || [];
-  assert.equal(loadHandlers.length, 1);
-  loadHandlers[0]();
-
-  // Drain sidebar settle timer and gap timer sequentially
-  let safety = 0;
-  while (timers.some((t) => !t.cleared) && safety++ < 10) {
-    const next = timers.find((t) => !t.cleared);
-    next.cleared = true;
-    next.fn();
-    await new Promise((r) => setTimeout(r, 0));
-  }
-
-  assert.deepEqual(
-    fetchedBodies,
-    ['sideVid0001', 'sideVid0002', 'sideVid0003'],
-    'Paused buffered video (readyState >= 3) must allow warming top-3 sidebar cards'
-  );
-  assert.equal(stats.watchNextPrefetched, 3);
+  for (const fn of winListeners.get('load') || []) fn();
+  pred.onPageDataUpdated();
+  pred.onVideoPlaying();
+  assert.equal(timers.length, 0);
+  assert.deepEqual(fetchedBodies, []);
+  assert.equal(stats.watchNextPrefetched, 0);
 });

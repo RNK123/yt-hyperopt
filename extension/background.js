@@ -19,34 +19,34 @@ try {
   const INIT_SESSION_KEY = 'ytHyperOptBgInit';
   const SB_CACHE_KEY = 'ytHyperOptSbCache';
   const SB_TTL_MS = 600_000;
-  const SB_MAX_ENTRIES = 100;
+  const SB_MAX_ENTRIES = 40;
 
   /* @ytho-strip-start */
   function createFallbackConfigApi() {
-    const CURRENT_CONFIG_VERSION = 15;
+    const CURRENT_CONFIG_VERSION = 16;
     const DEFAULT_CONFIG = Object.freeze({
       configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
       disableLottieAnimations: true, timerScheduler: true,
       backgroundIntervalFloorMs: 1000, resizeLoopGuard: true, cssContainment: true, reduceBlurFilters: true,
-      offloadOffscreenImages: true, imageOffloadMarginPx: 900, pruneLiveChat: true, maxLiveChatMessages: 120,
-      silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 75, domNodeResetThreshold: 55000,
-      trimMediaBuffer: true, keepPastBufferSeconds: 30, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
+      offloadOffscreenImages: true, imageOffloadMarginPx: 600, pruneLiveChat: true, maxLiveChatMessages: 80,
+      silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 55, domNodeResetThreshold: 38000,
+      trimMediaBuffer: true, keepPastBufferSeconds: 15, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
       autoDiscardMinutes: 20, cdnPreconnect: true,
-      disableRipples: true, disableHeavyTransitions: true, warpWatchPrefetch: true,
-      warpBrowsePrefetch: true, warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: true, trimWatchPayload: true,
-      cleanMenus: true, maxInitialSidebarItems: 12, proactiveAdShield: true, sponsorBlock: true,
+      disableRipples: true, disableHeavyTransitions: true, warpWatchPrefetch: false,
+      warpBrowsePrefetch: false, warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true,
+      cleanMenus: true, maxInitialSidebarItems: 10, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
-      flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 1200,
-      elementPoolCap: 40, maxInlinePreviewPlayers: 1,
+      flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 850,
+      elementPoolCap: 16, maxInlinePreviewPlayers: 0,
     });
     const SB_CATEGORIES = new Set(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic', 'preview', 'filler']);
     const CODEC_POLICIES = new Set(['auto', 'blockAV1', 'forceH264']);
     const INT_BOUNDS = [
       ['configVersion', 0, 1000], ['backgroundIntervalFloorMs', 250, 10000], ['imageOffloadMarginPx', 200, 4000],
       ['maxLiveChatMessages', 30, 500], ['spaNavResetThreshold', 0, 100], ['domNodeResetThreshold', 0, 100000],
-      ['keepPastBufferSeconds', 20, 300], ['autoDiscardMinutes', 2, 240], ['maxInitialSidebarItems', 6, 40],
+      ['keepPastBufferSeconds', 10, 300], ['autoDiscardMinutes', 2, 240], ['maxInitialSidebarItems', 6, 40],
       ['flashbangBrightness', 20, 95], ['flashbangContrast', 80, 130], ['jsHeapResetMB', 0, 4096],
-      ['elementPoolCap', 0, 75], ['maxInlinePreviewPlayers', 1, 12],
+      ['elementPoolCap', 0, 75], ['maxInlinePreviewPlayers', 0, 12],
     ];
     const clampInt = (val, min, max, fallback) => {
       const n = Number(val);
@@ -71,15 +71,25 @@ try {
       const ver = Number(raw.configVersion) || 0;
       if (ver >= CURRENT_CONFIG_VERSION) return sanitizeConfig(raw);
       const next = { ...raw };
-      for (const [k, maxLegacy] of [['spaNavResetThreshold', 35], ['domNodeResetThreshold', 30000], ['jsHeapResetMB', 700]]) {
-        if (Number(next[k]) > 0 && Number(next[k]) <= maxLegacy) next[k] = DEFAULT_CONFIG[k];
+      for (const [k, maxLegacy, prevDef] of [['spaNavResetThreshold', 35, 75], ['domNodeResetThreshold', 30000, 55000], ['jsHeapResetMB', 700, 1200]]) {
+        const v = Number(next[k]);
+        if ((v > 0 && v <= maxLegacy) || v === prevDef) next[k] = DEFAULT_CONFIG[k];
       }
-      if (Number(next.elementPoolCap) > 0 && (Number(next.elementPoolCap) <= 20 || (ver < 10 && Number(next.elementPoolCap) === 75))) next.elementPoolCap = DEFAULT_CONFIG.elementPoolCap;
-      if (ver < 10 && Number(next.keepPastBufferSeconds) === 60) next.keepPastBufferSeconds = DEFAULT_CONFIG.keepPastBufferSeconds;
-      if (ver < 10 && Number(next.imageOffloadMarginPx) === 1400) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
+      const poolCap = Number(next.elementPoolCap);
+      if (poolCap > 0 && (poolCap <= 20 || poolCap === 40 || (ver < 10 && poolCap === 75))) next.elementPoolCap = DEFAULT_CONFIG.elementPoolCap;
+      const keepBuf = Number(next.keepPastBufferSeconds);
+      if (keepBuf === 30 || (ver < 10 && keepBuf === 60)) next.keepPastBufferSeconds = DEFAULT_CONFIG.keepPastBufferSeconds;
+      const imgMargin = Number(next.imageOffloadMarginPx);
+      if (imgMargin === 900 || (ver < 10 && imgMargin === 1400)) next.imageOffloadMarginPx = DEFAULT_CONFIG.imageOffloadMarginPx;
+      if (Number(next.maxLiveChatMessages) === 120) next.maxLiveChatMessages = DEFAULT_CONFIG.maxLiveChatMessages;
+      if (Number(next.maxInitialSidebarItems) === 12) next.maxInitialSidebarItems = DEFAULT_CONFIG.maxInitialSidebarItems;
+      if (Number(next.maxInlinePreviewPlayers) === 1) next.maxInlinePreviewPlayers = DEFAULT_CONFIG.maxInlinePreviewPlayers;
       if (ver === 12 && next.warpHydrationBoost === false) {
         next.warpHydrationBoost = true;
       }
+      if (next.warpWatchPrefetch === true) next.warpWatchPrefetch = false;
+      if (next.warpBrowsePrefetch === true) next.warpBrowsePrefetch = false;
+      if (next.predictiveWatchUi === true) next.predictiveWatchUi = false;
       next.configVersion = CURRENT_CONFIG_VERSION;
       return sanitizeConfig(next);
     };

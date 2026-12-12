@@ -119,7 +119,7 @@ test('watch-turbo: historyCache bytes & bodyText round-trip return non-empty cac
 
   const turbo = installWatchTurbo({ win, doc, config, stats, natives });
 
-  // A) Bytes path: cache-miss /youtubei/v1/browse records Uint8Array bytes in historyCache
+  // A) Live /youtubei/v1/browse fetch returns response directly without populating multi-MB historyCache
   const browseUrl = 'https://www.youtube.com/youtubei/v1/browse?prettyPrint=false';
   const subInit = { method: 'POST', body: JSON.stringify({ browseId: 'FEsubscriptions' }) };
   const res1 = await turbo.handleFetch(browseUrl, subInit, browseUrl, nativeFetch, win, [browseUrl, subInit]);
@@ -127,41 +127,31 @@ test('watch-turbo: historyCache bytes & bodyText round-trip return non-empty cac
   assert.equal(fetchCalls, 1);
   await flushMicrotasks(6);
 
-  // Trigger popstate to open historyCache lookup window
+  // popstate fetches fresh network response (zero stale historyCache retention)
   for (const fn of winListeners.get('popstate') || []) fn();
-
   const res2 = await turbo.handleFetch(browseUrl, subInit, browseUrl, nativeFetch, win, [browseUrl, subInit]);
-  assert.equal(fetchCalls, 1, 'popstate hit should be served from historyCache without network fetch');
-  const cachedBytesJson = await res2.text();
-  assert.ok(cachedBytesJson.length > 0, 'historyCache bytes response must be non-empty');
-  assert.deepEqual(JSON.parse(cachedBytesJson), { contents: { page: 'bytes-roundtrip' } });
+  assert.equal(fetchCalls, 2, 'popstate should fetch fresh without retaining multi-MB historyCache');
+  assert.deepEqual(JSON.parse(await res2.text()), { contents: { page: 'bytes-roundtrip' } });
 
-  // B) bodyText path: browse hover prefetch populates browseCache -> hit records bodyText in historyCache
-  const pointerOverHandlers = docListeners.get('pointerover') || [];
+  // B) Confirmed pointerdown populates short-lived browseCache -> 0ms hit, while popstate fetches fresh
   const fakeAnchor = {
     href: 'https://www.youtube.com/feed/history',
     closest: (sel) => (sel === 'a[href]' ? fakeAnchor : null),
   };
-  for (const fn of pointerOverHandlers) fn({ target: fakeAnchor });
-  // Wait past hover intent delay if any, or verify if prefetch fired; if hover uses timer, trigger via pointerdown
-  const pointerDownHandlers = docListeners.get('pointerdown') || [];
-  for (const fn of pointerDownHandlers) fn({ button: 0, target: fakeAnchor });
+  for (const fn of docListeners.get('pointerdown') || []) fn({ button: 0, target: fakeAnchor });
   await flushMicrotasks(8);
 
   const histInit = { method: 'POST', body: JSON.stringify({ browseId: 'FEhistory' }) };
   const callsBeforeHit = fetchCalls;
   const hitRes = await turbo.handleFetch(browseUrl, histInit, browseUrl, nativeFetch, win, [browseUrl, histInit]);
   assert.deepEqual(JSON.parse(await hitRes.text()), { contents: { page: 'bodytext-roundtrip' } });
-  assert.equal(fetchCalls, callsBeforeHit, 'FEhistory should be served from browseCache');
+  assert.equal(fetchCalls, callsBeforeHit, 'FEhistory should be served from click-confirmed browseCache');
   await flushMicrotasks(4);
 
-  // Now popstate again -> should hit historyCache via bodyText path (makeJsonResponse)
   for (const fn of winListeners.get('popstate') || []) fn();
   const histRes = await turbo.handleFetch(browseUrl, histInit, browseUrl, nativeFetch, win, [browseUrl, histInit]);
-  assert.equal(fetchCalls, callsBeforeHit, 'popstate hit should be served from historyCache bodyText');
-  const cachedTextJson = await histRes.text();
-  assert.ok(cachedTextJson.length > 0);
-  assert.deepEqual(JSON.parse(cachedTextJson), { contents: { page: 'bodytext-roundtrip' } });
+  assert.equal(fetchCalls, callsBeforeHit + 1, 'popstate should fetch fresh after one-shot browseCache consumption');
+  assert.deepEqual(JSON.parse(await histRes.text()), { contents: { page: 'bodytext-roundtrip' } });
 });
 
 test('watch-turbo: /next cache-miss avoids res.clone() completely', async () => {
@@ -1194,26 +1184,24 @@ test('watch-turbo: forward SPA click hits historyCache with low-priority SWR rev
   await flushMicrotasks(6);
   assert.equal(fetchLog.length, 3);
 
-  // Browser Back (popstate): serves cached v:2 from historyCache with 0 extra network calls
+  // Both forward SPA clicks and popstate fetch fresh without multi-MB historyCache retention
   for (const fn of winListeners.get('popstate') || []) fn({});
   const s3 = await turbo.handleFetch(browseUrl, subInit, browseUrl, nativeFetch, win, [browseUrl, subInit]);
-  assert.deepEqual(await s3.json(), { contents: { page: 'subs', v: 2 } });
-  assert.equal(fetchLog.length, 3);
+  assert.deepEqual(await s3.json(), { contents: { page: 'subs', v: 3 } });
+  assert.equal(fetchLog.length, 4);
   await flushMicrotasks(6);
 
-  // Navigate to /watch -> must invalidate FEhistory in historyCache
   win.location.pathname = '/watch';
   win.location.href = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
   win.location.search = '?v=dQw4w9WgXcQ';
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
 
-  // FEhistory must miss cache even on popstate and fetch fresh v:2
   for (const fn of winListeners.get('popstate') || []) fn({});
   const callsBeforeHist = fetchLog.length;
   const h2 = await turbo.handleFetch(browseUrl, histInit, browseUrl, nativeFetch, win, [browseUrl, histInit]);
   assert.deepEqual(await h2.json(), { contents: { page: 'history', v: 2 } });
-  assert.equal(fetchLog.length, callsBeforeHist + 1, 'FEhistory must be invalidated after /watch navigation');
-  assert.equal(fetchLog[fetchLog.length - 1].priority, undefined, 'Invalidated FEhistory must do a normal live fetch');
+  assert.equal(fetchLog.length, callsBeforeHist + 1, 'FEhistory fetches fresh after /watch navigation');
+  assert.equal(fetchLog[fetchLog.length - 1].priority, undefined, 'FEhistory must do a normal live fetch');
 });
 
 // 16. telemetry-silencer.js: XMLHttpRequest.prototype.setRequestHeader forwards authorization on /youtubei/v1/ XHRs to ctx.onXhrHeader
@@ -1410,8 +1398,8 @@ test('memory-reclaimer & media-optimizer: zero unconditional setInterval wakeups
 
   const ms = new moWin.MediaSource();
   ms.addSourceBuffer('video/mp4');
-  assert.equal(activeIntervals.size, 1, 'media-optimizer starts 60s timer on addSourceBuffer');
-  assert.equal(intervalLog[0].ms, 60000);
+  assert.equal(activeIntervals.size, 1, 'media-optimizer starts 30s timer on addSourceBuffer');
+  assert.equal(intervalLog[0].ms, 30000);
 
   // Pausing playback stops the timer
   playingVideo.paused = true;
@@ -1578,7 +1566,7 @@ test('watch-turbo & bootstrap: pruneExpiredCaches(true) clears caches; SYNC_STOR
   const ctx = {
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, enabled: true, warpWatchPrefetch: true, warpSearchPrefetch: true, warpHistoryCache: true },
+    config: { ...DEFAULT_CONFIG, enabled: true, warpWatchPrefetch: true, warpBrowsePrefetch: true },
     stats: createStats(),
     natives,
   };

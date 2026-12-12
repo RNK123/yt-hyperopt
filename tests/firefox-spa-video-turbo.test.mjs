@@ -77,24 +77,20 @@ test('1. idle-scheduler: nested priority-2 jobs inside flushMicroJobs are promot
   assert.equal(nativeCalls.length, 1); // 97th fell through to native addJob
 });
 
-test('2a. optimistic-ui: extracts 2026 yt-lockup-view-model title and avoids blank h1 hole until Polymer stamps real title', () => {
+test('2a & 2b. optimistic-ui: strict zero-cheat no-op — never injects fake title overlays or mutates documentElement attributes', () => {
   const attrs = new Map();
   const nodesById = new Map();
-  let moCallback = null;
-  let moDisconnected = false;
+  let moConstructed = 0;
   class FakeMutationObserver {
-    constructor(cb) { moCallback = cb; }
+    constructor() { moConstructed += 1; }
     observe() {}
-    disconnect() { moDisconnected = true; }
+    disconnect() {}
   }
 
-  const realTitleNode = { textContent: 'Old Video Title' };
   const h1 = {
     isConnected: true,
     children: [],
-    querySelector(sel) {
-      return sel === 'yt-formatted-string' ? realTitleNode : null;
-    },
+    querySelector: () => ({ textContent: 'Old Video Title' }),
     appendChild(el) {
       this.children.push(el);
       nodesById.set(el.id, el);
@@ -106,12 +102,7 @@ test('2a. optimistic-ui: extracts 2026 yt-lockup-view-model title and avoids bla
       removeAttribute: (k) => attrs.delete(k),
     },
     getElementById: (id) => nodesById.get(id) || null,
-    createElement: () => ({
-      id: '',
-      textContent: '',
-      setAttribute() {},
-      remove() { nodesById.delete(this.id); },
-    }),
+    createElement: () => ({ id: '', textContent: '', setAttribute() {}, remove() {} }),
     querySelector: (sel) => (sel.includes('#title h1') ? h1 : null),
   };
   const win = {
@@ -126,109 +117,21 @@ test('2a. optimistic-ui: extracts 2026 yt-lockup-view-model title and avoids bla
     natives: { setTimeout, clearTimeout },
   });
 
-  // 2026 yt-lockup-view-model thumbnail anchor click
-  const card = {
-    querySelector: () => null,
-    querySelectorAll(sel) {
-      if (sel.includes('.yt-lockup-metadata-view-model__title')) {
-        return [{ getAttribute: () => null, textContent: '2026 Lockup New Video' }];
-      }
-      return [];
-    },
-  };
   const thumbAnchor = {
     className: 'ytLockupViewModelContentImage',
-    getAttribute: () => null,
-    textContent: '',
-    closest: (sel) => (sel.includes('yt-lockup-view-model') ? card : null),
-  };
-
-  optUi.captureFromCard(thumbAnchor, { videoId: 'vidNew00001' });
-  assert.equal(optUi.activate('vidNew00001'), true);
-  assert.equal(nodesById.get('ytho-opt-title')?.textContent, '2026 Lockup New Video');
-  assert.equal(attrs.get('data-ytho-opt-pending'), '1');
-
-  // Polymer clears old title to blank during yt-navigate-finish (42ms) -> MUST NOT clear optimistic UI!
-  realTitleNode.textContent = '';
-  optUi.onNavReady();
-  assert.equal(optUi.isActive(), true);
-  assert.equal(attrs.get('data-ytho-opt-pending'), '1');
-  assert.equal(nodesById.get('ytho-opt-title')?.textContent, '2026 Lockup New Video');
-
-  // Polymer still hasn't written new title (or temporarily shows stale prevTitle) -> stays active
-  realTitleNode.textContent = 'Old Video Title';
-  moCallback?.();
-  assert.equal(optUi.isActive(), true);
-
-  // Polymer stamps the real new title -> clears immediately with ZERO blank frames!
-  realTitleNode.textContent = '2026 Lockup New Video';
-  moCallback?.();
-  assert.equal(optUi.isActive(), false);
-  assert.equal(attrs.has('data-ytho-opt-pending'), false);
-  assert.equal(nodesById.has('ytho-opt-title'), false);
-  assert.equal(moDisconnected, true);
-});
-
-test('2b. optimistic-ui: supports Home/Search -> Watch deferred activation when h1 mounts on /watch', () => {
-  const attrs = new Map();
-  const nodesById = new Map();
-  let moCallback = null;
-  class FakeMutationObserver {
-    constructor(cb) { moCallback = cb; }
-    observe() {}
-    disconnect() {}
-  }
-
-  let watchMounted = false;
-  const realTitleNode = { textContent: '' };
-  const h1 = {
-    isConnected: true,
-    querySelector: (sel) => (sel === 'yt-formatted-string' ? realTitleNode : null),
-    appendChild(el) { nodesById.set(el.id, el); },
-  };
-  const win = { location: { pathname: '/' }, MutationObserver: FakeMutationObserver };
-  const doc = {
-    documentElement: {
-      setAttribute: (k, v) => attrs.set(k, v),
-      removeAttribute: (k) => attrs.delete(k),
-    },
-    getElementById: (id) => nodesById.get(id) || null,
-    createElement: () => ({
-      id: '',
-      textContent: '',
-      setAttribute() {},
-      remove() { nodesById.delete(this.id); },
-    }),
-    querySelector: (sel) => (watchMounted && sel.includes('#title h1') ? h1 : null),
-  };
-
-  const optUi = createOptimisticWatchUi({
-    win,
-    doc,
-    config: { ...DEFAULT_CONFIG, predictiveWatchUi: true },
-    natives: { setTimeout, clearTimeout },
-  });
-
-  const anchor = {
-    getAttribute: (k) => (k === 'aria-label' ? 'Home Card Video' : null),
+    getAttribute: () => 'Fake Title',
     textContent: '',
     closest: () => null,
   };
-  optUi.captureFromCard(anchor, { videoId: 'vidHome0001' });
-  // On Home, h1 isn't mounted yet -> returns false but keeps pendingActivationVid
-  assert.equal(optUi.activate('vidHome0001'), false);
 
-  // Navigation lands on /watch and h1 mounts (still blank) -> onNavReady activates optimistic UI!
-  win.location.pathname = '/watch';
-  watchMounted = true;
+  optUi.captureFromCard(thumbAnchor, { videoId: 'vidNew00001' });
+  assert.equal(optUi.activate('vidNew00001'), false);
   optUi.onNavReady();
-  assert.equal(optUi.isActive(), true);
-  assert.equal(nodesById.get('ytho-opt-title')?.textContent, 'Home Card Video');
-
-  // Polymer stamps real title -> clears
-  realTitleNode.textContent = 'Home Card Video';
-  moCallback?.();
   assert.equal(optUi.isActive(), false);
+  assert.equal(h1.children.length, 0);
+  assert.equal(nodesById.size, 0);
+  assert.equal(attrs.size, 0);
+  assert.equal(moConstructed, 0);
 });
 
 test('3. zero-parse Response.json() fast-path: returns pre-parsed object, preserves .text()/.clone(), never double-trims', async () => {
@@ -330,7 +233,7 @@ test('4a. bootstrap-deferred: arms card-aware watch-turbo at 100ms post-DCL with
   assert.equal(watchUiBridgeCalled, 1, 'Home -> Watch SPA must install watch-ui via ctx.installWatchUi bridge');
 });
 
-test('4b. predictive-next: Top-4 feed prewarm (Top-2 split-watch) + runSidebarSequence warms /player even when specNextC hit', async () => {
+test('4b. predictive-next: schedules zero background feed or sidebar prewarm timers and zero speculative requests', async () => {
   const timers = [];
   const gwCalls = [];
   const nfCalls = [];
@@ -346,8 +249,8 @@ test('4b. predictive-next: Top-4 feed prewarm (Top-2 split-watch) + runSidebarSe
     href: `https://www.youtube.com/watch?v=${vid}`,
     getBoundingClientRect: () => ({ width: 200, top: 100 }),
   });
-  const feedLinks = ['vidFeed0001', 'vidFeed0002', 'vidFeed0003', 'vidFeed0004', 'vidFeed0005'].map(makeLink);
-  const sidebarLinks = ['vidSide0001', 'vidSide0002', 'vidSide0003'].map(makeLink);
+  const feedLinks = ['vidFeed0001', 'vidFeed0002'].map(makeLink);
+  const sidebarLinks = ['vidSide0001', 'vidSide0002'].map(makeLink);
   const doc = {
     readyState: 'complete',
     hidden: false,
@@ -359,7 +262,7 @@ test('4b. predictive-next: Top-4 feed prewarm (Top-2 split-watch) + runSidebarSe
     addEventListener() {},
   };
   const rt = {
-    nf: async (url, opts) => {
+    nf: async (_url, opts) => {
       nfCalls.push(JSON.parse(opts.body).videoId);
       return new Response(JSON.stringify({ contents: {} }), { status: 200 });
     },
@@ -390,7 +293,7 @@ test('4b. predictive-next: Top-4 feed prewarm (Top-2 split-watch) + runSidebarSe
     {
       win,
       doc,
-      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true, predictiveWatchUi: true },
+      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
       stats: createStats(),
       natives: { setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {} },
     },
@@ -399,70 +302,23 @@ test('4b. predictive-next: Top-4 feed prewarm (Top-2 split-watch) + runSidebarSe
     pf
   );
 
-  // Feed settle timer should be 260ms (hero-image gated)
-  assert.equal(timers[0].ms, 260);
-  // Drain feed sequence (4 cards: #0, #1 -> pf.getWatch; #2, #3 -> /next)
-  while (timers.length > 0) {
-    const t = timers.shift();
-    t.fn();
-    await new Promise((r) => setTimeout(r, 0));
-  }
-  assert.deepEqual(gwCalls, ['vidFeed0001', 'vidFeed0002']);
-  assert.deepEqual(nfCalls, ['vidFeed0003', 'vidFeed0004']);
+  assert.equal(timers.length, 0);
+  assert.deepEqual(gwCalls, []);
+  assert.deepEqual(nfCalls, []);
 
-  // Now switch to Watch sidebar: even if vidSide0001 already has specNextC, runSidebarSequence MUST still call pf.getWatch!
-  gwCalls.length = 0;
-  nfCalls.length = 0;
   win.location.pathname = '/watch';
   win.location.href = 'https://www.youtube.com/watch?v=vidCur00000';
   pred.onNavStart(null);
   pred.onPageDataUpdated();
   pred.onVideoPlaying();
-  // Sidebar settle timer should be 110ms (SPA watch)
-  assert.equal(timers[0].ms, 110);
-  while (timers.length > 0) {
-    const t = timers.shift();
-    t.fn();
-    await new Promise((r) => setTimeout(r, 0));
-  }
-  assert.deepEqual(gwCalls, ['vidSide0001', 'vidSide0002']);
-  assert.deepEqual(nfCalls, ['vidSide0003']);
+  assert.equal(timers.length, 0);
+  assert.deepEqual(gwCalls, []);
+  assert.deepEqual(nfCalls, []);
 });
 
-test('5. ytInitialData snapshot on Home: snapshots valid feed on leave & skips empty logged-out shell', async () => {
-  const makeEnv = (ytInitialData) => {
-    const winListeners = new Map();
-    const fetchCalls = [];
-    const win = {
-      location: { pathname: '/', href: 'https://www.youtube.com/', origin: 'https://www.youtube.com' },
-      ytInitialData,
-      Response,
-      TextDecoder,
-      TextEncoder,
-      JSON,
-      addEventListener(t, fn) {
-        if (!winListeners.has(t)) winListeners.set(t, []);
-        winListeners.get(t).push(fn);
-      },
-      removeEventListener() {},
-      fetch: async (url, init) => {
-        fetchCalls.push({ url, init });
-        return new Response(JSON.stringify({ fromNetwork: true }), { status: 200 });
-      },
-    };
-    const doc = { readyState: 'complete', hidden: false, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] };
-    const stats = createStats();
-    const wt = installWatchTurbo({
-      win,
-      doc,
-      config: { ...DEFAULT_CONFIG, warpBrowsePrefetch: true, predictiveWatchUi: true },
-      stats,
-      natives: { setTimeout, clearTimeout, fetch: win.fetch },
-    });
-    return { win, winListeners, fetchCalls, stats, wt };
-  };
-
-  // Case A: valid Home feed with richItemRenderer -> snapshotted on leaving / -> 0ms Watch->Home cache hit!
+test('5. leaving Home does NOT JSON.stringify snapshot multi-MB ytInitialData in RAM and fetches fresh Home data', async () => {
+  const winListeners = new Map();
+  const fetchCalls = [];
   const validHome = {
     responseContext: {},
     contents: {
@@ -471,42 +327,45 @@ test('5. ytInitialData snapshot on Home: snapshots valid feed on leave & skips e
       },
     },
   };
-  const envA = makeEnv(validHome);
-  for (const fn of envA.winListeners.get('yt-navigate-start') || []) {
-    fn({ detail: { url: '/watch?v=vidWatch001' } });
-  }
-  envA.win.location.pathname = '/watch';
-  envA.win.location.href = 'https://www.youtube.com/watch?v=vidWatch001';
-
-  const resA = await envA.win.fetch('https://www.youtube.com/youtubei/v1/browse', {
-    method: 'POST',
-    body: JSON.stringify({ browseId: 'FEwhat_to_watch' }),
-  });
-  assert.equal(envA.fetchCalls.length, 0);
-  assert.equal(envA.stats.browseHits, 1);
-  const jsonA = await resA.json();
-  assert.ok(jsonA.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents[0].richItemRenderer);
-
-  // Case B: empty logged-out shell (0 richItemRenderer/richSectionRenderer) -> MUST NOT snapshot!
-  const emptyShell = {
-    responseContext: {},
-    contents: {
-      twoColumnBrowseResultsRenderer: {
-        tabs: [{ tabRenderer: { content: { richGridRenderer: { contents: [] } } } }],
-      },
+  const win = {
+    location: { pathname: '/', href: 'https://www.youtube.com/', origin: 'https://www.youtube.com' },
+    ytInitialData: validHome,
+    Response,
+    TextDecoder,
+    TextEncoder,
+    JSON,
+    addEventListener(t, fn) {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+    removeEventListener() {},
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return new Response(JSON.stringify({ fromNetwork: true }), { status: 200 });
     },
   };
-  const envB = makeEnv(emptyShell);
-  for (const fn of envB.winListeners.get('yt-navigate-start') || []) {
+  const doc = { readyState: 'complete', hidden: false, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] };
+  const stats = createStats();
+  installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, warpBrowsePrefetch: true },
+    stats,
+    natives: { setTimeout, clearTimeout, fetch: win.fetch },
+  });
+
+  for (const fn of winListeners.get('yt-navigate-start') || []) {
     fn({ detail: { url: '/watch?v=vidWatch001' } });
   }
-  envB.win.location.pathname = '/watch';
-  const resB = await envB.win.fetch('https://www.youtube.com/youtubei/v1/browse', {
+  win.location.pathname = '/watch';
+  win.location.href = 'https://www.youtube.com/watch?v=vidWatch001';
+
+  const resA = await win.fetch('https://www.youtube.com/youtubei/v1/browse', {
     method: 'POST',
     body: JSON.stringify({ browseId: 'FEwhat_to_watch' }),
   });
-  assert.equal(envB.fetchCalls.length, 1);
-  assert.equal((await resB.json()).fromNetwork, true);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal((await resA.json()).fromNetwork, true);
 });
 
 test('6. stream-scanner: extracts video/audio googlevideo origins from ytInitialPlayerResponse and calls onWarmMediaOrigin', () => {

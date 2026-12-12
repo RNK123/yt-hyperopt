@@ -226,12 +226,12 @@ test('RT-02 & RT-04: memory-reclaimer prunes before offload, handles Watch #cont
   const reclaimer = installMemoryReclaimer(ctx);
   reclaimer.purgeNow();
 
-  // Watch #contents pruned from 22 -> 6 BEFORE offloading surviving images
-  assert.equal(watchItems.length, 6);
-  assert.equal(stats.imagesOffloaded, 6, 'only surviving 6 images should be offloaded, not the 16 deleted ones');
-  // Both Search sections pruned from 20 -> 6 via DOM fallback
-  assert.equal(searchSec1._kids.length, 6);
-  assert.equal(searchSec2._kids.length, 6);
+  // Watch #contents pruned from 22 -> 2 BEFORE offloading surviving images
+  assert.equal(watchItems.length, 2);
+  assert.equal(stats.imagesOffloaded, 2, 'only surviving 2 images should be offloaded, not the 20 deleted ones');
+  // Both Search sections pruned from 20 -> 2 via DOM fallback
+  assert.equal(searchSec1._kids.length, 2);
+  assert.equal(searchSec2._kids.length, 2);
 
   // Permanently excluded image (masthead / tiny icon) is unobserved when leaving viewport
   const mastheadImg = mkImg('https://yt3.ggpht.com/avatar.jpg', { excluded: true });
@@ -256,7 +256,7 @@ test('RT-02 & RT-04: memory-reclaimer prunes before offload, handles Watch #cont
   hiddenPages = [hiddenSearch];
   visiblePages = [];
   reclaimer.purgeNow();
-  assert.equal(searchSec1._kids.length, 6, 'revisited search page should be pruned again even with offloadOffscreenImages=false');
+  assert.equal(searchSec1._kids.length, 2, 'revisited search page should be pruned again even with offloadOffscreenImages=false');
 });
 
 test('RT-03: player-shield dom-recovery observes ytd-popup-container with childList-only and hides dynamic toast', async () => {

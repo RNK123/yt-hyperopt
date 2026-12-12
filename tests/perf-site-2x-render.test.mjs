@@ -226,11 +226,11 @@ test('memory-reclaimer: yt-navigate-start defers pruning stale comments & sideba
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, 0);
 
-  // Flushing setTimeout(..., 0) prunes stale comments (6 + 1 cont = 7) & sidebar (12 + 1 cont = 13)
+  // Flushing setTimeout(..., 0) prunes stale comments (2 + 1 cont = 3) & sidebar (4 + 1 cont = 5)
   timers.shift().fn();
-  assert.equal(commentsContainer.children.length, 7);
+  assert.equal(commentsContainer.children.length, 3);
   assert.equal(commentsContainer.children[commentsContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
-  assert.equal(secContainer.children.length, 13);
+  assert.equal(secContainer.children.length, 5);
   assert.equal(secContainer.children[secContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
 });
 
@@ -933,10 +933,10 @@ test('memory-reclaimer: isRow rich-grid pruning, tightened hidden pages (6/8), a
     triggerScroll();
     assert.equal(activeReels.length, 15, 'Active ytd-shorts reels must remain intact on scroll reclaim');
 
-    // Hidden pages pruned: hiddenShorts preserved intact, hiddenBrowse -> 6 + 1 continuation = 7
+    // Hidden pages pruned: hiddenShorts preserved intact, hiddenBrowse -> 2 + 1 continuation = 3
     handle.purgeNow();
     assert.equal(hiddenReels.length, 10, 'Hidden ytd-shorts reels must remain intact so returning to Shorts never blanks the player');
-    assert.equal(hiddenBrowseItems.children.length, 7);
+    assert.equal(hiddenBrowseItems.children.length, 3);
     assert.equal(hiddenBrowseItems.children[hiddenBrowseItems.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
   } finally {
     Date.now = realNow;

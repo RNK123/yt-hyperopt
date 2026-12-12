@@ -1,4 +1,4 @@
-import { isFn, isObj, isStr, setBounded } from './dom-helpers.js';
+import { isFn, isMediaPath, isObj, isStr, setBounded } from './dom-helpers.js';
 import {
   EMPTY_PING_URLS,
   getCachedExperimentFlagEntries,

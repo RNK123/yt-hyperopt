@@ -310,7 +310,6 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       if (res.trimmedItems > 0) {
         stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
       }
-      pageLoadHandle.preloadSpaThumbs?.(feedObj);
     };
     ctx.onMenuParsed = (menuObj) => pageLoadHandle.trimMenuObject(menuObj);
     if (win.ytcfg) {

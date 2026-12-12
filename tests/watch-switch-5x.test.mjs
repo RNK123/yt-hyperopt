@@ -90,31 +90,31 @@ test('watch-turbo promotes hover stream to urgent on pointerdown (no self-abort 
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, fastPointerNavigation: false },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true, fastPointerNavigation: false },
     stats,
     natives,
     patchPlaybackPayload: (p) => ({ ...p, params: 'eAFgAQ' }),
     onShieldPrefetchClaimed: (vid) => claimedShieldVids.push(vid),
   });
 
-  // 1. Confirmed focusin on card starts stream (clientScreen normalized from BROWSE -> WATCH)
+  // 1. focusin never speculatively prefetches
   const cardAnchor = { href: 'https://www.youtube.com/watch?v=nextVid1111&list=PLx&index=3', target: '', hasAttribute: () => false };
   const cardEl = { querySelector: () => cardAnchor };
   const metaSpan = {
     closest: (sel) => (sel.includes('yt-lockup-view-model') ? cardEl : null),
   };
   emitDoc('focusin', { target: { matches: (s) => s === ':focus-visible', closest: (s) => (s === 'a[href]' ? cardAnchor : null) } });
-  await wait(140);
-  assert.equal(fetchCalls.length, 1);
+  await wait(60);
+  assert.equal(fetchCalls.length, 0);
+
+  // 2. Pointerdown on card metadata (non-anchor child!) starts urgent stream (clientScreen normalized from BROWSE -> WATCH)
+  emitDoc('pointerdown', { target: metaSpan, pointerType: 'mouse', button: 0, isTrusted: true, clientX: 500, clientY: 200 });
+  assert.equal(fetchCalls.length, 1, 'Starts urgent stream on confirmed pointerdown');
   assert.ok(fetchCalls[0].body.includes('"clientScreen":"WATCH"'), 'Normalizes BROWSE clientScreen to WATCH');
 
-  // 2. Pointerdown on card metadata (non-anchor child!) promotes existing stream to urgent: true
-  emitDoc('pointerdown', { target: metaSpan, pointerType: 'mouse', button: 0, isTrusted: true, clientX: 500, clientY: 200 });
-  assert.equal(fetchCalls.length, 1, 'Reuses existing in-flight stream without duplicate fetch');
-
-  // 3. yt-navigate-start with missing endpoint detail preserves navW and does NOT abort the promoted urgent stream!
+  // 3. yt-navigate-start with missing endpoint detail preserves navW and does NOT abort the urgent stream!
   emitWin('yt-navigate-start', { detail: {} });
-  assert.equal(aborted, false, 'Promoted urgent stream must NEVER be aborted on yt-navigate-start');
+  assert.equal(aborted, false, 'Urgent stream must NEVER be aborted on yt-navigate-start');
 
   // Resolve the stream and claim via /get_watch
   const payloadText = JSON.stringify([{ playerResponse: { playabilityStatus: { status: 'OK' } } }]);
@@ -184,7 +184,7 @@ test('watch-turbo multi-scheme SAPISID auth computes exact SAPISIDHASH/1P/3P sch
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: {
       setTimeout: globalThis.setTimeout,
@@ -198,8 +198,8 @@ test('watch-turbo multi-scheme SAPISID auth computes exact SAPISIDHASH/1P/3P sch
 
   await wait(30); // Allow async SubtleCrypto SHA-1 to resolve
   const a = { href: 'https://www.youtube.com/watch?v=authVid9999', target: '', hasAttribute: () => false };
-  for (const fn of docListeners.get('touchstart') || []) {
-    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? a : null) } });
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: { closest: (s) => (s === 'a[href]' ? a : null) } });
   }
   await wait(40);
   assert.equal(fetchHeaders.length, 1);
@@ -287,7 +287,7 @@ test('sidebar-prefetch warms top sidebar videos sequentially after playing and p
   };
 
   const stats = createStats();
-  installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+  installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true }, stats, natives });
 
   // Trigger playing event on main video -> blind sidebar prefetch & preloadVideoByPlayerVars stay OFF!
   for (const fn of docListeners.get('playing') || []) fn({ target: videoEl });
@@ -295,10 +295,11 @@ test('sidebar-prefetch warms top sidebar videos sequentially after playing and p
   assert.deepEqual(fetchCalls, [], 'No blind speculative sidebar prefetching');
   assert.equal(preloadCalls.length, 0, 'No speculative preloadVideoByPlayerVars buffer preloading');
 
-  // Confirmed touchstart populates gwC; speculative PrefetchCoordinator Request hit does NOT evict gwC
-  for (const fn of docListeners.get('touchstart') || []) {
-    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? cards[0]._anchor : null) } });
+  // Confirmed pointerdown (followed by pointercancel to simulate pre-cached gwC) populates gwC; speculative PrefetchCoordinator Request hit does NOT evict gwC
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: { closest: (s) => (s === 'a[href]' ? cards[0]._anchor : null) } });
   }
+  for (const fn of docListeners.get('pointercancel') || []) fn({});
   await wait(40);
   assert.equal(fetchCalls.length, 1);
   assert.equal(preloadCalls.length, 0, 'Never calls preloadVideoByPlayerVars');
@@ -548,7 +549,7 @@ test('bimodal load fixes: yt-navigate-finish clears navW, sidebar skips hidden #
   };
 
   const stats = createStats();
-  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true }, stats, natives });
 
   // Simulate a watch navigation whose get_watch missed cache -> yt-navigate-finish must clear navW!
   for (const fn of winListeners.get('yt-navigate-start') || []) {
@@ -558,13 +559,13 @@ test('bimodal load fixes: yt-navigate-finish clears navW, sidebar skips hidden #
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn({ detail: {} });
   assert.equal(handle.isWatchNavActive(), false, 'yt-navigate-finish must clear navW so sidebar prefetch is not blocked for 15s');
 
-  // Playing does NOT fire blind sidebar prefetches; confirmed touchstart trims watchNext and cleans context
+  // Playing does NOT fire blind sidebar prefetches; confirmed pointerdown trims watchNext and cleans context
   for (const fn of docListeners.get('playing') || []) fn({ target: videoEl });
   await wait(40);
   assert.equal(fetchCalls.length, 0);
 
-  for (const fn of docListeners.get('touchstart') || []) {
-    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? secCards[0]._anchor : null) } });
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: { closest: (s) => (s === 'a[href]' ? secCards[0]._anchor : null) } });
   }
   await wait(40);
 
@@ -666,18 +667,19 @@ test('bimodal load fixes: Home speculative PrefetchCoordinator never steals gwC,
   };
 
   const stats = createStats();
-  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true }, stats, natives });
   // Simulate captured XHR auth header without x-origin -> buildAuthHeaders must still supply x-origin!
   handle.captureHeaders([['authorization', 'SAPISIDHASH 123_abc_u'], ['x-goog-authuser', '0']]);
 
-  // 1. Scroll on Home does NOT speculatively prefetch; confirmed touchstart DOES and forwards x-origin + params
+  // 1. Scroll on Home does NOT speculatively prefetch; confirmed pointerdown DOES and forwards x-origin + params
   for (const fn of docListeners.get('scroll') || []) fn({});
   await wait(40);
   assert.equal(fetchCalls.length, 0, 'No speculative scroll-settle prefetch on Home');
 
-  for (const fn of docListeners.get('touchstart') || []) {
-    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? doc.elementFromPoint(200, 200).closest('a[href]') : null) } });
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: { closest: (s) => (s === 'a[href]' ? doc.elementFromPoint(200, 200).closest('a[href]') : null) } });
   }
+  for (const fn of docListeners.get('pointercancel') || []) fn({});
   await wait(40);
   assert.equal(fetchCalls.length, 1);
   assert.equal(fetchCalls[0].headers['x-origin'], 'https://www.youtube.com', 'buildAuthHeaders always includes x-origin when logged in');
@@ -818,15 +820,15 @@ test('split-watch (Firefox UA): parallel /player + /next prefetch, early preload
   installWatchTurbo({
     win,
     doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives,
     onPreconnectOrigin: (o) => preconnects.push(o),
   });
 
-  // 1. Confirmed touchstart on splitVid001 -> /player resolves immediately, /next still pending -> preconnect fires BEFORE /next (no preloadVideoByPlayerVars!)
-  for (const fn of docListeners.get('touchstart') || []) {
-    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? anchor1 : null) } });
+  // 1. Confirmed pointerdown on splitVid001 -> /player resolves immediately, /next still pending -> preconnect fires BEFORE /next (no preloadVideoByPlayerVars!)
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: { closest: (s) => (s === 'a[href]' ? anchor1 : null) } });
   }
   await wait(50);
   assert.equal(playerCalls, 1);
@@ -862,9 +864,9 @@ test('split-watch (Firefox UA): parallel /player + /next prefetch, early preload
   assert.equal(fullArr[0].playerResponse.videoDetails.videoId, 'splitVid001');
   assert.equal(fullArr[1].responseType, 'STREAMING_WATCH_RESPONSE_TYPE_WATCH_NEXT_RESPONSE');
 
-  // 3. Confirmed touchstart on splitVid002 and let both /player + /next finish -> cached in gwC for 0ms hit!
-  for (const fn of docListeners.get('touchstart') || []) {
-    fn({ touches: [{}], target: { closest: (s) => (s === 'a[href]' ? anchor2 : null) } });
+  // 3. Confirmed pointerdown on splitVid002 and let both /player + /next finish -> cached in gwC for 0ms hit!
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ button: 0, target: { closest: (s) => (s === 'a[href]' ? anchor2 : null) } });
   }
   await wait(80);
   const cachedRes = await win.fetch('/youtubei/v1/get_watch', {
@@ -946,7 +948,7 @@ test('split-watch cold miss synthesis (Firefox UA, gzipped Request, poToken forw
   };
 
   const stats = createStats();
-  installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+  installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true }, stats, natives });
 
   const coldPayload = {
     context: { client: { clientName: 'WEB' } },
@@ -1061,7 +1063,7 @@ test('multi-route viewport prefetch (Home), scroll-settle re-scan, HTTP 429 back
   };
 
   const stats = createStats();
-  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG }, stats, natives });
+  const handle = installWatchTurbo({ win, doc, config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true }, stats, natives });
   await wait(120);
 
   // No blind viewport or scroll-settle prefetching on Home

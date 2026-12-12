@@ -37,7 +37,7 @@ const YTCFG_AMB = {
 let ytcfgTelShared = null;
 function ytcfgGetTel() {
   if (!ytcfgTelShared) {
-    ytcfgTelShared = { web_logging_max_batch: 500, web_attention_logging_scroll_throttle: 60000 };
+    ytcfgTelShared = { web_logging_max_batch: 25, web_attention_logging_scroll_throttle: 60000 };
     ytcfgSetF(ytcfgTelShared, true, 'loggFavoid_blockFdurFnavigaD gel_compression_csiG nwl_csiG Bgel_sequence_infoG suppress_W_204A BM_gel_stp_ecatcherG PQ_W_with_app_crash_ks html5_Bpo_M_remoteA');
     ytcfgSetF(ytcfgTelShared, false, 'compress_gel Igel_compression_latency Bgel_timeout_cap qoe_send_and_write Bcsi_acD_samplFCd Bcsi_debug_sample_Cd BImemory_total_kbytes BIJ_Enext_ticks BIreels_ticks BattenDA_Cd CQ_streamz_web CQ_sliA C_attenDA_measureSshown BC_W_204 csiSgel C_gel_Icommands C_Btiered_gel TlessA embeds_BC_fullscreen_conversion_veA BattenDA_export_to_gel BC_wiz_next_hoverA BtracFexport_to_csi');
     ytcfgSetF(ytcfgTelShared, 600000, 'initial_gel_batch_timeout Bgel_debounce_ms Bgel_UFtimeout_ms');
@@ -48,7 +48,7 @@ function ytcfgGetTel() {
 
 export function buildExperimentFlags(c) {
   if (!c.enabled || !c.patchYtcfg) return {};
-  const f = { web_concurrent_inline_playback_max_players: c.maxInlinePreviewPlayers ?? 1 };
+  const f = { web_concurrent_inline_playback_max_players: c.maxInlinePreviewPlayers ?? 0 };
   ytcfgSetF(f, true, 'tuner_should_defer_detach passive_event_listeners M_background_X', 'kevlar_');
   ytcfgSetF(f, true, 'fix_remove_items_by_author_leak fix_remove_items_by_author_ticker_leak prune_all_participants_char_map Buse_emoji_manager_singleton', 'live_chat_');
   ytcfgSetF(f, true, 'attributed_strFunmonitor_visibilitySunmount cancel_hover_trackFjobSdetach', 'web_');
@@ -61,11 +61,8 @@ export function buildExperimentFlags(c) {
     ytcfgSetF(f, true, 'BHX_service_Cd KC_HX_in_sequence BHearly_continuaD Khome_skeleton Kprevent_polymer_dynamic_font_load');
     Object.assign(f, {
       web_page_transition_type: 'none',
-      prefetch_coordinator_max_inflight_requests: c.warpWatchPrefetch ? 3 : 2,
-      web_imp_prefetch_hover_delay_ms: 30,
-      web_imp_prefetch_pointer_intent_settle_delay_ms: 30,
-      web_imp_prefetch_pointer_intent_scroll_cooldown_ms: 250,
-      web_shorts_early_continuation_number_prior_to_last_short: 4,
+      prefetch_coordinator_max_inflight_requests: c.warpWatchPrefetch ? 2 : 0,
+      web_shorts_early_continuation_number_prior_to_last_short: 2,
       web_shorts_overlay_render_priority: 'IMMEDIATE',
     });
   }
@@ -133,8 +130,8 @@ export function buildPlayerFlagOverrideMap(c) {
     m.set('web_prefetch_preload_video', 'false');
     ytcfgSetM(m, 0, 'slow_start_no_media_source_deOms gapless_slow_start_deOms', 'html5_');
     addObj({
-      html5_min_readbehind_secs: 20,
-      html5_min_readbehind_cap_secs: 30,
+      html5_min_readbehind_secs: 10,
+      html5_min_readbehind_cap_secs: 15,
       html5_gapless_ended_transition_buffer_ms: 50,
       html5_preload_wait_time_secs: '0.0',
     });
@@ -184,7 +181,7 @@ function ytcfgFlagsSignature(c) {
     (c.silenceTelemetry ? 64 : 0) |
     (c.reduceBlurFilters ? 128 : 0) |
     (c.disableHeavyTransitions ? 256 : 0);
-  return `${b}|${c.maxInlinePreviewPlayers ?? 1}|${c.maxInitialSidebarItems ?? 12}`;
+  return `${b}|${c.maxInlinePreviewPlayers ?? 0}|${c.maxInitialSidebarItems ?? 10}`;
 }
 
 export function getCachedExperimentFlagEntries(c) {

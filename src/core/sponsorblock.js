@@ -528,7 +528,7 @@ export function installSponsorBlock(ctx) {
   }
 
   function setCache(key, segments, ttlMs = SB_CACHE_TTL_MS) {
-    setBounded(segmentCache, key, { segments, expiresAt: Date.now() + ttlMs }, 30);
+    setBounded(segmentCache, key, { segments, expiresAt: Date.now() + ttlMs }, 15);
   }
 
   function waitForDomContentLoaded() {
@@ -774,7 +774,12 @@ export function installSponsorBlock(ctx) {
 
   return {
     prefetchForVideo(videoId) {
-      if (config.enabled && config.sponsorBlock && videoId) {
+      if (
+        config.enabled &&
+        config.sponsorBlock &&
+        videoId &&
+        videoId === extractCurrentVideoId(win.location?.href)
+      ) {
         fetchSegments(videoId, true);
       }
     },

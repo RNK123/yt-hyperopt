@@ -281,7 +281,7 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
   const ctx = {
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, fastPointerNavigation: false },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true, fastPointerNavigation: false },
     stats,
     natives: { fetch: win.fetch, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
     onPreconnectOrigin: (o) => preconnects.push(o),
@@ -290,15 +290,16 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
 
   const wt = installWatchTurbo(ctx);
 
-  // 1. Hovering on card triggers fast 20ms dwell prefetch (ignoring menu button)
+  // 1. Hovering on card fires 0 speculative prefetches
   emitDoc('pointerover', { isTrusted: true, pointerType: 'mouse', clientX: 10, clientY: 10, target: menuBtn });
   emitDoc('pointerover', { isTrusted: true, pointerType: 'mouse', clientX: 20, clientY: 20, target: cardMetaSpan });
   await new Promise((r) => setTimeout(r, 45));
-  assert.ok(fetchCalls.length >= 1, 'card hover dwell (20ms) should prefetch watch payload');
+  assert.equal(fetchCalls.length, 0, 'card hover must not speculatively prefetch watch payload');
 
-  // 2. Confirmed pointerdown on card metadata warms player assets without duplicate fetch
+  // 2. Confirmed pointerdown on card metadata starts prefetch and warms player assets
   emitDoc('pointerdown', { isTrusted: true, pointerType: 'mouse', button: 0, clientX: 20, clientY: 20, target: cardMetaSpan });
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(fetchCalls.length, 1);
   assert.ok(warmAssetsCalls.length >= 1);
 
   // 3. Opaque Request with fresh navW HIT (and warm poToken) must NOT call req.clone()!
@@ -338,7 +339,7 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
   const afterMissCount = fetchCalls.length;
   assert.ok(afterMissCount >= 2);
 
-  // 5. Autoplay timeupdate within 18s skips prefetch when autoplay toggle is OFF, prefetches when ON
+  // 5. Autoplay timeupdate within 18s never fires speculative background prefetch even when autoplay toggle is ON
   const video = { tagName: 'VIDEO', paused: false, ended: false, duration: 120, currentTime: 108 };
   emitDoc('timeupdate', { target: video });
   await new Promise((r) => setTimeout(r, 20));
@@ -350,12 +351,15 @@ test('watch-turbo opaque /get_watch fast-paths fresh navW hits & definite misses
   emitDoc('playing', { target: video });
   emitDoc('timeupdate', { target: video });
   await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fetchCalls.length, afterMissCount);
+
+  // 6. Shift+N skips editable input, triggers urgent prefetch on non-editable target
+  emitDoc('keydown', { shiftKey: true, code: 'KeyN', key: 'N', target: { tagName: 'INPUT' } });
+  assert.equal(fetchCalls.length, afterMissCount);
+  emitDoc('keydown', { shiftKey: true, code: 'KeyN', key: 'N', target: { tagName: 'BODY' } });
+  await new Promise((r) => setTimeout(r, 20));
   assert.equal(fetchCalls.length, afterMissCount + 1);
   assert.ok(fetchCalls[afterMissCount].body.includes('nextAuto123'));
-
-  // 6. Shift+N skips editable input, triggers urgent prefetch otherwise
-  emitDoc('keydown', { shiftKey: true, code: 'KeyN', key: 'N', target: { tagName: 'INPUT' } });
-  assert.equal(fetchCalls.length, afterMissCount + 1);
 });
 
 test('iframe-guard uses O(1) win.frames.length for connected DocumentFragments without touching getElementsByTagName("iframe")', () => {

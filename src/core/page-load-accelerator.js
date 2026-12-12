@@ -2,16 +2,13 @@ import {
   callFetch,
   getApiEndpoint,
   getRequestUrl,
-  getUrlHostname,
   isFn,
-  isGooglevideoHost,
   isJsonContentType,
   isObj,
   isStr,
   makeJsonResponse,
   onSharedEvent,
   runWhenDomReady,
-  setBounded,
   whenDocRootReady,
 } from './dom-helpers.js';
 import { plaCreateMenuHeightManager } from './page-load-accelerator/menu-height.js';
@@ -25,9 +22,7 @@ const MENU_ENDPOINTS = new Map([
   ['account/account_menu', 'account_menu'],
 ]);
 
-// i.ytimg.com, yt3.ggpht.com & www.gstatic.com assets load without crossorigin;
-// fonts.gstatic.com serves WOFF2 fonts + SVG icon fetch() calls over CORS (anonymous pool).
-// yt3.googleusercontent.com is warmed on-demand for channel routes via warmChannelAvatarOrigin().
+// Static CDN preconnects (DNS/TCP/TLS handshake only — zero speculative asset or /generate_204 downloads).
 const CDN_ORIGINS = [
   { origin: 'https://i.ytimg.com', anonymous: false, key: 'https://i.ytimg.com|0' },
   { origin: 'https://fonts.gstatic.com', anonymous: true, key: 'https://fonts.gstatic.com|1' },
@@ -46,7 +41,6 @@ const PLA_NOOP_DEFERRED_WARMUPS = {
 
 export function installPageLoadAccelerator(ctx) {
   const { win, doc, config, stats } = ctx;
-  const natives = ctx.natives || {};
 
   // 1. Early CDN Preconnect Warmup (deferred via one-shot root observer if head/html not yet parsed at document-start)
   const preconnected = new Map();
@@ -94,31 +88,9 @@ export function installPageLoadAccelerator(ctx) {
 
   const injectPreconnect = (origin, anonymous = true) => attachPreconnect(origin, anonymous, true);
 
-  const MEDIA_WARM_TTL_MS = 45000;
-  const MEDIA_WARM_MAX_ORIGINS = 6;
-  const warmedMediaOrigins = new Map();
-
   function warmMediaOrigin(origin) {
     if (!config.enabled || !config.cdnPreconnect || !isStr(origin) || !origin) return;
     attachPreconnect(origin, true, true);
-    if (win.location?.protocol !== 'https:' || win.navigator?.connection?.saveData === true) return;
-    const nativeFetch = ctx.natives?.fetch;
-    if (!isFn(nativeFetch)) return;
-    if (!origin.startsWith('https://')) return;
-    const host = getUrlHostname(origin);
-    if (!host || !isGooglevideoHost(host)) return;
-    const now = Date.now();
-    const prev = warmedMediaOrigins.get(origin);
-    if (prev !== undefined && now - prev < MEDIA_WARM_TTL_MS) return;
-    setBounded(warmedMediaOrigins, origin, now, MEDIA_WARM_MAX_ORIGINS);
-    try {
-      const p = nativeFetch(`${origin}/generate_204`, {
-        mode: 'no-cors',
-        credentials: 'omit',
-        cache: 'no-store',
-      });
-      p?.catch?.(() => {});
-    } catch {}
   }
 
   ctx.onWarmMediaOrigin = warmMediaOrigin;
@@ -128,7 +100,6 @@ export function installPageLoadAccelerator(ctx) {
   const isColdWatchBoot =
     win.location?.pathname === '/watch' && (!doc?.readyState || doc.readyState === 'loading');
   if (isColdWatchBoot || isColdHomeBoot) {
-    // Preconnect i.ytimg.com (LCP poster) + fonts.gstatic.com (anonymous CORS pool for UI SVG icons) at document_start
     for (let i = 0; i < 2; i++) {
       const c = CDN_ORIGINS[i];
       attachPreconnect(c.origin, c.anonymous, false, c.key);
@@ -165,12 +136,11 @@ export function installPageLoadAccelerator(ctx) {
   const warmups = createPageLoadWarmups(
     ctx,
     attachPreconnect,
-    (data) => getColdPreload().preloadThumbs(data),
+    null,
     (pr) => getColdPreload().preloadWatchPoster(pr),
     (asType, href, highPriority) => getColdPreload().injectAssetPreload(asType, href, highPriority),
     warmMediaOrigin
   );
-  warmups.preloadCachedStaticAssets();
 
   let deferredWarmupsFactory = typeof plaCreateDeferredWarmups === 'function' ? plaCreateDeferredWarmups : null;
   let deferredWarmupsInst = null;
@@ -194,47 +164,7 @@ export function installPageLoadAccelerator(ctx) {
 
   let mediaWarmedOnFetch = false;
 
-  // Cold-home guide/account gate: release on hero-ready signal, 6 visible cards, topbar/guide click, or 900ms post-DCL.
-  let guideGate = null;
-  if (isColdHomeBoot && isFn(natives.setTimeout)) {
-    let release = null;
-    guideGate = new Promise((r) => { release = r; });
-    let done = false;
-    const open = () => {
-      if (done) return;
-      done = true;
-      guideGate = null;
-      if (ctx.releaseColdHomeGate === open) ctx.releaseColdHomeGate = null;
-      release();
-    };
-    ctx.releaseColdHomeGate = open;
-    const cardsReady = () => {
-      try {
-        const items = doc.querySelectorAll('ytd-rich-item-renderer');
-        if (items.length < 6) return false;
-        const img = items[0].querySelector('img');
-        return !img || img.complete;
-      } catch { return true; }
-    };
-    const poll = () => {
-      if (done) return;
-      if (cardsReady()) return open();
-      natives.setTimeout(poll, 60);
-    };
-    const onDcl = () => {
-      natives.setTimeout(open, 900);
-      poll();
-    };
-    if (isFn(doc.addEventListener)) {
-      doc.addEventListener('DOMContentLoaded', onDcl, { once: true, passive: true });
-      for (const ev of ['pointerdown', 'click']) doc.addEventListener(ev, (e) => {
-        if (e?.target?.closest?.('#guide-button, #avatar-btn, #buttons')) open();
-      }, { capture: true, passive: true });
-    } else open();
-    natives.setTimeout(open, 4000);
-  }
-
-  // 2. Menu Payload Trimming (/guide & /account/account_menu)
+  // 2. Menu Payload Trimming (/guide & /account/account_menu) — zero artificial request stalling
   function handleFetch(input, init, urlStr, nativeFetch, thisArg, args, precomputedEndpoint = null) {
     if (!config.enabled) return null;
     if (!mediaWarmedOnFetch && (!doc.readyState || doc.readyState === 'loading') && win.ytInitialPlayerResponse) {
@@ -252,9 +182,7 @@ export function installPageLoadAccelerator(ctx) {
     const method = rawMethod === 'POST' || rawMethod === 'GET' ? rawMethod : rawMethod.toUpperCase();
     if (method !== 'GET' && method !== 'POST') return null;
 
-    const gated = (menuKey === 'guide' || menuKey === 'account_menu') && guideGate;
-    const issue = () => callFetch(nativeFetch, thisArg, input, init, args);
-    return (gated ? gated.then(issue) : issue()).then((res) => {
+    return callFetch(nativeFetch, thisArg, input, init, args).then((res) => {
       if (!res || res.status !== 200) return res;
       const contentType = res.headers?.get?.('Content-Type') || 'application/json';
       if (!isJsonContentType(contentType)) return res;
@@ -295,7 +223,7 @@ export function installPageLoadAccelerator(ctx) {
     };
   }
 
-  // 3. Player Asset Warmup, Initial Media Origin & ytInitialData SSR Trimmer
+  // 3. Active Media Origin Preconnect & ytInitialData SSR Trimmer
   warmups.hookPr();
   warmups.hookData();
 
@@ -303,8 +231,6 @@ export function installPageLoadAccelerator(ctx) {
     runWhenDomReady(ctx, () => {
       stopSharedHeadObserver();
       warmups.warmMedia();
-      if (isColdHomeBoot) warmups.scheduleDeferredPolymerScan();
-      else warmups.scanPolymerScript();
       getMenuHeights().restore();
     });
     onSharedEvent(win, 'yt-navigate-start', () => deferredWarmupsInst?.clearSpaPreloads(), { passive: true });
@@ -316,15 +242,7 @@ export function installPageLoadAccelerator(ctx) {
         const spaPr = pd?.playerResponse;
         if (isObj(spaPr)) warmups.warmMediaFromResp(spaPr, true);
         else warmups.warmMedia();
-        if (pd) {
-          warmups.trimSpaHome(pd);
-          const c = isObj(pd.response) ? pd.response.contents : null;
-          if (c?.twoColumnWatchNextResults || c?.singleColumnWatchNextResults) {
-            getDeferredWarmups().preloadWatch(pd.response, true);
-          } else if (c?.twoColumnBrowseResultsRenderer || c?.singleColumnBrowseResultsRenderer || c?.twoColumnSearchResultsRenderer) {
-            getDeferredWarmups().preloadSpaThumbs(pd.response);
-          }
-        }
+        if (pd) warmups.trimSpaHome(pd);
       },
       { passive: true }
     );
@@ -345,8 +263,8 @@ export function installPageLoadAccelerator(ctx) {
     warmInitialMediaOrigin: warmups.warmMedia,
     warmMediaFromResp: warmups.warmMediaFromResp,
     deferWatchCommentsHint: warmups.deferCommentsHint,
-    preloadSpaThumbs: (data) => getDeferredWarmups().preloadSpaThumbs(data),
-    preloadWatchHero: (data, isSpa) => getDeferredWarmups().preloadWatch(data, isSpa),
+    preloadSpaThumbs: () => 0,
+    preloadWatchHero: () => 0,
     preloadWatchPoster: (pr) => getColdPreload().preloadWatchPoster(pr),
     trimMenuObject: (obj, key) => getMenuHeights().trimObj(obj, key),
     attachMenuHeightManager,

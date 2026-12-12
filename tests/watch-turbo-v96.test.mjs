@@ -138,7 +138,7 @@ test('v9.6 item 1: SPA ?lc= guard uses pending navigation before pushState (both
   };
   env.win.fetch = baseFetch;
 
-  const config = { ...DEFAULT_CONFIG };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true };
   const stats = createStats();
   const handle = installWatchTurbo({
     win: env.win,
@@ -149,9 +149,9 @@ test('v9.6 item 1: SPA ?lc= guard uses pending navigation before pushState (both
     onPreconnectOrigin: () => {},
   });
 
-  // (a) Hover vidB (cached without ?lc=), then SPA navigate vidA -> vidB&lc=Ugx1 BEFORE pushState
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidB') } });
-  await wait(90);
+  // (a) Click-prefetch vidB (cached without ?lc=), then SPA navigate vidA -> vidB&lc=Ugx1 BEFORE pushState
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidB') } });
+  await wait(40);
   assert.equal(stats.getWatchPrefetched, 1);
 
   mode = 'live';
@@ -192,8 +192,8 @@ test('v9.6 item 1: SPA ?lc= guard uses pending navigation before pushState (both
   env.setUrl('https://www.youtube.com/watch?v=vidA&lc=UgxOLD');
   env.emitWin('yt-navigate-finish', {});
   mode = 'deferred';
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidLeaveLc') } });
-  await wait(85);
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidLeaveLc') } });
+  await wait(35);
   env.emitWin('yt-navigate-start', {
     detail: { url: '/watch?v=vidLeaveLc', endpoint: { watchEndpoint: { videoId: 'vidLeaveLc' } } },
   });
@@ -225,8 +225,8 @@ test('v9.6 item 1: SPA ?lc= guard uses pending navigation before pushState (both
 
   // (c) pointerdown on ?lc= link preserved when yt-navigate-start lacks detail.url
   mode = 'cached';
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidPtrLc') } });
-  await wait(85);
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidPtrLc') } });
+  await wait(35);
   mode = 'live';
   env.emitDoc('pointerdown', {
     button: 0,
@@ -249,8 +249,9 @@ test('v9.6 item 1: SPA ?lc= guard uses pending navigation before pushState (both
   env.emitWin('yt-navigate-start', { detail: { url: '/watch?v=vidPush', endpoint: { watchEndpoint: { videoId: 'vidPush' } } } });
   env.setUrl('https://www.youtube.com/watch?v=vidPush&lc=UgxPUSH');
   mode = 'cached';
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidPush2') } });
-  await wait(85);
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidPush2') } });
+  await wait(35);
+  env.emitDoc('pointercancel', {});
   mode = 'live';
   const pushRes = await handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -294,7 +295,7 @@ test('v9.6 item 2: captureHeaders captures late-arriving x-goog-authuser and Bra
     const handle = installWatchTurbo({
       win: env.win,
       doc: env.doc,
-      config: { ...DEFAULT_CONFIG },
+      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
       stats: createStats(),
       natives: { setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {} },
     });
@@ -310,7 +311,7 @@ test('v9.6 item 2: captureHeaders captures late-arriving x-goog-authuser and Bra
       headers: [['X-Goog-AuthUser', '1'], ['X-Origin', 'https://www.youtube.com']],
     });
 
-    env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=authVid1') } });
+    env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=authVid1') } });
     assert.equal(capturedCalls.length, 1);
     assert.equal(capturedCalls[0].headers.authorization, 'SAPISIDHASH tok1');
     assert.equal(capturedCalls[0].headers['x-goog-authuser'], '1');
@@ -321,7 +322,7 @@ test('v9.6 item 2: captureHeaders captures late-arriving x-goog-authuser and Bra
     handle.captureFromFetch('/youtubei/v1/browse', {
       headers: { Authorization: 'SAPISIDHASH skipped', 'X-Goog-AuthUser': '9' },
     });
-    env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=authVid2') } });
+    env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=authVid2') } });
     assert.equal(capturedCalls.length, 2);
     assert.equal(capturedCalls[1].headers.authorization, 'SAPISIDHASH tok1');
     assert.equal(capturedCalls[1].headers['x-goog-authuser'], '1');
@@ -331,7 +332,7 @@ test('v9.6 item 2: captureHeaders captures late-arriving x-goog-authuser and Bra
     handle.captureFromFetch('/youtubei/v1/browse', {
       headers: new Headers({ Authorization: 'SAPISIDHASH refreshed', 'X-Goog-AuthUser': '2' }),
     });
-    env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=authVid3') } });
+    env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=authVid3') } });
     assert.equal(capturedCalls.length, 3);
     assert.equal(capturedCalls[2].headers.authorization, 'SAPISIDHASH refreshed');
     assert.equal(capturedCalls[2].headers['x-goog-authuser'], '2');
@@ -350,7 +351,7 @@ test('v9.6 item 2: captureHeaders captures late-arriving x-goog-authuser and Bra
     const h2 = installWatchTurbo({
       win: env2.win,
       doc: env2.doc,
-      config: { ...DEFAULT_CONFIG },
+      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
       stats: createStats(),
       natives: { setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {} },
     });
@@ -358,7 +359,7 @@ test('v9.6 item 2: captureHeaders captures late-arriving x-goog-authuser and Bra
     h2.captureFromFetch('/youtubei/v1/guide', {
       headers: { Authorization: 'SAPISIDHASH brand0', 'X-Goog-AuthUser': '   ' },
     });
-    env2.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=brandVid0') } });
+    env2.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=brandVid0') } });
     assert.equal(brandCalls.length, 1);
     assert.equal(brandCalls[0]['x-goog-authuser'], '3');
     assert.equal(brandCalls[0]['x-goog-pageid'], '1122334455');
@@ -383,7 +384,7 @@ test('v9.6 item 2: captureHeaders captures late-arriving x-goog-authuser and Bra
     h2.captureFromFetch('/youtubei/v1/browse', {
       headers: { 'X-Goog-PageId': 'SHOULD_SKIP' },
     });
-    env2.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=brandVid1') } });
+    env2.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=brandVid1') } });
     assert.equal(brandCalls.length, 2);
     assert.equal(brandCalls[1]['x-goog-authuser'], '0');
     assert.equal(brandCalls[1]['x-goog-pageid'], '9988776655');
@@ -417,15 +418,15 @@ test('v9.6 item 3: tapGetWatchClone enforces 128 KiB max scan cap, scans prefix 
   const handle = installWatchTurbo({
     win: env.win,
     doc: env.doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: { setTimeout, clearTimeout },
     onPreconnectOrigin: (o) => preconnects.push(o),
   });
 
   // (a) Multi-chunk stream without origins cancels clone right at 128 KiB while primary receives full body
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=giantVid1') } });
-  await wait(85);
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=giantVid1') } });
+  await wait(30);
   const claimP1 = handle.handleFetch(
     '/youtubei/v1/get_watch',
     { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'giantVid1' } }) },
@@ -481,8 +482,8 @@ test('v9.6 item 3: tapGetWatchClone enforces 128 KiB max scan cap, scans prefix 
 
   // (b) Single giant 6 MiB chunk: origin at offset 0 is STILL found, origin at offset 200 KiB is ignored
   preconnects.length = 0;
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=giantSingle2') } });
-  await wait(85);
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=giantSingle2') } });
+  await wait(30);
   const claimP2 = handle.handleFetch(
     '/youtubei/v1/get_watch',
     { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'giantSingle2' } }) },
@@ -515,15 +516,15 @@ test('v9.6 item 3: tapGetWatchClone enforces 128 KiB max scan cap, scans prefix 
   const fbHandle = installWatchTurbo({
     win: envFb.win,
     doc: envFb.doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: fbStats,
     natives: { setTimeout, clearTimeout },
   });
-  envFb.emitDoc('touchstart', {
-    touches: [{}],
+  envFb.emitDoc('pointerdown', {
+    button: 0,
     target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=plVid1&list=PL_TEST') },
   });
-  await wait(90);
+  await wait(40);
   assert.equal(fbNetCalls, 1);
   const fbRes = await fbHandle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -544,7 +545,7 @@ test('v9.6 item 3: tapGetWatchClone enforces 128 KiB max scan cap, scans prefix 
   assert.equal(await fbRes.text(), '{"playlistFallback":true}');
 });
 
-test('v9.6 item 4: speculative pointerover/pointermove after scroll or nav never prefetches; confirmed touchstart still works', async () => {
+test('v9.6 item 4: speculative pointerover/pointermove/touchstart never prefetch; confirmed pointerdown works when enabled', async () => {
   const env = makeMockEnv('https://www.youtube.com/');
   const prefetched = [];
   const baseFetch = (url, init) => {
@@ -556,12 +557,12 @@ test('v9.6 item 4: speculative pointerover/pointermove after scroll or nav never
   installWatchTurbo({
     win: env.win,
     doc: env.doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: { setTimeout, clearTimeout },
   });
 
-  // Scroll + pointerover + pointermove must never speculatively prefetch
+  // Scroll + pointerover + pointermove + unconfirmed touchstart must never speculatively prefetch
   env.emitDoc('scroll', {});
   env.emitDoc('pointerover', {
     isTrusted: true,
@@ -571,22 +572,20 @@ test('v9.6 item 4: speculative pointerover/pointermove after scroll or nav never
     target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=statVid0') },
   });
   env.emitDoc('pointermove', { isTrusted: true, pointerType: 'mouse', clientX: 200, clientY: 150 });
-  env.emitDoc('pointerover', {
-    isTrusted: true,
-    pointerType: 'mouse',
-    clientX: 200,
-    clientY: 150,
-    target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=movedDirect1') },
-  });
-  await wait(85);
-  assert.deepEqual(prefetched, []);
-
-  // Confirmed touchstart DOES prefetch
   env.emitDoc('touchstart', {
     touches: [{}],
+    target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=touchUnconfirmed') },
+  });
+  await wait(50);
+  assert.deepEqual(prefetched, []);
+
+  // Confirmed pointerdown DOES prefetch when warpWatchPrefetch is enabled
+  env.emitDoc('pointerdown', {
+    button: 0,
+    pointerType: 'mouse',
     target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=touchVid1') },
   });
-  await wait(40);
+  await wait(30);
   assert.deepEqual(prefetched, ['touchVid1']);
 });
 
@@ -635,14 +634,14 @@ test('v9.6 item 5: claimed streaming /get_watch applies pull-based backpressure 
   const handle = installWatchTurbo({
     win: env.win,
     doc: env.doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats,
     natives: { setTimeout, clearTimeout },
   });
 
   // (a) Slow consumer pauses upstream reads; full sequential drain yields all 15 chunks in exact FIFO order
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=bpVid1') } });
-  await wait(85);
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=bpVid1') } });
+  await wait(35);
   const s1 = activeStream;
   assert.ok(s1 && s1.pullCount >= 1);
 
@@ -671,8 +670,8 @@ test('v9.6 item 5: claimed streaming /get_watch applies pull-based backpressure 
   assert.equal(out.join(''), expected);
 
   // (b) cancel() while producer is suspended on pullResolve cancels upstream cleanly
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=bpVid2') } });
-  await wait(85);
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=bpVid2') } });
+  await wait(35);
   const s2 = activeStream;
   const res2 = await handle.handleFetch(
     '/youtubei/v1/get_watch',
@@ -690,8 +689,8 @@ test('v9.6 item 5: claimed streaming /get_watch applies pull-based backpressure 
   assert.equal(s2.cancelled, true);
 
   // (c) AbortSignal while producer is suspended wakes waiter, errors reader, and cancels upstream cleanly
-  env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=bpVid3') } });
-  await wait(85);
+  env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=bpVid3') } });
+  await wait(35);
   const s3 = activeStream;
   const ac = new AbortController();
   const res3 = await handle.handleFetch(
@@ -741,12 +740,12 @@ test('v9.6 item 5: claimed streaming /get_watch applies pull-based backpressure 
   const h4 = installWatchTurbo({
     win: env4.win,
     doc: env4.doc,
-    config: { ...DEFAULT_CONFIG },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
     stats: createStats(),
     natives: { setTimeout, clearTimeout },
   });
-  env4.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=bpWake4') } });
-  await wait(85);
+  env4.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=bpWake4') } });
+  await wait(35);
   const res4 = await h4.handleFetch(
     '/youtubei/v1/get_watch',
     { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'bpWake4' } }) },
@@ -803,12 +802,12 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
     const h = installWatchTurbo({
       win: env.win,
       doc: env.doc,
-      config: { ...DEFAULT_CONFIG },
+      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
       stats: createStats(),
       natives: { setTimeout: (f) => { f(); return 1; }, clearTimeout() {} },
     });
-    env.emitDoc('touchstart', {
-      touches: [{}],
+    env.emitDoc('pointerdown', {
+      button: 0,
       target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidRel') },
     });
     await wait(15);
@@ -915,11 +914,11 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
     const h = installWatchTurbo({
       win: env.win,
       doc: env.doc,
-      config: { ...DEFAULT_CONFIG },
+      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
       stats: createStats(),
       natives: { setTimeout: (f) => { f(); return 1; }, clearTimeout() {} },
     });
-    env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidOld') } });
+    env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidOld') } });
     await wait(15);
     const res = await h.handleFetch(
       '/youtubei/v1/get_watch',
@@ -966,16 +965,16 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
     const h = installWatchTurbo({
       win: env.win,
       doc: env.doc,
-      config: { ...DEFAULT_CONFIG },
+      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
       stats,
       natives: { setTimeout: (f) => { f(); return 1; }, clearTimeout() {} },
     });
-    env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidAB9') } });
+    env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidAB9') } });
     await wait(35);
     assert.equal(stats.getWatchPrefetched, 0);
 
     nextBuf = big6;
-    env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidAB6') } });
+    env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidAB6') } });
     await wait(35);
     assert.equal(stats.getWatchPrefetched, 1);
     await h.handleFetch(
@@ -1006,12 +1005,12 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
       const h = installWatchTurbo({
         win: env.win,
         doc: env.doc,
-        config: { ...DEFAULT_CONFIG },
+        config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
         stats: createStats(),
         natives: { setTimeout: (f) => { f(); return 1; }, clearTimeout() {} },
         onPreconnectOrigin: (o) => foundOrigins.push(o),
       });
-      env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidNoTD') } });
+      env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidNoTD') } });
       const cp = h.handleFetch(
         '/youtubei/v1/get_watch',
         { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'vidNoTD' } }) },
@@ -1123,11 +1122,11 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
       const h = installWatchTurbo({
         win: env.win,
         doc: env.doc,
-        config: { ...DEFAULT_CONFIG },
+        config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
         stats: createStats(),
         natives: { setTimeout: (f) => { f(); return 1; }, clearTimeout() {} },
       });
-      env.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidErr') } });
+      env.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidErr') } });
       await wait(15);
       const res = await h.handleFetch(
         '/youtubei/v1/get_watch',
@@ -1184,11 +1183,11 @@ test('v9.6 review regressions: relative URLs, metaUrl ?lc=, bare ?lc, TTL extens
     const hF = installWatchTurbo({
       win: envF.win,
       doc: envF.doc,
-      config: { ...DEFAULT_CONFIG },
+      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
       stats: statsF,
       natives: { setTimeout: (f) => { f(); return 1; }, clearTimeout() {} },
     });
-    envF.emitDoc('touchstart', { touches: [{}], target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidFb') } });
+    envF.emitDoc('pointerdown', { button: 0, target: { closest: () => makeAnchor('https://www.youtube.com/watch?v=vidFb') } });
     await wait(15);
     fallbackMode = true;
     envF.win.Response = undefined;

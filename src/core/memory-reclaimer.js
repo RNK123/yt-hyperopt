@@ -115,6 +115,10 @@ export function installMemoryReclaimer(ctx) {
   let previewEndTimer = null;
   const initialHref = win.location?.href || '';
   let initialGlobalsReleased = false;
+  let navResourceTick = 0;
+  if (config.enabled) {
+    try { win.performance?.setResourceTimingBufferSize?.(40); } catch {}
+  }
 
   // Native MV3 content.css applies all CSS rules at document_start keyed on html[data-ytho-*="1"]
   function syncCssAttributes() {
@@ -442,12 +446,14 @@ export function installMemoryReclaimer(ctx) {
     attachPreviewHostObserver();
     if (isFn(doc.getElementById) && !doc.getElementById('inline-preview-player')) return;
     const previews = doc.querySelectorAll('#inline-preview-player video');
+    const blockAllPreviews = config.maxInlinePreviewPlayers === 0;
     for (let i = 0; i < previews.length; i++) {
       const v = previews[i];
-      if (v.paused && !v.getAttribute('src')) continue;
+      if (v.paused && !v.getAttribute('src') && !v.srcObject) continue;
       const container = v.closest?.('#inline-preview-player');
       const host = v.closest?.('ytd-video-preview');
       if (
+        blockAllPreviews ||
         doc.hidden || !container || container.hidden || container.isConnected === false ||
         container.getAttribute?.('hidden') !== null || container.style?.display === 'none' ||
         (host && (host.hidden || !host.hasAttribute?.('active')))
@@ -482,7 +488,7 @@ export function installMemoryReclaimer(ctx) {
     const watchPage =
       doc.querySelector('ytd-page-manager > ytd-watch-flexy:not([hidden]), ytd-page-manager > ytd-watch-grid:not([hidden])') ||
       doc.querySelector('ytd-watch-flexy:not([hidden]), ytd-watch-grid:not([hidden])');
-    if (watchPage) mrPruneWatchSections(doc, stats, watchPage, 6, 10, 12, 18);
+    if (watchPage) mrPruneWatchSections(doc, stats, watchPage, 2, 4, 4, 8);
   }
 
   function reclaimHiddenPageResources(page) {
@@ -506,7 +512,7 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
-  function clearExcessResourceTimings(maxEntries = 80) {
+  function clearExcessResourceTimings(maxEntries = 40) {
     if (!isFn(win.performance?.clearResourceTimings)) return;
     if ((win.performance.getEntriesByType?.('resource')?.length || 0) > maxEntries) {
       try {
@@ -527,7 +533,7 @@ export function installMemoryReclaimer(ctx) {
       if (!doc.hidden) {
         restoreVisibleOffloaded(Boolean(config.offloadOffscreenImages));
       } else {
-        clearExcessResourceTimings(80);
+        clearExcessResourceTimings(40);
       }
       ctx.onMemoryPurge?.({ hidden: Boolean(doc.hidden) });
     }
@@ -558,6 +564,7 @@ export function installMemoryReclaimer(ctx) {
   }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', () => {
     restoreVisibleOffloaded(false);
+    releaseStaleInitialGlobals();
     if (!config.enabled || !isFn(doc.querySelectorAll)) return;
     navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
     const sched = isFn(natives?.setTimeout) ? (fn, ms) => natives.setTimeout.call(win, fn, ms) : setTimeout;
@@ -669,23 +676,16 @@ export function installMemoryReclaimer(ctx) {
     }
   }, { passive: true });
 
-  let resourceTimingCheckNavs = 0;
-  let lastResourceTimingCheckAt = 0;
   function releaseStaleInitialGlobals() {
-    if (!initialGlobalsReleased && config.enabled && initialHref && win.location?.href && win.location.href !== initialHref) {
+    if (
+      !initialGlobalsReleased &&
+      config.enabled &&
+      ((initialHref && win.location?.href && win.location.href !== initialHref) ||
+        mrCanReleaseHydratedInitialGlobals(win, doc))
+    ) {
       initialGlobalsReleased = true;
       postLoadGlobalsTimer = clearTimer(natives, postLoadGlobalsTimer, win);
       mrReleaseInitialGlobals(win);
-    }
-    resourceTimingCheckNavs += 1;
-    const now = Date.now();
-    if (
-      isFn(win.performance?.clearResourceTimings) &&
-      (resourceTimingCheckNavs >= 3 || (lastResourceTimingCheckAt > 0 && now - lastResourceTimingCheckAt >= 45_000))
-    ) {
-      resourceTimingCheckNavs = 0;
-      lastResourceTimingCheckAt = now;
-      clearExcessResourceTimings(80);
     }
   }
 
@@ -696,6 +696,7 @@ export function installMemoryReclaimer(ctx) {
     clearPendingOffloads();
     resetScrollScanState();
     releaseStaleInitialGlobals();
+    if (config.enabled && ++navResourceTick % 3 === 0) clearExcessResourceTimings(40);
     purgeNow();
   }
 
@@ -715,7 +716,7 @@ export function installMemoryReclaimer(ctx) {
             mrReleaseInitialGlobals(win);
           }
         }, 1500, 0);
-      }, 8_000);
+      }, 2_500);
     }
   }
   if (doc.readyState === 'complete') scheduleDeferredInitialWork();
@@ -726,6 +727,13 @@ export function installMemoryReclaimer(ctx) {
     if (deferredReclaimStarted) return;
     deferredReclaimStarted = true;
     win.addEventListener?.('scroll', scheduleScrollReclaim, { passive: true, capture: true });
+    onSharedEvent(doc, 'playing', (ev) => {
+      if (!config.enabled || config.maxInlinePreviewPlayers !== 0) return;
+      const v = ev?.target;
+      if (v && v.tagName === 'VIDEO' && isFn(v.closest) && v.closest('#inline-preview-player')) {
+        stopAndReleaseVideo(v, true);
+      }
+    }, { passive: true, capture: true });
   }
   runWhenDomReady(ctx, startDeferredReclaim);
   ctx.onThumbnailImage = observeImage;

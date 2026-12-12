@@ -368,25 +368,9 @@ test('idle-scheduler: promotes <=16ms Polymer frame jobs to microtasks during wa
   assert.equal(stats.schedulerJobsPromoted, 1);
 });
 
-test('optimistic-ui: paints captured title and channel on first rAF as soon as ytd-watch-metadata #title h1 mounts on Home -> Watch', () => {
+test('optimistic-ui: zero-cheat no-op never injects fake title/channel DOM overlays or schedules rAF polling', () => {
   const rafs = [];
-  let titleMounted = false;
   const nodesById = new Map();
-  const h1Node = {
-    children: [],
-    appendChild(el) {
-      this.children.push(el);
-      if (el.id) nodesById.set(el.id, el);
-    },
-    querySelector: () => null,
-  };
-  const chBoxNode = {
-    children: [],
-    appendChild(el) {
-      this.children.push(el);
-      if (el.id) nodesById.set(el.id, el);
-    },
-  };
   const htmlEl = {
     attrs: new Map(),
     setAttribute(k, v) {
@@ -409,23 +393,8 @@ test('optimistic-ui: paints captured title and channel on first rAF as soon as y
   const doc = {
     documentElement: htmlEl,
     getElementById: (id) => nodesById.get(id) || null,
-    createElement(tag) {
-      return {
-        tagName: tag.toUpperCase(),
-        id: '',
-        textContent: '',
-        setAttribute() {},
-        remove() {
-          if (this.id) nodesById.delete(this.id);
-        },
-      };
-    },
-    querySelector(sel) {
-      if (!titleMounted) return null;
-      if (sel.includes('#title h1')) return h1Node;
-      if (sel.includes('#channel-name #text-container')) return chBoxNode;
-      return null;
-    },
+    createElement: () => ({ id: '', textContent: '' }),
+    querySelector: () => null,
   };
 
   const optUi = createOptimisticWatchUi({
@@ -440,35 +409,19 @@ test('optimistic-ui: paints captured title and channel on first rAF as soon as y
     },
   });
 
-  const card = {
-    querySelector: () => null,
-    querySelectorAll(sel) {
-      if (sel.includes('video-title')) return [{ textContent: 'Zero Compromise Video Title', getAttribute: () => null }];
-      if (sel.includes('channel-name')) return [{ textContent: 'HyperOpt Channel', closest: () => null }];
-      return [];
-    },
-  };
   const anchor = {
     getAttribute: () => null,
     textContent: '',
-    closest: () => card,
+    closest: () => null,
     querySelector: () => null,
   };
 
   optUi.captureFromCard(anchor, { videoId: 'vidEarly001' });
-  // On '/', activate synchronously returns false while #title h1 is not yet mounted, but arms rAF mount watcher
   assert.equal(optUi.activate('vidEarly001', { fromNavStart: true }), false);
-  assert.equal(rafs.length, 1);
-
-  // Mount watch-metadata shell on next frame before yt-page-data-updated fires
-  win.location.pathname = '/watch';
-  titleMounted = true;
-  rafs.shift()();
-
-  assert.equal(optUi.isActive(), true);
-  assert.equal(nodesById.get('ytho-opt-title')?.textContent, 'Zero Compromise Video Title');
-  assert.equal(nodesById.get('ytho-opt-channel')?.textContent, 'HyperOpt Channel');
-  assert.equal(htmlEl.attrs.get('data-ytho-opt-pending'), '1');
+  assert.equal(rafs.length, 0);
+  assert.equal(optUi.isActive(), false);
+  assert.equal(nodesById.size, 0);
+  assert.equal(htmlEl.attrs.has('data-ytho-opt-pending'), false);
 });
 
 test('watch-turbo constants & body-utils: wtCancelRecordPreparse cancels pending idle JSON parse and frees split/raw buffers on eviction', () => {
@@ -640,9 +593,9 @@ test('memory-reclaimer: releases hydrated ytInitialData/ytInitialPlayerResponse 
     },
   });
 
-  // 1. Single-page session post-hydration 8000ms timer releases ytInitialData & ytInitialPlayerResponse without navigation
-  const initGlobalTimer = timers.find((t) => t.ms === 8_000);
-  assert.ok(initGlobalTimer, 'must schedule 8s post-load single-session initial global release');
+  // 1. Single-page session post-hydration 2500ms timer releases ytInitialData & ytInitialPlayerResponse without navigation
+  const initGlobalTimer = timers.find((t) => t.ms === 2_500);
+  assert.ok(initGlobalTimer, 'must schedule 2.5s post-load single-session initial global release');
   initGlobalTimer.fn();
   while (idleTasks.length > 0) idleTasks.shift()();
 
@@ -661,7 +614,7 @@ test('memory-reclaimer: releases hydrated ytInitialData/ytInitialPlayerResponse 
   navTimer.fn();
   while (idleTasks.length > 0) idleTasks.shift()();
 
-  assert.equal(transcriptContainer.children.length, 6, 'collapsed hidden transcript segments must prune down to 6');
+  assert.equal(transcriptContainer.children.length, 2, 'collapsed hidden transcript segments must prune down to 2');
   assert.equal(hiddenImg.getAttribute('data-ytho-offloaded'), '1');
   assert.equal(stats.imagesOffloaded, 1);
 
@@ -774,15 +727,16 @@ test('media-optimizer + bootstrap-deferred: hidden-tab 25s MSE trim threshold an
   Object.defineProperty(videoEl, 'src', { value: blobUrl, configurable: true });
   videoEl.currentSrc = blobUrl;
 
-  // At currentTime=70 with keepPastBufferSeconds=30, targetEnd=40 (40s freed: <60s visible threshold, >=25s hidden threshold)
+  // At currentTime=45 with keepPastBufferSeconds=30, targetEnd=15 (15s freed: <20s visible threshold, >=10s hidden threshold)
+  videoEl.currentTime = 45;
   doc.hidden = false;
   media.trimNow(false);
-  assert.equal(removedRange, null, 'visible tab must preserve 60s minFreedSec hysteresis');
+  assert.equal(removedRange, null, 'visible tab must preserve 20s minFreedSec hysteresis');
 
   doc.hidden = true;
   videoEl.paused = true;
   media.trimNow(true);
-  assert.deepEqual(removedRange, [0, 40], 'hidden tab must reclaim 25s+ past MSE buffer');
+  assert.deepEqual(removedRange, [0, 15], 'hidden tab must reclaim 10s+ past MSE buffer');
 
   // Verify passive media-route Phase B wakeup after <video> playing + 5000ms post-load timer
   const bootTimers = [];

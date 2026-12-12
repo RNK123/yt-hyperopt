@@ -177,7 +177,7 @@ test('memory-reclaimer prunes hidden pages when offloadOffscreenImages=false, re
   win.location.href = 'https://www.youtube.com/watch?v=abc';
   reclaimer.onNavigate();
 
-  assert.equal(hiddenGrid.data.contents.length, 6);
+  assert.equal(hiddenGrid.data.contents.length, 2);
   assert.equal(win.ytInitialPlayerResponse, null);
   assert.equal(win.ytInitialData.contents, undefined);
   assert.equal(win.ytInitialData.topbar.desktopTopbarRenderer.logo.topbarLogoRenderer.iconImage.iconType, 'YOUTUBE_PREMIUM_LOGO');
@@ -209,7 +209,7 @@ test('split-watch uses zero-copy subarray views on a single Uint8Array and clear
   const entry = { claimed: false, abortController: new AbortController() };
 
   const rec = await startSplitWatchPrefetch(
-    { config: { ...DEFAULT_CONFIG }, stats },
+    { config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true }, stats },
     rt,
     com,
     { videoId: 'v1' },

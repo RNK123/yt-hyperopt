@@ -246,22 +246,8 @@ export function createColdLoadPreloader(ctx) {
     obs.init();
   }
 
-  function preloadHeroThumbnails(initialData) {
-    if (!canPreload()) return 0;
-    const p = win.location?.pathname || '';
-    if (!isColdNonMediaFeedRoute(p)) return 0;
-    const isSearch = p === '/results';
-    const maxCount = isSearch ? 2 : 6;
-    const iw = Number(win.innerWidth) || 0;
-    const cardCss = isSearch ? 500 : iw >= 1100 ? 360 : iw >= 700 ? 340 : 380;
-    const wantW = Math.round(cardCss * Math.max(1, Number(win.devicePixelRatio) || 1));
-    const lists = collectHeroThumbLists(initialData, maxCount);
-    let count = 0;
-    for (let i = 0; i < lists.length; i++) {
-      const url = plaPickBestUrl(lists[i], wantW, plaIsYtimg);
-      if (url && injectPreloadLink(url, true)) count += 1;
-    }
-    return count;
+  function preloadHeroThumbnails() {
+    return 0;
   }
 
   function hasHeadWatchPosterPreload(vid) {

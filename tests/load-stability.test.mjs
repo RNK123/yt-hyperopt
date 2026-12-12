@@ -14,6 +14,7 @@ function makeWatchHarness({
   loggedIn = true,
   cookie = '',
   patchPlaybackPayload = null,
+  onPreconnectOrigin = null,
   onWarmMediaOrigin = null,
   fetchImpl = null,
 } = {}) {
@@ -80,7 +81,7 @@ function makeWatchHarness({
     querySelector: () => null,
   };
 
-  const config = { ...DEFAULT_CONFIG };
+  const config = { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true };
   const stats = createStats();
   const handle = installWatchTurbo({
     win,
@@ -95,6 +96,7 @@ function makeWatchHarness({
       clearInterval,
     },
     patchPlaybackPayload,
+    onPreconnectOrigin,
     onWarmMediaOrigin,
   });
 
@@ -112,18 +114,21 @@ function makeWatchHarness({
 }
 
 test('inline preview &t=Ns click hits hover-cached t=null get_watch without duplicate fetch, and ytd-video-preview resolves media-container-link', async () => {
+  let preconnectCalls = 0;
   let warmCalls = 0;
   const h = makeWatchHarness({
     loggedIn: false,
+    onPreconnectOrigin: () => { preconnectCalls += 1; },
     onWarmMediaOrigin: () => { warmCalls += 1; },
   });
 
-  // 1. Hover plain thumbnail href (no &t=)
+  // 1. Confirmed pointerdown on plain thumbnail href (no &t=)
   const hoverAnchor = { href: 'https://www.youtube.com/watch?v=prevVid0001' };
-  h.emitDoc('touchstart', { touches: [{}], target: { closest: (s) => (s === 'a[href]' ? hoverAnchor : null) } });
+  h.emitDoc('pointerdown', { button: 0, target: { closest: (s) => (s === 'a[href]' ? hoverAnchor : null) } });
   await wait(80);
   assert.equal(h.stats.getWatchPrefetched, 1);
   assert.equal(h.networkCalls.length, 1);
+  assert.equal(preconnectCalls, 1);
   assert.equal(warmCalls, 0);
 
   // 2. Inline preview mounts overlay <ytd-video-preview> with &t=4s; click lands inside preview scrim
@@ -178,10 +183,10 @@ test('indexed playlist URL ?index=5 (1-based) hits YouTube 0-based watchNextRequ
   });
   assert.equal(lcAnchor, null);
 
-  // 2. Hover 1-based playlist link ?index=5 -> YouTube requests 0-based playlistIndex=4 -> HIT
+  // 2. Confirmed pointerdown on 1-based playlist link ?index=5 -> YouTube requests 0-based playlistIndex=4 -> HIT
   const h = makeWatchHarness({ loggedIn: false });
   const plAnchor = { href: 'https://www.youtube.com/watch?v=plVid000005&list=PL_TEST&index=5' };
-  h.emitDoc('touchstart', { touches: [{}], target: { closest: (s) => (s === 'a[href]' ? plAnchor : null) } });
+  h.emitDoc('pointerdown', { button: 0, target: { closest: (s) => (s === 'a[href]' ? plAnchor : null) } });
   await wait(80);
   assert.equal(h.stats.getWatchPrefetched, 1);
   const sentBody = JSON.parse(h.networkCalls[0].body);
@@ -220,18 +225,16 @@ test('urgent pointerdown aborts stale unclaimed hover stream and bypasses seekUn
     },
   });
 
-  // Start a slow unclaimed hover stream on vidA
+  // focusin never fires background prefetches
   const anchorA = { href: 'https://www.youtube.com/watch?v=slowHover0A' };
   h.emitDoc('focusin', { target: { matches: (sel) => sel === ':focus-visible', closest: (s) => (s === 'a[href]' ? anchorA : null) } });
-  await wait(140);
-  await wait(70);
-  assert.equal(signals.length, 1);
-  assert.equal(signals[0]?.aborted, false);
+  await wait(80);
+  assert.equal(signals.length, 0);
 
-  // Trigger seek boost (blocks background hover, must NOT block urgent pointerdown!)
+  // Trigger seek boost (must NOT block urgent pointerdown!)
   h.emitDoc('seeking', {});
 
-  // Click vidB via pointerdown -> aborts vidA hover stream & immediately starts vidB fetch
+  // Click vidB via pointerdown -> immediately starts vidB fetch despite active seeking
   const anchorB = {
     href: 'https://www.youtube.com/watch?v=urgentClk0B',
     target: '',
@@ -243,8 +246,8 @@ test('urgent pointerdown aborts stale unclaimed hover stream and bypasses seekUn
     pointerType: 'mouse',
     target: { closest: (s) => (s === 'a[href]' ? anchorB : null) },
   });
-  assert.equal(signals[0]?.aborted, true, 'Unclaimed hover stream must be aborted on confirmed click');
-  assert.equal(signals.length, 2, 'Urgent pointerdown must bypass seekUntil and start immediately');
+  assert.equal(signals.length, 1, 'Urgent pointerdown must bypass seekUntil and start immediately');
+  assert.equal(signals[0]?.aborted, false);
 
   // Clean up pending promises
   for (const r of pendingResolvers) r(new Response('{}', { status: 200 }));
@@ -265,8 +268,12 @@ test('post-scroll pointermove inside same thumbnail unlocks stationary guard and
   await wait(75);
   assert.equal(h.stats.getWatchPrefetched, 0);
 
-  // Confirmed touchstart DOES prefetch
+  // Unconfirmed touchstart does NOT prefetch; confirmed pointerdown DOES prefetch
   h.emitDoc('touchstart', { touches: [{}], target });
+  await wait(40);
+  assert.equal(h.stats.getWatchPrefetched, 0);
+
+  h.emitDoc('pointerdown', { button: 0, target });
   await wait(50);
   assert.equal(h.stats.getWatchPrefetched, 1);
 });
@@ -303,7 +310,7 @@ test('stale /shorts/ graftUrl is sanitized for get_watch prefetch and Player Shi
   h.win.ytcfg.data_.INNERTUBE_CONTEXT.client.mainAppWebInfo.graftUrl = '/shorts/abc12345678';
 
   const watchAnchor = { href: 'https://www.youtube.com/watch?v=watchFromSh' };
-  h.emitDoc('touchstart', { touches: [{}], target: { closest: (s) => (s === 'a[href]' ? watchAnchor : null) } });
+  h.emitDoc('pointerdown', { button: 0, target: { closest: (s) => (s === 'a[href]' ? watchAnchor : null) } });
   await wait(75);
   assert.equal(h.networkCalls.length, 1);
   const body = JSON.parse(h.networkCalls[0].body);
@@ -320,9 +327,9 @@ test('brief tab switch preserves fresh get_watch cache while cold-start SAPISID 
   // Allow async SHA-1 SAPISIDHASH warmup microtask to settle
   await wait(30);
 
-  // First hover on a brand-new logged-in tab succeeds without waiting for any prior YouTube fetch
+  // First click on a brand-new logged-in tab succeeds without waiting for any prior YouTube fetch
   const anchor = { href: 'https://www.youtube.com/watch?v=coldAuth001' };
-  h.emitDoc('touchstart', { touches: [{}], target: { closest: (s) => (s === 'a[href]' ? anchor : null) } });
+  h.emitDoc('pointerdown', { button: 0, target: { closest: (s) => (s === 'a[href]' ? anchor : null) } });
   await wait(75);
   assert.equal(h.stats.getWatchPrefetched, 1);
   assert.match(h.networkCalls[0].headers.authorization, /^SAPISIDHASH \d+_[0-9a-f]{40}$/);
@@ -359,9 +366,9 @@ test('prefetchShorts adapts disablePlayerResponse after observing real YouTube r
     ['/youtubei/v1/reel/reel_item_watch', { method: 'POST', body: '{}' }]
   );
 
-  // Subsequent hover prefetch on another Short adapts to disablePlayerResponse=false and hits!
+  // Subsequent confirmed pointerdown on another Short adapts to disablePlayerResponse=false and hits!
   const shortAnchor = { href: 'https://www.youtube.com/shorts/shortAdapt2' };
-  h.emitDoc('touchstart', { touches: [{}], target: { closest: (s) => (s === 'a[href]' ? shortAnchor : null) } });
+  h.emitDoc('pointerdown', { button: 0, target: { closest: (s) => (s === 'a[href]' ? shortAnchor : null) } });
   await wait(75);
   const pfCall = h.networkCalls[h.networkCalls.length - 1];
   assert.equal(JSON.parse(pfCall.body).disablePlayerResponse, false);

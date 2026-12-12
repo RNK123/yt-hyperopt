@@ -623,24 +623,23 @@ test('master switch toggles #main-content.is-disabled and #status-pill.is-paused
   assert.equal(h.els.get('status-text').textContent, 'Actif');
 });
 
-test('all 22 active boolean toggles are rendered (5 unused options removed), wired, and update advanced group counters dynamically', async () => {
+test('all 21 active boolean toggles are rendered (unused/cheat options removed), wired, and update advanced group counters dynamically', async () => {
   const h = createPopupHarness({
     snapshot: { stats: makeSampleStats(), config: { ...DEFAULT_CONFIG } },
   });
   await flushMicrotasks();
 
-  const expected22Keys = [
+  const expected21Keys = [
     'enabled',
     // Essential (4)
     'proactiveAdShield',
     'sponsorBlock',
     'flashbangDefender',
     'cleanMenus',
-    // Advanced: Vitesse & Navigation (5)
+    // Advanced: Vitesse & Navigation (4)
     'warpWatchPrefetch',
     'warpBrowsePrefetch',
     'instantWatchPaint',
-    'predictiveWatchUi',
     'trimWatchPayload',
     // Advanced: Interface & Effets (5)
     'disableAmbientMode',
@@ -658,7 +657,7 @@ test('all 22 active boolean toggles are rendered (5 unused options removed), wir
     'autoDiscardBackgroundTabs',
   ];
 
-  // Unused/deprecated v12 options must not clutter the popup menu
+  // Unused/deprecated/cheat options must not clutter the popup menu
   for (const removedKey of [
     'fastPointerNavigation',
     'warpCommentsPrefetch',
@@ -666,6 +665,7 @@ test('all 22 active boolean toggles are rendered (5 unused options removed), wir
     'apiResponseCache',
     'speculativePrefetch',
     'fastFullscreen',
+    'predictiveWatchUi',
   ]) {
     assert.equal(h.findCheckboxByKey(removedKey), null, `Unused option ${removedKey} must not be rendered in popup`);
   }
@@ -691,11 +691,11 @@ test('all 22 active boolean toggles are rendered (5 unused options removed), wir
   const getGroupCounts = () =>
     advDetails.map((d) => d.queryAll((n) => n.classList.contains('adv-count'))[0].textContent);
 
-  // Initial defaults: speed=5/5, ui=5/5, memory=4/4, privacy=1/2
-  assert.deepEqual(getGroupCounts(), ['5/5', '5/5', '4/4', '1/2']);
+  // Initial defaults: speed=2/4 (warpWatchPrefetch & warpBrowsePrefetch off by default), ui=5/5, memory=4/4, privacy=1/2
+  assert.deepEqual(getGroupCounts(), ['2/4', '5/5', '4/4', '1/2']);
 
-  // Verify every single one of the 22 toggles exists, matches DEFAULT_CONFIG, and persists on change
-  for (const key of expected22Keys) {
+  // Verify every single one of the 21 toggles exists, matches DEFAULT_CONFIG, and persists on change
+  for (const key of expected21Keys) {
     const cb = h.findCheckboxByKey(key);
     assert.ok(cb, `Missing checkbox for ${key}`);
     assert.equal(cb.checked, DEFAULT_CONFIG[key], `Default mismatch for ${key}`);
@@ -710,9 +710,9 @@ test('all 22 active boolean toggles are rendered (5 unused options removed), wir
     assert.equal(sent.payload[key], nextVal, `UPDATE_CONFIG missing ${key}=${nextVal}`);
   }
 
-  // After inverting every toggle, counts invert cleanly: 0/5, 0/5, 0/4, 1/2
-  assert.deepEqual(getGroupCounts(), ['0/5', '0/5', '0/4', '1/2']);
-  assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
+  // After inverting every toggle, counts invert cleanly: 2/4, 0/5, 0/4, 1/2
+  assert.deepEqual(getGroupCounts(), ['2/4', '0/5', '0/4', '1/2']);
+  assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
   assert.equal(advDetails[1].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
   assert.equal(advDetails[3].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
 });

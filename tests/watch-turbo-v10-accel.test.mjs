@@ -129,7 +129,7 @@ function makeWatchTurboV10Harness({
   const ctx = {
     win,
     doc,
-    config: { ...DEFAULT_CONFIG, predictiveWatchUi: true, ...config },
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true, warpBrowsePrefetch: true, ...config },
     stats,
     natives: {
       fetch: defaultFetch,
@@ -174,19 +174,22 @@ test('v10-accel: standalone /player + /next hit CACHED hover split-watch prefetc
 
   const { anchor } = makeWatchAnchor('cachedVid01');
   h.emitDoc('pointerover', { pointerType: 'mouse', target: anchor });
+  await wait(50);
+  assert.equal(h.netCalls.length, 0, 'Hover pointerover must never fire background prefetches');
+
+  h.emitDoc('pointerdown', { button: 0, pointerType: 'mouse', target: anchor });
   await wait(80);
 
-  // Hover dwell (40ms) fired /next (auto) and /player (high)
+  // Confirmed pointerdown fired /next (auto) and /player (high)
   assert.equal(h.netCalls.length, 2);
   assert.equal(h.netCalls.find((c) => c.url.includes('/youtubei/v1/player')).priority, 'high');
   assert.equal(h.netCalls.find((c) => c.url.includes('/youtubei/v1/next')).priority, 'auto');
   assert.equal(h.stats.getWatchPrefetched, 1);
 
-  // Re-hovering same card must NOT launch duplicate /next or /player
-  h.emitDoc('pointerout', { relatedTarget: null });
-  h.emitDoc('pointerover', { pointerType: 'mouse', target: anchor });
-  await wait(70);
-  assert.equal(h.netCalls.length, 2, 'Re-hovering cached video must not fire duplicate /next or /player');
+  // Repeating pointerdown on same cached video must NOT launch duplicate /next or /player
+  h.emitDoc('pointerdown', { button: 0, pointerType: 'mouse', target: anchor });
+  await wait(30);
+  assert.equal(h.netCalls.length, 2, 'Re-clicking cached video must not fire duplicate /next or /player');
 
   // Click -> YouTube in non-streaming mode fires standalone /player AND standalone /next
   const beforeClickCalls = h.netCalls.length;
@@ -252,7 +255,7 @@ test('v10-accel: standalone /player + /next hit IN-FLIGHT split-watch prefetch a
   });
 
   const { anchor } = makeWatchAnchor('flightVid01');
-  h.emitDoc('pointerover', { pointerType: 'mouse', target: anchor });
+  h.emitDoc('pointerdown', { button: 0, pointerType: 'mouse', target: anchor });
   await wait(70);
   assert.equal(h.netCalls.length, 2, 'Both /next and /player should be in-flight');
 
@@ -334,7 +337,7 @@ test('v10-accel: partial failure in split-watch prefetch falls back cleanly to b
   });
 
   const { anchor } = makeWatchAnchor('failVid0001');
-  h.emitDoc('pointerover', { pointerType: 'mouse', target: anchor });
+  h.emitDoc('pointerdown', { button: 0, pointerType: 'mouse', target: anchor });
   await wait(70);
 
   const pPromise = h.win.fetch('https://www.youtube.com/youtubei/v1/player', {
@@ -357,7 +360,7 @@ test('v10-accel: partial failure in split-watch prefetch falls back cleanly to b
   assert.equal(nextAttempts, 2);
 });
 
-test('v10-accel: pointerout aborts in-flight hover /player + /next despite high/auto HTTP/3 priorities', async () => {
+test('v10-accel: pointerover and pointerout fire zero background hover /player or /next prefetches', async () => {
   const h = makeWatchTurboV10Harness({
     streaming: false,
     fetchHandler: () => new Promise(() => {}),
@@ -366,25 +369,19 @@ test('v10-accel: pointerout aborts in-flight hover /player + /next despite high/
   const { anchor } = makeWatchAnchor('abortVid001');
   h.emitDoc('pointerover', { pointerType: 'mouse', target: anchor });
   await wait(70);
-  assert.equal(h.netCalls.length, 2);
-  assert.equal(h.netCalls.find((c) => c.url.includes('/player')).priority, 'high');
-  assert.equal(h.netCalls.find((c) => c.url.includes('/next')).priority, 'auto');
-
+  assert.equal(h.netCalls.length, 0);
   h.emitDoc('pointerout', { relatedTarget: null });
-  assert.equal(h.abortedUrls.length, 2, 'pointerout must abort both /player and /next hover prefetches');
+  assert.equal(h.netCalls.length, 0);
 });
 
 test('v10-accel: opaque Request fast-path hits standalone /player + /next via confirmed navW without blocking on clone()', async () => {
   const h = makeWatchTurboV10Harness({ streaming: false });
   const { anchor } = makeWatchAnchor('opaqueVid01');
 
-  // Warm cache via hover
-  h.emitDoc('pointerover', { pointerType: 'mouse', target: anchor });
+  // Confirm navW & warm cache via pointerdown + click
+  h.emitDoc('pointerdown', { button: 0, target: anchor });
   await wait(80);
   assert.equal(h.netCalls.length, 2);
-
-  // Confirm navW via pointerdown + click
-  h.emitDoc('pointerdown', { button: 0, target: anchor });
   h.emitDoc('click', { button: 0, target: anchor });
 
   let playerCloneCalls = 0;

@@ -83,7 +83,7 @@ test('ytcfg-patcher/flags: 512 boolean flag combos decode cleanly with zero unex
   }
   const fullExp = buildExperimentFlags({ ...DEFAULT_CONFIG, enabled: true, patchYtcfg: true });
   assert.equal(fullExp.kevlar_prevent_polymer_dynamic_font_load, true);
-  assert.equal(fullExp.web_logging_max_batch, 500);
+  assert.equal(fullExp.web_logging_max_batch, 25);
   assert.equal(fullExp.web_watch_cinematics_disabled_by_default, true);
   const fullPlayer = buildPlayerFlagOverrideMap({ ...DEFAULT_CONFIG, enabled: true, patchYtcfg: true });
   assert.equal(fullPlayer.get('web_player_defer_modules'), 'true');
@@ -171,8 +171,8 @@ test('warmups + cold-preload: onScrollIntent avoids sync offsetHeight reflow and
   );
   warmups.deferCommentsHint({ contents: {} });
   for (const fn of winListeners.get('wheel') || []) fn();
-  assert.equal(offsetHeightReads, 0, 'onScrollIntent must not read flexy.offsetHeight synchronously');
-  assert.equal(idleScheduled, 1);
+  assert.equal(offsetHeightReads, 0, 'deferCommentsHint is a zero-prefetch no-op without reflows');
+  assert.equal(idleScheduled, 0);
 
   const seen = [];
   let obsCb = null;
