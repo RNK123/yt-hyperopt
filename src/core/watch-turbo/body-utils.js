@@ -7,6 +7,7 @@ import {
   WT_EXPLICIT_SUBS_TTL_MS,
   WT_VIDEO_PREVIEW_SELECTOR,
   parseOriginUrl,
+  wtCancelRecordPreparse,
 } from './constants.js';
 
 export function isHistoryMutationEndpoint(ep) {
@@ -32,6 +33,7 @@ export function getFreshCache(map, key, now = Date.now()) {
   const rec = map.get(key);
   if (!rec) return null;
   if (rec.expiresAt > now) return rec;
+  wtCancelRecordPreparse(rec);
   map.delete(key);
   return null;
 }
@@ -130,12 +132,17 @@ export function storeBoundedGetWatch(
   maxEntries = MAX_GET_WATCH_CACHE_ENTRIES,
   maxTotalBytes = MAX_GET_WATCH_TOTAL_CACHE_BYTES
 ) {
-  if (map.has(key)) map.delete(key);
+  if (map.has(key)) {
+    const prev = map.get(key);
+    if (prev && prev !== rec) wtCancelRecordPreparse(prev);
+    map.delete(key);
+  }
   const recBytes = rec?.byteLength || rec?.bytes?.byteLength || 0;
   let totalBytes = recBytes;
   const now = Date.now();
   for (const [k, existing] of map.entries()) {
     if (!existing || existing.expiresAt <= now) {
+      wtCancelRecordPreparse(existing);
       map.delete(k);
     } else {
       totalBytes += existing.byteLength || existing.bytes?.byteLength || 0;
@@ -145,6 +152,7 @@ export function storeBoundedGetWatch(
     const oldestKey = map.keys().next().value;
     const oldest = map.get(oldestKey);
     totalBytes -= oldest?.byteLength || oldest?.bytes?.byteLength || 0;
+    wtCancelRecordPreparse(oldest);
     map.delete(oldestKey);
   }
   map.set(key, rec);

@@ -4,6 +4,7 @@ import {
   LOCAL_ONLY_BROWSE_IDS,
   getBrowseCacheKey,
   parseOriginUrl,
+  wtCancelRecordPreparse,
   wtFindSameOriginPathStart,
   wtIsWatchOrLivePath,
 } from './watch-turbo/constants.js';
@@ -70,10 +71,13 @@ export function installWatchTurbo(ctx) {
 
   const auth = createWatchTurboAuthContext(ctx, () => {
     poTokenProbeMisses = 0;
+    for (const rec of historyCache.values()) wtCancelRecordPreparse(rec);
     historyCache.clear();
+    for (const rec of searchPrefetchCache.values()) wtCancelRecordPreparse(rec);
     searchPrefetchCache.clear();
     predNext?.clearAll?.();
     predBrowse?.clearAll?.();
+    wtCancelRecordPreparse(rt.homeRec);
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
   });
@@ -364,13 +368,21 @@ export function installWatchTurbo(ctx) {
     abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
   }
 
+  function releaseAndClearMap(m) {
+    if (m.size === 0) return;
+    if (m instanceof Map) {
+      for (const rec of m.values()) wtCancelRecordPreparse(rec);
+    }
+    m.clear();
+  }
+
   function clearWatchCaches() {
     rt.wGen += 1;
     pendingCommentsToken = null;
     commentsDeferTimer = clearTimer(natives, commentsDeferTimer);
     cancelUnclaimedGetWatchStreams();
     shorts?.abortInFlight?.();
-    for (let i = 0; i < wt2WatchClearMaps.length; i++) wt2WatchClearMaps[i].clear();
+    for (let i = 0; i < wt2WatchClearMaps.length; i++) releaseAndClearMap(wt2WatchClearMaps[i]);
     shorts?.resetSequence?.();
     predNext?.clearAll?.();
     optUi?.clear?.();
@@ -378,6 +390,7 @@ export function installWatchTurbo(ctx) {
 
   function clearBrowseCaches() {
     rt.bGen += 1;
+    wtCancelRecordPreparse(rt.homeRec);
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
     predBrowse?.clearAll?.();
@@ -388,7 +401,7 @@ export function installWatchTurbo(ctx) {
         if (entry && !entry.claimed) wtSafeAbort(entry.abortController);
       }
     }
-    for (let i = 0; i < wt2BrowseClearMaps.length; i++) wt2BrowseClearMaps[i].clear();
+    for (let i = 0; i < wt2BrowseClearMaps.length; i++) releaseAndClearMap(wt2BrowseClearMaps[i]);
   }
 
   function pruneExpiredCaches(clearAll = false) {
@@ -403,7 +416,10 @@ export function installWatchTurbo(ctx) {
       if (m.size === 0) continue;
       if (now === 0) now = Date.now();
       for (const [k, rec] of m.entries()) {
-        if (!rec || rec.expiresAt <= now) m.delete(k);
+        if (!rec || rec.expiresAt <= now) {
+          wtCancelRecordPreparse(rec);
+          m.delete(k);
+        }
       }
     }
     if (ytSpecGetWatch.size > 0) {
@@ -724,7 +740,7 @@ export function installWatchTurbo(ctx) {
         hiddenPurgeTimer = natives.setTimeout(() => {
           hiddenPurgeTimer = null;
           if (doc.hidden) pruneExpiredCaches(true);
-        }, 15_000);
+        }, 6_000);
       }
     } else {
       hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer);

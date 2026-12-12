@@ -1,5 +1,6 @@
 import { stripAdsFromFeedData, trimBrowseOrSearchPayload } from '../payload-trimmer.js';
 import { isFn, isJsonContentType, isObj, isStr, makeBytesResponse, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { wtCancelRecordPreparse } from './constants.js';
 import { getFreshCache, isJsonResponse, makeTextRecord, wtTrimPayloadAndCount } from './body-utils.js';
 
 export function createHistoryCache(ctx, rt) {
@@ -16,18 +17,32 @@ export function createHistoryCache(ctx, rt) {
   }
 
   function invalidateBrowseIds(ids) {
-    for (const k of rt.hiC.keys()) {
-      if (ids.some((id) => k.startsWith(`browse:${id}`))) rt.hiC.delete(k);
+    for (const [k, rec] of rt.hiC.entries()) {
+      if (ids.some((id) => k.startsWith(`browse:${id}`))) {
+        wtCancelRecordPreparse(rec);
+        rt.hiC.delete(k);
+      }
     }
     for (const m of [rt.brC, rt.brF]) {
-      for (const k of m.keys()) {
-        if (ids.some((id) => k === id || k.startsWith(`${id}::`))) m.delete(k);
+      for (const [k, rec] of m.entries()) {
+        if (ids.some((id) => k === id || k.startsWith(`${id}::`))) {
+          if (m === rt.brC) wtCancelRecordPreparse(rec);
+          m.delete(k);
+        }
       }
     }
   }
 
   function storeHistory(histKey, rec) {
     const now = Date.now();
+    if (rt.hiC.has(histKey)) {
+      wtCancelRecordPreparse(rt.hiC.get(histKey));
+      rt.hiC.delete(histKey);
+    } else if (rt.hiC.size >= 6) {
+      const oldestKey = rt.hiC.keys().next().value;
+      wtCancelRecordPreparse(rt.hiC.get(oldestKey));
+      rt.hiC.delete(oldestKey);
+    }
     setBounded(rt.hiC, histKey, { ...rec, storedAt: now, expiresAt: now + getHistoryTtl(histKey) }, 6);
   }
 
@@ -35,7 +50,7 @@ export function createHistoryCache(ctx, rt) {
     if (!histKey || !rec || !config.enabled || !config.warpBrowsePrefetch) return;
     const ct = rec.contentType || 'application/json';
     if (!isJsonContentType(ct)) return;
-    if (rec.bytes && rec.bytes.byteLength > 0 && rec.bytes.byteLength <= 1_572_864) {
+    if (rec.bytes && rec.bytes.byteLength > 0 && rec.bytes.byteLength <= 1_048_576) {
       storeHistory(histKey, {
         bytes: rec.bytes,
         status: rec.status || 200,
@@ -44,7 +59,7 @@ export function createHistoryCache(ctx, rt) {
       });
       return;
     }
-    if (!isStr(rec.bodyText) || rec.bodyText.length === 0 || rec.bodyText.length > 1_572_864) return;
+    if (!isStr(rec.bodyText) || rec.bodyText.length === 0 || rec.bodyText.length > 1_048_576) return;
     storeHistory(histKey, {
       bodyText: rec.bodyText,
       status: rec.status || 200,
@@ -83,7 +98,7 @@ export function createHistoryCache(ctx, rt) {
     const ct = res.headers?.get?.('Content-Type') || 'application/json';
     if (!isJsonContentType(ct)) return;
     const cl = Number(res.headers?.get?.('Content-Length'));
-    if (Number.isFinite(cl) && cl > 1_572_864) return;
+    if (Number.isFinite(cl) && cl > 1_048_576) return;
     const startGen = rt.bGen;
     let cloned;
     try {
@@ -95,7 +110,7 @@ export function createHistoryCache(ctx, rt) {
       .arrayBuffer()
       .then((buf) => {
         if (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen) return;
-        if (!buf || buf.byteLength === 0 || buf.byteLength > 1_572_864) return;
+        if (!buf || buf.byteLength === 0 || buf.byteLength > 1_048_576) return;
         storeHistory(histKey, {
           bytes: new Uint8Array(buf),
           status: 200,

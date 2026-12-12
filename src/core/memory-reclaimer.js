@@ -1,4 +1,12 @@
 import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, bumpDeadline, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, whenDocRootReady } from './dom-helpers.js';
+import {
+  mrCanReleaseHydratedInitialGlobals,
+  mrDeleteChildRange,
+  mrPruneActivePageDom,
+  mrPruneHiddenPageDom,
+  mrPruneWatchSections,
+  mrReleaseInitialGlobals,
+} from './memory-reclaimer/dom-pruner.js';
 
 export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
@@ -53,16 +61,7 @@ function getImgElements(root) {
   return isFn(root.getElementsByTagName) ? root.getElementsByTagName('img') : [];
 }
 
-function mrDeleteChildRange(doc, kids, startIdx, endIdx) {
-  if (!isFn(doc.createRange) || !kids[startIdx] || !kids[endIdx - 1]) return false;
-  try {
-    const range = doc.createRange();
-    range.setStartBefore(kids[startIdx]);
-    range.setEndAfter(kids[endIdx - 1]);
-    range.deleteContents();
-    return true;
-  } catch { return false; }
-}
+
 
 const STYLE_KEYS = new Set(['enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions', 'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus']);
 const CSS_ATTR_FLAGS = [
@@ -478,171 +477,44 @@ export function installMemoryReclaimer(ctx) {
     if (shouldOffload && scanAfter && visiblePages.length === 0) scanImages(doc);
   }
 
-  function splicePolymerContents(el, keepCount, minThreshold) {
-    const contents = el?.data?.contents;
-    if (!Array.isArray(contents) || contents.length <= minThreshold || !isFn(el.splice)) return 0;
-    const removeCount = contents.length - keepCount - (contents[contents.length - 1]?.continuationItemRenderer ? 1 : 0);
-    if (removeCount <= 0) return 0;
-    try { el.splice('data.contents', keepCount, removeCount); return removeCount; } catch { return 0; }
-  }
-
-  function countOffloadedInSubtree(node) {
-    if (!node) return 0;
-    let n = node.getAttribute?.('data-ytho-offloaded') === '1' ? 1 : 0;
-    if (isFn(node.querySelectorAll)) n += node.querySelectorAll('img[data-ytho-offloaded="1"]').length;
-    return n;
-  }
-
-  function pruneHiddenContainerChildren(container, keepCount, minThreshold) {
-    if (!container || !container.children) return 0;
-    const kids = container.children;
-    if (kids.length <= minThreshold) return 0;
-    // Preserve trailing continuationItemRenderer so scrolling reloads if user navigates back
-    const endIdx = trimTrailingContinuations(kids, keepCount);
-    if (endIdx <= keepCount) return 0;
-    const removeCount = endIdx - keepCount;
-    let offloadedRemoved = 0;
-    for (let k = keepCount; k < endIdx; k++) {
-      offloadedRemoved += countOffloadedInSubtree(kids[k]);
-    }
-    if (offloadedRemoved > 0) {
-      stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - offloadedRemoved);
-    }
-    if (!mrDeleteChildRange(doc, kids, keepCount, endIdx)) {
-      for (let k = endIdx - 1; k >= keepCount; k--) kids[k]?.remove?.();
-    }
-    return removeCount;
-  }
-
-  function queryAllOrOne(root, sel) {
-    if (isFn(root.querySelectorAll)) {
-      const list = root.querySelectorAll(sel);
-      if (list && list.length > 0) return list;
-    }
-    if (isFn(root.querySelector)) {
-      const one = root.querySelector(sel);
-      if (one) return [one];
-    }
-    return [];
-  }
-
-  function spliceOrPrune(el, keep, min, getFallback, spliceKeep = keep, spliceMin = min) {
-    if (!el || splicePolymerContents(el, spliceKeep, spliceMin) === 0) {
-      const fb = getFallback();
-      if (fb) pruneHiddenContainerChildren(fb, keep, min);
-    }
-  }
-
-  function trimTrailingContinuations(kids, minIdx) {
-    let endIdx = kids.length;
-    while (endIdx > minIdx && kids[endIdx - 1]?.tagName === 'YTD-CONTINUATION-ITEM-RENDERER') endIdx -= 1;
-    return endIdx;
-  }
-
-  function removeActiveRange(el, kids, startIdx, endIdx) {
-    const count = endIdx - startIdx;
-    if (count <= 0) return 0;
-    let offloadedRemoved = 0;
-    for (let k = startIdx; k < endIdx; k++) offloadedRemoved += countOffloadedInSubtree(kids[k]);
-    if (offloadedRemoved > 0) stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - offloadedRemoved);
-    if (Array.isArray(el?.data?.contents) && isFn(el.splice) && el.data.contents.length === kids.length) {
-      try { el.splice('data.contents', startIdx, count); return count; } catch {}
-    }
-    if (!mrDeleteChildRange(doc, kids, startIdx, endIdx)) {
-      for (let k = endIdx - 1; k >= startIdx; k--) kids[k]?.remove?.();
-    }
-    return count;
-  }
-
-  function pruneActiveContainer(el, container, keepCount, highWater) {
-    const kids = container?.children;
-    if (!kids || kids.length === 0) return el ? splicePolymerContents(el, keepCount, highWater) : 0;
-    const endIdx = trimTrailingContinuations(kids, keepCount);
-    if (endIdx <= highWater) return 0;
-    const vh = Number(win.innerHeight) || 0;
-    if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return removeActiveRange(el, kids, keepCount, endIdx);
-
-    const margin = Math.max(vh * 2, 1600);
-    let removed = 0;
-    let tailStart = endIdx;
-    while (tailStart > keepCount) {
-      const rect = kids[tailStart - 1]?.getBoundingClientRect?.();
-      if (!rect || rect.top <= vh + margin) break;
-      tailStart -= 1;
-    }
-    if (tailStart < endIdx) removed += removeActiveRange(el, kids, tailStart, endIdx);
-
-    const curEnd = trimTrailingContinuations(kids, keepCount);
-    if (curEnd > highWater) {
-      const maxHead = curEnd - keepCount;
-      let headCount = 0;
-      for (let k = 0; k < maxHead; k++) {
-        if (kids[k]?.tagName === 'YTD-CONTINUATION-ITEM-RENDERER') break;
-        const rect = kids[k]?.getBoundingClientRect?.();
-        if (!rect || rect.bottom >= -margin) break;
-        headCount = k + 1;
-      }
-      if (headCount > 0) {
-        const scroller = doc.scrollingElement || doc.documentElement;
-        const prevHeight = scroller?.scrollHeight || 0;
-        const prevTop = typeof scroller?.scrollTop === 'number' ? scroller.scrollTop : (win.scrollY || 0);
-        removed += removeActiveRange(el, kids, 0, headCount);
-        if (scroller && prevHeight > 0 && typeof scroller.scrollTop === 'number') {
-          const delta = prevHeight - (scroller.scrollHeight || 0);
-          if (delta > 0) scroller.scrollTop = Math.max(0, prevTop - delta);
-        }
-      }
-    }
-    return removed;
-  }
-
-  function pruneActivePageDom(page) {
-    if (!page || page.tagName === 'YTD-SHORTS' || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
-    if (Date.now() < seekPauseUntil || isDocumentFullscreen(doc)) return;
-    for (const g of queryAllOrOne(page, 'ytd-rich-grid-renderer')) {
-      const gBox = g.querySelector?.('#contents');
-      const isRow = Boolean((Array.isArray(g.data?.contents) && g.data.contents[0]?.richGridRow) || gBox?.children?.[0]?.tagName === 'YTD-RICH-GRID-ROW');
-      pruneActiveContainer(g, gBox, isRow ? 8 : 24, isRow ? 12 : 36);
-    }
-    const commentsIsr = page.querySelector?.('ytd-comments ytd-item-section-renderer');
-    const commentsBox = commentsIsr?.querySelector?.('#contents') || page.querySelector?.('ytd-comments #contents');
-    if (commentsIsr || commentsBox) pruneActiveContainer(commentsIsr, commentsBox, 24, 40);
-    const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
-    const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
-    const secBox = secItem?.querySelector?.('#contents') || secResults?.querySelector?.('#items');
-    if (secItem || secBox) pruneActiveContainer(secItem, secBox, 20, 32);
-    if (page.tagName === 'YTD-SEARCH') {
-      for (const s of queryAllOrOne(page, 'ytd-item-section-renderer')) pruneActiveContainer(s, s.querySelector?.('#contents'), 24, 36);
-    }
-  }
-
-  function pruneWatchSections(page, cKeep, cMin, sKeep, sMin) {
-    spliceOrPrune(page.querySelector?.('ytd-comments ytd-item-section-renderer'), cKeep, cMin, () => page.querySelector?.('ytd-comments #contents'));
-    const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
-    const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
-    spliceOrPrune(secItem, sKeep, sMin, () => secItem?.querySelector?.('#contents') || secResults?.querySelector?.('#items'));
-  }
-
   function pruneStaleWatchOnNavStart() {
     if (!config.enabled || !isFn(doc.querySelector)) return;
-    const watchPage = doc.querySelector('ytd-page-manager > ytd-watch-flexy:not([hidden]), ytd-page-manager > ytd-watch-grid:not([hidden])') || doc.querySelector('ytd-watch-flexy:not([hidden]), ytd-watch-grid:not([hidden])');
-    if (watchPage) pruneWatchSections(watchPage, 6, 10, 12, 18);
+    const watchPage =
+      doc.querySelector('ytd-page-manager > ytd-watch-flexy:not([hidden]), ytd-page-manager > ytd-watch-grid:not([hidden])') ||
+      doc.querySelector('ytd-watch-flexy:not([hidden]), ytd-watch-grid:not([hidden])');
+    if (watchPage) mrPruneWatchSections(doc, stats, watchPage, 6, 10, 12, 18);
   }
 
-  function pruneHiddenPageDom(page) {
-    if (!page || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
-    const tag = page.tagName;
-    if (tag === 'YTD-BROWSE' || tag === 'YTD-CHANNEL-PAGE') {
-      const grids = queryAllOrOne(page, 'ytd-rich-grid-renderer');
-      for (let i = 0; i < grids.length; i++) spliceOrPrune(grids[i], 6, 8, () => grids[i].querySelector?.('#contents'), 6, 8);
-      if (grids.length === 0 || tag === 'YTD-CHANNEL-PAGE') {
-        for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 6, 8);
-        for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) splicePolymerContents(el, 6, 8);
+  function reclaimHiddenPageResources(page) {
+    if (!page || purgedHiddenPages.has(page)) return;
+    purgedHiddenPages.add(page);
+    mrPruneHiddenPageDom(doc, stats, page);
+    if (config.offloadOffscreenImages) {
+      const imgs = getImgElements(page);
+      for (let j = 0; j < imgs.length; j++) {
+        offloadImage(imgs[j]);
       }
-    } else if (tag === 'YTD-SEARCH') {
-      for (const el of queryAllOrOne(page, 'ytd-section-list-renderer')) splicePolymerContents(el, 6, 8);
-      for (const el of queryAllOrOne(page, 'ytd-item-section-renderer')) spliceOrPrune(el, 6, 8, () => el.querySelector?.('#contents'));
-    } else if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') pruneWatchSections(page, 6, 8, 6, 8);
+    }
+    if (isFn(page.querySelectorAll)) {
+      const videos = page.querySelectorAll('video');
+      for (let j = 0; j < videos.length; j++) {
+        const v = videos[j];
+        if (!v || (v.paused && !v.getAttribute?.('src'))) continue;
+        if (isFn(v.closest) && (v.closest('#movie_player') || v.closest('#shorts-player') || v.closest('ytd-miniplayer'))) continue;
+        stopAndReleaseVideo(v, false);
+      }
+    }
+  }
+
+  function clearExcessResourceTimings(maxEntries = 80) {
+    if (!isFn(win.performance?.clearResourceTimings)) return;
+    if ((win.performance.getEntriesByType?.('resource')?.length || 0) > maxEntries) {
+      try {
+        win.performance.clearResourceTimings();
+        win.performance.clearMarks?.();
+        win.performance.clearMeasures?.();
+      } catch {}
+    }
   }
 
   function purgeNow() {
@@ -650,29 +522,14 @@ export function installMemoryReclaimer(ctx) {
     if (config.enabled) {
       const hiddenPages = doc.querySelectorAll('ytd-page-manager > [hidden]');
       for (let i = 0; i < hiddenPages.length; i++) {
-        const page = hiddenPages[i];
-        if (purgedHiddenPages.has(page)) continue;
-        purgedHiddenPages.add(page);
-        pruneHiddenPageDom(page);
-        if (config.offloadOffscreenImages) {
-          const imgs = getImgElements(page);
-          for (let j = 0; j < imgs.length; j++) {
-            offloadImage(imgs[j]);
-          }
-        }
-        if (isFn(page.querySelectorAll)) {
-          const videos = page.querySelectorAll('video');
-          for (let j = 0; j < videos.length; j++) {
-            const v = videos[j];
-            if (!v || (v.paused && !v.getAttribute?.('src'))) continue;
-            if (isFn(v.closest) && (v.closest('#movie_player') || v.closest('#shorts-player') || v.closest('ytd-miniplayer'))) continue;
-            stopAndReleaseVideo(v, false);
-          }
-        }
+        reclaimHiddenPageResources(hiddenPages[i]);
       }
       if (!doc.hidden) {
         restoreVisibleOffloaded(Boolean(config.offloadOffscreenImages));
+      } else {
+        clearExcessResourceTimings(80);
       }
+      ctx.onMemoryPurge?.({ hidden: Boolean(doc.hidden) });
     }
     if (isLiveChatFrame()) {
       pruneLiveChat();
@@ -683,6 +540,7 @@ export function installMemoryReclaimer(ctx) {
 
   let navStartPruneTimer = null;
   let navFinishPruneTimer = null;
+  let postLoadGlobalsTimer = null;
   const pauseReclaim = (ms) => { seekPauseUntil = bumpDeadline(seekPauseUntil, ms); };
   onSharedEvent(doc, 'seeking', () => { pauseReclaim(1500); }, { passive: true, capture: true });
   onSharedEvent(doc, 'seeked', () => { seekPauseUntil = 0; }, { passive: true, capture: true });
@@ -707,8 +565,12 @@ export function installMemoryReclaimer(ctx) {
       navFinishPruneTimer = null;
       scheduleIdle(natives, () => {
         if (!config.enabled || doc.hidden || isDocumentFullscreen(doc)) return;
-        const hiddenBrowse = doc.querySelectorAll('ytd-browse[hidden], ytd-search[hidden], ytd-channel-page[hidden]');
-        for (let i = 0; i < hiddenBrowse.length; i++) pruneHiddenPageDom(hiddenBrowse[i]);
+        const hiddenPages = doc.querySelectorAll(
+          'ytd-browse[hidden], ytd-search[hidden], ytd-channel-page[hidden], ytd-watch-flexy[hidden], ytd-watch-grid[hidden]'
+        );
+        for (let i = 0; i < hiddenPages.length; i++) {
+          reclaimHiddenPageResources(hiddenPages[i]);
+        }
       }, 150, 0);
     }, 100);
   }, { passive: true });
@@ -747,7 +609,7 @@ export function installMemoryReclaimer(ctx) {
       lastScrollScanHeight = pageHeight;
       scanImages(activePage);
     }
-    pruneActivePageDom(activePage);
+    mrPruneActivePageDom(win, doc, stats, activePage, seekPauseUntil);
     if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) cleanPreviewPlayers();
   }
 
@@ -793,7 +655,7 @@ export function installMemoryReclaimer(ctx) {
             for (let j = 0; j < imgs.length; j++) offloadImage(imgs[j]);
             if (imgs.length > 0) offloadedWhileTabHidden = true;
           }
-        }, 5_000);
+        }, 2_500);
       }
     } else {
       root?.removeAttribute?.('data-ytho-hidden');
@@ -812,27 +674,18 @@ export function installMemoryReclaimer(ctx) {
   function releaseStaleInitialGlobals() {
     if (!initialGlobalsReleased && config.enabled && initialHref && win.location?.href && win.location.href !== initialHref) {
       initialGlobalsReleased = true;
-      try {
-        if (win.ytInitialPlayerResponse) win.ytInitialPlayerResponse = null;
-      } catch {}
-      try {
-        if (win.ytInitialData && typeof win.ytInitialData === 'object') {
-          const logo = win.ytInitialData.topbar?.desktopTopbarRenderer?.logo;
-          win.ytInitialData = logo ? { topbar: { desktopTopbarRenderer: { logo } } } : null;
-        }
-      } catch {}
+      postLoadGlobalsTimer = clearTimer(natives, postLoadGlobalsTimer, win);
+      mrReleaseInitialGlobals(win);
     }
     resourceTimingCheckNavs += 1;
     const now = Date.now();
     if (
       isFn(win.performance?.clearResourceTimings) &&
-      (resourceTimingCheckNavs >= 3 || (lastResourceTimingCheckAt > 0 && now - lastResourceTimingCheckAt >= 60_000))
+      (resourceTimingCheckNavs >= 3 || (lastResourceTimingCheckAt > 0 && now - lastResourceTimingCheckAt >= 45_000))
     ) {
       resourceTimingCheckNavs = 0;
       lastResourceTimingCheckAt = now;
-      if ((win.performance.getEntriesByType?.('resource')?.length || 0) > 150) {
-        try { win.performance.clearResourceTimings(); win.performance.clearMarks?.(); win.performance.clearMeasures?.(); } catch {}
-      }
+      clearExcessResourceTimings(80);
     }
   }
 
@@ -851,6 +704,19 @@ export function installMemoryReclaimer(ctx) {
 
   function scheduleDeferredInitialWork() {
     natives.setTimeout.call(win, () => { if (isLiveChatFrame()) setupChatObserver(); scheduleScan(); }, 1500);
+    if (!isLiveChatFrame() && !initialGlobalsReleased && isFn(natives?.setTimeout)) {
+      postLoadGlobalsTimer = natives.setTimeout.call(win, () => {
+        postLoadGlobalsTimer = null;
+        if (initialGlobalsReleased || !config.enabled) return;
+        scheduleIdle(natives, () => {
+          if (initialGlobalsReleased || !config.enabled) return;
+          if (mrCanReleaseHydratedInitialGlobals(win, doc)) {
+            initialGlobalsReleased = true;
+            mrReleaseInitialGlobals(win);
+          }
+        }, 1500, 0);
+      }, 8_000);
+    }
   }
   if (doc.readyState === 'complete') scheduleDeferredInitialWork();
   else win.addEventListener?.('load', scheduleDeferredInitialWork, { once: true });

@@ -3,7 +3,7 @@ import { WT_VIDEO_CARD_SELECTOR } from './constants.js';
 const OPT_UI_TITLE_SELECTORS =
   '.yt-lockup-metadata-view-model__title, a.ytLockupMetadataViewModelTitle, a#video-title, a#video-title-link, span#video-title, h3 a[href*="/watch?v="], h3, a[title]';
 const OPT_UI_CHANNEL_SELECTORS =
-  'yt-content-metadata-view-model span, ytd-channel-name #text, ytd-channel-name a, #channel-name yt-formatted-string, #byline-container #text';
+  'yt-content-metadata-view-model span, .yt-lockup-metadata-view-model__metadata span, ytd-channel-name #text, ytd-channel-name a, #channel-name yt-formatted-string, #byline-container #text, a[href^="/@"]';
 const OPT_UI_DURATION_RE = /^\d{1,2}(?::\d{2}){1,2}$/;
 const OPT_UI_META_STATS_RE = /^\d[\d\s.,]*[KMBkmb]?\s*(views?|vues?|ago|il y a)/i;
 const OPT_UI_CAPTURE_TTL_MS = 3000;
@@ -267,6 +267,7 @@ export function createOptimisticWatchUi(ctx) {
     if (!h1 || !html || !isFn(html.setAttribute)) {
       // Home/Search -> Watch: defer activation until /watch mounts ytd-watch-metadata #title h1
       pendingActivationVid = destVideoId;
+      scheduleEarlyPendingMountWatch();
       return false;
     }
 
@@ -324,44 +325,50 @@ export function createOptimisticWatchUi(ctx) {
     return true;
   }
 
+  function tryPendingMountActivate() {
+    const vid = pendingActivationVid;
+    if (!vid) {
+      cancelPendingMountRetry();
+      return true;
+    }
+    if (win.location?.pathname !== '/watch') return false;
+    const activated = activate(vid);
+    if (activated) {
+      cancelPendingMountRetry();
+      const h1 = getWatchH1();
+      if (!h1 || isRealTitleStamped(h1)) clear();
+      else armPostNavTitleWatch(h1);
+      return true;
+    }
+    return false;
+  }
+
+  function scheduleEarlyPendingMountWatch(maxFrames = 36, capMs = 600) {
+    if (!pendingActivationVid || pendingMountRaf !== null) return;
+    const raf = natives?.requestAnimationFrame || win.requestAnimationFrame;
+    if (!isFn(raf)) return;
+    let frames = 0;
+    const retryTick = () => {
+      pendingMountRaf = null;
+      frames += 1;
+      if (tryPendingMountActivate() || !pendingActivationVid || frames >= maxFrames) {
+        cancelPendingMountRetry();
+        return;
+      }
+      pendingMountRaf = raf(retryTick);
+    };
+    pendingMountRaf = raf(retryTick);
+    pendingMountTimer = schedTimeout(() => {
+      pendingMountTimer = null;
+      cancelPendingMountRetry();
+    }, capMs);
+  }
+
   function onNavReady() {
     if (!active) {
       if (pendingActivationVid && win.location?.pathname === '/watch') {
-        const tryMountActivate = () => {
-          const vid = pendingActivationVid;
-          if (!vid || win.location?.pathname !== '/watch') {
-            cancelPendingMountRetry();
-            return true;
-          }
-          const activated = activate(vid);
-          if (activated) {
-            cancelPendingMountRetry();
-            const h1 = getWatchH1();
-            if (!h1 || isRealTitleStamped(h1)) clear();
-            else armPostNavTitleWatch(h1);
-            return true;
-          }
-          return false;
-        };
-        if (!tryMountActivate() && pendingActivationVid && pendingMountRaf === null) {
-          const raf = natives?.requestAnimationFrame || win.requestAnimationFrame;
-          if (isFn(raf)) {
-            let frames = 0;
-            const retryTick = () => {
-              pendingMountRaf = null;
-              frames += 1;
-              if (tryMountActivate() || !pendingActivationVid || frames >= 25) {
-                cancelPendingMountRetry();
-                return;
-              }
-              pendingMountRaf = raf(retryTick);
-            };
-            pendingMountRaf = raf(retryTick);
-            pendingMountTimer = schedTimeout(() => {
-              pendingMountTimer = null;
-              cancelPendingMountRetry();
-            }, 450);
-          }
+        if (!tryPendingMountActivate() && pendingActivationVid) {
+          scheduleEarlyPendingMountWatch(25, 450);
         }
       }
       return;

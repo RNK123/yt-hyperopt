@@ -4,9 +4,9 @@ export const GOOGLEVIDEO_SUFFIX = '.googlevideo.com';
 export const GOOGLEVIDEO_SUFFIX_LEN = GOOGLEVIDEO_SUFFIX.length;
 export const GOOGLEVIDEO_CI_RE = /\.googlevideo\.com/gi;
 export const MAX_GET_WATCH_CACHE_BYTES = 8 * 1024 * 1024;
-export const MAX_GET_WATCH_TOTAL_CACHE_BYTES = 6 * 1024 * 1024;
-export const MAX_GET_WATCH_CACHE_ENTRIES = 6;
-export const GET_WATCH_CACHE_TTL_MS = 180_000;
+export const MAX_GET_WATCH_TOTAL_CACHE_BYTES = 3.5 * 1024 * 1024;
+export const MAX_GET_WATCH_CACHE_ENTRIES = 4;
+export const GET_WATCH_CACHE_TTL_MS = 120_000;
 export const MAX_GET_WATCH_SCAN_BYTES = 4 * 1024 * 1024;
 export const SHORTS_PATH_RE = /^\/shorts\/([A-Za-z0-9_-]{11})(?:\/|$)/;
 export const BROWSE_CHANNEL_RE = /^\/channel\/(UC[A-Za-z0-9_-]+)\/?$/;
@@ -250,10 +250,40 @@ export function wtScheduleIdlePreparse(ctx, rt, raw, onParsed = null) {
     }
   }
 
+  const cancel = () => {
+    done = true;
+    cancelScheduled();
+    pendingRaw = null;
+    parsed = null;
+  };
+
   return {
     __ythoLazyPreparse: true,
     resolve: runParse,
+    cancel,
   };
+}
+
+export function wtCancelRecordPreparse(rec) {
+  if (!rec || typeof rec !== 'object') return;
+  if (rec.parsedObj) {
+    rec.parsedObj.cancel?.();
+    rec.parsedObj = null;
+  }
+  const sc = rec.splitChunks;
+  if (sc) {
+    sc.pParsedObj?.cancel?.();
+    sc.nParsedObj?.cancel?.();
+    sc.pParsedObj = null;
+    sc.nParsedObj = null;
+    sc.pBytes = null;
+    sc.nBytes = null;
+    rec.splitChunks = null;
+  }
+  if (rec.bodyBytes !== undefined) rec.bodyBytes = null;
+  if (rec.bodyText !== undefined) rec.bodyText = null;
+  const bytesDesc = Object.getOwnPropertyDescriptor(rec, 'bytes');
+  if (bytesDesc && bytesDesc.writable) rec.bytes = null;
 }
 
 // Build a synthetic Response for single-use cached entries with a one-shot zero-parse .json() fast path,

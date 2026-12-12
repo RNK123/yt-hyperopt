@@ -450,11 +450,15 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
           let materialized = null;
           const materialize = () => {
             if (!materialized) {
-              const bytes = concatUint8Chunks([pPrefix, pBytes, pSuffix, nPrefix, nBytes, nSuffix], totalLen);
+              const curP = rec.splitChunks?.pBytes || new Uint8Array(0);
+              const curN = rec.splitChunks?.nBytes || new Uint8Array(0);
+              const curC1Len = pPrefix.byteLength + curP.byteLength + pSuffix.byteLength;
+              const curTotalLen = curC1Len + nPrefix.byteLength + curN.byteLength + nSuffix.byteLength;
+              const bytes = concatUint8Chunks([pPrefix, curP, pSuffix, nPrefix, curN, nSuffix], curTotalLen);
               materialized = {
                 bytes,
-                chunk1Bytes: bytes.subarray(0, c1Len),
-                chunk2Bytes: bytes.subarray(c1Len),
+                chunk1Bytes: bytes.subarray(0, curC1Len),
+                chunk2Bytes: bytes.subarray(curC1Len),
               };
             }
             return materialized;
@@ -627,17 +631,22 @@ export function claimSplitWatchPlayer(
       : null;
   if (hitKey) {
     const rec = rt.gwC.get(hitKey);
+    const { pBytes, pParsedObj = null } = rec.splitChunks;
     rec.claimedPlayer = true;
     if (rec.claimedNext) rt.gwC.delete(hitKey);
+    else {
+      rec.splitChunks.pBytes = null;
+      rec.splitChunks.pParsedObj = null;
+    }
     stats.getWatchCacheHits = (stats.getWatchCacheHits || 0) + 1;
     return Promise.resolve(
       servePayload(
-        rec.splitChunks.pBytes,
+        pBytes,
         rec.googlevideoOrigins,
         rec.shieldPatched,
         rec.statusText || 'OK',
         rec.contentType || 'application/json; charset=UTF-8',
-        rec.splitChunks.pParsedObj || null
+        pParsedObj
       )
     );
   }
@@ -668,17 +677,22 @@ export function claimSplitWatchPlayer(
       rt.gwF.delete(inFlightKey);
     }
     if (st.done && st.rec?.splitChunks?.pBytes) {
+      const { pBytes, pParsedObj = null } = st.rec.splitChunks;
       st.rec.claimedPlayer = true;
       if (st.rec.claimedNext) rt.gwC.delete(inFlightKey);
+      else {
+        st.rec.splitChunks.pBytes = null;
+        st.rec.splitChunks.pParsedObj = null;
+      }
       stats.getWatchCacheHits = (stats.getWatchCacheHits || 0) + 1;
       return Promise.resolve(
         servePayload(
-          st.rec.splitChunks.pBytes,
+          pBytes,
           st.rec.googlevideoOrigins,
           st.rec.shieldPatched,
           st.rec.statusText || 'OK',
           st.rec.contentType || 'application/json; charset=UTF-8',
-          st.rec.splitChunks.pParsedObj || null
+          pParsedObj
         )
       );
     }

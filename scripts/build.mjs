@@ -79,6 +79,7 @@ export const CORE_DEFERRED_FILES = [
   'src/core/watch-turbo/interactions.js',
   'src/core/watch-turbo.js',
   'src/core/media-optimizer.js',
+  'src/core/memory-reclaimer/dom-pruner.js',
   'src/core/memory-reclaimer.js',
   'src/core/sponsorblock.js',
   'src/core/flashbang-defender.js',

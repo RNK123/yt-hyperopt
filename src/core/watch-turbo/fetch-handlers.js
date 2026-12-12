@@ -389,16 +389,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         : null;
     if (gwHitKey) {
       const rec = rt.gwC.get(gwHitKey);
+      const { nBytes, nParsedObj = null } = rec.splitChunks;
       rec.claimedNext = true;
       if (rec.claimedPlayer) rt.gwC.delete(gwHitKey);
-      return Promise.resolve(
-        serveSplitNextPayload(
-          rec.splitChunks.nBytes,
-          rec.statusText || 'OK',
-          rec.contentType || 'application/json; charset=UTF-8',
-          rec.splitChunks.nParsedObj || null
-        )
-      );
+      else { rec.splitChunks.nBytes = null; rec.splitChunks.nParsedObj = null; }
+      return Promise.resolve(serveSplitNextPayload(nBytes, rec.statusText || 'OK', rec.contentType || 'application/json; charset=UTF-8', nParsedObj));
     }
 
     const gwFlightKey =
@@ -426,16 +421,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         rt.gwF.delete(gwFlightKey);
       }
       if (st.done && st.rec?.splitChunks?.nBytes) {
+        const { nBytes, nParsedObj = null } = st.rec.splitChunks;
         st.rec.claimedNext = true;
         if (st.rec.claimedPlayer) rt.gwC.delete(gwFlightKey);
-        return Promise.resolve(
-          serveSplitNextPayload(
-            st.rec.splitChunks.nBytes,
-            st.rec.statusText || 'OK',
-            st.rec.contentType || 'application/json; charset=UTF-8',
-            st.rec.splitChunks.nParsedObj || null
-          )
-        );
+        else { st.rec.splitChunks.nBytes = null; st.rec.splitChunks.nParsedObj = null; }
+        return Promise.resolve(serveSplitNextPayload(nBytes, st.rec.statusText || 'OK', st.rec.contentType || 'application/json; charset=UTF-8', nParsedObj));
       }
       return Promise.resolve(st.nextPromise).then((nextRes) => {
         if (reqSignal?.aborted || !nextRes || (!nextRes.bodyBytes && !nextRes.bodyText)) {

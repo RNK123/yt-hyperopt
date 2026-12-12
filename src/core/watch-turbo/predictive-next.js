@@ -5,6 +5,7 @@ import {
   WT_VIDEO_CARD_SELECTOR,
   WT_VIDEO_PREVIEW_SELECTOR,
   wt2FastPlainWatchTarget,
+  wtCancelRecordPreparse,
   wtScheduleIdlePreparse,
 } from './constants.js';
 import {
@@ -26,10 +27,10 @@ import {
 import { extractWatchTargetFromAnchor } from './extractors.js';
 import { canUseSplitWatch } from './split-watch.js';
 
-const SPEC_NEXT_MAX_ENTRIES = 5;
-const SPEC_NEXT_MAX_TOTAL_BYTES = 3 * 1024 * 1024;
-const SPEC_NEXT_MAX_ENTRY_BYTES = 1.5 * 1024 * 1024;
-const SPEC_NEXT_TTL_MS = 90_000;
+const SPEC_NEXT_MAX_ENTRIES = 3;
+const SPEC_NEXT_MAX_TOTAL_BYTES = 1.75 * 1024 * 1024;
+const SPEC_NEXT_MAX_ENTRY_BYTES = 1.25 * 1024 * 1024;
+const SPEC_NEXT_TTL_MS = 60_000;
 const SPEC_NEXT_HOVER_DWELL_MS = 20;
 const SPEC_NEXT_SCROLL_COOLDOWN_MS = 250;
 const SPEC_NEXT_SIDEBAR_SETTLE_MS = 110;
@@ -121,11 +122,12 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
   const schedTimeout = natives?.setTimeout || setTimeout;
   const clearSchedTimeout = natives?.clearTimeout || clearTimeout;
 
-  function deleteCacheKey(key) {
+  function deleteCacheKey(key, release = true) {
     const rec = specNextC.get(key);
     if (!rec) return;
     totalCachedBytes = Math.max(0, totalCachedBytes - (rec.byteLength || 0));
     specNextC.delete(key);
+    if (release) wtCancelRecordPreparse(rec);
   }
 
   function pruneExpired() {
@@ -197,6 +199,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     sidebarTimer = clearTimer(natives, sidebarTimer);
     sidebarSeqGen += 1;
     abortUnclaimedInFlight(null);
+    for (const rec of specNextC.values()) wtCancelRecordPreparse(rec);
     specNextC.clear();
     totalCachedBytes = 0;
   }
@@ -363,7 +366,7 @@ export function createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf = null) {
     const hitKey = findFreshCacheKey(target);
     if (hitKey) {
       const rec = specNextC.get(hitKey);
-      deleteCacheKey(hitKey);
+      deleteCacheKey(hitKey, false);
       if (countHit) stats.watchNextHits += 1;
       return Promise.resolve(rec);
     }

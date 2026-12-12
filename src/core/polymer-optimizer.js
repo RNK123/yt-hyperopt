@@ -254,7 +254,8 @@ export function installPolymerOptimizer(ctx) {
     if (effectiveAvatar) {
       if (ctxKind === 1) {
         const idx = secondaryAvatarCount++;
-        if (idx >= 4 && (!img.loading || img.loading === 'auto')) {
+        const lazyThreshold = cachedIsMediaRoute ? 2 : 4;
+        if (idx >= lazyThreshold && (!img.loading || img.loading === 'auto')) {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
         }
         if (!img.complete) {
@@ -262,7 +263,11 @@ export function installPolymerOptimizer(ctx) {
         }
       } else {
         const idx = feedAvatarCount++;
-        if (idx >= 6) {
+        if (cachedIsMediaRoute && idx < 2) {
+          if (!img.loading || img.loading === 'auto' || img.loading === 'lazy') {
+            dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
+          }
+        } else if (idx >= (cachedIsMediaRoute ? 2 : 6)) {
           if (!img.loading || img.loading === 'auto') {
             dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
           }
@@ -273,7 +278,11 @@ export function installPolymerOptimizer(ctx) {
       }
     } else if (ctxKind === 1) {
       const idx = secondaryThumbCount++;
-      if (idx >= 6) {
+      if (cachedIsMediaRoute && idx < 4) {
+        if (!img.loading || img.loading === 'auto' || img.loading === 'lazy') {
+          dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
+        }
+      } else if (idx >= 6) {
         if (!img.loading || img.loading === 'auto') {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
         }
@@ -288,6 +297,10 @@ export function installPolymerOptimizer(ctx) {
         dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'high');
         hostEl.__ythoHeroFeedThumb = true;
         img.__ythoHeroFeedThumb = true;
+      } else if (cachedIsMediaRoute && idx < 2) {
+        if (!img.loading || img.loading === 'auto') {
+          dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
+        }
       } else if (idx >= 6) {
         if (!img.loading || img.loading === 'auto') {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');

@@ -216,7 +216,7 @@ export function createIdleSchedulerBoost(ctx) {
         const delayEligible =
           delayMs === undefined ||
           delayMs === 0 ||
-          (coldFeedActive && typeof delayMs === 'number' && delayMs > 0 && delayMs <= 16);
+          (promoteMicro && typeof delayMs === 'number' && delayMs > 0 && delayMs <= 16);
         if (
           promoteMicro &&
           (priority === 1 || priority === 2 || priority === 3) &&

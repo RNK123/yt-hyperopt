@@ -141,13 +141,16 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   const { win, doc, config } = ctx || {};
   const initPath = win?.location?.pathname || '';
   const isColdFeedRouteAtBoot = COLD_FEED_PATHS.has(initPath);
+  const isColdWatchRouteAtBoot = initPath === '/watch' || initPath.startsWith('/live/');
+  const isColdChromeRouteAtBoot = isColdFeedRouteAtBoot || isColdWatchRouteAtBoot;
+  const isColdChromePath = (p) => COLD_FEED_PATHS.has(p) || p === '/watch' || p.startsWith('/live/');
   let coldFeedSliceGen = 0;
   let coldFeedSliceRaf = null;
   let coldFeedSliceTimer = null;
   let coldFeedScrollActiveUntil = 0;
   let coldFeedNavigated = false;
   let coldHeroBoostActive = isColdFeedRouteAtBoot && doc?.readyState === 'loading';
-  let coldChromeDeferActive = isColdFeedRouteAtBoot && doc?.readyState === 'loading';
+  let coldChromeDeferActive = isColdChromeRouteAtBoot && doc?.readyState === 'loading';
   let coldChromeSafetyTimer = null;
   let coldChromeRestoreRaf = null;
   let heroImgCleanup = null;
@@ -175,7 +178,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       !coldFeedNavigated &&
       config.enabled &&
       config.instantWatchPaint &&
-      COLD_FEED_PATHS.has(win?.location?.pathname || '')
+      isColdChromePath(win?.location?.pathname || '')
     );
 
   const runWithColdHeroBoost = (fn) => {
@@ -269,6 +272,13 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       flushDeferredChrome(true);
     }
   };
+
+  if (isObj(ctx)) {
+    const prevOnWatchHero = ctx.onWatchHeroUiPainted;
+    ctx.onWatchHeroUiPainted = isFn(prevOnWatchHero)
+      ? () => { prevOnWatchHero(); scheduleDeferredChromeRestore(); }
+      : scheduleDeferredChromeRestore;
+  }
 
   if (coldChromeDeferActive) {
     bindChromeWakeListeners();
@@ -773,7 +783,8 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   }
 
   const deferFeedTags = !isColdFeedRouteAtBoot;
-  patchWatchComponent('ytd-app', applyColdAppProto, primeColdAppInstance, deferFeedTags);
+  const deferAppTag = !isColdChromeRouteAtBoot;
+  patchWatchComponent('ytd-app', applyColdAppProto, primeColdAppInstance, deferAppTag);
   patchWatchComponent('ytd-browse', applyBrowseProto, primeBrowseInstance, deferFeedTags);
   patchWatchComponent('ytd-two-column-browse-results-renderer', applyTwoColBrowseProto, primeHeroContainerInstance, deferFeedTags);
   patchWatchComponent('ytd-rich-grid-renderer', applyRichGridProto, primeRichGridInstance, deferFeedTags);
