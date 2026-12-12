@@ -28,13 +28,16 @@ export function createIdleSchedulerBoost(ctx) {
   const microFns = [];
   let microFlushScheduled = false;
   let microFlushPromotedCount = 0;
-  const deferredUiIds = [];
-  const deferredUiFns = [];
-  let deferredUiTimer = null;
-  let deferredUiFlushScheduled = false;
+  const uiSliceIds = [];
+  const uiSliceFns = [];
+  let uiSliceHead = 0;
+  let uiSliceScheduled = false;
+  let uiSlicePort1 = null;
+  let uiSlicePort2 = null;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
   const COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH = 256;
-  const WATCH_UI_VIDEO_GUARD_MS = 450;
+  const MAX_UI_SLICE_JOBS = 128;
+  const UI_SLICE_BUDGET_MS = 4;
 
   const enqueueMicrotask =
     typeof win.queueMicrotask === 'function'
@@ -43,64 +46,83 @@ export function createIdleSchedulerBoost(ctx) {
         ? (fn) => globalThis.queueMicrotask(fn)
         : (fn) => Promise.resolve().then(fn);
 
-  function clearDeferredUiTimer() {
-    if (deferredUiTimer !== null) {
+  const nowMs = () => (isFn(win?.performance?.now) ? win.performance.now() : Date.now());
+
+  function clearUiSliceJobs() {
+    uiSliceIds.length = 0;
+    uiSliceFns.length = 0;
+    uiSliceHead = 0;
+    uiSliceScheduled = false;
+  }
+
+  function scheduleUiSliceFlush() {
+    if (uiSliceScheduled || uiSliceHead >= uiSliceFns.length) return;
+    uiSliceScheduled = true;
+    if (!uiSlicePort2 && isFn(win?.MessageChannel)) {
       try {
-        (ctx.natives?.clearTimeout || win.clearTimeout || clearTimeout)(deferredUiTimer);
+        const mc = new win.MessageChannel();
+        uiSlicePort1 = mc.port1;
+        uiSlicePort2 = mc.port2;
+        uiSlicePort1.onmessage = flushUiSliceJobs;
+        uiSlicePort1.unref?.();
+        uiSlicePort2.unref?.();
+      } catch {
+        uiSlicePort1 = null;
+        uiSlicePort2 = null;
+      }
+    }
+    if (uiSlicePort2) {
+      try {
+        uiSlicePort2.postMessage(0);
+        return;
       } catch {}
-      deferredUiTimer = null;
+    }
+    const st = ctx.natives?.setTimeout || win?.setTimeout;
+    if (isFn(st)) {
+      st(flushUiSliceJobs, 0);
+    } else {
+      enqueueMicrotask(flushUiSliceJobs);
     }
   }
 
-  function clearDeferredUiJobs() {
-    clearDeferredUiTimer();
-    deferredUiIds.length = 0;
-    deferredUiFns.length = 0;
-    deferredUiFlushScheduled = false;
-  }
-
-  function flushDeferredUiJobs() {
-    deferredUiFlushScheduled = false;
-    clearDeferredUiTimer();
-    if (deferredUiFns.length === 0) return;
-    const fns = deferredUiFns.splice(0, deferredUiFns.length);
-    deferredUiIds.length = 0;
+  function flushUiSliceJobs() {
+    uiSliceScheduled = false;
+    if (uiSliceHead >= uiSliceFns.length) {
+      uiSliceIds.length = 0;
+      uiSliceFns.length = 0;
+      uiSliceHead = 0;
+      return;
+    }
+    const startMs = nowMs();
+    let ran = 0;
     watchUiUpdateDepth += 1;
     try {
-      for (let i = 0; i < fns.length; i++) {
-        const cb = fns[i];
+      while (uiSliceHead < uiSliceFns.length) {
+        const idx = uiSliceHead++;
+        const cb = uiSliceFns[idx];
+        uiSliceFns[idx] = null;
+        uiSliceIds[idx] = 0;
         if (!cb) continue;
         try {
           cb();
         } catch (err) {
           win.yt?.logging?.errors?.log?.(err);
         }
+        ran += 1;
+        if (uiSliceHead < uiSliceFns.length && ran >= 1 && nowMs() - startMs >= UI_SLICE_BUDGET_MS) {
+          break;
+        }
       }
     } finally {
       watchUiUpdateDepth -= 1;
+      if (uiSliceHead >= uiSliceFns.length) {
+        uiSliceIds.length = 0;
+        uiSliceFns.length = 0;
+        uiSliceHead = 0;
+      } else {
+        scheduleUiSliceFlush();
+      }
     }
-  }
-
-  function scheduleDeferredUiFlush(preferRaf = true) {
-    if (deferredUiFlushScheduled || deferredUiFns.length === 0) return;
-    deferredUiFlushScheduled = true;
-    clearDeferredUiTimer();
-    const raf = preferRaf ? (ctx.natives?.requestAnimationFrame || win.requestAnimationFrame) : null;
-    if (isFn(raf)) {
-      raf(flushDeferredUiJobs);
-    } else {
-      enqueueMicrotask(flushDeferredUiJobs);
-    }
-  }
-
-  function armDeferredUiSafetyTimer() {
-    if (deferredUiTimer !== null || deferredUiFlushScheduled) return;
-    const st = ctx.natives?.setTimeout || win.setTimeout || setTimeout;
-    if (!isFn(st)) return;
-    deferredUiTimer = st(() => {
-      deferredUiTimer = null;
-      flushDeferredUiJobs();
-    }, WATCH_UI_VIDEO_GUARD_MS);
   }
 
   function flushMicroJobs() {
@@ -172,7 +194,7 @@ export function createIdleSchedulerBoost(ctx) {
 
   function markNavStart() {
     disarmColdFeedBoost();
-    clearDeferredUiJobs();
+    clearUiSliceJobs();
     navVideoReady = false;
     navStartedAt = Date.now();
     cachedActiveVideo = null;
@@ -193,9 +215,6 @@ export function createIdleSchedulerBoost(ctx) {
           // Ignore scheduler clear errors
         }
       }
-    }
-    if (deferredUiFns.length > 0) {
-      scheduleDeferredUiFlush(Boolean(fromVideoPlaying));
     }
     if (fromVideoPlaying) {
       try {
@@ -303,9 +322,10 @@ export function createIdleSchedulerBoost(ctx) {
           return origAddJob.call(this, fn, nextPrio, 0);
         }
         // Promote priority-1/2/3 jobs:
-        // - Critical routing (ytd-page-manager) & cold Home hero stamp immediately via microtask.
-        // - Surrounding watch UI (watch-flexy/metadata/secondary) yields while video is loading,
-        //   parking in deferredUiFns so video startup never starves, then flushes on first video frame (<=450ms cap).
+        // - Critical routing (ytd-page-manager) & cold Home hero stamp via microtask.
+        // - Surrounding watch UI (watch-flexy/watch-grid/metadata/secondary) executes immediately
+        //   in cooperative 4ms MessageChannel time-slices (0ms start delay, <=4ms max task slice)
+        //   so watch UI renders at full speed while media/MSE callbacks interleave seamlessly.
         const coldFeedActive = isColdFeedBoostActive();
         const immediatePromote = watchPageDataUpdateDepth > 0 || coldFeedActive;
         const watchUiPromote = !immediatePromote && watchUiUpdateDepth > 0;
@@ -323,13 +343,14 @@ export function createIdleSchedulerBoost(ctx) {
           (config.instantWatchPaint || config.warpHydrationBoost) &&
           isFn(fn)
         ) {
-          if (watchUiPromote && isVideoLoading()) {
-            if (deferredUiFns.length < MAX_PROMOTED_MICRO_JOBS_PER_FLUSH) {
+          if (watchUiPromote) {
+            const pendingUiCount = uiSliceFns.length - uiSliceHead;
+            if (pendingUiCount < MAX_UI_SLICE_JOBS) {
               const jobId = --syntheticJobSeq;
-              deferredUiIds.push(jobId);
-              deferredUiFns.push(fn);
+              uiSliceIds.push(jobId);
+              uiSliceFns.push(fn);
               stats.schedulerJobsPromoted += 1;
-              armDeferredUiSafetyTimer();
+              scheduleUiSliceFlush();
               return jobId;
             }
             return arguments.length <= 3
@@ -405,11 +426,11 @@ export function createIdleSchedulerBoost(ctx) {
               return;
             }
           }
-          if (deferredUiIds.length > 0) {
-            const dIdx = deferredUiIds.indexOf(jobId);
+          if (uiSliceHead < uiSliceIds.length) {
+            const dIdx = uiSliceIds.indexOf(jobId, uiSliceHead);
             if (dIdx !== -1) {
-              deferredUiIds[dIdx] = 0;
-              deferredUiFns[dIdx] = null;
+              uiSliceIds[dIdx] = 0;
+              uiSliceFns[dIdx] = null;
               return;
             }
           }
@@ -424,7 +445,7 @@ export function createIdleSchedulerBoost(ctx) {
         microIds.length = 0;
         microFns.length = 0;
         microFlushPromotedCount = 0;
-        clearDeferredUiJobs();
+        clearUiSliceJobs();
         return origCancelAll.apply(this, arguments);
       };
     }

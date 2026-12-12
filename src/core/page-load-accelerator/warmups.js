@@ -50,7 +50,7 @@ export function createPageLoadWarmups(
     if (isStr(cssUrl) && cssUrl) discoveredCssUrl = cssUrl;
     if (!validJs && !validCss || !canPreloadStatic()) return;
     if (isMediaPath(win.location?.pathname || '')) {
-      if (validJs) injectStaticPreload('script', validJs, true);
+      if (validJs) injectStaticPreload('script', validJs, false);
       if (validCss) injectStaticPreload('style', validCss, true);
     }
   }

@@ -3,9 +3,23 @@ import { isObj, isStr } from '../dom-helpers.js';
 export const ptMkSet = (s) => new Set(s.split(' '));
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
-const PROMOTED_ITEM_KEYS = ['adSlotRenderer', 'promotedSparklesWebRenderer', 'compactPromotedVideoRenderer', 'compactPromotedItemRenderer'];
-const COMMERCIAL_SHELF_KEYS = ['merchandiseShelfRenderer', 'ticketShelfRenderer', 'brandVideoShelfRenderer', 'mealbarPromoRenderer'];
-export const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise/i;
+const PROMOTED_ITEM_KEYS = [
+  'adSlotRenderer',
+  'promotedSparklesWebRenderer',
+  'compactPromotedVideoRenderer',
+  'compactPromotedItemRenderer',
+  'inFeedAdLayoutRenderer',
+  'statementBannerRenderer',
+  'merchandiseShelfRenderer',
+  'ticketShelfRenderer',
+  'brandVideoShelfRenderer',
+  'feedNudgeRenderer',
+  'inlineSurveyRenderer',
+  'actionCompanionAdRenderer',
+  'imageCompanionAdRenderer',
+];
+const COMMERCIAL_SHELF_KEYS = ['merchandiseShelfRenderer', 'ticketShelfRenderer', 'brandVideoShelfRenderer', 'mealbarPromoRenderer', 'inlineSurveyRenderer', 'feedNudgeRenderer'];
+export const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise|promoted-sparkles|offers-panel/i;
 
 export const FEED_AD_KEY_SET = ptMkSet(
   'adSlotRenderer promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer'
@@ -326,7 +340,93 @@ export function extractDeferredHomeRichGridItems(data, initialKeep = 8) {
   return { richGrid, contents, deferred };
 }
 
-function trimListInPlace(arr, budget, thumbLists, maxThumbs) {
+function stripWatchSidebarCardBloat(item, stripMovingThumbs) {
+  if (!stripMovingThumbs || !isObj(item)) return 0;
+  let removed = 0;
+  const cvr = item.compactVideoRenderer;
+  if (isObj(cvr) && cvr.richThumbnail !== undefined) {
+    delete cvr.richThumbnail;
+    removed += 1;
+  }
+  const lvm = item.lockupViewModel;
+  const imgModel = lvm?.contentImage?.thumbnailViewModel;
+  if (isObj(imgModel) && imgModel.hoverOverlay !== undefined) {
+    delete imgModel.hoverOverlay;
+    removed += 1;
+  }
+  return removed;
+}
+
+function stripWatchButtonBloat(btnObj, stripLottie) {
+  if (!isObj(btnObj)) return 0;
+  let removed = 0;
+  if (btnObj.hint !== undefined) {
+    delete btnObj.hint;
+    removed += 1;
+  }
+  if (btnObj.hintRenderer !== undefined) {
+    delete btnObj.hintRenderer;
+    removed += 1;
+  }
+  if (stripLottie) {
+    if (btnObj.lottieAnimationData !== undefined) { delete btnObj.lottieAnimationData; removed += 1; }
+    if (btnObj.likeAnimationData !== undefined) { delete btnObj.likeAnimationData; removed += 1; }
+    if (btnObj.animationData !== undefined) { delete btnObj.animationData; removed += 1; }
+  }
+  return removed;
+}
+
+function stripWatchPrimaryBloat(item, config) {
+  if (!isObj(item)) return 0;
+  const stripLottie = config?.disableLottieAnimations !== false;
+  let removed = 0;
+  const pir = item.videoPrimaryInfoRenderer;
+  if (isObj(pir)) {
+    const tlb = pir.videoActions?.menuRenderer?.topLevelButtons;
+    if (Array.isArray(tlb)) {
+      for (let i = 0; i < tlb.length; i++) {
+        const b = tlb[i];
+        if (!isObj(b)) continue;
+        removed += stripWatchButtonBloat(b, stripLottie);
+        const seg = b.segmentedLikeDislikeButtonViewModel;
+        if (isObj(seg)) {
+          removed += stripWatchButtonBloat(seg, stripLottie);
+          const lb = seg.likeButtonViewModel?.likeButtonViewModel;
+          const db = seg.dislikeButtonViewModel?.dislikeButtonViewModel;
+          const pair = [lb, db];
+          for (let j = 0; j < pair.length; j++) {
+            const sub = pair[j];
+            if (!isObj(sub)) continue;
+            removed += stripWatchButtonBloat(sub, stripLottie);
+            const tb = sub.toggleButtonViewModel?.toggleButtonViewModel;
+            if (isObj(tb)) {
+              removed += stripWatchButtonBloat(tb, stripLottie);
+              const defBm = tb.defaultButtonViewModel?.buttonViewModel;
+              if (isObj(defBm)) removed += stripWatchButtonBloat(defBm, stripLottie);
+              const togBm = tb.toggledButtonViewModel?.buttonViewModel;
+              if (isObj(togBm)) removed += stripWatchButtonBloat(togBm, stripLottie);
+            }
+          }
+        }
+        if (isObj(b.buttonViewModel)) removed += stripWatchButtonBloat(b.buttonViewModel, stripLottie);
+        if (isObj(b.buttonRenderer)) removed += stripWatchButtonBloat(b.buttonRenderer, stripLottie);
+        if (isObj(b.toggleButtonRenderer)) removed += stripWatchButtonBloat(b.toggleButtonRenderer, stripLottie);
+      }
+    }
+  }
+  const sir = item.videoSecondaryInfoRenderer;
+  if (isObj(sir)) {
+    const subBtn = sir.subscribeButton;
+    if (isObj(subBtn)) {
+      removed += stripWatchButtonBloat(subBtn, stripLottie);
+      if (isObj(subBtn.subscribeButtonRenderer)) removed += stripWatchButtonBloat(subBtn.subscribeButtonRenderer, stripLottie);
+      if (isObj(subBtn.buttonRenderer)) removed += stripWatchButtonBloat(subBtn.buttonRenderer, stripLottie);
+    }
+  }
+  return removed;
+}
+
+function trimListInPlace(arr, budget, thumbLists, maxThumbs, stripMovingThumbs = false) {
   let w = 0;
   let continuations = null;
   let keptCount = 0;
@@ -346,6 +446,7 @@ function trimListInPlace(arr, budget, thumbLists, maxThumbs) {
       continue;
     }
     keptCount += 1;
+    dropped += stripWatchSidebarCardBloat(item, stripMovingThumbs);
     if (thumbLists && thumbLists.length < maxThumbs) {
       const list = ptExtractThumbListFromItem(item);
       if (list) thumbLists.push(list);
@@ -355,7 +456,7 @@ function trimListInPlace(arr, budget, thumbLists, maxThumbs) {
   }
 
   if (!continuations && w === len) {
-    return { dropped: 0, used: keptCount };
+    return { dropped, used: keptCount };
   }
   if (continuations) {
     for (let i = 0; i < continuations.length; i++) {
@@ -402,10 +503,17 @@ export function extractCommentsTokenFromWatchNext(data) {
 
 export function trimWatchNextObject(data, config, options = null) {
   let uiTrimmed = stripTopLevelAds(data) + stripCinematicEffects(data, config);
+  if (Array.isArray(data.onResponseReceivedActions)) {
+    uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedActions);
+  }
+  if (Array.isArray(data.onResponseReceivedEndpoints)) {
+    uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedEndpoints);
+  }
   let avatarList = null;
   let commentsToken = null;
   const thumbLists = [];
   const maxThumbs = 4;
+  const stripMovingThumbs = (config?.maxInlinePreviewPlayers ?? 0) === 0;
 
   const wnContainer = getWatchNextContainer(data);
   const primaryResults = wnContainer?.results?.results;
@@ -416,6 +524,7 @@ export function trimWatchNextObject(data, config, options = null) {
     for (let i = 0; i < pLen; i++) {
       const item = pArr[i];
       if (!hasAnyProp(item, COMMERCIAL_SHELF_KEYS)) {
+        uiTrimmed += stripWatchPrimaryBloat(item, config);
         if (!avatarList) {
           const thumbs = item?.videoSecondaryInfoRenderer?.owner?.videoOwnerRenderer?.thumbnail?.thumbnails;
           if (Array.isArray(thumbs) && thumbs.length > 0) avatarList = thumbs;
@@ -466,19 +575,22 @@ export function trimWatchNextObject(data, config, options = null) {
           continue;
         }
         if (Array.isArray(item.itemSectionRenderer?.contents)) {
-          const res = trimListInPlace(item.itemSectionRenderer.contents, remainingBudget, thumbLists, maxThumbs);
+          const res = trimListInPlace(item.itemSectionRenderer.contents, remainingBudget, thumbLists, maxThumbs, stripMovingThumbs);
           if (res.dropped > 0) uiTrimmed += res.dropped;
           remainingBudget = Math.max(0, remainingBudget - res.used);
-        } else if (thumbLists.length < maxThumbs) {
-          const list = ptExtractThumbListFromItem(item);
-          if (list) thumbLists.push(list);
+        } else {
+          uiTrimmed += stripWatchSidebarCardBloat(item, stripMovingThumbs);
+          if (thumbLists.length < maxThumbs) {
+            const list = ptExtractThumbListFromItem(item);
+            if (list) thumbLists.push(list);
+          }
         }
         if (rw !== i) results[rw] = item;
         rw += 1;
       }
       if (rw !== rLen) results.length = rw;
     } else {
-      const res = trimListInPlace(results, maxItems, thumbLists, maxThumbs);
+      const res = trimListInPlace(results, maxItems, thumbLists, maxThumbs, stripMovingThumbs);
       if (res.dropped > 0) uiTrimmed += res.dropped;
     }
   }

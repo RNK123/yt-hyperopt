@@ -21,11 +21,13 @@ export function createWatchCommentsHelpers(ctx, deps) {
     const nowFn = isFn(win?.performance?.now) ? () => win.performance.now() : Date.now;
     const startMs = nowFn();
     let processed = 0;
-    for (const [inst, origFn] of pendingExpanders) {
+    for (const [inst, calls] of pendingExpanders) {
       pendingExpanders.delete(inst);
       const host = inst?.hostElement || inst;
       if (host && host.isConnected === false) continue;
-      try { origFn.call(inst); } catch {}
+      for (const m in calls) {
+        try { calls[m].call(inst); } catch {}
+      }
       processed += 1;
       if (processed >= 2 || (processed >= 1 && nowFn() - startMs >= 1.5)) break;
     }
@@ -82,17 +84,70 @@ export function createWatchCommentsHelpers(ctx, deps) {
     } catch {}
   }
 
+  const WATCH_EXPANDER_METHODS = ['calculateCanCollapse', 'calculateIsExpandable_', 'updateTruncation_', 'computeShouldTruncate_'];
+  const WATCH_MENU_REFLOW_METHODS = ['onResize', 'recalculateFlexibleItems_', 'updateFlexibleItems_', 'updateTopLevelButtons_'];
+  const pendingMenuReflows = new Map();
+  let menuReflowRafScheduled = false;
+
+  function flushPendingMenuReflows() {
+    menuReflowRafScheduled = false;
+    if (pendingMenuReflows.size === 0) return;
+    const batch = Array.from(pendingMenuReflows.entries());
+    pendingMenuReflows.clear();
+    for (let i = 0; i < batch.length; i++) {
+      const [inst, calls] = batch[i];
+      const host = inst?.hostElement || inst;
+      if (host && host.isConnected === false) continue;
+      for (const m in calls) {
+        const entry = calls[m];
+        try { entry.orig.apply(inst, entry.args); } catch {}
+      }
+    }
+  }
+
   function applyExpanderProto(target) {
-    wrapMethod(target, 'calculateCanCollapse', (orig) => function hyperBatchCanCollapse() {
-      if (!config.enabled || (!config.instantWatchPaint && !config.disableHeavyTransitions)) return orig.apply(this, arguments);
-      const host = this?.hostElement || this;
-      if (host && host.isConnected === false) return undefined;
-      const raf = isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : null;
-      if (!raf) return orig.apply(this, arguments);
-      pendingExpanders.set(this, orig);
-      if (!expanderRafScheduled) { expanderRafScheduled = true; raf(flushPendingExpanders); }
-      return undefined;
-    });
+    for (let i = 0; i < WATCH_EXPANDER_METHODS.length; i++) {
+      const method = WATCH_EXPANDER_METHODS[i];
+      wrapMethod(target, method, (orig) => function hyperBatchCanCollapse() {
+        if (!config.enabled || (!config.instantWatchPaint && !config.disableHeavyTransitions)) return orig.apply(this, arguments);
+        const host = this?.hostElement || this;
+        if (host && host.isConnected === false) return undefined;
+        const raf = isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : null;
+        if (!raf) return orig.apply(this, arguments);
+        let calls = pendingExpanders.get(this);
+        if (!calls) {
+          calls = Object.create(null);
+          pendingExpanders.set(this, calls);
+        }
+        calls[method] = orig;
+        if (!expanderRafScheduled) { expanderRafScheduled = true; raf(flushPendingExpanders); }
+        return undefined;
+      });
+    }
+  }
+
+  function applyMenuLayoutCoalesceProto(target) {
+    for (let i = 0; i < WATCH_MENU_REFLOW_METHODS.length; i++) {
+      const method = WATCH_MENU_REFLOW_METHODS[i];
+      wrapMethod(target, method, (orig) => function hyperCoalesceMenuReflow() {
+        if (!config.enabled || !config.instantWatchPaint) return orig.apply(this, arguments);
+        const host = this?.hostElement || this;
+        if (host && host.isConnected === false) return undefined;
+        const raf = isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : null;
+        if (!raf) return orig.apply(this, arguments);
+        let calls = pendingMenuReflows.get(this);
+        if (!calls) {
+          calls = Object.create(null);
+          pendingMenuReflows.set(this, calls);
+        }
+        calls[method] = { orig, args: Array.from(arguments) };
+        if (!menuReflowRafScheduled) {
+          menuReflowRafScheduled = true;
+          raf(flushPendingMenuReflows);
+        }
+        return undefined;
+      });
+    }
   }
 
   function patchControllerProtoFromObj(obj) {
@@ -105,8 +160,9 @@ export function createWatchCommentsHelpers(ctx, deps) {
         if (isFn(p.numberOfGhostCommentsChanged) && !p.numberOfGhostCommentsChanged.__ytHyperOptWrapped) {
           applyGhostCommentsProto(p); hit = true;
         }
-        if (isFn(p.calculateCanCollapse) && !p.calculateCanCollapse.__ytHyperOptWrapped) {
-          applyExpanderProto(p); hit = true;
+        for (let i = 0; i < WATCH_EXPANDER_METHODS.length; i++) {
+          const m = WATCH_EXPANDER_METHODS[i];
+          if (isFn(p[m]) && !p[m].__ytHyperOptWrapped) { applyExpanderProto(p); hit = true; break; }
         }
         if (hit) { patchedCtrlProtos.add(p); patched = true; }
       }
@@ -125,7 +181,10 @@ export function createWatchCommentsHelpers(ctx, deps) {
     if (!isObj(obj) || depth > 2) return false;
     let patched = false;
     if (isFn(obj.numberOfGhostCommentsChanged) && !obj.numberOfGhostCommentsChanged.__ytHyperOptWrapped) { applyGhostCommentsProto(obj); patched = true; }
-    if (isFn(obj.calculateCanCollapse) && !obj.calculateCanCollapse.__ytHyperOptWrapped) { applyExpanderProto(obj); patched = true; }
+    for (let i = 0; i < WATCH_EXPANDER_METHODS.length; i++) {
+      const m = WATCH_EXPANDER_METHODS[i];
+      if (isFn(obj[m]) && !obj[m].__ytHyperOptWrapped) { applyExpanderProto(obj); patched = true; break; }
+    }
     if (isObj(obj.hostElement) && obj.hostElement !== obj && patchOwnWatchMethods(obj.hostElement, depth + 1)) patched = true;
     if (isObj(obj.continuationItemRenderer) && obj.continuationItemRenderer !== obj && patchOwnWatchMethods(obj.continuationItemRenderer, depth + 1)) patched = true;
     return patched;
@@ -150,7 +209,11 @@ export function createWatchCommentsHelpers(ctx, deps) {
     commentsScrollActiveUntil = Date.now() + 140;
   };
   if (isFn(win?.addEventListener)) {
-    onSharedEvent(win, 'yt-navigate-start', cancelCommentsSlice, { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', () => {
+      cancelCommentsSlice();
+      pendingExpanders.clear();
+      pendingMenuReflows.clear();
+    }, { passive: true });
     onSharedEvent(win, 'scroll', onCommentsScrollBurst, { passive: true });
     onSharedEvent(win, 'wheel', onCommentsScrollBurst, { passive: true });
   }
@@ -296,6 +359,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
     unwrapAndPatchCtrl,
     patchOwnWatchMethods,
     applyExpanderProto,
+    applyMenuLayoutCoalesceProto,
     applyItemSectionProto,
   };
 }

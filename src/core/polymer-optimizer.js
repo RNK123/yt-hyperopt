@@ -71,7 +71,7 @@ function poIsThumbShadowHost(hostEl) {
   return Boolean(isFn(hostEl.closest) && hostEl.closest('ytd-thumbnail, a#thumbnail'));
 }
 
-const RIPPLE_METHODS = ['uiDownAction', 'downAction', 'simulateRipple', 'animate', 'addRipple'];
+const RIPPLE_METHODS = ['uiDownAction', 'downAction', 'simulateRipple', 'animate', 'addRipple', 'onDown_', 'onUp_', 'startAnimation', 'playAnimation'];
 const THUMB_IMAGE_METHODS = ['render', 'connectedCallback', 'attached', 'onDataChanged', 'updateImage_', 'loadImage', 'onComponentDataChanged'];
 const THUMB_SECONDARY_SELECTOR = '#secondary, ytd-watch-next-secondary-results-renderer, ytd-comments, #comments';
 
@@ -267,9 +267,6 @@ export function installPolymerOptimizer(ctx) {
           if (!img.loading || img.loading === 'auto' || img.loading === 'lazy') {
             dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
           }
-          if (!img.complete) {
-            dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
-          }
         } else if (idx >= (cachedIsMediaRoute ? 2 : 6)) {
           if (!img.loading || img.loading === 'auto') {
             dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
@@ -285,9 +282,6 @@ export function installPolymerOptimizer(ctx) {
         if (!img.loading || img.loading === 'auto' || img.loading === 'lazy') {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
         }
-        if (!img.complete) {
-          dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
-        }
       } else if (idx >= 6) {
         if (!img.loading || img.loading === 'auto') {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'lazy');
@@ -295,8 +289,6 @@ export function installPolymerOptimizer(ctx) {
         if (!img.complete) {
           dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
         }
-      } else if (cachedIsMediaRoute && !img.complete) {
-        dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
       }
     } else {
       const idx = feedThumbCount++;
@@ -308,9 +300,6 @@ export function installPolymerOptimizer(ctx) {
       } else if (cachedIsMediaRoute && idx < 2) {
         if (!img.loading || img.loading === 'auto') {
           dom2PoSetImgAttr(img, 'loading', 'loading', 'eager');
-        }
-        if (!img.complete) {
-          dom2PoSetImgAttr(img, 'fetchPriority', 'fetchpriority', 'low');
         }
       } else if (idx >= 6) {
         if (!img.loading || img.loading === 'auto') {
@@ -371,7 +360,10 @@ export function installPolymerOptimizer(ctx) {
   if (hasWhenDefined) {
     // Patch via ce.get / ce.whenDefined directly — never wrap ce.define when whenDefined exists.
     const patchThumbCtor = (ctor) => poPatchPolymerTarget(ctor, applyImageMethods);
-    extraTagPatches.set('tp-yt-paper-ripple', (ctor) => poPatchPolymerTarget(ctor, applyRippleMethods));
+    const patchRippleCtor = (ctor) => poPatchPolymerTarget(ctor, applyRippleMethods);
+    extraTagPatches.set('tp-yt-paper-ripple', patchRippleCtor);
+    extraTagPatches.set('yt-touch-feedback-shape', patchRippleCtor);
+    extraTagPatches.set('yt-interaction', patchRippleCtor);
     extraTagPatches.set('yt-image', patchThumbCtor);
     extraTagPatches.set('yt-thumbnail-view-model', patchThumbCtor);
     if (!cachedIsMediaRoute && doc?.readyState === 'loading') {
@@ -380,7 +372,10 @@ export function installPolymerOptimizer(ctx) {
       syncMap.set('yt-thumbnail-view-model', patchThumbCtor);
     }
   } else {
-    pendingTags.set('tp-yt-paper-ripple', (ctor) => poPatchPolymerTarget(ctor, applyRippleMethods));
+    const patchRippleCtor = (ctor) => poPatchPolymerTarget(ctor, applyRippleMethods);
+    pendingTags.set('tp-yt-paper-ripple', patchRippleCtor);
+    extraTagPatches.set('yt-touch-feedback-shape', patchRippleCtor);
+    extraTagPatches.set('yt-interaction', patchRippleCtor);
     pendingTags.set('yt-image', (ctor) => poPatchPolymerTarget(ctor, applyImageMethods));
     pendingTags.set('yt-thumbnail-view-model', (ctor) => poPatchPolymerTarget(ctor, applyImageMethods));
   }

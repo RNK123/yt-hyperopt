@@ -7,8 +7,8 @@ const WATCH_UI_FS_POLISH_WINDOW_MS = 32;
 const WATCH_UI_PANEL_SLOTS = new Set(['engagementPanels', 'inlineEngagementPanels']);
 const WATCH_UI_HIDDEN_FLEXY_SLOTS = new Set(['info', 'meta', 'fixedSideMenu']);
 const WATCH_UI_DEFERRED_AD_SLOTS = new Set(['playerAds', 'data.survey', 'merchandise', 'ticketShelf', 'clarifyBox']);
-const WATCH_FLEXY_CRITICAL_SLOTS = new Set(['primary']);
-const WATCH_FLEXY_CRITICAL_CIDS = new Set(['primary', 'primary-inner']);
+const WATCH_CARD_DEAD_PREVIEW_SLOTS = new Set(['movingThumbnail', 'inlinePlayback', 'hoverOverlays']);
+const WATCH_CARD_DEAD_PREVIEW_CIDS = new Set(['mouseover-overlay', 'hover-overlays']);
 const WATCH_FLEXY_PROMOTE_SLOTS = new Set([
   'watchMetadata', 'primary', 'secondary', 'related', 'watchNextResults',
   'secondaryResults', 'videoPrimaryInfo', 'videoSecondaryInfo', 'commentsEntryPointTeaser',
@@ -158,33 +158,12 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   const pendingActivePanelItems = new Map();
   let activeFlexyCtrl = null, awaitingPanelsStamp = false, replayingActivePanelItem = false, replayScheduled = false;
-  let heroUiPaintedPendingVideo = false;
 
-  const isWatchVideoLoading = () => Boolean(isFn(ctx?.isVideoLoading) && ctx.isVideoLoading());
-  const getWatchUiPriority = (isCriticalPrimary = false) => (isCriticalPrimary || !isWatchVideoLoading() ? 4 : 3);
   const runWatchUiBoost = (fn) => {
     if (isFn(ctx?.runWithWatchUiUpdate)) return ctx.runWithWatchUiUpdate(fn);
-    if (!isWatchVideoLoading() && isFn(ctx?.runWithWatchPageDataUpdate)) return ctx.runWithWatchPageDataUpdate(fn);
+    if (isFn(ctx?.runWithWatchPageDataUpdate)) return ctx.runWithWatchPageDataUpdate(fn);
     return fn();
   };
-  const notifyWatchHeroUiPainted = () => {
-    if (isWatchVideoLoading()) {
-      heroUiPaintedPendingVideo = true;
-      return;
-    }
-    heroUiPaintedPendingVideo = false;
-    ctx?.onWatchHeroUiPainted?.();
-  };
-  if (isObj(ctx)) {
-    const prevOnVideoReady = ctx.onWatchVideoReady;
-    ctx.onWatchVideoReady = () => {
-      if (isFn(prevOnVideoReady)) prevOnVideoReady();
-      if (heroUiPaintedPendingVideo) {
-        heroUiPaintedPendingVideo = false;
-        ctx?.onWatchHeroUiPainted?.();
-      }
-    };
-  }
 
   const {
     pendingExpanders,
@@ -195,6 +174,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     unwrapAndPatchCtrl,
     patchOwnWatchMethods,
     applyExpanderProto,
+    applyMenuLayoutCoalesceProto,
     applyItemSectionProto,
   } = createWatchCommentsHelpers(ctx, {
     wrapMethod,
@@ -250,7 +230,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (awaitingPanelsStamp || hasPendingDeferredPanels() || !isPanelContentReady(panel)) pendingActivePanelItems.set(panelTargetId, { detail, target: ev.target || null });
       else pendingActivePanelItems.delete(panelTargetId);
     }, { capture: true, passive: true });
-    onSharedEvent(win, 'yt-navigate-start', () => { pendingActivePanelItems.clear(); pendingExpanders.clear(); awaitingPanelsStamp = true; heroUiPaintedPendingVideo = false; }, { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', () => { pendingActivePanelItems.clear(); pendingExpanders.clear(); awaitingPanelsStamp = true; }, { passive: true });
   }
   const getTargetSidebarInitialCount = () => Math.max(6, Math.min(Number(config.maxInitialSidebarItems) || 12, 8));
 
@@ -368,15 +348,11 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         return origApply.apply(this, arguments);
       }
       if (active && (WATCH_FLEXY_PROMOTE_SLOTS.has(prop) || WATCH_FLEXY_PROMOTE_CIDS.has(cid))) {
-        const isCriticalPrimary = WATCH_FLEXY_CRITICAL_SLOTS.has(prop) || WATCH_FLEXY_CRITICAL_CIDS.has(cid);
-        const targetPrio = getWatchUiPriority(isCriticalPrimary);
         const promSlot = watchUiEnsureWritableSlot(this, prop);
-        if (promSlot) { promSlot.initialRenderPriority = targetPrio; promSlot.renderPriority = targetPrio; }
-        const res = isCriticalPrimary && isFn(ctx?.runWithWatchPageDataUpdate)
-          ? ctx.runWithWatchPageDataUpdate(() => origApply.apply(this, arguments))
-          : runWatchUiBoost(() => origApply.apply(this, arguments));
+        if (promSlot) { promSlot.initialRenderPriority = 4; promSlot.renderPriority = 4; }
+        const res = runWatchUiBoost(() => origApply.apply(this, arguments));
         if (prop === 'watchMetadata' || prop === 'secondary' || cid === 'watch-metadata' || cid === 'secondary') {
-          notifyWatchHeroUiPainted();
+          ctx?.onWatchHeroUiPainted?.();
         }
         return res;
       }
@@ -474,9 +450,8 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     if (mf) watchUiDeferSlot(ctrl, WATCH_UI_MICROFORMAT_SLOT, mf.id || mf.container, prioMap);
     for (const prop of WATCH_FLEXY_PROMOTE_SLOTS) {
       if (isObj(sd[prop])) {
-        const targetPrio = getWatchUiPriority(WATCH_FLEXY_CRITICAL_SLOTS.has(prop));
         const promSlot = watchUiEnsureWritableSlot(ctrl, prop);
-        if (promSlot) { promSlot.initialRenderPriority = targetPrio; promSlot.renderPriority = targetPrio; }
+        if (promSlot) { promSlot.initialRenderPriority = 4; promSlot.renderPriority = 4; }
       }
     }
   }
@@ -544,6 +519,24 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   function applyAroundVideoFastProto(target) {
     wrapWithWatchDataBoost(target, ['dataChanged', 'pageDataChanged', 'rendererStamperApplyChangeRecord_']);
+  }
+
+  function applyCompactSidebarCardProto(target) {
+    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperCompactCardStamper(prop, cid) {
+      if (config.enabled && (config.maxInlinePreviewPlayers ?? 0) === 0 && (WATCH_CARD_DEAD_PREVIEW_SLOTS.has(prop) || WATCH_CARD_DEAD_PREVIEW_CIDS.has(cid))) {
+        const slot = watchUiEnsureWritableSlot(this, prop);
+        if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
+      }
+      return origApply.apply(this, arguments);
+    });
+  }
+
+  function primeCompactSidebarCardInstance(ctrl) {
+    if (!ctrl || !config.enabled || (config.maxInlinePreviewPlayers ?? 0) !== 0 || !isObj(ctrl.stampDom)) return;
+    for (const prop of WATCH_CARD_DEAD_PREVIEW_SLOTS) {
+      const slot = watchUiEnsureWritableSlot(ctrl, prop);
+      if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
+    }
   }
 
   function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false, hookControllerDiscovery = false) {
@@ -689,11 +682,10 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     }
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperWatchMetaStamper(prop, cid) {
       if (config.enabled && config.instantWatchPaint && (WATCH_META_PROMOTE_SLOTS.has(prop) || WATCH_META_PROMOTE_CIDS.has(cid))) {
-        const targetPrio = getWatchUiPriority(false);
         const slot = watchUiEnsureWritableSlot(this, prop);
-        if (slot) { slot.initialRenderPriority = targetPrio; slot.renderPriority = targetPrio; }
+        if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
         const res = runWatchUiBoost(() => origApply.apply(this, arguments));
-        notifyWatchHeroUiPainted();
+        ctx?.onWatchHeroUiPainted?.();
         return res;
       } else if (config.enabled && (config.instantWatchPaint || config.trimWatchPayload || config.trimPayloads) && prop === WATCH_META_ADS_SLOT) {
         const slot = watchUiEnsureWritableSlot(this, prop);
@@ -706,10 +698,9 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   function primeWatchMetadataInstance(ctrl) {
     if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
     if (config.instantWatchPaint) {
-      const targetPrio = getWatchUiPriority(false);
       for (const prop of WATCH_META_PROMOTE_SLOTS) {
         const slot = watchUiEnsureWritableSlot(ctrl, prop);
-        if (slot) { slot.initialRenderPriority = targetPrio; slot.renderPriority = targetPrio; }
+        if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
       }
     }
     if (config.instantWatchPaint || config.trimWatchPayload || config.trimPayloads) {
@@ -723,10 +714,14 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   patchWatchComponent('ytd-masthead', applyMastheadProto, null, true);
   patchWatchComponent('ytd-page-manager', applyPageManagerProto);
   patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance, deferWatchTags);
+  patchWatchComponent('ytd-watch-grid', applyWatchFlexyProto, primeFlexyInstance, true);
   patchWatchComponent('ytd-watch-metadata', applyWatchMetadataProto, primeWatchMetadataInstance, deferWatchTags);
   registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, applyAppProto);
   patchWatchComponent('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
+  patchWatchComponent('ytd-compact-video-renderer', applyCompactSidebarCardProto, primeCompactSidebarCardInstance, true);
+  patchWatchComponent('ytd-menu-renderer', applyMenuLayoutCoalesceProto, null, true);
+  patchWatchComponent('yt-related-chip-cloud-renderer', (t) => { applyAroundVideoFastProto(t); applyMenuLayoutCoalesceProto(t); }, null, true);
   for (const t of ['ytd-video-owner-renderer', 'ytd-video-primary-info-renderer', 'ytd-video-secondary-info-renderer']) {
     patchWatchComponent(t, applyAroundVideoFastProto, null, deferWatchTags);
   }
@@ -734,7 +729,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   for (const t of ['ytd-continuation-item-renderer', 'ytd-comments-entry-point-header-renderer', 'ytd-comments-header-renderer', 'ytd-comment-replies-renderer', 'ytd-comments']) {
     patchWatchComponent(t, applyGhostCommentsProto, null, true, true);
   }
-  for (const t of ['ytd-expander', 'ytd-comment-view-model', 'ytd-comment-thread-renderer']) {
+  for (const t of ['ytd-expander', 'ytd-text-inline-expander', 'ytd-comment-view-model', 'ytd-comment-thread-renderer']) {
     patchWatchComponent(t, applyExpanderProto, null, true, true);
   }
 }
