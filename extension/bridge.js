@@ -217,9 +217,18 @@
   if (ext?.runtime?.onMessage?.addListener) {
     ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || !msg.type) return undefined;
+      const isCfgUpdate = msg.type === 'UPDATE_CONFIG' && msg.payload && typeof msg.payload === 'object';
+      const prevApplied = lastAppliedConfig;
+      if (isCfgUpdate && lastAppliedConfig) {
+        lastAppliedConfig = cloneCfg({ ...lastAppliedConfig, ...msg.payload });
+      }
       sendToMain(msg.type, msg.payload).then((res) => {
-        if (msg.type === 'UPDATE_CONFIG' && res?.config && typeof res.config === 'object') {
-          lastAppliedConfig = cloneCfg(res.config);
+        if (isCfgUpdate) {
+          if (res?.config && typeof res.config === 'object') {
+            lastAppliedConfig = cloneCfg(res.config);
+          } else if (res === null) {
+            lastAppliedConfig = prevApplied;
+          }
         }
         if (typeof sendResponse === 'function') sendResponse(res);
       });

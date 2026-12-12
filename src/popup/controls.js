@@ -61,8 +61,11 @@ let hasLiveSnapshot = false;
 let configHydrated = false;
 let lastStats = null;
 let currentConfig = cloneDefaultConfig();
+let cachedStoredConfig = null;
+let initialStoragePromise = null;
 let configWriteChain = Promise.resolve();
 let pendingConfigWrites = 0;
+let configMutationSeq = 0;
 let liveStatsTimer = null;
 let livePollInFlight = false;
 let sbHintTimer = null;
@@ -128,6 +131,26 @@ function renderList(parent, items, buildFn) {
   if (frag !== parent) parent.appendChild(frag);
 }
 
+function bindRowToggleClick(rowEl, checkboxEl, onToggle) {
+  if (!rowEl || typeof rowEl.addEventListener !== 'function' || !checkboxEl) return;
+  rowEl.addEventListener('click', (ev) => {
+    if (checkboxEl.disabled) return;
+    let node = ev && ev.target ? ev.target : null;
+    while (node && node !== rowEl) {
+      const tag = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'LABEL' || tag === 'BUTTON' || tag === 'SELECT' || tag === 'A') {
+        return;
+      }
+      node = node.parentNode || null;
+    }
+    const nextChecked = !checkboxEl.checked;
+    checkboxEl.checked = nextChecked;
+    if (typeof onToggle === 'function') {
+      onToggle(nextChecked);
+    }
+  });
+}
+
 function createToggleItem([key, titleText, descText], rowClass) {
   const card = createEl('div', rowClass);
   const info = createEl('div', 'toggle-info');
@@ -168,6 +191,7 @@ function createToggleItem([key, titleText, descText], rowClass) {
   cb.addEventListener('change', () => handleToggleChange(key, cb.checked));
 
   appendChildren(card, info, appendChildren(createEl('label', 'switch'), cb, createEl('span', 'slider')));
+  bindRowToggleClick(card, cb, (nextChecked) => handleToggleChange(key, nextChecked));
   checkboxes.set(key, cb);
   return card;
 }

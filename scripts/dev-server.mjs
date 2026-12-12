@@ -626,7 +626,7 @@ export function renderStudioHtml(meta) {
       display: block;
       width: 360px;
       max-width: 100%;
-      height: 598px;
+      height: 540px;
       border: 1px solid var(--border-strong);
       border-radius: 12px;
       background: #0f0f13;
@@ -694,7 +694,7 @@ export function renderStudioHtml(meta) {
       <aside class="preview-col" aria-label="Aperçu du popup de l’extension">
         <div class="preview-shell">
           <div class="preview-bar">
-            <span class="preview-label">Popup MV3 (360 × 598)</span>
+            <span class="preview-label">Popup MV3 (360 × 540)</span>
             <span id="preview-toast" class="preview-toast" role="status" aria-live="polite"></span>
           </div>
           <iframe

@@ -115,7 +115,7 @@ function renderHostHtml(summary) {
     }
     .popup-shell {
       width: 362px;
-      height: 600px;
+      height: 542px;
       border: 1px solid var(--border);
       border-radius: 12px;
       overflow: hidden;
@@ -125,7 +125,7 @@ function renderHostHtml(summary) {
     .popup-frame {
       display: block;
       width: 360px;
-      height: 598px;
+      height: 540px;
       border: 0;
       background: #0f0f13;
     }

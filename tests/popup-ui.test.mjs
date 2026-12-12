@@ -1103,3 +1103,127 @@ test('full 43-key reset via config-shared.js replaces storage without residual k
   h.win.dispatch('pagehide');
   assert.equal(h.storageOnChangedListenerCount(), 0);
 });
+
+test('Firefox popup CSS locks XUL panel dimensions (360x540), removes scroll pointer-events blocking, and avoids non-composited transitions', () => {
+  const htmlBodyBlock = POPUP_CSS.match(/html,\s*body\s*\{[^}]*\}/)?.[0] || '';
+  assert.ok(/width\s*:\s*360px/.test(htmlBodyBlock), 'html, body must lock width to 360px');
+  assert.ok(/height\s*:\s*540px/.test(htmlBodyBlock), 'html, body must lock height to 540px to prevent Firefox XUL panel resize thrashing');
+  assert.ok(/overflow\s*:\s*hidden/.test(htmlBodyBlock), 'html, body must keep overflow: hidden');
+  assert.equal(/\b100vh\b/.test(POPUP_CSS), false, 'popup CSS must never use 100vh (Mozilla Bug 1395025)');
+
+  assert.equal(POPUP_CSS.includes('is-scrolling'), false, 'popup CSS must not contain .is-scrolling pointer-events lock');
+  assert.equal(POPUP_SRC.includes('is-scrolling'), false, 'popup JS must not toggle .is-scrolling on scroll');
+  assert.equal(/\.tab-panel\s*\{[^}]*pointer-events\s*:\s*none/.test(POPUP_CSS), false);
+  assert.equal(POPUP_CSS.includes('will-change: scroll-position'), false, 'permanent will-change: scroll-position degrades Gecko APZ');
+  assert.equal(/filter\s*:\s*saturate/.test(POPUP_CSS), false, '.main.is-disabled must not force a full-panel saturate filter target');
+  assert.equal(
+    /transition\s*:[^;]*(?:background-color|border-color|box-shadow)/.test(POPUP_CSS),
+    false,
+    'popup CSS must not animate non-composited paint properties on main thread'
+  );
+});
+
+test('controls remain clickable immediately (0ms) during/after scroll and full-row clicks toggle cards without double-firing on inner controls', async () => {
+  const h = createPopupHarness({
+    snapshot: { stats: makeSampleStats(), config: { ...DEFAULT_CONFIG } },
+  });
+  await flushMicrotasks();
+
+  const mainEl = h.els.get('main-content');
+  mainEl.scrollTop = 120;
+  mainEl.dispatch('scroll');
+  assert.equal(mainEl.classList.contains('is-scrolling'), false);
+
+  const essentialCards = h.els.get('essential-list').children.filter((c) => c.classList.contains('toggle-card'));
+  const sbCard = essentialCards.find((c) => c.queryAll((n) => n.id === 'opt-sponsorBlock').length > 0);
+  const sbCb = h.findCheckboxByKey('sponsorBlock');
+  const sbDesc = sbCard.queryAll((n) => n.classList.contains('toggle-desc'))[0];
+  const sbTitleLabel = sbCard.queryAll((n) => n.classList.contains('toggle-title'))[0];
+  const sbCatTrigger = h.doc.getElementById('sb-cat-toggle');
+
+  assert.equal(sbCb.checked, true);
+
+  // Immediately after scroll (0ms), clicking the description text inside .toggle-card toggles the option
+  sbCard.dispatch('click', { target: sbDesc });
+  await flushMicrotasks();
+  assert.equal(sbCb.checked, false);
+  assert.equal(h.getStorage().sponsorBlock, false);
+
+  // Clicking the card container background toggles it back ON
+  sbCard.dispatch('click', { target: sbCard });
+  await flushMicrotasks();
+  assert.equal(sbCb.checked, true);
+  assert.equal(h.getStorage().sponsorBlock, true);
+
+  // Clicking inner <button id="sb-cat-toggle">, <label>, or <input> must NOT trigger row handler
+  sbCard.dispatch('click', { target: sbCatTrigger });
+  assert.equal(sbCb.checked, true, 'clicking #sb-cat-toggle must not flip sponsorBlock checkbox');
+
+  sbCard.dispatch('click', { target: sbTitleLabel });
+  assert.equal(sbCb.checked, true, 'native <label> target must be ignored by row click handler to prevent double-toggle');
+
+  sbCard.dispatch('click', { target: sbCb });
+  assert.equal(sbCb.checked, true, 'native <input> target must be ignored by row click handler to prevent double-toggle');
+});
+
+test('toggle writes reuse cached storage config without extra storage.local.get calls and ignore stale in-flight GET_SNAPSHOT polls', async () => {
+  let resolveStalePoll = null;
+  let pollIndex = 0;
+
+  const h = createPopupHarness({
+    withSharedConfig: true,
+    storedConfig: {
+      ...DEFAULT_CONFIG,
+      jsHeapResetMB: 2048,
+      flashbangDefender: true,
+    },
+    onSendMessage: (_tabId, msg) => {
+      if (msg.type === 'GET_SNAPSHOT') {
+        pollIndex += 1;
+        if (pollIndex === 1) {
+          return {
+            stats: makeSampleStats({ domNodes: 1400, jsHeapMB: 96 }),
+            config: { ...DEFAULT_CONFIG, jsHeapResetMB: 2048, flashbangDefender: true },
+          };
+        }
+        return new Promise((resolve) => {
+          resolveStalePoll = resolve;
+        });
+      }
+      if (msg.type === 'UPDATE_CONFIG') {
+        return {
+          stats: makeSampleStats({ domNodes: 1450, jsHeapMB: 99 }),
+          config: { ...DEFAULT_CONFIG, jsHeapResetMB: 2048, ...(msg.payload || {}) },
+        };
+      }
+      return null;
+    },
+  });
+  await flushMicrotasks();
+
+  // Start periodic poll #2 (remains in-flight with old flashbangDefender: true)
+  h.timers.advance(1500);
+  await flushMicrotasks();
+  assert.equal(typeof resolveStalePoll, 'function');
+
+  // While poll #2 is in-flight, user toggles flashbangDefender -> false and write completes
+  const fbCb = h.findCheckboxByKey('flashbangDefender');
+  assert.equal(fbCb.checked, true);
+  fbCb.checked = false;
+  fbCb.dispatch('change');
+  await flushMicrotasks();
+
+  assert.equal(fbCb.checked, false);
+  assert.equal(h.getStorage().flashbangDefender, false);
+  assert.equal(h.getStorage().jsHeapResetMB, 2048, 'cached stored config must preserve non-UI keys');
+
+  // Now the older poll #2 finally resolves with stale flashbangDefender: true + newer stats
+  resolveStalePoll({
+    stats: makeSampleStats({ domNodes: 1920, jsHeapMB: 112 }),
+    config: { ...DEFAULT_CONFIG, jsHeapResetMB: 2048, flashbangDefender: true },
+  });
+  await flushMicrotasks();
+
+  assert.equal(fbCb.checked, false, 'stale poll resolving after write completion must not revert user toggle');
+  assert.equal(h.els.get('kpi-mem-val').textContent, '112 Mo', 'stale poll must still update live stats');
+});

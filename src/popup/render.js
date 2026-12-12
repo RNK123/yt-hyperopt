@@ -236,6 +236,7 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
 
 function renderSnapshot(snap, options) {
   const fromPoll = Boolean(options && options.fromPoll);
+  const ignoreConfig = Boolean(options && options.ignoreConfig);
   if (!snap || !snap.stats) {
     if (fromPoll) return;
     hasLiveSnapshot = false;
@@ -256,7 +257,7 @@ function renderSnapshot(snap, options) {
   if (btnPurge) btnPurge.disabled = false;
   if (btnReload) btnReload.disabled = false;
 
-  const canSyncConfig = fromPoll ? pendingConfigWrites === 0 : pendingConfigWrites <= 1;
+  const canSyncConfig = !ignoreConfig && (fromPoll ? pendingConfigWrites === 0 : pendingConfigWrites <= 1);
   if (snap.config && typeof snap.config === 'object' && canSyncConfig) {
     if (!configHydrated || !isConfigShallowEqual(currentConfig, snap.config)) {
       applyConfigToControls(snap.config, false, true);

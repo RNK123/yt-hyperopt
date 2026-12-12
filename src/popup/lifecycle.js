@@ -1,7 +1,9 @@
 async function storageGetConfig() {
   try {
     const val = (await ext?.storage?.local?.get?.(CONFIG_STORAGE_KEY))?.[CONFIG_STORAGE_KEY];
-    return val && typeof val === 'object' ? val : {};
+    const obj = val && typeof val === 'object' ? val : {};
+    cachedStoredConfig = obj;
+    return obj;
   } catch {
     return {};
   }
@@ -35,18 +37,30 @@ function enqueueConfigWrite(task) {
   return configWriteChain;
 }
 
-function commitConfig(next, syncPayload) {
+function commitConfig(next, syncPayload, writeSeq) {
   return enqueueConfigWrite(async () => {
-    await storageSetConfig(next);
-    const snap = await sendToTab('UPDATE_CONFIG', syncPayload);
-    if (snap) renderSnapshot(snap);
+    cachedStoredConfig = next;
+    const [, snap] = await Promise.all([
+      storageSetConfig(next),
+      sendToTab('UPDATE_CONFIG', syncPayload),
+    ]);
+    if (snap) {
+      renderSnapshot(snap, {
+        ignoreConfig: writeSeq !== undefined && configMutationSeq !== writeSeq,
+      });
+    }
   });
 }
 
 function updateConfig(partial) {
+  configMutationSeq += 1;
+  const writeSeq = configMutationSeq;
   currentConfig = { ...currentConfig, ...partial };
   return enqueueConfigWrite(async () => {
-    const stored = await storageGetConfig();
+    const stored =
+      cachedStoredConfig !== null
+        ? cachedStoredConfig
+        : await (initialStoragePromise || storageGetConfig());
     const hasStored = stored && typeof stored === 'object' && Object.keys(stored).length > 0;
     const base = hasStored
       ? SHARED_CONFIG_API?.migrateConfig
@@ -55,13 +69,20 @@ function updateConfig(partial) {
       : cloneDefaultConfig();
     const merged = { ...base, ...partial };
     const next = SHARED_CONFIG_API?.sanitizeConfig ? SHARED_CONFIG_API.sanitizeConfig(merged) : merged;
-    await storageSetConfig(next);
-    const snap = await sendToTab('UPDATE_CONFIG', partial);
-    if (snap) renderSnapshot(snap);
+    cachedStoredConfig = next;
+    const [, snap] = await Promise.all([
+      storageSetConfig(next),
+      sendToTab('UPDATE_CONFIG', partial),
+    ]);
+    if (snap) {
+      renderSnapshot(snap, { ignoreConfig: configMutationSeq !== writeSeq });
+    }
   });
 }
 
 function replaceConfig(fullConfig) {
+  configMutationSeq += 1;
+  const writeSeq = configMutationSeq;
   const sanitized = SHARED_CONFIG_API?.sanitizeConfig
     ? SHARED_CONFIG_API.sanitizeConfig(fullConfig)
     : {
@@ -72,7 +93,7 @@ function replaceConfig(fullConfig) {
       };
   currentConfig = { ...sanitized, sponsorBlockCategories: [...sanitized.sponsorBlockCategories] };
   const payload = { ...sanitized, sponsorBlockCategories: [...sanitized.sponsorBlockCategories] };
-  return commitConfig(payload, payload);
+  return commitConfig(payload, payload, writeSeq);
 }
 
 function handleToggleChange(key, checked) {
@@ -161,6 +182,15 @@ function selectTab(targetTab, shouldFocus) {
 }
 
 function bindTabs() {
+  if (tabAdvanced) {
+    const prewarmAdvanced = () => {
+      if (advancedGroupsBuilt) return;
+      cancelScheduledAdvancedBuild();
+      ensureAdvancedGroupsBuilt();
+    };
+    tabAdvanced.addEventListener('pointerenter', prewarmAdvanced, { passive: true });
+    tabAdvanced.addEventListener('mousedown', prewarmAdvanced, { passive: true });
+  }
   const tabs = [tabEssential, tabAdvanced].filter(Boolean);
   for (const btn of tabs) {
     btn.addEventListener('click', () => {
@@ -209,10 +239,14 @@ function isLiveStatsVisible() {
 async function pollLiveStats() {
   if (activeTabId === null || livePollInFlight || document?.hidden || !isLiveStatsVisible()) return;
   livePollInFlight = true;
+  const pollSeq = configMutationSeq;
   try {
     const snap = await sendToTab('GET_SNAPSHOT');
     if (snap && snap.stats) {
-      renderSnapshot(snap, { fromPoll: true });
+      renderSnapshot(snap, {
+        fromPoll: true,
+        ignoreConfig: configMutationSeq !== pollSeq,
+      });
     }
   } finally {
     livePollInFlight = false;
@@ -247,6 +281,7 @@ function handleStorageChanged(changes, areaName) {
   const nextCfg = changes[CONFIG_STORAGE_KEY].newValue;
   if (!nextCfg || typeof nextCfg !== 'object') return;
   if (pendingConfigWrites > 0) return;
+  cachedStoredConfig = nextCfg;
   applyConfigToControls(nextCfg, true);
 }
 
@@ -261,10 +296,6 @@ function cleanupLifecycle() {
     clearTimeout(timer);
   }
   feedbackTimers.clear();
-  if (scrollIdleTimer !== null) {
-    clearTimeout(scrollIdleTimer);
-    scrollIdleTimer = null;
-  }
   if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
   }
@@ -513,7 +544,7 @@ if (updateSourceInput) {
   });
 }
 if (toggleUpdateAuto) {
-  toggleUpdateAuto.addEventListener('change', async () => {
+  const applyUpdateAuto = async () => {
     if (!ext?.runtime?.sendMessage) return;
     try {
       const res = await ext.runtime.sendMessage({
@@ -522,7 +553,9 @@ if (toggleUpdateAuto) {
       });
       if (res && res.ok && res.state) renderUpdateState(res.state);
     } catch {}
-  });
+  };
+  toggleUpdateAuto.addEventListener('change', applyUpdateAuto);
+  bindRowToggleClick(toggleUpdateAuto.parentNode?.parentNode, toggleUpdateAuto, applyUpdateAuto);
 }
 if (btnUpdateCheck) {
   btnUpdateCheck.addEventListener('click', () => { triggerUpdateCheck(); });
@@ -547,23 +580,6 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
   document.addEventListener('visibilitychange', handleVisibilityChange, { passive: true });
 }
 
-// Suspend hover hit-testing while the panel scrolls (see `.main.is-scrolling`).
-let scrollIdleTimer = null;
-function handleMainScroll() {
-  if (scrollIdleTimer === null) {
-    mainContent.classList.add('is-scrolling');
-  } else {
-    clearTimeout(scrollIdleTimer);
-  }
-  scrollIdleTimer = setTimeout(() => {
-    scrollIdleTimer = null;
-    mainContent.classList.remove('is-scrolling');
-  }, 150);
-}
-if (mainContent && typeof mainContent.addEventListener === 'function' && typeof setTimeout === 'function') {
-  mainContent.addEventListener('scroll', handleMainScroll, { passive: true });
-}
-
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('pagehide', cleanupLifecycle);
 }
@@ -571,7 +587,7 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 async function init() {
   selectTab('essential', false);
   let snapshotResolved = false;
-  const storedPromise = storageGetConfig().then((stored) => {
+  initialStoragePromise = storageGetConfig().then((stored) => {
     if (!snapshotResolved && !configHydrated && pendingConfigWrites === 0) {
       applyConfigToControls(stored, true);
     }
@@ -581,9 +597,13 @@ async function init() {
   let snap = null;
   if (tab && typeof tab.id === 'number' && isSupportedYouTubeUrl(tab.url)) {
     activeTabId = tab.id;
+    const snapSeq = configMutationSeq;
     snap = await sendToTab('GET_SNAPSHOT');
     snapshotResolved = true;
-    renderSnapshot(snap, { fromPoll: Boolean(snap?.stats && pendingConfigWrites > 0) });
+    renderSnapshot(snap, {
+      fromPoll: Boolean(snap?.stats && pendingConfigWrites > 0),
+      ignoreConfig: configMutationSeq !== snapSeq,
+    });
     startLiveStatsPolling();
   } else {
     activeTabId = null;
@@ -591,7 +611,7 @@ async function init() {
     renderSnapshot(null);
   }
   if (!snap?.config) {
-    const stored = await storedPromise;
+    const stored = await initialStoragePromise;
     if (!configHydrated && pendingConfigWrites === 0) {
       applyConfigToControls(stored, true);
     }
