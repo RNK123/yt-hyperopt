@@ -1,4 +1,4 @@
-# YT-HyperOpt v9.9.7
+# YT-HyperOpt v9.9.8
 
 **Extensions Manifest V3 natives pour Firefox (140+) et Chromium / Brave / Helium (111+)** — optimiseur CPU, RAM et temps de chargement pour YouTube (`www.youtube.com` et `m.youtube.com`), avec **SponsorBlock natif** et **Flash Bang Defender** intégrés.
 
