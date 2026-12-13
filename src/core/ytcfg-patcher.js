@@ -7,15 +7,35 @@ import {
 } from './ytcfg-patcher/flags.js';
 
 const ytcfgOverridePlans = new WeakMap();
-const ytcfgCharBit = (c) => (c >= 97 && c <= 122 ? 1 << (c - 97) : 1 << 26);
+const YTCFG_RE_ESC = /[.*+?^${}()|[\]\\]/g;
 let ytcfgStateScratch = new Uint8Array(128);
+
+function ytcfgBuildKeyMatcher(keys) {
+  if (keys.length === 0) return null;
+  const groups = new Map();
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    if (!k) return null;
+    const u = k.indexOf('_');
+    const p = u > 0 ? k.slice(0, u + 1) : '';
+    let list = groups.get(p);
+    if (!list) { list = []; groups.set(p, list); }
+    list.push(k.slice(p.length).replace(YTCFG_RE_ESC, '\\$&'));
+  }
+  const parts = [];
+  for (const [p, suffixes] of groups) {
+    const ep = p.replace(YTCFG_RE_ESC, '\\$&');
+    if (suffixes.length === 1) parts.push(ep + suffixes[0]);
+    else parts.push(`${ep}(?:${suffixes.join('|')})`);
+  }
+  return new RegExp(`&(${parts.join('|')})(?==|&|$)`, 'g');
+}
 
 function ytcfgCompileOverridePlan(source) {
   const map = new Map();
   const vals = [];
   const kvPairs = [];
-  let minLen = Infinity;
-  let maxLen = 0;
+  const keysList = [];
 
   const addEntry = (k, rawVal) => {
     const v = String(rawVal);
@@ -27,11 +47,9 @@ function ytcfgCompileOverridePlan(source) {
     }
     const idx = vals.length;
     map.set(k, idx);
+    keysList.push(k);
     vals.push(v);
     kvPairs.push(`${k}=${v}`);
-    const kl = k.length;
-    if (kl < minLen) minLen = kl;
-    if (kl > maxLen) maxLen = kl;
   };
 
   if (source instanceof Map) {
@@ -43,26 +61,14 @@ function ytcfgCompileOverridePlan(source) {
     for (let i = 0; i < keys.length; i++) addEntry(keys[i], source[keys[i]]);
   }
 
-  // Exact-length 3-position char bitmasks (first, mid, last): bit 0..25 = 'a'..'z', bit 26 = other
-  const lenMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
-  const lenLastMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
-  const lenMidMask = maxLen > 0 ? new Uint32Array(maxLen + 1) : null;
-  if (lenMask) {
-    for (const k of map.keys()) {
-      const kl = k.length;
-      if (kl === 0) {
-        lenMask[0] |= 1 << 26;
-        lenLastMask[0] |= 1 << 26;
-        lenMidMask[0] |= 1 << 26;
-      } else {
-        lenMask[kl] |= ytcfgCharBit(k.charCodeAt(0));
-        lenLastMask[kl] |= ytcfgCharBit(k.charCodeAt(kl - 1));
-        lenMidMask[kl] |= ytcfgCharBit(k.charCodeAt(kl >>> 1));
-      }
-    }
-  }
-
-  return { map, vals, kvPairs, allKvJoined: kvPairs.join('&'), count: vals.length, minLen, maxLen, lenMask, lenLastMask, lenMidMask };
+  return {
+    map,
+    vals,
+    kvPairs,
+    allKvJoined: kvPairs.join('&'),
+    count: vals.length,
+    matcher: ytcfgBuildKeyMatcher(keysList),
+  };
 }
 
 export function patchSerializedPlayerFlags(serialized, overrides) {
@@ -81,7 +87,7 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
     plan = ytcfgCompileOverridePlan(overrides);
   }
 
-  const { map: overrideMap, vals, kvPairs, allKvJoined, count, minLen, maxLen, lenMask, lenLastMask, lenMidMask } = plan;
+  const { map: overrideMap, vals, kvPairs, allKvJoined, count, matcher } = plan;
   if (count === 0) return { text: serialized, changed: 0 };
 
   const len = serialized.length;
@@ -91,62 +97,93 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
   let matchedCount = 0;
   let changedCount = 0;
   const replacements = [];
-  let pos = 0;
 
-  while (pos < len) {
-    let segEnd = serialized.indexOf('&', pos);
-    if (segEnd === -1) segEnd = len;
-
-    if (segEnd > pos) {
-      let keyEnd = segEnd;
-      let isValued = false;
-      const eq = serialized.indexOf('=', pos);
-      if (eq !== -1 && eq < segEnd) {
-        isValued = true;
-        keyEnd = eq;
+  if (matcher) {
+    const firstAmp = serialized.indexOf('&');
+    const firstSegEnd = firstAmp === -1 ? len : firstAmp;
+    if (firstSegEnd > 0) {
+      const eq = serialized.indexOf('=');
+      const isValued = eq !== -1 && eq < firstSegEnd;
+      const keyEnd = isValued ? eq : firstSegEnd;
+      const idx = overrideMap.get(serialized.slice(0, keyEnd));
+      if (idx !== undefined) {
+        state[idx] |= 1;
+        matchedCount += 1;
+        const targetVal = vals[idx];
+        if (isValued) {
+          const valStart = keyEnd + 1;
+          if (firstSegEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
+            replacements.push(valStart, firstSegEnd, targetVal);
+            state[idx] |= 2;
+            changedCount += 1;
+          }
+        } else if (targetVal !== '') {
+          replacements.push(0, firstSegEnd, kvPairs[idx]);
+          state[idx] |= 2;
+          changedCount += 1;
+        }
       }
-      const kLen = keyEnd - pos;
-
-      if (kLen >= minLen && kLen <= maxLen) {
-        const mask = lenMask[kLen];
-        if (mask !== 0) {
-          const c0 = serialized.charCodeAt(pos);
-          if ((mask & (c0 >= 97 && c0 <= 122 ? 1 << (c0 - 97) : 67108864)) !== 0) {
-            const cL = serialized.charCodeAt(keyEnd - 1);
-            if ((lenLastMask[kLen] & (cL >= 97 && cL <= 122 ? 1 << (cL - 97) : 67108864)) !== 0) {
-              const cM = serialized.charCodeAt(pos + (kLen >>> 1));
-              if ((lenMidMask[kLen] & (cM >= 97 && cM <= 122 ? 1 << (cM - 97) : 67108864)) !== 0) {
-                const idx = overrideMap.get(serialized.slice(pos, keyEnd));
-                if (idx !== undefined) {
-                  if ((state[idx] & 1) === 0) {
-                    state[idx] |= 1;
-                    matchedCount += 1;
-                  }
-                  const targetVal = vals[idx];
-                  if (isValued) {
-                    const valStart = keyEnd + 1;
-                    if (segEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
-                      replacements.push(valStart, segEnd, targetVal);
-                      if ((state[idx] & 2) === 0) {
-                        state[idx] |= 2;
-                        changedCount += 1;
-                      }
-                    }
-                  } else if (targetVal !== '') {
-                    replacements.push(pos, segEnd, kvPairs[idx]);
-                    if ((state[idx] & 2) === 0) {
-                      state[idx] |= 2;
-                      changedCount += 1;
-                    }
-                  }
-                }
-              }
+    }
+    if (firstAmp !== -1) {
+      matcher.lastIndex = firstAmp;
+      let m;
+      while ((m = matcher.exec(serialized)) !== null) {
+        const idx = overrideMap.get(m[1]);
+        if (idx === undefined) continue;
+        if ((state[idx] & 1) === 0) {
+          state[idx] |= 1;
+          matchedCount += 1;
+        }
+        const keyEnd = matcher.lastIndex;
+        const targetVal = vals[idx];
+        if (keyEnd < len && serialized.charCodeAt(keyEnd) === 61) {
+          const valStart = keyEnd + 1;
+          let segEnd = serialized.indexOf('&', valStart);
+          if (segEnd === -1) segEnd = len;
+          matcher.lastIndex = segEnd;
+          if (segEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
+            replacements.push(valStart, segEnd, targetVal);
+            if ((state[idx] & 2) === 0) {
+              state[idx] |= 2;
+              changedCount += 1;
             }
+          }
+        } else if (targetVal !== '') {
+          replacements.push(m.index + 1, keyEnd, kvPairs[idx]);
+          if ((state[idx] & 2) === 0) {
+            state[idx] |= 2;
+            changedCount += 1;
           }
         }
       }
     }
-    pos = segEnd + 1;
+  } else {
+    let pos = 0;
+    while (pos < len) {
+      let segEnd = serialized.indexOf('&', pos);
+      if (segEnd === -1) segEnd = len;
+      if (segEnd > pos) {
+        const eq = serialized.indexOf('=', pos);
+        const isValued = eq !== -1 && eq < segEnd;
+        const keyEnd = isValued ? eq : segEnd;
+        const idx = overrideMap.get(serialized.slice(pos, keyEnd));
+        if (idx !== undefined) {
+          if ((state[idx] & 1) === 0) { state[idx] |= 1; matchedCount += 1; }
+          const targetVal = vals[idx];
+          if (isValued) {
+            const valStart = keyEnd + 1;
+            if (segEnd - valStart !== targetVal.length || !serialized.startsWith(targetVal, valStart)) {
+              replacements.push(valStart, segEnd, targetVal);
+              if ((state[idx] & 2) === 0) { state[idx] |= 2; changedCount += 1; }
+            }
+          } else if (targetVal !== '') {
+            replacements.push(pos, segEnd, kvPairs[idx]);
+            if ((state[idx] & 2) === 0) { state[idx] |= 2; changedCount += 1; }
+          }
+        }
+      }
+      pos = segEnd + 1;
+    }
   }
 
   let appendJoined = null;

@@ -4,40 +4,29 @@ import { registerColdFeedPatches } from './cold-feed.js';
 
 const WATCH_UI_FS_POLISH_WINDOW_MS = 32;
 
-const WATCH_UI_PANEL_SLOTS = new Set(['engagementPanels', 'inlineEngagementPanels']);
-const WATCH_UI_HIDDEN_FLEXY_SLOTS = new Set(['info', 'meta', 'fixedSideMenu']);
-const WATCH_UI_DEFERRED_AD_SLOTS = new Set(['playerAds', 'data.survey', 'merchandise', 'ticketShelf', 'clarifyBox']);
-const WATCH_CARD_DEAD_PREVIEW_SLOTS = new Set(['movingThumbnail', 'inlinePlayback', 'hoverOverlays']);
-const WATCH_CARD_DEAD_PREVIEW_CIDS = new Set(['mouseover-overlay', 'hover-overlays']);
-const WATCH_FLEXY_PROMOTE_SLOTS = new Set([
-  'watchMetadata', 'primary', 'secondary', 'related', 'watchNextResults',
-  'secondaryResults', 'videoPrimaryInfo', 'videoSecondaryInfo', 'commentsEntryPointTeaser',
-]);
-const WATCH_FLEXY_PROMOTE_CIDS = new Set([
-  'watch-metadata', 'above-the-fold', 'primary', 'primary-inner', 'secondary', 'secondary-inner', 'related',
-]);
-const WATCH_META_PROMOTE_SLOTS = new Set([
-  'videoPrimaryInfoRenderer.videoActions', 'videoSecondaryInfoRenderer.subscribeButton',
-  'title', 'videoPrimaryInfoRenderer', 'videoPrimaryInfoRenderer.title', 'videoPrimaryInfoRenderer.viewCount',
-  'videoSecondaryInfoRenderer', 'videoSecondaryInfoRenderer.owner', 'owner', 'videoOwner',
-  'description', 'topRow', 'bottomRow', 'aboveTheFold', 'actions', 'subscribeButton', 'commentTeaser',
-]);
-const WATCH_META_PROMOTE_CIDS = new Set([
-  'menu', 'subscribe-button', 'title', 'owner', 'top-row', 'bottom-row',
-  'description', 'description-inner', 'actions', 'actions-inner', 'comment-teaser',
-]);
 const WATCH_META_ADS_SLOT = 'videoPrimaryInfoRenderer.videoActionsDuringAds';
 const WATCH_UI_MICROFORMAT_SLOT = 'playerData.microformat';
-const WATCH_UI_STRUCTURED_DESC_SLOTS = new Set(['stampedItems', 'videoSummary', 'merchShelf', 'ticketShelf']);
-const WATCH_UI_PANEL_OPEN_ACTIONS = new Set([
-  'changeEngagementPanelVisibilityAction', 'showEngagementPanelEndpoint', 'scrollToEngagementPanelCommand',
-  'yt-show-engagement-panel', 'yt-toggle-engagement-panel', 'yt-change-engagement-panel-visibility-action',
-  'yt-scroll-to-engagement-panel-command', 'yt-activate-engagement-panel', 'yt-update-engagement-panel-action',
-  'yt-live-chat-toggle', 'yt-set-live-chat-collapsed', 'yt-show-playlist-panel',
-]);
-const WATCH_UI_PANEL_CIDS = new Set(['panels', 'inline-panels']);
 const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
 const WATCH_UI_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
+let watchUiSetsCache = null;
+function getWatchUiSets() {
+  if (watchUiSetsCache) return watchUiSetsCache;
+  const s = (a) => new Set(a);
+  return (watchUiSetsCache = {
+    panelSlots: s(['engagementPanels', 'inlineEngagementPanels']),
+    hiddenFlexySlots: s(['info', 'meta', 'fixedSideMenu']),
+    deferredAdSlots: s(['playerAds', 'data.survey', 'merchandise', 'ticketShelf', 'clarifyBox']),
+    cardDeadPreviewSlots: s(['movingThumbnail', 'inlinePlayback', 'hoverOverlays']),
+    cardDeadPreviewCids: s(['mouseover-overlay', 'hover-overlays']),
+    flexyPromoteSlots: s(['watchMetadata', 'primary', 'secondary', 'related', 'watchNextResults', 'secondaryResults', 'videoPrimaryInfo', 'videoSecondaryInfo', 'commentsEntryPointTeaser']),
+    flexyPromoteCids: s(['watch-metadata', 'above-the-fold', 'primary', 'primary-inner', 'secondary', 'secondary-inner', 'related']),
+    metaPromoteSlots: s(['videoPrimaryInfoRenderer.videoActions', 'videoSecondaryInfoRenderer.subscribeButton', 'title', 'videoPrimaryInfoRenderer', 'videoPrimaryInfoRenderer.title', 'videoPrimaryInfoRenderer.viewCount', 'videoSecondaryInfoRenderer', 'videoSecondaryInfoRenderer.owner', 'owner', 'videoOwner', 'description', 'topRow', 'bottomRow', 'aboveTheFold', 'actions', 'subscribeButton', 'commentTeaser']),
+    metaPromoteCids: s(['menu', 'subscribe-button', 'title', 'owner', 'top-row', 'bottom-row', 'description', 'description-inner', 'actions', 'actions-inner', 'comment-teaser']),
+    structuredDescSlots: s(['stampedItems', 'videoSummary', 'merchShelf', 'ticketShelf']),
+    panelOpenActions: s(['changeEngagementPanelVisibilityAction', 'showEngagementPanelEndpoint', 'scrollToEngagementPanelCommand', 'yt-show-engagement-panel', 'yt-toggle-engagement-panel', 'yt-change-engagement-panel-visibility-action', 'yt-scroll-to-engagement-panel-command', 'yt-activate-engagement-panel', 'yt-update-engagement-panel-action', 'yt-live-chat-toggle', 'yt-set-live-chat-collapsed', 'yt-show-playlist-panel']),
+    panelCids: s(['panels', 'inline-panels']),
+  });
+}
 export function poMarkWrapped(fn) {
   try { fn.__ytHyperOptWrapped = true; } catch { try { Object.defineProperty(fn, '__ytHyperOptWrapped', { value: true }); } catch {} }
   return fn;
@@ -165,24 +154,23 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     return fn();
   };
 
-  const {
-    pendingExpanders,
-    patchedCtrlProtos,
-    applyGhostCommentsProto,
-    installGhostCommentsProtoTrap,
-    patchControllerProtoFromObj,
-    unwrapAndPatchCtrl,
-    patchOwnWatchMethods,
-    applyExpanderProto,
-    applyMenuLayoutCoalesceProto,
-    applyItemSectionProto,
-  } = createWatchCommentsHelpers(ctx, {
-    wrapMethod,
-    markWrapped: poMarkWrapped,
-    markOwn: watchUiMarkOwn,
-    hasOwnMarker: watchUiHasOwnMarker,
-    setSidebarInitialCount: (inst, apply, targetCount) => setSidebarInitialCount(inst, apply, targetCount),
-  });
+  const fallbackPatchedCtrlProtos = new WeakSet();
+  let cHelpers = null;
+  const initCommentHelpers = (factory) => {
+    if (cHelpers || !isFn(factory)) return cHelpers;
+    cHelpers = factory(ctx, {
+      wrapMethod,
+      markWrapped: poMarkWrapped,
+      markOwn: watchUiMarkOwn,
+      hasOwnMarker: watchUiHasOwnMarker,
+      setSidebarInitialCount: (inst, apply, targetCount) => setSidebarInitialCount(inst, apply, targetCount),
+    });
+    return cHelpers;
+  };
+  if (typeof createWatchCommentsHelpers === 'function') {
+    initCommentHelpers(createWatchCommentsHelpers);
+    ctx.__ythoWatchCommentsInstalled = true;
+  }
 
   function hasPendingDeferredPanels() {
     const pending = activeFlexyCtrl?.__ythoPendingStamp;
@@ -230,7 +218,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (awaitingPanelsStamp || hasPendingDeferredPanels() || !isPanelContentReady(panel)) pendingActivePanelItems.set(panelTargetId, { detail, target: ev.target || null });
       else pendingActivePanelItems.delete(panelTargetId);
     }, { capture: true, passive: true });
-    onSharedEvent(win, 'yt-navigate-start', () => { pendingActivePanelItems.clear(); pendingExpanders.clear(); awaitingPanelsStamp = true; }, { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', () => { pendingActivePanelItems.clear(); cHelpers?.pendingExpanders?.clear(); awaitingPanelsStamp = true; }, { passive: true });
   }
   const getTargetSidebarInitialCount = () => Math.max(6, Math.min(Number(config.maxInitialSidebarItems) || 12, 8));
 
@@ -264,7 +252,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     wrapMethod(target, 'stampDomArray_', (orig) => function hyperStampDone(_arr, cid) {
       if (cid) this.__ythoPendingStamp?.delete(cid);
       const res = orig.apply(this, arguments);
-      if (isFlexy && cid && WATCH_UI_PANEL_CIDS.has(cid)) {
+      if (isFlexy && cid && getWatchUiSets().panelCids.has(cid)) {
         awaitingPanelsStamp = false;
         if (pendingActivePanelItems.size > 0) scheduleActivePanelItemReplay(this.hostElement || this);
       }
@@ -285,7 +273,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         if (argExpanded || flexyHasVisibleFullBleedPanels(ctrl, target)) flexyFlushDeferredPanelsLocation(ctrl);
         return;
       }
-      if (!hasPanelArg && !WATCH_UI_PANEL_OPEN_ACTIONS.has(actionName)) return;
+      if (!hasPanelArg && !getWatchUiSets().panelOpenActions.has(actionName)) return;
       const origApply = ctrl?.__ythoOrigStamperApply;
       if (isFn(origApply)) watchUiFlushAllPending(ctrl, origApply, ['panels', 'inline-panels']);
       flexyFlushDeferredPanelsLocation(ctrl);
@@ -342,12 +330,13 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       const active = Boolean(config.enabled && config.instantWatchPaint);
       const host = this.hostElement || this;
       bindFlexyPanelFlushListener(this, host);
-      if ((config.enabled && (config.trimPayloads || config.trimWatchPayload || config.instantWatchPaint)) && WATCH_UI_DEFERRED_AD_SLOTS.has(prop)) {
+      const s = getWatchUiSets();
+      if ((config.enabled && (config.trimPayloads || config.trimWatchPayload || config.instantWatchPaint)) && s.deferredAdSlots.has(prop)) {
         const adSlot = watchUiEnsureWritableSlot(this, prop);
         if (adSlot) { adSlot.initialRenderPriority = 0; adSlot.renderPriority = 0; }
         return origApply.apply(this, arguments);
       }
-      if (active && (WATCH_FLEXY_PROMOTE_SLOTS.has(prop) || WATCH_FLEXY_PROMOTE_CIDS.has(cid))) {
+      if (active && (s.flexyPromoteSlots.has(prop) || s.flexyPromoteCids.has(cid))) {
         const promSlot = watchUiEnsureWritableSlot(this, prop);
         if (promSlot) { promSlot.initialRenderPriority = 4; promSlot.renderPriority = 4; }
         const res = runWatchUiBoost(() => origApply.apply(this, arguments));
@@ -356,13 +345,13 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         }
         return res;
       }
-      if (WATCH_UI_PANEL_SLOTS.has(prop)) {
+      if (s.panelSlots.has(prop)) {
         const isRoot = Boolean(rec && prop === rec.path);
         const expanded = (isRoot && watchUiHasExpandedPanelData(rec.value)) || (!isRoot && String(rec?.value || '') === WATCH_UI_EXPANDED_VIS) || watchUiHasExpandedPanelDom(host, cid);
         return applyStamperSlotPolicy(this, prop, cid, rec, origApply, active && !expanded);
       }
       if (prop === WATCH_UI_MICROFORMAT_SLOT) return applyStamperSlotPolicy(this, prop, cid, rec, origApply, active);
-      if (WATCH_UI_HIDDEN_FLEXY_SLOTS.has(prop)) return applyStamperSlotPolicy(this, prop, cid, rec, origApply, active && watchUiIsContainerHidden(this, host, cid));
+      if (s.hiddenFlexySlots.has(prop)) return applyStamperSlotPolicy(this, prop, cid, rec, origApply, active && watchUiIsContainerHidden(this, host, cid));
       return origApply.apply(this, arguments);
     });
 
@@ -427,8 +416,9 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     activeFlexyCtrl = ctrl;
     if (!config.enabled) return;
     const sd = ctrl.stampDom;
+    const s = getWatchUiSets();
     if ((config.trimWatchPayload || config.trimPayloads) && isObj(sd)) {
-      for (const prop of WATCH_UI_DEFERRED_AD_SLOTS) {
+      for (const prop of s.deferredAdSlots) {
         const adSlot = watchUiEnsureWritableSlot(ctrl, prop);
         if (adSlot) { adSlot.initialRenderPriority = 0; adSlot.renderPriority = 0; }
       }
@@ -438,17 +428,17 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     bindFlexyPanelFlushListener(ctrl, el);
     if (!isObj(sd)) return;
     const prioMap = (ctrl.__ythoJobPrio ||= Object.create(null));
-    for (const prop of WATCH_UI_PANEL_SLOTS) {
+    for (const prop of s.panelSlots) {
       const cid = sd[prop]?.id || sd[prop]?.container;
       if (cid && !watchUiHasExpandedPanelDom(el, cid)) watchUiDeferSlot(ctrl, prop, cid, prioMap);
     }
-    for (const prop of WATCH_UI_HIDDEN_FLEXY_SLOTS) {
+    for (const prop of s.hiddenFlexySlots) {
       const cid = sd[prop]?.id || sd[prop]?.container;
       if (cid && watchUiIsContainerHidden(ctrl, el, cid)) watchUiDeferSlot(ctrl, prop, cid, prioMap);
     }
     const mf = sd[WATCH_UI_MICROFORMAT_SLOT];
     if (mf) watchUiDeferSlot(ctrl, WATCH_UI_MICROFORMAT_SLOT, mf.id || mf.container, prioMap);
-    for (const prop of WATCH_FLEXY_PROMOTE_SLOTS) {
+    for (const prop of s.flexyPromoteSlots) {
       if (isObj(sd[prop])) {
         const promSlot = watchUiEnsureWritableSlot(ctrl, prop);
         if (promSlot) { promSlot.initialRenderPriority = 4; promSlot.renderPriority = 4; }
@@ -460,7 +450,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     wrapStampDomArray(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperSdcStamper(prop, cid, rec) {
       if (!this.__ythoOrigStamperApply) this.__ythoOrigStamperApply = origApply;
-      if (!WATCH_UI_STRUCTURED_DESC_SLOTS.has(prop)) return origApply.apply(this, arguments);
+      if (!getWatchUiSets().structuredDescSlots.has(prop)) return origApply.apply(this, arguments);
       const host = this.hostElement || this;
       return applyStamperSlotPolicy(this, prop, cid, rec, origApply, Boolean(config.enabled && config.instantWatchPaint && host?.hidden === true));
     });
@@ -480,7 +470,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     const sd = ctrl.stampDom;
     if (!isObj(sd)) return;
     const prioMap = (ctrl.__ythoJobPrio ||= Object.create(null));
-    for (const prop of WATCH_UI_STRUCTURED_DESC_SLOTS) watchUiDeferSlot(ctrl, prop, sd[prop]?.id || sd[prop]?.container, prioMap);
+    for (const prop of getWatchUiSets().structuredDescSlots) watchUiDeferSlot(ctrl, prop, sd[prop]?.id || sd[prop]?.container, prioMap);
   }
 
   // Override initialCount for the watch sidebar and cap watch comments initial stamping,
@@ -523,7 +513,8 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   function applyCompactSidebarCardProto(target) {
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperCompactCardStamper(prop, cid) {
-      if (config.enabled && (config.maxInlinePreviewPlayers ?? 0) === 0 && (WATCH_CARD_DEAD_PREVIEW_SLOTS.has(prop) || WATCH_CARD_DEAD_PREVIEW_CIDS.has(cid))) {
+      const s = getWatchUiSets();
+      if (config.enabled && (config.maxInlinePreviewPlayers ?? 0) === 0 && (s.cardDeadPreviewSlots.has(prop) || s.cardDeadPreviewCids.has(cid))) {
         const slot = watchUiEnsureWritableSlot(this, prop);
         if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
       }
@@ -533,25 +524,26 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   function primeCompactSidebarCardInstance(ctrl) {
     if (!ctrl || !config.enabled || (config.maxInlinePreviewPlayers ?? 0) !== 0 || !isObj(ctrl.stampDom)) return;
-    for (const prop of WATCH_CARD_DEAD_PREVIEW_SLOTS) {
+    for (const prop of getWatchUiSets().cardDeadPreviewSlots) {
       const slot = watchUiEnsureWritableSlot(ctrl, prop);
       if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
     }
   }
 
-  function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false, hookControllerDiscovery = false) {
-    const installGhostTrap = applyCtrlProto === applyGhostCommentsProto || applyCtrlProto === applyItemSectionProto;
-    const registerPatch = (ctor, mountedSyncBatch = null) => {
+  function buildWatchComponentPatcher(tag, applyCtrlProto, applyCtrlInstance = null, hookControllerDiscovery = false) {
+    const installGhostTrap = Boolean(cHelpers && (applyCtrlProto === cHelpers.applyGhostCommentsProto || applyCtrlProto === cHelpers.applyItemSectionProto));
+    return (ctor, mountedSyncBatch = null) => {
       const proto = ctor?.prototype;
       const isPolySiWrapper = isObj(proto) && (isFn(proto.mountComponent) || isFn(proto.createElement));
       const patchCtrlObj = (ctrl, host) => {
         if (!isObj(ctrl)) return false;
         const ctrlProto = Object.getPrototypeOf(ctrl);
+        const protosSet = cHelpers?.patchedCtrlProtos || fallbackPatchedCtrlProtos;
         let patched = false;
-        if (ctrlProto && ctrlProto !== Object.prototype && !patchedCtrlProtos.has(ctrlProto) && watchUiMarkOwn(ctrlProto, `__ythoWatchUi_${tag}`)) {
+        if (ctrlProto && ctrlProto !== Object.prototype && !protosSet.has(ctrlProto) && watchUiMarkOwn(ctrlProto, `__ythoWatchUi_${tag}`)) {
           applyCtrlProto(ctrlProto); patched = true;
         }
-        if (hookControllerDiscovery && patchControllerProtoFromObj(ctrl)) patched = true;
+        if (hookControllerDiscovery && cHelpers?.patchControllerProtoFromObj(ctrl)) patched = true;
         if (applyCtrlInstance) applyCtrlInstance(ctrl, host);
         return patched;
       };
@@ -561,12 +553,12 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         let ctrlProtoPatched = false;
         if (ctrl) {
           if (patchCtrlObj(ctrl, host)) ctrlProtoPatched = true;
-          if (hookControllerDiscovery && unwrapAndPatchCtrl(host)) ctrlProtoPatched = true;
+          if (hookControllerDiscovery && cHelpers?.unwrapAndPatchCtrl(host)) ctrlProtoPatched = true;
           if (ctrl !== host) applyCtrlProto(ctrl);
-          patchOwnWatchMethods(ctrl);
+          cHelpers?.patchOwnWatchMethods(ctrl);
         }
         applyCtrlProto(host);
-        patchOwnWatchMethods(host);
+        cHelpers?.patchOwnWatchMethods(host);
         return ctrlProtoPatched;
       };
 
@@ -583,7 +575,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         }
       });
 
-      if (installGhostTrap && isObj(proto)) installGhostCommentsProtoTrap(proto);
+      if (installGhostTrap && isObj(proto)) cHelpers?.installGhostCommentsProtoTrap(proto);
       if (isObj(proto)) {
         for (const cProp of ['polymerController', 'inst']) {
           const ownDesc = Object.getOwnPropertyDescriptor(proto, cProp);
@@ -593,11 +585,11 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
             inhDesc = Object.getOwnPropertyDescriptor(p, cProp);
           }
           if (inhDesc && isFn(inhDesc.set) && (inhDesc.configurable || !ownDesc)) {
-            const trapSet = function (v) { inhDesc.set.call(this, v); if (isObj(v)) { patchCtrlObj(v, this); patchOwnWatchMethods(v); } };
+            const trapSet = function (v) { inhDesc.set.call(this, v); if (isObj(v)) { patchCtrlObj(v, this); cHelpers?.patchOwnWatchMethods(v); } };
             trapSet.__ythoCtrlTrap = true;
             try { Object.defineProperty(proto, cProp, { configurable: true, enumerable: true, get: inhDesc.get ? function () { return inhDesc.get.call(this); } : undefined, set: trapSet }); } catch {}
           } else if (!ownDesc && !(cProp in proto)) {
-            const trapSet = function (v) { try { Object.defineProperty(this, cProp, { value: v, writable: true, configurable: true, enumerable: true }); } catch {} if (isObj(v)) { patchCtrlObj(v, this); patchOwnWatchMethods(v); } };
+            const trapSet = function (v) { try { Object.defineProperty(this, cProp, { value: v, writable: true, configurable: true, enumerable: true }); } catch {} if (isObj(v)) { patchCtrlObj(v, this); cHelpers?.patchOwnWatchMethods(v); } };
             trapSet.__ythoCtrlTrap = true;
             try { Object.defineProperty(proto, cProp, { configurable: true, enumerable: true, get() { return undefined; }, set: trapSet }); } catch {}
           }
@@ -606,9 +598,9 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
           wrapMethod(proto, 'createElement', (orig) => function hyperWatchUiCreateEl() {
             const res = orig.apply(this, arguments);
             const patched = isObj(res) && patchCtrlObj(res, this);
-            if (isObj(res)) patchOwnWatchMethods(res);
+            if (isObj(res)) cHelpers?.patchOwnWatchMethods(res);
             if (!patched || (this.polymerController !== res && this.inst !== res && this.__dataHost !== res)) syncHostController(this);
-            else patchOwnWatchMethods(this);
+            else cHelpers?.patchOwnWatchMethods(this);
             return res;
           });
         }
@@ -618,7 +610,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
             const res = orig.apply(this, arguments);
             syncHostController(this);
             if (isObj(res) && res !== this.polymerController && res !== this.inst && res !== this.__dataHost) {
-              patchCtrlObj(res, this); patchOwnWatchMethods(res);
+              patchCtrlObj(res, this); cHelpers?.patchOwnWatchMethods(res);
             }
             return res;
           });
@@ -653,17 +645,21 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         else { const mounted = doc.querySelectorAll(tag); for (let i = 0; i < mounted.length; i++) syncHostController(mounted[i]); }
       }
     };
+  }
+
+  function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false, hookControllerDiscovery = false) {
+    const registerPatch = buildWatchComponentPatcher(tag, applyCtrlProto, applyCtrlInstance, hookControllerDiscovery);
     if (isExtra && extraTagPatches) extraTagPatches.set(tag, registerPatch);
     else pendingTags[tag] = registerPatch;
   }
 
-  // Wrap win.Polymer safely so late Polymer registrations defining ghost/expander methods are patched immediately
-  if (isFn(win?.Polymer) && !win.Polymer.__ytHyperOptWrapped) {
+  function wrapWinPolymerForComments(ch) {
+    if (!ch || !isFn(win?.Polymer) || win.Polymer.__ytHyperOptWrapped) return;
     const origPolymer = win.Polymer;
     const wrappedPolymer = function hyperPolymerWrap(info) {
       if (isObj(info)) {
-        if (isFn(info.numberOfGhostCommentsChanged)) applyGhostCommentsProto(info);
-        if (isFn(info.calculateCanCollapse)) applyExpanderProto(info);
+        if (isFn(info.numberOfGhostCommentsChanged)) ch.applyGhostCommentsProto(info);
+        if (isFn(info.calculateCanCollapse)) ch.applyExpanderProto(info);
       }
       return origPolymer.apply(this, arguments);
     };
@@ -681,7 +677,8 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       });
     }
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperWatchMetaStamper(prop, cid) {
-      if (config.enabled && config.instantWatchPaint && (WATCH_META_PROMOTE_SLOTS.has(prop) || WATCH_META_PROMOTE_CIDS.has(cid))) {
+      const s = getWatchUiSets();
+      if (config.enabled && config.instantWatchPaint && (s.metaPromoteSlots.has(prop) || s.metaPromoteCids.has(cid))) {
         const slot = watchUiEnsureWritableSlot(this, prop);
         if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
         const res = runWatchUiBoost(() => origApply.apply(this, arguments));
@@ -698,7 +695,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   function primeWatchMetadataInstance(ctrl) {
     if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
     if (config.instantWatchPaint) {
-      for (const prop of WATCH_META_PROMOTE_SLOTS) {
+      for (const prop of getWatchUiSets().metaPromoteSlots) {
         const slot = watchUiEnsureWritableSlot(ctrl, prop);
         if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
       }
@@ -720,17 +717,45 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   patchWatchComponent('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
   patchWatchComponent('ytd-compact-video-renderer', applyCompactSidebarCardProto, primeCompactSidebarCardInstance, true);
-  patchWatchComponent('ytd-menu-renderer', applyMenuLayoutCoalesceProto, null, true);
-  patchWatchComponent('yt-related-chip-cloud-renderer', (t) => { applyAroundVideoFastProto(t); applyMenuLayoutCoalesceProto(t); }, null, true);
+  patchWatchComponent('yt-related-chip-cloud-renderer', (t) => { applyAroundVideoFastProto(t); cHelpers?.applyMenuLayoutCoalesceProto(t); }, null, true);
   for (const t of ['ytd-video-owner-renderer', 'ytd-video-primary-info-renderer', 'ytd-video-secondary-info-renderer']) {
     patchWatchComponent(t, applyAroundVideoFastProto, null, deferWatchTags);
   }
-  patchWatchComponent('ytd-item-section-renderer', applyItemSectionProto, null, deferWatchTags, true);
-  for (const t of ['ytd-continuation-item-renderer', 'ytd-comments-entry-point-header-renderer', 'ytd-comments-header-renderer', 'ytd-comment-replies-renderer', 'ytd-comments']) {
-    patchWatchComponent(t, applyGhostCommentsProto, null, true, true);
-  }
-  for (const t of ['ytd-expander', 'ytd-text-inline-expander', 'ytd-comment-view-model', 'ytd-comment-thread-renderer']) {
-    patchWatchComponent(t, applyExpanderProto, null, true, true);
+  const registerCommentTags = (ch, registerFn) => {
+    wrapWinPolymerForComments(ch);
+    registerFn('ytd-menu-renderer', ch.applyMenuLayoutCoalesceProto, null, true, false);
+    registerFn('ytd-item-section-renderer', ch.applyItemSectionProto, null, deferWatchTags, true);
+    for (const t of ['ytd-continuation-item-renderer', 'ytd-comments-entry-point-header-renderer', 'ytd-comments-header-renderer', 'ytd-comment-replies-renderer', 'ytd-comments']) {
+      registerFn(t, ch.applyGhostCommentsProto, null, true, true);
+    }
+    for (const t of ['ytd-expander', 'ytd-text-inline-expander', 'ytd-comment-view-model', 'ytd-comment-thread-renderer']) {
+      registerFn(t, ch.applyExpanderProto, null, true, true);
+    }
+  };
+  if (cHelpers) {
+    registerCommentTags(cHelpers, patchWatchComponent);
+  } else {
+    ctx.__ythoMountWatchComments = (factory) => {
+      const ch = initCommentHelpers(factory);
+      const ce = win?.customElements;
+      if (!ch || !ce) return;
+      const chipCtor = ce.get?.('yt-related-chip-cloud-renderer');
+      if (chipCtor) {
+        if (isObj(chipCtor.generatedFrom)) ch.applyMenuLayoutCoalesceProto(chipCtor.generatedFrom);
+        if (isObj(chipCtor.prototype)) ch.applyMenuLayoutCoalesceProto(chipCtor.prototype);
+      }
+      const mountedBatch = new Map();
+      registerCommentTags(ch, (tag, applyProto, applyInst, _isExtra, hookDisc) => {
+        const patch = buildWatchComponentPatcher(tag, applyProto, applyInst, hookDisc);
+        const existing = ce.get?.(tag);
+        if (existing) patch(existing, mountedBatch);
+        else if (isFn(ce.whenDefined)) { try { ce.whenDefined(tag).then(() => { const c = ce.get?.(tag); if (c) patch(c); }, () => {}); } catch {} }
+      });
+      if (mountedBatch.size > 0 && isFn(doc?.querySelectorAll)) {
+        const mounted = doc.querySelectorAll(Array.from(mountedBatch.keys()).join(','));
+        for (let i = 0; i < mounted.length; i++) mountedBatch.get(mounted[i]?.tagName?.toLowerCase?.())?.(mounted[i]);
+      }
+    };
   }
 }
 

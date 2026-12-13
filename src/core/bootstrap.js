@@ -17,9 +17,35 @@ import { bootHyperOptDeferred } from './bootstrap-deferred.js';
 
 const BOOT_HANDOFF_SYM = Symbol.for('ytho.boot.v1');
 
+let bootConfigKeys = null;
+function getBootConfigKeys() {
+  return bootConfigKeys || (bootConfigKeys = Object.freeze(Object.keys(DEFAULT_CONFIG).sort()));
+}
+
+function fnvMixStr(h, s) {
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h;
+}
+
+function fnvMixVal(h, v) {
+  if (typeof v === 'boolean') return fnvMixStr(h, v ? 'true' : 'false');
+  if (typeof v === 'string') return fnvMixStr(h, v);
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      if (i > 0) { h ^= 44; h = Math.imul(h, 16777619); }
+      h = fnvMixStr(h, String(v[i]));
+    }
+    return h;
+  }
+  return fnvMixStr(h, String(v));
+}
+
 function bootComputeCfgDigest(cfg) {
   if (!cfg || typeof cfg !== 'object') return '';
-  const sortedDefault = boot2GetKeySets().configKeys;
+  const sortedDefault = getBootConfigKeys();
   let keys = sortedDefault;
   let ownCount = 0;
   for (const k in cfg) {
@@ -38,12 +64,10 @@ function bootComputeCfgDigest(cfg) {
   let h = 2166136261;
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
-    const v = cfg[k];
-    const entry = `${k}=${Array.isArray(v) ? v.join(',') : String(v)};`;
-    for (let j = 0; j < entry.length; j++) {
-      h ^= entry.charCodeAt(j);
-      h = Math.imul(h, 16777619);
-    }
+    h = fnvMixStr(h, k);
+    h ^= 61; h = Math.imul(h, 16777619); // '='
+    h = fnvMixVal(h, cfg[k]);
+    h ^= 59; h = Math.imul(h, 16777619); // ';'
   }
   return (h >>> 0).toString(36);
 }
@@ -71,7 +95,7 @@ function boot2GetKeySets() {
         'enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions',
         'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus',
       ]),
-      configKeys: Object.freeze(Object.keys(DEFAULT_CONFIG).sort()),
+      configKeys: getBootConfigKeys(),
     };
   }
   return boot2KeySets;
@@ -148,7 +172,10 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   };
 
   const timerHandle = installTimerScheduler(ctx);
-  if (!isBlankSubFrame) installDomWriteDedup(ctx);
+  if (!isBlankSubFrame && typeof installDomWriteDedup === 'function') {
+    installDomWriteDedup(ctx);
+    ctx.__ythoDwdInstalled = true;
+  }
   const telemetryHandle = installTelemetrySilencer(ctx);
 
   let ytcfgHandle = null;

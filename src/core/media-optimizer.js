@@ -268,7 +268,7 @@ export function installMediaOptimizer(ctx) {
     onSharedEvent(doc, 'timeupdate', () => {
       if (!config.enabled || !config.trimMediaBuffer || trackedBuffers.size === 0 || doc.hidden) return;
       const now = Date.now();
-      if (now - lastOpportunisticTrimAt < 20_000 || now < fullscreenPauseUntil || now < seekCooldownUntil) return;
+      if (now - lastOpportunisticTrimAt < 10_000 || now < fullscreenPauseUntil || now < seekCooldownUntil) return;
       lastOpportunisticTrimAt = now;
       trimPastBuffers(false);
     }, { capture: true, passive: true });
@@ -289,12 +289,15 @@ export function installMediaOptimizer(ctx) {
 
     onSharedEvent(doc, 'visibilitychange', () => {
       hiddenTrimTimer = clearTimer(natives, hiddenTrimTimer, win);
-      if (doc.hidden && config.enabled && config.trimMediaBuffer && trackedBuffers.size > 0) {
-        const sched = natives.setTimeout || setTimeout;
-        hiddenTrimTimer = sched.call(win, () => {
-          hiddenTrimTimer = null;
-          if (doc.hidden) trimPastBuffers(true);
-        }, 10000);
+      if (doc.hidden && config.enabled && config.trimMediaBuffer) {
+        pruneDeadBuffers();
+        if (trackedBuffers.size > 0) {
+          const sched = natives.setTimeout || setTimeout;
+          hiddenTrimTimer = sched.call(win, () => {
+            hiddenTrimTimer = null;
+            if (doc.hidden) trimPastBuffers(true);
+          }, 10000);
+        }
       }
     }, { passive: true });
   }

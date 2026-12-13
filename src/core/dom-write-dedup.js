@@ -1,28 +1,24 @@
 import { attachFullscreenListeners, bumpDeadline, clearTimer, isDocumentFullscreen, isFn, onSharedEvent } from './dom-helpers.js';
 
 const DWD_FS_POLISH_WINDOW_MS = 32;
-const DWD_PAGE_CONTAINER_TAGS = new Set([
-  'HTML',
-  'BODY',
-  'YTD-APP',
-  'YTD-WATCH-FLEXY',
-  'YTD-WATCH-GRID',
-]);
-const DWD_PLAYER_IDS = new Set([
-  'movie_player',
-  'shorts-player',
-  'player-container-outer',
-  'player-container-inner',
-  'full-bleed-container',
-  'player-full-bleed-container',
-]);
-const DWD_PLAYER_TAGS = new Set([
-  'YTD-WATCH-FLEXY',
-  'YTD-WATCH-GRID',
-  'YTD-PLAYER',
-  'YTD-SHORTS',
-  'VIDEO',
-]);
+let dwdSetsCache = null;
+function getDwdSets() {
+  if (!dwdSetsCache) {
+    dwdSetsCache = {
+      pageTags: new Set(['HTML', 'BODY', 'YTD-APP', 'YTD-WATCH-FLEXY', 'YTD-WATCH-GRID']),
+      playerIds: new Set([
+        'movie_player',
+        'shorts-player',
+        'player-container-outer',
+        'player-container-inner',
+        'full-bleed-container',
+        'player-full-bleed-container',
+      ]),
+      playerTags: new Set(['YTD-WATCH-FLEXY', 'YTD-WATCH-GRID', 'YTD-PLAYER', 'YTD-SHORTS', 'VIDEO']),
+    };
+  }
+  return dwdSetsCache;
+}
 const DWD_PLAYER_ANCESTOR_SEL =
   '#movie_player, #shorts-player, .html5-video-player, #player-container-outer, #player-container-inner, #full-bleed-container, #player-full-bleed-container';
 
@@ -32,13 +28,14 @@ function dwdHasElementInfo(target) {
 
 function dwdIsPlayerTarget(target, doc) {
   if (!target) return false;
+  const sets = getDwdSets();
   const fsEl = doc && (doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement);
   if (fsEl) {
     if (target === fsEl) return true;
-    if (!DWD_PAGE_CONTAINER_TAGS.has(fsEl.tagName) && fsEl.contains?.(target)) return true;
+    if (!sets.pageTags.has(fsEl.tagName) && fsEl.contains?.(target)) return true;
   }
-  if (target.id && DWD_PLAYER_IDS.has(target.id)) return true;
-  if (target.tagName && DWD_PLAYER_TAGS.has(target.tagName)) return true;
+  if (target.id && sets.playerIds.has(target.id)) return true;
+  if (target.tagName && sets.playerTags.has(target.tagName)) return true;
   if (target.classList?.contains?.('html5-video-player')) return true;
   if (isFn(target.closest) && target.closest(DWD_PLAYER_ANCESTOR_SEL)) return true;
   return false;
@@ -106,71 +103,12 @@ export function installDomWriteDedup(ctx) {
         let seenFsEpoch = fullscreenEpoch;
         let lastFullscreen = isDocumentFullscreen(doc);
 
+        this._callback = callback;
         this._disconnected = false;
         this._debounceTimer = null;
+        this._flushBound = null;
         this._pendingEntries = null;
         this._pendingFallback = null;
-
-        const queueEntries = (entries) => {
-          if (Array.isArray(entries)) {
-            let map = this._pendingEntries;
-            for (let i = 0; i < entries.length; i++) {
-              const entry = entries[i];
-              if (entry && entry.target) {
-                if (!map) {
-                  map = new Map();
-                  this._pendingEntries = map;
-                }
-                map.set(entry.target, entry);
-              } else {
-                this._pendingFallback = entries;
-              }
-            }
-          } else {
-            this._pendingFallback = entries;
-          }
-        };
-
-        this._flushDebounce = () => {
-          this._debounceTimer = null;
-          if (this._disconnected) return;
-          const now = Date.now();
-          if (fsPolishUntil > 0 && now >= fsPolishUntil) fsPolishUntil = 0;
-          if (
-            config.enabled &&
-            config.resizeLoopGuard &&
-            fsPolishUntil > 0 &&
-            this._pendingEntries &&
-            this._pendingEntries.size > 0 &&
-            dwdIsTargetListNonPlayer(this._pendingEntries.keys(), doc)
-          ) {
-            this._debounceTimer = natives.setTimeout(this._flushDebounce, Math.max(16, fsPolishUntil - now));
-            return;
-          }
-          const map = this._pendingEntries;
-          const fb = this._pendingFallback;
-          this._pendingFallback = null;
-          let pending = fb;
-          if (map && map.size > 0) {
-            pending = Array.from(map.values());
-            map.clear();
-          }
-          if (pending) callback.call(this, pending, this);
-        };
-
-        // Immediate delivery: fold in the latest pending size of targets missing from this batch,
-        // otherwise _clearDebounce would silently drop their final resize.
-        const deliverNow = (entries) => {
-          const pendingMap = this._pendingEntries;
-          if (pendingMap !== null && pendingMap.size > 0 && Array.isArray(entries)) {
-            for (let i = 0; i < entries.length; i++) {
-              if (entries[i]?.target) pendingMap.delete(entries[i].target);
-            }
-            if (pendingMap.size > 0) entries = Array.from(pendingMap.values()).concat(entries);
-          }
-          this._clearDebounce();
-          callback.call(this, entries, this);
-        };
 
         this._native = new NativeRO((entries) => {
           if (this._disconnected) return;
@@ -197,30 +135,29 @@ export function installDomWriteDedup(ctx) {
           }
           if (fsPolishUntil > 0 && now >= fsPolishUntil) fsPolishUntil = 0;
           if (!config.enabled || !config.resizeLoopGuard) {
-            deliverNow(entries);
+            this._deliverNow(entries);
             return;
           }
           if (fsPolishUntil > 0) {
             if (dwdIsBatchNonPlayer(entries, doc)) {
-              queueEntries(entries);
+              this._queueEntries(entries);
               if (this._debounceTimer === null) {
-                const delay = Math.max(16, fsPolishUntil - now);
-                this._debounceTimer = natives.setTimeout(this._flushDebounce, delay);
+                this._scheduleDebounce(Math.max(16, fsPolishUntil - now));
               }
               return;
             }
             dampenedUntil = 0;
             callCount = 0;
             windowStart = 0;
-            deliverNow(entries);
+            this._deliverNow(entries);
             return;
           }
           if (now < navBypassUntil) {
-            deliverNow(entries);
+            this._deliverNow(entries);
             return;
           }
           if (dwdBatchHasPlayerTarget(entries, doc)) {
-            deliverNow(entries);
+            this._deliverNow(entries);
             return;
           }
           if (now - windowStart > 500) {
@@ -234,16 +171,82 @@ export function installDomWriteDedup(ctx) {
           }
 
           if (now < dampenedUntil) {
-            queueEntries(entries);
+            this._queueEntries(entries);
             stats.dampenedResizeLoops += 1;
             if (this._debounceTimer === null) {
-              this._debounceTimer = natives.setTimeout(this._flushDebounce, 120);
+              this._scheduleDebounce(120);
             }
             return;
           }
 
-          deliverNow(entries);
+          this._deliverNow(entries);
         });
+      }
+
+      _queueEntries(entries) {
+        if (Array.isArray(entries)) {
+          let map = this._pendingEntries;
+          for (let i = 0; i < entries.length; i++) {
+            const entry = entries[i];
+            if (entry && entry.target) {
+              if (!map) {
+                map = new Map();
+                this._pendingEntries = map;
+              }
+              map.set(entry.target, entry);
+            } else {
+              this._pendingFallback = entries;
+            }
+          }
+        } else {
+          this._pendingFallback = entries;
+        }
+      }
+
+      _scheduleDebounce(delayMs) {
+        const fn = this._flushBound || (this._flushBound = () => this._flushDebounce());
+        this._debounceTimer = natives.setTimeout(fn, delayMs);
+      }
+
+      _flushDebounce() {
+        this._debounceTimer = null;
+        if (this._disconnected) return;
+        const now = Date.now();
+        if (fsPolishUntil > 0 && now >= fsPolishUntil) fsPolishUntil = 0;
+        if (
+          config.enabled &&
+          config.resizeLoopGuard &&
+          fsPolishUntil > 0 &&
+          this._pendingEntries &&
+          this._pendingEntries.size > 0 &&
+          dwdIsTargetListNonPlayer(this._pendingEntries.keys(), doc)
+        ) {
+          this._scheduleDebounce(Math.max(16, fsPolishUntil - now));
+          return;
+        }
+        const map = this._pendingEntries;
+        const fb = this._pendingFallback;
+        this._pendingFallback = null;
+        let pending = fb;
+        if (map && map.size > 0) {
+          pending = Array.from(map.values());
+          map.clear();
+        }
+        if (pending) this._callback.call(this, pending, this);
+      }
+
+      // Immediate delivery: fold in the latest pending size of targets missing from this batch,
+      // otherwise _clearDebounce would silently drop their final resize.
+      _deliverNow(entries) {
+        const pendingMap = this._pendingEntries;
+        if (pendingMap !== null && pendingMap.size > 0 && Array.isArray(entries)) {
+          for (let i = 0; i < entries.length; i++) {
+            if (entries[i]?.target) pendingMap.delete(entries[i].target);
+          }
+          if (pendingMap.size > 0) entries = Array.from(pendingMap.values()).concat(entries);
+        }
+        this._clearDebounce();
+        this._callback.call(this, entries, this);
       }
 
       _clearDebounce() {

@@ -640,7 +640,7 @@ export function installWatchTurbo(ctx) {
         hiddenPurgeTimer = natives.setTimeout(() => {
           hiddenPurgeTimer = null;
           if (doc.hidden) pruneExpiredCaches(true);
-        }, 4_000);
+        }, 1_500);
       }
     } else {
       if (hiddenPurgeTimer !== null && isFn(natives.clearTimeout)) {

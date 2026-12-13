@@ -21,15 +21,20 @@ function parseJsonSafe(rawText) {
 function ptFindJsonClose(raw, openIdx, openCh, closeCh) {
   const len = raw.length;
   let depth = 0;
-  let inStr = false;
   for (let i = openIdx; i < len; i++) {
     const c = raw.charCodeAt(i);
-    if (inStr) {
-      if (c === 92) { i += 1; continue; } // '\\'
-      if (c === 34) inStr = false; // '"'
+    if (c === 34) {
+      let q = raw.indexOf('"', i + 1);
+      while (q !== -1 && raw.charCodeAt(q - 1) === 92) {
+        let bs = 1;
+        while (q - 1 - bs > i && raw.charCodeAt(q - 1 - bs) === 92) bs += 1;
+        if ((bs & 1) === 0) break;
+        q = raw.indexOf('"', q + 1);
+      }
+      if (q === -1) return -1;
+      i = q;
       continue;
     }
-    if (c === 34) { inStr = true; continue; }
     if (c === openCh) depth += 1;
     else if (c === closeCh) {
       depth -= 1;
@@ -57,138 +62,46 @@ function ptExpandCommaRange(raw, start, end, openContainerCh, closeContainerCh) 
   return null;
 }
 
-const FEED_SPLICE_SPECIAL_G_RE = /"(?:onResponseReceived|overlay"|playerAds"|adSlots"|adPlacements"|engagementPanels"|pageVisualEffects")/g;
+const WN_PROMOTED_KEY_SET = new Set([
+  'adSlotRenderer',
+  'promotedSparklesWebRenderer',
+  'compactPromotedVideoRenderer',
+  'compactPromotedItemRenderer',
+  'inFeedAdLayoutRenderer',
+  'statementBannerRenderer',
+  'merchandiseShelfRenderer',
+  'ticketShelfRenderer',
+  'brandVideoShelfRenderer',
+  'feedNudgeRenderer',
+  'inlineSurveyRenderer',
+  'actionCompanionAdRenderer',
+  'imageCompanionAdRenderer',
+]);
 
-function ptTrySpliceFeedAds(raw, config) {
-  let hasEngagementPanels = false;
-  FEED_SPLICE_SPECIAL_G_RE.lastIndex = 0;
-  let spec;
-  while ((spec = FEED_SPLICE_SPECIAL_G_RE.exec(raw)) !== null) {
-    const ch1 = spec[0].charCodeAt(1);
-    if (ch1 === 101) { // 'e' -> "engagementPanels"
-      hasEngagementPanels = true;
-    } else if (ch1 === 112 && spec[0].charCodeAt(2) === 97) { // "pageVisualEffects"
-      if (config?.disableAmbientMode) return null;
-    } else {
-      return null;
-    }
-  }
+const WN_COMMERCIAL_SHELF_SET = new Set([
+  'merchandiseShelfRenderer',
+  'ticketShelfRenderer',
+  'brandVideoShelfRenderer',
+  'mealbarPromoRenderer',
+  'inlineSurveyRenderer',
+  'feedNudgeRenderer',
+]);
 
-  const ranges = [];
-  let uiTrimmed = 0;
+function ptSpliceServiceTracking(raw, config, ranges) {
+  if (config?.silenceTelemetry === false) return 0;
+  const stpIdx = raw.indexOf('"serviceTrackingParams":[');
+  if (stpIdx === -1) return 0;
+  const arrStart = stpIdx + 24;
+  const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
+  if (arrEnd === -1 || arrEnd <= arrStart + 1) return 0;
+  const exp = ptExpandCommaRange(raw, stpIdx, arrEnd + 1, 123, 125);
+  if (!exp) return 0;
+  ranges.push(exp);
+  return 1;
+}
 
-  // Single-pass SIMD scan for `Renderer"` (every key in FEED_AD_KEY_SET ends with "Renderer")
-  let pos = raw.indexOf('Renderer"');
-  while (pos !== -1) {
-    // Fast-skip the two most frequent benign keys in YouTube feeds
-    const prevCh = pos > 0 ? raw.charCodeAt(pos - 1) : 0;
-    if (
-      (prevCh === 111 && pos >= 6 && raw.startsWith('"video', pos - 6)) ||
-      (prevCh === 109 && pos >= 9 && raw.startsWith('"richItem', pos - 9))
-    ) {
-      pos = raw.indexOf('Renderer"', pos + 9);
-      continue;
-    }
-
-    // Walk back to opening quote of the key (max 40 chars)
-    const minQ = pos > 40 ? pos - 40 : 0;
-    let keyStart = pos - 1;
-    while (keyStart >= minQ && raw.charCodeAt(keyStart) !== 34) keyStart -= 1;
-    if (keyStart >= minQ && raw.charCodeAt(keyStart) === 34) {
-      // Ensure it is a JSON property key (followed by optional whitespace + ':')
-      let afterQ = pos + 9;
-      while (afterQ < raw.length && raw.charCodeAt(afterQ) <= 32) afterQ += 1;
-      if (afterQ < raw.length && raw.charCodeAt(afterQ) === 58) {
-        const keyName = raw.slice(keyStart + 1, pos + 8);
-        if (FEED_AD_KEY_SET.has(keyName)) {
-          if (keyStart >= 32 && raw.startsWith('{"richItemRenderer":{"content":{', keyStart - 32)) {
-            const objStart = keyStart - 32;
-            const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
-            if (objEnd === -1) return null;
-            const exp = ptExpandCommaRange(raw, objStart, objEnd + 1, 91, 93);
-            if (!exp || exp.emptied) return null;
-            ranges.push(exp);
-            uiTrimmed += 1;
-            pos = raw.indexOf('Renderer"', objEnd + 1);
-            continue;
-          } else if (keyStart >= 35 && raw.startsWith('{"richSectionRenderer":{"content":{', keyStart - 35)) {
-            const objStart = keyStart - 35;
-            const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
-            if (objEnd === -1) return null;
-            const exp = ptExpandCommaRange(raw, objStart, objEnd + 1, 91, 93);
-            if (!exp || exp.emptied) return null;
-            ranges.push(exp);
-            uiTrimmed += 1;
-            pos = raw.indexOf('Renderer"', objEnd + 1);
-            continue;
-          } else if (keyStart >= 12 && raw.startsWith('"masthead":{', keyStart - 12)) {
-            const propStart = keyStart - 12;
-            const valEnd = ptFindJsonClose(raw, keyStart - 1, 123, 125);
-            if (valEnd === -1) return null;
-            const exp = ptExpandCommaRange(raw, propStart, valEnd + 1, 123, 125);
-            if (!exp) return null;
-            ranges.push(exp);
-            uiTrimmed += 1;
-            pos = raw.indexOf('Renderer"', valEnd + 1);
-            continue;
-          } else {
-            return null;
-          }
-        }
-      }
-    }
-    pos = raw.indexOf('Renderer"', pos + 9);
-  }
-
-  // 2. Strip ad engagement panels if present
-  if (hasEngagementPanels) {
-    const epIdx = raw.indexOf('"engagementPanels":[');
-    if (epIdx !== -1) {
-      const arrStart = epIdx + 19;
-      const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
-      if (arrEnd === -1) return null;
-      const slice = raw.slice(arrStart, arrEnd + 1);
-      if (AD_PANEL_RE.test(slice)) {
-        const panels = parseJsonSafe(slice);
-        if (!Array.isArray(panels)) return null;
-        let w = 0;
-        for (let i = 0; i < panels.length; i++) {
-          const r = panels[i]?.engagementPanelSectionListRenderer;
-          const id = r ? r.panelIdentifier || r.targetId || '' : '';
-          if (!(id && AD_PANEL_RE.test(id))) {
-            if (w !== i) panels[w] = panels[i];
-            w += 1;
-          }
-        }
-        if (w !== panels.length) {
-          uiTrimmed += panels.length - w;
-          panels.length = w;
-          ranges.push({ start: arrStart, end: arrEnd + 1, replacement: NATIVE_JSON_STRINGIFY(panels) });
-        }
-      }
-    }
-  }
-
-  if (uiTrimmed === 0) return { text: raw, trimmedItems: 0 };
-
-  // 3. Strip serviceTrackingParams when uiTrimmed > 0
-  let stpTrimmed = 0;
-  if (config?.silenceTelemetry !== false) {
-    const stpIdx = raw.indexOf('"serviceTrackingParams":[');
-    if (stpIdx !== -1) {
-      const arrStart = stpIdx + 24;
-      const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
-      if (arrEnd !== -1 && arrEnd > arrStart + 1) {
-        const exp = ptExpandCommaRange(raw, stpIdx, arrEnd + 1, 123, 125);
-        if (exp) {
-          ranges.push(exp);
-          stpTrimmed = 1;
-        }
-      }
-    }
-  }
-
-  ranges.sort((a, b) => a.start - b.start);
+function ptApplyRanges(raw, ranges) {
+  if (ranges.length > 1) ranges.sort((a, b) => a.start - b.start);
   let out = '';
   let cursor = 0;
   for (let i = 0; i < ranges.length; i++) {
@@ -198,8 +111,408 @@ function ptTrySpliceFeedAds(raw, config) {
     if (r.replacement !== undefined) out += r.replacement;
     cursor = r.end;
   }
-  out += raw.slice(cursor);
-  return { text: out, trimmedItems: uiTrimmed + stpTrimmed };
+  return out + raw.slice(cursor);
+}
+
+function ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges) {
+  const arrStart = ptSkipWs(raw, epIdx + 19, len);
+  if (raw.charCodeAt(arrStart) !== 91) return -1;
+  const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
+  if (arrEnd === -1) return -1;
+  const slice = raw.slice(arrStart, arrEnd + 1);
+  if (!AD_PANEL_RE.test(slice)) return 0;
+  const panels = parseJsonSafe(slice);
+  if (!Array.isArray(panels)) return -1;
+  let w = 0;
+  for (let i = 0; i < panels.length; i++) {
+    const r = panels[i]?.engagementPanelSectionListRenderer;
+    const id = r ? r.panelIdentifier || r.targetId || '' : '';
+    if (!(id && AD_PANEL_RE.test(id))) {
+      if (w !== i) panels[w] = panels[i];
+      w += 1;
+    }
+  }
+  if (w === panels.length) return 0;
+  const removed = panels.length - w;
+  panels.length = w;
+  ranges.push({ start: arrStart, end: arrEnd + 1, replacement: NATIVE_JSON_STRINGIFY(panels) });
+  return removed;
+}
+
+function ptTrySpliceFeedAds(raw, config) {
+  const len = raw.length;
+  // Minified YouTube JSON always starts with '{"'; pretty-printed JSON falls back cleanly to JSON.parse.
+  if (len < 2 || raw.charCodeAt(0) !== 123 || raw.charCodeAt(1) !== 34) return null;
+
+  const ranges = [];
+  let uiTrimmed = 0;
+  let epIdx = -1;
+  const stripAmbient = Boolean(config?.disableAmbientMode);
+
+  // Single-pass SIMD scan on `":` — hits only JSON keys (~0.27ms/MB vs ~1.2ms regex / ~3.1ms multi-indexOf)
+  let pos = raw.indexOf('":');
+  while (pos !== -1) {
+    const c1 = raw.charCodeAt(pos - 1);
+    if (c1 === 114) { // 'r' -> check ...Renderer"
+      if (pos >= 8 && raw.charCodeAt(pos - 2) === 101 && raw.startsWith('Renderer', pos - 8)) {
+        const prevCh = pos > 8 ? raw.charCodeAt(pos - 9) : 0;
+        if (
+          !(prevCh === 111 && pos >= 14 && raw.startsWith('"video', pos - 14)) &&
+          !(prevCh === 109 && pos >= 17 && raw.startsWith('"richItem', pos - 17))
+        ) {
+          const minQ = pos > 48 ? pos - 48 : 0;
+          let keyStart = pos - 9;
+          while (keyStart >= minQ && raw.charCodeAt(keyStart) !== 34) keyStart -= 1;
+          if (keyStart >= minQ && raw.charCodeAt(keyStart) === 34 && (keyStart === 0 || raw.charCodeAt(keyStart - 1) !== 92)) {
+            const keyName = raw.slice(keyStart + 1, pos);
+            if (FEED_AD_KEY_SET.has(keyName)) {
+              if (keyStart >= 32 && raw.startsWith('{"richItemRenderer":{"content":{', keyStart - 32)) {
+                const objStart = keyStart - 32;
+                const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
+                if (objEnd === -1) return null;
+                const exp = ptExpandCommaRange(raw, objStart, objEnd + 1, 91, 93);
+                if (!exp || exp.emptied) return null;
+                ranges.push(exp);
+                uiTrimmed += 1;
+                pos = raw.indexOf('":', objEnd + 1);
+                continue;
+              } else if (keyStart >= 35 && raw.startsWith('{"richSectionRenderer":{"content":{', keyStart - 35)) {
+                const objStart = keyStart - 35;
+                const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
+                if (objEnd === -1) return null;
+                const exp = ptExpandCommaRange(raw, objStart, objEnd + 1, 91, 93);
+                if (!exp || exp.emptied) return null;
+                ranges.push(exp);
+                uiTrimmed += 1;
+                pos = raw.indexOf('":', objEnd + 1);
+                continue;
+              } else if (keyStart >= 12 && raw.startsWith('"masthead":{', keyStart - 12)) {
+                const propStart = keyStart - 12;
+                const valEnd = ptFindJsonClose(raw, keyStart - 1, 123, 125);
+                if (valEnd === -1) return null;
+                const exp = ptExpandCommaRange(raw, propStart, valEnd + 1, 123, 125);
+                if (!exp) return null;
+                ranges.push(exp);
+                uiTrimmed += 1;
+                pos = raw.indexOf('":', valEnd + 1);
+                continue;
+              } else {
+                return null;
+              }
+            }
+          }
+        }
+      }
+    } else if (c1 === 115) { // 's' -> Actions / Endpoints / Ads / Slots / Placements / VisualEffects / Panels
+      const c2 = raw.charCodeAt(pos - 2);
+      if (c2 === 110) {
+        if (pos >= 26 && raw.startsWith('"onResponseReceivedActions', pos - 26)) return null;
+      } else if (c2 === 116) {
+        if (
+          (pos >= 28 && raw.startsWith('"onResponseReceivedEndpoints', pos - 28)) ||
+          (pos >= 8 && raw.startsWith('"adSlots', pos - 8)) ||
+          (pos >= 13 && raw.startsWith('"adPlacements', pos - 13)) ||
+          (stripAmbient && pos >= 18 && raw.startsWith('"pageVisualEffects', pos - 18))
+        ) {
+          return null;
+        }
+      } else if (c2 === 100) {
+        if (pos >= 10 && raw.startsWith('"playerAds', pos - 10)) return null;
+      } else if (c2 === 108) {
+        if (pos >= 17 && raw.startsWith('"engagementPanels', pos - 17)) {
+          if (epIdx !== -1) return null;
+          epIdx = pos - 17;
+        }
+      }
+    }
+    pos = raw.indexOf('":', pos + 2);
+  }
+
+  // 2. Strip ad engagement panels if present
+  if (epIdx !== -1) {
+    const epRemoved = ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges);
+    if (epRemoved === -1) return null;
+    uiTrimmed += epRemoved;
+  }
+
+  if (uiTrimmed === 0) return { text: raw, trimmedItems: 0 };
+
+  // 3. Strip serviceTrackingParams when uiTrimmed > 0
+  const stpTrimmed = ptSpliceServiceTracking(raw, config, ranges);
+  const out = ptApplyRanges(raw, ranges);
+  return out === null ? null : { text: out, trimmedItems: uiTrimmed + stpTrimmed };
+}
+
+function ptSkipWs(raw, i, limit) {
+  while (i < limit && raw.charCodeAt(i) <= 32) i += 1;
+  return i;
+}
+
+function ptTrySpliceWatchNext(raw, config) {
+  const len = raw.length;
+  if (len < 2 || raw.charCodeAt(0) !== 123 || raw.charCodeAt(1) !== 34) return null;
+  const stripMovingThumbs = (config?.maxInlinePreviewPlayers ?? 0) === 0;
+  const stripAmbient = Boolean(config?.disableAmbientMode);
+
+  let playerAdsIdx = -1;
+  let adSlotsIdx = -1;
+  let adPlacementsIdx = -1;
+  let pveIdx = -1;
+  let epIdx = -1;
+  let wnIdx = -1;
+
+  // Single-pass SIMD scan on `":` to detect bail-out keys AND locate top-level sections
+  let pos = raw.indexOf('":');
+  while (pos !== -1) {
+    const c1 = raw.charCodeAt(pos - 1);
+    if (c1 === 115) { // 's'
+      const c2 = raw.charCodeAt(pos - 2);
+      if (c2 === 110 && pos >= 26 && raw.startsWith('"onResponseReceivedActions', pos - 26)) return null;
+      if (c2 === 116) {
+        if (pos >= 28 && raw.startsWith('"onResponseReceivedEndpoints', pos - 28)) return null;
+        if (pos >= 8 && raw.startsWith('"adSlots', pos - 8)) {
+          if (adSlotsIdx !== -1) return null;
+          adSlotsIdx = pos - 8;
+        } else if (pos >= 13 && raw.startsWith('"adPlacements', pos - 13)) {
+          if (adPlacementsIdx !== -1) return null;
+          adPlacementsIdx = pos - 13;
+        } else if (stripAmbient && pos >= 18 && raw.startsWith('"pageVisualEffects', pos - 18)) {
+          if (pveIdx !== -1) return null;
+          pveIdx = pos - 18;
+        } else if (wnIdx === -1 && (
+          (pos >= 26 && raw.startsWith('"twoColumnWatchNextResults', pos - 26)) ||
+          (pos >= 29 && raw.startsWith('"singleColumnWatchNextResults', pos - 29))
+        )) {
+          wnIdx = pos + 2;
+        }
+      } else if (c2 === 100 && pos >= 10 && raw.startsWith('"playerAds', pos - 10)) {
+        if (playerAdsIdx !== -1) return null;
+        playerAdsIdx = pos - 10;
+      } else if (c2 === 108 && pos >= 17 && raw.startsWith('"engagementPanels', pos - 17)) {
+        if (epIdx !== -1) return null;
+        epIdx = pos - 17;
+      }
+    } else if (c1 === 114) { // 'r'
+      if (
+        (pos >= 13 && raw.startsWith('"hintRenderer', pos - 13)) ||
+        (pos >= 31 && raw.startsWith('"productsInVideoOverlayRenderer', pos - 31))
+      ) {
+        return null;
+      }
+    } else if (c1 === 121) { // 'y'
+      if (
+        (pos >= 8 && raw.startsWith('"overlay', pos - 8)) ||
+        (stripMovingThumbs && pos >= 13 && raw.startsWith('"hoverOverlay', pos - 13))
+      ) {
+        return null;
+      }
+    } else if (c1 === 116) { // 't'
+      if (pos >= 5 && raw.startsWith('"hint', pos - 5)) return null;
+    } else if (c1 === 97) { // 'a' -> animationData / likeAnimationData / lottieAnimationData
+      if (pos >= 14 && raw.charCodeAt(pos - 2) === 116 && raw.startsWith('Data', pos - 4)) {
+        if (
+          raw.startsWith('"animationData', pos - 14) ||
+          (pos >= 18 && raw.startsWith('"likeAnimationData', pos - 18)) ||
+          (pos >= 20 && raw.startsWith('"lottieAnimationData', pos - 20))
+        ) {
+          return null;
+        }
+      }
+    } else if (stripMovingThumbs && c1 === 108) { // 'l' -> richThumbnail
+      if (pos >= 14 && raw.startsWith('"richThumbnail', pos - 14)) return null;
+    }
+    pos = raw.indexOf('":', pos + 2);
+  }
+
+  const ranges = [];
+  let uiTrimmed = 0;
+
+  // 1. Top-level playerAds / adSlots / adPlacements
+  const topAdIndices = [playerAdsIdx, adSlotsIdx, adPlacementsIdx];
+  const topAdLens = [12, 10, 15];
+  for (let k = 0; k < 3; k++) {
+    const idx = topAdIndices[k];
+    if (idx === -1) continue;
+    const valStart = ptSkipWs(raw, idx + topAdLens[k], len);
+    const ch = raw.charCodeAt(valStart);
+    if (ch !== 91 && ch !== 123) return null;
+    const valEnd = ptFindJsonClose(raw, valStart, ch, ch === 91 ? 93 : 125);
+    if (valEnd === -1) return null;
+    const exp = ptExpandCommaRange(raw, idx, valEnd + 1, 123, 125);
+    if (!exp) return null;
+    ranges.push(exp);
+    uiTrimmed += 1;
+  }
+
+  // 2. pageVisualEffects (only parse the small array slice when disableAmbientMode is on)
+  if (pveIdx !== -1) {
+    const arrStart = ptSkipWs(raw, pveIdx + 20, len);
+    if (raw.charCodeAt(arrStart) !== 91) return null;
+    const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
+    if (arrEnd === -1) return null;
+    const fxList = parseJsonSafe(raw.slice(arrStart, arrEnd + 1));
+    if (!Array.isArray(fxList)) return null;
+    let w = 0;
+    for (let i = 0; i < fxList.length; i++) {
+      const fx = fxList[i];
+      if (!(isObj(fx) && fx.cinematicContainerRenderer !== undefined)) {
+        if (w !== i) fxList[w] = fx;
+        w += 1;
+      }
+    }
+    if (w !== fxList.length) {
+      uiTrimmed += fxList.length - w;
+      if (w === 0) {
+        const exp = ptExpandCommaRange(raw, pveIdx, arrEnd + 1, 123, 125);
+        if (!exp) return null;
+        ranges.push(exp);
+      } else {
+        fxList.length = w;
+        ranges.push({ start: arrStart, end: arrEnd + 1, replacement: NATIVE_JSON_STRINGIFY(fxList) });
+      }
+    }
+  }
+
+  // 3. engagementPanels (only parse tiny panels array if AD_PANEL_RE matches)
+  if (epIdx !== -1) {
+    const epRemoved = ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges);
+    if (epRemoved === -1) return null;
+    uiTrimmed += epRemoved;
+  }
+
+  if (wnIdx !== -1) {
+    const secOuter = raw.indexOf('"secondaryResults":', wnIdx);
+
+    // 4a. Primary results.results.contents commercial shelf stripping (zero-parse, single pass)
+    const primLimit = secOuter !== -1 ? secOuter : len;
+    const primOuter = raw.indexOf('"results":{"results":{"contents":[', wnIdx);
+    if (primOuter !== -1 && primOuter < primLimit) {
+      const arrStart = primOuter + 33;
+      const keptPrimary = [];
+      let pDropped = 0;
+      let p = ptSkipWs(raw, arrStart + 1, primLimit);
+      let arrEnd = -1;
+      if (p < primLimit && raw.charCodeAt(p) === 93) {
+        arrEnd = p;
+      } else {
+        while (p < primLimit) {
+          if (raw.charCodeAt(p) !== 123) return null;
+          const elStart = p;
+          const kQuote = ptSkipWs(raw, elStart + 1, primLimit);
+          if (raw.charCodeAt(kQuote) !== 34) return null;
+          const kEnd = raw.indexOf('"', kQuote + 1);
+          if (kEnd === -1 || kEnd >= primLimit) return null;
+          const firstKey = raw.slice(kQuote + 1, kEnd);
+          const colonIdx = ptSkipWs(raw, kEnd + 1, primLimit);
+          if (raw.charCodeAt(colonIdx) !== 58) return null;
+          const valOpen = ptSkipWs(raw, colonIdx + 1, primLimit);
+          if (raw.charCodeAt(valOpen) !== 123) return null;
+          const valEnd = ptFindJsonClose(raw, valOpen, 123, 125);
+          if (valEnd === -1 || valEnd >= primLimit) return null;
+          const elEnd = ptSkipWs(raw, valEnd + 1, primLimit);
+          if (raw.charCodeAt(elEnd) !== 125) return null;
+
+          if (WN_COMMERCIAL_SHELF_SET.has(firstKey)) {
+            pDropped += 1;
+          } else {
+            keptPrimary.push(raw.slice(elStart, elEnd + 1));
+          }
+
+          p = ptSkipWs(raw, elEnd + 1, primLimit);
+          const sep = raw.charCodeAt(p);
+          if (sep === 44) {
+            p = ptSkipWs(raw, p + 1, primLimit);
+          } else if (sep === 93) {
+            arrEnd = p;
+            break;
+          } else {
+            return null;
+          }
+        }
+      }
+      if (arrEnd === -1) return null;
+      if (pDropped > 0) {
+        uiTrimmed += pDropped;
+        ranges.push({ start: arrStart, end: arrEnd + 1, replacement: `[${keptPrimary.join(',')}]` });
+      }
+    }
+
+    // 4b. secondaryResults.secondaryResults.results array trimming (zero-parse, single pass)
+    if (secOuter !== -1) {
+      const secInner = raw.indexOf('"secondaryResults":', secOuter + 19);
+      if (secInner !== -1) {
+        const resKey = raw.indexOf('"results":', secInner + 19);
+        if (resKey !== -1) {
+          const arrStart = ptSkipWs(raw, resKey + 10, len);
+          if (raw.charCodeAt(arrStart) === 91) {
+            const maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
+            const keptSlices = [];
+            const contSlices = [];
+            let keptCount = 0;
+            let dropped = 0;
+            let p = ptSkipWs(raw, arrStart + 1, len);
+            let arrEnd = -1;
+
+            if (p < len && raw.charCodeAt(p) === 93) {
+              arrEnd = p;
+            } else {
+              while (p < len) {
+                if (raw.charCodeAt(p) !== 123) return null;
+                const elStart = p;
+                const kQuote = ptSkipWs(raw, elStart + 1, len);
+                if (raw.charCodeAt(kQuote) !== 34) return null;
+                const kEnd = raw.indexOf('"', kQuote + 1);
+                if (kEnd === -1 || kEnd >= len) return null;
+                const firstKey = raw.slice(kQuote + 1, kEnd);
+                if (firstKey === 'itemSectionRenderer') return null;
+                const colonIdx = ptSkipWs(raw, kEnd + 1, len);
+                if (raw.charCodeAt(colonIdx) !== 58) return null;
+                const valOpen = ptSkipWs(raw, colonIdx + 1, len);
+                if (raw.charCodeAt(valOpen) !== 123) return null;
+                const valEnd = ptFindJsonClose(raw, valOpen, 123, 125);
+                if (valEnd === -1 || valEnd >= len) return null;
+                const elEnd = ptSkipWs(raw, valEnd + 1, len);
+                if (raw.charCodeAt(elEnd) !== 125) return null;
+
+                if (firstKey === 'continuationItemRenderer') {
+                  contSlices.push(raw.slice(elStart, elEnd + 1));
+                } else if (WN_PROMOTED_KEY_SET.has(firstKey) || keptCount >= maxItems) {
+                  dropped += 1;
+                } else {
+                  keptCount += 1;
+                  keptSlices.push(raw.slice(elStart, elEnd + 1));
+                }
+
+                p = ptSkipWs(raw, elEnd + 1, len);
+                const sep = raw.charCodeAt(p);
+                if (sep === 44) {
+                  p = ptSkipWs(raw, p + 1, len);
+                } else if (sep === 93) {
+                  arrEnd = p;
+                  break;
+                } else {
+                  return null;
+                }
+              }
+            }
+
+            if (arrEnd === -1) return null;
+            if (dropped > 0) {
+              uiTrimmed += dropped;
+              const combined = contSlices.length > 0 ? keptSlices.concat(contSlices) : keptSlices;
+              ranges.push({ start: arrStart, end: arrEnd + 1, replacement: `[${combined.join(',')}]` });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (uiTrimmed === 0) return { text: raw, trimmedItems: 0 };
+
+  const stpTrimmed = ptSpliceServiceTracking(raw, config, ranges);
+  const out = ptApplyRanges(raw, ranges);
+  return out === null ? null : { text: out, trimmedItems: uiTrimmed + stpTrimmed };
 }
 
 export function ptTrimJsonPayload(raw, cfg, flagKey, precheck, trimFn, emptyExtra = null) {
@@ -217,6 +530,11 @@ export function ptTrimJsonPayload(raw, cfg, flagKey, precheck, trimFn, emptyExtr
 }
 
 export function trimWatchNextPayload(rawJsonText, config) {
+  if (!config?.enabled || !config.trimWatchPayload || !rawJsonText || !isStr(rawJsonText) || !hasWatchNextMarker(rawJsonText)) {
+    return { text: rawJsonText, trimmedItems: 0 };
+  }
+  const spliced = ptTrySpliceWatchNext(rawJsonText, config);
+  if (spliced !== null) return spliced;
   return ptTrimJsonPayload(
     rawJsonText,
     config,

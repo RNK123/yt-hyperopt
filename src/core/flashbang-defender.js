@@ -1,8 +1,6 @@
-import { attachFullscreenListeners, clearTimer, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isMediaPath, isStr, onSharedEvent, runWhenDomReady, whenDocRootReady } from './dom-helpers.js';
+import { attachFullscreenListeners, clearTimer, findActiveOrPrimaryVideo, getPrimaryPlayer, isFn, isMediaPath, isStr, onSharedEvent, runWhenDomReady, whenDocRootReady } from './dom-helpers.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const FB_KEYS = new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']);
-const FB_PREVIEW_KEYS = new Set(['flashbangDefender', 'flashbangBrightness', 'flashbangContrast']);
 const FB_BRIGHT_MIN = 20;
 const FB_BRIGHT_MAX = 95;
 const FB_BRIGHT_DEFAULT = 55;
@@ -60,6 +58,12 @@ export function installFlashbangDefender(ctx) {
   let fsRefreshTimer = null;
   let previewState = null;
   let lastFilterKey = -1;
+  let lastRoot = null;
+  let lastFbOn = null;
+  let lastContrastOn = null;
+  let lastBrightStr = '';
+  let lastContrastStr = '';
+  let lastFilterStr = '';
 
   function applyConfigChange(partial) {
     if (isFn(ctx.onConfigChange)) ctx.onConfigChange(partial);
@@ -115,38 +119,64 @@ export function installFlashbangDefender(ctx) {
       whenDocRootReady(doc, win, syncFilterState);
     }
     const root = doc?.documentElement;
-    const { isEnabled, brightPct, contrastPct } = getEffectiveState();
+    const isEnabled = Boolean(config.enabled && (previewState ? previewState.enabled : config.flashbangDefender));
+    const brightPct = (previewState ? previewState.brightness : config.flashbangBrightness) || FB_BRIGHT_DEFAULT;
+    const contrastPct = (previewState ? previewState.contrast : config.flashbangContrast) || FB_CONTRAST_DEFAULT;
     const filterKey = fbPackStateKey(isEnabled, brightPct, contrastPct);
-    if (root && filterKey === lastFilterKey) return;
+    if (root && root === lastRoot && filterKey === lastFilterKey) return;
 
     if (root) {
+      if (root !== lastRoot) {
+        lastRoot = root;
+        lastFbOn = null;
+        lastContrastOn = null;
+        lastBrightStr = '';
+        lastContrastStr = '';
+        lastFilterStr = '';
+      }
       lastFilterKey = filterKey;
       if (isEnabled) {
-        root.setAttribute?.('data-ytho-fb', '1');
+        if (lastFbOn !== true) {
+          root.setAttribute?.('data-ytho-fb', '1');
+          lastFbOn = true;
+        }
         const bright = dom2FbPctToDecimal(brightPct);
         const contrast = dom2FbPctToDecimal(contrastPct);
-        const filterVal =
-          contrastPct === 100 ? `brightness(${bright})` : `brightness(${bright}) contrast(${contrast})`;
-        if (contrastPct !== 100) {
-          root.setAttribute?.('data-ytho-fb-contrast', '1');
-        } else {
-          root.removeAttribute?.('data-ytho-fb-contrast');
+        const wantContrast = contrastPct !== 100;
+        const filterVal = wantContrast ? `brightness(${bright}) contrast(${contrast})` : `brightness(${bright})`;
+        if (lastContrastOn !== wantContrast) {
+          if (wantContrast) root.setAttribute?.('data-ytho-fb-contrast', '1');
+          else root.removeAttribute?.('data-ytho-fb-contrast');
+          lastContrastOn = wantContrast;
         }
         const style = root.style;
         if (style) {
-          if (isFn(style.setProperty)) {
-            style.setProperty('--ytho-fb-bright', bright);
-            style.setProperty('--ytho-fb-contrast', contrast);
-            style.setProperty('--ytho-fb-filter', filterVal);
-          } else {
-            style['--ytho-fb-bright'] = bright;
-            style['--ytho-fb-contrast'] = contrast;
-            style['--ytho-fb-filter'] = filterVal;
+          const useSetProp = isFn(style.setProperty);
+          if (bright !== lastBrightStr) {
+            if (useSetProp) style.setProperty('--ytho-fb-bright', bright);
+            else style['--ytho-fb-bright'] = bright;
+            lastBrightStr = bright;
+          }
+          if (contrast !== lastContrastStr) {
+            if (useSetProp) style.setProperty('--ytho-fb-contrast', contrast);
+            else style['--ytho-fb-contrast'] = contrast;
+            lastContrastStr = contrast;
+          }
+          if (filterVal !== lastFilterStr) {
+            if (useSetProp) style.setProperty('--ytho-fb-filter', filterVal);
+            else style['--ytho-fb-filter'] = filterVal;
+            lastFilterStr = filterVal;
           }
         }
       } else {
-        root.removeAttribute?.('data-ytho-fb');
-        root.removeAttribute?.('data-ytho-fb-contrast');
+        if (lastFbOn !== false) {
+          root.removeAttribute?.('data-ytho-fb');
+          lastFbOn = false;
+        }
+        if (lastContrastOn !== false) {
+          root.removeAttribute?.('data-ytho-fb-contrast');
+          lastContrastOn = false;
+        }
       }
     }
 
@@ -174,7 +204,9 @@ export function installFlashbangDefender(ctx) {
 
   function updateButtonVisual() {
     if (!watchBtn.btn && !shortsBtn.btn) return;
-    const { isEnabled, brightPct, contrastPct } = getEffectiveState();
+    const isEnabled = Boolean(config.enabled && (previewState ? previewState.enabled : config.flashbangDefender));
+    const brightPct = (previewState ? previewState.brightness : config.flashbangBrightness) || FB_BRIGHT_DEFAULT;
+    const contrastPct = (previewState ? previewState.contrast : config.flashbangContrast) || FB_CONTRAST_DEFAULT;
     const stateKey = fbPackStateKey(isEnabled, brightPct, contrastPct);
     if ((!watchBtn.btn || watchBtn.stateKey === stateKey) && (!shortsBtn.btn || shortsBtn.stateKey === stateKey)) {
       return;
@@ -662,8 +694,30 @@ export function installFlashbangDefender(ctx) {
 
   return {
     updateConfig(changedKeys) {
-      if (!hasAnyKey(changedKeys, FB_KEYS)) return;
-      if (hasAnyKey(changedKeys, FB_PREVIEW_KEYS)) {
+      let hasPreviewKey = !changedKeys;
+      let hasEnabled = false;
+      if (changedKeys) {
+        if (isFn(changedKeys.has)) {
+          hasPreviewKey =
+            changedKeys.has('flashbangDefender') ||
+            changedKeys.has('flashbangBrightness') ||
+            changedKeys.has('flashbangContrast');
+          hasEnabled = !hasPreviewKey && changedKeys.has('enabled');
+        } else if (Array.isArray(changedKeys)) {
+          for (let i = 0; i < changedKeys.length; i++) {
+            const k = changedKeys[i];
+            if (k === 'flashbangDefender' || k === 'flashbangBrightness' || k === 'flashbangContrast') {
+              hasPreviewKey = true;
+              break;
+            }
+            if (k === 'enabled') hasEnabled = true;
+          }
+        } else {
+          hasPreviewKey = true;
+        }
+      }
+      if (!hasPreviewKey && !hasEnabled) return;
+      if (hasPreviewKey) {
         sliderSaveTimer = clearTimer(natives, sliderSaveTimer);
         previewState = null;
         syncPopoverControls();

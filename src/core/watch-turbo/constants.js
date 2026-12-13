@@ -4,9 +4,9 @@ export const GOOGLEVIDEO_SUFFIX = '.googlevideo.com';
 export const GOOGLEVIDEO_SUFFIX_LEN = GOOGLEVIDEO_SUFFIX.length;
 export const GOOGLEVIDEO_CI_RE = /\.googlevideo\.com/gi;
 export const MAX_GET_WATCH_CACHE_BYTES = 8 * 1024 * 1024;
-export const MAX_GET_WATCH_TOTAL_CACHE_BYTES = 3.5 * 1024 * 1024;
-export const MAX_GET_WATCH_CACHE_ENTRIES = 4;
-export const GET_WATCH_CACHE_TTL_MS = 120_000;
+export const MAX_GET_WATCH_TOTAL_CACHE_BYTES = 1.75 * 1024 * 1024;
+export const MAX_GET_WATCH_CACHE_ENTRIES = 2;
+export const GET_WATCH_CACHE_TTL_MS = 60_000;
 export const MAX_GET_WATCH_SCAN_BYTES = 4 * 1024 * 1024;
 export const SHORTS_PATH_RE = /^\/shorts\/([A-Za-z0-9_-]{11})(?:\/|$)/;
 export const BROWSE_CHANNEL_RE = /^\/channel\/(UC[A-Za-z0-9_-]+)\/?$/;
@@ -29,8 +29,8 @@ export const WT_VIDEO_CARD_SELECTOR =
 export const WT_VIDEO_PREVIEW_SELECTOR = 'ytd-video-preview, #inline-preview-player';
 export const WT_CARD_ACTION_BLOCK_SELECTOR =
   'button, yt-icon-button, ytd-menu-renderer, ytd-thumbnail-overlay-toggle-button-renderer, [role="button"]';
-export const WT_EXPLICIT_HOME_TTL_MS = 150_000;
-export const WT_EXPLICIT_SUBS_TTL_MS = 75_000;
+export const WT_EXPLICIT_HOME_TTL_MS = 75_000;
+export const WT_EXPLICIT_SUBS_TTL_MS = 45_000;
 
 export function wtIsAsciiHostByte(b) {
   return (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || b === 45 || b === 46;

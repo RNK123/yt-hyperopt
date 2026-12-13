@@ -107,7 +107,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
   const vh = Number(win?.innerHeight) || 0;
   if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return mrRemoveActiveRange(doc, stats, el, kids, keepCount, endIdx);
 
-  const margin = Math.max(vh * 2, 1600);
+  const margin = Math.max(Math.round(vh * 1.25), 900);
   let removed = 0;
   let tailStart = endIdx;
   while (tailStart > keepCount) {
@@ -150,18 +150,21 @@ export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil) {
       (Array.isArray(g.data?.contents) && g.data.contents[0]?.richGridRow) ||
       gBox?.children?.[0]?.tagName === 'YTD-RICH-GRID-ROW'
     );
-    mrPruneActiveContainer(win, doc, stats, g, gBox, isRow ? 8 : 24, isRow ? 12 : 36);
+    mrPruneActiveContainer(win, doc, stats, g, gBox, isRow ? 4 : 12, isRow ? 6 : 18);
   }
   const commentsIsr = page.querySelector?.('ytd-comments ytd-item-section-renderer');
   const commentsBox = commentsIsr?.querySelector?.('#contents') || page.querySelector?.('ytd-comments #contents');
-  if (commentsIsr || commentsBox) mrPruneActiveContainer(win, doc, stats, commentsIsr, commentsBox, 24, 40);
+  if (commentsIsr || commentsBox) mrPruneActiveContainer(win, doc, stats, commentsIsr, commentsBox, 12, 20);
   const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
   const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
   const secBox = secItem?.querySelector?.('#contents') || secResults?.querySelector?.('#items');
-  if (secItem || secBox) mrPruneActiveContainer(win, doc, stats, secItem, secBox, 20, 32);
+  if (secItem || secBox) mrPruneActiveContainer(win, doc, stats, secItem, secBox, 12, 18);
+  if (page.tagName === 'YTD-WATCH-FLEXY' || page.tagName === 'YTD-WATCH-GRID') {
+    mrPruneHiddenEngagementPanels(doc, stats, page);
+  }
   if (page.tagName === 'YTD-SEARCH') {
     for (const s of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) {
-      mrPruneActiveContainer(win, doc, stats, s, s.querySelector?.('#contents'), 24, 36);
+      mrPruneActiveContainer(win, doc, stats, s, s.querySelector?.('#contents'), 12, 18);
     }
   }
 }

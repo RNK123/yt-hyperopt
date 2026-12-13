@@ -363,3 +363,12 @@ export function createWatchCommentsHelpers(ctx, deps) {
     applyItemSectionProto,
   };
 }
+
+export function installDeferredWatchComments(ctx) {
+  if (!ctx || ctx.__ythoWatchCommentsInstalled) return false;
+  const mount = ctx.__ythoMountWatchComments;
+  if (!isFn(mount)) return false;
+  ctx.__ythoWatchCommentsInstalled = true;
+  mount(createWatchCommentsHelpers);
+  return true;
+}

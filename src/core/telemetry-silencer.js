@@ -153,36 +153,18 @@ function isHotPreservedYtiAt(rawUrl, pos) {
   );
 }
 
-export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
-  if (!rawUrl || !isStr(rawUrl)) return null;
-  const c0 = rawUrl.charCodeAt(0);
-  if (c0 === 104) {
-    if (isStaticCdnOrigin(rawUrl)) return null;
-    if (rawUrl.startsWith('https://www.youtube.com/youtubei/v1/') && isHotPreservedYtiAt(rawUrl, 36)) {
-      return null;
-    }
-  } else if (c0 === 47 && rawUrl.startsWith('/youtubei/v1/') && isHotPreservedYtiAt(rawUrl, 13)) {
-    return null;
+function findPathEndFast(rawUrl, ps) {
+  const len = rawUrl.length;
+  for (let i = ps; i < len; i++) {
+    const c = rawUrl.charCodeAt(i);
+    if (c === 63 || c === 35) return i;
+    if (c === 92) return -1;
+    if (c === 46 && i > ps && rawUrl.charCodeAt(i - 1) === 47) return -1;
   }
-  if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
-  if (!scanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
+  return len;
+}
 
-  const { hs, he, ps, pe, up } = tsRange;
-  if (he > hs) {
-    if (isMediaCdnHostRange(rawUrl, hs, he, up)) return null;
-    if (
-      he - hs === 15 &&
-      ps !== -1 &&
-      pe - ps === 4 &&
-      rawUrl.startsWith('/log', ps) &&
-      (!up ? rawUrl.startsWith('play.google.com', hs) : rawUrl.slice(hs, he).toLowerCase() === 'play.google.com')
-    ) {
-      return 'json200';
-    }
-  }
-
-  if (ps === -1) return null;
-
+function classifyPathRangeFast(rawUrl, ps, pe) {
   const pLen = pe - ps;
   if (pLen > 1) {
     const c1 = rawUrl.charCodeAt(ps + 1);
@@ -232,12 +214,67 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
       return 'empty204';
     }
   }
-
+  if (pLen < 8 || !TELEMETRY_HINT_RE.test(rawUrl)) return null;
   const path = rawUrl.slice(ps, pe);
   if (PRESERVE_PATH_RE.test(path)) return null;
   if (JSON_200_PATH_RE.test(path)) return 'json200';
   if (EMPTY_204_PATH_RE.test(path)) return 'empty204';
   return null;
+}
+
+export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
+  if (!rawUrl || !isStr(rawUrl)) return null;
+  const len = rawUrl.length;
+  const c0 = rawUrl.charCodeAt(0);
+  if (c0 === 104) {
+    if (isStaticCdnOrigin(rawUrl)) return null;
+    if (len > 24 && rawUrl.startsWith('https://www.youtube.com/')) {
+      if (rawUrl.charCodeAt(24) === 121 && rawUrl.startsWith('youtubei/v1/', 24) && isHotPreservedYtiAt(rawUrl, 36)) {
+        return null;
+      }
+      const pe = findPathEndFast(rawUrl, 23);
+      return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, 23, pe);
+    }
+    if (len >= 27 && rawUrl.charCodeAt(8) === 112 && rawUrl.startsWith('https://play.google.com/log')) {
+      if (len === 27 || rawUrl.charCodeAt(27) === 63 || rawUrl.charCodeAt(27) === 35) return 'json200';
+    }
+    if (len > 28 && rawUrl.charCodeAt(8) === 114 && rawUrl.charCodeAt(9) === 114 && rawUrl.startsWith('https://')) {
+      const slash = rawUrl.indexOf('/', 10);
+      if (slash > 26 && rawUrl.startsWith('.googlevideo.com', slash - 16)) {
+        let safe = true;
+        for (let i = 10; i < slash; i++) {
+          const ch = rawUrl.charCodeAt(i);
+          if (ch === 63 || ch === 35 || ch === 64 || ch === 92) { safe = false; break; }
+        }
+        if (safe) return null;
+      }
+    }
+  } else if (c0 === 47 && rawUrl.charCodeAt(1) !== 47) {
+    if (rawUrl.charCodeAt(1) === 121 && rawUrl.startsWith('/youtubei/v1/') && isHotPreservedYtiAt(rawUrl, 13)) {
+      return null;
+    }
+    const pe = findPathEndFast(rawUrl, 0);
+    return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, 0, pe);
+  }
+  if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
+  if (!scanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
+
+  const { hs, he, ps, pe, up } = tsRange;
+  if (he > hs) {
+    if (isMediaCdnHostRange(rawUrl, hs, he, up)) return null;
+    if (
+      he - hs === 15 &&
+      ps !== -1 &&
+      pe - ps === 4 &&
+      rawUrl.startsWith('/log', ps) &&
+      (!up ? rawUrl.startsWith('play.google.com', hs) : rawUrl.slice(hs, he).toLowerCase() === 'play.google.com')
+    ) {
+      return 'json200';
+    }
+  }
+
+  if (ps === -1) return null;
+  return classifyPathRangeFast(rawUrl, ps, pe);
 }
 
 function pathEndsWithGenerate204(urlStr, baseHref) {

@@ -100,7 +100,7 @@ export function installMemoryReclaimer(ctx) {
   let lastScrollScanPage = null;
   let lastScrollScanChildCount = -1;
   let lastScrollScanHeight = 0;
-  const SCROLL_SCAN_COOLDOWN_MS = 20_000;
+  const SCROLL_SCAN_COOLDOWN_MS = 8_000;
   let seekPauseUntil = 0;
   const chatEls = { items: null, scroller: null };
   let previewHostObserver = null;
@@ -150,8 +150,25 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
+  function getSavedImage(img) {
+    if (!img) return undefined;
+    const v = img.__ythoSaved;
+    return v !== undefined ? v : savedImages.get(img);
+  }
+
+  function setSavedImage(img, val) {
+    try { img.__ythoSaved = val; } catch { savedImages.set(img, val); }
+  }
+
+  function deleteSavedImage(img) {
+    if (img.__ythoSaved !== undefined) {
+      try { img.__ythoSaved = undefined; } catch {}
+    }
+    savedImages.delete(img);
+  }
+
   function verifyImageNotExcluded(img) {
-    if (verifiedNonExcluded.has(img)) return true;
+    if (img.__ythoOk === true || verifiedNonExcluded.has(img)) return true;
     const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
     const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
     const excluded = (w > 0 && w <= 24 && h > 0 && h <= 24) || (img.parentElement !== undefined
@@ -161,19 +178,19 @@ export function installMemoryReclaimer(ctx) {
       io?.unobserve?.(img);
       return false;
     }
-    verifiedNonExcluded.add(img);
+    try { img.__ythoOk = true; } catch { verifiedNonExcluded.add(img); }
     return true;
   }
 
   function offloadImage(img) {
-    if (!img || savedImages.has(img) || img.tagName !== 'IMG') return;
+    if (!img || img.__ythoSaved !== undefined || savedImages.has(img) || img.tagName !== 'IMG') return;
     const src = img.getAttribute('src');
     if (!src) return;
     const c0 = src.charCodeAt(0);
     if ((c0 === 100 && src.startsWith('data:')) || (c0 === 98 && src.startsWith('blob:'))) return;
-    if (!verifiedNonExcluded.has(img) && !verifyImageNotExcluded(img)) return;
+    if (img.__ythoOk !== true && !verifiedNonExcluded.has(img) && !verifyImageNotExcluded(img)) return;
     const srcset = img.getAttribute('srcset');
-    savedImages.set(img, srcset ? { src, srcset } : src);
+    setSavedImage(img, srcset ? { src, srcset } : src);
     img.setAttribute('data-ytho-offloaded', '1');
     img.setAttribute('src', TRANSPARENT_1X1_GIF);
     if (srcset) img.removeAttribute('srcset');
@@ -182,12 +199,14 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function restoreImage(img) {
-    const saved = savedImages.get(img);
+    const saved = getSavedImage(img);
     if (!saved) return;
     if (img.getAttribute('src') === TRANSPARENT_1X1_GIF) {
       if (!img.__ythoAsyncDec) {
-        if (!img.decoding || img.decoding === 'auto') img.decoding = 'async';
-        img.__ythoAsyncDec = true;
+        try {
+          if (!img.decoding || img.decoding === 'auto') img.decoding = 'async';
+          img.__ythoAsyncDec = true;
+        } catch {}
       }
       if (typeof saved === 'string') {
         img.setAttribute('src', saved);
@@ -197,7 +216,7 @@ export function installMemoryReclaimer(ctx) {
       }
       stats.imagesRestored += 1;
     }
-    savedImages.delete(img);
+    deleteSavedImage(img);
     img.removeAttribute('data-ytho-offloaded');
     if (stats.currentlyOffloadedImages > 0) stats.currentlyOffloadedImages -= 1;
   }
@@ -247,7 +266,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function queueDeferredRestore(img) {
-    if (!img || !savedImages.has(img)) return;
+    if (!img || (img.__ythoSaved === undefined && !savedImages.has(img))) return;
     deferredRestoreQueue.add(img);
     scheduleDeferredRestoreFlush(Math.max(0, seekPauseUntil - Date.now()) + 250);
   }
@@ -271,7 +290,7 @@ export function installMemoryReclaimer(ctx) {
     if (!isFn(win.IntersectionObserver)) return;
     const hasRic = isFn(natives?.requestIdleCallback);
     io = new win.IntersectionObserver((entries) => {
-      const inTransition = Date.now() < seekPauseUntil;
+      const inTransition = seekPauseUntil > 0 && Date.now() < seekPauseUntil;
       const fs = isDocumentFullscreen(doc);
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
@@ -283,7 +302,12 @@ export function installMemoryReclaimer(ctx) {
         } else if (!inTransition && !fs) {
           if (deferredRestoreQueue.size > 0) deferredRestoreQueue.delete(target);
           if (hasRic) {
-            if (target && !savedImages.has(target) && (verifiedNonExcluded.has(target) || verifyImageNotExcluded(target))) {
+            if (
+              target &&
+              target.__ythoSaved === undefined &&
+              !savedImages.has(target) &&
+              (target.__ythoOk === true || verifiedNonExcluded.has(target) || verifyImageNotExcluded(target))
+            ) {
               pendingOffloadQueue.add(target);
             }
           } else {
@@ -652,17 +676,20 @@ export function installMemoryReclaimer(ctx) {
           if (doc.hidden && config.enabled) purgeNow();
         }, 0);
       }
-      if (config.enabled && config.offloadOffscreenImages && hiddenVisibleOffloadTimer === null) {
+      if (config.enabled && hiddenVisibleOffloadTimer === null) {
         hiddenVisibleOffloadTimer = natives.setTimeout?.call(win, () => {
           hiddenVisibleOffloadTimer = null;
-          if (!doc.hidden || !config.enabled || !config.offloadOffscreenImages) return;
+          if (!doc.hidden || !config.enabled) return;
           const visiblePages = doc.querySelectorAll?.('ytd-page-manager > :not([hidden])') || [];
           for (let i = 0; i < visiblePages.length; i++) {
-            const imgs = getImgElements(visiblePages[i]);
-            for (let j = 0; j < imgs.length; j++) offloadImage(imgs[j]);
-            if (imgs.length > 0) offloadedWhileTabHidden = true;
+            mrPruneActivePageDom(win, doc, stats, visiblePages[i], seekPauseUntil);
+            if (config.offloadOffscreenImages) {
+              const imgs = getImgElements(visiblePages[i]);
+              for (let j = 0; j < imgs.length; j++) offloadImage(imgs[j]);
+              if (imgs.length > 0) offloadedWhileTabHidden = true;
+            }
           }
-        }, 2_500);
+        }, 1_000);
       }
     } else {
       root?.removeAttribute?.('data-ytho-hidden');

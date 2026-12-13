@@ -207,6 +207,12 @@ html[data-ytho-hidden="1"] :is(ytd-ghost-grid-renderer .ghost-card, tp-yt-paper-
 html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-watch-flexy :is(#below, #secondary), ytd-watch-grid :is(#below, #secondary), yt-live-chat-item-list-renderer #item-scroller) {
   content-visibility: hidden !important;
 }
+html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-browse #contents, ytd-search #contents, ytd-channel-page #contents) {
+  content-visibility: hidden !important;
+}
+html[data-ytho-contain="1"] :is(ytd-video-preview, #inline-preview-player, ytd-rich-grid-slim-media) {
+  contain: layout style paint;
+}
 html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary),
 html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below {
   content-visibility: hidden !important;

@@ -31,7 +31,6 @@ export const CORE_BOOT_FILES = [
   'src/core/dom-helpers.js',
   'src/core/ytcfg-patcher/flags.js',
   'src/core/ytcfg-patcher.js',
-  'src/core/polymer-optimizer/watch-comments.js',
   'src/core/polymer-optimizer/cold-feed.js',
   'src/core/polymer-optimizer/watch-ui.js',
   'src/core/polymer-optimizer.js',
@@ -47,13 +46,14 @@ export const CORE_BOOT_FILES = [
   'src/core/page-load-accelerator.js',
   'src/core/net-pipeline.js',
   'src/core/timer-scheduler.js',
-  'src/core/dom-write-dedup.js',
   'src/core/watch-turbo/idle-scheduler.js',
   'src/core/bootstrap.js',
 ];
 
 export const CORE_DEFERRED_FILES = [
   'src/core/dom-helpers/deferred-utils.js',
+  'src/core/dom-write-dedup.js',
+  'src/core/polymer-optimizer/watch-comments.js',
   'src/core/polymer-optimizer/fullscreen.js',
   'src/core/polymer-optimizer/shorts-snap.js',
   'src/core/player-shield/iframe-guard.js',
@@ -89,11 +89,14 @@ export const CORE_DEFERRED_FILES = [
 ];
 
 const ALLOWED_BOOT_TO_DEFERRED = new Set([
+  'src/core/dom-write-dedup.js',
+  'src/core/polymer-optimizer/watch-comments.js',
   'src/core/polymer-optimizer/fullscreen.js',
   'src/core/polymer-optimizer/shorts-snap.js',
   'src/core/player-shield/iframe-guard.js',
   'src/core/player-shield/dom-recovery.js',
   'src/core/payload-trimmer/raw-json.js',
+  'src/core/payload-trimmer/menus.js',
   'src/core/page-load-accelerator/deferred-warmups.js',
   'src/core/page-load-accelerator/menu-height.js',
 ]);

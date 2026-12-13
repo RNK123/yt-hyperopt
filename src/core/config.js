@@ -77,12 +77,18 @@ const INT_BOUNDS = [
   ['maxInlinePreviewPlayers', 0, 12],
 ];
 
-const KEY_SPECS = Object.create(null);
-for (const key of Object.keys(DEFAULT_CONFIG)) {
-  if (typeof DEFAULT_CONFIG[key] === 'boolean') KEY_SPECS[key] = true;
-}
-for (let i = 0; i < INT_BOUNDS.length; i++) {
-  KEY_SPECS[INT_BOUNDS[i][0]] = INT_BOUNDS[i];
+let keySpecsCache = null;
+function getKeySpecs() {
+  if (keySpecsCache) return keySpecsCache;
+  const specs = Object.create(null);
+  for (const key in DEFAULT_CONFIG) {
+    if (typeof DEFAULT_CONFIG[key] === 'boolean') specs[key] = true;
+  }
+  for (let i = 0; i < INT_BOUNDS.length; i++) {
+    specs[INT_BOUNDS[i][0]] = INT_BOUNDS[i];
+  }
+  keySpecsCache = specs;
+  return specs;
 }
 
 function cloneDefaultConfig() {
@@ -110,8 +116,9 @@ export function sanitizeConfig(raw) {
   const out = cloneDefaultConfig();
   if (!raw || typeof raw !== 'object') return out;
 
+  const keySpecs = getKeySpecs();
   for (const key in raw) {
-    const spec = KEY_SPECS[key];
+    const spec = keySpecs[key];
     if (spec === undefined) continue;
     const val = raw[key];
     if (spec === true) {
@@ -211,9 +218,10 @@ export function saveConfig(cfg, storage) {
     const sparse = {
       configVersion: clampInt(raw.configVersion, 0, 1000, CURRENT_CONFIG_VERSION),
     };
+    const keySpecs = getKeySpecs();
     for (const key in raw) {
       if (key === 'configVersion') continue;
-      const spec = KEY_SPECS[key];
+      const spec = keySpecs[key];
       if (spec !== undefined) {
         const val = raw[key];
         if (spec === true) {

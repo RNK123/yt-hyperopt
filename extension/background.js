@@ -23,7 +23,7 @@ try {
 
   /* @ytho-strip-start */
   function createFallbackConfigApi() {
-    const CURRENT_CONFIG_VERSION = 16;
+    const CURRENT_CONFIG_VERSION = 17;
     const DEFAULT_CONFIG = Object.freeze({
       configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
       disableLottieAnimations: true, timerScheduler: true,
@@ -32,8 +32,8 @@ try {
       silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 55, domNodeResetThreshold: 38000,
       trimMediaBuffer: true, keepPastBufferSeconds: 15, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
       autoDiscardMinutes: 20, cdnPreconnect: true,
-      disableRipples: true, disableHeavyTransitions: true, warpWatchPrefetch: false,
-      warpBrowsePrefetch: false, warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true,
+      disableRipples: true, disableHeavyTransitions: true, warpWatchPrefetch: true,
+      warpBrowsePrefetch: true, warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true,
       cleanMenus: true, maxInitialSidebarItems: 10, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
       flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 850,
@@ -87,8 +87,10 @@ try {
       if (ver === 12 && next.warpHydrationBoost === false) {
         next.warpHydrationBoost = true;
       }
-      if (next.warpWatchPrefetch === true) next.warpWatchPrefetch = false;
-      if (next.warpBrowsePrefetch === true) next.warpBrowsePrefetch = false;
+      if (ver < 17) {
+        if (next.warpWatchPrefetch === false) next.warpWatchPrefetch = true;
+        if (next.warpBrowsePrefetch === false) next.warpBrowsePrefetch = true;
+      }
       if (next.predictiveWatchUi === true) next.predictiveWatchUi = false;
       next.configVersion = CURRENT_CONFIG_VERSION;
       return sanitizeConfig(next);
@@ -527,8 +529,18 @@ try {
     return ((arr[0] << 8) | arr[1]).toString(16).padStart(4, '0');
   }
 
-  const normalizeCategories = (rawCats) =>
-    Array.isArray(rawCats) ? [...new Set(rawCats.filter((c) => typeof c === 'string' && c.length > 0))].sort() : [];
+  let cachedCatKey = '';
+  let cachedCatEncoded = '';
+  function normalizeCategories(rawCats) {
+    if (!Array.isArray(rawCats) || rawCats.length === 0) return [];
+    const out = [];
+    for (let i = 0; i < rawCats.length; i++) {
+      const c = rawCats[i];
+      if (typeof c === 'string' && c.length > 0 && !out.includes(c)) out.push(c);
+    }
+    if (out.length > 1) out.sort();
+    return out;
+  }
 
   async function fetchSponsorBlockSegments(videoId, rawCategories) {
     if (!videoId || typeof videoId !== 'string' || videoId.length > 64) {
@@ -539,7 +551,8 @@ try {
       return { ok: true, segments: [] };
     }
 
-    const cacheKey = `${videoId}:${cats.join(',')}`;
+    const catsKey = cats.join(',');
+    const cacheKey = `${videoId}:${catsKey}`;
     const l1Hit = getFreshSbL1(cacheKey, Date.now());
     if (l1Hit) return l1Hit;
 
@@ -560,8 +573,11 @@ try {
           return { ok: false };
         }
 
-        const encodedCats = encodeURIComponent(JSON.stringify(cats));
-        const url = `https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${encodedCats}`;
+        if (catsKey !== cachedCatKey) {
+          cachedCatKey = catsKey;
+          cachedCatEncoded = encodeURIComponent(JSON.stringify(cats));
+        }
+        const url = `https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${cachedCatEncoded}`;
         const ac = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
         const timeoutId =
           ac && typeof globalThis.setTimeout === 'function'
