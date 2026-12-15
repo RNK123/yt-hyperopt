@@ -57,8 +57,8 @@ export function isOffloadableImage(img) { return classifyOffloadableImage(img) =
 
 function getImgElements(root) {
   if (!root) return [];
-  if (isFn(root.querySelectorAll)) return root.querySelectorAll(IMG_SELECTOR);
-  return isFn(root.getElementsByTagName) ? root.getElementsByTagName('img') : [];
+  if (isFn(root.getElementsByTagName)) return root.getElementsByTagName('img');
+  return isFn(root.querySelectorAll) ? root.querySelectorAll(IMG_SELECTOR) : [];
 }
 
 
@@ -71,6 +71,8 @@ export function installMemoryReclaimer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
   const savedImages = new WeakMap();
+  const restoredAt = new WeakMap();
+  const POST_RESTORE_COOLDOWN_MS = 8_000;
   const deferredRestoreQueue = new Set();
   const pendingOffloadQueue = new Set();
   let deferredRestoreTimer = null;
@@ -181,6 +183,7 @@ export function installMemoryReclaimer(ctx) {
         if (saved.srcset) img.setAttribute('srcset', saved.srcset);
       }
       stats.imagesRestored += 1;
+      restoredAt.set(img, Date.now());
     }
     deleteSavedImage(img);
     img.removeAttribute('data-ytho-offloaded');
@@ -202,8 +205,14 @@ export function installMemoryReclaimer(ctx) {
       pendingOffloadQueue.clear();
       return;
     }
+    const now = Date.now();
     for (const img of pendingOffloadQueue) {
-      if (img && img.isConnected !== false) offloadImage(img);
+      if (!img || img.isConnected === false) continue;
+      if (!doc.hidden) {
+        const lastRestored = restoredAt.get(img);
+        if (lastRestored !== undefined && now - lastRestored < POST_RESTORE_COOLDOWN_MS) continue;
+      }
+      offloadImage(img);
     }
     pendingOffloadQueue.clear();
   }
@@ -268,10 +277,12 @@ export function installMemoryReclaimer(ctx) {
         } else if (!inTransition && !fs) {
           if (deferredRestoreQueue.size > 0) deferredRestoreQueue.delete(target);
           if (hasRic) {
+            const lastRestored = !doc.hidden ? restoredAt.get(target) : undefined;
             if (
               target &&
               target.__ythoSaved === undefined &&
               !savedImages.has(target) &&
+              (lastRestored === undefined || Date.now() - lastRestored >= POST_RESTORE_COOLDOWN_MS) &&
               (target.__ythoOk === true || verifiedNonExcluded.has(target) || verifyImageNotExcluded(target))
             ) {
               pendingOffloadQueue.add(target);
@@ -301,7 +312,7 @@ export function installMemoryReclaimer(ctx) {
     if (!io) return;
     if (!force && Date.now() < seekPauseUntil) return;
     if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
-    const usedTagName = Boolean(!isFn(root?.querySelectorAll) && isFn(root?.getElementsByTagName));
+    const usedTagName = Boolean(isFn(root?.getElementsByTagName));
     const imgs = getImgElements(root);
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
@@ -406,6 +417,17 @@ export function installMemoryReclaimer(ctx) {
     } catch {}
   }
 
+  function cleanupDetachedPreviewHost() {
+    if (observedPreviewHost?.isConnected === false) {
+      previewHostObserver?.disconnect?.();
+      previewHostObserver = null;
+      observedPreviewHost = null;
+      previewEndTimer = clearTimer(natives, previewEndTimer, win);
+      return true;
+    }
+    return false;
+  }
+
   function attachPreviewHostObserver() {
     if (!config.enabled || previewHostObserver || !isFn(win.MutationObserver) || !isFn(doc.querySelector)) return;
     const host = doc.querySelector('ytd-video-preview');
@@ -413,13 +435,7 @@ export function installMemoryReclaimer(ctx) {
     observedPreviewHost = host;
     previewHostObserver = new win.MutationObserver(() => {
       if (!config.enabled || doc.hidden) { previewEndTimer = clearTimer(natives, previewEndTimer, win); return; }
-      if (observedPreviewHost?.isConnected === false) {
-        previewHostObserver.disconnect();
-        previewHostObserver = null;
-        observedPreviewHost = null;
-        previewEndTimer = clearTimer(natives, previewEndTimer, win);
-        return;
-      }
+      if (cleanupDetachedPreviewHost()) return;
       if (host.hidden || !host.hasAttribute?.('active')) {
         if (previewEndTimer === null && isFn(natives.setTimeout)) {
           previewEndTimer = natives.setTimeout.call(win, () => { previewEndTimer = null; cleanPreviewPlayers(); }, 1500);
@@ -433,6 +449,7 @@ export function installMemoryReclaimer(ctx) {
 
   function cleanPreviewPlayers() {
     if (!config.enabled || Date.now() < seekPauseUntil) return;
+    cleanupDetachedPreviewHost();
     attachPreviewHostObserver();
     if (isFn(doc.getElementById) && !doc.getElementById('inline-preview-player')) return;
     const previews = doc.querySelectorAll('#inline-preview-player video');
@@ -658,7 +675,7 @@ export function installMemoryReclaimer(ctx) {
               if (imgs.length > 0) offloadedWhileTabHidden = true;
             }
           }
-        }, 1_000);
+        }, 20_000);
       }
     } else {
       root?.removeAttribute?.('data-ytho-hidden');
@@ -689,6 +706,7 @@ export function installMemoryReclaimer(ctx) {
   function onNavigate() {
     navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
     navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
+    cleanupDetachedPreviewHost();
     clearDeferredRestores();
     clearPendingOffloads();
     resetScrollScanState();

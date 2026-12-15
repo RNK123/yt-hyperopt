@@ -21,7 +21,6 @@ export function installMediaOptimizer(ctx) {
   let seekCooldownUntil = 0;
   let trimTimer = null;
   let hiddenTrimTimer = null;
-  let lastOpportunisticTrimAt = 0;
 
   function isBufferDetached(sb, ms) {
     if (!sb) return true;
@@ -249,13 +248,12 @@ export function installMediaOptimizer(ctx) {
           const rEnd = Math.min(buffered.end(r), safeCutoff);
           if (rEnd > rStart) freedSec += rEnd - rStart;
         }
-        const minFreedSec = allowPausedHidden && doc.hidden ? 10 : 20;
+        const minFreedSec = allowPausedHidden && doc.hidden ? 10 : 45;
         if (freedSec >= minFreedSec) {
           sb.remove(start, safeCutoff);
           errorCounts.delete(sb);
           stats.mseTrimsPerformed += 1;
           stats.mseSecondsFreed += Math.round(freedSec);
-          lastOpportunisticTrimAt = now;
         }
       } catch {
         errorCounts.set(sb, (errorCounts.get(sb) || 0) + 1);
@@ -273,13 +271,6 @@ export function installMediaOptimizer(ctx) {
     onSharedEvent(win, 'yt-navigate-start', pruneDeadBuffers, { passive: true });
     onSharedEvent(win, 'yt-navigate-finish', pruneDeadBuffers, { passive: true });
     onSharedEvent(doc, 'playing', ensureTrimTimer, { capture: true, passive: true });
-    onSharedEvent(doc, 'timeupdate', () => {
-      if (!config.enabled || !config.trimMediaBuffer || trackedBuffers.size === 0 || doc.hidden) return;
-      const now = Date.now();
-      if (now - lastOpportunisticTrimAt < 10_000 || now < fullscreenPauseUntil || now < seekCooldownUntil) return;
-      lastOpportunisticTrimAt = now;
-      trimPastBuffers(false);
-    }, { capture: true, passive: true });
     const bumpSeekCooldown = () => {
       seekCooldownUntil = bumpDeadline(seekCooldownUntil, 5000);
     };

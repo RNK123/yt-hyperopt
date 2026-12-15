@@ -214,6 +214,12 @@ export function installTelemetryCollector(ctx) {
       st.seekStartMs = null;
       st.rebufferStartMs = null;
       st.seeking = false;
+      if (lastTrackedVideo.isConnected === false) {
+        lastTrackedVideo = null;
+      }
+    }
+    if (cachedMoviePlayer && cachedMoviePlayer.isConnected === false) {
+      cachedMoviePlayer = null;
     }
     activeNavStartMs = monoNow(win);
     activeNavInvalidated = Boolean(doc.hidden);
@@ -580,8 +586,9 @@ export function installTelemetryCollector(ctx) {
     flushNow();
   }
 
+  const extErrorRe = /(?:chrome-extension:\/\/|moz-extension:\/\/|yt-hyperopt|\[YT-HyperOpt)/i;
   function reportExtensionError(code, filename, stack, msg) {
-    if (!/(?:chrome-extension:\/\/|moz-extension:\/\/|yt-hyperopt|\[YT-HyperOpt)/i.test(`${filename}\n${stack}\n${msg}`)) return;
+    if (!extErrorRe.test(filename) && !extErrorRe.test(msg) && !extErrorRe.test(stack)) return;
     recordEvent('runtime', code, msg || filename);
   }
 
