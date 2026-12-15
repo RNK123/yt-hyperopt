@@ -65,6 +65,7 @@ export const CORE_DEFERRED_FILES = [
   'src/core/page-load-accelerator/menu-height.js',
   'src/core/watch-turbo/constants.js',
   'src/core/watch-turbo/extractors.js',
+  'src/core/watch-turbo/hover-dwell.js',
   'src/core/watch-turbo/body-utils.js',
   'src/core/watch-turbo/auth-context.js',
   'src/core/watch-turbo/stream-scanner.js',

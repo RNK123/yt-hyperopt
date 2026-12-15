@@ -42,17 +42,31 @@ export function installNetPipeline(ctx, handlers) {
   // json-prune-fetch-response) wraps window.fetch later at document_start, while still
   // running downstream wrappers on non-intercepted requests without buffering split /get_watch streams.
   const downstreamWrappers = [];
-  const activeAsyncWrappers = new Set();
+  const activeAsyncCalls = new Map();
   let chainDepth = 0;
   let chainCursor = 0;
   let sawSyncReentry = false;
+
+  function consumeMatchingAsyncCall(wrapper, input, init) {
+    const list = activeAsyncCalls.get(wrapper);
+    if (!list || list.length === 0) return false;
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i];
+      if (entry.input === input && entry.init === init) {
+        list.splice(i, 1);
+        if (list.length === 0) activeAsyncCalls.delete(wrapper);
+        return true;
+      }
+    }
+    return false;
+  }
 
   function callDownstream(thisArg, input, init, args) {
     if (downstreamWrappers.length === 0) {
       return callFetch(nativeFetch, thisArg, input, init, args);
     }
     let idx = chainDepth > 0 ? chainCursor - 1 : downstreamWrappers.length - 1;
-    while (idx >= 0 && activeAsyncWrappers.has(downstreamWrappers[idx])) {
+    while (idx >= 0 && consumeMatchingAsyncCall(downstreamWrappers[idx], input, init)) {
       idx -= 1;
     }
     if (idx < 0) {
@@ -75,8 +89,20 @@ export function installNetPipeline(ctx, handlers) {
       sawSyncReentry = prevSaw;
     }
     if (!reentered && res && isFn(res.then)) {
-      activeAsyncWrappers.add(wrapper);
-      const release = () => activeAsyncWrappers.delete(wrapper);
+      let list = activeAsyncCalls.get(wrapper);
+      if (!list) {
+        list = [];
+        activeAsyncCalls.set(wrapper, list);
+      }
+      const entry = { input, init };
+      list.push(entry);
+      const release = () => {
+        const cur = activeAsyncCalls.get(wrapper);
+        if (!cur) return;
+        const pos = cur.indexOf(entry);
+        if (pos !== -1) cur.splice(pos, 1);
+        if (cur.length === 0) activeAsyncCalls.delete(wrapper);
+      };
       res.then(release, release);
     }
     return res;
@@ -155,7 +181,7 @@ export function installNetPipeline(ctx, handlers) {
           if (!isFn(nextFetch) || nextFetch === hyperUnifiedFetch) return;
           if (nextFetch === nativeFetch) {
             downstreamWrappers.length = 0;
-            activeAsyncWrappers.clear();
+            activeAsyncCalls.clear();
             return;
           }
           if (!downstreamWrappers.includes(nextFetch) && downstreamWrappers.length < 8) {

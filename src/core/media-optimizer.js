@@ -3,6 +3,14 @@ import { attachFullscreenListeners, bumpDeadline, clearTimer, findActiveOrPrimar
 const MO_RE_AV1 = /av0?1/i;
 const MO_RE_AV1_VP = /av0?1|vp0?[89]/i;
 
+function getSafeLocalStorage(win) {
+  try {
+    return win.localStorage || null;
+  } catch {
+    return null;
+  }
+}
+
 export function installMediaOptimizer(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
@@ -60,7 +68,7 @@ export function installMediaOptimizer(ctx) {
   let hwAv1Cached = false;
   const uaSig = String(win.navigator?.userAgent || '').slice(0, 80);
   if (config.enabled && config.codecPolicy === 'auto') {
-    const parsedAv1 = readJsonStorage(win.localStorage, 'ytho:hw_av1_v2');
+    const parsedAv1 = readJsonStorage(getSafeLocalStorage(win), 'ytho:hw_av1_v2');
     if (parsedAv1 && parsedAv1.ua === uaSig && Date.now() - (parsedAv1.ts || 0) < 7 * 86_400_000) {
       hwAv1Cached = true;
       if (parsedAv1.status === 'sw_only') autoBlockAv1 = true;
@@ -112,7 +120,7 @@ export function installMediaOptimizer(ctx) {
             if (swOnly) autoBlockAv1 = true;
             hwAv1Cached = true;
             const status = swOnly ? 'sw_only' : 'hw';
-            writeJsonStorage(win.localStorage, 'ytho:hw_av1_v2', { status, ua: uaSig, ts: Date.now() });
+            writeJsonStorage(getSafeLocalStorage(win), 'ytho:hw_av1_v2', { status, ua: uaSig, ts: Date.now() });
             try {
               win.sessionStorage?.setItem?.('ytho:hw_av1_v1', status);
             } catch {}
