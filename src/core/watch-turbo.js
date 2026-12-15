@@ -24,8 +24,6 @@ import { createStreamScanner } from './watch-turbo/stream-scanner.js';
 import { createHistoryCache } from './watch-turbo/history-cache.js';
 import { createWatchTurboPrefetcher } from './watch-turbo/prefetch.js';
 import { createShortsTurbo } from './watch-turbo/shorts-turbo.js';
-import { createPredictiveNextPrefetcher } from './watch-turbo/predictive-next.js';
-import { createPredictiveBrowsePrefetcher } from './watch-turbo/predictive-browse.js';
 import { createWatchTurboFetchHandlers } from './watch-turbo/fetch-handlers.js';
 import { attachAutoplayPrefetch, attachWatchTurboInteractions } from './watch-turbo/interactions.js';
 
@@ -45,8 +43,6 @@ export function installWatchTurbo(ctx) {
 
   const nextCache = new Map();
   const nextInFlight = new Map();
-  const commentsCache = new Map();
-  const commentsInFlight = new Map();
   const getWatchCache = new Map();
   const getWatchInFlight = new Map();
   const ytSpecGetWatch = new Map();
@@ -64,8 +60,6 @@ export function installWatchTurbo(ctx) {
   const searchInFlight = new Map();
 
   let shorts = null;
-  let predNext = null;
-  let predBrowse = null;
   let poTokenProbeMisses = 0;
 
   const auth = createWatchTurboAuthContext(ctx, () => {
@@ -74,8 +68,6 @@ export function installWatchTurbo(ctx) {
     historyCache.clear();
     for (const rec of searchPrefetchCache.values()) wtCancelRecordPreparse(rec);
     searchPrefetchCache.clear();
-    predNext?.clearAll?.();
-    predBrowse?.clearAll?.();
     wtCancelRecordPreparse(rt.homeRec);
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
@@ -147,8 +139,6 @@ export function installWatchTurbo(ctx) {
     nf: nativeFetch,
     nextC: nextCache,
     nextF: nextInFlight,
-    ctC: commentsCache,
-    ctF: commentsInFlight,
     gwC: getWatchCache,
     gwF: getWatchInFlight,
     ytSpecGw: ytSpecGetWatch,
@@ -194,12 +184,6 @@ export function installWatchTurbo(ctx) {
     isAuthStale: auth.isAuthStale,
     isLoggedIn: auth.isLoggedIn,
     abortHover: abortUnclaimedGetWatchStreams,
-    hasSpecNext: null,
-    claimSpecNext: null,
-    onPredictivePointerDown: null,
-    onPredictiveVideoPlaying: null,
-    onPredictiveBrowsePointerDown: null,
-    hasFreshExplicitBrowseCache: null,
     isStream: isStreamingWatchEnabled,
     curVid: getCachedCurrentVideoId,
     isVideoLoading: boost.isVideoLoading,
@@ -331,13 +315,13 @@ export function installWatchTurbo(ctx) {
   }
 
   const wt2WatchClearMaps = [
-    getWatchCache, ytSpecGetWatch, nextCache, nextInFlight, commentsCache, commentsInFlight,
+    getWatchCache, ytSpecGetWatch, nextCache, nextInFlight,
     shortsCache, shortsInFlight, shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
   ];
   const wt2BrowseFlightMaps = [browseInFlight, searchInFlight];
   const wt2BrowseClearMaps = [browseCache, browseInFlight, historyCache, searchPrefetchCache, searchInFlight];
   const wt2PruneMaps = [
-    nextCache, commentsCache, getWatchCache, shortsCache, shortsPlayerCache,
+    nextCache, getWatchCache, shortsCache, shortsPlayerCache,
     browseCache, historyCache, searchPrefetchCache,
   ];
 
@@ -381,7 +365,6 @@ export function installWatchTurbo(ctx) {
     shorts?.abortInFlight?.();
     for (let i = 0; i < wt2WatchClearMaps.length; i++) releaseAndClearMap(wt2WatchClearMaps[i]);
     shorts?.resetSequence?.();
-    predNext?.clearAll?.();
   }
 
   function clearBrowseCaches() {
@@ -389,7 +372,6 @@ export function installWatchTurbo(ctx) {
     wtCancelRecordPreparse(rt.homeRec);
     rt.homeRec = null;
     rt.homeWarmedAuth = '';
-    predBrowse?.clearAll?.();
     for (let i = 0; i < wt2BrowseFlightMaps.length; i++) {
       const m = wt2BrowseFlightMaps[i];
       if (m.size === 0) continue;
@@ -424,7 +406,6 @@ export function installWatchTurbo(ctx) {
         if (!exp || exp <= now) ytSpecGetWatch.delete(k);
       }
     }
-    predNext?.pruneExpired?.();
   }
 
   // 3. Submodule wiring & exact lifecycle event ordering
@@ -446,29 +427,12 @@ export function installWatchTurbo(ctx) {
   pf.shorts = shorts.prefetch;
   rt.markShortId = shorts.markId;
   rt.onShortsPlaying = () => shorts.onShortsPlaying?.();
-  const autoplay = attachAutoplayPrefetch(ctx, rt, pf);
-  predNext = createPredictiveNextPrefetcher(ctx, rt, scannerApi, pf);
-  predBrowse = createPredictiveBrowsePrefetcher(ctx, rt, pf);
-  rt.hasSpecNext = predNext.hasSpecNext;
-  rt.claimSpecNext = predNext.claimSpecNext;
-  rt.onPredictivePointerDown = (_anchor, target) => {
-    predNext.onPointerDown(target);
-    predBrowse.onPointerDown(null);
-  };
-  rt.onPredictiveVideoPlaying = () => {
-    predNext.onVideoPlaying();
-    predBrowse.onVideoPlaying();
-  };
-  rt.onPredictiveBrowsePointerDown = (browseKey) => predBrowse.onPointerDown(browseKey);
-  rt.hasFreshExplicitBrowseCache = (browseKey) => predBrowse.hasFreshExplicitCache(browseKey);
+  attachAutoplayPrefetch(ctx, rt, pf);
   const handleFetch = createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, shorts);
 
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     const destUrl = ev?.detail?.url || '';
     const navUrl = typeof destUrl === 'string' ? destUrl : '';
-    autoplay.reset();
-    commentsCache.clear();
-    commentsInFlight.clear();
     rt.lastNavStartAt = Date.now();
     rt.navPending = true;
     const prevNavW = rt.navW;
@@ -511,14 +475,11 @@ export function installWatchTurbo(ctx) {
           : null;
         abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
       }
-      predNext.onNavStart(rt.navW?.target || null);
       hist.invFeed();
     } else {
       abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
-      predNext.onNavStart(null);
       if (isShortsDest && rt.navS?.videoId) shorts.markId(rt.navS.videoId);
     }
-    predBrowse.onNavStart(rt.navB?.key || null);
     if (isWatchDest || isShortsDest) {
       boost.markNavStart();
       boost.boost(2500);
@@ -539,11 +500,6 @@ export function installWatchTurbo(ctx) {
     const isWatchPage = curPath === '/watch' || (isStr(pd?.url) && pd.url.includes('/watch'));
     if (!isWatchPage) return;
     boost.boost(2500);
-  }, { passive: true });
-
-  onSharedEvent(win, 'yt-page-data-updated', () => {
-    predNext.onPageDataUpdated();
-    predBrowse.onPageDataUpdated();
   }, { passive: true });
 
   onSharedEvent(win, 'yt-navigate-finish', () => {
@@ -634,7 +590,6 @@ export function installWatchTurbo(ctx) {
   onSharedEvent(doc, 'visibilitychange', () => {
     if (doc.hidden) {
       cancelUnclaimedGetWatchStreams();
-      predBrowse?.onHidden?.();
       pruneExpiredCaches(false);
       if (hiddenPurgeTimer === null && isFn(natives.setTimeout)) {
         hiddenPurgeTimer = natives.setTimeout(() => {

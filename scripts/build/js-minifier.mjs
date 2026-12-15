@@ -64,16 +64,26 @@ function findMatchingClose(tokens, openIdx, openVal, closeVal) {
   return -1;
 }
 
-const NON_CONT_AFTER_NEWLINE_KEYWORDS = new Set([
-  'const', 'let', 'var', 'function', 'class', 'return', 'if', 'for', 'while',
-  'do', 'switch', 'try', 'throw', 'break', 'continue', 'debugger',
-]);
-
 const BINARY_CONT_PUNCTS = new Set([
   '+', '-', '*', '**', '/', '%', '&&', '||', '??', '&', '|', '^',
   '==', '===', '!=', '!==', '<', '<=', '>', '>=', '<<', '>>', '>>>',
   '?', ':', '.', '?.', ',',
 ]);
+
+const STOP_EMPTY = new Set();
+const STOP_SEMI = new Set([';']);
+const STOP_CLOSE_PAREN = new Set([')']);
+const STOP_CLOSE_BRACKET = new Set([']']);
+const STOP_OPEN_BRACE = new Set(['{']);
+const STOP_COLON = new Set([':']);
+const STOP_COMMA_SEMI = new Set([',', ';']);
+const STOP_COMMA_CLOSE_PAREN = new Set([',', ')']);
+const STOP_COMMA_CLOSE_BRACKET = new Set([',', ']']);
+const STOP_COMMA_CLOSE_BRACE = new Set([',', '}']);
+const STOP_SEMI_CLOSE_BRACE = new Set([';', '}']);
+const STOP_SEMI_CLOSE_PAREN = new Set([';', ')']);
+const STOP_COMMA_SEMI_CLOSE_PAREN = new Set([',', ';', ')']);
+const STOP_ARROW_DEFAULT = new Set([',', ';', ')', ']', '}']);
 
 /**
  * Finds the end index (inclusive) of an initializer expression starting at `startIdx`,
@@ -358,7 +368,6 @@ function mangleScopes(tokens) {
       isFnScope,
       children: [],
       bindings: new Map(), // origName -> bindingObj
-      usedGlobals: new Set(),
       capturedBindings: new Set(),
       forbiddenNames: new Set(),
     };
@@ -376,8 +385,7 @@ function mangleScopes(tokens) {
         name: tok.value,
         scope: targetScope,
         refs: [],
-        shorthandDeclToks: new Set(),
-        shorthandRefToks: new Set(),
+        capturedScopes: null,
         mangled: null,
       };
       targetScope.bindings.set(tok.value, b);
@@ -430,7 +438,7 @@ function mangleScopes(tokens) {
         }
         i = parseBindingPattern(i, declScope, exprScope, kind);
         if (isPunct(tokens[i], '=')) {
-          i = parseExpressionUntil(i + 1, exprScope, new Set([',', ']']));
+          i = parseExpressionUntil(i + 1, exprScope, STOP_COMMA_CLOSE_BRACKET);
         }
       }
       return i < n ? i + 1 : i;
@@ -449,13 +457,13 @@ function mangleScopes(tokens) {
         }
         // Computed property key: `{ [expr]: pattern }`
         if (isPunct(tokens[i], '[')) {
-          i = parseExpressionUntil(i + 1, exprScope, new Set([']']));
+          i = parseExpressionUntil(i + 1, exprScope, STOP_CLOSE_BRACKET);
           if (isPunct(tokens[i], ']')) i += 1;
           if (isPunct(tokens[i], ':')) {
             i = parseBindingPattern(i + 1, declScope, exprScope, kind);
           }
           if (isPunct(tokens[i], '=')) {
-            i = parseExpressionUntil(i + 1, exprScope, new Set([',', '}']));
+            i = parseExpressionUntil(i + 1, exprScope, STOP_COMMA_CLOSE_BRACE);
           }
           continue;
         }
@@ -471,15 +479,13 @@ function mangleScopes(tokens) {
           } else if (keyTok.type === 'ident') {
             tokScope[i] = declScope;
             tokRole[i] = 'shorthand_decl';
-            const b = addBinding(declScope, i, kind);
-            if (b) b.shorthandDeclToks.add(i);
-            tokDeclBinding[i] = b;
+            tokDeclBinding[i] = addBinding(declScope, i, kind);
             i += 1;
           } else {
             i += 1;
           }
           if (isPunct(tokens[i], '=')) {
-            i = parseExpressionUntil(i + 1, exprScope, new Set([',', '}']));
+            i = parseExpressionUntil(i + 1, exprScope, STOP_COMMA_CLOSE_BRACE);
           }
           continue;
         }
@@ -501,7 +507,7 @@ function mangleScopes(tokens) {
       }
       i = parseBindingPattern(i, fnScope, fnScope, 'param');
       if (isPunct(tokens[i], '=')) {
-        i = parseExpressionUntil(i + 1, fnScope, new Set([',', ')']));
+        i = parseExpressionUntil(i + 1, fnScope, STOP_COMMA_CLOSE_PAREN);
       }
     }
     return i < n ? i + 1 : i;
@@ -535,7 +541,7 @@ function mangleScopes(tokens) {
     if (isPunct(tokens[bodyIdx], '{')) {
       return parseBlock(bodyIdx, fnScope, false);
     }
-    return parseExpressionUntil(bodyIdx, fnScope, stopPuncts || new Set([',', ';', ')', ']', '}']), true);
+    return parseExpressionUntil(bodyIdx, fnScope, stopPuncts || STOP_ARROW_DEFAULT, true);
   }
 
   function parseFunctionLiteral(idx, outerScope, isDeclaration) {
@@ -597,7 +603,7 @@ function mangleScopes(tokens) {
     }
 
     if (isTok(tokens[i], 'ident', 'extends')) {
-      i = parseExpressionUntil(i + 1, classScope, new Set(['{']));
+      i = parseExpressionUntil(i + 1, classScope, STOP_OPEN_BRACE);
     }
     if (!isPunct(tokens[i], '{')) return i;
 
@@ -634,7 +640,7 @@ function mangleScopes(tokens) {
 
       // Member name: `[expr]` or ident/str/num
       if (isPunct(tokens[i], '[')) {
-        i = parseExpressionUntil(i + 1, classScope, new Set([']']));
+        i = parseExpressionUntil(i + 1, classScope, STOP_CLOSE_BRACKET);
         if (isPunct(tokens[i], ']')) i += 1;
       } else if (tokens[i]?.type === 'ident' || tokens[i]?.type === 'str' || tokens[i]?.type === 'num') {
         if (tokens[i].type === 'ident') {
@@ -659,7 +665,7 @@ function mangleScopes(tokens) {
 
       // Field `= expr`
       if (isPunct(tokens[i], '=')) {
-        i = parseExpressionUntil(i + 1, classScope, new Set([';', '}']), true);
+        i = parseExpressionUntil(i + 1, classScope, STOP_SEMI_CLOSE_BRACE, true);
         if (isPunct(tokens[i], ';')) i += 1;
         continue;
       }
@@ -676,7 +682,7 @@ function mangleScopes(tokens) {
         continue;
       }
       if (isPunct(tokens[i], '...')) {
-        i = parseExpressionUntil(i + 1, scope, new Set([',', '}']));
+        i = parseExpressionUntil(i + 1, scope, STOP_COMMA_CLOSE_BRACE);
         continue;
       }
 
@@ -705,10 +711,10 @@ function mangleScopes(tokens) {
 
       // Computed key `[expr]: val` or `[expr](params) {}`
       if (isPunct(tokens[i], '[')) {
-        i = parseExpressionUntil(i + 1, scope, new Set([']']));
+        i = parseExpressionUntil(i + 1, scope, STOP_CLOSE_BRACKET);
         if (isPunct(tokens[i], ']')) i += 1;
         if (isPunct(tokens[i], ':')) {
-          i = parseExpressionUntil(i + 1, scope, new Set([',', '}']));
+          i = parseExpressionUntil(i + 1, scope, STOP_COMMA_CLOSE_BRACE);
         } else if (isPunct(tokens[i], '(')) {
           const mScope = createScope(scope, true);
           i = parseParamList(i, mScope);
@@ -724,7 +730,7 @@ function mangleScopes(tokens) {
             tokRole[i] = 'obj_key';
             tokScope[i] = scope;
           }
-          i = parseExpressionUntil(i + 2, scope, new Set([',', '}']));
+          i = parseExpressionUntil(i + 2, scope, STOP_COMMA_CLOSE_BRACE);
           continue;
         }
         if (isPunct(tokens[i + 1], '(')) {
@@ -743,7 +749,7 @@ function mangleScopes(tokens) {
           tokRole[i] = 'shorthand_ref';
           i += 1;
           if (isPunct(tokens[i], '=')) {
-            i = parseExpressionUntil(i + 1, scope, new Set([',', '}']));
+            i = parseExpressionUntil(i + 1, scope, STOP_COMMA_CLOSE_BRACE);
           }
           continue;
         }
@@ -756,7 +762,7 @@ function mangleScopes(tokens) {
   function parseTemplateTail(startIdx, scope) {
     let i = startIdx;
     while (i < n) {
-      i = parseExpressionUntil(i, scope, new Set());
+      i = parseExpressionUntil(i, scope, STOP_EMPTY);
       const t = tokens[i];
       if (t?.type === 'tmpl_mid') {
         i += 1;
@@ -785,9 +791,6 @@ function mangleScopes(tokens) {
       if (paren === 0 && bracket === 0) {
         if (t.type === 'tmpl_mid' || t.type === 'tmpl_tail') return i;
         if (t.type === 'punct') {
-          if (t.value === '?' && ternaryDepth >= 0) {
-            // Inside ternary `cond ? a : b`, `:` belongs to ternary unless stopPuncts doesn't include ':'
-          }
           if (stopPuncts.has(t.value) && !(t.value === ':' && ternaryDepth > 0)) {
             return i;
           }
@@ -801,7 +804,7 @@ function mangleScopes(tokens) {
             (prev.type === 'punct' && (BINARY_CONT_PUNCTS.has(prev.value) || prev.value === '=' || prev.value === '=>')) ||
             (prev.type === 'ident' && (prev.value === 'in' || prev.value === 'instanceof' || prev.value === 'typeof' || prev.value === 'void' || prev.value === 'delete' || prev.value === 'new' || prev.value === 'await' || prev.value === 'yield'));
           const curContinues =
-            (t.type === 'punct' && (BINARY_CONT_PUNCTS.has(t.value) || (t.value === '(' && false))) ||
+            (t.type === 'punct' && BINARY_CONT_PUNCTS.has(t.value)) ||
             (t.type === 'ident' && (t.value === 'in' || t.value === 'instanceof'));
           if (!prevContinues && !curContinues) {
             return i;
@@ -813,11 +816,13 @@ function mangleScopes(tokens) {
       const arrow = isArrowAt(i);
       if (arrow) {
         let arrowStops;
-        if (paren > 0) arrowStops = new Set([',', ')']);
-        else if (bracket > 0) arrowStops = new Set([',', ']']);
-        else {
+        if (paren > 0) arrowStops = STOP_COMMA_CLOSE_PAREN;
+        else if (bracket > 0) arrowStops = STOP_COMMA_CLOSE_BRACKET;
+        else if (ternaryDepth > 0 && !stopPuncts.has(':')) {
           arrowStops = new Set(stopPuncts);
-          if (ternaryDepth > 0) arrowStops.add(':');
+          arrowStops.add(':');
+        } else {
+          arrowStops = stopPuncts;
         }
         i = parseArrowFunction(i, arrow, scope, arrowStops);
         continue;
@@ -883,7 +888,7 @@ function mangleScopes(tokens) {
     while (i < n) {
       i = parseBindingPattern(i, scope, scope, kw);
       if (isPunct(tokens[i], '=')) {
-        i = parseExpressionUntil(i + 1, scope, new Set([',', ';']), true);
+        i = parseExpressionUntil(i + 1, scope, STOP_COMMA_SEMI, true);
       }
       if (isPunct(tokens[i], ',')) {
         i += 1;
@@ -910,11 +915,11 @@ function mangleScopes(tokens) {
         while (i < n && !isPunct(tokens[i], ';') && !isPunct(tokens[i], ')')) {
           i = parseBindingPattern(i, forScope, forScope, kw);
           if (isTok(tokens[i], 'ident', 'of') || isTok(tokens[i], 'ident', 'in')) {
-            i = parseExpressionUntil(i + 1, forScope, new Set([')']));
+            i = parseExpressionUntil(i + 1, forScope, STOP_CLOSE_PAREN);
             break;
           }
           if (isPunct(tokens[i], '=')) {
-            i = parseExpressionUntil(i + 1, forScope, new Set([',', ';', ')']));
+            i = parseExpressionUntil(i + 1, forScope, STOP_COMMA_SEMI_CLOSE_PAREN);
           }
           if (isPunct(tokens[i], ',')) {
             i += 1;
@@ -923,7 +928,7 @@ function mangleScopes(tokens) {
           break;
         }
       } else {
-        i = parseExpressionUntil(i, forScope, new Set([';', ')']));
+        i = parseExpressionUntil(i, forScope, STOP_SEMI_CLOSE_PAREN);
       }
 
       // Consume remaining header clauses up to ')'
@@ -932,7 +937,7 @@ function mangleScopes(tokens) {
           i += 1;
           continue;
         }
-        i = parseExpressionUntil(i, forScope, new Set([';', ')']));
+        i = parseExpressionUntil(i, forScope, STOP_SEMI_CLOSE_PAREN);
       }
       if (isPunct(tokens[i], ')')) i += 1;
     }
@@ -1002,7 +1007,7 @@ function mangleScopes(tokens) {
       if (v === 'if') {
         let i = idx + 1;
         if (isPunct(tokens[i], '(')) {
-          i = parseExpressionUntil(i + 1, scope, new Set([')']));
+          i = parseExpressionUntil(i + 1, scope, STOP_CLOSE_PAREN);
           if (isPunct(tokens[i], ')')) i += 1;
         }
         i = parseStatement(i, scope);
@@ -1015,7 +1020,7 @@ function mangleScopes(tokens) {
       if (v === 'while' || v === 'with') {
         let i = idx + 1;
         if (isPunct(tokens[i], '(')) {
-          i = parseExpressionUntil(i + 1, scope, new Set([')']));
+          i = parseExpressionUntil(i + 1, scope, STOP_CLOSE_PAREN);
           if (isPunct(tokens[i], ')')) i += 1;
         }
         return parseStatement(i, scope);
@@ -1024,7 +1029,7 @@ function mangleScopes(tokens) {
       if (v === 'do') {
         let i = parseStatement(idx + 1, scope);
         if (isTok(tokens[i], 'ident', 'while') && isPunct(tokens[i + 1], '(')) {
-          i = parseExpressionUntil(i + 2, scope, new Set([')']));
+          i = parseExpressionUntil(i + 2, scope, STOP_CLOSE_PAREN);
           if (isPunct(tokens[i], ')')) i += 1;
         }
         if (isPunct(tokens[i], ';')) i += 1;
@@ -1034,7 +1039,7 @@ function mangleScopes(tokens) {
       if (v === 'switch') {
         let i = idx + 1;
         if (isPunct(tokens[i], '(')) {
-          i = parseExpressionUntil(i + 1, scope, new Set([')']));
+          i = parseExpressionUntil(i + 1, scope, STOP_CLOSE_PAREN);
           if (isPunct(tokens[i], ')')) i += 1;
         }
         if (isPunct(tokens[i], '{')) {
@@ -1044,7 +1049,7 @@ function mangleScopes(tokens) {
           i += 1;
           while (i < n && !isPunct(tokens[i], '}')) {
             if (isTok(tokens[i], 'ident', 'case')) {
-              i = parseExpressionUntil(i + 1, swScope, new Set([':']));
+              i = parseExpressionUntil(i + 1, swScope, STOP_COLON);
               if (isPunct(tokens[i], ':')) i += 1;
             } else if (isTok(tokens[i], 'ident', 'default') && isPunct(tokens[i + 1], ':')) {
               i += 2;
@@ -1085,14 +1090,14 @@ function mangleScopes(tokens) {
       if (v === 'return' || v === 'throw') {
         let i = idx + 1;
         if (i < n && !tokens[i].nlBefore && !isPunct(tokens[i], ';') && !isPunct(tokens[i], '}')) {
-          i = parseExpressionUntil(i, scope, new Set([';']), true);
+          i = parseExpressionUntil(i, scope, STOP_SEMI, true);
         }
         if (isPunct(tokens[i], ';')) i += 1;
         return i;
       }
     }
 
-    let i = parseExpressionUntil(idx, scope, new Set([';']), true);
+    let i = parseExpressionUntil(idx, scope, STOP_SEMI, true);
     if (isPunct(tokens[i], ';')) i += 1;
     return i;
   }
@@ -1125,11 +1130,14 @@ function mangleScopes(tokens) {
     if (b) {
       b.refs.push(i);
       refBindings[i] = b;
-      if (role === 'shorthand_ref') b.shorthandRefToks.add(i);
       // Mark every intermediate scope between `scope` and `b.scope` (inclusive of `scope`, exclusive of `b.scope`)
       let cur = scope;
       while (cur && cur !== b.scope) {
-        cur.capturedBindings.add(b);
+        if (!cur.capturedBindings.has(b)) {
+          cur.capturedBindings.add(b);
+          if (!b.capturedScopes) b.capturedScopes = [cur];
+          else b.capturedScopes.push(cur);
+        }
         cur = cur.parent;
       }
     } else {
@@ -1142,33 +1150,16 @@ function mangleScopes(tokens) {
     }
   }
 
-  // Assign mangled names top-down so outer captured bindings reserve their short names in inner scopes
-  function collectUnmangledSubtreeNames(scope) {
-    for (const [, b] of scope.bindings) {
-      if (b.scope === rootScope || b.name.length <= 1) {
-        // Any 1-char local that keeps its own name forbids outer captured vars from colliding if captured,
-        // and forbids sibling bindings in the same scope from picking it.
-      }
-    }
-    for (const child of scope.children) collectUnmangledSubtreeNames(child);
-  }
-  collectUnmangledSubtreeNames(rootScope);
-
   function isBindingCapturedInSubtreeOfName(binding, targetName) {
-    // Check if any scope where `binding` is captured has an unmangled local binding with `targetName`
-    // or `forbiddenNames.has(targetName)`.
-    function checkSubtree(sc, isUnderBinding) {
-      if (isUnderBinding && sc.capturedBindings.has(binding)) {
-        if (sc.forbiddenNames.has(targetName)) return true;
-        const innerLocal = sc.bindings.get(targetName);
-        if (innerLocal && innerLocal.name.length <= 1) return true;
-      }
-      for (const child of sc.children) {
-        if (checkSubtree(child, isUnderBinding || sc === binding.scope)) return true;
-      }
-      return false;
+    const scopes = binding.capturedScopes;
+    if (!scopes) return false;
+    for (let i = 0; i < scopes.length; i++) {
+      const sc = scopes[i];
+      if (sc.forbiddenNames.has(targetName)) return true;
+      const innerLocal = sc.bindings.get(targetName);
+      if (innerLocal && innerLocal.name.length <= 1) return true;
     }
-    return checkSubtree(binding.scope, true);
+    return false;
   }
 
   function assignScopeNames(scope) {
@@ -1495,13 +1486,8 @@ function needsSpaceBetween(prev, cur) {
     return true;
   }
 
-  // Number followed by leading-dot number or ident
-  if (isWordCharCode(pLast) && (isWordCharCode(cFirst) || cFirst === 46 && cur.type === 'num')) {
-    return true;
-  }
-
-  // Word followed by leading-dot number (`return .5`)
-  if (isWordCharCode(pLast) && cur.type === 'num' && cFirst === 46) {
+  // Word/number followed by ident or leading-dot number (`return .5`)
+  if (isWordCharCode(pLast) && (isWordCharCode(cFirst) || (cFirst === 46 && cur.type === 'num'))) {
     return true;
   }
 

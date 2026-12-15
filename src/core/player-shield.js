@@ -314,7 +314,6 @@ export function installPlayerShield(ctx) {
     isActiveForCurrentPage,
     maybePatchObject,
     handleParsedResponse,
-    patchedObjects,
   });
 
   const isPlayerEp = (urlStr, endpoint) =>
@@ -363,15 +362,12 @@ export function installPlayerShield(ctx) {
   let iframeGuardAttached = false;
   const iframeGuardHooks = {
     isActiveForCurrentPage,
-    maybePatchObject,
     handleParsedResponse,
-    patchedObjects,
     patchJsonStringBody,
     patchRequestBody,
     handleOutboundFetch,
     handleFetchResponse,
     handleXhrSend,
-    onPoTokenCaptured: (sid) => ctx.onPoTokenCaptured?.(sid),
   };
   if (typeof installShieldIframeGuard === 'function') {
     installShieldIframeGuard(win, config, iframeGuardHooks);

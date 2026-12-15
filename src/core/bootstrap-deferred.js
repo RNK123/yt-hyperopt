@@ -114,7 +114,6 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       watchTurboInstalled = true;
       watchTurboHandle = installWatchTurbo(ctx);
       ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
-      ctx.onWatchCommentsHint = (wnObj) => watchTurboHandle?.prefetchWatchComments?.(wnObj);
       ctx.onPoTokenCaptured = (sid) => watchTurboHandle?.capturePoToken?.(sid);
       watchTurboHandle.warmAuth?.();
       ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);

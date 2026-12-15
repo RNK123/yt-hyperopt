@@ -387,3 +387,35 @@ export function whenDocRootReady(doc, win, cb) {
   doc.addEventListener?.('readystatechange', flush, { passive: true });
   doc.addEventListener?.('DOMContentLoaded', onDomContentLoaded, { passive: true, once: true });
 }
+
+const YTHO_CSS_ATTR_FLAGS = [
+  ['data-ytho-enabled', 'enabled'], ['data-ytho-contain', 'cssContainment'],
+  ['data-ytho-instant', 'instantWatchPaint'], ['data-ytho-notrans', 'disableHeavyTransitions'],
+  ['data-ytho-noripples', 'disableRipples'], ['data-ytho-noblur', 'reduceBlurFilters'],
+  ['data-ytho-noambient', 'disableAmbientMode'], ['data-ytho-cleanmenus', 'cleanMenus'],
+];
+
+export function syncYthoCssAttributes(ctx) {
+  const { win, doc, config } = ctx;
+  const root = doc?.documentElement;
+  if (!root) {
+    if (doc && !doc.head) {
+      if (!ctx.__ythoCssRetry) ctx.__ythoCssRetry = () => syncYthoCssAttributes(ctx);
+      whenDocRootReady(doc, win, ctx.__ythoCssRetry);
+    }
+    return;
+  }
+  let mask = 0;
+  if (config.enabled) {
+    for (let i = 0; i < YTHO_CSS_ATTR_FLAGS.length; i++) {
+      if (config[YTHO_CSS_ATTR_FLAGS[i][1]]) mask |= 1 << i;
+    }
+  }
+  if (mask === ctx.__ythoCssAttrMask) return;
+  ctx.__ythoCssAttrMask = mask;
+  for (let i = 0; i < YTHO_CSS_ATTR_FLAGS.length; i++) {
+    const attr = YTHO_CSS_ATTR_FLAGS[i][0];
+    if ((mask & (1 << i)) !== 0) root.setAttribute?.(attr, '1');
+    else root.removeAttribute?.(attr);
+  }
+}

@@ -174,6 +174,7 @@ html[data-ytho-contain="1"] ytd-item-section-renderer,
 html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, yt-lockup-view-model, ytd-compact-video-renderer, ytd-comments#comments, ytd-comment-thread-renderer, ytd-comment-view-model, ytd-comment-renderer, ytd-comments-header-renderer, ytd-comments-entry-point-header-renderer, ytd-watch-next-secondary-results-renderer, #secondary-inner, ytd-rich-grid-row, ytd-masthead, ytd-guide-renderer, ytd-mini-guide-renderer, yt-live-chat-renderer, #below, #secondary, ytd-watch-metadata, #above-the-fold, #top-row, #bottom-row, #owner, #actions, #actions-inner, #description, #description-inner, #comment-teaser, ytd-watch-metadata #title, ytd-video-owner-renderer, ytd-menu-renderer, yt-related-chip-cloud-renderer, yt-chip-cloud-chip-renderer, yt-decorated-avatar-view-model, .reel-video-in-sequence-new, ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow, yt-reel-player-overlay-view-model, desktop-shorts-player-controls, reel-action-bar-view-model, #shorts-panel-container) {
   contain: layout style;
 }
+html[data-ytho-contain="1"] :is(ytd-video-preview, #inline-preview-player, ytd-rich-grid-slim-media),
 html[data-ytho-contain="1"] :is(ytd-thumbnail, yt-thumbnail-view-model, yt-collection-thumbnail-view-model, yt-avatar-shape) {
   contain: layout style paint;
 }
@@ -204,19 +205,10 @@ html[data-ytho-contain="1"] yt-interaction > :is(.fill, .stroke) {
 html[data-ytho-hidden="1"] :is(ytd-ghost-grid-renderer .ghost-card, tp-yt-paper-spinner, .ytp-spinner, .ytp-spinner-rotator, .ytp-spinner-circle, .ytp-live-badge, ytd-thumbnail-overlay-now-playing-renderer, yt-lottie-player, lottie-player, ytd-yoodle-renderer) {
   animation-play-state: paused !important;
 }
-html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-watch-flexy :is(#below, #secondary), ytd-watch-grid :is(#below, #secondary), yt-live-chat-item-list-renderer #item-scroller) {
-  content-visibility: hidden !important;
-}
-html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-browse #contents, ytd-search #contents, ytd-channel-page #contents) {
-  content-visibility: hidden !important;
-}
-html[data-ytho-contain="1"] :is(ytd-video-preview, #inline-preview-player, ytd-rich-grid-slim-media) {
-  contain: layout style paint;
-}
+html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-watch-flexy :is(#below, #secondary), ytd-watch-grid :is(#below, #secondary), yt-live-chat-item-list-renderer #item-scroller),
+html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-browse #contents, ytd-search #contents, ytd-channel-page #contents),
 html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary),
-html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below {
-  content-visibility: hidden !important;
-}
+html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below,
 html[data-ytho-contain="1"] :is(tp-yt-app-drawer:not([opened]), ytd-mini-guide-renderer[hidden], #chat-container ytd-live-chat-frame[collapsed], ytd-page-manager > :is(ytd-browse, ytd-watch-flexy, ytd-watch-grid, ytd-search, ytd-shorts, ytd-channel-page)[hidden], :is(ytd-watch-flexy, ytd-watch-grid, ytd-shorts) ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]:not([target-id="engagement-panel-comments-section"])) {
   content-visibility: hidden !important;
 }
@@ -269,10 +261,7 @@ html[data-ytho-notrans="1"] :is(.ytp-scrubber-container, .ytp-play-progress, .yt
   transition-duration: 0s !important;
 }
 html[data-ytho-notrans="1"] .ytp-fullscreen-metadata,
-html[data-ytho-notrans="1"] :is(.ytp-fullscreen-quick-actions, .ytp-fullscreen-grid, .ytp-playlist-menu-button, .ytp-big-mode :is(.ytp-title-channel, .ytp-title-expanded-overlay), #full-bleed-container, #player-full-bleed-container, #masthead-container) {
-  transition-duration: 0s !important;
-  animation-duration: 0s !important;
-}
+html[data-ytho-notrans="1"] :is(.ytp-fullscreen-quick-actions, .ytp-fullscreen-grid, .ytp-playlist-menu-button, .ytp-big-mode :is(.ytp-title-channel, .ytp-title-expanded-overlay), #full-bleed-container, #player-full-bleed-container, #masthead-container),
 html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player, .ytp-chrome-bottom) {
   transition-duration: 0s !important;
   animation-duration: 0s !important;

@@ -1,4 +1,4 @@
-import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, bumpDeadline, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, whenDocRootReady } from './dom-helpers.js';
+import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, bumpDeadline, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
 import {
   mrCanReleaseHydratedInitialGlobals,
   mrDeleteChildRange,
@@ -64,12 +64,6 @@ function getImgElements(root) {
 
 
 const STYLE_KEYS = new Set(['enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions', 'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus']);
-const CSS_ATTR_FLAGS = [
-  ['data-ytho-enabled', 'enabled'], ['data-ytho-contain', 'cssContainment'],
-  ['data-ytho-instant', 'instantWatchPaint'], ['data-ytho-notrans', 'disableHeavyTransitions'],
-  ['data-ytho-noripples', 'disableRipples'], ['data-ytho-noblur', 'reduceBlurFilters'],
-  ['data-ytho-noambient', 'disableAmbientMode'], ['data-ytho-cleanmenus', 'cleanMenus'],
-];
 const IO_KEYS = new Set(['enabled', 'offloadOffscreenImages', 'imageOffloadMarginPx']);
 const CHAT_KEYS = new Set(['enabled', 'pruneLiveChat']);
 
@@ -85,7 +79,6 @@ export function installMemoryReclaimer(ctx) {
   const verifiedNonExcluded = new WeakSet();
   const purgedHiddenPages = new WeakSet();
   let observedImages = new WeakSet();
-  let lastAttrMask = typeof ctx.__ythoCssAttrMask === 'number' ? ctx.__ythoCssAttrMask : -1;
   let io = null;
   let domObserver = null;
   let observedChatItems = null;
@@ -121,34 +114,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   // Native MV3 content.css applies all CSS rules at document_start keyed on html[data-ytho-*="1"]
-  function syncCssAttributes() {
-    const root = doc?.documentElement;
-    if (!root) {
-      if (doc && !doc.head) {
-        whenDocRootReady(doc, win, syncCssAttributes);
-      }
-      return;
-    }
-    const enabled = Boolean(config.enabled);
-    let mask = 0;
-    if (enabled) {
-      for (let i = 0; i < CSS_ATTR_FLAGS.length; i++) {
-        if (config[CSS_ATTR_FLAGS[i][1]]) mask |= 1 << i;
-      }
-    }
-    if (mask === lastAttrMask) return;
-    lastAttrMask = mask;
-    ctx.__ythoCssAttrMask = mask;
-
-    for (let i = 0; i < CSS_ATTR_FLAGS.length; i++) {
-      const attr = CSS_ATTR_FLAGS[i][0];
-      if ((mask & (1 << i)) !== 0) {
-        root.setAttribute?.(attr, '1');
-      } else {
-        root.removeAttribute?.(attr);
-      }
-    }
-  }
+  const syncCssAttributes = () => syncYthoCssAttributes(ctx);
 
   function getSavedImage(img) {
     if (!img) return undefined;

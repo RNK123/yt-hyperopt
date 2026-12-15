@@ -101,28 +101,6 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     });
   }
 
-  function prefetchCommentsContinuation(token) {
-    if (!config.enabled || !config.warpWatchPrefetch || !isStr(token) || token.length <= 8) return false;
-    if (scannerApi.isLcFor()) return false;
-    if (getFreshCache(rt.ctC, token) || rt.ctF.has(token)) return true;
-    if (!rt.canStart(3, false)) return false;
-
-    const context = rt.ctx();
-    if (!context) return false;
-    runWatchTextPrefetch({
-      apiUrl: rt.apiUrl('next', rt.cap.apiUrl),
-      payload: { context, continuation: token },
-      priority: 'low',
-      cacheMap: rt.ctC,
-      flightMap: rt.ctF,
-      key: token,
-      ttlMs: 30_000,
-      maxEntries: 2,
-      handleAuthReject: true,
-    });
-    return true;
-  }
-
   let cachedCaptionRaw = null;
   let cachedCaptionExp = 0;
   let cachedCaptionLangs = null;
@@ -576,7 +554,6 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
   return {
     next: prefetchWatchNext,
-    comments: prefetchCommentsContinuation,
     getWatch: prefetchGetWatch,
     browse: browsePf.browse,
     search: browsePf.search,

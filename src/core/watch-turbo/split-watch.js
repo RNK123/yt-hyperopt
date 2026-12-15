@@ -299,7 +299,7 @@ function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyS
 
 export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, opts) {
   const { config, stats } = ctx;
-  const { urgent, priority, lowPriority, startGen, abortController, entry, releaseSlot } = opts;
+  const { priority, lowPriority, startGen, abortController, entry, releaseSlot } = opts;
   const { context, playerRequest, watchNextRequest } = rawPayloads;
 
   const headers = rt.authHdr();

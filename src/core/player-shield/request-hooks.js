@@ -7,7 +7,7 @@ import {
 
 export function installShieldRequestHooks(ctx, env) {
   const { win, config } = ctx;
-  const { isActiveForCurrentPage, maybePatchObject, handleParsedResponse, patchedObjects } = env;
+  const { isActiveForCurrentPage, maybePatchObject, handleParsedResponse } = env;
 
   const recentPatchedJsons = [];
   let recentPatchedJsonPos = 0;

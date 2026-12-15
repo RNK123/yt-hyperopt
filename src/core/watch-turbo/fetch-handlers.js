@@ -445,30 +445,6 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     }
 
     const reqSignal = getRequestSignal(args[0], args[1]);
-    if (
-      parsed &&
-      isStr(parsed.continuation) &&
-      parsed.continuation &&
-      config.warpWatchPrefetch &&
-      !scannerApi.isLcFor()
-    ) {
-      const tok = parsed.continuation;
-      const hitRec = rt.ctC ? getFreshCache(rt.ctC, tok) : null;
-      if (hitRec) {
-        rt.ctC.delete(tok);
-        return Promise.resolve(makeJsonResponse(win, hitRec));
-      }
-      const inFlight = rt.ctF?.get(tok);
-      if (inFlight) {
-        rt.ctF.delete(tok);
-        return inFlight.then((rec) => {
-          if (reqSignal?.aborted || !rec) return baseFetch.apply(thisArg, args);
-          rt.ctC?.delete(tok);
-          return makeJsonResponse(win, rec);
-        });
-      }
-    }
-
     if (parsed && isStr(parsed.videoId) && parsed.videoId && !parsed.continuation) {
       hist.invFeed();
       const canUseCache = config.warpWatchPrefetch && !scannerApi.isLcFor(parsed.videoId);
@@ -547,13 +523,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       const body = init.body;
       if (rt.cap.context) {
         if (body.includes('"continuation"')) {
-          if ((!rt.ctC || rt.ctC.size === 0) && (!rt.ctF || rt.ctF.size === 0)) {
-            return baseFetch.call(thisArg, input, init);
-          }
-          const continuation = wt2ReadJsonStr(body, '"continuation"');
-          if (continuation) {
-            return processParsedWatchNext({ continuation }, urlStr, baseFetch, thisArg, args);
-          }
+          return baseFetch.call(thisArg, input, init);
         } else if (!body.includes('"playlist')) {
           const videoId = wt2ReadJsonStr(body, '"videoId"');
           if (videoId) {
@@ -631,10 +601,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       }
     }
 
-    if (
-      (hasAnyNextCache || (rt.ctC && rt.ctC.size > 0) || (rt.ctF && rt.ctF.size > 0)) &&
-      canInspectOpaqueBody(input, init)
-    ) {
+    if (hasAnyNextCache && canInspectOpaqueBody(input, init)) {
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
         processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args)
       );

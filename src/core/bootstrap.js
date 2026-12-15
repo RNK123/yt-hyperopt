@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, onSharedEvent, whenDocRootReady } from './dom-helpers.js';
+import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, onSharedEvent, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installDeferredWatchUi, installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
@@ -71,13 +71,6 @@ function bootComputeCfgDigest(cfg) {
   }
   return (h >>> 0).toString(36);
 }
-
-const BOOT_CSS_ATTR_FLAGS = [
-  ['data-ytho-enabled', 'enabled'], ['data-ytho-contain', 'cssContainment'],
-  ['data-ytho-instant', 'instantWatchPaint'], ['data-ytho-notrans', 'disableHeavyTransitions'],
-  ['data-ytho-noripples', 'disableRipples'], ['data-ytho-noblur', 'reduceBlurFilters'],
-  ['data-ytho-noambient', 'disableAmbientMode'], ['data-ytho-cleanmenus', 'cleanMenus'],
-];
 
 let boot2KeySets = null;
 function boot2GetKeySets() {
@@ -184,7 +177,6 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   let netPipelineHandle = null;
   let deferredHandlers = null;
   let earlyDiagEvents = null;
-  let earlyCommentsHint = null;
   let earlyPoToken = null;
   let earlyXhrHeaders = null;
   let earlyWatchTargetHint = null;
@@ -237,34 +229,6 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     stats.fbBrightnessPct = isEnabled ? brightPct : 100;
   }
 
-  let earlyCssAttrMask = -1;
-  function syncEarlyCssAttributes() {
-    const root = doc?.documentElement;
-    if (!root) {
-      if (doc && !doc.head) {
-        whenDocRootReady(doc, win, syncEarlyCssAttributes);
-      }
-      return;
-    }
-    let mask = 0;
-    if (config.enabled) {
-      for (let i = 0; i < BOOT_CSS_ATTR_FLAGS.length; i++) {
-        if (config[BOOT_CSS_ATTR_FLAGS[i][1]]) mask |= 1 << i;
-      }
-    }
-    if (mask === earlyCssAttrMask) return;
-    earlyCssAttrMask = mask;
-    ctx.__ythoCssAttrMask = mask;
-    for (let i = 0; i < BOOT_CSS_ATTR_FLAGS.length; i++) {
-      const attr = BOOT_CSS_ATTR_FLAGS[i][0];
-      if ((mask & (1 << i)) !== 0) {
-        root.setAttribute?.(attr, '1');
-      } else {
-        root.removeAttribute?.(attr);
-      }
-    }
-  }
-
   if (!isSubFrame) {
     ctx.recordDiagEvent = bufferEarlyDiagEvent;
     ctx.unifiedInitialPrHook = true;
@@ -293,7 +257,6 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     installPolymerOptimizer(ctx);
     ctx.installWatchUi = () => installDeferredWatchUi(ctx);
     ctx.installWatchUi();
-    ctx.onWatchCommentsHint = (wnObj) => { earlyCommentsHint = wnObj; };
     ctx.onPoTokenCaptured = (sid) => { earlyPoToken = sid; };
     ctx.onXhrHeader = (name, value) => {
       if (!earlyXhrHeaders) earlyXhrHeaders = [];
@@ -321,7 +284,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       playerShield: playerShieldHandle,
     });
     syncEarlyFlashbang();
-    syncEarlyCssAttributes();
+    syncYthoCssAttributes(ctx);
 
     ctx.onPreconnectOrigin = (origin) => pageLoadHandle.injectPreconnect(origin);
     ctx.onWarmMediaOrigin = (origin) => pageLoadHandle.warmMediaOrigin(origin);
@@ -389,7 +352,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       syncEarlyFlashbang();
     }
     if (!isSubFrame && hasAnyKey(changedKeys, keySets.cssAttrs)) {
-      syncEarlyCssAttributes();
+      syncYthoCssAttributes(ctx);
     }
     deferredHandlers?.onConfigUpdate?.(changedKeys);
 
@@ -497,12 +460,10 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     },
     drainEarlyHints() {
       const out = {
-        commentsHint: earlyCommentsHint,
         poToken: earlyPoToken,
         xhrHeaders: earlyXhrHeaders,
         watchTargetHint: earlyWatchTargetHint,
       };
-      earlyCommentsHint = null;
       earlyPoToken = null;
       earlyXhrHeaders = null;
       earlyWatchTargetHint = null;

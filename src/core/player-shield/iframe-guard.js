@@ -8,20 +8,16 @@ import {
 
 export function installShieldIframeGuard(win, config, hooks = null) {
   const doc = win?.document;
-  const patchedIframes = new WeakSet();
   const patchedWindows = new WeakSet();
   const isActive = isFn(hooks?.isActiveForCurrentPage)
     ? hooks.isActiveForCurrentPage
     : () => Boolean(config?.enabled && config?.proactiveAdShield);
-  const maybePatchObject = isFn(hooks?.maybePatchObject) ? hooks.maybePatchObject : (obj) => obj;
   const handleParsedResponse = isFn(hooks?.handleParsedResponse) ? hooks.handleParsedResponse : null;
-  const patchedObjects = hooks?.patchedObjects || null;
   const patchJsonStringBody = isFn(hooks?.patchJsonStringBody) ? hooks.patchJsonStringBody : (s) => s;
   const patchRequestBody = isFn(hooks?.patchRequestBody) ? hooks.patchRequestBody : (b) => b;
   const handleOutboundFetch = isFn(hooks?.handleOutboundFetch) ? hooks.handleOutboundFetch : null;
   const handleFetchResponse = isFn(hooks?.handleFetchResponse) ? hooks.handleFetchResponse : null;
   const handleXhrSend = isFn(hooks?.handleXhrSend) ? hooks.handleXhrSend : null;
-  const onPoTokenCaptured = isFn(hooks?.onPoTokenCaptured) ? hooks.onPoTokenCaptured : null;
 
   // Use win.frames (true O(1) browsing-context child count, zero DOM walk / zero Gecko nsContentList mutation observer)
   const hasNativeFrames = Boolean(win && isObj(win.frames) && 'length' in win.frames);
@@ -131,7 +127,6 @@ export function installShieldIframeGuard(win, config, hooks = null) {
           patchWindowContext(cw);
         }
       }
-      if (cw && patchedWindows.has(cw)) patchedIframes.add(node);
       return cw;
     } catch {
       return cwOverride;

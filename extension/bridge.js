@@ -34,6 +34,14 @@
     return keys;
   }
 
+  function fnvMixStr(h, s) {
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return h;
+  }
+
   function computeCfgDigest(cfg) {
     if (!cfg || typeof cfg !== 'object') return '';
     const keys = getSortedCfgKeys(cfg);
@@ -41,11 +49,18 @@
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       const v = cfg[k];
-      const entry = `${k}=${Array.isArray(v) ? v.join(',') : String(v)};`;
-      for (let j = 0; j < entry.length; j++) {
-        h ^= entry.charCodeAt(j);
-        h = Math.imul(h, 16777619);
+      h = fnvMixStr(h, k);
+      h = Math.imul(h ^ 61, 16777619);
+      if (Array.isArray(v)) {
+        for (let j = 0; j < v.length; j++) {
+          if (j > 0) h = Math.imul(h ^ 44, 16777619);
+          const elem = v[j];
+          if (elem !== null && elem !== undefined) h = fnvMixStr(h, String(elem));
+        }
+      } else {
+        h = fnvMixStr(h, String(v));
       }
+      h = Math.imul(h ^ 59, 16777619);
     }
     return (h >>> 0).toString(36);
   }

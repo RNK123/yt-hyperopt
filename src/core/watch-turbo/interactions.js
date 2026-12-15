@@ -80,7 +80,6 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     if (target.closest?.('#inline-preview-player')) return;
     if (wtIsWatchOrLivePath(win)) {
       boost.markNavPlaying?.(true);
-      rt.onPredictiveVideoPlaying?.();
     } else if (ev.type === 'playing' && (win.location?.pathname || '').startsWith('/shorts/')) {
       if (target.closest?.('#movie_player')) return;
       boost.markNavPlaying?.();
@@ -102,9 +101,18 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     ctx.onWarmPlayerAssets?.();
   };
 
+  const launchWatchNav = (href, target, confirmed, ts = Date.now()) => {
+    rt.warmKnownGv?.();
+    beginMediaNav(href, target.videoId, { withBoost: true });
+    rt.navW = { target, ts, confirmed };
+    if (config.warpWatchPrefetch) {
+      if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(target, { urgent: true });
+      else pf.next(target, { urgent: true });
+    }
+  };
+
   const activateBrowseNav = (browseTarget, anchorHref = null) => {
     const browseKey = getBrowseCacheKey(browseTarget.browseId, browseTarget.params);
-    rt.onPredictiveBrowsePointerDown?.(browseKey);
     rt.clrNav(true);
     rt.navB = browseKey ? { key: browseKey, ts: Date.now() } : null;
     boost.markNavPlaying?.();
@@ -144,22 +152,12 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           return;
         }
         if (isPrimaryUnmodifiedClick(ev)) {
-          const previewTarget = wtExtractPreviewWatchTarget(ev.target, rt.lastHoverW);
+          const previewTarget = wtExtractPreviewWatchTarget(ev.target);
           if (previewTarget && previewTarget.videoId) {
             const origin = win.location?.origin || 'https://www.youtube.com';
             const href = `${origin}/watch?v=${previewTarget.videoId}`;
             lastPointerDownVid = previewTarget.videoId;
-            rt.onPredictivePointerDown?.(null, previewTarget);
-            rt.warmKnownGv?.();
-            beginMediaNav(href, previewTarget.videoId, { withBoost: true });
-            rt.navW = { target: previewTarget, ts: Date.now(), confirmed: false };
-            if (config.warpWatchPrefetch) {
-              if (shouldPrefetchGetWatch(win, rt)) {
-                pf.getWatch(previewTarget, { urgent: true });
-              } else {
-                pf.next(previewTarget, { urgent: true });
-              }
-            }
+            launchWatchNav(href, previewTarget, false);
             return;
           }
           const interactiveTarget = extractBrowseTargetFromInteractive(ev.target);
@@ -183,14 +181,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       const sbVid = target?.videoId || rt.navVid(anchor.href);
       lastPointerDownVid = target?.videoId || sbVid || null;
       if (target) {
-        rt.onPredictivePointerDown?.(anchor, target);
-        rt.warmKnownGv?.();
-        beginMediaNav(anchor.href, target.videoId, { withBoost: true });
-        rt.navW = { target, ts: Date.now(), confirmed: false };
-        if (config.warpWatchPrefetch) {
-          if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(target, { urgent: true });
-          else pf.next(target, { urgent: true });
-        }
+        launchWatchNav(anchor.href, target, false);
       } else if (isSameOriginWatchUrl(win, anchor.href) && hasLinkedCommentParam(win, anchor.href)) {
         rt.clrNav();
         rt.setPend(anchor.href, sbVid, 2500);
@@ -275,23 +266,13 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       const origin = win.location?.origin;
       const target =
         (anchor ? extractWatchTargetFromAnchor(anchor, origin) : null) ||
-        wtExtractPreviewWatchTarget(ev.target, rt.lastHoverW);
+        wtExtractPreviewWatchTarget(ev.target);
       if (!target || !target.videoId) return;
       if (rt.navW && rt.navW.confirmed && rt.navW.target?.videoId === target.videoId && now - rt.navW.ts < 2000) {
         return;
       }
       const href = anchor?.href || `${origin || 'https://www.youtube.com'}/watch?v=${target.videoId}`;
-      rt.onPredictivePointerDown?.(anchor, target);
-      rt.warmKnownGv?.();
-      beginMediaNav(href, target.videoId, { withBoost: true });
-      rt.navW = { target, ts: now, confirmed: true };
-      if (config.warpWatchPrefetch) {
-        if (shouldPrefetchGetWatch(win, rt)) {
-          pf.getWatch(target, { urgent: true });
-        } else {
-          pf.next(target, { urgent: true });
-        }
-      }
+      launchWatchNav(href, target, true, now);
     },
     { passive: true, capture: true }
   );
@@ -325,14 +306,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         if (anchor && anchor.href) {
           const watchTarget = extractWatchTargetFromAnchor(anchor, win.location?.origin);
           if (watchTarget) {
-            rt.onPredictivePointerDown?.(anchor, watchTarget);
-            rt.warmKnownGv?.();
-            beginMediaNav(anchor.href, watchTarget.videoId, { withBoost: true });
-            rt.navW = { target: watchTarget, ts: Date.now(), confirmed: true };
-            if (config.warpWatchPrefetch) {
-              if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(watchTarget, { urgent: true });
-              else pf.next(watchTarget, { urgent: true });
-            }
+            launchWatchNav(anchor.href, watchTarget, true);
             return;
           }
           const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
@@ -376,9 +350,7 @@ function findNextWatchTarget(win, doc, curVid = extractCurrentVideoId(win?.locat
 
 export function attachAutoplayPrefetch(ctx, rt, pf) {
   const { win, doc, config } = ctx;
-  if (!doc || !isFn(doc.addEventListener)) {
-    return { reset() {} };
-  }
+  if (!doc || !isFn(doc.addEventListener)) return;
 
   onSharedEvent(
     doc,
@@ -396,8 +368,4 @@ export function attachAutoplayPrefetch(ctx, rt, pf) {
     },
     { passive: true, capture: true }
   );
-
-  return {
-    reset() {},
-  };
 }

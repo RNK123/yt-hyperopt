@@ -72,7 +72,6 @@ export const CORE_DEFERRED_FILES = [
   'src/core/watch-turbo/shorts-turbo.js',
   'src/core/watch-turbo/predictive-browse.js',
   'src/core/watch-turbo/prefetch.js',
-  'src/core/watch-turbo/predictive-next.js',
   'src/core/watch-turbo/browse-search-handler.js',
   'src/core/watch-turbo/fetch-handlers.js',
   'src/core/watch-turbo/interactions.js',
