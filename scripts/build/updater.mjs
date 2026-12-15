@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const UPDATE_CONFIG_FILES = ['update-config.json', '.ytho-update.json'];
+const UPDATE_CONFIG_FILES = ['update.config.json', 'update-config.json', '.ytho-update.json'];
 
 export function sha256Hex(data) {
   return crypto.createHash('sha256').update(data).digest('hex');
@@ -76,14 +76,27 @@ export function readUpdateConfigFile(rootDir) {
 
 export function resolveUpdateConfig(rootDir, version, options = {}) {
   const fileCfg = readUpdateConfigFile(rootDir) || {};
-  const rawRepo = options.repo || process.env.YTHO_UPDATE_REPO || fileCfg.repo || null;
+  const rawRepo =
+    options.repo ||
+    process.env.YTHO_GITHUB_REPO ||
+    process.env.YTHO_UPDATE_REPO ||
+    process.env.GITHUB_REPOSITORY ||
+    fileCfg.githubRepo ||
+    fileCfg.repo ||
+    null;
   const repo = rawRepo ? parseGitHubRepo(rawRepo) : null;
   const tag = `v${String(version || '').replace(/^v/i, '')}`;
 
-  const rawBaseUrl = options.updateBaseUrl || process.env.YTHO_UPDATE_URL || fileCfg.updateBaseUrl || null;
+  const rawBaseUrl =
+    options.updateBaseUrl ||
+    process.env.YTHO_UPDATE_BASE_URL ||
+    process.env.YTHO_UPDATE_URL ||
+    fileCfg.updateBaseUrl ||
+    null;
   let assetBaseUrl = null;
   let firefoxUpdateUrl = null;
   let chromiumUpdateUrl = null;
+  let metaUrl = null;
   let releasePageUrl = null;
 
   if (rawBaseUrl && isValidUpdateBaseUrl(rawBaseUrl)) {
@@ -91,11 +104,13 @@ export function resolveUpdateConfig(rootDir, version, options = {}) {
     assetBaseUrl = trimmed;
     firefoxUpdateUrl = `${trimmed}/updates.json`;
     chromiumUpdateUrl = `${trimmed}/update.xml`;
+    metaUrl = `${trimmed}/update-meta.json`;
     releasePageUrl = trimmed;
   } else if (repo) {
     assetBaseUrl = `https://github.com/${repo}/releases/download/${tag}`;
     firefoxUpdateUrl = `https://github.com/${repo}/releases/latest/download/updates.json`;
     chromiumUpdateUrl = `https://github.com/${repo}/releases/latest/download/update.xml`;
+    metaUrl = `https://github.com/${repo}/releases/latest/download/update-meta.json`;
     releasePageUrl = `https://github.com/${repo}/releases/tag/${tag}`;
   }
 
@@ -105,6 +120,7 @@ export function resolveUpdateConfig(rootDir, version, options = {}) {
     assetBaseUrl,
     firefoxUpdateUrl,
     chromiumUpdateUrl,
+    metaUrl,
     releasePageUrl,
   };
 }

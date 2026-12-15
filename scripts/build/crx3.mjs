@@ -9,6 +9,7 @@ import path from 'node:path';
 const CRX3_MAGIC = Buffer.from('Cr24', 'ascii');
 const CRX3_SIGNED_DATA_PREFIX = Buffer.from('CRX3 SignedData\x00', 'ascii');
 const DEFAULT_KEY_CANDIDATES = [
+  '.crx-key.pem',
   '.ytho-crx-key.pem',
   'keys/crx-private.pem',
   'crx-private.pem',
@@ -114,25 +115,45 @@ export function deriveCrxKeyInfo(privateKeyPem) {
   };
 }
 
+function normalizePrivateKeyPem(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes('-----BEGIN')) {
+    return trimmed.replace(/\\n/g, '\n');
+  }
+  try {
+    const decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim();
+    if (decoded.includes('-----BEGIN')) return decoded;
+  } catch {}
+  return trimmed;
+}
+
 export function loadCrxPrivateKey(rootDir, options = {}) {
   if (typeof options.privateKeyPem === 'string' && options.privateKeyPem.trim()) {
-    return options.privateKeyPem;
+    return normalizePrivateKeyPem(options.privateKeyPem);
   }
   if (typeof options.keyPath === 'string' && options.keyPath.trim()) {
     const abs = path.resolve(rootDir, options.keyPath);
-    if (fs.existsSync(abs)) return fs.readFileSync(abs, 'utf8');
+    if (fs.existsSync(abs)) return normalizePrivateKeyPem(fs.readFileSync(abs, 'utf8'));
     return null;
   }
-  if (typeof process.env.YTHO_CRX_KEY_PEM === 'string' && process.env.YTHO_CRX_KEY_PEM.trim()) {
-    return process.env.YTHO_CRX_KEY_PEM;
+  for (const envName of ['CRX_PRIVATE_KEY', 'YTHO_CRX_KEY_PEM']) {
+    const val = process.env[envName];
+    if (typeof val === 'string' && val.trim()) {
+      return normalizePrivateKeyPem(val);
+    }
   }
-  if (typeof process.env.YTHO_CRX_KEY_PATH === 'string' && process.env.YTHO_CRX_KEY_PATH.trim()) {
-    const abs = path.resolve(rootDir, process.env.YTHO_CRX_KEY_PATH);
-    if (fs.existsSync(abs)) return fs.readFileSync(abs, 'utf8');
+  for (const envName of ['CRX_PRIVATE_KEY_PATH', 'YTHO_CRX_KEY_PATH']) {
+    const val = process.env[envName];
+    if (typeof val === 'string' && val.trim()) {
+      const abs = path.resolve(rootDir, val.trim());
+      if (fs.existsSync(abs)) return normalizePrivateKeyPem(fs.readFileSync(abs, 'utf8'));
+    }
   }
   for (const rel of DEFAULT_KEY_CANDIDATES) {
     const abs = path.join(rootDir, rel);
-    if (fs.existsSync(abs)) return fs.readFileSync(abs, 'utf8');
+    if (fs.existsSync(abs)) return normalizePrivateKeyPem(fs.readFileSync(abs, 'utf8'));
   }
   return null;
 }

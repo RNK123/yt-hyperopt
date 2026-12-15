@@ -624,5 +624,34 @@ test('updater.js does not intercept runtime.onUpdateAvailable on Firefox and ign
   assert.equal(state.latestVersion, '9.9.2');
 });
 
+test('CI release env (YTHO_GITHUB_REPO + CRX_PRIVATE_KEY) generates updates.json, update.xml, CRX3, and update-meta.json', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytho-ci-release-'));
+  const prevRepo = process.env.YTHO_GITHUB_REPO;
+  const prevKey = process.env.CRX_PRIVATE_KEY;
+  try {
+    const distDir = path.join(tmpDir, 'dist');
+    const releasesDir = path.join(tmpDir, 'releases');
+    process.env.YTHO_GITHUB_REPO = 'RNK123/yt-hyperopt';
+    process.env.CRX_PRIVATE_KEY = generateCrxKeyPair();
+
+    const res = runBuild({ distDir, releasesDir, silent: true });
+    assert.equal(res.updateCfg.repo, 'RNK123/yt-hyperopt');
+    assert.equal(
+      res.updateCfg.metaUrl,
+      'https://github.com/RNK123/yt-hyperopt/releases/latest/download/update-meta.json'
+    );
+    assert.equal(fs.existsSync(path.join(distDir, 'updates.json')), true, 'dist/updates.json must be emitted');
+    assert.equal(fs.existsSync(path.join(distDir, 'update.xml')), true, 'dist/update.xml must be emitted');
+    assert.equal(fs.existsSync(path.join(distDir, 'yt-hyperopt-chromium.crx')), true, 'dist/yt-hyperopt-chromium.crx must be emitted');
+    assert.equal(fs.existsSync(path.join(distDir, 'update-meta.json')), true, 'dist/update-meta.json must be emitted');
+  } finally {
+    if (prevRepo === undefined) delete process.env.YTHO_GITHUB_REPO;
+    else process.env.YTHO_GITHUB_REPO = prevRepo;
+    if (prevKey === undefined) delete process.env.CRX_PRIVATE_KEY;
+    else process.env.CRX_PRIVATE_KEY = prevKey;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 
 
