@@ -1,8 +1,14 @@
-# YT-HyperOpt v9.9.16
+<p align="center">
+  <img src="assets/logo.svg" alt="YT-HyperOpt logo" width="112" height="112">
+</p>
 
-[![CI](https://github.com/RNK123/yt-hyperopt/actions/workflows/ci.yml/badge.svg)](https://github.com/RNK123/yt-hyperopt/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/RNK123/yt-hyperopt)](https://github.com/RNK123/yt-hyperopt/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<h1 align="center">YT-HyperOpt v9.9.16</h1>
+
+<p align="center">
+  <a href="https://github.com/RNK123/yt-hyperopt/actions/workflows/ci.yml"><img src="https://github.com/RNK123/yt-hyperopt/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/RNK123/yt-hyperopt/releases/latest"><img src="https://img.shields.io/github/v/release/RNK123/yt-hyperopt" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+</p>
 
 **Extensions Manifest V3 natives pour Firefox (140+) et Chromium / Brave / Helium (111+)** — optimiseur CPU, RAM et temps de chargement pour YouTube (`www.youtube.com` et `m.youtube.com`), avec **SponsorBlock natif** et **Flash Bang Defender** intégrés.
 
