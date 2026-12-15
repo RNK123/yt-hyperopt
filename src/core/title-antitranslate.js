@@ -20,13 +20,14 @@ const TAT_WATCH_TITLE_SELECTOR = [
 ].join(', ');
 
 const TAT_SHORTS_TITLE_SELECTOR = [
-  'ytd-reel-video-renderer[is-active] h2.ytShortsVideoTitleViewModelShortsVideoTitle span',
-  'ytd-reel-video-renderer[is-active] yt-shorts-video-title-view-model span',
-  'ytd-reel-video-renderer[is-active] #overlay yt-formatted-string.ytd-reel-player-header-renderer',
-  'ytd-reel-video-renderer[is-active] h2.title yt-formatted-string',
+  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] h2.ytShortsVideoTitleViewModelShortsVideoTitle span',
+  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] yt-shorts-video-title-view-model span',
+  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] #overlay yt-formatted-string.ytd-reel-player-header-renderer',
+  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] h2.title yt-formatted-string',
 ].join(', ');
 
 const TAT_FEED_CARD_SELECTOR = [
+  'a.ytLockupMetadataViewModelTitle[href]',
   'a.yt-lockup-metadata-view-model__title[href]',
   'a.yt-lockup-metadata-view-model-wiz__title[href]',
   'a#video-title-link[href]',

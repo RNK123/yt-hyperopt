@@ -5,7 +5,7 @@
   const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
   const ITEMS_SELECTOR = 'yt-live-chat-item-list-renderer #items';
   const SCROLLER_SELECTOR = 'yt-live-chat-item-list-renderer #item-scroller';
-  const DEFAULT_MAX_MESSAGES = 120;
+  const DEFAULT_MAX_MESSAGES = 80;
   const CSS_ATTR_FLAGS = [
     ['data-ytho-contain', 'cssContainment'],
     ['data-ytho-notrans', 'disableHeavyTransitions'],

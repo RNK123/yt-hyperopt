@@ -289,7 +289,9 @@ export function createWatchCommentsHelpers(ctx, deps) {
             composed: true,
             detail: {
               actionName: 'yt-append-continuation-items-action',
-              args: [{ appendContinuationItemsAction: appendCmd }, dispatchTarget],
+              optionalAction: false,
+              args: [{ appendContinuationItemsAction: appendCmd }, dispatchTarget, {}],
+              returnValue: [],
             },
           }));
         }
@@ -341,7 +343,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
         if (host?.isConnected === false) return;
         if (isFn(self.handleAppendContinuationItemsAction)) self.handleAppendContinuationItemsAction(appendCmd);
         else if (isFn(host?.dispatchEvent) && isFn(win?.CustomEvent)) {
-          host.dispatchEvent(new win.CustomEvent('yt-action', { bubbles: true, composed: true, detail: { actionName: 'yt-append-continuation-items-action', args: [{ appendContinuationItemsAction: appendCmd }, host] } }));
+          host.dispatchEvent(new win.CustomEvent('yt-action', { bubbles: true, composed: true, detail: { actionName: 'yt-append-continuation-items-action', optionalAction: false, args: [{ appendContinuationItemsAction: appendCmd }, host, {}], returnValue: [] } }));
         }
       });
       return res;

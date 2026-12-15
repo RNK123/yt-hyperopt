@@ -173,8 +173,11 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       const dispatchTarget = (entry.target && entry.target.isConnected !== false && isFn(entry.target.dispatchEvent))
         ? entry.target : (host && isFn(host.dispatchEvent) ? host : panel);
       if (!dispatchTarget || !isFn(dispatchTarget.dispatchEvent)) continue;
+      const replayDetail = Array.isArray(entry.detail?.returnValue)
+        ? entry.detail
+        : { ...entry.detail, optionalAction: entry.detail?.optionalAction ?? false, returnValue: [] };
       replayingActivePanelItem = true;
-      try { dispatchTarget.dispatchEvent(new CustomEv('yt-action', { bubbles: true, composed: true, detail: entry.detail })); }
+      try { dispatchTarget.dispatchEvent(new CustomEv('yt-action', { bubbles: true, composed: true, detail: replayDetail })); }
       catch {} finally { replayingActivePanelItem = false; }
     }
   }

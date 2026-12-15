@@ -481,7 +481,9 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
                 composed: true,
                 detail: {
                   actionName: 'yt-append-continuation-items-action',
-                  args: [{ appendContinuationItemsAction: appendCmd }, host],
+                  optionalAction: false,
+                  args: [{ appendContinuationItemsAction: appendCmd }, host, {}],
+                  returnValue: [],
                 },
               }));
             }
