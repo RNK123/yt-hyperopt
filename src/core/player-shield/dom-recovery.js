@@ -2,6 +2,7 @@ import { clearTimer, getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
 import {
   SHIELD_GENUINE_ERROR_LINK,
   SHIELD_MODES,
+  SHIELD_POST_PATCH_EARLY_STALL_MS,
   SHIELD_POST_PATCH_SEEK_STALL_MS,
   SHIELD_RELOAD_COOLDOWN_MS,
   SHIELD_SEEK_STALL_MS,
@@ -18,11 +19,37 @@ const PS_TOAST_TITLE_SEL = '.snackbarViewModelTitle, yt-formatted-string#text.yt
 const PS_TOAST_HOST_SEL = 'snackbar-container, tp-yt-paper-toast, yt-notification-action-renderer, #toast';
 const PS_TOAST_SUBTREE_SEL = `${PS_TOAST_HOST_SEL}, ${PS_TOAST_TITLE_SEL}`;
 
+function isBufferHealthEmpty(st) {
+  const raw = st?.buffer_health_seconds;
+  if (!isStr(raw)) return false;
+  if (raw === '0.00 s' || raw === '0,00 s') return true;
+  const val = parseFloat(raw.replace(',', '.'));
+  return Number.isFinite(val) && val >= 0 && val <= 0.1;
+}
+
+function hasHealthyForwardBuffer(video) {
+  if (!video || !video.buffered || video.buffered.length === 0) return false;
+  try {
+    const ct = Number(video.currentTime) || 0;
+    const len = video.buffered.length;
+    for (let i = 0; i < len; i++) {
+      const start = video.buffered.start(i);
+      const end = video.buffered.end(i);
+      if (ct >= start - 0.25 && ct <= end) {
+        return end - ct >= 0.25;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 function isPlayerBufferingEmpty(player, requireZeroRes = false) {
   try {
     if (!player?.getPlayerStateObject?.()?.isBuffering) return false;
     const st = player.getStatsForNerds?.();
-    return st?.buffer_health_seconds === '0.00 s' && (!requireZeroRes || st?.resolution === '0x0');
+    return isBufferHealthEmpty(st) && (!requireZeroRes || st?.resolution === '0x0');
   } catch {
     return false;
   }
@@ -32,8 +59,24 @@ function isPlayerStalledAtStart(player) {
   if (!player) return false;
   try {
     const v = player.querySelector?.('video');
-    if (v && v.readyState >= 1 && v.buffered && v.buffered.length > 0) return false;
+    if (v && v.readyState >= 1 && hasHealthyForwardBuffer(v)) return false;
     return isPlayerBufferingEmpty(player, true);
+  } catch {
+    return false;
+  }
+}
+
+function isPlayerEarlyStartStall(player, startSeconds = 0) {
+  if (!player) return false;
+  try {
+    if (!isPlayerBufferingEmpty(player, false)) return false;
+    const v = player.querySelector?.('video');
+    if (v?.paused) return false;
+    if (v && v.readyState >= 2 && hasHealthyForwardBuffer(v)) return false;
+    const rawCur = isFn(player.getCurrentTime) ? player.getCurrentTime() : v?.currentTime;
+    const cur = Number.isFinite(rawCur) ? rawCur : 0;
+    const baseStart = Number.isFinite(startSeconds) && startSeconds > 0 ? startSeconds : 0;
+    return cur <= baseStart + 1.5;
   } catch {
     return false;
   }
@@ -129,6 +172,7 @@ export function createShieldDomRecovery(ctx, env) {
       const stalledAtStart = reason === 'error' && isPlayerStalledAtStart(player);
       const curTime = sameVideoLoaded && !stalledAtStart && isFn(player.getCurrentTime) ? player.getCurrentTime() : 0;
       const resumeAt = Number.isFinite(curTime) && curTime > 1 ? Math.floor(curTime) : t;
+      ctx.onShieldReloadVideo?.(targetId);
       player.loadVideoById(targetId, resumeAt);
       stats.playerShieldRecoveries += 1;
       ctx.recordDiagEvent?.('player-shield', 'recovery', `reason=${reason || 'unknown'} mode=${SHIELD_MODES[st.idx]} retry=${st.retries}`);
@@ -216,7 +260,7 @@ export function createShieldDomRecovery(ctx, env) {
         }
 
         // If player is actively stuck at 0.00s / 0x0, recover immediately
-        const { player, videoId } = env.watch();
+        const { player, videoId, startSeconds } = env.watch();
         if (videoId && isPlayerStalledAtStart(player)) {
           const st = env.vidState(videoId);
           triggerPlayerReload(videoId, st.patchedOnce && st.idx === st.lastPatchedIdx, 'snackbar');
@@ -442,7 +486,7 @@ export function psCreateStallWatchdog(ctx, env) {
   function armWait(video) {
     if (!env.isActive() || stallTimer !== null) return;
     if (!env.href().watch || video.closest?.('#inline-preview-player')) return;
-    const { player, videoId } = env.watch();
+    const { player, videoId, startSeconds } = env.watch();
     if (!videoId) return;
     const st = env.vidState(videoId);
     if (st.exhausted) return;
@@ -455,10 +499,21 @@ export function psCreateStallWatchdog(ctx, env) {
     }
 
     let delayMs;
+    let earlyStartStall = false;
+    let earlyStartTime = 0;
     if (st.patchedOnce) {
       if (isSeeking) delayMs = SHIELD_POST_PATCH_SEEK_STALL_MS;
       else if (isPlayerStalledAtStart(player)) delayMs = SHIELD_STALL_PATCHED_MS;
-      else return;
+      else if (isPlayerEarlyStartStall(player, startSeconds)) {
+        earlyStartStall = true;
+        try {
+          const curT = isFn(player?.getCurrentTime) ? player.getCurrentTime() : video.currentTime;
+          earlyStartTime = Number.isFinite(curT) ? curT : 0;
+        } catch {
+          earlyStartTime = 0;
+        }
+        delayMs = SHIELD_POST_PATCH_EARLY_STALL_MS;
+      } else return;
     } else {
       delayMs = isSeeking ? SHIELD_SEEK_STALL_MS : SHIELD_STALL_UNPATCHED_MS;
     }
@@ -481,6 +536,15 @@ export function psCreateStallWatchdog(ctx, env) {
         }
       } else if (isSeeking && video.seeking && isPlayerBufferingEmpty(cur.player)) {
         env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'seek_stall');
+      } else if (earlyStartStall && isPlayerEarlyStartStall(cur.player, cur.startSeconds)) {
+        let curNow = 0;
+        try {
+          const t = isFn(cur.player.getCurrentTime) ? cur.player.getCurrentTime() : video.currentTime;
+          curNow = Number.isFinite(t) ? t : 0;
+        } catch {}
+        if (Math.abs(curNow - earlyStartTime) < 0.25) {
+          env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'early_stall');
+        }
       }
     }, delayMs);
   }

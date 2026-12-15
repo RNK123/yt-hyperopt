@@ -631,9 +631,10 @@ export function wtBuildWatchRequestPayloads(
 ) {
   const context = wtBuildWatchContext(baseCtx, target.videoId);
   const ytData = win.ytcfg?.data_;
-  const sts = (ytData && typeof ytData === 'object' && ytData.STS !== undefined)
+  const rawSts = (ytData && typeof ytData === 'object' && ytData.STS !== undefined)
     ? ytData.STS
     : getYtcfgValue(win, 'STS');
+  const sts = rawSts !== undefined && rawSts !== null ? rawSts : rt.getSts?.();
   const contentPlaybackContext = {
     html5Preference: 'HTML5_PREF_WANTS',
     referer: win.location?.href || 'https://www.youtube.com/',

@@ -44,6 +44,8 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     if (!isObj(parsed)) return null;
     rt.capCtx(parsed);
     rt.capPoToken?.(parsed.playerRequest?.serviceIntegrityDimensions);
+    const parsedSts = parsed.playerRequest?.playbackContext?.contentPlaybackContext?.signatureTimestamp;
+    if (parsedSts !== undefined && parsedSts !== null) rt.capSts?.(parsedSts);
     const vid = parsed.playerRequest?.videoId || parsed.watchNextRequest?.videoId;
     if (!isStr(vid) || !vid) return null;
     return {

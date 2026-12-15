@@ -181,14 +181,17 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     }
 
     if (disablePlayerResponse === true) {
+      const poToken = rt.getPoToken?.() || null;
+      const skipPlayerForExpiredPo = !poToken && Boolean(rt.hasSeenPoToken?.());
       const cachedPr = getFreshCache(rt.shPC, videoId);
       const prCacheHit = Boolean(cachedPr && (cachedPr.playerParams || null) === effectivePlayerParams);
       const flightPr = rt.shPF.get(videoId);
       const prFlightHit = Boolean(flightPr && (flightPr.playerParams || null) === effectivePlayerParams);
 
-      if (!(lowPriority && rt.shSeenPlayer.has(videoId)) && !prCacheHit && !prFlightHit) {
+      if (!skipPlayerForExpiredPo && !(lowPriority && rt.shSeenPlayer.has(videoId)) && !prCacheHit && !prFlightHit) {
         const playerUrl = rt.apiUrl('player', rt.cap.playerUrl);
-        const sts = getYtcfgValue(win, 'STS');
+        const rawSts = getYtcfgValue(win, 'STS');
+        const sts = rawSts !== undefined && rawSts !== null ? rawSts : rt.getSts?.();
         const origin = win.location?.origin || 'https://www.youtube.com';
         const contentPlaybackContext = {
           html5Preference: 'HTML5_PREF_WANTS',
@@ -206,7 +209,6 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           contentCheckOk: false,
         };
         if (effectivePlayerParams) playerBody.params = effectivePlayerParams;
-        const poToken = rt.getPoToken?.();
         if (poToken) playerBody.serviceIntegrityDimensions = poToken;
 
         launchChannel(
@@ -416,6 +418,10 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     rt.capCtx(parsed);
     if (parsed.serviceIntegrityDimensions) {
       rt.capPoToken?.(parsed.serviceIntegrityDimensions);
+    }
+    const parsedSts = parsed.playbackContext?.contentPlaybackContext?.signatureTimestamp;
+    if (parsedSts !== undefined && parsedSts !== null) {
+      rt.capSts?.(parsedSts);
     }
     const videoId = isStr(parsed.videoId) && parsed.videoId ? parsed.videoId : null;
     const playerParams = isStr(parsed.params) && parsed.params ? parsed.params : null;

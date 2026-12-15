@@ -15,7 +15,10 @@ import {
   wtSafeAbort,
   wtTrimPayloadAndCount,
 } from './body-utils.js';
-import { extractGooglevideoOriginsFromBytes, extractOriginsFromPlayerObj } from './stream-scanner.js';
+import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes, extractOriginsFromPlayerObj } from './stream-scanner.js';
+
+const SPLIT_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
+const SPLIT_BYTES_LOGIN_REQUIRED = [34, 76, 79, 71, 73, 78, 95, 82, 69, 81, 85, 73, 82, 69, 68, 34]; // "LOGIN_REQUIRED"
 
 const SPLIT_PLAYER_PREFIX = '[{"responseContext":{},"playerResponse":';
 const SPLIT_PLAYER_SUFFIX =
@@ -61,15 +64,28 @@ function getSplitFramingBytes(encoder, isNext) {
   );
 }
 
-async function readSplitPlayerResponse(res, shouldCancel = null) {
+async function readSplitPlayerResponse(res, shouldCancel = null, rejectUnplayable = false) {
   if (isFn(res.arrayBuffer)) {
     const playerBytes = new Uint8Array(await res.arrayBuffer());
     if (!wtIsJsonObjectBytes(playerBytes)) return { invalid: true };
+    if (
+      rejectUnplayable &&
+      (bytesIncludesAscii(playerBytes, SPLIT_BYTES_UNPLAYABLE) ||
+        bytesIncludesAscii(playerBytes, SPLIT_BYTES_LOGIN_REQUIRED))
+    ) {
+      return { invalid: true };
+    }
     if (shouldCancel?.()) return { cancelled: true };
     return { playerRes: playerBytes, gvOrigins: extractGooglevideoOriginsFromBytes(playerBytes, 2) };
   }
   const playerText = await res.text();
   if (!wtIsJsonObjectText(playerText)) return { invalid: true };
+  if (
+    rejectUnplayable &&
+    (playerText.includes('"UNPLAYABLE"') || playerText.includes('"LOGIN_REQUIRED"'))
+  ) {
+    return { invalid: true };
+  }
   if (shouldCancel?.()) return { cancelled: true };
   return { playerRes: playerText, gvOrigins: extractGooglevideoOrigins(playerText, 2) };
 }
@@ -347,7 +363,8 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       }
       const parsedPlayer = await readSplitPlayerResponse(
         res,
-        () => !entry.claimed && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)
+        () => !entry.claimed && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen),
+        true
       );
       if (parsedPlayer.invalid) {
         splitState.failed = true;

@@ -270,6 +270,15 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return false;
 
+    // Never fire a PO-token-less /player or /get_watch prefetch once PO tokens have been observed
+    // and expired (>10m): prefetch /next only so YouTube's real /get_watch refreshes the PO token
+    // and feeds it into split-watch without triggering SABR throttling or startup buffering.
+    const poToken = rt.getPoToken?.() || null;
+    if (!poToken && rt.hasSeenPoToken?.()) {
+      prefetchWatchNext(target, { urgent });
+      return false;
+    }
+
     const startGen = rt.wGen;
     const { context, playerRequest, watchNextRequest } = wtBuildWatchRequestPayloads(
       win,
@@ -278,7 +287,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       rt.ctx(),
       target,
       null,
-      rt.getPoToken?.() || null
+      poToken
     );
 
     const abortController = wtCreateAbortController(win);

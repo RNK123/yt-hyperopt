@@ -57,6 +57,15 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
   // Lightweight factory attach (zero DOM work at document_idle)
   pageLoad?.attachDeferredWarmups?.(plaCreateDeferredWarmups);
   playerShield?.attachIframeGuard?.(installShieldIframeGuard);
+  if (!isSubFrame && playerShield) {
+    const ensureShieldDomRecovery = () => {
+      playerShield.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
+    };
+    ctx.onShieldWaiting = ensureShieldDomRecovery;
+    if (playerShield.hasPendingWaiting?.()) {
+      ensureShieldDomRecovery();
+    }
+  }
   if (!isBlankSubFrame && !ctx.__ythoDwdInstalled && typeof installDomWriteDedup === 'function') {
     installDomWriteDedup(ctx);
     ctx.__ythoDwdInstalled = true;
@@ -128,6 +137,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       ctx.onXhrHeader = (name, value) => watchTurboHandle?.captureHeaders?.([[name, value]]);
       ctx.isWatchNavActive = () => watchTurboHandle.isWatchNavActive();
       ctx.isShortsNavActive = (videoId) => watchTurboHandle.isShortsNavActive(videoId);
+      ctx.onShieldReloadVideo = (videoId) => watchTurboHandle?.invalidateVideo?.(videoId);
       netPipeline?.registerWatchTurbo?.(watchTurboHandle);
 
       const earlyHints = boot.drainEarlyHints?.();

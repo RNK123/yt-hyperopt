@@ -203,6 +203,9 @@ export function installWatchTurbo(ctx) {
       if (auth.captured.poToken) poTokenProbeMisses = 0;
     },
     getPoToken: auth.getFreshPoToken,
+    hasSeenPoToken: auth.hasSeenPoToken,
+    capSts: auth.captureSts,
+    getSts: auth.getSts,
     needsPoTokenCapture: () =>
       (!auth.captured.poToken && poTokenProbeMisses < 3) ||
       Boolean(auth.captured.poToken && Date.now() - auth.captured.poTokenAt >= 300_000),
@@ -632,11 +635,33 @@ export function installWatchTurbo(ctx) {
     );
   }
 
+  function invalidateVideo(videoId) {
+    if (!isStr(videoId) || !videoId) return;
+    const gwPrefix = `gw:${videoId}:`;
+    for (const [k, rec] of getWatchCache.entries()) {
+      if (isStr(k) && k.startsWith(gwPrefix)) {
+        wtCancelRecordPreparse(rec);
+        getWatchCache.delete(k);
+      }
+    }
+    for (const [k, entry] of getWatchInFlight.entries()) {
+      if (isStr(k) && k.startsWith(gwPrefix)) {
+        if (entry?.streamState) cancelStreamState(entry.streamState);
+        if (entry?.splitState) entry.splitState.cancelled = true;
+        wtSafeAbort(entry?.abortController);
+        entry?.releaseSlot?.();
+        getWatchInFlight.delete(k);
+      }
+    }
+    ytSpecGetWatch.delete(videoId);
+  }
+
   return {
     handleFetch,
     captureFromFetch: auth.captureFromFetch,
     captureHeaders: auth.captureHeaders,
     capturePoToken: auth.capturePoToken,
+    invalidateVideo,
     warmAuth: auth.warmAuth,
     prefetchWatchComments,
     isWatchNavActive,

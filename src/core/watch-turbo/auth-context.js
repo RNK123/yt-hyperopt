@@ -25,6 +25,8 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     subsSettingsState: null,
     poToken: null,
     poTokenAt: 0,
+    hasSeenPoToken: false,
+    sts: null,
   };
 
   let sharedDecoder = null;
@@ -316,12 +318,27 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     if (isObj(sid) && isStr(sid.poToken) && sid.poToken) {
       captured.poToken = sid;
       captured.poTokenAt = Date.now();
+      captured.hasSeenPoToken = true;
     }
   }
 
   function getFreshPoToken() {
     if (!captured.poToken || Date.now() - captured.poTokenAt >= 600_000) return null;
     return captured.poToken;
+  }
+
+  function hasSeenPoToken() {
+    return captured.hasSeenPoToken;
+  }
+
+  function captureSts(sts) {
+    if ((typeof sts === 'number' && Number.isFinite(sts) && sts > 0) || (isStr(sts) && sts.length > 0)) {
+      captured.sts = sts;
+    }
+  }
+
+  function getSts() {
+    return captured.sts;
   }
 
   function getAuthKey() {
@@ -345,6 +362,7 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     if (lastHistoryAuthKey && lastHistoryAuthKey !== key) {
       captured.poToken = null;
       captured.poTokenAt = 0;
+      captured.hasSeenPoToken = false;
       onAuthKeyChanged();
     }
     lastAkLoggedIn = loggedIn;
@@ -390,6 +408,9 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     refreshSapisidAuth,
     capturePoToken,
     getFreshPoToken,
+    hasSeenPoToken,
+    captureSts,
+    getSts,
     getAuthKey,
     warmAuth,
   };
