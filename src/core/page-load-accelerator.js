@@ -249,7 +249,6 @@ export function installPageLoadAccelerator(ctx) {
       warmups.warmMedia();
       getMenuHeights().restore();
     });
-    onSharedEvent(win, 'yt-navigate-start', () => deferredWarmupsInst?.clearSpaPreloads(), { passive: true });
     onSharedEvent(
       win,
       'yt-page-data-fetched',

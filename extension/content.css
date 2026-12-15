@@ -129,7 +129,7 @@ html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer :is(#items
   content-visibility: auto;
   contain-intrinsic-block-size: auto 104px;
 }
-html[data-ytho-contain="1"] :is(ytd-playlist-video-renderer:nth-child(n+13), ytd-playlist-video-renderer:nth-child(n+9), ytd-comment-replies-renderer) {
+html[data-ytho-contain="1"] :is(ytd-playlist-video-renderer:nth-child(n+9), ytd-comment-replies-renderer) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 80px;
 }
