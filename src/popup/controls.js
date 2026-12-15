@@ -34,6 +34,7 @@ const btnReset = document.getElementById('btn-reset');
 const btnPurge = document.getElementById('btn-purge');
 const btnReload = document.getElementById('btn-reload');
 
+const btnHeaderUpdate = document.getElementById('btn-header-update');
 const updateBanner = document.getElementById('update-banner');
 const updateBannerText = document.getElementById('update-banner-text');
 const btnUpdateInstall = document.getElementById('btn-update-install');
@@ -69,6 +70,7 @@ let configMutationSeq = 0;
 let liveStatsTimer = null;
 let livePollInFlight = false;
 let sbHintTimer = null;
+let headerUpdateFeedbackTimer = null;
 const feedbackTimers = new Map();
 const feedbackDefaultLabels = new WeakMap();
 const lastRenderedText = new Map();

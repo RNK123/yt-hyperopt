@@ -207,6 +207,7 @@ function createPopupHarness({
   storedConfig = {},
   snapshot = null,
   onSendMessage = null,
+  onRuntimeMessage = null,
   tabsQueryError = null,
   storageGetError = null,
   storageSetError = null,
@@ -256,6 +257,16 @@ function createPopupHarness({
   reg('btn-reset', 'button', { textContent: 'Réinitialiser les réglages par défaut' });
   reg('btn-purge', 'button', { textContent: 'Purger RAM' });
   reg('btn-reload', 'button', { textContent: 'Recharger propre' });
+  reg('btn-header-update', 'button', { classes: 'hdr-icon-btn', attrs: { title: 'Vérifier les mises à jour' } });
+  reg('update-banner', 'div', { classes: 'banner update-banner hidden' });
+  reg('update-banner-text', 'p', { textContent: 'Mise à jour disponible' });
+  reg('btn-update-install', 'button', { textContent: 'Installer' });
+  reg('update-details', 'details', { classes: 'adv-group' });
+  reg('update-version-badge', 'span', { textContent: 'v…' });
+  reg('update-status-text', 'p', { textContent: 'Version locale · non vérifiée' });
+  reg('update-source-input', 'input', { value: '' });
+  reg('btn-update-check', 'button', { textContent: 'Vérifier maintenant' });
+  reg('btn-update-download', 'button', { classes: 'btn-diag btn-diag-accent hidden', textContent: 'Installer la MAJ' });
 
   let storageState = storedConfig ? { ...storedConfig } : null;
   const storageWrites = [];
@@ -267,6 +278,11 @@ function createPopupHarness({
   let currentSnap = snapshot;
 
   const api = {
+    runtime: onRuntimeMessage
+      ? {
+          sendMessage: async (msg) => onRuntimeMessage(msg),
+        }
+      : undefined,
     tabs: {
       query: async () => {
         if (tabsQueryError) throw tabsQueryError;
@@ -1227,4 +1243,101 @@ test('toggle writes reuse cached storage config without extra storage.local.get 
 
   assert.equal(fbCb.checked, false, 'stale poll resolving after write completion must not revert user toggle');
   assert.equal(h.els.get('kpi-mem-val').textContent, '112 Mo', 'stale poll must still update live stats');
+});
+
+test('header update icon (#btn-header-update) checks, highlights available updates, applies/downloads in 1 click, and opens settings if unconfigured', async () => {
+  const runtimeCalls = [];
+  let state = {
+    currentVersion: '9.9.18',
+    browser: 'firefox',
+    source: 'RNK123/yt-hyperopt',
+    effectiveSource: 'RNK123/yt-hyperopt',
+    autoCheck: true,
+    hasNativeUpdateUrl: false,
+    latestVersion: '9.9.18',
+    nativeReadyVersion: null,
+    nativeDownloading: false,
+    updateAvailable: false,
+    downloadUrl: null,
+    releaseUrl: null,
+    checkedAt: null,
+    error: null,
+  };
+
+  const h = createPopupHarness({
+    snapshot: { stats: makeSampleStats(), config: { ...DEFAULT_CONFIG } },
+    onRuntimeMessage: async (msg) => {
+      runtimeCalls.push(msg);
+      if (msg.type === 'UPDATE_GET_STATE') return { ok: true, state: { ...state } };
+      if (msg.type === 'UPDATE_SET_CONFIG') return { ok: true, state: { ...state } };
+      if (msg.type === 'UPDATE_CHECK_NOW') {
+        state = {
+          ...state,
+          latestVersion: '9.9.19',
+          updateAvailable: true,
+          downloadUrl: 'https://github.com/RNK123/yt-hyperopt/releases/latest/download/yt-hyperopt-firefox.xpi',
+          checkedAt: Date.now(),
+        };
+        return { ok: true, state: { ...state } };
+      }
+      if (msg.type === 'UPDATE_OPEN_DOWNLOAD') return { ok: true };
+      return { ok: false };
+    },
+  });
+  await flushMicrotasks();
+
+  const headerBtn = h.els.get('btn-header-update');
+  assert.equal(headerBtn.classList.contains('is-update'), false);
+  assert.ok(headerBtn.getAttribute('title').includes('9.9.18'));
+
+  // 1st click: checks for updates and highlights green update indicator
+  headerBtn.dispatch('click');
+  await flushMicrotasks();
+  assert.ok(runtimeCalls.some((m) => m.type === 'UPDATE_CHECK_NOW'));
+  assert.equal(headerBtn.classList.contains('is-update'), true);
+  assert.equal(headerBtn.classList.contains('is-checking'), false);
+  assert.equal(headerBtn.disabled, false);
+  assert.ok(headerBtn.getAttribute('title').includes('9.9.19'));
+  assert.equal(h.els.get('update-banner').classList.contains('hidden'), false);
+
+  // 2nd click: update is available -> directly triggers download/install without clobbering icon textContent
+  headerBtn.dispatch('click');
+  await flushMicrotasks();
+  assert.ok(runtimeCalls.some((m) => m.type === 'UPDATE_OPEN_DOWNLOAD'));
+  assert.equal(headerBtn.textContent, '', 'icon button textContent must not be overwritten');
+  assert.equal(headerBtn.disabled, false);
+
+  // Unconfigured source case: clicking header icon opens Advanced > Mises à jour and focuses input
+  const hUnconfigured = createPopupHarness({
+    snapshot: { stats: makeSampleStats(), config: { ...DEFAULT_CONFIG } },
+    onRuntimeMessage: async (msg) => {
+      if (msg.type === 'UPDATE_GET_STATE') {
+        return {
+          ok: true,
+          state: {
+            currentVersion: '9.9.18',
+            browser: 'chromium',
+            source: '',
+            effectiveSource: '',
+            autoCheck: true,
+            hasNativeUpdateUrl: false,
+            latestVersion: null,
+            nativeReadyVersion: null,
+            nativeDownloading: false,
+            updateAvailable: false,
+            downloadUrl: null,
+            releaseUrl: null,
+            checkedAt: null,
+            error: null,
+          },
+        };
+      }
+      return { ok: false };
+    },
+  });
+  await flushMicrotasks();
+  hUnconfigured.els.get('btn-header-update').dispatch('click');
+  await flushMicrotasks();
+  assert.equal(hUnconfigured.els.get('tab-advanced').getAttribute('aria-selected'), 'true');
+  assert.equal(hUnconfigured.els.get('update-details').open, true);
 });

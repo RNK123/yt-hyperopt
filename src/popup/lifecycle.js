@@ -292,6 +292,10 @@ function cleanupLifecycle() {
     clearTimeout(sbHintTimer);
     sbHintTimer = null;
   }
+  if (headerUpdateFeedbackTimer !== null) {
+    clearTimeout(headerUpdateFeedbackTimer);
+    headerUpdateFeedbackTimer = null;
+  }
   for (const timer of feedbackTimers.values()) {
     clearTimeout(timer);
   }
@@ -465,9 +469,43 @@ async function saveUpdateSource() {
   } catch {}
 }
 
-async function triggerUpdateCheck() {
-  if (!ext?.runtime?.sendMessage || !btnUpdateCheck) return;
-  btnUpdateCheck.disabled = true;
+function flashHeaderUpdateState(className, durationMs) {
+  if (!btnHeaderUpdate) return;
+  if (headerUpdateFeedbackTimer !== null) {
+    clearTimeout(headerUpdateFeedbackTimer);
+    headerUpdateFeedbackTimer = null;
+  }
+  setClass(btnHeaderUpdate, 'is-ok', className === 'is-ok');
+  if (className === 'is-error') setClass(btnHeaderUpdate, 'is-error', true);
+  headerUpdateFeedbackTimer = setTimeout(() => {
+    headerUpdateFeedbackTimer = null;
+    setClass(btnHeaderUpdate, 'is-ok', false);
+    if (className === 'is-error' && !lastUpdateState?.error) {
+      setClass(btnHeaderUpdate, 'is-error', false);
+    }
+  }, durationMs);
+}
+
+function openUpdateSettingsPanel() {
+  selectTab('advanced', false);
+  if (updateDetails) {
+    updateDetails.open = true;
+    if (typeof updateDetails.scrollIntoView === 'function') {
+      updateDetails.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  if (updateSourceInput && typeof updateSourceInput.focus === 'function') {
+    updateSourceInput.focus();
+  }
+}
+
+async function triggerUpdateCheck(fromHeader = false) {
+  if (!ext?.runtime?.sendMessage) return;
+  if (btnUpdateCheck) btnUpdateCheck.disabled = true;
+  if (btnHeaderUpdate) {
+    btnHeaderUpdate.disabled = true;
+    setClass(btnHeaderUpdate, 'is-checking', true);
+  }
   if (updateStatusText) {
     setTextIfChanged(updateStatusText, 'updateStatusText', 'Vérification en cours…');
     setClass(updateStatusText, 'is-error', false);
@@ -483,27 +521,45 @@ async function triggerUpdateCheck() {
     const res = await ext.runtime.sendMessage({ type: 'UPDATE_CHECK_NOW', source: typedSource || undefined });
     if (res && res.state) renderUpdateState(res.state);
     if (res && res.ok) {
-      showTemporaryFeedback(
-        btnUpdateCheck,
-        res.state?.updateAvailable ? `v${res.state.latestVersion} !` : 'À jour ✓',
-        1600
-      );
+      if (btnUpdateCheck) {
+        showTemporaryFeedback(
+          btnUpdateCheck,
+          res.state?.updateAvailable ? `v${res.state.latestVersion} !` : 'À jour ✓',
+          1600
+        );
+      }
+      if (!res.state?.updateAvailable && !res.state?.nativeReadyVersion) {
+        flashHeaderUpdateState('is-ok', 1600);
+      }
     } else {
-      showTemporaryFeedback(btnUpdateCheck, 'Échec', 1500);
+      if (btnUpdateCheck) showTemporaryFeedback(btnUpdateCheck, 'Échec', 1500);
+      if (fromHeader && res?.state && !res.state.effectiveSource && !res.state.hasNativeUpdateUrl) {
+        openUpdateSettingsPanel();
+      } else {
+        flashHeaderUpdateState('is-error', 1600);
+      }
     }
   } catch {
-    showTemporaryFeedback(btnUpdateCheck, 'Erreur', 1500);
+    if (btnUpdateCheck) showTemporaryFeedback(btnUpdateCheck, 'Erreur', 1500);
+    flashHeaderUpdateState('is-error', 1600);
   } finally {
-    btnUpdateCheck.disabled = false;
+    if (btnUpdateCheck) btnUpdateCheck.disabled = false;
+    if (btnHeaderUpdate) {
+      const stillDownloading = Boolean(lastUpdateState?.nativeDownloading && !lastUpdateState?.nativeReadyVersion);
+      setClass(btnHeaderUpdate, 'is-checking', stillDownloading);
+      btnHeaderUpdate.disabled = stillDownloading;
+    }
   }
 }
 
 async function triggerUpdateInstall(sourceBtn) {
   if (!ext?.runtime?.sendMessage) return;
+  const isIconBtn = sourceBtn === btnHeaderUpdate;
   if (sourceBtn) sourceBtn.disabled = true;
+  if (isIconBtn) setClass(btnHeaderUpdate, 'is-checking', true);
   try {
     if (lastUpdateState?.nativeReadyVersion) {
-      if (sourceBtn) showTemporaryFeedback(sourceBtn, 'Application…', 2000);
+      if (sourceBtn && !isIconBtn) showTemporaryFeedback(sourceBtn, 'Application…', 2000);
       let res = null;
       try {
         res = await ext.runtime.sendMessage({ type: 'UPDATE_APPLY_NOW' });
@@ -522,14 +578,41 @@ async function triggerUpdateInstall(sourceBtn) {
       await refreshUpdateState();
     }
     const dlRes = await ext.runtime.sendMessage({ type: 'UPDATE_OPEN_DOWNLOAD' });
-    if ((!dlRes || !dlRes.ok) && sourceBtn) {
-      showTemporaryFeedback(sourceBtn, 'Lien indisponible', 1600);
+    if (!dlRes || !dlRes.ok) {
+      if (isIconBtn) flashHeaderUpdateState('is-error', 1600);
+      else if (sourceBtn) showTemporaryFeedback(sourceBtn, 'Lien indisponible', 1600);
     }
   } catch {
-    if (sourceBtn) showTemporaryFeedback(sourceBtn, 'Erreur', 1500);
+    if (isIconBtn) flashHeaderUpdateState('is-error', 1500);
+    else if (sourceBtn) showTemporaryFeedback(sourceBtn, 'Erreur', 1500);
   } finally {
-    if (sourceBtn) sourceBtn.disabled = false;
+    if (isIconBtn) {
+      const stillDownloading = Boolean(lastUpdateState?.nativeDownloading && !lastUpdateState?.nativeReadyVersion);
+      setClass(btnHeaderUpdate, 'is-checking', stillDownloading);
+      btnHeaderUpdate.disabled = stillDownloading;
+    } else if (sourceBtn) {
+      sourceBtn.disabled = false;
+    }
   }
+}
+
+async function handleHeaderUpdateClick() {
+  if (!btnHeaderUpdate || btnHeaderUpdate.disabled) return;
+  const state = lastUpdateState;
+  const isNativeReady = Boolean(state?.nativeReadyVersion);
+  const isNativeDownloading = Boolean(state?.nativeDownloading && !isNativeReady);
+  if (isNativeDownloading) return;
+  const hasUpdate = Boolean((state?.updateAvailable || isNativeReady) && state?.latestVersion);
+  const canAct = isNativeReady || Boolean(state?.downloadUrl || state?.releaseUrl);
+  if (hasUpdate && canAct) {
+    await triggerUpdateInstall(btnHeaderUpdate);
+    return;
+  }
+  if (state && !state.effectiveSource && !state.hasNativeUpdateUrl) {
+    openUpdateSettingsPanel();
+    return;
+  }
+  await triggerUpdateCheck(true);
 }
 
 if (btnUpdateSave) {
@@ -557,8 +640,11 @@ if (toggleUpdateAuto) {
   toggleUpdateAuto.addEventListener('change', applyUpdateAuto);
   bindRowToggleClick(toggleUpdateAuto.parentNode?.parentNode, toggleUpdateAuto, applyUpdateAuto);
 }
+if (btnHeaderUpdate) {
+  btnHeaderUpdate.addEventListener('click', () => { handleHeaderUpdateClick(); });
+}
 if (btnUpdateCheck) {
-  btnUpdateCheck.addEventListener('click', () => { triggerUpdateCheck(); });
+  btnUpdateCheck.addEventListener('click', () => { triggerUpdateCheck(false); });
 }
 if (btnUpdateDownload) {
   btnUpdateDownload.addEventListener('click', () => { triggerUpdateInstall(btnUpdateDownload); });

@@ -141,6 +141,31 @@ function renderUpdateState(state) {
   const isFirefox = state.browser === 'firefox';
   const canAct = isNativeReady || Boolean(state.downloadUrl || state.releaseUrl);
 
+  if (btnHeaderUpdate) {
+    setClass(btnHeaderUpdate, 'is-update', hasUpdate);
+    setClass(btnHeaderUpdate, 'is-error', Boolean(state.error) && !hasUpdate);
+    setClass(btnHeaderUpdate, 'is-checking', isNativeDownloading);
+    btnHeaderUpdate.disabled = isNativeDownloading;
+    let tip;
+    if (isNativeReady) {
+      tip = `Appliquer la mise à jour v${state.latestVersion}`;
+    } else if (isNativeDownloading) {
+      tip = `Téléchargement v${state.latestVersion} en cours…`;
+    } else if (hasUpdate) {
+      tip = isFirefox
+        ? `Installer la mise à jour v${state.latestVersion}`
+        : `Télécharger la mise à jour v${state.latestVersion}`;
+    } else if (state.error) {
+      tip = `Mise à jour (${curVer}) · ${state.error}`;
+    } else if (state.checkedAt) {
+      tip = `À jour (${curVer}) · Cliquer pour vérifier`;
+    } else {
+      tip = `Vérifier les mises à jour (${curVer})`;
+    }
+    setAttr(btnHeaderUpdate, 'title', tip);
+    setAttr(btnHeaderUpdate, 'aria-label', tip);
+  }
+
   if (updateVersionBadge) {
     setTextIfChanged(
       updateVersionBadge,
