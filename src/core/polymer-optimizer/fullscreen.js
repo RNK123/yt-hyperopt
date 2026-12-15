@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, bumpDeadline, isDocumentFullscreen, isFn, isStr, onSharedEvent } from '../dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, isDocumentFullscreen, isFn, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
 
 const PO_FS_POLISH_WINDOW_MS = 32;
 const PO_FS_EXIT_BOOST_MS = 220;
@@ -21,8 +21,6 @@ const PO_SHORTS_DBLCLICK_EXCLUDE_SELECTOR =
   'tp-yt-iron-dropdown, tp-yt-paper-dialog, yt-sheet-view-model, yt-dialog-view-model';
 const PO_SHORTS_FS_BTN_SELECTOR =
   '.ytdShortsPlayerControlsFullscreenButtonShape button, #fullscreen-button-shape button, button#fullscreen-button-shape';
-
-function poFsUnwrapEl(n) { return n && n.nodeType === 3 ? n.parentElement : n; }
 
 export function installDeferredFullscreen(ctx) {
   const { win, doc, config } = ctx || {};
@@ -259,7 +257,7 @@ export function installDeferredFullscreen(ctx) {
     (ev) => {
       if (!config.enabled || !cachedIsShortsRoute || !ev || ev.defaultPrevented) return;
       if (ev.button !== 0 || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
-      const rawTarget = poFsUnwrapEl(ev.target);
+      const rawTarget = unwrapTextNode(ev.target);
       if (!rawTarget || !isFn(rawTarget.closest)) return;
       const shortsEl = rawTarget.closest('ytd-shorts');
       if (!shortsEl) return;

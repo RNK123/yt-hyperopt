@@ -117,7 +117,7 @@ export function buildPlayerFlagOverrideMap(c) {
   const m = new Map();
   if (!c.enabled || !c.patchYtcfg) return m;
   const addObj = (o) => {
-    for (const [k, v] of Object.entries(o)) m.set(k, String(v));
+    for (const k in o) m.set(k, String(o[k]));
   };
 
   ytcfgSetM(m, true, 'vod_stopY_when_U_to_end HstopY_when_U_to_end filter_software_decoded_av1Zlive', 'html5_');

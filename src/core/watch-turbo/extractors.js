@@ -8,6 +8,7 @@ import {
   SHORTS_PATH_RE,
   isValidBrowseEndpoint,
   parseOriginUrl,
+  wt2FastPlainWatchTarget,
   wtFindSameOriginPathStart,
   wtIsAsciiHostByte,
 } from './constants.js';
@@ -53,7 +54,10 @@ function buildWatchTarget(videoId, playlistId, idxRaw, tRaw) {
 }
 
 export function extractWatchTarget(rawHref, origin = 'https://www.youtube.com') {
-  if (!isStr(rawHref) || !rawHref.includes('/watch')) return null;
+  if (!isStr(rawHref)) return null;
+  const fast = wt2FastPlainWatchTarget(rawHref, origin);
+  if (fast) return fast;
+  if (!rawHref.includes('/watch')) return null;
   const bounds = parseWatchPathBounds(rawHref, origin);
   if (bounds) {
     const { pathStart, pathEnd, q, h, len } = bounds;

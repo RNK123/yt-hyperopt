@@ -1,8 +1,6 @@
-import { isChannelPath, isFn, isMediaPath, isObj, isStr, whenDocRootReady } from '../dom-helpers.js';
-import { ptExtractThumbListFromItem } from '../payload-trimmer/feed-ads.js';
+import { isFn, isObj, isStr, whenDocRootReady } from '../dom-helpers.js';
 
 export const plaIsYtimg = (u) => u.startsWith('https://i.ytimg.com/');
-export const plaIsAvatar = (u) => u.startsWith('https://yt3.ggpht.com/') || u.startsWith('https://yt3.googleusercontent.com/');
 
 const SAFE_STATIC_ASSET_RE = /^\/s\/(?:player|desktop)\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/;
 
@@ -30,12 +28,6 @@ export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
   return link;
 }
 
-function isColdNonMediaFeedRoute(pathname) {
-  const p = isStr(pathname) ? pathname : '';
-  if (isMediaPath(p)) return false;
-  return p === '/' || p === '' || p === '/feed/subscriptions' || p === '/results' || isChannelPath(p);
-}
-
 export function plaPickBestUrl(list, wantW, match) {
   if (!Array.isArray(list) || list.length === 0) return null;
   let fallback = null;
@@ -47,66 +39,6 @@ export function plaPickBestUrl(list, wantW, match) {
     if ((Number(item.width) || 0) >= wantW) return url;
   }
   return fallback;
-}
-
-export function collectHeroThumbLists(initialData, maxCount) {
-  const out = [];
-  if (!isObj(initialData) || maxCount <= 0) return out;
-
-  const pushFromItem = (item) => {
-    if (out.length >= maxCount) return;
-    const list = ptExtractThumbListFromItem(item);
-    if (list) out.push(list);
-  };
-
-  const pushFromSectionList = (slContents) => {
-    if (!Array.isArray(slContents)) return;
-    for (let i = 0; i < slContents.length && out.length < maxCount; i++) {
-      const items = slContents[i]?.itemSectionRenderer?.contents;
-      if (!Array.isArray(items)) continue;
-      for (let j = 0; j < items.length && out.length < maxCount; j++) {
-        const entry = items[j];
-        const shelfContent = entry?.shelfRenderer?.content;
-        const shelfItems = shelfContent?.expandedShelfContentsRenderer?.items || shelfContent?.gridRenderer?.items;
-        if (Array.isArray(shelfItems)) {
-          for (let k = 0; k < shelfItems.length && out.length < maxCount; k++) pushFromItem(shelfItems[k]);
-        } else {
-          pushFromItem(entry);
-        }
-      }
-    }
-  };
-
-  const tabs =
-    initialData.contents?.twoColumnBrowseResultsRenderer?.tabs ||
-    initialData.contents?.singleColumnBrowseResultsRenderer?.tabs;
-  if (Array.isArray(tabs)) {
-    let targetContent = null;
-    for (let i = 0; i < tabs.length; i++) {
-      const tab = tabs[i]?.tabRenderer;
-      const c = tab?.content;
-      if (!isObj(c)) continue;
-      if (tab.selected === true) { targetContent = c; break; }
-      if (!targetContent && (c.richGridRenderer || c.sectionListRenderer)) targetContent = c;
-    }
-    const gridContents = targetContent?.richGridRenderer?.contents;
-    if (Array.isArray(gridContents)) {
-      for (let i = 0; i < gridContents.length && out.length < maxCount; i++) {
-        const entry = gridContents[i];
-        const rowContents = entry?.richGridRow?.contents;
-        if (Array.isArray(rowContents)) {
-          for (let j = 0; j < rowContents.length && out.length < maxCount; j++) pushFromItem(rowContents[j]);
-        } else {
-          pushFromItem(entry);
-        }
-      }
-    }
-    pushFromSectionList(targetContent?.sectionListRenderer?.contents);
-    return out;
-  }
-
-  pushFromSectionList(initialData.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents);
-  return out;
 }
 
 export function createHeadNodeObserver(win, doc, onNode, { stopOnDcl = false, tagName = null } = {}) {

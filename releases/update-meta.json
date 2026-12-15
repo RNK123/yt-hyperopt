@@ -9,7 +9,7 @@
     "id": "{b8c9f4e2-7a31-4d58-9c6b-2e1f8a4d90c3}",
     "file": "yt-hyperopt-firefox.xpi",
     "url": null,
-    "sha256": "11c2f06c08b03242fece2c14a021016d8fa03db440e6daa81477e3db9647fdc8",
+    "sha256": "e0fe516b27c3d81f661b262d9f2f8ec4ac3cd2f34122f69ac4b4edb19a89d586",
     "updateManifestUrl": null,
     "minVersion": "140.0"
   },
@@ -20,7 +20,7 @@
     "crxSha256": null,
     "zipFile": "yt-hyperopt-chromium.zip",
     "zipUrl": null,
-    "zipSha256": "13b36144fb75418679140fbc9482d71904b0d0ba72715ed9c14d12277fe457ed",
+    "zipSha256": "0e4b895c13375de992d446dc1cd0f3b787838458a4b966b508dcbf2eeda9af70",
     "updateManifestUrl": null,
     "minVersion": "111"
   }

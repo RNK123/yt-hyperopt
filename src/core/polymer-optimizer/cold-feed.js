@@ -38,20 +38,20 @@ const COLD_HERO_IMG_SELECTOR =
   'ytd-rich-item-renderer a#thumbnail img, ytd-rich-item-renderer yt-thumbnail-view-model img, ytd-rich-item-renderer img.ytCoreImageHost, ytd-rich-item-renderer img';
 const COLD_CHROME_WAKE_EVENTS = ['pointerdown', 'click', 'keydown'];
 
-function coldFeedHasOwn(obj, key) {
+export function poHasOwn(obj, key) {
   return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
 }
 
-function coldFeedEnsureWritableSlot(ctrl, prop) {
+export function poEnsureWritableSlot(ctrl, prop, cacheKey = '__ythoClonedSlots') {
   const sd = ctrl?.stampDom;
   if (!isObj(sd) || !isObj(sd[prop])) return null;
-  if (!coldFeedHasOwn(ctrl, 'stampDom')) {
+  if (!poHasOwn(ctrl, 'stampDom')) {
     try { ctrl.stampDom = { ...sd }; } catch { return sd[prop]; }
   }
-  if (!ctrl.__ythoColdClonedSlots) ctrl.__ythoColdClonedSlots = Object.create(null);
-  if (!ctrl.__ythoColdClonedSlots[prop]) {
+  if (!ctrl[cacheKey]) ctrl[cacheKey] = Object.create(null);
+  if (!ctrl[cacheKey][prop]) {
     ctrl.stampDom[prop] = { ...ctrl.stampDom[prop] };
-    ctrl.__ythoColdClonedSlots[prop] = true;
+    ctrl[cacheKey][prop] = true;
   }
   return ctrl.stampDom[prop];
 }
@@ -61,14 +61,14 @@ function coldFeedSaveOrigSlot(ctrl, prop, slot) {
   if (!ctrl.__ythoColdOrigSlots) ctrl.__ythoColdOrigSlots = Object.create(null);
   if (ctrl.__ythoColdOrigSlots[prop]) return;
   ctrl.__ythoColdOrigSlots[prop] = {
-    hasInit: coldFeedHasOwn(slot, 'initialRenderPriority'),
+    hasInit: poHasOwn(slot, 'initialRenderPriority'),
     init: slot.initialRenderPriority,
-    hasPrio: coldFeedHasOwn(slot, 'renderPriority'),
+    hasPrio: poHasOwn(slot, 'renderPriority'),
     prio: slot.renderPriority,
   };
 }
 
-function coldFeedResetRenderJob(ctrl, cid) {
+export function poResetRenderJob(ctrl, cid) {
   const map = ctrl?.renderJobsMap_;
   if (!map || !cid || !map[cid]) return;
   try { map[cid].cancel?.(); } catch {}
@@ -76,7 +76,7 @@ function coldFeedResetRenderJob(ctrl, cid) {
 }
 
 function coldFeedDeferSlotPriority(ctrl, prop, saveOrig = false) {
-  const slot = coldFeedEnsureWritableSlot(ctrl, prop);
+  const slot = poEnsureWritableSlot(ctrl, prop, '__ythoColdClonedSlots');
   if (!slot) return null;
   if (saveOrig) coldFeedSaveOrigSlot(ctrl, prop, slot);
   slot.initialRenderPriority = 0;
@@ -85,7 +85,7 @@ function coldFeedDeferSlotPriority(ctrl, prop, saveOrig = false) {
 }
 
 function coldFeedPromoteSlotPriority(ctrl, prop, promotedList = null) {
-  const slot = coldFeedEnsureWritableSlot(ctrl, prop);
+  const slot = poEnsureWritableSlot(ctrl, prop, '__ythoColdClonedSlots');
   if (!slot) return null;
   coldFeedSaveOrigSlot(ctrl, prop, slot);
   if (promotedList && !ctrl.__ythoColdPromoted?.[prop]) {
@@ -99,7 +99,7 @@ function coldFeedPromoteSlotPriority(ctrl, prop, promotedList = null) {
 }
 
 function coldFeedRestoreSlotPriority(ctrl, prop, cid = null) {
-  const slot = coldFeedEnsureWritableSlot(ctrl, prop);
+  const slot = poEnsureWritableSlot(ctrl, prop, '__ythoColdClonedSlots');
   if (slot) {
     const orig = ctrl?.__ythoColdOrigSlots?.[prop];
     if (orig) {
@@ -112,7 +112,7 @@ function coldFeedRestoreSlotPriority(ctrl, prop, cid = null) {
       slot.renderPriority = undefined;
     }
   }
-  if (cid) coldFeedResetRenderJob(ctrl, cid);
+  if (cid) poResetRenderJob(ctrl, cid);
 }
 
 function coldFeedIsRenderableCard(item) {
@@ -307,7 +307,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     const slot = coldFeedDeferSlotPriority(ctrl, prop, true);
     if (!slot) return origApply.call(ctrl, prop, cid, rec);
     const resolvedCid = cid || slot.id || slot.container || prop;
-    coldFeedResetRenderJob(ctrl, resolvedCid);
+    poResetRenderJob(ctrl, resolvedCid);
     if (!ctrl.__ythoColdChromeKey) ctrl.__ythoColdChromeKey = `${prop}:${resolvedCid}`;
     deferredChromeMap.set(`${ctrl.__ythoColdChromeKey}:${prop}:${resolvedCid}`, {
       ctrl,
@@ -323,7 +323,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     const slot = coldFeedDeferSlotPriority(ctrl, prop, true);
     if (!slot) return;
     const cid = slot.id || slot.container || null;
-    if (cid) coldFeedResetRenderJob(ctrl, cid);
+    if (cid) poResetRenderJob(ctrl, cid);
     primedDeferredChrome.push({ ctrl, prop, cid });
   };
 
@@ -634,10 +634,14 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
 
   const isTrimPayloadEnabled = () => Boolean(config.enabled && (config.trimWatchPayload || config.trimPayloads));
 
-  function applyBrowseProto(target) {
-    wrapMethod(target, 'dataChanged', (orig) => function hyperColdBrowseDataChanged() {
+  const wrapColdHeroDataChanged = (target) => {
+    wrapMethod(target, 'dataChanged', (orig) => function hyperColdHeroDataChanged() {
       return runWithColdHeroBoost(() => orig.apply(this, arguments));
     });
+  };
+
+  function applyBrowseProto(target) {
+    wrapColdHeroDataChanged(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperBrowseStamper(prop, cid, rec) {
       if (isTrimPayloadEnabled() && prop === 'data.survey') {
         coldFeedDeferSlotPriority(this, prop);
@@ -649,7 +653,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       }
       if (isColdHeroStampActive() && (s.heroPromoteSlots.has(prop) || s.heroPromoteCids.has(cid))) {
         coldFeedPromoteSlotPriority(this, prop, promotedHeroSlots);
-        return runWithColdHeroBoost(() => origApply.apply(this, arguments));
       }
       return runWithColdHeroBoost(() => origApply.apply(this, arguments));
     });
@@ -667,9 +670,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   }
 
   function applyTwoColBrowseProto(target) {
-    wrapMethod(target, 'dataChanged', (orig) => function hyperColdTwoColDataChanged() {
-      return runWithColdHeroBoost(() => orig.apply(this, arguments));
-    });
+    wrapColdHeroDataChanged(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdTwoColStamper(prop, cid) {
       if (isColdHeroStampActive()) {
         const s = getColdFeedSets();
@@ -682,9 +683,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   }
 
   function applyHeroCardProto(target) {
-    wrapMethod(target, 'dataChanged', (orig) => function hyperColdHeroCardDataChanged() {
-      return runWithColdHeroBoost(() => orig.apply(this, arguments));
-    });
+    wrapColdHeroDataChanged(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdHeroCardStamper(prop, cid, rec) {
       const s = getColdFeedSets();
       if (isColdChromeDeferActive() && (s.cardDeferSlots.has(prop) || s.cardDeferCids.has(cid))) {

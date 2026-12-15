@@ -16,6 +16,10 @@ export function isShortsHref(href) {
   return isStr(href) && href.includes('/shorts/');
 }
 
+export function unwrapTextNode(n) {
+  return n && n.nodeType === 3 ? n.parentElement : n;
+}
+
 export function isNonNavigableRawHref(rawHref) {
   if (rawHref === null || rawHref === undefined) return false;
   if (isStr(rawHref) && rawHref.length > 0) {

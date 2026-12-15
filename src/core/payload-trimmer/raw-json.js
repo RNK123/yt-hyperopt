@@ -1,7 +1,9 @@
 import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, isObj, isStr } from '../dom-helpers.js';
 import {
   AD_PANEL_RE,
+  COMMERCIAL_SHELF_KEY_SET,
   FEED_AD_KEY_SET,
+  PROMOTED_ITEM_KEY_SET,
   getWatchNextContainer,
   stripAdsFromFeedData,
   trimWatchNextObject,
@@ -62,30 +64,28 @@ function ptExpandCommaRange(raw, start, end, openContainerCh, closeContainerCh) 
   return null;
 }
 
-const WN_PROMOTED_KEY_SET = new Set([
-  'adSlotRenderer',
-  'promotedSparklesWebRenderer',
-  'compactPromotedVideoRenderer',
-  'compactPromotedItemRenderer',
-  'inFeedAdLayoutRenderer',
-  'statementBannerRenderer',
-  'merchandiseShelfRenderer',
-  'ticketShelfRenderer',
-  'brandVideoShelfRenderer',
-  'feedNudgeRenderer',
-  'inlineSurveyRenderer',
-  'actionCompanionAdRenderer',
-  'imageCompanionAdRenderer',
-]);
+// Bitmask of charCode - 97 for the character immediately before 'Renderer' across all FEED_AD_KEY_SET entries:
+// b(1), d(3), e(4), f(5), h(7), m(12), n(13), o(14), r(17), t(19), v(21), y(24)
+const FEED_AD_PREV_CH_MASK = 0x012a70ba;
+const PT_TOP_AD_LENS = [12, 10, 15];
 
-const WN_COMMERCIAL_SHELF_SET = new Set([
-  'merchandiseShelfRenderer',
-  'ticketShelfRenderer',
-  'brandVideoShelfRenderer',
-  'mealbarPromoRenderer',
-  'inlineSurveyRenderer',
-  'feedNudgeRenderer',
-]);
+function ptJoinBounds(raw, bounds, extraBounds = null) {
+  let out = '[';
+  let first = true;
+  for (let i = 0; i < bounds.length; i += 2) {
+    if (!first) out += ',';
+    first = false;
+    out += raw.slice(bounds[i], bounds[i + 1]);
+  }
+  if (extraBounds) {
+    for (let i = 0; i < extraBounds.length; i += 2) {
+      if (!first) out += ',';
+      first = false;
+      out += raw.slice(extraBounds[i], extraBounds[i + 1]);
+    }
+  }
+  return out + ']';
+}
 
 function ptSpliceServiceTracking(raw, config, ranges) {
   if (config?.silenceTelemetry === false) return 0;
@@ -154,11 +154,13 @@ function ptTrySpliceFeedAds(raw, config) {
   while (pos !== -1) {
     const c1 = raw.charCodeAt(pos - 1);
     if (c1 === 114) { // 'r' -> check ...Renderer"
-      if (pos >= 8 && raw.charCodeAt(pos - 2) === 101 && raw.startsWith('Renderer', pos - 8)) {
-        const prevCh = pos > 8 ? raw.charCodeAt(pos - 9) : 0;
+      if (pos >= 9 && raw.charCodeAt(pos - 2) === 101 && raw.startsWith('Renderer', pos - 8)) {
+        const prevCh = raw.charCodeAt(pos - 9);
         if (
+          prevCh >= 98 && prevCh <= 121 && ((FEED_AD_PREV_CH_MASK >>> (prevCh - 97)) & 1) !== 0 &&
           !(prevCh === 111 && pos >= 14 && raw.startsWith('"video', pos - 14)) &&
-          !(prevCh === 109 && pos >= 17 && raw.startsWith('"richItem', pos - 17))
+          !(prevCh === 109 && pos >= 17 && raw.startsWith('"richItem', pos - 17)) &&
+          !(prevCh === 110 && pos >= 15 && raw.startsWith('"button', pos - 15))
         ) {
           const minQ = pos > 48 ? pos - 48 : 0;
           let keyStart = pos - 9;
@@ -328,20 +330,21 @@ function ptTrySpliceWatchNext(raw, config) {
   let uiTrimmed = 0;
 
   // 1. Top-level playerAds / adSlots / adPlacements
-  const topAdIndices = [playerAdsIdx, adSlotsIdx, adPlacementsIdx];
-  const topAdLens = [12, 10, 15];
-  for (let k = 0; k < 3; k++) {
-    const idx = topAdIndices[k];
-    if (idx === -1) continue;
-    const valStart = ptSkipWs(raw, idx + topAdLens[k], len);
-    const ch = raw.charCodeAt(valStart);
-    if (ch !== 91 && ch !== 123) return null;
-    const valEnd = ptFindJsonClose(raw, valStart, ch, ch === 91 ? 93 : 125);
-    if (valEnd === -1) return null;
-    const exp = ptExpandCommaRange(raw, idx, valEnd + 1, 123, 125);
-    if (!exp) return null;
-    ranges.push(exp);
-    uiTrimmed += 1;
+  if (playerAdsIdx !== -1 || adSlotsIdx !== -1 || adPlacementsIdx !== -1) {
+    const topAdIndices = [playerAdsIdx, adSlotsIdx, adPlacementsIdx];
+    for (let k = 0; k < 3; k++) {
+      const idx = topAdIndices[k];
+      if (idx === -1) continue;
+      const valStart = ptSkipWs(raw, idx + PT_TOP_AD_LENS[k], len);
+      const ch = raw.charCodeAt(valStart);
+      if (ch !== 91 && ch !== 123) return null;
+      const valEnd = ptFindJsonClose(raw, valStart, ch, ch === 91 ? 93 : 125);
+      if (valEnd === -1) return null;
+      const exp = ptExpandCommaRange(raw, idx, valEnd + 1, 123, 125);
+      if (!exp) return null;
+      ranges.push(exp);
+      uiTrimmed += 1;
+    }
   }
 
   // 2. pageVisualEffects (only parse the small array slice when disableAmbientMode is on)
@@ -383,12 +386,12 @@ function ptTrySpliceWatchNext(raw, config) {
   if (wnIdx !== -1) {
     const secOuter = raw.indexOf('"secondaryResults":', wnIdx);
 
-    // 4a. Primary results.results.contents commercial shelf stripping (zero-parse, single pass)
+    // 4a. Primary results.results.contents commercial shelf stripping (zero-parse, zero-slice when clean)
     const primLimit = secOuter !== -1 ? secOuter : len;
     const primOuter = raw.indexOf('"results":{"results":{"contents":[', wnIdx);
     if (primOuter !== -1 && primOuter < primLimit) {
       const arrStart = primOuter + 33;
-      const keptPrimary = [];
+      const keptPrimaryBounds = [];
       let pDropped = 0;
       let p = ptSkipWs(raw, arrStart + 1, primLimit);
       let arrEnd = -1;
@@ -412,10 +415,10 @@ function ptTrySpliceWatchNext(raw, config) {
           const elEnd = ptSkipWs(raw, valEnd + 1, primLimit);
           if (raw.charCodeAt(elEnd) !== 125) return null;
 
-          if (WN_COMMERCIAL_SHELF_SET.has(firstKey)) {
+          if (COMMERCIAL_SHELF_KEY_SET.has(firstKey)) {
             pDropped += 1;
           } else {
-            keptPrimary.push(raw.slice(elStart, elEnd + 1));
+            keptPrimaryBounds.push(elStart, elEnd + 1);
           }
 
           p = ptSkipWs(raw, elEnd + 1, primLimit);
@@ -433,11 +436,11 @@ function ptTrySpliceWatchNext(raw, config) {
       if (arrEnd === -1) return null;
       if (pDropped > 0) {
         uiTrimmed += pDropped;
-        ranges.push({ start: arrStart, end: arrEnd + 1, replacement: `[${keptPrimary.join(',')}]` });
+        ranges.push({ start: arrStart, end: arrEnd + 1, replacement: ptJoinBounds(raw, keptPrimaryBounds) });
       }
     }
 
-    // 4b. secondaryResults.secondaryResults.results array trimming (zero-parse, single pass)
+    // 4b. secondaryResults.secondaryResults.results array trimming (zero-parse, offset-tracked)
     if (secOuter !== -1) {
       const secInner = raw.indexOf('"secondaryResults":', secOuter + 19);
       if (secInner !== -1) {
@@ -446,8 +449,8 @@ function ptTrySpliceWatchNext(raw, config) {
           const arrStart = ptSkipWs(raw, resKey + 10, len);
           if (raw.charCodeAt(arrStart) === 91) {
             const maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
-            const keptSlices = [];
-            const contSlices = [];
+            const keptBounds = [];
+            const contBounds = [];
             let keptCount = 0;
             let dropped = 0;
             let p = ptSkipWs(raw, arrStart + 1, len);
@@ -475,12 +478,12 @@ function ptTrySpliceWatchNext(raw, config) {
                 if (raw.charCodeAt(elEnd) !== 125) return null;
 
                 if (firstKey === 'continuationItemRenderer') {
-                  contSlices.push(raw.slice(elStart, elEnd + 1));
-                } else if (WN_PROMOTED_KEY_SET.has(firstKey) || keptCount >= maxItems) {
+                  contBounds.push(elStart, elEnd + 1);
+                } else if (PROMOTED_ITEM_KEY_SET.has(firstKey) || keptCount >= maxItems) {
                   dropped += 1;
                 } else {
                   keptCount += 1;
-                  keptSlices.push(raw.slice(elStart, elEnd + 1));
+                  keptBounds.push(elStart, elEnd + 1);
                 }
 
                 p = ptSkipWs(raw, elEnd + 1, len);
@@ -499,8 +502,11 @@ function ptTrySpliceWatchNext(raw, config) {
             if (arrEnd === -1) return null;
             if (dropped > 0) {
               uiTrimmed += dropped;
-              const combined = contSlices.length > 0 ? keptSlices.concat(contSlices) : keptSlices;
-              ranges.push({ start: arrStart, end: arrEnd + 1, replacement: `[${combined.join(',')}]` });
+              ranges.push({
+                start: arrStart,
+                end: arrEnd + 1,
+                replacement: ptJoinBounds(raw, keptBounds, contBounds.length > 0 ? contBounds : null),
+              });
             }
           }
         }

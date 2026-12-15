@@ -1,6 +1,6 @@
 import { attachFullscreenListeners, bumpDeadline, enqueueMicrotask, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 import { createWatchCommentsHelpers } from './watch-comments.js';
-import { registerColdFeedPatches } from './cold-feed.js';
+import { poEnsureWritableSlot, poHasOwn, poResetRenderJob, registerColdFeedPatches } from './cold-feed.js';
 
 const WATCH_UI_FS_POLISH_WINDOW_MS = 32;
 
@@ -61,9 +61,8 @@ function flexyFlushDeferredPanelsLocation(ctrl) {
   return false;
 }
 
-function watchUiHasOwnMarker(obj, key) { return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key)); }
 function watchUiMarkOwn(obj, key) {
-  if (!isObj(obj) || watchUiHasOwnMarker(obj, key)) return false;
+  if (!isObj(obj) || poHasOwn(obj, key)) return false;
   try { Object.defineProperty(obj, key, { value: true, configurable: true }); } catch {}
   return true;
 }
@@ -89,35 +88,14 @@ function watchUiIsContainerHidden(ctrl, host, cid) {
   return Boolean(el && el.hidden === true);
 }
 
-function watchUiEnsureWritableSlot(ctrl, prop) {
-  const sd = ctrl?.stampDom;
-  if (!isObj(sd) || !isObj(sd[prop])) return null;
-  if (!watchUiHasOwnMarker(ctrl, 'stampDom')) {
-    try { ctrl.stampDom = { ...sd }; } catch { return sd[prop]; }
-  }
-  if (!ctrl.__ythoClonedSlots) ctrl.__ythoClonedSlots = Object.create(null);
-  if (!ctrl.__ythoClonedSlots[prop]) {
-    ctrl.stampDom[prop] = { ...ctrl.stampDom[prop] };
-    ctrl.__ythoClonedSlots[prop] = true;
-  }
-  return ctrl.stampDom[prop];
-}
-
-function watchUiResetRenderJob(ctrl, cid) {
-  const map = ctrl?.renderJobsMap_;
-  if (!map || !cid || !map[cid]) return;
-  try { map[cid].cancel?.(); } catch {}
-  delete map[cid];
-}
-
 function watchUiDeferSlot(ctrl, prop, cid, prioMap, forceSlotWrite = false) {
   if (!cid) return;
-  const slot = watchUiEnsureWritableSlot(ctrl, prop);
+  const slot = poEnsureWritableSlot(ctrl, prop);
   if (!slot) return;
   if (forceSlotWrite || prioMap[cid] !== 0) {
     delete slot.initialRenderPriority;
     slot.renderPriority = 0;
-    if (prioMap[cid] !== 0) { watchUiResetRenderJob(ctrl, cid); prioMap[cid] = 0; }
+    if (prioMap[cid] !== 0) { poResetRenderJob(ctrl, cid); prioMap[cid] = 0; }
   }
 }
 
@@ -126,9 +104,9 @@ function watchUiFlushPendingCid(ctrl, cid, origApply) {
   if (!pending || !pending.has(cid)) return false;
   const entry = pending.get(cid);
   pending.delete(cid);
-  const slot = watchUiEnsureWritableSlot(ctrl, entry.prop);
+  const slot = poEnsureWritableSlot(ctrl, entry.prop);
   if (slot) { delete slot.initialRenderPriority; slot.renderPriority = undefined; }
-  watchUiResetRenderJob(ctrl, cid);
+  poResetRenderJob(ctrl, cid);
   if (ctrl?.__ythoJobPrio) delete ctrl.__ythoJobPrio[cid];
   origApply.call(ctrl, entry.prop, entry.cid, entry.rec);
   return true;
@@ -162,7 +140,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       wrapMethod,
       markWrapped: poMarkWrapped,
       markOwn: watchUiMarkOwn,
-      hasOwnMarker: watchUiHasOwnMarker,
+      hasOwnMarker: poHasOwn,
       setSidebarInitialCount: (inst, apply, targetCount) => setSidebarInitialCount(inst, apply, targetCount),
     });
     return cHelpers;
@@ -223,7 +201,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   const getTargetSidebarInitialCount = () => Math.max(6, Math.min(Number(config.maxInitialSidebarItems) || 12, 8));
 
   function applyStamperSlotPolicy(ctrl, prop, cid, rec, origApply, wantIdle) {
-    const slot = watchUiEnsureWritableSlot(ctrl, prop);
+    const slot = poEnsureWritableSlot(ctrl, prop);
     if (!slot) return origApply.call(ctrl, prop, cid, rec);
     const isRootPath = rec && prop === rec.path;
     const prioMap = (ctrl.__ythoJobPrio ||= Object.create(null));
@@ -236,7 +214,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         if (prioMap[cid] === 0 || slot.renderPriority === 0) {
           delete slot.initialRenderPriority;
           slot.renderPriority = undefined;
-          watchUiResetRenderJob(ctrl, cid);
+          poResetRenderJob(ctrl, cid);
         }
         delete prioMap[cid];
         pending.delete(cid);
@@ -316,14 +294,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   function applyWatchFlexyProto(target) {
     wrapStampDomArray(target, true);
-    for (const m of ['pageDataChanged', 'dataChanged', 'watchNextDataChanged_', 'videoDataChanged_']) {
-      wrapMethod(target, m, (orig) => function hyperFlexyDataUpdate() {
-        if (config.enabled && (config.instantWatchPaint || config.warpHydrationBoost)) {
-          return runWatchUiBoost(() => orig.apply(this, arguments));
-        }
-        return orig.apply(this, arguments);
-      });
-    }
+    wrapWithWatchDataBoost(target, ['pageDataChanged', 'dataChanged', 'watchNextDataChanged_', 'videoDataChanged_']);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperFlexyStamper(prop, cid, rec) {
       if (!this.__ythoOrigStamperApply) this.__ythoOrigStamperApply = origApply;
       activeFlexyCtrl = this;
@@ -332,12 +303,12 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       bindFlexyPanelFlushListener(this, host);
       const s = getWatchUiSets();
       if ((config.enabled && (config.trimPayloads || config.trimWatchPayload || config.instantWatchPaint)) && s.deferredAdSlots.has(prop)) {
-        const adSlot = watchUiEnsureWritableSlot(this, prop);
+        const adSlot = poEnsureWritableSlot(this, prop);
         if (adSlot) { adSlot.initialRenderPriority = 0; adSlot.renderPriority = 0; }
         return origApply.apply(this, arguments);
       }
       if (active && (s.flexyPromoteSlots.has(prop) || s.flexyPromoteCids.has(cid))) {
-        const promSlot = watchUiEnsureWritableSlot(this, prop);
+        const promSlot = poEnsureWritableSlot(this, prop);
         if (promSlot) { promSlot.initialRenderPriority = 4; promSlot.renderPriority = 4; }
         const res = runWatchUiBoost(() => origApply.apply(this, arguments));
         if (prop === 'watchMetadata' || prop === 'secondary' || cid === 'watch-metadata' || cid === 'secondary') {
@@ -419,7 +390,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     const s = getWatchUiSets();
     if ((config.trimWatchPayload || config.trimPayloads) && isObj(sd)) {
       for (const prop of s.deferredAdSlots) {
-        const adSlot = watchUiEnsureWritableSlot(ctrl, prop);
+        const adSlot = poEnsureWritableSlot(ctrl, prop);
         if (adSlot) { adSlot.initialRenderPriority = 0; adSlot.renderPriority = 0; }
       }
     }
@@ -440,7 +411,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     if (mf) watchUiDeferSlot(ctrl, WATCH_UI_MICROFORMAT_SLOT, mf.id || mf.container, prioMap);
     for (const prop of s.flexyPromoteSlots) {
       if (isObj(sd[prop])) {
-        const promSlot = watchUiEnsureWritableSlot(ctrl, prop);
+        const promSlot = poEnsureWritableSlot(ctrl, prop);
         if (promSlot) { promSlot.initialRenderPriority = 4; promSlot.renderPriority = 4; }
       }
     }
@@ -515,7 +486,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperCompactCardStamper(prop, cid) {
       const s = getWatchUiSets();
       if (config.enabled && (config.maxInlinePreviewPlayers ?? 0) === 0 && (s.cardDeadPreviewSlots.has(prop) || s.cardDeadPreviewCids.has(cid))) {
-        const slot = watchUiEnsureWritableSlot(this, prop);
+        const slot = poEnsureWritableSlot(this, prop);
         if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
       }
       return origApply.apply(this, arguments);
@@ -525,7 +496,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   function primeCompactSidebarCardInstance(ctrl) {
     if (!ctrl || !config.enabled || (config.maxInlinePreviewPlayers ?? 0) !== 0 || !isObj(ctrl.stampDom)) return;
     for (const prop of getWatchUiSets().cardDeadPreviewSlots) {
-      const slot = watchUiEnsureWritableSlot(ctrl, prop);
+      const slot = poEnsureWritableSlot(ctrl, prop);
       if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
     }
   }
@@ -668,24 +639,17 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   const WATCH_META_METHODS = ['dataChanged', 'pageDataChanged', 'videoDataChanged_', 'watchNextDataChanged_'];
   function applyWatchMetadataProto(target) {
-    for (let i = 0; i < WATCH_META_METHODS.length; i++) {
-      wrapMethod(target, WATCH_META_METHODS[i], (orig) => function hyperWatchMetaUpdate() {
-        if (config.enabled && (config.instantWatchPaint || config.warpHydrationBoost)) {
-          return runWatchUiBoost(() => orig.apply(this, arguments));
-        }
-        return orig.apply(this, arguments);
-      });
-    }
+    wrapWithWatchDataBoost(target, WATCH_META_METHODS);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperWatchMetaStamper(prop, cid) {
       const s = getWatchUiSets();
       if (config.enabled && config.instantWatchPaint && (s.metaPromoteSlots.has(prop) || s.metaPromoteCids.has(cid))) {
-        const slot = watchUiEnsureWritableSlot(this, prop);
+        const slot = poEnsureWritableSlot(this, prop);
         if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
         const res = runWatchUiBoost(() => origApply.apply(this, arguments));
         ctx?.onWatchHeroUiPainted?.();
         return res;
       } else if (config.enabled && (config.instantWatchPaint || config.trimWatchPayload || config.trimPayloads) && prop === WATCH_META_ADS_SLOT) {
-        const slot = watchUiEnsureWritableSlot(this, prop);
+        const slot = poEnsureWritableSlot(this, prop);
         if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
       }
       return origApply.apply(this, arguments);
@@ -696,12 +660,12 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
     if (config.instantWatchPaint) {
       for (const prop of getWatchUiSets().metaPromoteSlots) {
-        const slot = watchUiEnsureWritableSlot(ctrl, prop);
+        const slot = poEnsureWritableSlot(ctrl, prop);
         if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
       }
     }
     if (config.instantWatchPaint || config.trimWatchPayload || config.trimPayloads) {
-      const adsSlot = watchUiEnsureWritableSlot(ctrl, WATCH_META_ADS_SLOT);
+      const adsSlot = poEnsureWritableSlot(ctrl, WATCH_META_ADS_SLOT);
       if (adsSlot) { delete adsSlot.initialRenderPriority; adsSlot.renderPriority = 0; }
     }
   }

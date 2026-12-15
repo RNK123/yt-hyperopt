@@ -73,7 +73,6 @@ export const CORE_DEFERRED_FILES = [
   'src/core/watch-turbo/predictive-browse.js',
   'src/core/watch-turbo/prefetch.js',
   'src/core/watch-turbo/predictive-next.js',
-  'src/core/watch-turbo/optimistic-ui.js',
   'src/core/watch-turbo/browse-search-handler.js',
   'src/core/watch-turbo/fetch-handlers.js',
   'src/core/watch-turbo/interactions.js',
@@ -121,7 +120,9 @@ export function stripModuleSyntax(source) {
 }
 
 function stripBuildBlocks(source) {
-  return source.replace(/\/\*\s*@ytho-strip-start\s*\*\/[\s\S]*?\/\*\s*@ytho-strip-end\s*\*\//g, '');
+  return source.includes('@ytho-strip-start')
+    ? source.replace(/\/\*\s*@ytho-strip-start\s*\*\/[\s\S]*?\/\*\s*@ytho-strip-end\s*\*\//g, '')
+    : source;
 }
 
 function parseNamedImports(rel) {

@@ -1,4 +1,4 @@
-import { isFn, isStr, onSharedEvent } from '../dom-helpers.js';
+import { isFn, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
 import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from './watch-ui.js';
 
 const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
@@ -10,10 +10,6 @@ const SHORTS_WHEEL_ACCUM_RESET_MS = 150;
 const SHORTS_SNAP_EPSILON_PX = 4;
 const SHORTS_SCROLLABLE_CACHE_MS = 200;
 const POLYMER_OVERLAY_TAGS = ['tp-yt-iron-dropdown', 'tp-yt-paper-dialog'];
-
-function ssUnwrapEl(n) {
-  return n && n.nodeType === 3 ? n.parentElement : n;
-}
 
 export function installDeferredShortsSnap(ctx) {
   if (!ctx || ctx.__ythoShortsSnapInstalled) return;
@@ -46,7 +42,7 @@ export function installDeferredShortsSnap(ctx) {
   }
 
   function hasScrollableAncestor(node, boundary) {
-    let el = ssUnwrapEl(node);
+    let el = unwrapTextNode(node);
     if (el && isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper')) {
       return false;
     }
@@ -170,7 +166,7 @@ export function installDeferredShortsSnap(ctx) {
         const dx = Number(ev.deltaX) || 0;
         if (dy === 0 || Math.abs(dx) > Math.abs(dy)) return;
 
-        const rawTarget = ssUnwrapEl(ev.target);
+        const rawTarget = unwrapTextNode(ev.target);
         if (rawTarget && isFn(rawTarget.closest) && rawTarget.closest(SHORTS_WHEEL_EXCLUDE_SELECTOR)) {
           return;
         }

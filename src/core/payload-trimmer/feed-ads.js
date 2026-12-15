@@ -3,32 +3,22 @@ import { isObj, isStr } from '../dom-helpers.js';
 export const ptMkSet = (s) => new Set(s.split(' '));
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
-const PROMOTED_ITEM_KEYS = [
-  'adSlotRenderer',
-  'promotedSparklesWebRenderer',
-  'compactPromotedVideoRenderer',
-  'compactPromotedItemRenderer',
-  'inFeedAdLayoutRenderer',
-  'statementBannerRenderer',
-  'merchandiseShelfRenderer',
-  'ticketShelfRenderer',
-  'brandVideoShelfRenderer',
-  'feedNudgeRenderer',
-  'inlineSurveyRenderer',
-  'actionCompanionAdRenderer',
-  'imageCompanionAdRenderer',
-];
-const COMMERCIAL_SHELF_KEYS = ['merchandiseShelfRenderer', 'ticketShelfRenderer', 'brandVideoShelfRenderer', 'mealbarPromoRenderer', 'inlineSurveyRenderer', 'feedNudgeRenderer'];
+export const PROMOTED_ITEM_KEY_SET = ptMkSet(
+  'adSlotRenderer promotedSparklesWebRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer statementBannerRenderer merchandiseShelfRenderer ticketShelfRenderer brandVideoShelfRenderer feedNudgeRenderer inlineSurveyRenderer actionCompanionAdRenderer imageCompanionAdRenderer'
+);
+export const COMMERCIAL_SHELF_KEY_SET = ptMkSet(
+  'merchandiseShelfRenderer ticketShelfRenderer brandVideoShelfRenderer mealbarPromoRenderer inlineSurveyRenderer feedNudgeRenderer'
+);
 export const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise|promoted-sparkles|offers-panel/i;
 
 export const FEED_AD_KEY_SET = ptMkSet(
   'adSlotRenderer promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer'
 );
 
-function hasAnyProp(obj, keys) {
+function hasKeyInSet(obj, keySet) {
   if (!isObj(obj)) return false;
-  for (let i = 0; i < keys.length; i++) {
-    if (obj[keys[i]] !== undefined) return true;
+  for (const k in obj) {
+    if (keySet.has(k) && obj[k] !== undefined) return true;
   }
   return false;
 }
@@ -269,7 +259,11 @@ export function stripAdsFromFeedData(data, config) {
   return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed };
 }
 
-const isPromotedItem = (item) => hasAnyProp(item, PROMOTED_ITEM_KEYS);
+const isPromotedItem = (item) =>
+  isObj(item) &&
+  item.compactVideoRenderer === undefined &&
+  item.lockupViewModel === undefined &&
+  hasKeyInSet(item, PROMOTED_ITEM_KEY_SET);
 const watchNextMetaCache = new WeakMap();
 
 export function ptExtractThumbListFromItem(item) {
@@ -523,7 +517,7 @@ export function trimWatchNextObject(data, config, options = null) {
     const pLen = pArr.length;
     for (let i = 0; i < pLen; i++) {
       const item = pArr[i];
-      if (!hasAnyProp(item, COMMERCIAL_SHELF_KEYS)) {
+      if (!hasKeyInSet(item, COMMERCIAL_SHELF_KEY_SET)) {
         uiTrimmed += stripWatchPrimaryBloat(item, config);
         if (!avatarList) {
           const thumbs = item?.videoSecondaryInfoRenderer?.owner?.videoOwnerRenderer?.thumbnail?.thumbnails;

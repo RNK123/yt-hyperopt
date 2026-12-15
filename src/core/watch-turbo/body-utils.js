@@ -1,4 +1,7 @@
-import { NATIVE_JSON_PARSE, clearTimer, forEachHeader, getYtcfgValue, isFn, isJsonContentType, isObj, isStr, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, forEachHeader, getYtcfgValue, isFn, isJsonContentType, isObj, isStr } from '../dom-helpers.js';
+/* @ytho-strip-start */
+import { clearTimer, onSharedEvent, runWhenDomReady } from '../dom-helpers.js';
+/* @ytho-strip-end */
 import {
   GET_WATCH_CACHE_TTL_MS,
   MAX_GET_WATCH_CACHE_ENTRIES,
@@ -731,6 +734,7 @@ export function wtExtractPreviewWatchTarget(target, lastHover = null) {
   return null;
 }
 
+/* @ytho-strip-start */
 const wtHoverDispatchers = new WeakMap();
 
 function getSharedHoverDispatcher(doc) {
@@ -858,3 +862,4 @@ export function wtCreateHoverDwell(ctx, opts) {
   runWhenDomReady(ctx, attach);
   return { clear, bumpCooldown };
 }
+/* @ytho-strip-end */

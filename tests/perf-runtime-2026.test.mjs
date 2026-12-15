@@ -499,6 +499,15 @@ test('RT-08b: content.css drops content-visibility paint clipping on hovered fee
   assert.equal(CONTENT_CSS.includes(':focus-within'), false);
 });
 
+test('RT-08c: content.css omits contain:layout on lockup metadata wrappers and scopes feed lockup nth-child(n+7) off /watch sidebar', () => {
+  const containLayoutRule = CONTENT_CSS.match(/html\[data-ytho-contain="1"\]\s+ytd-item-section-renderer,[\s\S]*?contain:\s*layout style;\s*\}/);
+  assert.ok(containLayoutRule, 'expected contain: layout style rule');
+  assert.equal(containLayoutRule[0].includes('yt-lockup-metadata-view-model'), false);
+  assert.equal(containLayoutRule[0].includes('yt-content-metadata-view-model'), false);
+  assert.equal(/(^|[,(]\s*)yt-lockup-view-model:nth-child\(n\+7\)/.test(CONTENT_CSS), false);
+  assert.ok(CONTENT_CSS.includes('ytd-browse yt-lockup-view-model:nth-child(n+7)'));
+});
+
 test('RT-09: polymer-optimizer skips redundant setAttribute when reflected property matches and early-exits on feed grid container', () => {
   let setAttrCalls = 0;
   const attrs = new Map();

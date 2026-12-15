@@ -44,7 +44,7 @@ function makeListContainer(tagPrefix, count, { withContinuation = true, itemHeig
   return { children };
 }
 
-test('memory-reclaimer: runScrollReclaim prunes active feed/comments/secondary tail and head with scrollTop compensation while preserving continuation', () => {
+test('memory-reclaimer: runScrollReclaim prunes far-below-viewport tail without head-pruning or mutating scrollTop', () => {
   const winListeners = new Map();
   const timers = [];
   const idles = [];
@@ -59,7 +59,7 @@ test('memory-reclaimer: runScrollReclaim prunes active feed/comments/secondary t
     querySelector: (sel) => (sel === '#contents' ? feedContainer : null),
   };
 
-  // 2) Comments with 75 threads + continuation, scrolled far down (head prune with scrollTop compensation)
+  // 2) Comments with 75 threads + continuation, scrolled far down (must NOT head-prune or jump scrollTop)
   let totalDocHeight = 20_000;
   const scroller = {
     scrollTop: 15_000,
@@ -160,12 +160,10 @@ test('memory-reclaimer: runScrollReclaim prunes active feed/comments/secondary t
     assert.ok(secContainer.children.length < 56, `Expected secondary pruned, got ${secContainer.children.length}`);
     assert.equal(secContainer.children[secContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
 
-    // Comments head pruned with scrollTop compensation, continuation preserved
-    assert.ok(commentsContainer.children.length <= 37, `Expected comments head-pruned to <=37, got ${commentsContainer.children.length}`);
+    // Above-viewport comments must NOT be head-pruned and scrollTop must never jump upward
+    assert.equal(commentsContainer.children.length, 76, 'Above-viewport items must not be head-pruned on active page');
     assert.equal(commentsContainer.children[commentsContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
-    assert.ok(scroller.scrollTop < 15_000, `Expected scrollTop compensated downward, got ${scroller.scrollTop}`);
-    const removedCount = 76 - commentsContainer.children.length;
-    assert.equal(scroller.scrollTop, 15_000 - removedCount * 200);
+    assert.equal(scroller.scrollTop, 15_000, 'scrollTop must not be mutated during active scroll reclaim');
   } finally {
     Date.now = realNow;
   }

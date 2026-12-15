@@ -108,37 +108,13 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
   if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return mrRemoveActiveRange(doc, stats, el, kids, keepCount, endIdx);
 
   const margin = Math.max(Math.round(vh * 1.25), 900);
-  let removed = 0;
   let tailStart = endIdx;
   while (tailStart > keepCount) {
     const rect = kids[tailStart - 1]?.getBoundingClientRect?.();
     if (!rect || rect.top <= vh + margin) break;
     tailStart -= 1;
   }
-  if (tailStart < endIdx) removed += mrRemoveActiveRange(doc, stats, el, kids, tailStart, endIdx);
-
-  const curEnd = mrTrimTrailingContinuations(kids, keepCount);
-  if (curEnd > highWater) {
-    const maxHead = curEnd - keepCount;
-    let headCount = 0;
-    for (let k = 0; k < maxHead; k++) {
-      if (kids[k]?.tagName === 'YTD-CONTINUATION-ITEM-RENDERER') break;
-      const rect = kids[k]?.getBoundingClientRect?.();
-      if (!rect || rect.bottom >= -margin) break;
-      headCount = k + 1;
-    }
-    if (headCount > 0) {
-      const scroller = doc.scrollingElement || doc.documentElement;
-      const prevHeight = scroller?.scrollHeight || 0;
-      const prevTop = typeof scroller?.scrollTop === 'number' ? scroller.scrollTop : (win?.scrollY || 0);
-      removed += mrRemoveActiveRange(doc, stats, el, kids, 0, headCount);
-      if (scroller && prevHeight > 0 && typeof scroller.scrollTop === 'number') {
-        const delta = prevHeight - (scroller.scrollHeight || 0);
-        if (delta > 0) scroller.scrollTop = Math.max(0, prevTop - delta);
-      }
-    }
-  }
-  return removed;
+  return tailStart < endIdx ? mrRemoveActiveRange(doc, stats, el, kids, tailStart, endIdx) : 0;
 }
 
 export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil) {
