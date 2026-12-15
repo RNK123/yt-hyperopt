@@ -16,7 +16,7 @@ import { syncYthoCssAttributes } from '../src/core/dom-helpers/events.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('P0-1: watch-ui tears down prototype accessor traps and restores mountComponent/createElement after ctrlProto is patched', () => {
+test('P0-1: watch-ui tears down prototype accessor traps, restores mountComponent/createElement, and avoids Object.getOwnPropertyNames', () => {
   class OwnerCtrl {
     dataChanged() { return 'ok'; }
   }
@@ -44,50 +44,57 @@ test('P0-1: watch-ui tears down prototype accessor traps and restores mountCompo
     querySelectorAll: () => [],
   };
 
-  installDeferredWatchUi({
-    win,
-    doc,
-    config: { ...DEFAULT_CONFIG, enabled: true, instantWatchPaint: true },
-  });
+  let gopnCalls = 0;
+  const origGopn = Object.getOwnPropertyNames;
+  Object.getOwnPropertyNames = function trackedGopn(obj) {
+    gopnCalls += 1;
+    return origGopn.call(this, obj);
+  };
+  try {
+    installDeferredWatchUi({
+      win,
+      doc,
+      config: { ...DEFAULT_CONFIG, enabled: true, instantWatchPaint: true },
+    });
 
-  // Before first instance, traps are installed
-  assert.equal(typeof Object.getOwnPropertyDescriptor(YtdVideoOwnerRenderer.prototype, 'polymerController')?.set, 'function');
-  assert.equal(YtdVideoOwnerRenderer.prototype.mountComponent.__ytHyperOptWrapped, true);
+    // Before first instance, traps are installed
+    assert.equal(typeof Object.getOwnPropertyDescriptor(YtdVideoOwnerRenderer.prototype, 'polymerController')?.set, 'function');
+    assert.equal(YtdVideoOwnerRenderer.prototype.mountComponent.__ytHyperOptWrapped, true);
 
-  // First instance triggers ctrlProto patching + immediate trap teardown
-  const host1 = new YtdVideoOwnerRenderer();
-  host1.mountComponent();
-  assert.equal(OwnerCtrl.prototype.dataChanged.__ytHyperOptWrapped, true, 'ctrlProto.dataChanged must be wrapped');
-  assert.equal(host1.__ythoSynced, host1.polymerController, 'host1 must be marked __ythoSynced');
+    // First instance triggers ctrlProto patching + immediate trap teardown
+    const host1 = new YtdVideoOwnerRenderer();
+    host1.mountComponent();
+    assert.equal(OwnerCtrl.prototype.dataChanged.__ytHyperOptWrapped, true, 'ctrlProto.dataChanged must be wrapped');
+    assert.equal(host1.__ythoSynced, host1.polymerController, 'host1 must be marked __ythoSynced');
 
-  // Prototype traps & wrappers must be torn down for !applyCtrlInstance && !hookControllerDiscovery tags
-  assert.equal(Object.getOwnPropertyDescriptor(YtdVideoOwnerRenderer.prototype, 'polymerController'), undefined, 'polymerController trap must be removed');
-  assert.equal(Object.getOwnPropertyDescriptor(YtdVideoOwnerRenderer.prototype, 'inst'), undefined, 'inst trap must be removed');
-  assert.equal(YtdVideoOwnerRenderer.prototype.mountComponent, origMount, 'mountComponent must be restored');
-  assert.equal(YtdVideoOwnerRenderer.prototype.createElement, origCreate, 'createElement must be restored');
+    // Prototype traps & wrappers must be torn down for !applyCtrlInstance && !hookControllerDiscovery tags
+    assert.equal(Object.getOwnPropertyDescriptor(YtdVideoOwnerRenderer.prototype, 'polymerController'), undefined, 'polymerController trap must be removed');
+    assert.equal(Object.getOwnPropertyDescriptor(YtdVideoOwnerRenderer.prototype, 'inst'), undefined, 'inst trap must be removed');
+    assert.equal(YtdVideoOwnerRenderer.prototype.mountComponent, origMount, 'mountComponent must be restored');
+    assert.equal(YtdVideoOwnerRenderer.prototype.createElement, origCreate, 'createElement must be restored');
 
-  // Second instance inherits wrapped ctrlProto with zero prototype trap overhead
-  const host2 = new YtdVideoOwnerRenderer();
-  host2.mountComponent();
-  assert.equal(host2.polymerController.dataChanged.__ytHyperOptWrapped, true);
-  assert.equal(host2.polymerController.dataChanged(), 'ok');
+    // Second instance inherits wrapped ctrlProto with zero prototype trap overhead
+    const host2 = new YtdVideoOwnerRenderer();
+    host2.mountComponent();
+    assert.equal(host2.polymerController.dataChanged.__ytHyperOptWrapped, true);
+    assert.equal(host2.polymerController.dataChanged(), 'ok');
+
+    // Zero Object.getOwnPropertyNames reflection scans across install & instance mounting
+    assert.equal(gopnCalls, 0, 'watch-ui must not call Object.getOwnPropertyNames when checking/collecting wrapped methods');
+  } finally {
+    Object.getOwnPropertyNames = origGopn;
+  }
+
+  // Static guard: watch-ui.js source must not reference Object.getOwnPropertyNames
+  const watchUiSrc = fs.readFileSync(path.join(ROOT, 'src/core/polymer-optimizer/watch-ui.js'), 'utf8');
+  assert.equal(watchUiSrc.includes('getOwnPropertyNames'), false, 'watch-ui.js must not use Object.getOwnPropertyNames');
 });
 
-test('P0-4: watch-ui-deferred.js lives in CORE_DEFERRED_FILES, bridge is valid, and js-minifier strips safe trailing commas while preserving array holes', () => {
+test('P0-4: unified watch-ui.js lives in CORE_BOOT_FILES, bridge is valid, and js-minifier strips safe trailing commas while preserving array holes', () => {
+  assert.equal(CORE_BOOT_FILES.includes('src/core/polymer-optimizer/watch-ui.js'), true);
   assert.equal(CORE_BOOT_FILES.includes('src/core/polymer-optimizer/watch-ui-deferred.js'), false);
-  assert.equal(CORE_DEFERRED_FILES.includes('src/core/polymer-optimizer/watch-ui-deferred.js'), true);
+  assert.equal(CORE_DEFERRED_FILES.includes('src/core/polymer-optimizer/watch-ui-deferred.js'), false);
   assert.ok(Array.isArray(computeBootDeferredBridge()));
-
-  const coreDist = path.join(ROOT, 'dist/firefox-extension/core.js');
-  const defDist = path.join(ROOT, 'dist/firefox-extension/core-deferred.js');
-  if (fs.existsSync(coreDist) && fs.existsSync(defDist)) {
-    const coreCode = fs.readFileSync(coreDist, 'utf8');
-    const defCode = fs.readFileSync(defDist, 'utf8');
-    assert.equal(coreCode.includes('updatePanelsLocation'), false, 'updatePanelsLocation must not be in core.js');
-    assert.equal(coreCode.includes('updateMastheadBackgroundOpacity'), false, 'updateMastheadBackgroundOpacity must not be in core.js');
-    assert.equal(defCode.includes('updatePanelsLocation'), true, 'updatePanelsLocation must be in core-deferred.js');
-    assert.equal(defCode.includes('updateMastheadBackgroundOpacity'), true, 'updateMastheadBackgroundOpacity must be in core-deferred.js');
-  }
 
   // Trailing commas in objects, destructuring, and arrays
   const sample = '(() => { const o = { a: 1, b: [10, 20, ], }; const { a, b, } = o; const holes = [1,,]; const lead = [,]; const keep = [, 2, ]; globalThis.out = { a, b, hl: holes.length, h1: 1 in holes, ll: lead.length, kl: keep.length, k1: keep[1] }; })();';

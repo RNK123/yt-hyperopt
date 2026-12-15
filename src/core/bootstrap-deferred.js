@@ -1,7 +1,6 @@
 import { extractCurrentVideoId, hasAnyKey, isFn, onSharedEvent } from './dom-helpers.js';
 import { installDomWriteDedup } from './dom-write-dedup.js';
 import { installDeferredWatchComments } from './polymer-optimizer/watch-comments.js';
-import { installDeferredWatchUiExtras } from './polymer-optimizer/watch-ui-deferred.js';
 import { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
 import { installDeferredFullscreen } from './polymer-optimizer/fullscreen.js';
 import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
@@ -144,7 +143,6 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     const installWatchUiNow = () => {
       if (watchUiInstalled || ctx.__ythoWatchUiInstalled) {
         watchUiInstalled = true;
-        if (typeof installDeferredWatchUiExtras === 'function') installDeferredWatchUiExtras(ctx);
         if (typeof installDeferredWatchComments === 'function') installDeferredWatchComments(ctx);
         return;
       }
@@ -155,7 +153,6 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         watchUiInstalled = true;
         fn();
       }
-      if (typeof installDeferredWatchUiExtras === 'function') installDeferredWatchUiExtras(ctx);
       if (typeof installDeferredWatchComments === 'function') installDeferredWatchComments(ctx);
     };
 

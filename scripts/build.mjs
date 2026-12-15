@@ -55,7 +55,6 @@ export const CORE_DEFERRED_FILES = [
   'src/core/dom-helpers/deferred-utils.js',
   'src/core/dom-write-dedup.js',
   'src/core/polymer-optimizer/watch-comments.js',
-  'src/core/polymer-optimizer/watch-ui-deferred.js',
   'src/core/polymer-optimizer/fullscreen.js',
   'src/core/polymer-optimizer/shorts-snap.js',
   'src/core/player-shield/iframe-guard.js',
@@ -93,7 +92,6 @@ export const CORE_DEFERRED_FILES = [
 const ALLOWED_BOOT_TO_DEFERRED = new Set([
   'src/core/dom-write-dedup.js',
   'src/core/polymer-optimizer/watch-comments.js',
-  'src/core/polymer-optimizer/watch-ui-deferred.js',
   'src/core/polymer-optimizer/fullscreen.js',
   'src/core/polymer-optimizer/shorts-snap.js',
   'src/core/player-shield/iframe-guard.js',
