@@ -286,22 +286,26 @@ export function installPlayerShield(ctx) {
     if (!isObj(obj) || cleanedPlayerObjs.has(obj) || !isActiveForCurrentPage()) return obj;
     cleanedPlayerObjs.add(obj);
     const isWatchPage = getHrefState().watch || Boolean(ctx.isWatchNavActive?.());
-    const vid = extractVideoIdFromParsedResponse(obj) || getCurrentWatchParams().videoId;
+    let watchVid;
+    const getWatchVid = () => (watchVid === undefined ? (watchVid = getCurrentWatchParams().videoId) : watchVid);
+    const vid = extractVideoIdFromParsedResponse(obj) || getWatchVid();
     if (vid && ctx.isShortsNavActive?.(vid)) return obj;
     const mode = getCurrentMode(vid || '__default__');
 
     const res = cleanPlayerResponseObject(obj, mode, isWatchPage);
     const targetVid = res.videoId || vid;
-    const curWatchVid = getCurrentWatchParams().videoId;
-    const isActiveWatchTarget = !targetVid || !curWatchVid || targetVid === curWatchVid;
+    const isActiveWatchTarget = () => {
+      const curWatchVid = getWatchVid();
+      return !targetVid || !curWatchVid || targetVid === curWatchVid;
+    };
     if (res.preserve && targetVid) {
       markVideoExhausted(targetVid);
-      if (isActiveWatchTarget) resetActiveShieldUi();
+      if (isActiveWatchTarget()) resetActiveShieldUi();
     } else if (res.unplayable && targetVid) {
       const st = getOrCreateVideoState(targetVid);
       if (st.idx >= SHIELD_MODES.length - 1) {
         st.exhausted = true;
-        if (isActiveWatchTarget) resetActiveShieldUi();
+        if (isActiveWatchTarget()) resetActiveShieldUi();
       } else if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
         st.idx += 1;
       }

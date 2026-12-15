@@ -419,21 +419,26 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
         const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
         if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
-          const pParsedObj = wtScheduleIdlePreparse(
-            ctx,
-            rt,
-            pText instanceof Uint8Array ? pText : isStr(pText) ? pText : pText?.bodyText || pBytes,
-            (obj) => {
-              if (splitState.gvOrigins.length === 0) {
-                const objOrigins = extractOriginsFromPlayerObj(obj, 2);
-                if (objOrigins.length > 0) {
-                  splitState.gvOrigins = objOrigins;
-                  com.emitGv(objOrigins);
+          const skipStreamPreparse = Boolean(rt.isStream());
+          const pParsedObj = skipStreamPreparse
+            ? null
+            : wtScheduleIdlePreparse(
+                ctx,
+                rt,
+                pText instanceof Uint8Array ? pText : isStr(pText) ? pText : pText?.bodyText || pBytes,
+                (obj) => {
+                  if (splitState.gvOrigins.length === 0) {
+                    const objOrigins = extractOriginsFromPlayerObj(obj, 2);
+                    if (objOrigins.length > 0) {
+                      splitState.gvOrigins = objOrigins;
+                      com.emitGv(objOrigins);
+                    }
+                  }
                 }
-              }
-            }
-          );
-          const nParsedObj = nRes.parsedObj || wtScheduleIdlePreparse(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes);
+              );
+          const nParsedObj = skipStreamPreparse
+            ? (nRes.parsedObj || null)
+            : (nRes.parsedObj || wtScheduleIdlePreparse(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes));
           const rec = makeGetWatchRecord(
             null,
             'OK',

@@ -26,13 +26,42 @@ function hasKeyInSet(obj, keySet) {
   return false;
 }
 
+function isSidebarStructuralItem(item) {
+  if (item.compactVideoRenderer !== undefined || item.lockupViewModel !== undefined) return false;
+  return (
+    item.relatedChipCloudRenderer !== undefined ||
+    item.chipCloudRenderer !== undefined ||
+    item.feedFilterChipBarRenderer !== undefined ||
+    item.messageRenderer !== undefined
+  );
+}
+
+function isCommercialShelfItem(item) {
+  if (!isObj(item)) return false;
+  return (
+    item.merchandiseShelfRenderer !== undefined ||
+    item.ticketShelfRenderer !== undefined ||
+    item.brandVideoShelfRenderer !== undefined ||
+    item.mealbarPromoRenderer !== undefined ||
+    item.inlineSurveyRenderer !== undefined ||
+    item.feedNudgeRenderer !== undefined
+  );
+}
+
 function hasFeedAdKey(obj) {
   if (!isObj(obj)) return false;
   if (
     obj.videoRenderer !== undefined ||
     obj.richItemRenderer !== undefined ||
     obj.continuationItemRenderer !== undefined ||
-    obj.lockupViewModel !== undefined
+    obj.lockupViewModel !== undefined ||
+    obj.compactVideoRenderer !== undefined ||
+    obj.richGridRow !== undefined ||
+    obj.shortsLockupViewModel !== undefined ||
+    obj.gridVideoRenderer !== undefined ||
+    obj.playlistVideoRenderer !== undefined ||
+    obj.channelRenderer !== undefined ||
+    obj.playlistRenderer !== undefined
   ) {
     return false;
   }
@@ -618,7 +647,7 @@ function trimListInPlace(arr, budget, stripMovingThumbs = false /* @ytho-strip-s
       dropped += 1;
       continue;
     }
-    const isStructural = hasKeyInSet(item, SIDEBAR_STRUCTURAL_KEY_SET);
+    const isStructural = isSidebarStructuralItem(item);
     if (!isStructural && hasContinuation && keptCount >= budget) {
       dropped += 1;
       continue;
@@ -707,7 +736,7 @@ export function trimWatchNextObject(data, config, options = null) {
     const pLen = pArr.length;
     for (let i = 0; i < pLen; i++) {
       const item = pArr[i];
-      if (!hasKeyInSet(item, COMMERCIAL_SHELF_KEY_SET)) {
+      if (!isCommercialShelfItem(item)) {
         uiTrimmed += stripWatchPrimaryBloat(item, config);
         /* @ytho-strip-start */
         if (!avatarList) {

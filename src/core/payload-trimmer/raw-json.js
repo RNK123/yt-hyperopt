@@ -303,10 +303,7 @@ function ptTrySpliceWatchNext(raw, config) {
         return null;
       }
     } else if (c1 === 121) { // 'y'
-      if (
-        (pos >= 8 && raw.startsWith('"overlay', pos - 8)) ||
-        (stripMovingThumbs && pos >= 13 && raw.startsWith('"hoverOverlay', pos - 13))
-      ) {
+      if (stripMovingThumbs && pos >= 13 && raw.startsWith('"hoverOverlay', pos - 13)) {
         return null;
       }
     } else if (c1 === 116) { // 't'

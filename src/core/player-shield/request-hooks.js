@@ -146,18 +146,7 @@ export function installShieldRequestHooks(ctx, env) {
     return function hyperShieldParse(text, reviver) {
       const res = arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
       if (res === null || typeof res !== 'object' || !config.enabled) return res;
-      if (typeof text === 'string') {
-        const tlen = text.length;
-        if (tlen < 24) return res;
-        let c0 = text.charCodeAt(0);
-        if (c0 !== 123 && c0 !== 91) {
-          if (c0 > 32) return res;
-          let idx = 1;
-          while (idx < tlen && text.charCodeAt(idx) <= 32) idx += 1;
-          c0 = idx < tlen ? text.charCodeAt(idx) : 0;
-          if (c0 !== 123 && c0 !== 91) return res;
-        }
-      }
+      if (typeof text === 'string' && text.length < 24) return res;
       if (Array.isArray(res)) {
         const len = res.length;
         if (len === 0) return res;

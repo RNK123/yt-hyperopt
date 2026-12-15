@@ -101,9 +101,19 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     });
   }
 
+  const CAPTION_PREFS_KEY = 'yt-player-caption-language-preferences';
+  const CAPTION_PREFS_TTL_MS = 60_000;
+  let cachedCaptionReadAt = 0;
   let cachedCaptionRaw = null;
   let cachedCaptionExp = 0;
   let cachedCaptionLangs = null;
+  let captionStorageListenerAttached = false;
+
+  const invalidateCaptionCache = (ev) => {
+    if (!ev || ev.key === null || ev.key === CAPTION_PREFS_KEY) {
+      cachedCaptionReadAt = 0;
+    }
+  };
 
   function readViewerCaptionLangs() {
     const ytData = win.ytcfg?.data_;
@@ -111,16 +121,31 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       ? ytData.EXPERIMENT_FLAGS
       : getYtcfgValue(win, 'EXPERIMENT_FLAGS');
     if (flags?.captions_prefs_killswitch) return null;
-    let raw = null;
-    try {
-      raw = win.localStorage?.getItem?.('yt-player-caption-language-preferences');
-    } catch {
+    if (!captionStorageListenerAttached && typeof win.addEventListener === 'function') {
+      captionStorageListenerAttached = true;
+      win.addEventListener('storage', invalidateCaptionCache, { passive: true });
+    }
+    const now = Date.now();
+    let raw;
+    if (cachedCaptionReadAt > 0 && now - cachedCaptionReadAt < CAPTION_PREFS_TTL_MS) {
+      raw = cachedCaptionRaw;
+    } else {
+      try {
+        raw = win.localStorage?.getItem?.(CAPTION_PREFS_KEY) ?? null;
+      } catch {
+        return null;
+      }
+      cachedCaptionReadAt = now;
+    }
+    if (!raw || !isStr(raw)) {
+      cachedCaptionRaw = null;
+      cachedCaptionExp = 0;
+      cachedCaptionLangs = null;
       return null;
     }
-    if (!raw || !isStr(raw)) return null;
     let langs;
     if (raw === cachedCaptionRaw) {
-      if (cachedCaptionExp && cachedCaptionExp <= Date.now()) return null;
+      if (cachedCaptionExp && cachedCaptionExp <= now) return null;
       langs = cachedCaptionLangs;
     } else {
       let parsed;
@@ -133,7 +158,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       if (isObj(parsed) && !Array.isArray(parsed)) {
         if (parsed.expiration) {
           exp = Number(parsed.expiration) || 0;
-          if (exp && exp <= Date.now()) return null;
+          if (exp && exp <= now) return null;
         }
         if (isStr(parsed.data)) {
           try {

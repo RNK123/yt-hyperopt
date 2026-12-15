@@ -222,6 +222,27 @@ function classifyPathRangeFast(rawUrl, ps, pe) {
   return null;
 }
 
+function classifySameOriginYoutubeUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
+  if (!rawUrl || !isStr(rawUrl)) return null;
+  const len = rawUrl.length;
+  const c0 = rawUrl.charCodeAt(0);
+  if (c0 === 47 && rawUrl.charCodeAt(1) !== 47) {
+    if (rawUrl.charCodeAt(1) === 121 && rawUrl.startsWith('/youtubei/v1/') && isHotPreservedYtiAt(rawUrl, 13)) {
+      return null;
+    }
+    const pe = findPathEndFast(rawUrl, 0);
+    return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, 0, pe);
+  }
+  if (c0 === 104 && len > 24 && rawUrl.startsWith('https://www.youtube.com/')) {
+    if (rawUrl.charCodeAt(24) === 121 && rawUrl.startsWith('youtubei/v1/', 24) && isHotPreservedYtiAt(rawUrl, 36)) {
+      return null;
+    }
+    const pe = findPathEndFast(rawUrl, 23);
+    return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, 23, pe);
+  }
+  return classifyTelemetryUrl(rawUrl, baseHref);
+}
+
 export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
   if (!rawUrl || !isStr(rawUrl)) return null;
   const len = rawUrl.length;
@@ -291,7 +312,7 @@ function pathEndsWithGenerate204(urlStr, baseHref) {
 export function installTelemetrySilencer(ctx) {
   const { win, config, stats } = ctx;
 
-  function classifyActive(urlStr) {
+  function classifyActive(urlStr, isSameOriginHint = false) {
     // Allow YouTube's /generate_204 connectivity probe through when browser reports offline
     if (
       win.navigator?.onLine === false &&
@@ -301,12 +322,14 @@ export function installTelemetrySilencer(ctx) {
     ) {
       return null;
     }
-    return classifyTelemetryUrl(urlStr, win.location?.href);
+    return isSameOriginHint
+      ? classifySameOriginYoutubeUrl(urlStr, win.location?.href)
+      : classifyTelemetryUrl(urlStr, win.location?.href);
   }
 
-  function handleFetch(urlStr) {
+  function handleFetch(urlStr, isSameOriginHint = false) {
     if (!config.enabled || !config.silenceTelemetry) return null;
-    const mode = classifyActive(urlStr);
+    const mode = classifyActive(urlStr, isSameOriginHint);
     if (mode === 'json200') {
       stats.telemetrySilenced += 1;
       return Promise.resolve(

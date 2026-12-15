@@ -125,13 +125,14 @@ export function installNetPipeline(ctx, handlers) {
 
     const urlStr = typeof fastUrl === 'string' ? fastUrl : getRequestUrl(input);
 
-    if (!isSameOriginYoutubeUrl(urlStr)) {
+    const isSameOrigin = isSameOriginYoutubeUrl(urlStr);
+    if (!isSameOrigin) {
       const host = getUrlHostname(urlStr);
       if (host && isPassthroughHost(host)) return callFetch(nativeFetch, this, input, init, arguments);
     }
 
     if (onTelemetry) {
-      const silenced = onTelemetry(urlStr);
+      const silenced = onTelemetry(urlStr, isSameOrigin);
       if (silenced) {
         if (onCapture && urlStr.includes('/youtubei/v1/')) onCapture(input, init);
         return silenced;

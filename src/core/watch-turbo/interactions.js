@@ -18,7 +18,9 @@ import {
   hasLinkedCommentParam,
   isSameOriginWatchUrl,
   wtClosestAnchor,
-  wtExtractPreviewWatchTarget,
+  wtExtractPreviewWatchTargetFromWalk,
+  wtResolveAnchorFromWalk,
+  wtWalkAncestors,
 } from './body-utils.js';
 import { canUseSplitWatch } from './split-watch.js';
 
@@ -29,15 +31,14 @@ function isSeedlessShortsHref(href, origin) {
   return Boolean(u && (u.pathname === '/shorts' || u.pathname === '/shorts/'));
 }
 
-function closestCardAnchor(target, skipDirect = false) {
-  if (!skipDirect) {
-    const direct = wtClosestAnchor(target, true);
-    if (direct) return direct;
+function resolveCardAnchorFromWalk(walk) {
+  if (!walk) return null;
+  if (walk.cardActionBlocked) return null;
+  let card = walk.card;
+  if (!card && walk.usedFallback) {
+    if (walk.el.closest(WT_CARD_ACTION_BLOCK_SELECTOR)) return null;
+    card = walk.el.closest(CARD_FALLBACK_SELECTOR);
   }
-  const el = target && target.nodeType === 3 ? target.parentElement : target;
-  if (!el || !isFn(el.closest)) return null;
-  if (el.closest(WT_CARD_ACTION_BLOCK_SELECTOR)) return null;
-  const card = el.closest(CARD_FALLBACK_SELECTOR);
   if (card && isFn(card.querySelector)) {
     return card.querySelector('a[href*="/watch?v="], a[href*="/shorts/"]');
   }
@@ -65,6 +66,8 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
   let lastPointerDownAnchor = null;
   let lastPointerDownVid = null;
   let lastPointerDownCard = null;
+  let lastNonNavDownTarget = null;
+  let lastNonNavDownTs = 0;
 
   onSharedEvent(doc, 'seeking', () => {
     if (config.enabled) rt.seekBoost(1500);
@@ -138,22 +141,32 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     'pointerdown',
     (ev) => {
       if (!config.enabled) return;
-      const directAnchor = wtClosestAnchor(ev.target, true);
-      const anchor = directAnchor || (isPrimaryUnmodifiedClick(ev) ? closestCardAnchor(ev.target, true) : null);
+      const primaryUnmodified = isPrimaryUnmodifiedClick(ev);
+      const walk = wtWalkAncestors(ev.target);
+      const directAnchor = wtResolveAnchorFromWalk(walk, true);
+      const anchor = directAnchor || (primaryUnmodified ? resolveCardAnchorFromWalk(walk) : null);
       if (!anchor) {
         const curPath = win.location?.pathname || '';
+        const isPlayerControl =
+          walk &&
+          (walk.playerControl ||
+            (walk.usedFallback &&
+              walk.el.closest(
+                '.ytp-progress-bar-container, .ytp-progress-bar, .ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape'
+              )));
         if (
           (curPath === '/watch' || curPath.startsWith('/live/') || curPath.startsWith('/shorts/')) &&
-          ev.target?.closest?.(
-            '.ytp-progress-bar-container, .ytp-progress-bar, .ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape'
-          )
+          isPlayerControl
         ) {
+          lastNonNavDownTarget = ev.target || null;
+          lastNonNavDownTs = Date.now();
           rt.seekBoost(1500);
           return;
         }
-        if (isPrimaryUnmodifiedClick(ev)) {
-          const previewTarget = wtExtractPreviewWatchTarget(ev.target);
+        if (primaryUnmodified) {
+          const previewTarget = wtExtractPreviewWatchTargetFromWalk(walk);
           if (previewTarget && previewTarget.videoId) {
+            lastNonNavDownTarget = null;
             const origin = win.location?.origin || 'https://www.youtube.com';
             const href = `${origin}/watch?v=${previewTarget.videoId}`;
             lastPointerDownVid = previewTarget.videoId;
@@ -162,19 +175,24 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           }
           const interactiveTarget = extractBrowseTargetFromInteractive(ev.target);
           if (interactiveTarget) {
+            lastNonNavDownTarget = null;
             activateBrowseNav(interactiveTarget);
+            return;
           }
         }
+        lastNonNavDownTarget = ev.target || null;
+        lastNonNavDownTs = Date.now();
         return;
       }
+      lastNonNavDownTarget = null;
       const staysInTab =
         (!anchor.target || anchor.target === '_self') && !anchor.hasAttribute?.('download');
-      if (!isPrimaryUnmodifiedClick(ev) || !staysInTab) return;
+      if (!primaryUnmodified || !staysInTab) return;
 
       lastPointerDownAnchor = anchor;
-      const downEl = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
       lastPointerDownCard =
-        (downEl && isFn(downEl.closest) ? downEl.closest(CARD_FALLBACK_SELECTOR) : null) ||
+        walk?.card ||
+        (walk?.usedFallback ? walk.el.closest(CARD_FALLBACK_SELECTOR) : null) ||
         (isFn(anchor.closest) ? anchor.closest(CARD_FALLBACK_SELECTOR) : null);
       const origin = win.location?.origin;
       const target = extractWatchTargetFromAnchor(anchor, origin);
@@ -222,10 +240,21 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     'pointerup',
     (ev) => {
       if (!lastPointerDownAnchor) return;
-      const upAnchor = wtClosestAnchor(ev.target, true) || closestCardAnchor(ev.target, true);
+      const rawTarget = ev.target;
+      if (
+        rawTarget === lastPointerDownAnchor ||
+        (rawTarget && isFn(lastPointerDownAnchor.contains) && lastPointerDownAnchor.contains(rawTarget))
+      ) {
+        lastPointerDownAnchor = null;
+        lastPointerDownVid = null;
+        lastPointerDownCard = null;
+        return;
+      }
+      const walk = wtWalkAncestors(rawTarget);
+      const upAnchor = wtResolveAnchorFromWalk(walk, true) || resolveCardAnchorFromWalk(walk);
       const upVid = upAnchor?.href ? rt.navVid(upAnchor.href) : null;
-      const upEl = ev.target && ev.target.nodeType === 3 ? ev.target.parentElement : ev.target;
-      const upCard = upEl && isFn(upEl.closest) ? upEl.closest(CARD_FALLBACK_SELECTOR) : null;
+      const upEl = walk ? walk.el : null;
+      const upCard = walk?.card || (walk?.usedFallback ? upEl.closest(CARD_FALLBACK_SELECTOR) : null);
       const sameCard = Boolean(
         lastPointerDownCard &&
           (upCard === lastPointerDownCard ||
@@ -258,15 +287,20 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         return;
       }
       if (!isPrimaryUnmodifiedClick(ev)) return;
-      const directAnchor = wtClosestAnchor(ev.target, true);
-      const anchor = directAnchor || closestCardAnchor(ev.target, true);
+      if (lastNonNavDownTarget && ev.target === lastNonNavDownTarget && now - lastNonNavDownTs < 500) {
+        lastNonNavDownTarget = null;
+        return;
+      }
+      const walk = wtWalkAncestors(ev.target);
+      const directAnchor = wtResolveAnchorFromWalk(walk, true);
+      const anchor = directAnchor || resolveCardAnchorFromWalk(walk);
       if (anchor && ((anchor.target && anchor.target !== '_self') || anchor.hasAttribute?.('download'))) {
         return;
       }
       const origin = win.location?.origin;
       const target =
         (anchor ? extractWatchTargetFromAnchor(anchor, origin) : null) ||
-        wtExtractPreviewWatchTarget(ev.target);
+        wtExtractPreviewWatchTargetFromWalk(walk);
       if (!target || !target.videoId) return;
       if (rt.navW && rt.navW.confirmed && rt.navW.target?.videoId === target.videoId && now - rt.navW.ts < 2000) {
         return;

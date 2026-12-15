@@ -244,8 +244,10 @@ export function installSponsorBlock(ctx) {
 
   function renderMarkers(video) {
     if (!config.enabled || !config.sponsorBlock || !video || !Number.isFinite(video.duration) || video.duration <= 0 || activeSegments.length === 0) {
-      doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
-      lastRenderedBarKey = '';
+      if (lastRenderedBarKey) {
+        doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
+        lastRenderedBarKey = '';
+      }
       return;
     }
 
