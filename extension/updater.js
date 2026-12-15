@@ -213,6 +213,10 @@
           }
         }
       } catch {}
+      return normalizeUpdateConfig(stored);
+    }
+
+    function normalizeUpdateConfig(stored) {
       const info = getManifestInfo(ext);
       const manifestParsed = parseUpdateSource(info.nativeUpdateUrl);
       const userSource = typeof stored?.source === 'string' ? stored.source.trim() : '';
@@ -228,6 +232,23 @@
         browser: info.browser,
         addonId: info.addonId,
       };
+    }
+
+    async function readConfigAndStatus() {
+      let storedCfg = null;
+      let rawStatus = null;
+      try {
+        if (ext?.storage?.local?.get) {
+          const data = await ext.storage.local.get([UPDATE_CONFIG_KEY, UPDATE_STATUS_KEY]);
+          if (data && typeof data[UPDATE_CONFIG_KEY] === 'object' && data[UPDATE_CONFIG_KEY]) {
+            storedCfg = data[UPDATE_CONFIG_KEY];
+          }
+          if (data && typeof data[UPDATE_STATUS_KEY] === 'object' && data[UPDATE_STATUS_KEY]) {
+            rawStatus = data[UPDATE_STATUS_KEY];
+          }
+        }
+      } catch {}
+      return { cfg: normalizeUpdateConfig(storedCfg), rawStatus };
     }
 
     async function readUpdateStatus() {
@@ -279,9 +300,7 @@
       } catch {}
     }
 
-    async function getState() {
-      const cfg = await readUpdateConfig();
-      const rawStatus = await readUpdateStatus();
+    async function buildState(cfg, rawStatus) {
       const rawReady = cfg.browser === 'firefox' ? null : await readSessionReadyVersion();
       const nativeReadyVersion = rawReady && compareVersions(rawReady, cfg.currentVersion) > 0 ? rawReady : null;
       const rawLatest = typeof rawStatus?.latestVersion === 'string' ? rawStatus.latestVersion : null;
@@ -311,10 +330,15 @@
       };
     }
 
-    async function syncAlarm() {
+    async function getState(preloaded = null) {
+      const { cfg, rawStatus } = preloaded || (await readConfigAndStatus());
+      return buildState(cfg, rawStatus);
+    }
+
+    async function syncAlarm(preloadedCfg = null) {
       try {
         if (!ext?.alarms) return;
-        const cfg = await readUpdateConfig();
+        const cfg = preloadedCfg || (await readUpdateConfig());
         const hasSource = Boolean(parseUpdateSource(cfg.effectiveSource) || (cfg.hasNativeUpdateUrl && cfg.canRequestNativeCheck));
         const shouldSchedule = Boolean(cfg.autoCheck && hasSource);
         if (shouldSchedule) {
@@ -330,7 +354,7 @@
     }
 
     async function setConfig(partial) {
-      const prev = await readUpdateConfig();
+      const { cfg: prev, rawStatus } = await readConfigAndStatus();
       const rawSource = typeof partial?.source === 'string' ? partial.source.trim() : prev.source;
       if (rawSource && !parseUpdateSource(rawSource)) {
         return { ok: false, error: 'Source invalide (ex. utilisateur/yt-hyperopt ou URL HTTPS).' };
@@ -345,8 +369,9 @@
           await ext.storage.local.set({ [UPDATE_CONFIG_KEY]: next });
         }
       } catch {}
-      await syncAlarm();
-      return { ok: true, state: await getState() };
+      const nextCfg = normalizeUpdateConfig(next);
+      await syncAlarm(nextCfg);
+      return { ok: true, state: await buildState(nextCfg, rawStatus) };
     }
 
     async function handleNativeUpdateAvailable(details) {
@@ -425,8 +450,8 @@
     async function checkForUpdate(overrideSource = null) {
       if (checkInFlight) return checkInFlight;
       checkInFlight = (async () => {
-        const cfg = await readUpdateConfig();
-        const prevStatus = (await readUpdateStatus()) || {};
+        const { cfg, rawStatus } = await readConfigAndStatus();
+        const prevStatus = rawStatus || {};
         const now = Date.now();
 
         // 1. Native Chromium runtime.requestUpdateCheck() when baked update_url is active
@@ -434,7 +459,7 @@
           const nativeRes = await callRequestUpdateCheck(ext);
           if (nativeRes && nativeRes.status === 'update_available') {
             const ver = String(nativeRes.version || '').trim().replace(/^v/i, '') || prevStatus.latestVersion || null;
-            await writeUpdateStatus({
+            const nextStatus = {
               ...prevStatus,
               latestVersion: ver,
               nativeReadyVersion: prevStatus.nativeReadyVersion || null,
@@ -442,11 +467,12 @@
               updateAvailable: true,
               checkedAt: now,
               error: null,
-            });
-            return { ok: true, native: true, state: await getState() };
+            };
+            await writeUpdateStatus(nextStatus);
+            return { ok: true, native: true, state: await buildState(cfg, nextStatus) };
           }
           if (nativeRes && nativeRes.status === 'no_update' && !overrideSource && !cfg.effectiveSource) {
-            await writeUpdateStatus({
+            const nextStatus = {
               ...prevStatus,
               latestVersion: cfg.currentVersion,
               nativeReadyVersion: null,
@@ -454,8 +480,9 @@
               updateAvailable: false,
               checkedAt: now,
               error: null,
-            });
-            return { ok: true, native: true, state: await getState() };
+            };
+            await writeUpdateStatus(nextStatus);
+            return { ok: true, native: true, state: await buildState(cfg, nextStatus) };
           }
         }
 
@@ -476,10 +503,10 @@
             error: 'Aucune source configurée (ex. utilisateur/yt-hyperopt).',
           };
           await writeUpdateStatus(errStatus);
-          return { ok: false, error: errStatus.error, state: await getState() };
+          return { ok: false, error: errStatus.error, state: await buildState(cfg, errStatus) };
         }
         if (typeof globalThis.fetch !== 'function') {
-          return { ok: false, error: 'API fetch indisponible.', state: await getState() };
+          return { ok: false, error: 'API fetch indisponible.', state: await buildState(cfg, rawStatus) };
         }
 
         const url =
@@ -504,7 +531,7 @@
           );
           if (!res.ok) {
             const msg = res.status === 404 ? 'Aucune release trouvée.' : `Erreur HTTP ${res.status}.`;
-            await writeUpdateStatus({
+            const nextStatus = {
               ...prevStatus,
               latestVersion: prevStatus.nativeReadyVersion || null,
               updateAvailable: Boolean(prevStatus.nativeReadyVersion),
@@ -512,8 +539,9 @@
               releaseUrl: null,
               checkedAt: now,
               error: msg,
-            });
-            return { ok: false, error: msg, state: await getState() };
+            };
+            await writeUpdateStatus(nextStatus);
+            return { ok: false, error: msg, state: await buildState(cfg, nextStatus) };
           }
           const json = await res.json();
           const extracted =
@@ -523,7 +551,7 @@
 
           if (!extracted.latestVersion) {
             const msg = 'Format de manifeste de mise à jour invalide.';
-            await writeUpdateStatus({
+            const nextStatus = {
               ...prevStatus,
               latestVersion: prevStatus.nativeReadyVersion || null,
               updateAvailable: Boolean(prevStatus.nativeReadyVersion),
@@ -531,12 +559,13 @@
               releaseUrl: null,
               checkedAt: now,
               error: msg,
-            });
-            return { ok: false, error: msg, state: await getState() };
+            };
+            await writeUpdateStatus(nextStatus);
+            return { ok: false, error: msg, state: await buildState(cfg, nextStatus) };
           }
 
           const updateAvailable = compareVersions(extracted.latestVersion, cfg.currentVersion) > 0;
-          await writeUpdateStatus({
+          const nextStatus = {
             latestVersion: extracted.latestVersion,
             nativeReadyVersion: prevStatus.nativeReadyVersion || null,
             nativeDownloading: Boolean(prevStatus.nativeDownloading && updateAvailable && !prevStatus.nativeReadyVersion),
@@ -545,11 +574,12 @@
             releaseUrl: extracted.releaseUrl,
             checkedAt: now,
             error: null,
-          });
-          return { ok: true, state: await getState() };
+          };
+          await writeUpdateStatus(nextStatus);
+          return { ok: true, state: await buildState(cfg, nextStatus) };
         } catch (err) {
           const msg = err?.name === 'AbortError' ? 'Délai dépassé (8 s).' : 'Impossible de contacter la source.';
-          await writeUpdateStatus({
+          const nextStatus = {
             ...prevStatus,
             latestVersion: prevStatus.nativeReadyVersion || null,
             updateAvailable: Boolean(prevStatus.nativeReadyVersion),
@@ -557,8 +587,9 @@
             releaseUrl: null,
             checkedAt: now,
             error: msg,
-          });
-          return { ok: false, error: msg, state: await getState() };
+          };
+          await writeUpdateStatus(nextStatus);
+          return { ok: false, error: msg, state: await buildState(cfg, nextStatus) };
         } finally {
           if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
             globalThis.clearTimeout(timeoutId);

@@ -397,6 +397,9 @@ async function copyTextToClipboard(text) {
 if (statsDetails) {
   statsDetails.addEventListener('toggle', () => {
     if (statsDetails.open) {
+      if (hasLiveSnapshot && lastStats) {
+        renderTechnicalStats(lastStats);
+      }
       startLiveStatsPolling();
       refreshTelemetryReport(true).catch(() => {});
     } else if (!isLiveStatsVisible()) {

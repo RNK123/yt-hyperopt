@@ -197,6 +197,7 @@ try {
 
   let initPromise = null;
   let lastAlarmActive = null;
+  let lastAlarmPeriod = null;
   let lastDnrEnabled = null;
   let lastBadgeDisabled = null;
   let hydrated = false;
@@ -242,13 +243,15 @@ try {
     try {
       if (!ext?.alarms) return;
       const active = Boolean(cfg?.enabled && cfg.autoDiscardBackgroundTabs);
-      if (!force && lastAlarmActive === active) return;
+      const periodInMinutes = active ? Math.max(1, Math.min(5, Math.floor((Number(cfg?.autoDiscardMinutes) || 20) / 4))) : null;
+      if (!force && lastAlarmActive === active && (!active || lastAlarmPeriod === periodInMinutes)) return;
       lastAlarmActive = active;
-      if (active) {
-        const existing = ext.alarms.get ? await ext.alarms.get(ALARM_NAME) : null;
-        if (!existing) ext.alarms.create?.(ALARM_NAME, { periodInMinutes: 1 });
-      } else {
-        await ext.alarms.clear?.(ALARM_NAME);
+      lastAlarmPeriod = periodInMinutes;
+      if (!active) return void (await ext.alarms.clear?.(ALARM_NAME));
+      const existing = ext.alarms.get ? await ext.alarms.get(ALARM_NAME) : null;
+      if (!existing || existing.periodInMinutes !== periodInMinutes) {
+        if (existing && ext.alarms.clear) await ext.alarms.clear(ALARM_NAME);
+        ext.alarms.create?.(ALARM_NAME, { periodInMinutes });
       }
     } catch {}
   }
@@ -844,31 +847,27 @@ try {
         const stored = await readStoredConfigRaw();
         const cfg = sanitizeConfig(stored);
         autoDiscardEnabled = Boolean(cfg.enabled && cfg.autoDiscardBackgroundTabs);
-        if (!autoDiscardEnabled) {
-          await syncDiscardAlarm(cfg);
-          return;
-        }
+        if (!autoDiscardEnabled) return void (await syncDiscardAlarm(cfg));
 
         const maxIdleMs = (Number(cfg.autoDiscardMinutes) || 20) * 60_000;
         const now = Date.now();
         const activityMap = await loadTabActivity();
         let activityDirty = false;
 
-        const tabs = await ext.tabs.query({
-          url: ['https://www.youtube.com/*', 'https://m.youtube.com/*'],
-        });
+        const tabs = await ext.tabs.query({ url: ['https://www.youtube.com/*', 'https://m.youtube.com/*'] });
+        const hasCandidateTab = tabs.some((t) => typeof t.id === 'number' && !t.active && !t.audible && !t.pinned && !t.discarded && t.autoDiscardable !== false);
 
         for (const tab of tabs) {
           if (typeof tab.id !== 'number') continue;
           const tabKey = String(tab.id);
           if (tab.active || tab.audible) {
-            activityMap[tabKey] = now;
-            activityDirty = true;
+            if (hasCandidateTab && now - (Number(activityMap[tabKey]) || 0) >= 60_000) {
+              activityMap[tabKey] = now;
+              activityDirty = true;
+            }
             continue;
           }
-          if (tab.pinned || tab.discarded || tab.autoDiscardable === false) {
-            continue;
-          }
+          if (tab.pinned || tab.discarded || tab.autoDiscardable === false) continue;
 
           const trackedTs = Number(activityMap[tabKey]) || 0;
           const accessedTs = Number(tab.lastAccessed) || 0;

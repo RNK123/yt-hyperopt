@@ -81,8 +81,21 @@ function renderKpis(stats, cfg) {
   }
 }
 
+let lastTechStatsKey = '';
+
 function renderTechnicalStats(s) {
   if (!statsBox || !s) return;
+  const key = [
+    s.domNodes, s.jsHeapMB, s.spaNavCount, s.getWatchHits, s.browseHits,
+    s.ytcfgFlagsPatched, s.payloadItemsTrimmed || 0, s.sponsorsSkipped,
+    s.sponsorSecondsSaved, s.playerShieldMode, s.playerShieldExhausted,
+    s.playerShieldPatched || 0, s.playerShieldRecoveries || 0,
+    s.playerShieldToastsHidden || 0, s.fbEnabled, s.fbBrightnessPct,
+    s.currentlyOffloadedImages || 0, s.imagesOffloaded || 0,
+    s.telemetrySilenced, s.liveChatPruned, s.mseSecondsFreed, s.titlesRestored || 0,
+  ].join('|');
+  if (key === lastTechStatsKey) return;
+  lastTechStatsKey = key;
   const heapTxt = s.jsHeapMB !== null && s.jsHeapMB !== undefined ? ` | Heap: ${s.jsHeapMB} Mo` : '';
   const shieldLabel = s.playerShieldMode
     ? `Shield [${s.playerShieldMode}${s.playerShieldExhausted ? '!' : ''}]`

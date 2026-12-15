@@ -85,6 +85,7 @@
     'playerShieldPatched',
     'playerShieldRecoveries',
     'playerShieldToastsHidden',
+    'titlesRestored',
   ]);
 
   function detectBrowser(ext) {
