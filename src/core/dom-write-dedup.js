@@ -156,27 +156,29 @@ export function installDomWriteDedup(ctx) {
             this._deliverNow(entries);
             return;
           }
-          if (dwdBatchHasPlayerTarget(entries, doc)) {
-            this._deliverNow(entries);
-            return;
-          }
           if (now - windowStart > 500) {
             windowStart = now;
             callCount = 0;
           }
           callCount += 1;
 
-          if (callCount >= 12) {
-            dampenedUntil = now + 1500;
-          }
-
-          if (now < dampenedUntil) {
-            this._queueEntries(entries);
-            stats.dampenedResizeLoops += 1;
-            if (this._debounceTimer === null) {
-              this._scheduleDebounce(120);
+          if (callCount >= 12 || now < dampenedUntil) {
+            if (dwdBatchHasPlayerTarget(entries, doc)) {
+              if (callCount > 0) callCount -= 1;
+              this._deliverNow(entries);
+              return;
             }
-            return;
+            if (callCount >= 12) {
+              dampenedUntil = now + 1500;
+            }
+            if (now < dampenedUntil) {
+              this._queueEntries(entries);
+              stats.dampenedResizeLoops += 1;
+              if (this._debounceTimer === null) {
+                this._scheduleDebounce(120);
+              }
+              return;
+            }
           }
 
           this._deliverNow(entries);

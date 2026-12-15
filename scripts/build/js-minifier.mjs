@@ -1666,11 +1666,34 @@ function emitTokens(tokens) {
   return out;
 }
 
+function stripTrailingCommas(tokens) {
+  const out = [];
+  const len = tokens.length;
+  for (let i = 0; i < len; i += 1) {
+    const tok = tokens[i];
+    if (tok.type === 'punct' && tok.value === ',' && i + 1 < len && out.length > 0) {
+      const next = tokens[i + 1];
+      const prev = out[out.length - 1];
+      if (next.type === 'punct') {
+        if (next.value === '}' && !(prev.type === 'punct' && (prev.value === ',' || prev.value === '{'))) {
+          continue;
+        }
+        if (next.value === ']' && canEndExprToken(prev)) {
+          continue;
+        }
+      }
+    }
+    out.push(tok);
+  }
+  return out;
+}
+
 export function minifyJs(source) {
   if (typeof source !== 'string' || !source) return '';
   let tokens = tokenizeJs(source);
   tokens = stripDeadTopLevelIifeDecls(tokens);
   tokens = mergeAdjacentDeclarations(tokens);
   tokens = analyzeAndTransform(tokens);
+  tokens = stripTrailingCommas(tokens);
   return emitTokens(tokens);
 }

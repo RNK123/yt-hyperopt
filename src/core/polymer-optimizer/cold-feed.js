@@ -723,6 +723,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
 
   const wrapColdHeroDataChanged = (target) => {
     wrapMethod(target, 'dataChanged', (orig) => function hyperColdHeroDataChanged() {
+      if (!isColdHeroStampActive()) return orig.apply(this, arguments);
       return runWithColdHeroBoost(() => orig.apply(this, arguments));
     });
   };
@@ -734,6 +735,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         coldFeedDeferSlotPriority(this, prop);
         return origApply.apply(this, arguments);
       }
+      if (!isColdChromeDeferActive() && !isColdHeroStampActive()) return origApply.apply(this, arguments);
       const s = getColdFeedSets();
       if (isColdChromeDeferActive() && s.browseDeferSlots.has(prop)) {
         return deferColdChromeSlot(this, prop, cid, rec, origApply);
@@ -759,6 +761,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   function applyTwoColBrowseProto(target) {
     wrapColdHeroDataChanged(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdTwoColStamper(prop, cid) {
+      if (!isColdChromeDeferActive() && !isColdHeroStampActive()) return origApply.apply(this, arguments);
       if (isColdHeroStampActive()) {
         const s = getColdFeedSets();
         if (s.heroPromoteSlots.has(prop) || s.heroPromoteCids.has(cid)) {
@@ -772,6 +775,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   function applyHeroCardProto(target) {
     wrapColdHeroDataChanged(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdHeroCardStamper(prop, cid, rec) {
+      if (!isColdChromeDeferActive() && !isColdHeroStampActive()) return origApply.apply(this, arguments);
       const s = getColdFeedSets();
       if (isColdChromeDeferActive() && (s.cardDeferSlots.has(prop) || s.cardDeferCids.has(cid))) {
         return deferColdChromeSlot(this, prop, cid, rec, origApply);
@@ -799,6 +803,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         coldFeedDeferSlotPriority(this, prop);
         return origApply.apply(this, arguments);
       }
+      if (!isColdChromeDeferActive() && !isColdHeroStampActive()) return origApply.apply(this, arguments);
       const s = getColdFeedSets();
       if (isColdChromeDeferActive() && (s.gridHeaderSlots.has(prop) || s.gridHeaderCids.has(cid))) {
         return deferColdChromeSlot(this, prop, cid, rec, origApply);

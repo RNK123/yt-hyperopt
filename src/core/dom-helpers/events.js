@@ -411,11 +411,14 @@ export function syncYthoCssAttributes(ctx) {
       if (config[YTHO_CSS_ATTR_FLAGS[i][1]]) mask |= 1 << i;
     }
   }
-  if (mask === ctx.__ythoCssAttrMask) return;
+  const prevMask = ctx.__ythoCssAttrMask;
+  if (mask === prevMask) return;
   ctx.__ythoCssAttrMask = mask;
   for (let i = 0; i < YTHO_CSS_ATTR_FLAGS.length; i++) {
+    const bit = 1 << i;
+    if (prevMask === undefined ? (mask & bit) === 0 : ((mask ^ prevMask) & bit) === 0) continue;
     const attr = YTHO_CSS_ATTR_FLAGS[i][0];
-    if ((mask & (1 << i)) !== 0) root.setAttribute?.(attr, '1');
+    if ((mask & bit) !== 0) root.setAttribute?.(attr, '1');
     else root.removeAttribute?.(attr);
   }
 }

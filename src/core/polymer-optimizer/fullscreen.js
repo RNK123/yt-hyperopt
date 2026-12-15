@@ -87,6 +87,7 @@ export function installDeferredFullscreen(ctx) {
     if (exitNudged || isDocumentFullscreen(doc)) return;
     const h = host && host.isConnected !== false ? host : getWatchHost();
     if (hasHostFullscreenAttr(h)) return;
+    clearFsExiting();
     exitNudged = true;
     if (h) {
       try { h.calculateNormalPlayerSize_?.(); } catch {}
@@ -171,7 +172,11 @@ export function installDeferredFullscreen(ctx) {
       exitNudged = false;
       cleanupExitDriver();
       clearFsExiting();
-      const shouldReveal = (win.scrollY || 0) > 20 || Boolean(host.querySelector?.(`ytd-engagement-panel-section-list-renderer[visibility="${PO_FS_EXPANDED_VIS}"]`));
+      const ctrl = host.polymerController || host.inst || host;
+      const ctrlHasExpandedFlag = typeof ctrl?.engagementPanelExpanded === 'boolean';
+      const hasExpandedPanel = ctrl?.engagementPanelExpanded || ctrl?.fixedPanelExpanded || ctrl?.liveChatPresentAndExpanded || ctrl?.panelExpanded ||
+        (!ctrlHasExpandedFlag && Boolean(host.querySelector?.(`ytd-engagement-panel-section-list-renderer[visibility="${PO_FS_EXPANDED_VIS}"]`)));
+      const shouldReveal = (win.scrollY || 0) > 20 || Boolean(hasExpandedPanel);
       if (shouldReveal) host.setAttribute?.('data-ytho-fs-reveal', '1');
       else host.removeAttribute?.('data-ytho-fs-reveal');
       return;
@@ -179,17 +184,20 @@ export function installDeferredFullscreen(ctx) {
     if (Date.now() >= (ctx.fsExitUntil || 0)) exitNudged = false;
     ctx.fsExitUntil = bumpDeadline(ctx.fsExitUntil || 0, PO_FS_EXIT_BOOST_MS);
     host.removeAttribute?.('data-ytho-fs-reveal');
+    const willDriveResize = Boolean(config.enabled && config.disableHeavyTransitions);
     if (config.enabled && config.cssContainment && host.isConnected !== false) {
       clearFsExiting();
       fsExitingActive = true;
       host.setAttribute?.('data-ytho-fs-exiting', '1');
-      if (isFn(win.requestAnimationFrame)) {
-        fsExitingRafId = win.requestAnimationFrame(() => { fsExitingRafId = null; clearFsExiting(); });
-      } else {
-        scheduleTimeout(clearFsExiting, 16);
+      if (!(willDriveResize && !hasHostFullscreenAttr(host))) {
+        if (isFn(win.requestAnimationFrame)) {
+          fsExitingRafId = win.requestAnimationFrame(() => { fsExitingRafId = null; clearFsExiting(); });
+        } else {
+          scheduleTimeout(clearFsExiting, 16);
+        }
       }
     }
-    if (config.enabled && config.disableHeavyTransitions) {
+    if (willDriveResize) {
       scheduleFsExitResizeDriver(host);
     }
   };

@@ -73,8 +73,10 @@ export function createGoogleFontDeferrer(ctx) {
       );
       if (dynamicFontsDisabled) {
         if (doc?.readyState && doc.readyState !== 'loading') return;
-        scanExistingHeadLinks();
-        if (nativeDisabled) return;
+        if (nativeDisabled) {
+          scanExistingHeadLinks();
+          return;
+        }
       }
       if (!obs) {
         obs = createHeadNodeObserver(win, doc, (node) => {
