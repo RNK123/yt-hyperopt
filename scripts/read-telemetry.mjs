@@ -391,17 +391,22 @@ function fmtDuration(sec) {
   return `${h}h${String(m % 60).padStart(2, '0')}m`;
 }
 
-function summarize(raw) {
+function summarize(raw, browser = '') {
   const totals = raw?.totals || {};
   const timings = raw?.timings || {};
   const resources = raw?.resources || {};
   const events = Array.isArray(raw?.recentEvents) ? raw.recentEvents : [];
+  const rawCaps = raw?.capabilities && typeof raw.capabilities === 'object' ? raw.capabilities : {};
+  const isFirefox = (browser || raw?.browser || '').toLowerCase() === 'firefox';
+  const supportsLongTask = typeof rawCaps.longTask === 'boolean' ? rawCaps.longTask : !(isFirefox && (totals.longTasks || 0) === 0);
+  const supportsMemory = typeof rawCaps.memory === 'boolean' ? rawCaps.memory : !(isFirefox && resources.peakJsHeapMB == null);
   const pct = (hits, pref) => (pref > 0 ? Math.round((hits / pref) * 100) : null);
   const avg = (sum, n) => (n > 0 ? Math.round(sum / n) : null);
 
   const out = {
     extensionVersion: raw?.extensionVersion || 'unknown',
     updatedAt: raw?.updatedAt ? new Date(raw.updatedAt).toISOString() : null,
+    capabilities: { longTask: supportsLongTask, memory: supportsMemory },
   };
   for (const k of [
     'sessions',
@@ -491,6 +496,7 @@ function summarize(raw) {
     dampenedResizeLoops: totals.dampenedResizeLoops || 0,
     telemetrySilenced: totals.telemetrySilenced || 0,
     payloadItemsTrimmed: totals.payloadItemsTrimmed || 0,
+    titlesRestored: totals.titlesRestored || 0,
   };
   out.resources = {
     peakJsHeapMB: resources.peakJsHeapMB ?? null,
@@ -510,6 +516,8 @@ function summarize(raw) {
         boostHits: d.boostHits || 0,
         sponsorsSkipped: d.sponsorsSkipped || 0,
         recoveries: d.recoveries || 0,
+        hardResets: d.hardResets || 0,
+        peakDomNodes: d.peakDomNodes || 0,
         longTasks: d.longTasks || 0,
         slowInteractions: d.slowInteractions || 0,
         rebuffers: d.rebuffers || 0,
@@ -530,9 +538,19 @@ function summarize(raw) {
         version: ver,
         sessions: v?.sessions || 0,
         spaNavs: v?.spaNavs || 0,
+        longTasks: v?.longTasks || 0,
         slowInteractions: v?.slowInteractions || 0,
         rebuffers: v?.rebuffers || 0,
+        hardResets: v?.hardResets || 0,
+        recoveries: v?.recoveries || 0,
+        peakDomNodes: v?.peakDomNodes || 0,
+        peakJsHeapMB: v?.peakJsHeapMB ?? null,
         droppedPct: tf > 0 ? +((df / tf) * 100).toFixed(2) : null,
+        prefetchHitPct: {
+          getWatch: pct(v?.getWatchHits || 0, v?.getWatchPrefetched || 0),
+          watchNext: pct(v?.watchNextHits || 0, v?.watchNextPrefetched || 0),
+          browse: pct(v?.browseHits || 0, v?.browsePrefetched || 0),
+        },
         coldLcpP50: percentile(vt.coldLoadLcpMs, 50),
         coldLoadP50: percentile(vt.coldLoadToPlayingMs, 50),
         spaFinishP50: percentile(vt.spaNavToFinishMs, 50),
@@ -543,15 +561,62 @@ function summarize(raw) {
     });
   out.recentEvents = events;
   out.errorEvents = events.filter((e) => e?.mod === 'background' || e?.mod === 'runtime' || /error|reject/i.test(e?.code || ''));
+
+  const alerts = [];
+  if (out.errorEvents.length > 0) alerts.push(`${out.errorEvents.length} runtime/background error(s)`);
+  const recent24hCutoff = Date.now() - 86_400_000;
+  const recentHardResets = events.filter((e) => e?.mod === 'spa-heap-guard' && e?.code === 'hard_reset' && Number(e?.ts) >= recent24hCutoff).length;
+  if (recentHardResets >= 3) alerts.push(`${recentHardResets} hard_reset events in last 24h`);
+  else if (out.hardResetsTriggered >= 5) alerts.push(`${out.hardResetsTriggered} total hard_resets`);
+  const recentRecoveries = events.filter((e) => e?.mod === 'player-shield' && e?.code === 'recovery' && Number(e?.ts) >= recent24hCutoff).length;
+  if (recentRecoveries >= 2) alerts.push(`${recentRecoveries} player-shield recoveries in last 24h`);
+  for (const [label, hitKey, prefKey] of [
+    ['getWatch', 'getWatchHits', 'getWatchPrefetched'],
+    ['watchNext', 'watchNextHits', 'watchNextPrefetched'],
+    ['browse', 'browseHits', 'browsePrefetched'],
+  ]) {
+    const p = totals[prefKey] || 0;
+    const hVal = pct(totals[hitKey] || 0, p);
+    if (p >= 20 && hVal !== null && hVal < 25) {
+      alerts.push(`low ${label} prefetch hit rate (${hVal}%, n=${p})`);
+    }
+  }
+  if (out.latenciesMs.interactionP95 != null && out.latenciesMs.interactionP95 >= 200) {
+    alerts.push(`high INP p95 (${out.latenciesMs.interactionP95}ms)`);
+  }
+  out.alerts = alerts;
   return out;
 }
 
+function formatVersionDiff(prev, curr) {
+  if (!prev || !curr) return null;
+  const parts = [];
+  const addPct = (label, a, b, lowerIsBetter = true) => {
+    if (a == null || b == null || a <= 0) return;
+    const diff = Math.round(((b - a) / a) * 100);
+    if (diff === 0) return;
+    const sign = diff > 0 ? '+' : '';
+    const marker = (lowerIsBetter ? diff < 0 : diff > 0) ? 'better' : 'worse';
+    parts.push(`${label} ${a}->${b} (${sign}${diff}% ${marker})`);
+  };
+  addPct('LCP', prev.coldLcpP50, curr.coldLcpP50, true);
+  addPct('cold', prev.coldLoadP50, curr.coldLoadP50, true);
+  addPct('spaFin', prev.spaFinishP50, curr.spaFinishP50, true);
+  addPct('fs', prev.fsEnterP50, curr.fsEnterP50, true);
+  addPct('seek', prev.seekP50, curr.seekP50, true);
+  addPct('INPp95', prev.interactionP95, curr.interactionP95, true);
+  addPct('peakDOM', prev.peakDomNodes > 0 ? prev.peakDomNodes : null, curr.peakDomNodes > 0 ? curr.peakDomNodes : null, true);
+  return parts.length > 0 ? `  Version diff (v${prev.version} -> v${curr.version}): ${parts.join(' | ')}` : null;
+}
+
 function parseArgs(argv) {
-  const opts = { browser: 'all', json: false, raw: false, versions: false, days: 7 };
+  const opts = { browser: 'all', json: false, raw: false, versions: false, allVersions: false, compare: false, days: 7 };
   for (const arg of argv) {
     if (arg === '--json') opts.json = true;
     else if (arg === '--raw') opts.raw = true;
     else if (arg === '--versions') opts.versions = true;
+    else if (arg === '--all-versions') opts.allVersions = true;
+    else if (arg === '--compare') opts.compare = true;
     else if (arg.startsWith('--days=')) opts.days = Math.max(0, Number(arg.split('=')[1]) || 0);
     else if (arg.startsWith('--browser=')) opts.browser = arg.split('=')[1].toLowerCase();
   }
@@ -578,7 +643,7 @@ function main() {
     browser: it.browser,
     profile: it.profile,
     extId: it.extId,
-    summary: summarize(it.raw),
+    summary: summarize(it.raw, it.browser),
     ...(opts.raw ? { raw: it.raw } : {}),
   }));
 
@@ -608,11 +673,12 @@ function main() {
       ...(n.fsEnter > 0 || n.fsExit > 0 || n.seek > 0
         ? [`  Player UX (ms): fsEnter=${fmtMetric(l.fsEnterP50, l.fsEnterP95, n.fsEnter)} | fsExit=${fmtMetric(l.fsExitP50, l.fsExitP95, n.fsExit)} | seek=${fmtMetric(l.seekP50, l.seekP95, n.seek)}`]
         : []),
-      `  Interactivity: INP p50/p95=${fmtMetric(l.interactionP50, l.interactionP95, n.interaction)}ms (max ${ia.maxInteractionMs}ms, slow>100ms=${ia.slowInteractions}) | longTasks=${ia.longTasks} (max ${ia.maxLongTaskMs}ms)`,
+      `  Interactivity: INP p50/p95=${fmtMetric(l.interactionP50, l.interactionP95, n.interaction)}ms (max ${ia.maxInteractionMs}ms, slow>100ms=${ia.slowInteractions}) | longTasks=${s.capabilities.longTask ? `${ia.longTasks} (max ${ia.maxLongTaskMs}ms)` : 'n/a'}`,
       `  Playback quality: rebuffers=${pb.rebuffers}${pb.rebufferP50Ms != null ? ` (p50=${pb.rebufferP50Ms}ms)` : ''} | frames dropped=${pb.droppedVideoFrames}/${pb.totalVideoFrames} (${pb.droppedPct != null ? `${pb.droppedPct}%` : '-'})`,
       `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}% | watch(cache=${wb.cacheHits}, split=${wb.splitFastPaths}, miss=${wb.misses})`,
-      `  Savings: sponsors=${sv.sponsorsSkipped} (${fmtDuration(sv.sponsorSecondsSaved)}) | imgsOffload=${sv.imagesOffloaded} | mseTrims=${sv.mseTrimsPerformed} (${fmtDuration(sv.mseSecondsFreed)}) | timers=${sv.backgroundTimersThrottled} | resizes=${sv.dampenedResizeLoops} | telemetryBlocked=${sv.telemetrySilenced} | itemsTrimmed=${sv.payloadItemsTrimmed}`,
-      `  Resources & Shield: peakHeap=${r.peakJsHeapMB ?? '-'}MB | peakDOM=${r.peakDomNodes} | recoveries=${s.playerShieldRecoveries} | hardResets=${s.hardResetsTriggered} | errorEvents=${s.errorEvents.length}`,
+      `  Savings: sponsors=${sv.sponsorsSkipped} (${fmtDuration(sv.sponsorSecondsSaved)}) | imgsOffload=${sv.imagesOffloaded} | mseTrims=${sv.mseTrimsPerformed} (${fmtDuration(sv.mseSecondsFreed)}) | timers=${sv.backgroundTimersThrottled} | resizes=${sv.dampenedResizeLoops} | telemetryBlocked=${sv.telemetrySilenced} | itemsTrimmed=${sv.payloadItemsTrimmed} | titles=${sv.titlesRestored}`,
+      `  Resources & Shield: peakHeap=${s.capabilities.memory ? `${r.peakJsHeapMB ?? '-'}MB` : 'n/a'} | peakDOM=${r.peakDomNodes} | recoveries=${s.playerShieldRecoveries} | hardResets=${s.hardResetsTriggered} | errorEvents=${s.errorEvents.length}`,
+      ...(s.alerts.length > 0 ? [`  Alerts: ${s.alerts.join(' | ')}`] : []),
     ];
     if (opts.days > 0 && s.daily.length > 0) {
       const recentDays = s.daily.slice(-opts.days);
@@ -625,16 +691,34 @@ function main() {
           d.interAvgMs != null ? `inp=${d.interAvgMs}ms` : null,
         ].filter(Boolean);
         lines.push(
-          `    ${d.day}: sess=${d.sessions} spa=${d.spaNavs} hits=${d.boostHits} sb=${d.sponsorsSkipped} slowINP=${d.slowInteractions} rebuf=${d.rebuffers} rec=${d.recoveries}${avgBits.length > 0 ? ` | avg ${avgBits.join(' ')}` : ''}`
+          `    ${d.day}: sess=${d.sessions} spa=${d.spaNavs} hits=${d.boostHits} sb=${d.sponsorsSkipped} slowINP=${d.slowInteractions} rebuf=${d.rebuffers} rec=${d.recoveries}${d.hardResets > 0 ? ` hr=${d.hardResets}` : ''}${avgBits.length > 0 ? ` | avg ${avgBits.join(' ')}` : ''}`
         );
       }
     }
-    if ((opts.versions || s.byVersion.length > 1) && s.byVersion.length > 0) {
+    const activeVersions = opts.allVersions
+      ? s.byVersion
+      : s.byVersion.filter((v) => v.sessions > 0 || v.spaNavs > 0 || v.coldLcpP50 != null || v.coldLoadP50 != null || v.spaFinishP50 != null);
+    if ((opts.versions || opts.compare || activeVersions.length > 1) && activeVersions.length > 0) {
       lines.push('  By version:');
-      for (const v of s.byVersion) {
+      for (const v of activeVersions) {
+        const pfBits = [
+          v.prefetchHitPct.getWatch != null ? `gw=${v.prefetchHitPct.getWatch}%` : null,
+          v.prefetchHitPct.watchNext != null ? `wn=${v.prefetchHitPct.watchNext}%` : null,
+          v.prefetchHitPct.browse != null ? `br=${v.prefetchHitPct.browse}%` : null,
+        ].filter(Boolean);
+        const extraBits = [
+          v.peakDomNodes > 0 ? `dom=${v.peakDomNodes}` : null,
+          v.hardResets > 0 ? `hr=${v.hardResets}` : null,
+          v.recoveries > 0 ? `rec=${v.recoveries}` : null,
+          pfBits.length > 0 ? `pf(${pfBits.join(',')})` : null,
+        ].filter(Boolean);
         lines.push(
-          `    v${v.version}: sess=${v.sessions} spa=${v.spaNavs} | LCP=${v.coldLcpP50 ?? '-'} cold=${v.coldLoadP50 ?? '-'} spaFin=${v.spaFinishP50 ?? '-'} fs=${v.fsEnterP50 ?? '-'} seek=${v.seekP50 ?? '-'} INPp95=${v.interactionP95 ?? '-'}ms | drop=${v.droppedPct != null ? `${v.droppedPct}%` : '-'} rebuf=${v.rebuffers}`
+          `    v${v.version}: sess=${v.sessions} spa=${v.spaNavs} | LCP=${v.coldLcpP50 ?? '-'} cold=${v.coldLoadP50 ?? '-'} spaFin=${v.spaFinishP50 ?? '-'} fs=${v.fsEnterP50 ?? '-'} seek=${v.seekP50 ?? '-'} INPp95=${v.interactionP95 ?? '-'}ms | drop=${v.droppedPct != null ? `${v.droppedPct}%` : '-'} rebuf=${v.rebuffers}${extraBits.length > 0 ? ` | ${extraBits.join(' ')}` : ''}`
         );
+      }
+      if (activeVersions.length >= 2) {
+        const diffLine = formatVersionDiff(activeVersions[activeVersions.length - 2], activeVersions[activeVersions.length - 1]);
+        if (diffLine) lines.push(diffLine);
       }
     }
     lines.push(

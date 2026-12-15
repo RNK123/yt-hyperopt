@@ -131,6 +131,7 @@ export function createShieldDomRecovery(ctx, env) {
       const resumeAt = Number.isFinite(curTime) && curTime > 1 ? Math.floor(curTime) : t;
       player.loadVideoById(targetId, resumeAt);
       stats.playerShieldRecoveries += 1;
+      ctx.recordDiagEvent?.('player-shield', 'recovery', `reason=${reason || 'unknown'} mode=${SHIELD_MODES[st.idx]} retry=${st.retries}`);
       natives.setTimeout(() => maybeRestorePlaylist(player), 400);
       return true;
     } catch {

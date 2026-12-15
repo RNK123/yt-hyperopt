@@ -129,3 +129,66 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
   scheduledTimers[scheduledTimers.length - 1].fn();
   assert.equal(domScanCount, 1);
 });
+
+test('spa-heap-guard coalesces rapid double-click resets and emits diagnostic reason', () => {
+  const listeners = new Map();
+  const assigned = [];
+  const diagEvents = [];
+  const win = {
+    location: {
+      href: 'https://www.youtube.com/watch?v=111',
+      origin: 'https://www.youtube.com',
+      pathname: '/watch',
+      search: '?v=111',
+      assign: (u) => assigned.push(u),
+      replace: (u) => assigned.push(`replace:${u}`),
+    },
+    addEventListener: () => {},
+  };
+  const doc = {
+    addEventListener: (type, fn) => listeners.set(type, fn),
+    querySelector: () => null,
+    getElementsByTagName: () => ({ length: 40000 }),
+  };
+  const stats = createStats();
+  stats.spaNavCount = 20;
+  const config = { ...DEFAULT_CONFIG, spaNavResetThreshold: 12 };
+  const handle = installSpaHeapGuard(
+    {
+      win,
+      doc,
+      config,
+      stats,
+      natives: { setTimeout: () => 1 },
+      recordDiagEvent: (mod, code, msg) => diagEvents.push({ mod, code, msg }),
+    },
+    null
+  );
+
+  const clickEv = () => ({
+    defaultPrevented: false,
+    button: 0,
+    ctrlKey: false,
+    shiftKey: false,
+    altKey: false,
+    metaKey: false,
+    preventDefault() {},
+    stopImmediatePropagation() {},
+    target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=222', target: '', hasAttribute: () => false }) },
+  });
+
+  const clickHandler = listeners.get('click');
+  clickHandler(clickEv());
+  clickHandler(clickEv());
+
+  assert.equal(stats.hardResetsTriggered, 1);
+  assert.equal(assigned.length, 1);
+  assert.equal(diagEvents.length, 1);
+  assert.equal(diagEvents[0].mod, 'spa-heap-guard');
+  assert.equal(diagEvents[0].code, 'hard_reset');
+  assert.match(diagEvents[0].msg, /^navs=20\/12/);
+
+  handle.hardReloadPreservingTime();
+  assert.equal(stats.hardResetsTriggered, 2);
+  assert.match(diagEvents[1].msg, /^manual,/);
+});

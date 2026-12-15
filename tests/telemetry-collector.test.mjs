@@ -632,3 +632,58 @@ test('telemetry-collector + store capture LCP, INP event timing, seek, rebuffer,
   assert.equal(docListeners.get('seeking')?.size || 0, 0);
   assert.equal(docListeners.get('waiting')?.size || 0, 0);
 });
+
+test('telemetry-collector invalidates delayed user-initiated cold play, deduplicates rich diag events, and reports capabilities', async () => {
+  const env = createMockEnv({ pathname: '/watch' });
+  const collector = installTelemetryCollector(env.ctx);
+
+  // User delays play until t=6000ms (e.g. autoplay blocked) -> coldLoadToPlayingMs must be skipped
+  env.setNow(6000);
+  env.emitDoc('keydown', { isTrusted: true, key: ' ' });
+  env.setNow(6200);
+  env.emitDoc('playing', { target: { tagName: 'VIDEO' } });
+
+  // Detailed diag event already recorded -> must not emit duplicate generic count=1
+  env.stats.hardResetsTriggered += 1;
+  collector.recordEvent('spa-heap-guard', 'hard_reset', 'dom=39000/38000');
+
+  assert.equal(collector.flush(), true);
+  const batch = JSON.parse(env.dispatched[0].detail);
+  assert.equal(batch.timings?.coldLoadToPlayingMs, undefined);
+  assert.deepEqual(batch.capabilities, { longTask: false, memory: true });
+  const hrEvents = batch.events.filter((e) => e.mod === 'spa-heap-guard' && e.code === 'hard_reset');
+  assert.equal(hrEvents.length, 1);
+  assert.equal(hrEvents[0].msg, 'dom=39000/38000');
+
+  // Store tracks capabilities, rich byVersion metrics, and ignores ghost 0-session versions
+  const mod = loadTelemetryStoreModule();
+  let ver = '9.9.21';
+  const store = mod.createTelemetryStore({
+    runtime: { getManifest: () => ({ version: ver }) },
+    storage: { local: { async get() { return {}; }, async set() {} } },
+  });
+  await store.ingest({
+    ...batch,
+    deltas: {
+      ...batch.deltas,
+      getWatchPrefetched: 10,
+      getWatchHits: 7,
+      playerShieldRecoveries: 1,
+    },
+  });
+  // Late flush after version bump with no session/nav/timings must not create a ghost version
+  ver = '9.9.22';
+  await store.ingest({ ts: Date.now(), newSession: false, deltas: { telemetrySilenced: 3 } });
+
+  const report = await store.getReport();
+  assert.equal(report.capabilities.longTask, false);
+  assert.equal(report.capabilities.memory, true);
+  assert.equal(report.byVersion['9.9.22'], undefined);
+  assert.equal(report.byVersion['9.9.21'].hardResets, 1);
+  assert.equal(report.byVersion['9.9.21'].recoveries, 1);
+  assert.equal(report.byVersion['9.9.21'].peakDomNodes, 1450);
+  assert.equal(report.byVersion['9.9.21'].peakJsHeapMB, 128);
+  assert.equal(report.byVersion['9.9.21'].prefetchHitRates.getWatchPct, 70);
+
+  collector.destroy();
+});

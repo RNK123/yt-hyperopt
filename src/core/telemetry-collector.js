@@ -6,6 +6,8 @@ const TELEMETRY_MAX_PENDING_SAMPLES = 30;
 const TELEMETRY_MAX_PENDING_EVENTS = 20;
 const TELEMETRY_MAX_NAV_MS = 30_000;
 const TELEMETRY_MAX_COLD_LOAD_MS = 60_000;
+const TELEMETRY_MAX_COLD_PLAY_MS = 20_000;
+const TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS = 2_500;
 const TELEMETRY_MAX_FS_MS = 5_000;
 const TELEMETRY_FS_INTENT_WINDOW_MS = 1_500;
 const TELEMETRY_MAX_SEEK_MS = 15_000;
@@ -45,6 +47,7 @@ export function installTelemetryCollector(ctx) {
   let lastLcpMs = null;
   let coldLoadFinishCaptured = false;
   let coldLoadInvalidated = Boolean(doc.hidden);
+  let coldLoadPlayInvalidated = false;
   let activeNavStartMs = null;
   let activeNavInvalidated = false;
   let activeNavFinishRecorded = false;
@@ -272,9 +275,9 @@ export function installTelemetryCollector(ctx) {
       return;
     }
 
-    if (!coldLoadCaptured && !coldLoadInvalidated && (kind === 'watch' || kind === 'shorts')) {
+    if (!coldLoadCaptured && !coldLoadInvalidated && !coldLoadPlayInvalidated && (kind === 'watch' || kind === 'shorts')) {
       coldLoadCaptured = true;
-      tcRecordTiming(pendingTimings.coldLoadToPlayingMs, 'coldLoadToPlayingMs', nowMs, TELEMETRY_MAX_COLD_LOAD_MS);
+      tcRecordTiming(pendingTimings.coldLoadToPlayingMs, 'coldLoadToPlayingMs', nowMs, TELEMETRY_MAX_COLD_PLAY_MS);
     }
   }
 
@@ -314,6 +317,9 @@ export function installTelemetryCollector(ctx) {
     const target = ev?.target;
     if (!isMainVideoTarget(target)) return;
     const st = getVideoState(target);
+    if (!coldLoadCaptured && ev?.type === 'pause' && !st.hasPlayed) {
+      coldLoadPlayInvalidated = true;
+    }
     st.rebufferStartMs = null;
     st.seekStartMs = null;
     st.seeking = false;
@@ -353,6 +359,9 @@ export function installTelemetryCollector(ctx) {
     } else if (!isFn(target.closest) || !target.closest('#movie_player')) {
       return;
     }
+    if (!coldLoadCaptured && !coldLoadPlayInvalidated && monoNow(win) > TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS) {
+      coldLoadPlayInvalidated = true;
+    }
     lastFsIntentAt = monoNow(win);
   }
 
@@ -360,6 +369,9 @@ export function installTelemetryCollector(ctx) {
     if (!ev?.isTrusted) return;
     finalizeColdLcp();
     const key = ev.key;
+    if (!coldLoadCaptured && !coldLoadPlayInvalidated && (key === ' ' || key === 'k' || key === 'K') && monoNow(win) > TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS) {
+      coldLoadPlayInvalidated = true;
+    }
     if (key === 'f' || key === 'F' || key === 'Escape') {
       lastFsIntentAt = monoNow(win);
     }
@@ -419,10 +431,10 @@ export function installTelemetryCollector(ctx) {
       }
     }
 
-    if (deltas.playerShieldRecoveries > 0) {
+    if (deltas.playerShieldRecoveries > 0 && !pendingEvents.some((e) => e.mod === 'player-shield' && e.code === 'recovery')) {
       recordEvent('player-shield', 'recovery', `count=${deltas.playerShieldRecoveries}`);
     }
-    if (deltas.hardResetsTriggered > 0) {
+    if (deltas.hardResetsTriggered > 0 && !pendingEvents.some((e) => e.mod === 'spa-heap-guard' && e.code === 'hard_reset')) {
       recordEvent('spa-heap-guard', 'hard_reset', `count=${deltas.hardResetsTriggered}`);
     }
 
@@ -480,6 +492,10 @@ export function installTelemetryCollector(ctx) {
     const batch = {
       ts: Date.now(),
       newSession: !sessionSent,
+      capabilities: {
+        longTask: Boolean(longTaskObserver),
+        memory: jsHeapMB !== null,
+      },
       deltas,
       timings: hasTimings ? timings : null,
       resources: {
