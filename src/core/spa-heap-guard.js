@@ -201,8 +201,13 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (heapThresholdBytes > 0 && (win.performance?.memory?.usedJSHeapSize || 0) >= heapThresholdBytes) {
       return true;
     }
-    if (config.domNodeResetThreshold > 0 && cachedDomAt > 0 && cachedDomCount >= config.domNodeResetThreshold) {
-      return true;
+    if (config.domNodeResetThreshold > 0) {
+      if (cachedDomAt === 0) {
+        scheduleDomSample(1000);
+      } else {
+        if (Date.now() - cachedDomAt > 30000) scheduleDomSample(1000);
+        if (cachedDomCount >= config.domNodeResetThreshold) return true;
+      }
     }
     if (
       config.spaNavResetThreshold > 0 &&
@@ -220,9 +225,9 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       if (ev.defaultPrevented || ev.button !== 0) return;
       if (ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return;
 
-      if (!isNearOrAtThreshold()) return;
       const anchor = ev.target?.closest?.('a[href]');
       if (!anchor) return;
+      if (!isNearOrAtThreshold()) return;
 
       const targetUrl = parseNavigableSameOriginUrl(anchor, win);
       if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;

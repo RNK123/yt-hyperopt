@@ -190,7 +190,6 @@ test('spa-heap-guard skips hasActiveUnsavedQueue DOM queries when below threshol
     natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
   });
 
-  let closestCalls = 0;
   clickHandler({
     defaultPrevented: false,
     button: 0,
@@ -199,19 +198,15 @@ test('spa-heap-guard skips hasActiveUnsavedQueue DOM queries when below threshol
     altKey: false,
     metaKey: false,
     target: {
-      closest: () => {
-        closestCalls += 1;
-        return {
-          href: 'https://www.youtube.com/watch?v=abc12345678',
-          target: '',
-          hasAttribute: () => false,
-          getAttribute: () => '/watch?v=abc12345678',
-        };
-      },
+      closest: () => ({
+        href: 'https://www.youtube.com/watch?v=abc12345678',
+        target: '',
+        hasAttribute: () => false,
+        getAttribute: () => '/watch?v=abc12345678',
+      }),
     },
   });
 
-  assert.equal(closestCalls, 0);
   assert.equal(querySelectorCalls, 0);
 });
 
