@@ -1,5 +1,9 @@
 # YT-HyperOpt v9.9.16
 
+[![CI](https://github.com/RNK123/yt-hyperopt/actions/workflows/ci.yml/badge.svg)](https://github.com/RNK123/yt-hyperopt/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/RNK123/yt-hyperopt)](https://github.com/RNK123/yt-hyperopt/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 **Extensions Manifest V3 natives pour Firefox (140+) et Chromium / Brave / Helium (111+)** — optimiseur CPU, RAM et temps de chargement pour YouTube (`www.youtube.com` et `m.youtube.com`), avec **SponsorBlock natif** et **Flash Bang Defender** intégrés.
 
 Architecture **100 % MV3 zéro-latence au boot** : aucun hook global sur `createElement`, `setAttribute`, `textContent` ou `addEventListener`, aucun `MutationObserver` racine, zéro `<style>` injecté en JS, et zéro `innerHTML`/`outerHTML`/`insertAdjacentHTML`/`document.write` (100 % compatible Trusted Types et AdGuard).
@@ -46,7 +50,7 @@ Architecture **100 % MV3 zéro-latence au boot** : aucun hook global sur `create
 
 ## Installation
 
-Génère d'abord les paquets dans `dist/` (voir [Développement & Tests](#développement--tests)).
+Téléchargez les paquets prêts à l'emploi depuis [GitHub Releases](https://github.com/RNK123/yt-hyperopt/releases/latest), ou générez-les localement dans `dist/` (voir [Développement & Tests](#développement--tests)).
 
 ### Firefox (140+ / Firefox Android 142+)
 - **Temporaire (développement)** : ouvrir `about:debugging#/runtime/this-firefox` → *Charger un module complémentaire temporaire…* → sélectionner `dist/firefox-extension/manifest.json`.
@@ -99,3 +103,7 @@ node tests/e2e/chromium-logs.mjs
 ```
 
 Voir [docs/firefox-9060xt-tuning.md](docs/firefox-9060xt-tuning.md) pour les réglages Firefox Linux + AMD RX 9060 XT.
+
+## Licence
+
+[MIT](LICENSE)

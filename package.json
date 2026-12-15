@@ -3,6 +3,7 @@
   "version": "9.9.16",
   "description": "Extensions MV3 Firefox & Chromium (Brave, Helium) — optimiseur CPU, RAM, chargement, SponsorBlock & Flash Bang Defender pour YouTube",
   "type": "module",
+  "license": "MIT",
   "scripts": {
     "dev": "node server.mjs",
     "start": "node server.mjs",
