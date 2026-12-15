@@ -2,8 +2,10 @@ import {
   callFetch,
   getApiEndpoint,
   getRequestUrl,
+  isChannelPath,
   isFn,
   isJsonContentType,
+  isMediaPath,
   isObj,
   isStr,
   makeJsonResponse,
@@ -95,11 +97,14 @@ export function installPageLoadAccelerator(ctx) {
 
   ctx.onWarmMediaOrigin = warmMediaOrigin;
 
-  const isColdHomeBoot =
-    win.location?.pathname === '/' && (!doc?.readyState || doc.readyState === 'loading');
-  const isColdWatchBoot =
-    win.location?.pathname === '/watch' && (!doc?.readyState || doc.readyState === 'loading');
-  if (isColdWatchBoot) {
+  const bootPath = win.location?.pathname || '';
+  const isColdLoading = doc?.readyState === 'loading';
+  const isColdHomeBoot = bootPath === '/' && (!doc?.readyState || isColdLoading);
+  const isColdWatchBoot = bootPath === '/watch' && (!doc?.readyState || isColdLoading);
+  const isColdMediaBoot = isColdWatchBoot || (isColdLoading && isMediaPath(bootPath));
+  const isColdChannelBoot = isColdLoading && isChannelPath(bootPath);
+
+  if (isColdMediaBoot) {
     for (const idx of [0, 3]) {
       const c = CDN_ORIGINS[idx];
       attachPreconnect(c.origin, c.anonymous, false, c.key);
@@ -110,7 +115,7 @@ export function installPageLoadAccelerator(ctx) {
         attachPreconnect(c.origin, c.anonymous, false, c.key);
       }
     });
-  } else if (isColdHomeBoot) {
+  } else if (isColdHomeBoot || (isColdLoading && !isColdChannelBoot)) {
     for (let i = 0; i < 2; i++) {
       const c = CDN_ORIGINS[i];
       attachPreconnect(c.origin, c.anonymous, false, c.key);

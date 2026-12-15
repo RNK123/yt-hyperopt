@@ -281,10 +281,17 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     });
     for (const m of ['updatePageData', 'setPageData', 'attachPage']) {
       wrapMethod(target, m, (orig) => function hyperFastWatchPageData(pageData) {
+        const p = win?.location?.pathname || '';
         const isWatchCall = (pageData?.page === 'watch' && !pageData.filler) ||
-          (m !== 'updatePageData' && win?.location?.pathname === '/watch' && !pageData?.filler && (!pageData?.page || pageData.page === 'watch'));
-        const isColdBrowseCall = Boolean(ctx.isColdFeedBoostActive?.() && !pageData?.filler && (pageData?.page === 'browse' || !pageData?.page));
-        if (config.enabled && (config.instantWatchPaint || config.warpHydrationBoost) && (isWatchCall || isColdBrowseCall) && isFn(ctx.runWithWatchPageDataUpdate)) {
+          (m !== 'updatePageData' && (p === '/watch' || p.startsWith('/live/')) && !pageData?.filler && (!pageData?.page || pageData.page === 'watch'));
+        const isShortsCall = (pageData?.page === 'shorts' && !pageData.filler) ||
+          (m !== 'updatePageData' && p.startsWith('/shorts/') && !pageData?.filler && (!pageData?.page || pageData.page === 'shorts'));
+        const isColdPageCall = Boolean(
+          ctx.isColdFeedBoostActive?.() &&
+          !pageData?.filler &&
+          (!pageData?.page || pageData.page === 'browse' || pageData.page === 'search')
+        );
+        if (config.enabled && (config.instantWatchPaint || config.warpHydrationBoost) && (isWatchCall || isShortsCall || isColdPageCall) && isFn(ctx.runWithWatchPageDataUpdate)) {
           return ctx.runWithWatchPageDataUpdate(() => orig.apply(this, arguments));
         }
         return orig.apply(this, arguments);
@@ -675,9 +682,9 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   patchWatchComponent('ytd-masthead', applyMastheadProto, null, true);
   patchWatchComponent('ytd-page-manager', applyPageManagerProto);
   patchWatchComponent('ytd-watch-flexy', applyWatchFlexyProto, primeFlexyInstance, deferWatchTags);
-  patchWatchComponent('ytd-watch-grid', applyWatchFlexyProto, primeFlexyInstance, true);
+  patchWatchComponent('ytd-watch-grid', applyWatchFlexyProto, primeFlexyInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-metadata', applyWatchMetadataProto, primeWatchMetadataInstance, deferWatchTags);
-  registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, applyAppProto);
+  registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, applyAppProto, patchPolymerTarget);
   patchWatchComponent('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
   patchWatchComponent('ytd-compact-video-renderer', applyCompactSidebarCardProto, primeCompactSidebarCardInstance, true);
@@ -723,9 +730,9 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   }
 }
 
-export function poMarkPatched(proto) {
-  if (!proto || proto.__ytHyperOptPatched) return false;
-  try { Object.defineProperty(proto, '__ytHyperOptPatched', { value: true, configurable: true }); } catch {}
+export function poMarkPatched(proto, markerKey = '__ytHyperOptPatched') {
+  if (!proto || proto[markerKey]) return false;
+  try { Object.defineProperty(proto, markerKey, { value: true, configurable: true }); } catch {}
   return true;
 }
 export function poWrapMethod(target, method, buildWrapper) {
@@ -736,17 +743,23 @@ export function poWrapMethod(target, method, buildWrapper) {
   try { target[method] = wrapped; } catch {}
 }
 // Polymer.legacyOptimizations=true (watch.html) defers copying methods from ctor.generatedFrom onto ctor.prototype until _registered() runs on first instantiation.
-export function poPatchPolymerTarget(ctor, applyToTarget) {
+export function poPatchPolymerTarget(ctor, applyToTarget, markerKey = '__ytHyperOptPatched') {
   const proto = ctor?.prototype;
-  if (!poMarkPatched(proto)) return;
+  if (!poMarkPatched(proto, markerKey)) return;
   if (isObj(ctor.generatedFrom)) applyToTarget(ctor.generatedFrom);
   applyToTarget(proto);
   if (isFn(proto._registered)) {
-    poWrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
-      const res = origRegistered.apply(this, arguments);
-      applyToTarget(proto);
-      return res;
-    });
+    if (!Array.isArray(proto.__ythoRegCbs)) {
+      const cbs = [applyToTarget];
+      try { Object.defineProperty(proto, '__ythoRegCbs', { value: cbs, configurable: true }); } catch {}
+      poWrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
+        const res = origRegistered.apply(this, arguments);
+        for (let i = 0; i < cbs.length; i++) cbs[i](proto);
+        return res;
+      });
+    } else {
+      proto.__ythoRegCbs.push(applyToTarget);
+    }
   }
 }
 export function poDeferAfterFsPolish(win, getUntil, instance, slotKey, invoke) {

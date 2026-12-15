@@ -1,253 +1,259 @@
-function maskCssProtected(css) {
-  const saved = [];
-  const out = [];
-  const len = css.length;
-  let i = 0;
+/**
+ * Zero-dependency CSS & HTML minifier for yt-hyperopt build outputs.
+ * - Preserves strings and url(...) verbatim
+ * - Preserves descendant pseudo selectors (`div :hover`, `a :is(b)`) inside @media/@supports
+ * - Preserves 0px inside custom properties (--*), calc()/min()/max()/clamp(), @keyframes, and flex/flex-basis
+ */
 
-  while (i < len) {
-    // Comment
-    if (css[i] === '/' && css[i + 1] === '*') {
-      i += 2;
-      while (i < len && !(css[i] === '*' && css[i + 1] === '/')) i++;
-      i += 2;
-      out.push(' ');
-      continue;
-    }
-    // Quoted string
-    if (css[i] === '"' || css[i] === '\'') {
-      const q = css[i];
-      const start = i;
-      i++;
-      while (i < len) {
-        if (css[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (css[i] === q) {
-          i++;
-          break;
-        }
-        i++;
-      }
-      const idx = saved.length;
-      saved.push(css.slice(start, i));
-      out.push(`\u0000P${idx}\u0000`);
-      continue;
-    }
-    // url(...)
-    if (
-      (css[i] === 'u' || css[i] === 'U') &&
-      css.slice(i, i + 4).toLowerCase() === 'url(' &&
-      (i === 0 || !/[a-zA-Z0-9_-]/.test(css[i - 1]))
-    ) {
-      const start = i;
-      i += 4;
-      let quote = null;
-      while (i < len) {
-        const c = css[i];
-        if (quote) {
-          if (c === '\\') {
-            i += 2;
-            continue;
-          }
-          if (c === quote) quote = null;
-          i++;
-          continue;
-        }
-        if (c === '"' || c === '\'') {
-          quote = c;
-          i++;
-          continue;
-        }
-        if (c === ')') {
-          i++;
-          break;
-        }
-        i++;
-      }
-      const idx = saved.length;
-      saved.push(css.slice(start, i));
-      out.push(`\u0000P${idx}\u0000`);
-      continue;
-    }
-    out.push(css[i]);
-    i++;
-  }
+const SAFE_ZERO_UNITS_RE = /\b0(?:px|em|rem|pt|pc|in|cm|mm|vw|vh|vmin|vmax|ch|ex)\b/gi;
+const FLEX_PROP_RE = /^flex(?:-basis)?$/i;
 
-  return { masked: out.join(''), saved };
+function shortenHexColors(text) {
+  return text.replace(/#([0-9a-fA-F])\1([0-9a-fA-F])\2([0-9a-fA-F])\3(?![0-9a-fA-F])/g, '#$1$2$3');
 }
 
-function minifyCssValue(prop, val, inKeyframes) {
-  let out = val.trim();
-  // Normalize spaces around commas and parens (preserving calc/min/max/clamp operators)
-  out = out.replace(/\s+/g, ' ');
-  out = out.replace(/\s*,\s*/g, ',');
-  out = out.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
-  out = out.replace(/\s*!important\b/gi, '!important');
+function stripLeadingZeroDecimals(text) {
+  return text.replace(/(^|[\s,:(\-])0+(\.\d+)/g, '$1$2');
+}
 
-  // Shorten 6-digit hex colors #aabbcc -> #abc
-  out = out.replace(/#([0-9a-fA-F])\1([0-9a-fA-F])\2([0-9a-fA-F])\3\b/g, '#$1$2$3');
+function foldSafeZeroUnits(value) {
+  // Walk value so we never touch inside calc(...), min(...), max(...), clamp(...)
+  let out = '';
+  let i = 0;
+  let mathDepth = 0;
+  const len = value.length;
+  let chunkStart = 0;
 
-  // Fold leading zeros on decimals: 0.5 -> .5, -0.5 -> -.5
-  out = out.replace(/(^|[\s,(+-])0(\.\d+)/g, '$1$2');
+  const flushChunk = (end) => {
+    if (end <= chunkStart) return;
+    const seg = value.slice(chunkStart, end);
+    out += mathDepth > 0 ? seg : seg.replace(SAFE_ZERO_UNITS_RE, '0');
+    chunkStart = end;
+  };
 
-  const isCustomProp = prop.startsWith('--');
-  const isFlex = prop === 'flex' || prop === 'flex-basis';
-  if (!isCustomProp && !inKeyframes && !isFlex) {
-    // Mask calc(...) / min(...) / max(...) / clamp(...) so 0px inside math functions stays intact
-    const mathSaved = [];
-    let masked = '';
-    let i = 0;
-    while (i < out.length) {
-      const m = out.slice(i).match(/^(calc|min|max|clamp)\(/i);
-      if (m) {
-        const start = i;
-        i += m[0].length;
-        let depth = 1;
-        while (i < out.length && depth > 0) {
-          if (out[i] === '(') depth++;
-          else if (out[i] === ')') depth--;
-          i++;
-        }
-        const idx = mathSaved.length;
-        mathSaved.push(out.slice(start, i));
-        masked += `\u0001M${idx}\u0001`;
-      } else {
-        masked += out[i];
-        i++;
+  while (i < len) {
+    const ch = value[i];
+    if (ch === '(') {
+      const before = value.slice(Math.max(0, i - 6), i).toLowerCase();
+      if (/(?:calc|min|max|clamp)$/.test(before) || mathDepth > 0) {
+        flushChunk(i + 1);
+        mathDepth += 1;
+        i += 1;
+        continue;
       }
+    } else if (ch === ')' && mathDepth > 0) {
+      flushChunk(i + 1);
+      mathDepth -= 1;
+      i += 1;
+      continue;
     }
-    masked = masked.replace(/(^|[\s,(])0(?:px|em|rem|ex|ch|vw|vh|vmin|vmax|cm|mm|in|pt|pc)\b/gi, '$10');
-    out = masked.replace(/\u0001M(\d+)\u0001/g, (_, idx) => mathSaved[Number(idx)]);
+    i += 1;
   }
-
+  flushChunk(len);
   return out;
 }
 
-function minifySelectorOrHeader(text) {
-  let s = text.replace(/\s+/g, ' ').trim();
-  // Remove spaces around combinators >, +, ~, and commas
-  s = s.replace(/\s*([>+~,])\s*/g, '$1');
-  // Preserve space after `not`/`and`/`or`/`only` before `(` in @media/@supports,
-  // and preserve space before pseudo-selectors like `div :hover` or `a :is(b)`.
-  s = s.replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
-  s = s.replace(/\s*:\s*(?=\S)/g, (m, offset, str) => {
-    // Inside media/supports query feature `(display: grid)` -> `(display:grid)`
-    const before = str.slice(0, offset);
-    const openParens = (before.match(/\(/g) || []).length - (before.match(/\)/g) || []).length;
-    if (openParens > 0 && /^@(?:media|supports|container)\b/i.test(s)) {
-      return ':';
-    }
-    // Keep leading space if selector has descendant combinator before pseudo `div :hover`
-    return m.startsWith(' ') ? ' :' : ':';
-  });
+function minifyValue(propName, rawValue, inKeyframes) {
+  // Protect placeholder tokens (\u0000L0\u0000) while normalizing spaces
+  let val = rawValue.trim().replace(/\s+/g, ' ');
+  val = val
+    .replace(/\s*,\s*/g, ',')
+    .replace(/\s*!\s*important\b/gi, '!important')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')');
+
+  // Keep spaces around + and - inside calc()
+  val = val.replace(/\b(calc|min|max|clamp)\(([^)]*)\)/gi, (m) => m);
+
+  val = shortenHexColors(val);
+  val = stripLeadingZeroDecimals(val);
+
+  const isCustomProp = propName.startsWith('--');
+  const isFlex = FLEX_PROP_RE.test(propName);
+  if (!inKeyframes && !isCustomProp && !isFlex) {
+    val = foldSafeZeroUnits(val);
+  }
+  return val;
+}
+
+function minifySelectorOrPrelude(raw) {
+  let s = raw.trim().replace(/\s+/g, ' ');
+  // Normalize combinators and commas without stripping descendant space before `:`
+  s = s
+    .replace(/\s*,\s*/g, ',')
+    .replace(/\s*([>+~])\s*/g, '$1')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+\)/g, ')');
+  // Inside @media/@supports feature parens `(display: grid)`, drop space after `:`
+  if (s.startsWith('@')) {
+    s = s.replace(/\(([^()]*)\)/g, (_, inner) => `(${inner.replace(/\s*:\s*/g, ':')})`);
+  }
   return s;
 }
 
-function minifyCssBlock(src, inKeyframes = false) {
+function minifyDeclarations(body, inKeyframes) {
+  const decls = [];
+  let start = 0;
+  let parenDepth = 0;
+  for (let i = 0; i <= body.length; i += 1) {
+    const ch = i < body.length ? body[i] : ';';
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+    else if (ch === ';' && parenDepth === 0) {
+      const part = body.slice(start, i).trim();
+      start = i + 1;
+      if (!part) continue;
+      const colonIdx = part.indexOf(':');
+      if (colonIdx === -1) {
+        decls.push(part);
+        continue;
+      }
+      const prop = part.slice(0, colonIdx).trim();
+      const val = minifyValue(prop, part.slice(colonIdx + 1), inKeyframes);
+      decls.push(`${prop}:${val}`);
+    }
+  }
+  return decls.join(';');
+}
+
+function minifyCssTree(masked, inKeyframes = false) {
   let out = '';
   let i = 0;
-  const len = src.length;
+  const len = masked.length;
 
   while (i < len) {
-    while (i < len && /\s/.test(src[i])) i++;
+    // Skip whitespace
+    while (i < len && /\s/.test(masked[i])) i += 1;
     if (i >= len) break;
 
-    // Scan until next `{`, `;`, or end
-    let start = i;
+    // Scan prelude until `{` or `;`
+    const start = i;
     let parenDepth = 0;
     while (i < len) {
-      const c = src[i];
-      if (c === '(') parenDepth++;
-      else if (c === ')') parenDepth = Math.max(0, parenDepth - 1);
-      else if (parenDepth === 0 && (c === '{' || c === ';')) break;
-      i++;
+      const ch = masked[i];
+      if (ch === '(') parenDepth += 1;
+      else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+      else if (parenDepth === 0 && (ch === '{' || ch === ';')) break;
+      i += 1;
     }
 
-    if (i < len && src[i] === '{') {
-      const headerRaw = src.slice(start, i);
-      const header = minifySelectorOrHeader(headerRaw);
-      i++; // skip '{'
-      const bodyStart = i;
-      let braceDepth = 1;
-      while (i < len && braceDepth > 0) {
-        if (src[i] === '{') braceDepth++;
-        else if (src[i] === '}') braceDepth--;
-        i++;
-      }
-      const bodyRaw = src.slice(bodyStart, i - 1);
-      const isAtRuleBlock = /^@(?:media|supports|layer|container|document|scope)\b/i.test(header);
-      const isKfBlock = /^@(?:-[a-z]+-)?keyframes\b/i.test(header);
-      const inner = isAtRuleBlock || isKfBlock
-        ? minifyCssBlock(bodyRaw, inKeyframes || isKfBlock)
-        : minifyDeclarations(bodyRaw, inKeyframes);
-      if (inner.length > 0) {
-        out += `${header}{${inner}}`;
-      }
+    if (i >= len) {
+      const tail = masked.slice(start).trim();
+      if (tail) out += minifySelectorOrPrelude(tail);
+      break;
+    }
+
+    if (masked[i] === ';') {
+      // Statement at-rule like @import / @charset / @layer
+      const stmt = minifySelectorOrPrelude(masked.slice(start, i));
+      if (stmt) out += `${stmt};`;
+      i += 1;
+      continue;
+    }
+
+    // Found `{` -> find matching `}`
+    const prelude = minifySelectorOrPrelude(masked.slice(start, i));
+    const blockStart = i + 1;
+    let depth = 1;
+    i += 1;
+    while (i < len && depth > 0) {
+      if (masked[i] === '{') depth += 1;
+      else if (masked[i] === '}') depth -= 1;
+      i += 1;
+    }
+    const inner = masked.slice(blockStart, i - 1);
+
+    const isKeyframesRule = /^@(?:-[a-z]+-)?keyframes\b/i.test(prelude);
+    const isNestedAtRule =
+      prelude.startsWith('@') &&
+      (isKeyframesRule || /^@(?:media|supports|layer|container|document|scope|starting-style)\b/i.test(prelude) || inner.includes('{'));
+
+    if (isNestedAtRule) {
+      const innerMin = minifyCssTree(inner, inKeyframes || isKeyframesRule);
+      if (innerMin) out += `${prelude}{${innerMin}}`;
     } else {
-      const stmt = src.slice(start, i).trim();
-      if (i < len && src[i] === ';') i++;
-      if (stmt) {
-        if (stmt.startsWith('@')) {
-          out += `${stmt.replace(/\s+/g, ' ')};`;
-        } else {
-          const decl = minifySingleDeclaration(stmt, inKeyframes);
-          if (decl) out += `${decl};`;
-        }
-      }
+      const bodyMin = minifyDeclarations(inner, inKeyframes);
+      if (bodyMin) out += `${prelude}{${bodyMin}}`;
     }
   }
 
   return out;
 }
 
-function minifySingleDeclaration(raw, inKeyframes) {
-  const colon = raw.indexOf(':');
-  if (colon === -1) return raw.replace(/\s+/g, ' ').trim();
-  const prop = raw.slice(0, colon).trim();
-  const val = raw.slice(colon + 1);
-  if (!prop) return '';
-  return `${prop}:${minifyCssValue(prop.toLowerCase(), val, inKeyframes)}`;
-}
-
-function minifyDeclarations(body, inKeyframes) {
-  const parts = [];
-  let i = 0;
-  const len = body.length;
-  while (i < len) {
-    while (i < len && (/\s/.test(body[i]) || body[i] === ';')) i++;
-    if (i >= len) break;
-    const start = i;
-    let parenDepth = 0;
-    let braceDepth = 0;
-    while (i < len) {
-      const c = body[i];
-      if (c === '(') parenDepth++;
-      else if (c === ')') parenDepth = Math.max(0, parenDepth - 1);
-      else if (c === '{') braceDepth++;
-      else if (c === '}') braceDepth = Math.max(0, braceDepth - 1);
-      else if (parenDepth === 0 && braceDepth === 0 && c === ';') break;
-      i++;
-    }
-    const seg = body.slice(start, i).trim();
-    if (i < len && body[i] === ';') i++;
-    if (seg) {
-      const decl = minifySingleDeclaration(seg, inKeyframes);
-      if (decl) parts.push(decl);
-    }
-  }
-  return parts.join(';');
-}
-
 export function minifyCss(source) {
-  if (!source || typeof source !== 'string') return '';
-  const { masked, saved } = maskCssProtected(source);
-  const minified = minifyCssBlock(masked, false);
-  return minified.replace(/\u0000P(\d+)\u0000/g, (_, idx) => saved[Number(idx)]);
+  if (typeof source !== 'string' || !source) return '';
+
+  // Mask strings and url(...) verbatim while stripping comments
+  const literals = [];
+  let masked = '';
+  let i = 0;
+  const len = source.length;
+
+  while (i < len) {
+    const ch = source[i];
+    // Comment
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < len && !(source[i] === '*' && source[i + 1] === '/')) i += 1;
+      i = Math.min(len, i + 2);
+      continue;
+    }
+    // Quoted string
+    if (ch === '"' || ch === '\'') {
+      const start = i;
+      const quote = ch;
+      i += 1;
+      while (i < len && source[i] !== quote) {
+        if (source[i] === '\\') i += 2;
+        else i += 1;
+      }
+      if (i < len) i += 1;
+      const idx = literals.length;
+      literals.push(source.slice(start, i));
+      masked += `\u0000L${idx}\u0000`;
+      continue;
+    }
+    // url(...) verbatim
+    if ((ch === 'u' || ch === 'U') && /^url\s*\(/i.test(source.slice(i, i + 8))) {
+      const start = i;
+      const openIdx = source.indexOf('(', i);
+      let j = openIdx + 1;
+      let quote = '';
+      while (j < len) {
+        const c = source[j];
+        if (quote) {
+          if (c === '\\') j += 2;
+          else if (c === quote) {
+            quote = '';
+            j += 1;
+          } else j += 1;
+        } else if (c === '"' || c === '\'') {
+          quote = c;
+          j += 1;
+        } else if (c === ')') {
+          j += 1;
+          break;
+        } else {
+          j += 1;
+        }
+      }
+      const idx = literals.length;
+      literals.push(source.slice(start, j));
+      masked += `\u0000L${idx}\u0000`;
+      i = j;
+      continue;
+    }
+
+    masked += ch;
+    i += 1;
+  }
+
+  const minified = minifyCssTree(masked, false);
+  return minified.replace(/\u0000L(\d+)\u0000/g, (_, idx) => literals[Number(idx)]);
 }
 
 export function minifyHtml(source) {
-  if (!source || typeof source !== 'string') return '';
+  if (typeof source !== 'string' || !source) return '';
   return source
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/>\s+</g, '><')

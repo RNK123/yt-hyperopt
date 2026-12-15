@@ -69,7 +69,7 @@ export function createPageLoadWarmups(
     if (playerResp === win.ytInitialPlayerResponse) lastWarmedInitialPr = playerResp;
     const p = win.location?.pathname || '';
     if (!fromSpa && !isMediaPath(p)) return;
-    if (!fromSpa && p === '/watch') {
+    if (!fromSpa && (p === '/watch' || p.startsWith('/live/') || p.startsWith('/shorts/'))) {
       preloadWatchPoster?.(playerResp);
     }
     const sd = playerResp.streamingData;

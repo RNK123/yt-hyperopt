@@ -1,1654 +1,1676 @@
+/**
+ * Zero-dependency JS minifier with scope-aware identifier mangling,
+ * dead top-level IIFE stripping, adjacent const/let merging,
+ * boolean/undefined constant folding, and statement-block newline elision.
+ */
 import { tokenizeJs } from './js-tokenizer.mjs';
 
-const KEYWORDS = new Set([
-  'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete',
-  'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'import',
-  'in', 'instanceof', 'let', 'new', 'null', 'return', 'static', 'super', 'switch', 'this', 'throw',
-  'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield', 'async', 'of', 'get', 'set',
-  'undefined', 'arguments', 'eval', 'NaN', 'Infinity',
+const RESERVED_WORDS = new Set([
+  'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
+  'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'false',
+  'finally', 'for', 'function', 'if', 'import', 'in', 'instanceof', 'let',
+  'new', 'null', 'return', 'static', 'super', 'switch', 'this', 'throw',
+  'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
+  'implements', 'interface', 'package', 'private', 'protected', 'public',
+  'arguments', 'eval', 'undefined', 'NaN', 'Infinity', 'async', 'of', 'get', 'set',
 ]);
 
-const RESERVED_MANGLE = new Set([
-  'do', 'if', 'in', 'of', 'for', 'let', 'new', 'try', 'var', 'case', 'else', 'enum', 'eval',
-  'null', 'this', 'true', 'void', 'with', 'await', 'break', 'catch', 'class', 'const', 'false',
-  'super', 'throw', 'while', 'yield', 'delete', 'export', 'import', 'public', 'return', 'static',
-  'switch', 'typeof', 'default', 'extends', 'finally', 'package', 'private', 'continue', 'debugger',
-  'function', 'arguments', 'interface', 'protected', 'implements', 'instanceof',
-]);
+const FIRST_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$';
+const REST_CHARS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$';
 
-const MANGLE_HEAD = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$';
-const MANGLE_TAIL = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$';
-
-function indexToMangleName(idx) {
-  let n = idx;
-  let name = MANGLE_HEAD[n % MANGLE_HEAD.length];
-  n = Math.floor(n / MANGLE_HEAD.length);
-  while (n > 0) {
-    n -= 1;
-    name += MANGLE_TAIL[n % MANGLE_TAIL.length];
-    n = Math.floor(n / MANGLE_TAIL.length);
+function indexToShortName(n) {
+  const fLen = FIRST_CHARS.length;
+  const rLen = REST_CHARS.length;
+  if (n < fLen) return FIRST_CHARS[n];
+  let rem = n - fLen;
+  let name = '';
+  let digits = 2;
+  let cap = fLen * rLen;
+  while (rem >= cap) {
+    rem -= cap;
+    digits += 1;
+    cap *= rLen;
+  }
+  const firstIdx = Math.floor(rem / (cap / fLen));
+  rem %= cap / fLen;
+  name = FIRST_CHARS[firstIdx];
+  for (let d = digits - 2; d >= 0; d -= 1) {
+    const step = rLen ** d;
+    name += REST_CHARS[Math.floor(rem / step)];
+    rem %= step;
   }
   return name;
 }
 
-const UNARY_OR_BIN_PREV = new Set([
-  '(', '[', '{', ',', ';', ':', '?', '=', '+=', '-=', '*=', '/=', '%=',
-  '&=', '|=', '^=', '<<=', '>>=', '>>>=', '**=', '&&=', '||=', '??=',
-  '!', '~', '+', '-', '*', '/', '%', '**', '&', '|', '^', '&&', '||', '??',
-  '==', '!=', '===', '!==', '<', '<=', '>', '>=', '<<', '>>', '>>>', '=>', '...',
+const RESTRICTED_LINE_KW = new Set(['return', 'throw', 'break', 'continue', 'yield']);
+const BINARY_CONTINUATION_PUNCT = new Set([
+  '.', '?.', ',', ':', '?', '=', '+=', '-=', '*=', '/=', '%=', '**=',
+  '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=',
+  '==', '!=', '===', '!==', '<', '<=', '>', '>=', '<<', '>>', '>>>',
+  '*', '/', '%', '**', '&', '|', '^', '&&', '||', '??', '=>',
 ]);
+const BINARY_CONTINUATION_KW = new Set(['in', 'instanceof']);
 
-const EXPR_PREV_KW = new Set([
-  'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete',
-  'new', 'yield', 'await', 'of', 'else', 'do',
-]);
-
-const OBJ_PREV_KW = new Set([
-  'return', 'throw', 'in', 'instanceof', 'typeof', 'void', 'delete',
-  'new', 'yield', 'await', 'of',
-]);
-
-const NO_ASI_BEFORE_NEXT = new Set([
-  ',', ';', ':', ')', ']', '}', '.', '?.', '&&', '||', '??', '==', '!=', '===', '!==',
-  '<', '<=', '>', '>=', '<<', '>>', '>>>', '*', '/', '%', '**', '&', '|', '^',
-  '=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', '**=', '&&=', '||=', '??=',
-  '?', '=>',
-]);
-
-const CONTINUES_STMT_KW = new Set(['else', 'catch', 'finally', 'while', 'in', 'instanceof', 'of']);
-
-function isWordLike(t) {
-  return t.type === 'ident' || t.type === 'num';
+function isWordLike(tok) {
+  return tok.type === 'ident' || tok.type === 'num';
 }
 
-function findMatchingClose(tokens, openIdx) {
-  const openVal = tokens[openIdx].value;
-  const closeVal = openVal === '(' ? ')' : openVal === '[' ? ']' : '}';
+function canEndExprToken(tok) {
+  if (!tok) return false;
+  if (tok.type === 'ident') {
+    return !new Set([
+      'return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await',
+      'in', 'instanceof', 'new', 'else', 'do', 'const', 'let', 'var', 'function',
+      'class', 'if', 'while', 'for', 'with', 'switch', 'try', 'catch', 'finally',
+    ]).has(tok.value);
+  }
+  if (tok.type === 'num' || tok.type === 'str' || tok.type === 'regex') return true;
+  if (tok.type === 'tpl') return tok.value.endsWith('`');
+  if (tok.type === 'punct') {
+    return tok.value === ')' || tok.value === ']' || tok.value === '}' || tok.value === '++' || tok.value === '--';
+  }
+  return false;
+}
+
+function isAsiBoundary(tokens, i) {
+  if (i <= 0 || i >= tokens.length) return false;
+  const curr = tokens[i];
+  if (!curr.nlBefore) return false;
+  const prev = tokens[i - 1];
+  if (!canEndExprToken(prev)) return false;
+  if (curr.type === 'punct') {
+    if (BINARY_CONTINUATION_PUNCT.has(curr.value)) return false;
+    if (curr.value === '(' || curr.value === '[' || curr.value === '+' || curr.value === '-') {
+      // Technically JS continues across newline for `(`, `[`, `+`, `-`, `/` unless statement started
+      return false;
+    }
+    return curr.value === '{' || curr.value === '}' || curr.value === ';' || curr.value === '!' || curr.value === '~' || curr.value === '++' || curr.value === '--';
+  }
+  if (curr.type === 'ident' && BINARY_CONTINUATION_KW.has(curr.value)) return false;
+  return true;
+}
+
+function findMatchingClose(tokens, openIdx, openCh, closeCh) {
   let depth = 0;
-  for (let i = openIdx; i < tokens.length; i++) {
+  for (let i = openIdx; i < tokens.length; i += 1) {
     const t = tokens[i];
-    if (t.type === 'punct') {
-      if (t.value === openVal) depth++;
-      else if (t.value === closeVal) {
-        depth--;
-        if (depth === 0) return i;
-      }
+    if (t.type === 'punct' && t.value === openCh) depth += 1;
+    else if (t.type === 'punct' && t.value === closeCh) {
+      depth -= 1;
+      if (depth === 0) return i;
     }
   }
-  return -1;
+  return tokens.length - 1;
 }
 
-function isPropertyNamePos(tokens, i) {
-  const prev = i > 0 ? tokens[i - 1] : null;
-  if (prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) return true;
-  const next = i + 1 < tokens.length ? tokens[i + 1] : null;
-  if (next && next.type === 'punct' && next.value === ':') {
-    if (prev && prev.type === 'punct' && (prev.value === '{' || prev.value === ',')) {
-      return true;
-    }
+/**
+ * Find the outer IIFE block `{ ... }` if the script is `(() => { ... })()` or `(function(){ ... })()`.
+ * Returns `{ bodyOpen, bodyClose }` or `null`.
+ */
+function findOuterIifeBody(tokens) {
+  if (tokens.length < 6) return null;
+  let i = 0;
+  if (tokens[i]?.type === 'punct' && tokens[i].value === ';') i += 1;
+  if (tokens[i]?.type === 'punct' && (tokens[i].value === '!' || tokens[i].value === '+' || tokens[i].value === '-')) {
+    i += 1;
   }
-  return false;
-}
-
-function findTopIifeBody(tokens) {
-  // Matches `(() => { ... })();` or `(function() { ... })();`
-  if (tokens.length < 10) return null;
-  if (tokens[0].value !== '(') return null;
-  let openBrace = -1;
-  if (
-    tokens[1].value === '(' &&
-    tokens[2].value === ')' &&
-    tokens[3].value === '=>' &&
-    tokens[4].value === '{'
-  ) {
-    openBrace = 4;
-  } else if (
-    tokens[1].type === 'ident' &&
-    tokens[1].value === 'function' &&
-    tokens[2].value === '(' &&
-    tokens[3].value === ')' &&
-    tokens[4].value === '{'
-  ) {
-    openBrace = 4;
+  if (tokens[i]?.type !== 'punct' || tokens[i].value !== '(') return null;
+  const outerClose = findMatchingClose(tokens, i, '(', ')');
+  let j = i + 1;
+  if (tokens[j]?.type === 'ident' && tokens[j].value === 'async') j += 1;
+  if (tokens[j]?.type === 'ident' && tokens[j].value === 'function') {
+    j += 1;
+    if (tokens[j]?.type === 'punct' && tokens[j].value === '*') j += 1;
+    if (tokens[j]?.type === 'ident') j += 1;
+    if (tokens[j]?.type !== 'punct' || tokens[j].value !== '(') return null;
+    j = findMatchingClose(tokens, j, '(', ')') + 1;
+  } else if (tokens[j]?.type === 'punct' && tokens[j].value === '(') {
+    j = findMatchingClose(tokens, j, '(', ')') + 1;
+    if (tokens[j]?.type !== 'punct' || tokens[j].value !== '=>') return null;
+    j += 1;
+  } else {
+    return null;
   }
-  if (openBrace === -1) return null;
-  const closeBrace = findMatchingClose(tokens, openBrace);
-  if (closeBrace === -1) return null;
-  if (tokens[closeBrace + 1]?.value !== ')') return null;
-  return { openBrace, closeBrace };
+  if (tokens[j]?.type !== 'punct' || tokens[j].value !== '{') return null;
+  const bodyClose = findMatchingClose(tokens, j, '{', '}');
+  if (bodyClose !== outerClose - 1) return null;
+  // Must be immediately invoked `()`
+  if (tokens[outerClose + 1]?.type !== 'punct' || tokens[outerClose + 1].value !== '(') return null;
+  return { bodyOpen: j, bodyClose };
 }
 
+/**
+ * Check if a token slice `[start, end)` is a pure (side-effect-free) initializer expression.
+ */
 function isPureInitializer(tokens, start, end) {
-  // Conservative purity check: literals, regex, arrow/function exprs, arrays, objects,
-  // `new Set([...])`, `new Map([...])`, `new RegExp(...)`, `Object.freeze(...)`, `Object.create(null)`, `Symbol.for(...)`
-  if (start > end) return false;
+  if (start >= end) return false;
   let i = start;
-  const t = tokens[i];
-  if (t.type === 'num' || t.type === 'str' || t.type === 'regex' || t.type === 'tpl') {
-    return i === end;
-  }
-  if (t.type === 'ident' && (t.value === 'true' || t.value === 'false' || t.value === 'null' || t.value === 'undefined')) {
-    return i === end;
-  }
-  // Arrow function: `(...) => ...` or `async (...) => ...` or `x => ...`
-  let fnStart = i;
-  if (tokens[fnStart]?.type === 'ident' && tokens[fnStart].value === 'async') fnStart++;
-  if (tokens[fnStart]?.value === '(') {
-    const closeP = findMatchingClose(tokens, fnStart);
-    if (closeP !== -1 && closeP < end && tokens[closeP + 1]?.value === '=>') return true;
-  } else if (tokens[fnStart]?.type === 'ident' && fnStart + 1 <= end && tokens[fnStart + 1]?.value === '=>') {
-    return true;
-  }
-  if (tokens[fnStart]?.type === 'ident' && tokens[fnStart].value === 'function') {
-    return true;
-  }
-  // Array literal `[...]` with no calls or assignments
-  if (t.value === '[' && findMatchingClose(tokens, i) === end) {
-    for (let k = i + 1; k < end; k++) {
-      if (tokens[k].value === '(' || tokens[k].value === '=' || tokens[k].value === '++' || tokens[k].value === '--') {
-        return false;
-      }
-    }
-    return true;
-  }
-  // `new Set(...)` / `new Map(...)` / `new RegExp(...)` / `new WeakMap()` / `new WeakSet()`
-  if (t.type === 'ident' && t.value === 'new' && tokens[i + 1]?.type === 'ident') {
-    const ctor = tokens[i + 1].value;
-    if ((ctor === 'Set' || ctor === 'Map' || ctor === 'RegExp' || ctor === 'WeakMap' || ctor === 'WeakSet' || ctor === 'Uint8Array' || ctor === 'Uint32Array') && tokens[i + 2]?.value === '(' && findMatchingClose(tokens, i + 2) === end) {
-      for (let k = i + 3; k < end; k++) {
-        if (tokens[k].value === '(' || tokens[k].value === '=' || tokens[k].value === '++' || tokens[k].value === '--') {
-          return false;
-        }
-      }
-      return true;
-    }
-  }
-  // `Object.freeze(...)` / `Object.create(null)` / `Symbol.for(...)`
-  if (
-    t.type === 'ident' &&
-    (t.value === 'Object' || t.value === 'Symbol') &&
-    tokens[i + 1]?.value === '.' &&
-    tokens[i + 2]?.type === 'ident' &&
-    (tokens[i + 2].value === 'freeze' || tokens[i + 2].value === 'create' || tokens[i + 2].value === 'for') &&
-    tokens[i + 3]?.value === '(' &&
-    findMatchingClose(tokens, i + 3) === end
-  ) {
-    for (let k = i + 4; k < end; k++) {
-      if (tokens[k].value === '(' || tokens[k].value === '=' || tokens[k].value === '++' || tokens[k].value === '--') {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
-}
+  const impureOps = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=', '++', '--']);
+  const impureKws = new Set(['await', 'yield', 'delete', 'throw']);
+  const safeCtors = new Set(['Set', 'Map', 'RegExp', 'WeakSet', 'WeakMap', 'Uint8Array', 'Uint16Array', 'Uint32Array', 'Int32Array', 'Float64Array']);
 
-function findConstStmtEnd(tokens, start, limit) {
-  let depthP = 0;
-  let depthB = 0;
-  let depthC = 0;
-  for (let i = start; i < limit; i++) {
+  while (i < end) {
     const t = tokens[i];
-    if (i > start && depthP === 0 && depthB === 0 && depthC === 0 && t.nlBefore) {
-      const prev = tokens[i - 1];
-      const prevContinues =
-        (prev.type === 'punct' && (UNARY_OR_BIN_PREV.has(prev.value) && prev.value !== ')' && prev.value !== ']' && prev.value !== '}')) ||
-        (prev.type === 'ident' && EXPR_PREV_KW.has(prev.value));
-      const nextContinues =
-        (t.type === 'punct' && NO_ASI_BEFORE_NEXT.has(t.value)) ||
-        (t.type === 'ident' && CONTINUES_STMT_KW.has(t.value));
-      if (!prevContinues && !nextContinues) {
-        return { end: i - 1, hasSemi: false };
-      }
-    }
-    if (t.type === 'punct') {
-      if (t.value === '(') depthP++;
-      else if (t.value === ')') depthP--;
-      else if (t.value === '[') depthB++;
-      else if (t.value === ']') depthB--;
-      else if (t.value === '{') depthC++;
-      else if (t.value === '}') depthC--;
-      else if (t.value === ';' && depthP === 0 && depthB === 0 && depthC === 0) {
-        return { end: i, hasSemi: true };
-      }
-    }
-  }
-  return { end: limit - 1, hasSemi: false };
-}
-
-function findSingleStmtEnd(tokens, startIdx, limit) {
-  if (startIdx >= limit) return limit - 1;
-  const t = tokens[startIdx];
-  // Block statement `{ ... }`
-  if (t.type === 'punct' && t.value === '{') {
-    const closeB = findMatchingClose(tokens, startIdx);
-    return closeB !== -1 && closeB < limit ? closeB : limit - 1;
-  }
-  // Empty statement `;`
-  if (t.type === 'punct' && t.value === ';') return startIdx;
-
-  // Labeled statement `ident: <stmt>`
-  if (t.type === 'ident' && startIdx + 1 < limit && tokens[startIdx + 1].value === ':') {
-    return findSingleStmtEnd(tokens, startIdx + 2, limit);
-  }
-
-  if (t.type === 'ident') {
-    // `for [await] (...) <stmt>`
-    if (t.value === 'for') {
-      let p = startIdx + 1;
-      if (p < limit && tokens[p].type === 'ident' && tokens[p].value === 'await') p++;
-      if (p < limit && tokens[p].value === '(') {
-        const closeP = findMatchingClose(tokens, p);
-        if (closeP !== -1 && closeP + 1 < limit) {
-          return findSingleStmtEnd(tokens, closeP + 1, limit);
-        }
-      }
-    }
-    // `while (...) <stmt>` or `with (...) <stmt>`
-    if (t.value === 'while' || t.value === 'with') {
-      if (startIdx + 1 < limit && tokens[startIdx + 1].value === '(') {
-        const closeP = findMatchingClose(tokens, startIdx + 1);
-        if (closeP !== -1 && closeP + 1 < limit) {
-          return findSingleStmtEnd(tokens, closeP + 1, limit);
-        }
-      }
-    }
-    // `if (...) <stmt> [else <stmt>]`
-    if (t.value === 'if' && startIdx + 1 < limit && tokens[startIdx + 1].value === '(') {
-      const closeP = findMatchingClose(tokens, startIdx + 1);
-      if (closeP !== -1 && closeP + 1 < limit) {
-        let end = findSingleStmtEnd(tokens, closeP + 1, limit);
-        if (end + 1 < limit && tokens[end + 1].type === 'ident' && tokens[end + 1].value === 'else') {
-          end = findSingleStmtEnd(tokens, end + 2, limit);
-        }
-        return end;
-      }
-    }
-    // `do <stmt> while (...) [;]`
-    if (t.value === 'do') {
-      const bodyEnd = findSingleStmtEnd(tokens, startIdx + 1, limit);
-      let p = bodyEnd + 1;
-      if (p < limit && tokens[p].type === 'ident' && tokens[p].value === 'while' && tokens[p + 1]?.value === '(') {
-        const closeP = findMatchingClose(tokens, p + 1);
-        if (closeP !== -1 && closeP < limit) {
-          return tokens[closeP + 1]?.value === ';' ? closeP + 1 : closeP;
-        }
-      }
-      return bodyEnd;
-    }
-    // `switch (...) { ... }`
-    if (t.value === 'switch' && startIdx + 1 < limit && tokens[startIdx + 1].value === '(') {
-      const closeP = findMatchingClose(tokens, startIdx + 1);
-      if (closeP !== -1 && closeP + 1 < limit && tokens[closeP + 1].value === '{') {
-        const closeB = findMatchingClose(tokens, closeP + 1);
-        if (closeB !== -1 && closeB < limit) return closeB;
-      }
-    }
-    // `try { ... } [catch (...) { ... }] [finally { ... }]`
-    if (t.value === 'try' && startIdx + 1 < limit && tokens[startIdx + 1].value === '{') {
-      let end = findMatchingClose(tokens, startIdx + 1);
-      if (end === -1 || end >= limit) return limit - 1;
-      if (end + 1 < limit && tokens[end + 1].type === 'ident' && tokens[end + 1].value === 'catch') {
-        let p = end + 2;
-        if (p < limit && tokens[p].value === '(') {
-          const cp = findMatchingClose(tokens, p);
-          if (cp !== -1) p = cp + 1;
-        }
-        if (p < limit && tokens[p].value === '{') {
-          const cb = findMatchingClose(tokens, p);
-          if (cb !== -1 && cb < limit) end = cb;
-        }
-      }
-      if (end + 1 < limit && tokens[end + 1].type === 'ident' && tokens[end + 1].value === 'finally' && tokens[end + 2]?.value === '{') {
-        const fb = findMatchingClose(tokens, end + 2);
-        if (fb !== -1 && fb < limit) end = fb;
-      }
-      return end;
-    }
-  }
-
-  return findConstStmtEnd(tokens, startIdx, limit).end;
-}
-
-function stripDeadTopLevelInIife(tokens) {
-  const iife = findTopIifeBody(tokens);
-  if (!iife) return tokens;
-
-  let cur = tokens;
-  for (let pass = 0; pass < 8; pass++) {
-    const body = findTopIifeBody(cur);
-    if (!body) break;
-    const { openBrace, closeBrace } = body;
-
-    // Collect top-level statements inside the IIFE
-    const candidates = []; // { name, start, end }
-    let i = openBrace + 1;
-    let depthP = 0;
-    let depthB = 0;
-    let depthC = 0;
-
-    while (i < closeBrace) {
-      const t = cur[i];
-      if (depthP === 0 && depthB === 0 && depthC === 0) {
-        // Function declaration: `[async] function [*] name(...) { ... }`
-        let fnIdx = i;
-        if (t.type === 'ident' && t.value === 'async' && cur[i + 1]?.type === 'ident' && cur[i + 1].value === 'function') {
-          fnIdx = i + 1;
-        }
-        if (cur[fnIdx]?.type === 'ident' && cur[fnIdx].value === 'function') {
-          let nameIdx = fnIdx + 1;
-          if (cur[nameIdx]?.value === '*') nameIdx++;
-          if (cur[nameIdx]?.type === 'ident' && cur[nameIdx + 1]?.value === '(') {
-            const closeP = findMatchingClose(cur, nameIdx + 1);
-            if (closeP !== -1 && cur[closeP + 1]?.value === '{') {
-              const closeF = findMatchingClose(cur, closeP + 1);
-              if (closeF !== -1 && closeF < closeBrace) {
-                let end = closeF;
-                if (cur[end + 1]?.value === ';') end++;
-                candidates.push({ name: cur[nameIdx].value, declIdx: nameIdx, start: i, end });
-                i = end + 1;
-                continue;
-              }
-            }
-          }
-        }
-        // Single pure `const name = <pure>;`
-        if (t.type === 'ident' && t.value === 'const' && cur[i + 1]?.type === 'ident' && cur[i + 2]?.value === '=') {
-          const { end, hasSemi } = findConstStmtEnd(cur, i + 3, closeBrace);
-          const exprEnd = hasSemi ? end - 1 : end;
-          // Ensure no comma-separated second declarator at depth 0
-          let hasTopComma = false;
-          let p = 0;
-          let b = 0;
-          let c = 0;
-          for (let k = i + 3; k <= exprEnd; k++) {
-            const v = cur[k].value;
-            if (v === '(') p++;
-            else if (v === ')') p--;
-            else if (v === '[') b++;
-            else if (v === ']') b--;
-            else if (v === '{') c++;
-            else if (v === '}') c--;
-            else if (v === ',' && p === 0 && b === 0 && c === 0) {
-              hasTopComma = true;
-              break;
-            }
-          }
-          if (!hasTopComma && isPureInitializer(cur, i + 3, exprEnd)) {
-            candidates.push({ name: cur[i + 1].value, declIdx: i + 1, start: i, end });
-          }
-          i = end + 1;
+    // Skip arrow / function bodies — defining a function has no side effects until called
+    if (t.type === 'ident' && t.value === 'function') {
+      let j = i + 1;
+      if (tokens[j]?.type === 'punct' && tokens[j].value === '*') j += 1;
+      if (tokens[j]?.type === 'ident') j += 1;
+      if (tokens[j]?.type === 'punct' && tokens[j].value === '(') {
+        j = findMatchingClose(tokens, j, '(', ')') + 1;
+        if (tokens[j]?.type === 'punct' && tokens[j].value === '{') {
+          i = findMatchingClose(tokens, j, '{', '}') + 1;
           continue;
         }
       }
-      if (t.type === 'punct') {
-        if (t.value === '(') depthP++;
-        else if (t.value === ')') depthP--;
-        else if (t.value === '[') depthB++;
-        else if (t.value === ']') depthB--;
-        else if (t.value === '{') depthC++;
-        else if (t.value === '}') depthC--;
+      return false;
+    }
+    if (t.type === 'punct' && t.value === '=>') {
+      // Arrow body starts at i+1: if `{ ... }`, skip whole block; else rest of initializer is the arrow body!
+      if (tokens[i + 1]?.type === 'punct' && tokens[i + 1].value === '{') {
+        i = findMatchingClose(tokens, i + 1, '{', '}') + 1;
+        continue;
       }
-      i++;
+      return true;
+    }
+    if (t.type === 'punct' && impureOps.has(t.value)) return false;
+    if (t.type === 'ident' && impureKws.has(t.value)) return false;
+
+    // Allow `new Set(...)`, `new Map(...)`, `new RegExp(...)`
+    if (t.type === 'ident' && t.value === 'new') {
+      const ctor = tokens[i + 1];
+      if (!ctor || ctor.type !== 'ident' || !safeCtors.has(ctor.value)) return false;
+      if (tokens[i + 2]?.type === 'punct' && tokens[i + 2].value === '(') {
+        const closeP = findMatchingClose(tokens, i + 2, '(', ')');
+        if (!isPureInitializer(tokens, i + 3, closeP)) return false;
+        i = closeP + 1;
+        continue;
+      }
+      i += 2;
+      continue;
+    }
+
+    // Allow `Object.freeze(...)` and `Symbol(...)` / `Symbol.for(...)`
+    if (t.type === 'ident' && t.value === 'Object' && tokens[i + 1]?.value === '.' && tokens[i + 2]?.value === 'freeze' && tokens[i + 3]?.value === '(') {
+      const closeP = findMatchingClose(tokens, i + 3, '(', ')');
+      if (!isPureInitializer(tokens, i + 4, closeP)) return false;
+      i = closeP + 1;
+      continue;
+    }
+    if (t.type === 'ident' && t.value === 'Symbol') {
+      if (tokens[i + 1]?.value === '(') {
+        const closeP = findMatchingClose(tokens, i + 1, '(', ')');
+        if (!isPureInitializer(tokens, i + 2, closeP)) return false;
+        i = closeP + 1;
+        continue;
+      }
+      if (tokens[i + 1]?.value === '.' && tokens[i + 2]?.value === 'for' && tokens[i + 3]?.value === '(') {
+        const closeP = findMatchingClose(tokens, i + 3, '(', ')');
+        if (!isPureInitializer(tokens, i + 4, closeP)) return false;
+        i = closeP + 1;
+        continue;
+      }
+    }
+
+    // Any other function call `(...)` could have side effects (except arrow param lists `(...) =>`)
+    if (t.type === 'punct' && t.value === '(') {
+      const prev = i > start ? tokens[i - 1] : null;
+      const closeP = findMatchingClose(tokens, i, '(', ')');
+      if (tokens[closeP + 1]?.type === 'punct' && tokens[closeP + 1].value === '=>') {
+        i = closeP + 1;
+        continue;
+      }
+      const isCall = prev && (prev.type === 'ident' || prev.value === ')' || prev.value === ']');
+      if (isCall) return false;
+    }
+
+    i += 1;
+  }
+  return true;
+}
+
+/**
+ * Scan the end of a `const`/`let`/`var` declaration starting at `start` (pointing to keyword).
+ * Stops at `;` or ASI boundary at depth 0. Returns index of the token AFTER the declaration (including `;` if present),
+ * plus `{ endExclusive, hasSemi }`.
+ */
+function scanVarDeclEnd(tokens, start, limit) {
+  let i = start + 1;
+  let pDepth = 0;
+  let bDepth = 0;
+  let cDepth = 0;
+  let inArrowExpr = false;
+
+  while (i < limit) {
+    const t = tokens[i];
+    if (pDepth === 0 && bDepth === 0 && cDepth === 0) {
+      if (t.type === 'punct' && t.value === ';') {
+        return { endExclusive: i + 1, contentEnd: i, hasSemi: true };
+      }
+      if (t.type === 'punct' && t.value === '}') {
+        return { endExclusive: i, contentEnd: i, hasSemi: false };
+      }
+      if (i > start + 1 && t.nlBefore) {
+        const prev = tokens[i - 1];
+        // Did previous token finish an initializer or binding?
+        const prevEnded =
+          canEndExprToken(prev) ||
+          (prev.type === 'punct' && prev.value === '}');
+        // Could curr continue the expression?
+        const currContinues =
+          (t.type === 'punct' && (BINARY_CONTINUATION_PUNCT.has(t.value) || t.value === '(' || t.value === '[')) ||
+          (t.type === 'ident' && BINARY_CONTINUATION_KW.has(t.value));
+        // Special case: `let longB\n[someExternalGlobal] = [2]` -> `[` after bare binding without `=` is a NEW statement!
+        const prevIsBareIdentWithoutInit =
+          prev.type === 'ident' &&
+          (tokens[i - 2]?.value === 'let' || tokens[i - 2]?.value === 'var' || tokens[i - 2]?.value === ',');
+        if (prevEnded && (!currContinues || (prevIsBareIdentWithoutInit && (t.value === '[' || t.value === '(')))) {
+          return { endExclusive: i, contentEnd: i, hasSemi: false };
+        }
+      }
+      if (t.type === 'punct' && t.value === '=>') inArrowExpr = true;
+    }
+
+    if (t.type === 'punct') {
+      if (t.value === '(') pDepth += 1;
+      else if (t.value === ')') pDepth = Math.max(0, pDepth - 1);
+      else if (t.value === '[') bDepth += 1;
+      else if (t.value === ']') bDepth = Math.max(0, bDepth - 1);
+      else if (t.value === '{') {
+        cDepth += 1;
+        if (inArrowExpr && pDepth === 0 && bDepth === 0 && cDepth === 1) {
+          // Arrow block body `{ ... }`: once it closes, check if next token is `;`, `,`, or ASI
+          const closeC = findMatchingClose(tokens, i, '{', '}');
+          i = closeC + 1;
+          cDepth = 0;
+          inArrowExpr = false;
+          continue;
+        }
+      } else if (t.value === '}') {
+        cDepth = Math.max(0, cDepth - 1);
+      }
+    }
+    i += 1;
+  }
+  return { endExclusive: limit, contentEnd: limit, hasSemi: false };
+}
+
+/**
+ * Pass: Fixed-point dead-code stripping of unreferenced top-level IIFE `function` and pure `const`.
+ */
+function stripDeadTopLevelIifeDecls(tokens) {
+  const iife = findOuterIifeBody(tokens);
+  if (!iife) return tokens;
+
+  let current = tokens;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const info = findOuterIifeBody(current);
+    if (!info) break;
+    const { bodyOpen, bodyClose } = info;
+
+    // Collect top-level candidate declarations in [bodyOpen + 1, bodyClose)
+    const candidates = [];
+    let i = bodyOpen + 1;
+    while (i < bodyClose) {
+      const t = current[i];
+      if (t.type === 'punct' && t.value === ';') {
+        i += 1;
+        continue;
+      }
+      // `function name(...) { ... }` or `async function name(...) { ... }` or `function* name(...) { ... }`
+      let fnStart = i;
+      let j = i;
+      if (current[j]?.type === 'ident' && current[j].value === 'async' && current[j + 1]?.type === 'ident' && current[j + 1].value === 'function' && !current[j + 1].nlBefore) {
+        j += 1;
+      }
+      if (current[j]?.type === 'ident' && current[j].value === 'function') {
+        j += 1;
+        if (current[j]?.type === 'punct' && current[j].value === '*') j += 1;
+        if (current[j]?.type === 'ident' && current[j + 1]?.type === 'punct' && current[j + 1].value === '(') {
+          const name = current[j].value;
+          const closeP = findMatchingClose(current, j + 1, '(', ')');
+          if (current[closeP + 1]?.type === 'punct' && current[closeP + 1].value === '{') {
+            const closeB = findMatchingClose(current, closeP + 1, '{', '}');
+            let end = closeB + 1;
+            if (current[end]?.type === 'punct' && current[end].value === ';') end += 1;
+            candidates.push({ name, start: fnStart, end });
+            i = end;
+            continue;
+          }
+        }
+      }
+
+      // Single-declarator `const name = <pure>;`
+      if (t.type === 'ident' && t.value === 'const') {
+        const scanned = scanVarDeclEnd(current, i, bodyClose);
+        // Check it's a simple `const ident = expr` (single declarator, no top-level comma)
+        if (
+          current[i + 1]?.type === 'ident' &&
+          current[i + 2]?.type === 'punct' &&
+          current[i + 2].value === '='
+        ) {
+          let hasTopComma = false;
+          let pd = 0;
+          let bd = 0;
+          let cd = 0;
+          for (let k = i + 3; k < scanned.contentEnd; k += 1) {
+            const tk = current[k];
+            if (tk.type === 'punct') {
+              if (tk.value === '(') pd += 1;
+              else if (tk.value === ')') pd -= 1;
+              else if (tk.value === '[') bd += 1;
+              else if (tk.value === ']') bd -= 1;
+              else if (tk.value === '{') cd += 1;
+              else if (tk.value === '}') cd -= 1;
+              else if (tk.value === ',' && pd === 0 && bd === 0 && cd === 0) {
+                hasTopComma = true;
+                break;
+              }
+            }
+          }
+          if (!hasTopComma && isPureInitializer(current, i + 3, scanned.contentEnd)) {
+            candidates.push({ name: current[i + 1].value, start: i, end: scanned.endExclusive });
+          }
+        }
+        i = scanned.endExclusive;
+        continue;
+      }
+
+      // Skip any other top-level statement cleanly
+      if (t.type === 'punct' && (t.value === '{' || t.value === '(' || t.value === '[')) {
+        const closeMap = { '{': '}', '(': ')', '[': ']' };
+        i = findMatchingClose(current, i, t.value, closeMap[t.value]) + 1;
+      } else {
+        i += 1;
+      }
     }
 
     if (candidates.length === 0) break;
 
-    // Count references to each candidate name across all tokens outside its own declaration identifier
+    // Count references to each candidate name outside its own [start, end)
     const candMap = new Map();
     for (const c of candidates) {
-      if (candMap.has(c.name)) {
-        candMap.set(c.name, null); // duplicate name -> do not strip
-      } else {
-        candMap.set(c.name, c);
-      }
+      if (!candMap.has(c.name)) candMap.set(c.name, []);
+      candMap.get(c.name).push(c);
+    }
+    const refCounts = new Map();
+    for (const name of candMap.keys()) refCounts.set(name, 0);
+
+    // Map each token index to whether it lies inside a candidate's own range
+    const ownerAt = new Array(current.length).fill(null);
+    for (const c of candidates) {
+      for (let k = c.start; k < c.end; k += 1) ownerAt[k] = c;
     }
 
-    const refCounts = new Map();
-    for (let k = 0; k < cur.length; k++) {
-      const tk = cur[k];
-      if (tk.type !== 'ident') continue;
-      if (!candMap.has(tk.value)) continue;
-      const prev = k > 0 ? cur[k - 1] : null;
-      if (prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.')) continue;
-      // Ignore object literal property key `name:` (but NOT shorthand `{ name }`)
-      const next = k + 1 < cur.length ? cur[k + 1] : null;
-      if (next && next.value === ':' && prev && (prev.value === '{' || prev.value === ',')) continue;
+    for (let k = bodyOpen + 1; k < bodyClose; k += 1) {
+      const tk = current[k];
+      if (tk.type !== 'ident' || !candMap.has(tk.value)) continue;
+      const prev = k > 0 ? current[k - 1] : null;
+      const next = k + 1 < current.length ? current[k + 1] : null;
+      // Skip member access `.name` / `?.name`
+      if (prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.')) continue;
+      // Skip non-shorthand object key `{ name: ... }` (but NOT ternary `cond ? name : ...`)
+      if (next?.type === 'punct' && next.value === ':' && prev?.type === 'punct' && (prev.value === '{' || prev.value === ',')) {
+        continue;
+      }
+      // If inside its own declaration range, skip self-reference
+      const own = ownerAt[k];
+      if (own && own.name === tk.value) continue;
       refCounts.set(tk.value, (refCounts.get(tk.value) || 0) + 1);
     }
 
-    const removeMask = new Uint8Array(cur.length);
-    let removedAny = false;
-    for (const [name, c] of candMap.entries()) {
-      if (!c) continue;
-      // Only referenced at its own declaration (count === 1)
-      if ((refCounts.get(name) || 0) <= 1) {
-        for (let k = c.start; k <= c.end; k++) removeMask[k] = 1;
-        removedAny = true;
-      }
-    }
+    const toRemove = candidates.filter((c) => candMap.get(c.name).length === 1 && refCounts.get(c.name) === 0);
+    if (toRemove.length === 0) break;
 
-    if (!removedAny) break;
-    const nextTokens = [];
-    for (let k = 0; k < cur.length; k++) {
-      if (!removeMask[k]) nextTokens.push(cur[k]);
+    const removeMask = new Uint8Array(current.length);
+    for (const c of toRemove) {
+      for (let k = c.start; k < c.end; k += 1) removeMask[k] = 1;
     }
-    cur = nextTokens;
+    const nextTokens = [];
+    for (let k = 0; k < current.length; k += 1) {
+      if (removeMask[k]) continue;
+      const tok = { ...current[k] };
+      if (k > 0 && removeMask[k - 1] && current[k - 1]) {
+        // Preserve newline if removed chunk had a leading newline
+        let r = k - 1;
+        while (r >= 0 && removeMask[r]) {
+          if (current[r].nlBefore) tok.nlBefore = true;
+          r -= 1;
+        }
+      }
+      nextTokens.push(tok);
+    }
+    current = nextTokens;
+    changed = true;
   }
 
-  return cur;
+  return current;
 }
 
-function mergeAdjacentDecls(tokens) {
-  // Merges adjacent `;`-terminated `const a=1; const b=2;` or `let a=1; let b=2;` at same block level
+/**
+ * Pass: Merge adjacent `const ...; const ...;` and `let ...; let ...;` declarations
+ * while respecting `for(...)` headers and ASI boundaries.
+ */
+function mergeAdjacentDeclarations(tokens) {
   const out = [];
   let i = 0;
-  let lastDeclKind = null; // 'const' | 'let' | null
-  let lastDeclSemiOutIdx = -1;
-  let inForParen = 0;
+  const len = tokens.length;
 
-  while (i < tokens.length) {
-    const t = tokens[i];
-
-    // Track `for (...)` header so we never merge inside `for (let i = 0; ...)`
-    if (t.type === 'ident' && t.value === 'for' && tokens[i + 1]?.value === '(') {
-      lastDeclKind = null;
-      inForParen = findMatchingClose(tokens, i + 1);
-      out.push(t);
-      i++;
-      continue;
-    }
-
-    if (i <= inForParen) {
-      out.push(t);
-      i++;
-      continue;
-    }
-
-    if (t.type === 'ident' && (t.value === 'const' || t.value === 'let')) {
-      const prevOut = out.length > 0 ? out[out.length - 1] : null;
-      const atStmtStart =
-        !prevOut ||
-        (prevOut.type === 'punct' && (prevOut.value === ';' || prevOut.value === '{' || prevOut.value === '}' || prevOut.value === ':'));
-
-      if (atStmtStart) {
-        const { end, hasSemi } = findConstStmtEnd(tokens, i + 1, tokens.length);
-        // Never merge `for (const x of ...)` or `const` inside non-block or if not `;`-terminated
-        if (lastDeclKind === t.value && lastDeclSemiOutIdx !== -1 && prevOut && prevOut.value === ';') {
-          // Replace previous ';' with ',' and omit repeated `const`/`let`
-          out[lastDeclSemiOutIdx] = { ...out[lastDeclSemiOutIdx], value: ',', nlBefore: false };
-          for (let k = i + 1; k <= end; k++) out.push(tokens[k]);
-          if (hasSemi) {
-            lastDeclSemiOutIdx = out.length - 1;
-          } else {
-            lastDeclKind = null;
-            lastDeclSemiOutIdx = -1;
-          }
-          i = end + 1;
-          continue;
-        }
-
-        for (let k = i; k <= end; k++) out.push(tokens[k]);
-        if (hasSemi) {
-          lastDeclKind = t.value;
-          lastDeclSemiOutIdx = out.length - 1;
-        } else {
-          lastDeclKind = null;
-          lastDeclSemiOutIdx = -1;
-        }
-        i = end + 1;
-        continue;
+  // Track `for (...)` paren ranges so we never merge inside a `for` header
+  const forHeaderMask = new Uint8Array(len);
+  for (let k = 0; k < len; k += 1) {
+    if (tokens[k].type === 'ident' && tokens[k].value === 'for') {
+      let p = k + 1;
+      if (tokens[p]?.type === 'ident' && tokens[p].value === 'await') p += 1;
+      if (tokens[p]?.type === 'punct' && tokens[p].value === '(') {
+        const closeP = findMatchingClose(tokens, p, '(', ')');
+        for (let m = p; m <= closeP; m += 1) forHeaderMask[m] = 1;
       }
     }
+  }
 
-    lastDeclKind = null;
-    lastDeclSemiOutIdx = -1;
+  while (i < len) {
+    const t = tokens[i];
+    const prev = out.length > 0 ? out[out.length - 1] : null;
+    const isStmtStart =
+      !prev ||
+      prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}') ||
+      t.nlBefore;
+
+    if (
+      !forHeaderMask[i] &&
+      isStmtStart &&
+      t.type === 'ident' &&
+      (t.value === 'const' || t.value === 'let') &&
+      !(prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.'))
+    ) {
+      const kw = t.value;
+      // Scan first declaration
+      let scanned = scanVarDeclEnd(tokens, i, len);
+      // Push first declaration tokens (without trailing `;` yet)
+      for (let k = i; k < scanned.contentEnd; k += 1) out.push(tokens[k]);
+      let nextIdx = scanned.endExclusive;
+      let lastHadSemi = scanned.hasSemi;
+
+      // Keep merging while separated by `;` and immediately followed by the exact same keyword `const`/`let`
+      while (
+        lastHadSemi &&
+        nextIdx < len &&
+        !forHeaderMask[nextIdx] &&
+        tokens[nextIdx].type === 'ident' &&
+        tokens[nextIdx].value === kw
+      ) {
+        out.push({ type: 'punct', value: ',', line: tokens[nextIdx].line, nlBefore: false });
+        const nextScanned = scanVarDeclEnd(tokens, nextIdx, len);
+        for (let k = nextIdx + 1; k < nextScanned.contentEnd; k += 1) {
+          out.push(k === nextIdx + 1 ? { ...tokens[k], nlBefore: false } : tokens[k]);
+        }
+        nextIdx = nextScanned.endExclusive;
+        lastHadSemi = nextScanned.hasSemi;
+      }
+
+      if (lastHadSemi) {
+        out.push({ type: 'punct', value: ';', line: tokens[nextIdx - 1].line, nlBefore: false });
+      }
+      i = nextIdx;
+      continue;
+    }
+
     out.push(t);
-    i++;
+    i += 1;
   }
 
   return out;
 }
 
-// --- Scope-aware mangler ---
-function mangleScopedIdentifiers(tokens) {
-  // Only mangle inside an IIFE or module body where bindings are lexically scoped.
-  // Walk tokens to build a lexical scope tree, collect declarations and references,
-  // and assign shortest safe 1-char/2-char names reusing across sibling scopes.
-  const n = tokens.length;
-  const rootScope = {
-    id: 0,
-    kind: 'root', // 'root' | 'fn' | 'block'
-    parent: null,
+/**
+ * Scope-aware AST-light analyzer & mangler + constant folder (undefined -> void 0, true/false -> !0/!1).
+ */
+function createScope(parent, isFunction) {
+  return {
+    parent,
+    isFunction,
     children: [],
-    start: 0,
-    end: n - 1,
-    decls: new Map(), // name -> { kind, indices: [], isShorthand?: Map<idx, origName> }
-    refs: [], // { idx, name, isShorthandProp: boolean }
-    usedUnmangled: new Set(),
-    hasWithOrEval: false,
+    bindings: new Map(), // name -> { name, scope, refs: [tokenIdx...], declTokens: [tokenIdx...], shorthandTokens: [tokenIdx...], mangled: null }
+    freeNames: new Set(), // unresolved global names referenced here or in children
+    capturedFromOuter: new Set(), // outer binding objects referenced inside this scope or its descendants
+    noMangle: false,
   };
+}
 
-  let nextScopeId = 1;
-  function makeScope(kind, parent, start) {
-    const s = {
-      id: nextScopeId++,
-      kind,
-      parent,
-      children: [],
-      start,
-      end: n - 1,
-      decls: new Map(),
+function getFunctionScope(scope) {
+  let s = scope;
+  while (s && !s.isFunction) s = s.parent;
+  return s || scope;
+}
+
+function declareBinding(scope, name, tokIdx, kind) {
+  if (!name || RESERVED_WORDS.has(name) && name !== 'undefined') return null;
+  const targetScope = kind === 'var' ? getFunctionScope(scope) : scope;
+  let info = targetScope.bindings.get(name);
+  if (!info) {
+    info = {
+      name,
+      scope: targetScope,
       refs: [],
-      usedUnmangled: new Set(),
-      hasWithOrEval: false,
+      declTokens: [],
+      shorthandDecls: [], // `{ longProp }` in destructuring
+      shorthandObjProps: [], // `{ longName }` in object literal
+      mangled: null,
+      unmangleable: name === 'undefined',
+      descendantBoundNames: new Set(),
     };
+    targetScope.bindings.set(name, info);
+  }
+  info.declTokens.push(tokIdx);
+  return info;
+}
+
+/**
+ * Analyze tokens inside the script:
+ * - Builds lexical scopes (functions, arrows, blocks, switch, catch, for/for-of/for-await including braceless!)
+ * - Distinguishes object literals `{}` from statement blocks `{}` (sets `tok._isStmtBlockClose = true` on statement `}`)
+ * - Classifies every identifier as declaration, reference, property key/name, label, or keyword
+ * - Safely folds standalone `undefined` -> `void 0` and `true`/`false` -> `!0`/`!1`
+ */
+function analyzeAndTransform(tokens) {
+  const len = tokens.length;
+  const rootScope = createScope(null, true);
+  // Only mangle inside IIFE (or inside any function scope); top-level non-IIFE scripts keep globals intact.
+  const hasIife = findOuterIifeBody(tokens) !== null;
+  if (!hasIife) rootScope.noMangle = true;
+
+  // Token annotations
+  const refs = []; // { idx, name, scope, isShorthandObjProp }
+  const foldCandidates = []; // { idx, kind: 'undefined'|'true'|'false', scope }
+  const stmtBlockCloseSet = new Set();
+
+  let pos = 0;
+
+  function peek(offset = 0) {
+    return pos + offset < len ? tokens[pos + offset] : null;
+  }
+
+  function isPunct(tok, val) {
+    return tok?.type === 'punct' && tok.value === val;
+  }
+
+  function isIdent(tok, val) {
+    return tok?.type === 'ident' && (val === undefined || tok.value === val);
+  }
+
+  function enterScope(parent, isFunction) {
+    const s = createScope(parent, isFunction);
     parent.children.push(s);
     return s;
   }
 
-  function enclosingFnScope(scope) {
-    let cur = scope;
-    while (cur && cur.kind !== 'fn' && cur.kind !== 'root') cur = cur.parent;
-    return cur || rootScope;
-  }
-
-  function addDecl(scope, name, kind, idx, isShorthandDestruct = false) {
-    if (!name || KEYWORDS.has(name) || name.startsWith('#')) return;
-    const target = kind === 'var' ? enclosingFnScope(scope) : scope;
-    if (target.kind === 'root') return; // Never mangle top-level globals outside IIFE
-    let entry = target.decls.get(name);
-    if (!entry) {
-      entry = { name, kind, indices: [], shorthandIdxs: new Set() };
-      target.decls.set(name, entry);
+  function parseBindingPattern(scope, kind) {
+    const t = peek();
+    if (!t) return;
+    if (isPunct(t, '...')) {
+      pos += 1;
+      parseBindingPattern(scope, kind);
+      return;
     }
-    entry.indices.push(idx);
-    if (isShorthandDestruct) entry.shorthandIdxs.add(idx);
-  }
-
-  function isObjectLiteralBrace(idx, startIdx, isExpr) {
-    if (isExpr && idx === startIdx) return true;
-    if (idx === 0) return false;
-    const prev = tokens[idx - 1];
-    if (prev.type === 'punct') {
-      if (prev.value === '=>' || prev.value === ')' || prev.value === ';' || prev.value === '}' || prev.value === '{') {
-        return false;
+    if (t.type === 'ident') {
+      declareBinding(scope, t.value, pos, kind);
+      pos += 1;
+      if (isPunct(peek(), '=')) {
+        pos += 1;
+        parseAssignmentExpr(scope);
       }
-      if (prev.value === ':') {
-        // Distinguish ternary `a ? b : { ... }` / object property value from `case x: { ... }`, `default: { ... }`, `label: { ... }`
-        let dp = 0;
-        let db = 0;
-        let dc = 0;
-        for (let k = idx - 2; k >= 0; k--) {
-          const tk = tokens[k];
-          if (tk.type === 'punct') {
-            if (tk.value === ')') dp++;
-            else if (tk.value === '(') { if (dp === 0) return true; dp--; }
-            else if (tk.value === ']') db++;
-            else if (tk.value === '[') { if (db === 0) return true; db--; }
-            else if (tk.value === '}') dc++;
-            else if (tk.value === '{') { if (dc === 0) return false; dc--; }
-            else if (dp === 0 && db === 0 && dc === 0) {
-              if (tk.value === '?') return true;
-              if (tk.value === ';' || tk.value === ':') return false;
-            }
-          } else if (dp === 0 && db === 0 && dc === 0 && tk.type === 'ident') {
-            if (tk.value === 'case' || tk.value === 'default') return false;
-          }
+      return;
+    }
+    if (isPunct(t, '[')) {
+      pos += 1;
+      while (pos < len && !isPunct(peek(), ']')) {
+        if (isPunct(peek(), ',')) {
+          pos += 1;
+          continue;
         }
-        return false;
+        parseBindingPattern(scope, kind);
+        if (isPunct(peek(), ',')) pos += 1;
       }
-      if (UNARY_OR_BIN_PREV.has(prev.value)) return true;
+      if (isPunct(peek(), ']')) pos += 1;
+      if (isPunct(peek(), '=')) {
+        pos += 1;
+        parseAssignmentExpr(scope);
+      }
+      return;
     }
-    if (prev.type === 'ident') {
-      if (OBJ_PREV_KW.has(prev.value)) return true;
+    if (isPunct(t, '{')) {
+      pos += 1;
+      while (pos < len && !isPunct(peek(), '}')) {
+        if (isPunct(peek(), ',')) {
+          pos += 1;
+          continue;
+        }
+        if (isPunct(peek(), '...')) {
+          pos += 1;
+          parseBindingPattern(scope, kind);
+          if (isPunct(peek(), ',')) pos += 1;
+          continue;
+        }
+        // Computed property key `{ [expr]: pattern }`
+        if (isPunct(peek(), '[')) {
+          pos += 1;
+          parseExpr(scope);
+          if (isPunct(peek(), ']')) pos += 1;
+          if (isPunct(peek(), ':')) {
+            pos += 1;
+            parseBindingPattern(scope, kind);
+          }
+          if (isPunct(peek(), ',')) pos += 1;
+          continue;
+        }
+        // Property key: ident | str | num
+        const keyTok = peek();
+        if (keyTok && (keyTok.type === 'ident' || keyTok.type === 'str' || keyTok.type === 'num')) {
+          const keyIdx = pos;
+          pos += 1;
+          if (isPunct(peek(), ':')) {
+            // `{ key: pattern }` -> key is NOT a binding
+            pos += 1;
+            parseBindingPattern(scope, kind);
+          } else if (keyTok.type === 'ident') {
+            // Shorthand destructuring `{ longProp }` or `{ longProp = defaultVal }`
+            const info = declareBinding(scope, keyTok.value, keyIdx, kind);
+            if (info) info.shorthandDecls.push(keyIdx);
+            if (isPunct(peek(), '=')) {
+              pos += 1;
+              parseAssignmentExpr(scope);
+            }
+          }
+        } else {
+          pos += 1;
+        }
+        if (isPunct(peek(), ',')) pos += 1;
+      }
+      if (isPunct(peek(), '}')) pos += 1;
+      if (isPunct(peek(), '=')) {
+        pos += 1;
+        parseAssignmentExpr(scope);
+      }
+    }
+  }
+
+  function parseParamList(fnScope) {
+    if (!isPunct(peek(), '(')) return;
+    pos += 1;
+    while (pos < len && !isPunct(peek(), ')')) {
+      if (isPunct(peek(), ',')) {
+        pos += 1;
+        continue;
+      }
+      parseBindingPattern(fnScope, 'let');
+      if (isPunct(peek(), ',')) pos += 1;
+    }
+    if (isPunct(peek(), ')')) pos += 1;
+  }
+
+  function parseBlock(scope, isStmtBlock = true) {
+    if (!isPunct(peek(), '{')) return;
+    pos += 1;
+    while (pos < len && !isPunct(peek(), '}')) {
+      parseStatement(scope);
+    }
+    if (isPunct(peek(), '}')) {
+      if (isStmtBlock) stmtBlockCloseSet.add(pos);
+      pos += 1;
+    }
+  }
+
+  function parseClassBody(scope) {
+    if (!isPunct(peek(), '{')) return;
+    pos += 1;
+    while (pos < len && !isPunct(peek(), '}')) {
+      if (isPunct(peek(), ';')) {
+        pos += 1;
+        continue;
+      }
+      // `static { ... }` static init block
+      if (isIdent(peek(), 'static') && isPunct(peek(1), '{')) {
+        pos += 1;
+        const sb = enterScope(scope, true);
+        parseBlock(sb, true);
+        continue;
+      }
+      // Optional `static`, `async`, `get`, `set`, `*` modifiers
+      while (
+        (isIdent(peek(), 'static') || isIdent(peek(), 'async') || isIdent(peek(), 'get') || isIdent(peek(), 'set')) &&
+        !isPunct(peek(1), '(') &&
+        !isPunct(peek(1), '=') &&
+        !isPunct(peek(1), ';') &&
+        !isPunct(peek(1), '}')
+      ) {
+        pos += 1;
+      }
+      if (isPunct(peek(), '*')) pos += 1;
+
+      // Member name: computed `[expr]`, ident, str, num
+      if (isPunct(peek(), '[')) {
+        pos += 1;
+        parseExpr(scope);
+        if (isPunct(peek(), ']')) pos += 1;
+      } else if (peek() && (peek().type === 'ident' || peek().type === 'str' || peek().type === 'num')) {
+        // Property/method name — NEVER fold `true`/`false`/`undefined` and NEVER mangle!
+        pos += 1;
+      } else {
+        pos += 1;
+        continue;
+      }
+
+      if (isPunct(peek(), '(')) {
+        // Method
+        const mScope = enterScope(scope, true);
+        parseParamList(mScope);
+        parseBlock(mScope, false);
+      } else if (isPunct(peek(), '=')) {
+        // Class field initializer
+        pos += 1;
+        parseAssignmentExpr(scope);
+        if (isPunct(peek(), ';')) pos += 1;
+      } else if (isPunct(peek(), ';')) {
+        pos += 1;
+      }
+    }
+    if (isPunct(peek(), '}')) {
+      pos += 1;
+    }
+  }
+
+  function parseClass(scope, isDecl) {
+    pos += 1; // skip `class`
+    let clsScope = scope;
+    if (peek()?.type === 'ident' && peek().value !== 'extends') {
+      if (isDecl) {
+        declareBinding(scope, peek().value, pos, 'let');
+      } else {
+        clsScope = enterScope(scope, false);
+        declareBinding(clsScope, peek().value, pos, 'let');
+      }
+      pos += 1;
+    }
+    if (isIdent(peek(), 'extends')) {
+      pos += 1;
+      parsePrimaryAndPostfix(clsScope, false);
+    }
+    const closeIdxBefore = pos;
+    parseClassBody(clsScope);
+    if (isDecl && pos > closeIdxBefore && isPunct(tokens[pos - 1], '}')) {
+      stmtBlockCloseSet.add(pos - 1);
+    }
+  }
+
+  function parseFunction(scope, isDecl) {
+    if (isIdent(peek(), 'async')) pos += 1;
+    pos += 1; // skip `function`
+    if (isPunct(peek(), '*')) pos += 1;
+
+    const fnScope = enterScope(scope, true);
+    if (peek()?.type === 'ident') {
+      if (isDecl) {
+        declareBinding(scope, peek().value, pos, 'var');
+      } else {
+        declareBinding(fnScope, peek().value, pos, 'let');
+      }
+      pos += 1;
+    }
+    parseParamList(fnScope);
+    // Function declaration `}` is a statement block (can drop newline);
+    // Function expression `}` is NOT a statement block (must keep ASI newline!)
+    parseBlock(fnScope, isDecl);
+  }
+
+  function isArrowAhead() {
+    let j = pos;
+    if (isIdent(tokens[j], 'async') && !tokens[j + 1]?.nlBefore) j += 1;
+    if (tokens[j]?.type === 'ident' && isPunct(tokens[j + 1], '=>') && !tokens[j + 1].nlBefore) {
+      return true;
+    }
+    if (isPunct(tokens[j], '(')) {
+      const closeP = findMatchingClose(tokens, j, '(', ')');
+      if (isPunct(tokens[closeP + 1], '=>') && !tokens[closeP + 1].nlBefore) {
+        return true;
+      }
     }
     return false;
   }
 
-  function parseBindingPattern(scope, kind, startIdx, endIdx) {
-    // Walks a binding pattern (identifier, `[a, b = expr]`, `{ k: v, short = expr }`)
-    // Returns index after pattern. Adds decls for binding targets and refs for default exprs & computed keys.
-    let i = startIdx;
-    while (i <= endIdx) {
-      const t = tokens[i];
-      if (t.type === 'punct' && t.value === '...') {
-        i++;
+  function parseArrowFunction(scope) {
+    if (isIdent(peek(), 'async')) pos += 1;
+    const fnScope = enterScope(scope, true);
+    if (peek()?.type === 'ident') {
+      declareBinding(fnScope, peek().value, pos, 'let');
+      pos += 1;
+    } else if (isPunct(peek(), '(')) {
+      parseParamList(fnScope);
+    }
+    if (isPunct(peek(), '=>')) pos += 1;
+    if (isPunct(peek(), '{')) {
+      parseBlock(fnScope, false); // arrow block is an expression, preserve ASI newline!
+    } else {
+      parseAssignmentExpr(fnScope);
+    }
+  }
+
+  function parseObjectLiteral(scope) {
+    pos += 1; // skip `{`
+    while (pos < len && !isPunct(peek(), '}')) {
+      if (isPunct(peek(), ',')) {
+        pos += 1;
         continue;
       }
-      if (t.type === 'ident') {
-        addDecl(scope, t.value, kind, i, false);
-        i++;
-        if (i <= endIdx && tokens[i].value === '=') {
-          i = skipDefaultExpr(scope, i + 1, endIdx);
-        }
-        return i;
-      }
-      if (t.type === 'punct' && t.value === '[') {
-        const closeB = findMatchingClose(tokens, i);
-        if (closeB === -1 || closeB > endIdx) return endIdx + 1;
-        let p = i + 1;
-        while (p < closeB) {
-          if (tokens[p].value === ',') {
-            p++;
-            continue;
-          }
-          p = parseBindingPattern(scope, kind, p, closeB - 1);
-          if (p < closeB && tokens[p].value === ',') p++;
-          else if (p < closeB) p++;
-        }
-        i = closeB + 1;
-        if (i <= endIdx && tokens[i].value === '=') {
-          i = skipDefaultExpr(scope, i + 1, endIdx);
-        }
-        return i;
-      }
-      if (t.type === 'punct' && t.value === '{') {
-        const closeC = findMatchingClose(tokens, i);
-        if (closeC === -1 || closeC > endIdx) return endIdx + 1;
-        let p = i + 1;
-        while (p < closeC) {
-          if (tokens[p].value === ',') {
-            p++;
-            continue;
-          }
-          if (tokens[p].value === '...') {
-            p++;
-            if (p < closeC && tokens[p].type === 'ident') {
-              addDecl(scope, tokens[p].value, kind, p, false);
-              p++;
-            }
-            continue;
-          }
-          // Computed property key `{ [expr]: target }`
-          if (tokens[p].value === '[') {
-            const closeK = findMatchingClose(tokens, p);
-            if (closeK !== -1 && closeK < closeC) {
-              scanRange(scope, p + 1, closeK - 1);
-              p = closeK + 1;
-              if (p < closeC && tokens[p].value === ':') {
-                p = parseBindingPattern(scope, kind, p + 1, closeC - 1);
-              }
-              continue;
-            }
-          }
-          // Property key `key: target` vs shorthand `key` / `key = default`
-          const next = tokens[p + 1];
-          if (next && next.value === ':') {
-            // Property key is NOT a binding or reference
-            p = parseBindingPattern(scope, kind, p + 2, closeC - 1);
-            continue;
-          }
-          if (tokens[p].type === 'ident') {
-            addDecl(scope, tokens[p].value, kind, p, true);
-            p++;
-            if (p < closeC && tokens[p].value === '=') {
-              p = skipDefaultExpr(scope, p + 1, closeC - 1);
-            }
-            continue;
-          }
-          p++;
-        }
-        i = closeC + 1;
-        if (i <= endIdx && tokens[i].value === '=') {
-          i = skipDefaultExpr(scope, i + 1, endIdx);
-        }
-        return i;
-      }
-      return i + 1;
-    }
-    return i;
-  }
-
-  function skipDefaultExpr(scope, startIdx, endIdx) {
-    let depthP = 0;
-    let depthB = 0;
-    let depthC = 0;
-    let i = startIdx;
-    while (i <= endIdx) {
-      const v = tokens[i].value;
-      if (tokens[i].type === 'punct') {
-        if (v === '(') depthP++;
-        else if (v === ')') { if (depthP === 0) break; depthP--; }
-        else if (v === '[') depthB++;
-        else if (v === ']') { if (depthB === 0) break; depthB--; }
-        else if (v === '{') depthC++;
-        else if (v === '}') { if (depthC === 0) break; depthC--; }
-        else if (v === ',' && depthP === 0 && depthB === 0 && depthC === 0) break;
-      }
-      i++;
-    }
-    if (i > startIdx) scanRange(scope, startIdx, i - 1);
-    return i;
-  }
-
-  function parseParamList(fnScope, openParen, closeParen) {
-    let p = openParen + 1;
-    while (p < closeParen) {
-      if (tokens[p].value === ',') {
-        p++;
+      if (isPunct(peek(), '...')) {
+        pos += 1;
+        parseAssignmentExpr(scope);
+        if (isPunct(peek(), ',')) pos += 1;
         continue;
       }
-      p = parseBindingPattern(fnScope, 'param', p, closeParen - 1);
-      if (p < closeParen && tokens[p].value === ',') p++;
-      else if (p < closeParen) p++;
-    }
-  }
 
-  function findArrowExprEnd(startIdx, limitIdx) {
-    let depthP = 0;
-    let depthB = 0;
-    let depthC = 0;
-    let i = startIdx;
-    while (i <= limitIdx) {
-      const t = tokens[i];
-      if (i > startIdx && depthP === 0 && depthB === 0 && depthC === 0 && t.nlBefore) {
-        const prev = tokens[i - 1];
-        const prevCont =
-          (prev.type === 'punct' && UNARY_OR_BIN_PREV.has(prev.value) && prev.value !== ')' && prev.value !== ']' && prev.value !== '}') ||
-          (prev.type === 'ident' && EXPR_PREV_KW.has(prev.value));
-        const nextCont =
-          (t.type === 'punct' && NO_ASI_BEFORE_NEXT.has(t.value)) ||
-          (t.type === 'ident' && CONTINUES_STMT_KW.has(t.value));
-        if (!prevCont && !nextCont) break;
-      }
-      if (t.type === 'punct') {
-        const v = t.value;
-        if (v === '(') depthP++;
-        else if (v === ')') { if (depthP === 0) break; depthP--; }
-        else if (v === '[') depthB++;
-        else if (v === ']') { if (depthB === 0) break; depthB--; }
-        else if (v === '{') depthC++;
-        else if (v === '}') { if (depthC === 0) break; depthC--; }
-        else if ((v === ',' || v === ';' || v === ':') && depthP === 0 && depthB === 0 && depthC === 0) {
-          break;
-        }
-      }
-      i++;
-    }
-    return i - 1;
-  }
-
-  // Track object-literal brace positions using a stack during scanRange
-  function scanRange(scope, startIdx, endIdx, isExpr = false) {
-    let i = startIdx;
-    while (i <= endIdx) {
-      const t = tokens[i];
-
-      if (t.type === 'ident' && (t.value === 'eval' || t.value === 'with')) {
-        let s = scope;
-        while (s) { s.hasWithOrEval = true; s = s.parent; }
-      }
-
-      // 1. `function [*] [name](...) { ... }`
-      if (t.type === 'ident' && t.value === 'function') {
-        const prev = i > 0 ? tokens[i - 1] : null;
-        const isFnExpr = Boolean(
-          prev &&
-          ((prev.type === 'punct' && UNARY_OR_BIN_PREV.has(prev.value) && prev.value !== ';' && prev.value !== '{' && prev.value !== '}') ||
-            (prev.type === 'ident' && EXPR_PREV_KW.has(prev.value)))
-        );
-        let p = i + 1;
-        if (p <= endIdx && tokens[p].value === '*') p++;
-        let nameIdx = -1;
-        if (p <= endIdx && tokens[p].type === 'ident') {
-          nameIdx = p;
-          p++;
-        }
-        if (p <= endIdx && tokens[p].value === '(') {
-          const closeP = findMatchingClose(tokens, p);
-          if (closeP !== -1 && closeP < endIdx && tokens[closeP + 1]?.value === '{') {
-            const closeB = findMatchingClose(tokens, closeP + 1);
-            if (closeB !== -1 && closeB <= endIdx) {
-              const fnScope = makeScope('fn', scope, p);
-              fnScope.end = closeB;
-              if (nameIdx !== -1) {
-                addDecl(isFnExpr ? fnScope : scope, tokens[nameIdx].value, 'fn', nameIdx, false);
-              }
-              parseParamList(fnScope, p, closeP);
-              scanRange(fnScope, closeP + 2, closeB - 1, false);
-              i = closeB + 1;
-              continue;
-            }
-          }
-        }
-      }
-
-      // 2. Arrow function: `(...) => ...`
-      if (t.type === 'punct' && t.value === '(') {
-        const closeP = findMatchingClose(tokens, i);
-        if (closeP !== -1 && closeP < endIdx && tokens[closeP + 1]?.value === '=>') {
-          const fnScope = makeScope('fn', scope, i);
-          parseParamList(fnScope, i, closeP);
-          const bodyStart = closeP + 2;
-          if (bodyStart <= endIdx && tokens[bodyStart].value === '{') {
-            const closeB = findMatchingClose(tokens, bodyStart);
-            if (closeB !== -1 && closeB <= endIdx) {
-              fnScope.end = closeB;
-              scanRange(fnScope, bodyStart + 1, closeB - 1, false);
-              i = closeB + 1;
-              continue;
-            }
-          } else if (bodyStart <= endIdx) {
-            const exprEnd = findArrowExprEnd(bodyStart, endIdx);
-            fnScope.end = exprEnd;
-            scanRange(fnScope, bodyStart, exprEnd, false);
-            i = exprEnd + 1;
-            continue;
-          }
-        }
-      }
-
-      // 3. Single-param arrow function: `ident => ...`
-      if (t.type === 'ident' && i + 1 <= endIdx && tokens[i + 1].value === '=>') {
-        const fnScope = makeScope('fn', scope, i);
-        addDecl(fnScope, t.value, 'param', i, false);
-        const bodyStart = i + 2;
-        if (bodyStart <= endIdx && tokens[bodyStart].value === '{') {
-          const closeB = findMatchingClose(tokens, bodyStart);
-          if (closeB !== -1 && closeB <= endIdx) {
-            fnScope.end = closeB;
-            scanRange(fnScope, bodyStart + 1, closeB - 1, false);
-            i = closeB + 1;
-            continue;
-          }
-        } else if (bodyStart <= endIdx) {
-          const exprEnd = findArrowExprEnd(bodyStart, endIdx);
-          fnScope.end = exprEnd;
-          scanRange(fnScope, bodyStart, exprEnd, false);
-          i = exprEnd + 1;
-          continue;
-        }
-      }
-
-      // 4. `class [Name] [extends Expr] { ... }`
-      if (t.type === 'ident' && t.value === 'class') {
-        let p = i + 1;
-        if (p <= endIdx && tokens[p].type === 'ident' && tokens[p].value !== 'extends') {
-          addDecl(scope, tokens[p].value, 'let', p, false);
-          p++;
-        }
-        if (p <= endIdx && tokens[p].type === 'ident' && tokens[p].value === 'extends') {
-          p++;
-          const extStart = p;
-          let dp = 0, db = 0, dc = 0;
-          while (p <= endIdx) {
-            const v = tokens[p].value;
-            if (tokens[p].type === 'punct') {
-              if (v === '{' && dp === 0 && db === 0 && dc === 0) break;
-              if (v === '(') dp++;
-              else if (v === ')') dp--;
-              else if (v === '[') db++;
-              else if (v === ']') db--;
-              else if (v === '{') dc++;
-              else if (v === '}') dc--;
-            }
-            p++;
-          }
-          if (p > extStart) scanRange(scope, extStart, p - 1, true);
-        }
-        if (p <= endIdx && tokens[p].value === '{') {
-          const closeC = findMatchingClose(tokens, p);
-          if (closeC !== -1 && closeC <= endIdx) {
-            // Scan class body: methods have params + body, fields have `= init`
-            let m = p + 1;
-            while (m < closeC) {
-              if (tokens[m].value === '(') {
-                const cp = findMatchingClose(tokens, m);
-                if (cp !== -1 && cp < closeC && tokens[cp + 1]?.value === '{') {
-                  const cb = findMatchingClose(tokens, cp + 1);
-                  if (cb !== -1 && cb < closeC) {
-                    const mScope = makeScope('fn', scope, m);
-                    mScope.end = cb;
-                    parseParamList(mScope, m, cp);
-                    scanRange(mScope, cp + 2, cb - 1, false);
-                    m = cb + 1;
-                    continue;
-                  }
-                }
-              }
-              if (tokens[m].value === '=') {
-                const { end } = findConstStmtEnd(tokens, m + 1, closeC);
-                scanRange(scope, m + 1, end, false);
-                m = end + 1;
-                continue;
-              }
-              m++;
-            }
-            i = closeC + 1;
-            continue;
-          }
-        }
-      }
-
-      // 5. `for (let/const/var ...; ...; ...) { ... }` -> wrap in block scope
-      if (t.type === 'ident' && t.value === 'for') {
-        let p = i + 1;
-        if (p <= endIdx && tokens[p].type === 'ident' && tokens[p].value === 'await') p++;
-        if (p <= endIdx && tokens[p].value === '(') {
-          const closeP = findMatchingClose(tokens, p);
-          if (closeP !== -1 && closeP <= endIdx) {
-            const forScope = makeScope('block', scope, i);
-            scanRange(forScope, p + 1, closeP - 1, false);
-            const bodyStart = closeP + 1;
-            if (bodyStart <= endIdx && tokens[bodyStart].value === '{') {
-              const closeB = findMatchingClose(tokens, bodyStart);
-              if (closeB !== -1 && closeB <= endIdx) {
-                forScope.end = closeB;
-                scanRange(forScope, bodyStart + 1, closeB - 1, false);
-                i = closeB + 1;
-                continue;
-              }
-            } else if (bodyStart <= endIdx) {
-              const end = findSingleStmtEnd(tokens, bodyStart, endIdx + 1);
-              forScope.end = end;
-              scanRange(forScope, bodyStart, end, false);
-              i = end + 1;
-              continue;
-            }
-          }
-        }
-      }
-
-      // 6. `catch (err) { ... }`
-      if (t.type === 'ident' && t.value === 'catch') {
-        let p = i + 1;
-        let paramOpen = -1;
-        let paramClose = -1;
-        if (p <= endIdx && tokens[p].value === '(') {
-          paramOpen = p;
-          paramClose = findMatchingClose(tokens, p);
-          if (paramClose !== -1) p = paramClose + 1;
-        }
-        if (p <= endIdx && tokens[p].value === '{') {
-          const closeB = findMatchingClose(tokens, p);
-          if (closeB !== -1 && closeB <= endIdx) {
-            const catchScope = makeScope('block', scope, i);
-            catchScope.end = closeB;
-            if (paramOpen !== -1) parseParamList(catchScope, paramOpen, paramClose);
-            scanRange(catchScope, p + 1, closeB - 1, false);
-            i = closeB + 1;
-            continue;
-          }
-        }
-      }
-
-      // 7. Variable declarations: `const` / `let` / `var`
+      // Method modifiers: `async`, `get`, `set`, `*`
+      let hasMethodMod = false;
       if (
-        t.type === 'ident' &&
-        (t.value === 'const' || t.value === 'let' || t.value === 'var') &&
-        !(i > 0 && tokens[i - 1].type === 'punct' && (tokens[i - 1].value === '.' || tokens[i - 1].value === '?.'))
+        (isIdent(peek(), 'async') || isIdent(peek(), 'get') || isIdent(peek(), 'set')) &&
+        !isPunct(peek(1), ':') &&
+        !isPunct(peek(1), ',') &&
+        !isPunct(peek(1), '}') &&
+        !isPunct(peek(1), '(')
       ) {
-        const kind = t.value;
-        const { end } = findConstStmtEnd(tokens, i + 1, endIdx + 1);
-        let p = i + 1;
-        while (p <= end) {
-          if (tokens[p].value === ';' || tokens[p].value === ',') {
-            p++;
-            continue;
-          }
-          p = parseBindingPattern(scope, kind, p, end);
-          if (p <= end && tokens[p].type === 'ident' && (tokens[p].value === 'in' || tokens[p].value === 'of')) {
-            scanRange(scope, p + 1, end, true);
-            break;
-          }
-          if (p <= end && tokens[p].value === ',') {
-            p++;
-          } else {
-            break;
-          }
+        hasMethodMod = true;
+        pos += 1;
+      }
+      if (isPunct(peek(), '*')) {
+        hasMethodMod = true;
+        pos += 1;
+      }
+
+      // Computed key `[expr]`
+      if (isPunct(peek(), '[')) {
+        pos += 1;
+        parseAssignmentExpr(scope);
+        if (isPunct(peek(), ']')) pos += 1;
+        if (isPunct(peek(), '(')) {
+          const mScope = enterScope(scope, true);
+          parseParamList(mScope);
+          parseBlock(mScope, false);
+        } else if (isPunct(peek(), ':')) {
+          pos += 1;
+          parseAssignmentExpr(scope);
         }
-        i = end + 1;
+        if (isPunct(peek(), ',')) pos += 1;
         continue;
       }
 
-      // 8. Braces `{ ... }`: distinguish object literal vs block scope
-      if (t.type === 'punct' && t.value === '{') {
-        const closeB = findMatchingClose(tokens, i);
-        if (closeB !== -1 && closeB <= endIdx) {
-          if (isObjectLiteralBrace(i, startIdx, isExpr)) {
-            // Object literal body: handle properties, methods, spread, shorthand `{ longName }`
-            scanObjectLiteral(scope, i + 1, closeB - 1);
-          } else {
-            const blkScope = makeScope('block', scope, i);
-            blkScope.end = closeB;
-            scanRange(blkScope, i + 1, closeB - 1, false);
+      const keyTok = peek();
+      const keyIdx = pos;
+      if (keyTok && (keyTok.type === 'ident' || keyTok.type === 'str' || keyTok.type === 'num')) {
+        pos += 1;
+        if (isPunct(peek(), '(')) {
+          // Method shorthand `{ foo() {} }` or `{ true() {} }` or `{ *gen() {} }`
+          const mScope = enterScope(scope, true);
+          parseParamList(mScope);
+          parseBlock(mScope, false);
+        } else if (isPunct(peek(), ':')) {
+          // `{ key: value }` -> key is property name, NOT ref, NOT folded
+          pos += 1;
+          parseAssignmentExpr(scope);
+        } else if (!hasMethodMod && keyTok.type === 'ident') {
+          // Shorthand property `{ longName }` or `{ undefined }`
+          // NEVER fold `{ undefined }`!
+          if (keyTok.value !== 'undefined' && !RESERVED_WORDS.has(keyTok.value)) {
+            refs.push({ idx: keyIdx, name: keyTok.value, scope, isShorthandObjProp: true });
           }
-          i = closeB + 1;
-          continue;
-        }
-      }
-
-      // 9. Identifier reference
-      if (t.type === 'ident') {
-        const prev = i > 0 ? tokens[i - 1] : null;
-        const next = i + 1 < n ? tokens[i + 1] : null;
-        const isMember = prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.');
-        const isLabel = next && next.value === ':' && prev && (prev.value === ';' || prev.value === '{' || prev.value === '}');
-        if (!isMember && !isLabel && !KEYWORDS.has(t.value) && !t.value.startsWith('#')) {
-          scope.refs.push({ idx: i, name: t.value, isShorthandProp: false });
-        }
-      }
-
-      i++;
-    }
-  }
-
-  function scanObjectLiteral(scope, startIdx, endIdx) {
-    let i = startIdx;
-    while (i <= endIdx) {
-      const t = tokens[i];
-      if (t.value === ',') {
-        i++;
-        continue;
-      }
-      // Spread `{ ...expr }`
-      if (t.value === '...') {
-        const exprStart = i + 1;
-        const exprEnd = findObjPropEnd(exprStart, endIdx);
-        scanRange(scope, exprStart, exprEnd, false);
-        i = exprEnd + 1;
-        continue;
-      }
-      // Optional `async` / `get` / `set` / `*` before method
-      let p = i;
-      if (
-        tokens[p]?.type === 'ident' &&
-        (tokens[p].value === 'async' || tokens[p].value === 'get' || tokens[p].value === 'set') &&
-        p + 1 <= endIdx &&
-        tokens[p + 1].value !== ':' &&
-        tokens[p + 1].value !== ',' &&
-        tokens[p + 1].value !== '('
-      ) {
-        p++;
-      }
-      if (p <= endIdx && tokens[p].value === '*') p++;
-
-      // Computed key `{ [expr]: val }` or `{ [expr]() {} }`
-      if (p <= endIdx && tokens[p].value === '[') {
-        const closeK = findMatchingClose(tokens, p);
-        if (closeK !== -1 && closeK <= endIdx) {
-          scanRange(scope, p + 1, closeK - 1, false);
-          p = closeK + 1;
-        }
-      } else if (p <= endIdx && (tokens[p].type === 'ident' || tokens[p].type === 'str' || tokens[p].type === 'num')) {
-        const next = tokens[p + 1];
-        // Shorthand property `{ longName }` or `{ longName, ... }`
-        if (p === i && tokens[p].type === 'ident' && (!next || next.value === ',' || p === endIdx)) {
-          if (!KEYWORDS.has(tokens[p].value)) {
-            scope.refs.push({ idx: p, name: tokens[p].value, isShorthandProp: true });
+          // Possible destructuring assignment default `{ a = 1 } = obj`
+          if (isPunct(peek(), '=')) {
+            pos += 1;
+            parseAssignmentExpr(scope);
           }
-          i = p + 1;
-          continue;
-        }
-        p++;
-      }
-
-      // Method shorthand `foo(...) { ... }`
-      if (p <= endIdx && tokens[p].value === '(') {
-        const closeP = findMatchingClose(tokens, p);
-        if (closeP !== -1 && closeP < endIdx && tokens[closeP + 1]?.value === '{') {
-          const closeB = findMatchingClose(tokens, closeP + 1);
-          if (closeB !== -1 && closeB <= endIdx) {
-            const mScope = makeScope('fn', scope, p);
-            mScope.end = closeB;
-            parseParamList(mScope, p, closeP);
-            scanRange(mScope, closeP + 2, closeB - 1, false);
-            i = closeB + 1;
-            continue;
-          }
-        }
-      }
-
-      // Standard `key: value`
-      if (p <= endIdx && tokens[p].value === ':') {
-        const valStart = p + 1;
-        const valEnd = findObjPropEnd(valStart, endIdx);
-        scanRange(scope, valStart, valEnd, true);
-        i = valEnd + 1;
-        continue;
-      }
-
-      i++;
-    }
-  }
-
-  function findObjPropEnd(startIdx, endIdx) {
-    let depthP = 0;
-    let depthB = 0;
-    let depthC = 0;
-    let i = startIdx;
-    while (i <= endIdx) {
-      const v = tokens[i].value;
-      if (tokens[i].type === 'punct') {
-        if (v === '(') depthP++;
-        else if (v === ')') depthP--;
-        else if (v === '[') depthB++;
-        else if (v === ']') depthB--;
-        else if (v === '{') depthC++;
-        else if (v === '}') depthC--;
-        else if (v === ',' && depthP === 0 && depthB === 0 && depthC === 0) break;
-      }
-      i++;
-    }
-    return i - 1;
-  }
-
-  scanRange(rootScope, 0, n - 1, false);
-
-  // Resolve references to their declaring scope and mark forbidden names per scope
-  // A name N assigned to a declaration in scope S must NOT collide with:
-  // 1) Any unmangled identifier (external global or unmangled decl) referenced in S or any descendant of S
-  // 2) Any outer mangled name that is referenced inside S or any descendant of S
-  // 3) Any other mangled name in S
-  const resolvedRefs = new Map(); // declEntry -> [{ idx, isShorthandProp }]
-  const scopeCapturedOuterDecls = new Map(); // scope -> Set<declEntry>
-  const scopeFreeNames = new Map(); // scope -> Set<string>
-
-  function getSet(map, key) {
-    let s = map.get(key);
-    if (!s) { s = new Set(); map.set(key, s); }
-    return s;
-  }
-
-  function resolveWalk(scope) {
-    for (const ref of scope.refs) {
-      let cur = scope;
-      let foundScope = null;
-      let foundDecl = null;
-      while (cur) {
-        if (cur.decls.has(ref.name)) {
-          foundScope = cur;
-          foundDecl = cur.decls.get(ref.name);
-          break;
-        }
-        cur = cur.parent;
-      }
-      if (foundDecl && !foundScope.hasWithOrEval) {
-        let list = resolvedRefs.get(foundDecl);
-        if (!list) { list = []; resolvedRefs.set(foundDecl, list); }
-        list.push(ref);
-        // Mark every intermediate scope between ref's scope and foundScope as capturing foundDecl
-        let walk = scope;
-        while (walk && walk !== foundScope) {
-          getSet(scopeCapturedOuterDecls, walk).add(foundDecl);
-          walk = walk.parent;
         }
       } else {
-        // Free/external name: forbid this name in this scope and all ancestors up to root
-        let walk = scope;
-        while (walk) {
-          getSet(scopeFreeNames, walk).add(ref.name);
-          walk = walk.parent;
-        }
+        pos += 1;
       }
+      if (isPunct(peek(), ',')) pos += 1;
     }
-    // Also record every unmangled decl (1-char names or in with/eval scopes) as reserved in ancestor scopes
-    for (const [name, decl] of scope.decls.entries()) {
-      if (scope.hasWithOrEval || name.length <= 1) {
-        let walk = scope;
-        while (walk) {
-          getSet(scopeFreeNames, walk).add(name);
-          walk = walk.parent;
-        }
-        decl.unmangled = true;
-      }
-    }
-    for (const ch of scope.children) resolveWalk(ch);
+    if (isPunct(peek(), '}')) pos += 1;
   }
-  resolveWalk(rootScope);
 
-  // Propagate child free names and child captured outer names upward so parent scopes never pick a name
-  // that shadows an inner unmangled local (e.g. `{ a = outerDefault }`).
-  const subtreeReservedNames = new Map();
-  function collectSubtreeReserved(scope) {
-    const res = new Set(scopeFreeNames.get(scope) || []);
-    for (const [name, decl] of scope.decls.entries()) {
-      if (decl.unmangled) res.add(name);
-    }
-    for (const ch of scope.children) {
-      const childRes = collectSubtreeReserved(ch);
-      for (const name of childRes) res.add(name);
-    }
-    subtreeReservedNames.set(scope, res);
-    return res;
-  }
-  collectSubtreeReserved(rootScope);
-
-  // Assign mangled names top-down
-  const declAssigned = new Map(); // declEntry -> newName
-  const tokenReplacements = new Map(); // tokenIdx -> { newName, expandShorthand: boolean }
-
-  function assignWalk(scope, ancestorAssigned) {
-    const forbidden = new Set(subtreeReservedNames.get(scope) || []);
-    // Any outer decl captured inside this scope or its descendants cannot be shadowed
-    const captured = scopeCapturedOuterDecls.get(scope);
-    if (captured) {
-      for (const d of captured) {
-        forbidden.add(declAssigned.get(d) || d.name);
+  function parseTemplateLiteral(scope) {
+    while (pos < len && tokens[pos].type === 'tpl') {
+      const val = tokens[pos].value;
+      pos += 1;
+      if (val.endsWith('${')) {
+        parseExpr(scope);
+      } else {
+        break;
       }
     }
-    // Also avoid colliding with already-assigned or unmangled outer names captured by children
-    for (const ch of scope.children) {
-      const chCap = scopeCapturedOuterDecls.get(ch);
-      if (chCap) {
-        for (const d of chCap) {
-          forbidden.add(declAssigned.get(d) || d.name);
+  }
+
+  function parsePrimaryAndPostfix(scope, allowCall = true) {
+    const startPos = pos;
+    const t = peek();
+    if (!t) return;
+
+    // Prefix unary operators
+    if (
+      (t.type === 'punct' && (t.value === '!' || t.value === '~' || t.value === '+' || t.value === '-' || t.value === '++' || t.value === '--' || t.value === '...')) ||
+      (t.type === 'ident' && (t.value === 'typeof' || t.value === 'void' || t.value === 'delete' || t.value === 'await' || t.value === 'yield'))
+    ) {
+      if (t.value === 'yield' && isPunct(peek(1), '*')) pos += 1;
+      pos += 1;
+      // Bare `yield` before `;` / `}` / `)` / `]` / `,` / newline
+      if (t.value === 'yield' && (!peek() || peek().nlBefore || isPunct(peek(), ';') || isPunct(peek(), '}') || isPunct(peek(), ')') || isPunct(peek(), ']') || isPunct(peek(), ','))) {
+        return;
+      }
+      parsePrimaryAndPostfix(scope, allowCall);
+      return;
+    }
+
+    if (isIdent(t, 'new')) {
+      pos += 1;
+      if (isPunct(peek(), '.')) {
+        // `new.target`
+        pos += 2;
+      } else {
+        parsePrimaryAndPostfix(scope, true);
+      }
+      return;
+    }
+
+    // Arrow function
+    if (isArrowAhead()) {
+      parseArrowFunction(scope);
+      return;
+    }
+
+    // Function expression
+    if (isIdent(t, 'function') || (isIdent(t, 'async') && isIdent(peek(1), 'function') && !peek(1).nlBefore)) {
+      parseFunction(scope, false);
+    } else if (isIdent(t, 'class')) {
+      parseClass(scope, false);
+    } else if (isPunct(t, '{')) {
+      parseObjectLiteral(scope);
+    } else if (isPunct(t, '[')) {
+      pos += 1;
+      while (pos < len && !isPunct(peek(), ']')) {
+        if (isPunct(peek(), ',')) {
+          pos += 1;
+          continue;
+        }
+        parseAssignmentExpr(scope);
+        if (isPunct(peek(), ',')) pos += 1;
+      }
+      if (isPunct(peek(), ']')) pos += 1;
+    } else if (isPunct(t, '(')) {
+      pos += 1;
+      parseExpr(scope);
+      if (isPunct(peek(), ')')) pos += 1;
+    } else if (t.type === 'tpl') {
+      parseTemplateLiteral(scope);
+    } else if (t.type === 'num' || t.type === 'str' || t.type === 'regex') {
+      pos += 1;
+    } else if (t.type === 'ident') {
+      const idx = pos;
+      pos += 1;
+      if (t.value === 'eval' && isPunct(peek(), '(')) {
+        let s = scope;
+        while (s) {
+          s.noMangle = true;
+          s = s.parent;
         }
       }
-    }
-    // Also avoid names already assigned in ancestor scopes if this scope itself is a block inside same function
-    if (scope.kind === 'block') {
-      for (const name of ancestorAssigned) forbidden.add(name);
+      if (t.value === 'undefined') {
+        const next = peek();
+        const blocked =
+          isPunct(next, '.') || isPunct(next, '?.') || isPunct(next, '[') ||
+          isPunct(next, '(') || isPunct(next, '**') || next?.type === 'tpl';
+        if (!blocked) {
+          foldCandidates.push({ idx, kind: 'undefined', scope });
+        }
+        refs.push({ idx, name: 'undefined', scope, isShorthandObjProp: false });
+      } else if (t.value === 'true' || t.value === 'false') {
+        const next = peek();
+        const blocked =
+          isPunct(next, '.') || isPunct(next, '?.') || isPunct(next, '[') ||
+          isPunct(next, '(') || isPunct(next, '**') || next?.type === 'tpl';
+        if (!blocked) {
+          foldCandidates.push({ idx, kind: t.value, scope });
+        }
+      } else if (!RESERVED_WORDS.has(t.value) && !t.value.startsWith('#')) {
+        refs.push({ idx, name: t.value, scope, isShorthandObjProp: false });
+      }
+    } else {
+      return;
     }
 
-    // Sort decls in this scope by frequency (most references get 1-char names first)
-    const declList = [];
-    const localAssigned = new Set(scope.kind === 'block' ? ancestorAssigned : []);
-    for (const decl of scope.decls.values()) {
-      if (decl.unmangled || scope.hasWithOrEval) {
-        localAssigned.add(decl.name);
+    // Postfix loop: `.prop`, `?.prop`, `[expr]`, `(args)`, `` `tpl` ``, `++`, `--`
+    while (pos < len) {
+      const nt = peek();
+      if (!nt) break;
+      if (isPunct(nt, '.') || isPunct(nt, '?.')) {
+        pos += 1;
+        if (isPunct(peek(), '(') || isPunct(peek(), '[')) {
+          continue;
+        }
+        // Property name: skip (do NOT record as ref or fold)
+        if (peek()?.type === 'ident') pos += 1;
         continue;
       }
-      const refs = resolvedRefs.get(decl) || [];
-      declList.push({ decl, score: decl.indices.length + refs.length });
+      if (isPunct(nt, '[')) {
+        if (nt.nlBefore && pos > startPos) {
+          // Could still be computed member access across newline, parse inside
+        }
+        pos += 1;
+        parseExpr(scope);
+        if (isPunct(peek(), ']')) pos += 1;
+        continue;
+      }
+      if (allowCall && isPunct(nt, '(')) {
+        pos += 1;
+        while (pos < len && !isPunct(peek(), ')')) {
+          parseAssignmentExpr(scope);
+          if (isPunct(peek(), ',')) pos += 1;
+        }
+        if (isPunct(peek(), ')')) pos += 1;
+        continue;
+      }
+      if (nt.type === 'tpl') {
+        parseTemplateLiteral(scope);
+        continue;
+      }
+      if ((isPunct(nt, '++') || isPunct(nt, '--')) && !nt.nlBefore) {
+        pos += 1;
+        continue;
+      }
+      break;
     }
-    declList.sort((a, b) => b.score - a.score);
+  }
 
-    let candIdx = 0;
+  const BINARY_OPS = new Set([
+    '*', '/', '%', '**', '+', '-', '<<', '>>', '>>>', '<', '<=', '>', '>=',
+    '==', '!=', '===', '!==', '&', '^', '|', '&&', '||', '??',
+    '=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=',
+    '&=', '|=', '^=', '&&=', '||=', '??=',
+  ]);
 
-    for (const { decl } of declList) {
-      let shortName;
-      while (true) {
-        shortName = indexToMangleName(candIdx++);
-        if (RESERVED_MANGLE.has(shortName) || forbidden.has(shortName) || localAssigned.has(shortName)) {
-          continue;
+  function parseAssignmentExpr(scope, allowIn = true) {
+    if (isArrowAhead()) {
+      parseArrowFunction(scope);
+      return;
+    }
+    parsePrimaryAndPostfix(scope, true);
+    while (pos < len) {
+      const nt = peek();
+      if (!nt) break;
+      if (isPunct(nt, '?')) {
+        pos += 1;
+        parseAssignmentExpr(scope, true);
+        if (isPunct(peek(), ':')) {
+          pos += 1;
+          parseAssignmentExpr(scope, allowIn);
         }
         break;
       }
-      // Only mangle if strictly shorter (or equal length avoided)
-      if (shortName.length >= decl.name.length) {
-        decl.unmangled = true;
-        localAssigned.add(decl.name);
+      if (
+        (nt.type === 'punct' && BINARY_OPS.has(nt.value)) ||
+        (nt.type === 'ident' && (nt.value === 'instanceof' || (allowIn && nt.value === 'in')))
+      ) {
+        pos += 1;
+        if (isArrowAhead()) {
+          parseArrowFunction(scope);
+        } else {
+          parsePrimaryAndPostfix(scope, true);
+        }
         continue;
       }
-      declAssigned.set(decl, shortName);
-      localAssigned.add(shortName);
-
-      for (const idx of decl.indices) {
-        tokenReplacements.set(idx, {
-          newName: shortName,
-          origName: decl.name,
-          expandShorthand: decl.shorthandIdxs.has(idx),
-        });
-      }
-      const refs = resolvedRefs.get(decl) || [];
-      for (const ref of refs) {
-        tokenReplacements.set(ref.idx, {
-          newName: shortName,
-          origName: decl.name,
-          expandShorthand: ref.isShorthandProp,
-        });
-      }
-    }
-
-    for (const ch of scope.children) {
-      assignWalk(ch, localAssigned);
+      break;
     }
   }
-  assignWalk(rootScope, new Set());
 
-  if (tokenReplacements.size === 0) return tokens;
-
-  const out = [];
-  for (let i = 0; i < n; i++) {
-    const rep = tokenReplacements.get(i);
-    if (!rep) {
-      out.push(tokens[i]);
-    } else if (rep.expandShorthand) {
-      out.push({ ...tokens[i], value: rep.origName });
-      out.push({ type: 'punct', value: ':', line: tokens[i].line, nlBefore: false });
-      out.push({ ...tokens[i], value: rep.newName, nlBefore: false });
-    } else {
-      out.push({ ...tokens[i], value: rep.newName });
+  function parseExpr(scope, allowIn = true) {
+    parseAssignmentExpr(scope, allowIn);
+    while (isPunct(peek(), ',')) {
+      pos += 1;
+      parseAssignmentExpr(scope, allowIn);
     }
   }
-  return out;
-}
 
-// --- Constant folding: `undefined` -> `void 0`, `true` -> `!0`, `false` -> `!1` ---
-function collectShadowedUndefinedRanges(tokens) {
-  const ranges = [];
-  const n = tokens.length;
-  function paramHasUndefined(openP, closeP) {
-    for (let k = openP + 1; k < closeP; k++) {
-      if (tokens[k].type === 'ident' && tokens[k].value === 'undefined') {
-        const prev = tokens[k - 1];
-        if (!prev || (prev.value !== '.' && prev.value !== '?.')) return true;
+  function parseVarDecl(scope, kind, allowIn = true) {
+    pos += 1; // skip `const`/`let`/`var`
+    while (pos < len) {
+      parseBindingPattern(scope, kind);
+      // Note: parseBindingPattern already handles `= expr`, EXCEPT if allowIn is false in `for (const x in ...)`
+      if (isPunct(peek(), ',')) {
+        pos += 1;
+        continue;
       }
+      break;
     }
-    return false;
+    // Consume optional `;` if not in `for` header
+    if (allowIn && isPunct(peek(), ';')) pos += 1;
   }
-  for (let i = 0; i < n; i++) {
-    const t = tokens[i];
-    // `undefined => ...`
-    if (t.type === 'ident' && t.value === 'undefined' && tokens[i + 1]?.value === '=>') {
-      const bodyStart = i + 2;
-      if (tokens[bodyStart]?.value === '{') {
-        const cb = findMatchingClose(tokens, bodyStart);
-        if (cb !== -1) ranges.push([i, cb]);
-      } else if (bodyStart < n) {
-        const end = findConstStmtEnd(tokens, bodyStart, n).end;
-        ranges.push([i, end]);
-      }
+
+  function parseStatement(scope) {
+    const t = peek();
+    if (!t) return;
+
+    if (isPunct(t, ';')) {
+      pos += 1;
+      return;
     }
-    // `(... undefined ...) => ...` or `function ...(... undefined ...) { ... }` or `catch (undefined) { ... }`
-    if (t.type === 'punct' && t.value === '(') {
-      const cp = findMatchingClose(tokens, i);
-      if (cp !== -1 && paramHasUndefined(i, cp)) {
-        if (tokens[cp + 1]?.value === '=>') {
-          const bodyStart = cp + 2;
-          if (tokens[bodyStart]?.value === '{') {
-            const cb = findMatchingClose(tokens, bodyStart);
-            if (cb !== -1) ranges.push([i, cb]);
-          } else if (bodyStart < n) {
-            // Arrow expression body ends at unmatched `)`, `]`, `}`, `,`, `;`
-            let dp = 0, db = 0, dc = 0, k = bodyStart;
-            while (k < n) {
-              const v = tokens[k].value;
-              if (tokens[k].type === 'punct') {
-                if (v === '(') dp++;
-                else if (v === ')') { if (dp === 0) break; dp--; }
-                else if (v === '[') db++;
-                else if (v === ']') { if (db === 0) break; db--; }
-                else if (v === '{') dc++;
-                else if (v === '}') { if (dc === 0) break; dc--; }
-                else if ((v === ',' || v === ';') && dp === 0 && db === 0 && dc === 0) break;
-              }
-              k++;
+
+    // Labeled statement `lbl: <stmt>`
+    if (t.type === 'ident' && !RESERVED_WORDS.has(t.value) && isPunct(peek(1), ':')) {
+      pos += 2;
+      parseStatement(scope);
+      return;
+    }
+
+    // Block statement `{ ... }`
+    if (isPunct(t, '{')) {
+      const bScope = enterScope(scope, false);
+      parseBlock(bScope, true);
+      return;
+    }
+
+    // Variable declarations `const`/`let`/`var`
+    if (isIdent(t, 'const') || isIdent(t, 'let') || isIdent(t, 'var')) {
+      parseVarDecl(scope, t.value, true);
+      return;
+    }
+
+    // Function declaration
+    if (isIdent(t, 'function') || (isIdent(t, 'async') && isIdent(peek(1), 'function') && !peek(1).nlBefore)) {
+      parseFunction(scope, true);
+      return;
+    }
+
+    // Class declaration
+    if (isIdent(t, 'class')) {
+      parseClass(scope, true);
+      return;
+    }
+
+    // `if (...) <stmt> [else <stmt>]`
+    if (isIdent(t, 'if')) {
+      pos += 1;
+      if (isPunct(peek(), '(')) {
+        pos += 1;
+        parseExpr(scope);
+        if (isPunct(peek(), ')')) pos += 1;
+      }
+      parseStatement(scope);
+      if (isIdent(peek(), 'else')) {
+        pos += 1;
+        parseStatement(scope);
+      }
+      return;
+    }
+
+    // `for [await] (...) <stmt>` — creates dedicated block scope even for braceless single-statement body!
+    if (isIdent(t, 'for')) {
+      pos += 1;
+      if (isIdent(peek(), 'await')) pos += 1;
+      const loopScope = enterScope(scope, false);
+      if (isPunct(peek(), '(')) {
+        pos += 1;
+        if (isIdent(peek(), 'const') || isIdent(peek(), 'let') || isIdent(peek(), 'var')) {
+          const kind = peek().value;
+          pos += 1;
+          parseBindingPattern(loopScope, kind);
+          if (isIdent(peek(), 'in') || isIdent(peek(), 'of')) {
+            pos += 1;
+            parseExpr(loopScope);
+          } else {
+            while (isPunct(peek(), ',')) {
+              pos += 1;
+              parseBindingPattern(loopScope, kind);
             }
-            ranges.push([i, k - 1]);
-          }
-        } else if (tokens[cp + 1]?.value === '{') {
-          const cb = findMatchingClose(tokens, cp + 1);
-          if (cb !== -1) ranges.push([i, cb]);
-        }
-      }
-    }
-    // `const/let/var undefined = ...`
-    if (t.type === 'ident' && (t.value === 'const' || t.value === 'let' || t.value === 'var') && tokens[i + 1]?.type === 'ident' && tokens[i + 1].value === 'undefined') {
-      ranges.push([i, n - 1]);
-    }
-  }
-  return ranges;
-}
-
-function foldConstants(tokens) {
-  const n = tokens.length;
-  const out = [];
-  const shadowedUndefinedRanges = collectShadowedUndefinedRanges(tokens);
-  const isUndefinedShadowed = (idx) => {
-    for (let r = 0; r < shadowedUndefinedRanges.length; r++) {
-      if (idx >= shadowedUndefinedRanges[r][0] && idx <= shadowedUndefinedRanges[r][1]) return true;
-    }
-    return false;
-  };
-  // Track braces/parens to know when we're inside a class body (avoid folding class field names `true = 11` / `undefined`)
-  const braceStack = []; // 'class' | 'obj' | 'block'
-  let pendingClassBody = false;
-
-  for (let i = 0; i < n; i++) {
-    const t = tokens[i];
-    const prev = i > 0 ? tokens[i - 1] : null;
-    const next = i + 1 < n ? tokens[i + 1] : null;
-
-    if (t.type === 'ident' && t.value === 'class') {
-      pendingClassBody = true;
-    } else if (t.type === 'punct' && t.value === '{') {
-      if (pendingClassBody) {
-        braceStack.push('class');
-        pendingClassBody = false;
-      } else {
-        const isObj = Boolean(
-          prev &&
-          ((prev.type === 'punct' && UNARY_OR_BIN_PREV.has(prev.value) && prev.value !== ';' && prev.value !== '{' && prev.value !== '}' && prev.value !== '=>') ||
-            (prev.type === 'ident' && OBJ_PREV_KW.has(prev.value)))
-        );
-        braceStack.push(isObj ? 'obj' : 'block');
-      }
-    } else if (t.type === 'punct' && t.value === '}') {
-      braceStack.pop();
-    }
-
-    const inClassBody = braceStack.length > 0 && braceStack[braceStack.length - 1] === 'class';
-    const inObjLiteral = braceStack.length > 0 && braceStack[braceStack.length - 1] === 'obj';
-
-    if (t.type === 'ident' && (t.value === 'true' || t.value === 'false' || t.value === 'undefined')) {
-      const isMember = prev && prev.type === 'punct' && (prev.value === '.' || prev.value === '?.');
-      const isObjKey = next && next.type === 'punct' && next.value === ':' && prev && (prev.value === '{' || prev.value === ',');
-      const isPostfixTarget = next && next.type === 'punct' && (next.value === '.' || next.value === '?.' || next.value === '[' || next.value === '(');
-      const isDeclOrParam =
-        t.value === 'undefined' &&
-        (isUndefinedShadowed(i) ||
-          (prev && prev.type === 'punct' && (prev.value === '(' || prev.value === ',') && next && (next.value === ')' || next.value === ',' || next.value === '=')) ||
-          (inObjLiteral && prev && (prev.value === '{' || prev.value === ',') && next && (next.value === '}' || next.value === ',')) ||
-          (prev && prev.type === 'ident' && (prev.value === 'const' || prev.value === 'let' || prev.value === 'var' || prev.value === 'function')));
-      const isClassFieldName =
-        inClassBody &&
-        (!prev || prev.nlBefore || prev.value === '{' || prev.value === ';' || (prev.type === 'ident' && prev.value === 'static'));
-
-      if (!isMember && !isObjKey && !isPostfixTarget && !isDeclOrParam && !isClassFieldName) {
-        if (t.value === 'undefined') {
-          // Ensure `void 0` doesn't get parsed differently if preceded by `typeof` or unary/postfix
-          if (!(prev && prev.type === 'ident' && prev.value === 'typeof')) {
-            out.push({ type: 'ident', value: 'void', line: t.line, nlBefore: t.nlBefore });
-            out.push({ type: 'num', value: '0', line: t.line, nlBefore: false });
-            continue;
+            if (isPunct(peek(), ';')) pos += 1;
+            if (!isPunct(peek(), ';') && !isPunct(peek(), ')')) parseExpr(loopScope);
+            if (isPunct(peek(), ';')) pos += 1;
+            if (!isPunct(peek(), ')')) parseExpr(loopScope);
           }
         } else {
-          // Fold `true` -> `!0`, `false` -> `!1` (safe in value positions including ternary `? true : false`)
-          const safePrev =
-            !prev ||
-            (prev.type === 'punct' && UNARY_OR_BIN_PREV.has(prev.value)) ||
-            (prev.type === 'ident' && EXPR_PREV_KW.has(prev.value));
-          if (safePrev && !(prev && prev.type === 'ident' && prev.value === 'typeof')) {
-            out.push({ type: 'punct', value: '!', line: t.line, nlBefore: t.nlBefore });
-            out.push({ type: 'num', value: t.value === 'true' ? '0' : '1', line: t.line, nlBefore: false });
-            continue;
+          if (!isPunct(peek(), ';') && !isPunct(peek(), ')')) {
+            parseExpr(loopScope, false);
+            if (isIdent(peek(), 'in') || isIdent(peek(), 'of')) {
+              pos += 1;
+              parseExpr(loopScope);
+            }
+          }
+          if (isPunct(peek(), ';')) {
+            pos += 1;
+            if (!isPunct(peek(), ';') && !isPunct(peek(), ')')) parseExpr(loopScope);
+            if (isPunct(peek(), ';')) pos += 1;
+            if (!isPunct(peek(), ')')) parseExpr(loopScope);
+          }
+        }
+        if (isPunct(peek(), ')')) pos += 1;
+      }
+      parseStatement(loopScope);
+      return;
+    }
+
+    // `while (...) <stmt>`
+    if (isIdent(t, 'while')) {
+      pos += 1;
+      if (isPunct(peek(), '(')) {
+        pos += 1;
+        parseExpr(scope);
+        if (isPunct(peek(), ')')) pos += 1;
+      }
+      parseStatement(scope);
+      return;
+    }
+
+    // `do <stmt> while (...)`
+    if (isIdent(t, 'do')) {
+      pos += 1;
+      parseStatement(scope);
+      if (isIdent(peek(), 'while')) {
+        pos += 1;
+        if (isPunct(peek(), '(')) {
+          pos += 1;
+          parseExpr(scope);
+          if (isPunct(peek(), ')')) pos += 1;
+        }
+      }
+      if (isPunct(peek(), ';')) pos += 1;
+      return;
+    }
+
+    // `switch (...) { case ...: default: }`
+    if (isIdent(t, 'switch')) {
+      pos += 1;
+      if (isPunct(peek(), '(')) {
+        pos += 1;
+        parseExpr(scope);
+        if (isPunct(peek(), ')')) pos += 1;
+      }
+      const swScope = enterScope(scope, false);
+      if (isPunct(peek(), '{')) {
+        pos += 1;
+        while (pos < len && !isPunct(peek(), '}')) {
+          if (isIdent(peek(), 'case')) {
+            pos += 1;
+            parseExpr(swScope);
+            if (isPunct(peek(), ':')) pos += 1;
+          } else if (isIdent(peek(), 'default')) {
+            pos += 1;
+            if (isPunct(peek(), ':')) pos += 1;
+          } else {
+            parseStatement(swScope);
+          }
+        }
+        if (isPunct(peek(), '}')) {
+          stmtBlockCloseSet.add(pos);
+          pos += 1;
+        }
+      }
+      return;
+    }
+
+    // `try { ... } [catch [(e)] { ... }] [finally { ... }]`
+    if (isIdent(t, 'try')) {
+      pos += 1;
+      const tryScope = enterScope(scope, false);
+      parseBlock(tryScope, true);
+      if (isIdent(peek(), 'catch')) {
+        pos += 1;
+        const catchScope = enterScope(scope, false);
+        if (isPunct(peek(), '(')) {
+          pos += 1;
+          parseBindingPattern(catchScope, 'let');
+          if (isPunct(peek(), ')')) pos += 1;
+        }
+        parseBlock(catchScope, true);
+      }
+      if (isIdent(peek(), 'finally')) {
+        pos += 1;
+        const finScope = enterScope(scope, false);
+        parseBlock(finScope, true);
+      }
+      return;
+    }
+
+    // `with (...) <stmt>` -> disable mangling for enclosing scopes
+    if (isIdent(t, 'with')) {
+      let s = scope;
+      while (s) {
+        s.noMangle = true;
+        s = s.parent;
+      }
+      pos += 1;
+      if (isPunct(peek(), '(')) {
+        pos += 1;
+        parseExpr(scope);
+        if (isPunct(peek(), ')')) pos += 1;
+      }
+      parseStatement(scope);
+      return;
+    }
+
+    // `return` / `throw`
+    if (isIdent(t, 'return') || isIdent(t, 'throw')) {
+      pos += 1;
+      if (peek() && !peek().nlBefore && !isPunct(peek(), ';') && !isPunct(peek(), '}')) {
+        parseExpr(scope);
+      }
+      if (isPunct(peek(), ';')) pos += 1;
+      return;
+    }
+
+    // `break` / `continue` (optional label — NOT a variable ref!)
+    if (isIdent(t, 'break') || isIdent(t, 'continue')) {
+      pos += 1;
+      if (peek()?.type === 'ident' && !peek().nlBefore) pos += 1;
+      if (isPunct(peek(), ';')) pos += 1;
+      return;
+    }
+
+    if (isIdent(t, 'debugger')) {
+      pos += 1;
+      if (isPunct(peek(), ';')) pos += 1;
+      return;
+    }
+
+    // Expression statement
+    const before = pos;
+    parseExpr(scope);
+    if (isPunct(peek(), ';')) pos += 1;
+    // Safety forward-progress guard on unexpected syntax
+    if (pos === before) pos += 1;
+  }
+
+  while (pos < len) {
+    parseStatement(rootScope);
+  }
+
+  // --- Resolve all identifier references to their declaring scope ---
+  const resolvedRefAt = new Map(); // tokIdx -> { binding, isShorthandObjProp }
+  const undefinedShadowedScopes = new Set();
+
+  // Mark any scope that binds `undefined` (and its descendants) so we never fold `undefined` there
+  function markUndefinedShadows(scope, shadowed) {
+    const nowShadowed = shadowed || scope.bindings.has('undefined');
+    if (nowShadowed) undefinedShadowedScopes.add(scope);
+    for (const c of scope.children) markUndefinedShadows(c, nowShadowed);
+  }
+  markUndefinedShadows(rootScope, false);
+
+  for (const r of refs) {
+    let s = r.scope;
+    let found = null;
+    const traversed = [];
+    while (s) {
+      if (s.bindings.has(r.name)) {
+        found = s.bindings.get(r.name);
+        break;
+      }
+      traversed.push(s);
+      s = s.parent;
+    }
+    if (found) {
+      found.refs.push(r.idx);
+      if (r.isShorthandObjProp) found.shorthandObjProps.push(r.idx);
+      resolvedRefAt.set(r.idx, { binding: found, isShorthandObjProp: r.isShorthandObjProp });
+      // Every intermediate scope captures this outer binding AND its own bindings cannot collide with it
+      for (const inter of traversed) {
+        inter.capturedFromOuter.add(found);
+        for (const bName of inter.bindings.keys()) {
+          found.descendantBoundNames.add(bName);
+        }
+      }
+    } else {
+      // Unresolved global name: reserve in this scope and all ancestors so no local shadows it
+      let cur = r.scope;
+      while (cur) {
+        cur.freeNames.add(r.name);
+        cur = cur.parent;
+      }
+    }
+  }
+
+  // Propagate `freeNames` down into child scopes? No — child scopes CAN shadow globals if they aren't used inside the child.
+  // We already propagated `freeNames` UP to all ancestors, so an ancestor won't shadow a global used in a child!
+
+  // Propagate `descendantBoundNames` (any binding name in any descendant that references an outer binding
+  // will later be mangled AFTER the outer binding, so inner scopes check `capturedFromOuter`!).
+  // However, if a descendant has an UNMANGLED binding (e.g. a 1-char name or `noMangle` scope),
+  // we must reserve that original name on the outer binding right now!
+  function collectUnmangledReserved(scope) {
+    const set = new Set();
+    for (const [bName, bInfo] of scope.bindings) {
+      if (scope.noMangle || bInfo.unmangleable) {
+        set.add(bName);
+      }
+    }
+    for (const c of scope.children) {
+      for (const n of collectUnmangledReserved(c)) set.add(n);
+    }
+    scope._descUnmangled = set;
+    return set;
+  }
+  collectUnmangledReserved(rootScope);
+
+  // Also collect all original binding names of descendant scopes that have a binding used alongside a captured outer var
+  function assignNames(scope) {
+    if (!scope.noMangle && scope.bindings.size > 0) {
+      const forbidden = new Set(RESERVED_WORDS);
+      for (const fn of scope.freeNames) forbidden.add(fn);
+      // Reserve already-assigned names of outer bindings captured by this scope or its descendants
+      for (const cap of scope.capturedFromOuter) {
+        if (cap.mangled) forbidden.add(cap.mangled);
+        else forbidden.add(cap.name);
+      }
+      // Reserve any unmangled binding in this scope or descendants
+      for (const unm of scope._descUnmangled) forbidden.add(unm);
+      // Reserve any outer scope's unmangled binding if captured
+      // Sort bindings in this scope by usage frequency (descending) so hot vars get 1-char names
+      const list = [...scope.bindings.values()]
+        .filter((b) => !b.unmangleable)
+        .sort((a, b) => (b.refs.length + b.declTokens.length) - (a.refs.length + a.declTokens.length));
+
+      let idx = 0;
+      for (const b of list) {
+        // Also avoid original names of unmangled bindings in descendants that reference `b`
+        let candidate;
+        do {
+          candidate = indexToShortName(idx);
+          idx += 1;
+        } while (forbidden.has(candidate));
+        b.mangled = candidate;
+        forbidden.add(candidate);
+      }
+    }
+    for (const c of scope.children) {
+      assignNames(c);
+    }
+  }
+  assignNames(rootScope);
+
+  // --- Build transformed token list ---
+  const replaceMap = new Map(); // tokIdx -> Array<token>
+
+  // 1. Apply mangled names to declarations, shorthand destructuring, references, and shorthand object properties
+  function collectMangleEdits(scope) {
+    for (const b of scope.bindings.values()) {
+      if (!b.mangled || b.mangled === b.name) continue;
+      const shorthandDeclSet = new Set(b.shorthandDecls);
+      const shorthandPropSet = new Set(b.shorthandObjProps);
+
+      for (const idx of b.declTokens) {
+        const orig = tokens[idx];
+        if (shorthandDeclSet.has(idx)) {
+          // `{ longProp }` -> `{ longProp: a }`
+          replaceMap.set(idx, [
+            orig,
+            { type: 'punct', value: ':', line: orig.line, nlBefore: false },
+            { type: 'ident', value: b.mangled, line: orig.line, nlBefore: false },
+          ]);
+        } else {
+          replaceMap.set(idx, [{ ...orig, value: b.mangled }]);
+        }
+      }
+      for (const idx of b.refs) {
+        const orig = tokens[idx];
+        if (shorthandPropSet.has(idx)) {
+          // `{ longName }` -> `{ longName: a }`
+          replaceMap.set(idx, [
+            orig,
+            { type: 'punct', value: ':', line: orig.line, nlBefore: false },
+            { type: 'ident', value: b.mangled, line: orig.line, nlBefore: false },
+          ]);
+        } else {
+          replaceMap.set(idx, [{ ...orig, value: b.mangled }]);
+        }
+      }
+    }
+    for (const c of scope.children) collectMangleEdits(c);
+  }
+  collectMangleEdits(rootScope);
+
+  // 2. Apply constant folding (`undefined` -> `void 0`, `true` -> `!0`, `false` -> `!1`)
+  for (const fc of foldCandidates) {
+    if (replaceMap.has(fc.idx)) continue;
+    const orig = tokens[fc.idx];
+    if (fc.kind === 'undefined') {
+      if (undefinedShadowedScopes.has(fc.scope)) continue;
+      replaceMap.set(fc.idx, [
+        { type: 'ident', value: 'void', line: orig.line, nlBefore: orig.nlBefore },
+        { type: 'num', value: '0', line: orig.line, nlBefore: false },
+      ]);
+    } else if (fc.kind === 'true') {
+      replaceMap.set(fc.idx, [
+        { type: 'punct', value: '!', line: orig.line, nlBefore: orig.nlBefore },
+        { type: 'num', value: '0', line: orig.line, nlBefore: false },
+      ]);
+    } else if (fc.kind === 'false') {
+      replaceMap.set(fc.idx, [
+        { type: 'punct', value: '!', line: orig.line, nlBefore: orig.nlBefore },
+        { type: 'num', value: '1', line: orig.line, nlBefore: false },
+      ]);
+    }
+  }
+
+  const outTokens = [];
+  for (let i = 0; i < len; i += 1) {
+    const repl = replaceMap.get(i);
+    if (repl) {
+      for (const rt of repl) outTokens.push(rt);
+    } else {
+      const tok = tokens[i];
+      if (stmtBlockCloseSet.has(i)) {
+        outTokens.push({ ...tok, _isStmtBlockClose: true });
+      } else {
+        outTokens.push(tok);
+      }
+    }
+  }
+  return outTokens;
+}
+
+/**
+ * Emit compact JS string from transformed tokens while preserving ASI safety,
+ * dropping newlines after statement blocks, and keeping numeric/operator separation.
+ */
+function emitTokens(tokens) {
+  let out = '';
+  let prev = null;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const curr = tokens[i];
+    if (!prev) {
+      out += curr.value;
+      prev = curr;
+      continue;
+    }
+
+    let needNl = false;
+    let needSpace = false;
+
+    if (curr.nlBefore) {
+      // Restricted productions: `return\n.5`, `throw\nx`, `break\nlbl`, `continue\nlbl`, `yield\nx`, `a\n++b`, `a\n--b`
+      if (
+        (prev.type === 'ident' && RESTRICTED_LINE_KW.has(prev.value)) ||
+        (curr.type === 'punct' && (curr.value === '++' || curr.value === '--')) ||
+        (prev.type === 'punct' && (prev.value === '++' || prev.value === '--') && canEndExprToken(curr))
+      ) {
+        needNl = true;
+      } else if (prev.type === 'punct' && prev.value === '}') {
+        // Drop newline after statement block `}`, KEEP ASI newline after expression `}`
+        if (!prev._isStmtBlockClose) {
+          const nextStartsClean =
+            curr.type === 'punct' &&
+            (curr.value === ';' || curr.value === ',' || curr.value === ')' || curr.value === ']' || curr.value === '}' || curr.value === ':' || curr.value === '.' || curr.value === '?.');
+          if (!nextStartsClean) needNl = true;
+        }
+      } else if (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === ',' || prev.value === '(' || prev.value === '[')) {
+        needNl = false;
+      } else if (curr.type === 'punct' && (curr.value === '}' || curr.value === ')' || curr.value === ']' || curr.value === ';')) {
+        needNl = false;
+      } else if (
+        canEndExprToken(prev) &&
+        !(curr.type === 'punct' && BINARY_CONTINUATION_PUNCT.has(curr.value)) &&
+        !(curr.type === 'ident' && BINARY_CONTINUATION_KW.has(curr.value))
+      ) {
+        // Preserve ASI newline between statements without explicit `;`
+        // (e.g. `const a = 1\nconst b = 2`, `x = bar\nbar() {}`, `const obj = { a: 1 }\nconst next = ...`)
+        const prevEndsExpr =
+          prev.type === 'ident' || prev.type === 'num' || prev.type === 'str' || prev.type === 'regex' ||
+          (prev.type === 'tpl' && prev.value.endsWith('`')) ||
+          (prev.type === 'punct' && (prev.value === ')' || prev.value === ']' || prev.value === '++' || prev.value === '--'));
+        const currStartsStmt =
+          curr.type === 'ident' || curr.type === 'num' || curr.type === 'str' || curr.type === 'regex' || curr.type === 'tpl' ||
+          (curr.type === 'punct' && (curr.value === '[' || curr.value === '(' || curr.value === '{' || curr.value === '!' || curr.value === '~' || curr.value === '+' || curr.value === '-' || curr.value === '++' || curr.value === '--'));
+        if (prevEndsExpr && currStartsStmt) {
+          // Exception: `if (x)\nstmt` or `while (x)\nstmt` or `for (...)\nstmt` — `)` is condition close, NOT expression end!
+          if (!(prev.type === 'punct' && prev.value === ')' && prev._condClose)) {
+            needNl = true;
           }
         }
       }
     }
 
-    out.push(t);
+    if (!needNl) {
+      // Check if a single space is required between `prev` and `curr`
+      if (isWordLike(prev) && isWordLike(curr)) {
+        needSpace = true;
+      } else if (prev.type === 'num' && curr.type === 'punct' && curr.value === '.' && !/[.eExXbBoOn]/.test(prev.value)) {
+        // `1 .toString()` must preserve space before `.`!
+        needSpace = true;
+      } else if (prev.type === 'ident' && curr.type === 'regex') {
+        needSpace = true;
+      } else if (prev.type === 'punct' && curr.type === 'punct') {
+        const pv = prev.value;
+        const cv = curr.value;
+        if ((pv === '+' || pv === '++') && (cv === '+' || cv === '++')) needSpace = true;
+        else if ((pv === '-' || pv === '--') && (cv === '-' || cv === '--')) needSpace = true;
+        else if (pv === '/' && (cv === '/' || cv === '*')) needSpace = true;
+      } else if (prev.type === 'punct' && prev.value === '/' && curr.type === 'regex') {
+        needSpace = true;
+      }
+    }
+
+    if (needNl) out += '\n';
+    else if (needSpace) out += ' ';
+    out += curr.value;
+    prev = curr;
   }
+
   return out;
-}
-
-// --- Emit compact JS preserving ASI & statement/expression block boundaries ---
-function classifyClosingBraces(tokens) {
-  // Returns Set of indices of `}` that close statement blocks or function declarations (no ASI needed after them)
-  const stmtBlockCloses = new Set();
-  const stack = []; // 'stmt' | 'expr'
-
-  for (let i = 0; i < tokens.length; i++) {
-    const t = tokens[i];
-    if (t.type !== 'punct') continue;
-    if (t.value === '{') {
-      const prev = i > 0 ? tokens[i - 1] : null;
-      let kind = 'stmt';
-
-      if (prev) {
-        if (prev.type === 'punct') {
-          if (prev.value === '=>') {
-            kind = 'expr';
-          } else if (prev.value === ')') {
-            // Find matching `(` to determine if this is `if/for/while/switch/with/catch` or `function` decl vs expr
-            let openP = -1;
-            let depth = 0;
-            for (let k = i - 1; k >= 0; k--) {
-              if (tokens[k].type === 'punct') {
-                if (tokens[k].value === ')') depth++;
-                else if (tokens[k].value === '(') {
-                  depth--;
-                  if (depth === 0) { openP = k; break; }
-                }
-              }
-            }
-            if (openP > 0) {
-              const b1 = tokens[openP - 1];
-              if (b1.type === 'ident' && (b1.value === 'if' || b1.value === 'for' || b1.value === 'while' || b1.value === 'switch' || b1.value === 'with' || b1.value === 'catch')) {
-                kind = 'stmt';
-              } else {
-                // Check for `[async] function [*] [name] (...) {`
-                let fnKw = -1;
-                if (b1.type === 'ident' && b1.value === 'function') fnKw = openP - 1;
-                else if (b1.value === '*' && openP >= 2 && tokens[openP - 2].value === 'function') fnKw = openP - 2;
-                else if (b1.type === 'ident' && openP >= 2 && tokens[openP - 2].value === 'function') fnKw = openP - 2;
-                else if (b1.type === 'ident' && openP >= 3 && tokens[openP - 2].value === '*' && tokens[openP - 3].value === 'function') fnKw = openP - 3;
-
-                if (fnKw !== -1) {
-                  let startFn = fnKw;
-                  if (startFn > 0 && tokens[startFn - 1].type === 'ident' && tokens[startFn - 1].value === 'async') {
-                    startFn -= 1;
-                  }
-                  const beforeFn = startFn > 0 ? tokens[startFn - 1] : null;
-                  const isDecl =
-                    !beforeFn ||
-                    (beforeFn.type === 'punct' && (beforeFn.value === ';' || beforeFn.value === '{' || beforeFn.value === '}')) ||
-                    (beforeFn.type === 'ident' && beforeFn.value === 'export');
-                  kind = isDecl ? 'stmt' : 'expr';
-                } else {
-                  // Object method or class method
-                  kind = 'expr';
-                }
-              }
-            }
-          } else if (UNARY_OR_BIN_PREV.has(prev.value) && prev.value !== ';' && prev.value !== '{' && prev.value !== '}') {
-            kind = 'expr';
-          }
-        } else if (prev.type === 'ident') {
-          if (prev.value === 'else' || prev.value === 'try' || prev.value === 'finally' || prev.value === 'do') {
-            kind = 'stmt';
-          } else if (EXPR_PREV_KW.has(prev.value)) {
-            kind = 'expr';
-          }
-        }
-      }
-
-      stack.push(kind);
-    } else if (t.value === '}') {
-      const kind = stack.pop();
-      if (kind === 'stmt') stmtBlockCloses.add(i);
-    }
-  }
-
-  return stmtBlockCloses;
-}
-
-function needsSpace(prev, curr) {
-  if (!prev) return false;
-  if (isWordLike(prev) && isWordLike(curr)) return true;
-  // Integer member access `1 .toString()`: prevent `1.toString()`
-  if (prev.type === 'num' && curr.type === 'punct' && curr.value === '.' && !prev.value.includes('.') && !prev.value.includes('e') && !prev.value.includes('E') && !prev.value.includes('x') && !prev.value.includes('X') && !prev.value.includes('n')) {
-    return true;
-  }
-  // Prevent `+ +` -> `++`, `- -` -> `--`, `/ /` -> `//`, `/ *` -> `/*`
-  if (prev.type === 'punct' && curr.type === 'punct') {
-    const a = prev.value;
-    const b = curr.value;
-    if ((a === '+' || a === '++') && (b === '+' || b === '++')) return true;
-    if ((a === '-' || a === '--') && (b === '-' || b === '--')) return true;
-    if (a === '/' && (b === '/' || b === '*')) return true;
-  }
-  // `return /re/` or `return .5` doesn't need space unless ident + num (`.5` starts with `.`, so `return.5` is invalid!)
-  if (prev.type === 'ident' && curr.type === 'num' && curr.value.startsWith('.')) return true;
-  if (prev.type === 'ident' && curr.type === 'regex') return true;
-  return false;
-}
-
-function needsNewline(prev, curr, prevIdx, stmtBlockCloses) {
-  if (!prev || !curr.nlBefore) return false;
-  // Never drop newline after `return`, `throw`, `break`, `continue`, `yield` when followed by an expression on next line
-  if (prev.type === 'ident' && (prev.value === 'return' || prev.value === 'throw' || prev.value === 'break' || prev.value === 'continue' || prev.value === 'yield')) {
-    if (curr.value !== ';' && curr.value !== '}') return true;
-  }
-  // Never drop newline before `++` or `--` (restricted production)
-  if (curr.type === 'punct' && (curr.value === '++' || curr.value === '--')) return true;
-  // Drop newline after `;`, `{`, `,`, `:` or after statement block `}`
-  if (prev.type === 'punct') {
-    if (prev.value === ';' || prev.value === '{' || prev.value === ',' || prev.value === '(' || prev.value === '[') return false;
-    if (prev.value === '}' && stmtBlockCloses.has(prevIdx)) return false;
-    if (UNARY_OR_BIN_PREV.has(prev.value) && prev.value !== ')' && prev.value !== ']' && prev.value !== '}') return false;
-  }
-  if (curr.type === 'punct') {
-    if (curr.value === ';' || curr.value === '}' || curr.value === ')' || curr.value === ']' || curr.value === ',' || curr.value === ':') return false;
-    if (NO_ASI_BEFORE_NEXT.has(curr.value)) return false;
-  }
-  if (curr.type === 'ident' && CONTINUES_STMT_KW.has(curr.value)) return false;
-  if (prev.type === 'ident' && EXPR_PREV_KW.has(prev.value)) return false;
-  // Otherwise preserve newline for ASI safety
-  return true;
 }
 
 export function minifyJs(source) {
-  if (!source || typeof source !== 'string') return '';
+  if (typeof source !== 'string' || !source) return '';
   let tokens = tokenizeJs(source);
-  if (tokens.length === 0) return '';
-
-  tokens = stripDeadTopLevelInIife(tokens);
-  tokens = mergeAdjacentDecls(tokens);
-  tokens = mangleScopedIdentifiers(tokens);
-  tokens = foldConstants(tokens);
-
-  const stmtBlockCloses = classifyClosingBraces(tokens);
-
-  const parts = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const curr = tokens[i];
-    const prev = i > 0 ? tokens[i - 1] : null;
-    // Strip redundant semicolon right before `}` (never strip empty loop/if/else/label body `;`)
-    if (curr.type === 'punct' && curr.value === ';' && i + 1 < tokens.length && tokens[i + 1].value === '}') {
-      let isEmptyBody = false;
-      if (prev) {
-        if (prev.type === 'ident' && (prev.value === 'else' || prev.value === 'do')) {
-          isEmptyBody = true;
-        } else if (prev.type === 'punct' && prev.value === ':') {
-          isEmptyBody = true;
-        } else if (prev.type === 'punct' && prev.value === ')') {
-          let dp = 0;
-          let openP = -1;
-          for (let k = i - 1; k >= 0; k--) {
-            if (tokens[k].type === 'punct') {
-              if (tokens[k].value === ')') dp++;
-              else if (tokens[k].value === '(') {
-                dp--;
-                if (dp === 0) { openP = k; break; }
-              }
-            }
-          }
-          if (openP > 0) {
-            let hdr = openP - 1;
-            if (tokens[hdr].type === 'ident' && tokens[hdr].value === 'await' && hdr > 0) hdr--;
-            if (
-              tokens[hdr].type === 'ident' &&
-              (tokens[hdr].value === 'if' || tokens[hdr].value === 'for' || tokens[hdr].value === 'while' || tokens[hdr].value === 'with')
-            ) {
-              isEmptyBody = true;
-            }
-          }
-        }
-      }
-      if (!isEmptyBody) continue;
-    }
-    if (prev) {
-      if (needsNewline(prev, curr, i - 1, stmtBlockCloses)) {
-        parts.push('\n');
-      } else if (needsSpace(prev, curr)) {
-        parts.push(' ');
-      }
-    }
-    parts.push(curr.value);
-  }
-  return parts.join('');
+  tokens = stripDeadTopLevelIifeDecls(tokens);
+  tokens = mergeAdjacentDeclarations(tokens);
+  tokens = analyzeAndTransform(tokens);
+  return emitTokens(tokens);
 }

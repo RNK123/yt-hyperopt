@@ -1,16 +1,25 @@
 import { isFn, isMediaPath, onSharedEvent } from '../dom-helpers.js';
 
-const COLD_FEED_BOOST_PATHS = new Set(['/', '/feed/subscriptions']);
 const COLD_FEED_POST_DCL_CAP_MS = 1000;
+
+function isColdNonMediaBootPath(pathname) {
+  return Boolean(
+    pathname &&
+    !isMediaPath(pathname) &&
+    !pathname.startsWith('/redirect') &&
+    !pathname.startsWith('/signin') &&
+    !pathname.startsWith('/logout')
+  );
+}
 
 export function createIdleSchedulerBoost(ctx) {
   const { win, config, stats } = ctx;
   const initPath = win.location?.pathname || '';
-  const isColdFeedBoot = COLD_FEED_BOOST_PATHS.has(initPath) && ctx.doc?.readyState === 'loading';
+  const isColdFeedBoot = isColdNonMediaBootPath(initPath) && ctx.doc?.readyState === 'loading';
   let coldFeedBoostActive = isColdFeedBoot;
   let coldFeedBoostUntil = isColdFeedBoot ? Date.now() + 4000 : 0;
   let boostUntil =
-    initPath === '/watch' || initPath.startsWith('/shorts/')
+    isMediaPath(initPath)
       ? Date.now() + 2500
       : coldFeedBoostUntil;
   let cachedActiveVideo = null;
@@ -208,7 +217,7 @@ export function createIdleSchedulerBoost(ctx) {
       (config.warpHydrationBoost || config.instantWatchPaint)
     ) {
       const p = win.location?.pathname || '';
-      if (p === '/watch' || p.startsWith('/live') || navStartedAt > 0 || Boolean(ctx.isWatchNavActive?.())) {
+      if (p === '/watch' || p.startsWith('/live') || p.startsWith('/shorts/') || navStartedAt > 0 || Boolean(ctx.isWatchNavActive?.())) {
         try {
           win.yt?.scheduler?.instance?.clearPriorityThreshold?.();
         } catch {

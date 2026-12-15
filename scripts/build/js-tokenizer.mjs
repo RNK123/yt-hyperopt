@@ -1,24 +1,36 @@
-const MULTI_PUNCT_3 = new Set(['>>>', '===', '!==', '**=', '<<=', '>>=', '&&=', '||=', '??=', '...']);
-const MULTI_PUNCT_2 = new Set([
-  '==', '!=', '<=', '>=', '&&', '||', '??', '++', '--', '=>', '**', '<<', '>>',
-  '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '?.',
+/**
+ * Zero-dependency JS tokenizer for yt-hyperopt lint & minifier.
+ * Emits tokens: { type: 'ident'|'num'|'str'|'tpl'|'regex'|'punct', value, line, nlBefore }.
+ * Template interpolations `${ ... }` emit normal tokens between `tpl` chunks so
+ * identifiers inside templates are visible to both the linter and scope mangler.
+ */
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await',
+  'in', 'instanceof', 'of', 'new', 'else', 'do', 'export', 'default',
 ]);
 
-const REGEX_PREV_KEYWORDS = new Set([
-  'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete',
-  'new', 'do', 'else', 'yield', 'await', 'of',
-]);
+const REGEX_BLOCKING_PUNCT = new Set([')', ']', '}', '++', '--']);
+const COND_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
 
-const REGEX_PREV_PUNCTS = new Set([
-  '(', '[', '{', ',', ';', ':', '?', '=', '+=', '-=', '*=', '/=', '%=',
-  '&=', '|=', '^=', '<<=', '>>=', '>>>=', '**=', '&&=', '||=', '??=',
-  '!', '~', '+', '-', '*', '/', '%', '**', '&', '|', '^', '&&', '||', '??',
-  '==', '!=', '===', '!==', '<', '<=', '>', '>=', '<<', '>>', '>>>', '=>', '...',
+const FOUR_CHAR_PUNCT = new Set(['>>>=']);
+const THREE_CHAR_PUNCT = new Set([
+  '===', '!==', '>>>', '<<=', '>>=', '**=', '&&=', '||=', '??=', '...',
+]);
+const TWO_CHAR_PUNCT = new Set([
+  '==', '!=', '<=', '>=', '=>', '++', '--', '<<', '>>', '**',
+  '&&', '||', '??', '?.', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
 ]);
 
 function isIdentStart(ch) {
   const c = ch.charCodeAt(0);
-  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
+  return (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    c === 95 || // _
+    c === 36 || // $
+    c > 127
+  );
 }
 
 function isIdentPart(ch) {
@@ -34,48 +46,23 @@ function isIdentPart(ch) {
 }
 
 function isDigit(ch) {
+  if (!ch) return false;
   const c = ch.charCodeAt(0);
   return c >= 48 && c <= 57;
 }
 
-function canStartRegex(tokens) {
-  if (tokens.length === 0) return true;
-  const prev = tokens[tokens.length - 1];
-  if (prev.type === 'ident') {
-    const prev2 = tokens.length >= 2 ? tokens[tokens.length - 2] : null;
-    if (prev2 && prev2.type === 'punct' && (prev2.value === '.' || prev2.value === '?.')) {
-      return false;
-    }
-    return REGEX_PREV_KEYWORDS.has(prev.value);
-  }
-  if (prev.type === 'punct') {
-    if (prev.value === ')') {
-      // Check if this ')' closes an if/while/for/with condition
-      let depth = 0;
-      for (let i = tokens.length - 1; i >= 0; i--) {
-        const v = tokens[i].value;
-        if (tokens[i].type === 'punct') {
-          if (v === ')') depth++;
-          else if (v === '(') {
-            depth--;
-            if (depth === 0) {
-              const before = i > 0 ? tokens[i - 1] : null;
-              if (before && before.type === 'ident' && (before.value === 'if' || before.value === 'while' || before.value === 'for' || before.value === 'with')) {
-                return true;
-              }
-              return false;
-            }
-          }
-        }
-      }
-      return false;
-    }
-    if (prev.value === '}') {
-      return true;
-    }
-    return REGEX_PREV_PUNCTS.has(prev.value);
-  }
-  return false;
+function isHexDigit(ch) {
+  if (!ch) return false;
+  const c = ch.charCodeAt(0);
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+function isLineBreak(ch) {
+  return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+}
+
+function isSpace(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\v' || ch === '\f' || ch === '\u00a0' || ch === '\ufeff';
 }
 
 export function tokenizeJs(source) {
@@ -84,149 +71,185 @@ export function tokenizeJs(source) {
   let i = 0;
   let line = 1;
   let nlBefore = false;
+
+  // Stack for tracking whether a `)` closed an `if`/`while`/`for`/`with` header
+  const parenKindStack = [];
+  // Stack for tracking brace nesting inside template `${ ... }` expressions
   const tplBraceStack = [];
+  // Track whether the previous `}` closed a block statement (for regex disambiguation)
+  const braceKindStack = [];
+
+  const canStartRegex = () => {
+    const prev = tokens.length > 0 ? tokens[tokens.length - 1] : null;
+    if (!prev) return true;
+    if (prev.type === 'punct') {
+      if (prev.value === ')') {
+        return prev._condClose === true;
+      }
+      if (prev.value === '}') {
+        return prev._stmtClose === true;
+      }
+      return !REGEX_BLOCKING_PUNCT.has(prev.value);
+    }
+    if (prev.type === 'ident') {
+      const prevPrev = tokens.length > 1 ? tokens[tokens.length - 2] : null;
+      if (prevPrev?.type === 'punct' && (prevPrev.value === '.' || prevPrev.value === '?.')) {
+        return false;
+      }
+      return REGEX_PRECEDING_KEYWORDS.has(prev.value);
+    }
+    if (prev.type === 'tpl') {
+      return prev.value.endsWith('${');
+    }
+    return false;
+  };
+
+  const scanTemplateChunk = (startIdx, isHead) => {
+    const startLine = line;
+    let j = startIdx + 1; // skip opening ` or }
+    while (j < len) {
+      const ch = source[j];
+      if (ch === '\\') {
+        j += 1;
+        if (j < len) {
+          if (source[j] === '\r' && source[j + 1] === '\n') j += 1;
+          if (isLineBreak(source[j])) line += 1;
+          j += 1;
+        }
+        continue;
+      }
+      if (ch === '`') {
+        j += 1;
+        tokens.push({
+          type: 'tpl',
+          value: source.slice(startIdx, j),
+          line: startLine,
+          nlBefore: isHead ? nlBefore : false,
+        });
+        nlBefore = false;
+        return j;
+      }
+      if (ch === '$' && source[j + 1] === '{') {
+        j += 2;
+        tokens.push({
+          type: 'tpl',
+          value: source.slice(startIdx, j),
+          line: startLine,
+          nlBefore: isHead ? nlBefore : false,
+        });
+        nlBefore = false;
+        tplBraceStack.push(0);
+        return j;
+      }
+      if (ch === '\r') {
+        line += 1;
+        if (source[j + 1] === '\n') j += 1;
+      } else if (isLineBreak(ch)) {
+        line += 1;
+      }
+      j += 1;
+    }
+    tokens.push({
+      type: 'tpl',
+      value: source.slice(startIdx, j),
+      line: startLine,
+      nlBefore: isHead ? nlBefore : false,
+    });
+    nlBefore = false;
+    return j;
+  };
 
   while (i < len) {
     const ch = source[i];
 
     // Whitespace
-    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\f' || ch === '\v' || ch === '\uFEFF') {
-      i++;
+    if (isSpace(ch)) {
+      i += 1;
       continue;
     }
-    if (ch === '\n') {
-      line++;
+    if (isLineBreak(ch)) {
       nlBefore = true;
-      i++;
+      line += 1;
+      if (ch === '\r' && source[i + 1] === '\n') i += 1;
+      i += 1;
+      continue;
+    }
+
+    // Hashbang at start of file
+    if (i === 0 && ch === '#' && source[1] === '!') {
+      while (i < len && !isLineBreak(source[i])) i += 1;
       continue;
     }
 
     // Comments
     if (ch === '/' && source[i + 1] === '/') {
       i += 2;
-      while (i < len && source[i] !== '\n') i++;
+      while (i < len && !isLineBreak(source[i])) i += 1;
       continue;
     }
     if (ch === '/' && source[i + 1] === '*') {
       i += 2;
       while (i < len && !(source[i] === '*' && source[i + 1] === '/')) {
-        if (source[i] === '\n') {
-          line++;
+        if (source[i] === '\r') {
           nlBefore = true;
+          line += 1;
+          if (source[i + 1] === '\n') i += 1;
+        } else if (isLineBreak(source[i])) {
+          nlBefore = true;
+          line += 1;
         }
-        i++;
+        i += 1;
       }
-      i += 2;
+      i = Math.min(len, i + 2);
       continue;
     }
 
-    // Hashbang at start of file
-    if (i === 0 && ch === '#' && source[1] === '!') {
-      while (i < len && source[i] !== '\n') i++;
-      continue;
-    }
-
-    const startLine = line;
-
-    // Template literal continuation after closing `}` of `${...}`
-    if (ch === '}' && tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === 0) {
-      tplBraceStack.pop();
-      const start = i;
-      i++;
-      let hasExpr = false;
-      while (i < len) {
-        const c = source[i];
-        if (c === '\\') {
-          if (source[i + 1] === '\n') line++;
-          i += 2;
-          continue;
-        }
-        if (c === '`') {
-          i++;
-          break;
-        }
-        if (c === '$' && source[i + 1] === '{') {
-          i += 2;
-          hasExpr = true;
-          tplBraceStack.push(0);
-          break;
-        }
-        if (c === '\n') line++;
-        i++;
-      }
-      tokens.push({
-        type: hasExpr ? 'tpl_mid' : 'tpl_tail',
-        value: source.slice(start, i),
-        line: startLine,
-        nlBefore,
-      });
-      nlBefore = false;
-      continue;
-    }
-
-    // Template literal start
-    if (ch === '`') {
-      const start = i;
-      i++;
-      let hasExpr = false;
-      while (i < len) {
-        const c = source[i];
-        if (c === '\\') {
-          if (source[i + 1] === '\n') line++;
-          i += 2;
-          continue;
-        }
-        if (c === '`') {
-          i++;
-          break;
-        }
-        if (c === '$' && source[i + 1] === '{') {
-          i += 2;
-          hasExpr = true;
-          tplBraceStack.push(0);
-          break;
-        }
-        if (c === '\n') line++;
-        i++;
-      }
-      tokens.push({
-        type: hasExpr ? 'tpl_head' : 'tpl',
-        value: source.slice(start, i),
-        line: startLine,
-        nlBefore,
-      });
-      nlBefore = false;
-      continue;
-    }
-
-    // String literal
+    // Strings
     if (ch === '\'' || ch === '"') {
-      const quote = ch;
       const start = i;
-      i++;
-      while (i < len) {
-        const c = source[i];
-        if (c === '\\') {
-          if (source[i + 1] === '\n') line++;
-          i += 2;
+      const startLine = line;
+      const quote = ch;
+      i += 1;
+      while (i < len && source[i] !== quote) {
+        if (source[i] === '\\') {
+          i += 1;
+          if (i < len) {
+            if (source[i] === '\r' && source[i + 1] === '\n') i += 1;
+            if (isLineBreak(source[i])) line += 1;
+            i += 1;
+          }
           continue;
         }
-        if (c === quote) {
-          i++;
-          break;
+        if (isLineBreak(source[i])) {
+          line += 1;
+          if (source[i] === '\r' && source[i + 1] === '\n') i += 1;
         }
-        if (c === '\n') line++;
-        i++;
+        i += 1;
       }
+      if (i < len) i += 1;
       tokens.push({ type: 'str', value: source.slice(start, i), line: startLine, nlBefore });
       nlBefore = false;
       continue;
     }
 
+    // Template literal head
+    if (ch === '`') {
+      i = scanTemplateChunk(i, true);
+      continue;
+    }
+
+    // Closing brace of template interpolation `${ ... }`
+    if (ch === '}' && tplBraceStack.length > 0 && tplBraceStack[tplBraceStack.length - 1] === 0) {
+      tplBraceStack.pop();
+      i = scanTemplateChunk(i, false);
+      continue;
+    }
+
     // Regex literal
-    if (ch === '/' && canStartRegex(tokens)) {
+    if (ch === '/' && canStartRegex()) {
       const start = i;
-      i++;
+      const startLine = line;
+      i += 1;
       let inClass = false;
       while (i < len) {
         const c = source[i];
@@ -234,86 +257,117 @@ export function tokenizeJs(source) {
           i += 2;
           continue;
         }
-        if (c === '[') inClass = true;
-        else if (c === ']') inClass = false;
-        else if (c === '/' && !inClass) {
-          i++;
+        if (c === '[') {
+          inClass = true;
+        } else if (c === ']') {
+          inClass = false;
+        } else if (c === '/' && !inClass) {
+          i += 1;
           break;
-        } else if (c === '\n') {
+        } else if (isLineBreak(c)) {
           break;
         }
-        i++;
+        i += 1;
       }
-      while (i < len && isIdentPart(source[i])) i++;
+      while (i < len && isIdentPart(source[i])) i += 1;
       tokens.push({ type: 'regex', value: source.slice(start, i), line: startLine, nlBefore });
       nlBefore = false;
       continue;
     }
 
-    // Number literal (including leading dot `.5`)
-    if (isDigit(ch) || (ch === '.' && i + 1 < len && isDigit(source[i + 1]))) {
+    // Numbers (hex, bin, oct, decimal, leading-dot `.5`, BigInt)
+    if (isDigit(ch) || (ch === '.' && isDigit(source[i + 1]))) {
       const start = i;
-      if (ch === '0' && (source[i + 1] === 'x' || source[i + 1] === 'X' || source[i + 1] === 'b' || source[i + 1] === 'B' || source[i + 1] === 'o' || source[i + 1] === 'O')) {
+      const startLine = line;
+      if (ch === '0' && (source[i + 1] === 'x' || source[i + 1] === 'X')) {
         i += 2;
-        while (i < len && (isIdentPart(source[i]) || source[i] === '_')) i++;
+        while (i < len && (isHexDigit(source[i]) || source[i] === '_')) i += 1;
+        if (source[i] === 'n') i += 1;
+      } else if (ch === '0' && (source[i + 1] === 'b' || source[i + 1] === 'B')) {
+        i += 2;
+        while (i < len && (source[i] === '0' || source[i] === '1' || source[i] === '_')) i += 1;
+        if (source[i] === 'n') i += 1;
+      } else if (ch === '0' && (source[i + 1] === 'o' || source[i + 1] === 'O')) {
+        i += 2;
+        while (i < len && ((source[i] >= '0' && source[i] <= '7') || source[i] === '_')) i += 1;
+        if (source[i] === 'n') i += 1;
       } else {
-        while (i < len && (isDigit(source[i]) || source[i] === '_')) i++;
-        if (source[i] === '.' && source[i + 1] !== '.') {
-          i++;
-          while (i < len && (isDigit(source[i]) || source[i] === '_')) i++;
+        let hasDot = false;
+        if (ch === '.') {
+          hasDot = true;
+          i += 1;
         }
-        if (source[i] === 'e' || source[i] === 'E') {
-          i++;
-          if (source[i] === '+' || source[i] === '-') i++;
-          while (i < len && (isDigit(source[i]) || source[i] === '_')) i++;
+        while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
+        if (!hasDot && source[i] === '.' && isDigit(source[i + 1])) {
+          hasDot = true;
+          i += 1;
+          while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
         }
-        if (source[i] === 'n') i++;
+        if ((source[i] === 'e' || source[i] === 'E') && (isDigit(source[i + 1]) || ((source[i + 1] === '+' || source[i + 1] === '-') && isDigit(source[i + 2])))) {
+          i += 1;
+          if (source[i] === '+' || source[i] === '-') i += 1;
+          while (i < len && (isDigit(source[i]) || source[i] === '_')) i += 1;
+        } else if (!hasDot && source[i] === 'n') {
+          i += 1;
+        }
       }
       tokens.push({ type: 'num', value: source.slice(start, i), line: startLine, nlBefore });
       nlBefore = false;
       continue;
     }
 
-    // Identifier or private field (#ident)
+    // Identifiers & private fields (#ident)
     if (isIdentStart(ch) || (ch === '#' && i + 1 < len && isIdentStart(source[i + 1]))) {
       const start = i;
-      i++;
-      while (i < len && isIdentPart(source[i])) i++;
+      const startLine = line;
+      i += 1;
+      while (i < len && isIdentPart(source[i])) i += 1;
       tokens.push({ type: 'ident', value: source.slice(start, i), line: startLine, nlBefore });
       nlBefore = false;
       continue;
     }
 
     // Punctuators
-    if (tplBraceStack.length > 0) {
-      if (ch === '{') tplBraceStack[tplBraceStack.length - 1]++;
-      else if (ch === '}') tplBraceStack[tplBraceStack.length - 1]--;
+    const startLine = line;
+    let val = ch;
+    const four = source.slice(i, i + 4);
+    const three = source.slice(i, i + 3);
+    const two = source.slice(i, i + 2);
+    if (FOUR_CHAR_PUNCT.has(four)) {
+      val = four;
+    } else if (THREE_CHAR_PUNCT.has(three)) {
+      val = three;
+    } else if (TWO_CHAR_PUNCT.has(two) && !(two === '?.' && isDigit(source[i + 2]))) {
+      val = two;
+    }
+    i += val.length;
+
+    const tok = { type: 'punct', value: val, line: startLine, nlBefore };
+
+    // Track parens & braces for regex disambiguation
+    if (val === '(') {
+      const prev = tokens.length > 0 ? tokens[tokens.length - 1] : null;
+      const prevPrev = tokens.length > 1 ? tokens[tokens.length - 2] : null;
+      const isCond =
+        (prev?.type === 'ident' && COND_KEYWORDS.has(prev.value) && !(prevPrev?.type === 'punct' && (prevPrev.value === '.' || prevPrev.value === '?.'))) ||
+        (prev?.type === 'ident' && prev.value === 'await' && prevPrev?.type === 'ident' && prevPrev.value === 'for');
+      parenKindStack.push(isCond);
+    } else if (val === ')') {
+      if (parenKindStack.pop()) tok._condClose = true;
+    } else if (val === '{') {
+      if (tplBraceStack.length > 0) tplBraceStack[tplBraceStack.length - 1] += 1;
+      const prev = tokens.length > 0 ? tokens[tokens.length - 1] : null;
+      const isStmt =
+        !prev ||
+        (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}' || prev.value === ':' || (prev.value === ')' && prev._condClose))) ||
+        (prev.type === 'ident' && (prev.value === 'else' || prev.value === 'do' || prev.value === 'try' || prev.value === 'finally'));
+      braceKindStack.push(isStmt);
+    } else if (val === '}') {
+      if (tplBraceStack.length > 0) tplBraceStack[tplBraceStack.length - 1] -= 1;
+      if (braceKindStack.pop()) tok._stmtClose = true;
     }
 
-    if (source.slice(i, i + 4) === '>>>=') {
-      tokens.push({ type: 'punct', value: '>>>=', line: startLine, nlBefore });
-      i += 4;
-      nlBefore = false;
-      continue;
-    }
-    const p3 = source.slice(i, i + 3);
-    if (MULTI_PUNCT_3.has(p3)) {
-      tokens.push({ type: 'punct', value: p3, line: startLine, nlBefore });
-      i += 3;
-      nlBefore = false;
-      continue;
-    }
-    const p2 = source.slice(i, i + 2);
-    // Avoid parsing `?.5` as optional chaining `?.` followed by `5`
-    if (MULTI_PUNCT_2.has(p2) && !(p2 === '?.' && i + 2 < len && isDigit(source[i + 2]))) {
-      tokens.push({ type: 'punct', value: p2, line: startLine, nlBefore });
-      i += 2;
-      nlBefore = false;
-      continue;
-    }
-
-    tokens.push({ type: 'punct', value: ch, line: startLine, nlBefore });
-    i++;
+    tokens.push(tok);
     nlBefore = false;
   }
 

@@ -3,6 +3,7 @@ import { poPatchPolymerTarget, poWrapMethod } from './polymer-optimizer/watch-ui
 import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
 
 export * from './polymer-optimizer/watch-comments.js';
+export * from './polymer-optimizer/cold-pages.js';
 export * from './polymer-optimizer/cold-feed.js';
 export * from './polymer-optimizer/watch-ui.js';
 export * from './polymer-optimizer/fullscreen.js';
@@ -55,7 +56,13 @@ function poExtractThumbSources(hostEl) {
     if (Array.isArray(list) && list.length > 0) return list;
   }
   const direct = hostEl.image?.sources || hostEl.sources || hostEl.thumbnail?.thumbnails || hostEl.thumbnails;
-  return Array.isArray(direct) && direct.length > 0 ? direct : null;
+  if (Array.isArray(direct) && direct.length > 0) return direct;
+  if (hostEl.tagName === 'YT-IMG-SHADOW') {
+    const parent = hostEl.parentElement;
+    const parentThumbs = parent?.data?.thumbnail?.thumbnails || parent?.parentElement?.data?.thumbnail?.thumbnails;
+    if (Array.isArray(parentThumbs) && parentThumbs.length > 0) return parentThumbs;
+  }
+  return null;
 }
 
 function poIsThumbShadowHost(hostEl) {
@@ -123,6 +130,14 @@ export function installPolymerOptimizer(ctx) {
           tag === 'YTD-RICH-GRID-ROW' ||
           tag === 'YTD-RICH-GRID-RENDERER' ||
           tag === 'YTD-VIDEO-RENDERER' ||
+          tag === 'YTD-GRID-VIDEO-RENDERER' ||
+          tag === 'YTD-PLAYLIST-VIDEO-RENDERER' ||
+          tag === 'YTD-CHANNEL-RENDERER' ||
+          tag === 'YTD-PLAYLIST-RENDERER' ||
+          tag === 'YTD-SHELF-RENDERER' ||
+          tag === 'YTD-SEARCH' ||
+          tag === 'YTD-CHANNEL-PAGE' ||
+          tag === 'YTD-PLAYLIST-VIDEO-LIST-RENDERER' ||
           tag === 'YTD-WATCH-METADATA' ||
           tag === 'YTD-APP' ||
           tag === 'BODY' ||
@@ -370,6 +385,9 @@ export function installPolymerOptimizer(ctx) {
       const syncMap = ctx.__ythoColdThumbSyncPatches || (ctx.__ythoColdThumbSyncPatches = new Map());
       syncMap.set('yt-image', patchThumbCtor);
       syncMap.set('yt-thumbnail-view-model', patchThumbCtor);
+      if (initPath && initPath !== '/') {
+        syncMap.set('yt-img-shadow', (ctor) => poPatchPolymerTarget(ctor, applyAvatarImageMethods));
+      }
     }
   } else {
     const patchRippleCtor = (ctor) => poPatchPolymerTarget(ctor, applyRippleMethods);

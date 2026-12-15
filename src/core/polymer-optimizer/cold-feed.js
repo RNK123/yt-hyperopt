@@ -1,7 +1,15 @@
 import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
-import { extractDeferredHomeRichGridItems } from '../payload-trimmer/feed-ads.js';
+import { extractDeferredColdPageItems } from '../payload-trimmer/feed-ads.js';
+import {
+  COLD_PAGES_INITIAL_ITEMS,
+  cpGetHeroMetaForKind,
+  cpIsAppRoutePath,
+  cpIsColdNonMediaPath,
+  cpSplitGenericContents,
+  registerColdPagePatches,
+} from './cold-pages.js';
 
-const COLD_FEED_INITIAL_ITEMS = 6;
+const COLD_FEED_INITIAL_ITEMS = COLD_PAGES_INITIAL_ITEMS;
 const COLD_FEED_SLICE_SIZE = 8;
 const COLD_FEED_SCROLL_DEFER_MS = 120;
 const COLD_FEED_HERO_POLL_MS = 25;
@@ -9,7 +17,6 @@ const COLD_FEED_HERO_CAP_MS = 280;
 const COLD_CHROME_POST_DCL_CAP_MS = 350;
 const COLD_FEED_ORPHAN_GUARD_MS = 2500;
 const COLD_FEED_HIDDEN_DRAIN_MS = 1000;
-const isColdFeedPath = (p) => p === '/' || p === '/feed/subscriptions';
 let coldFeedSetsCache = null;
 function getColdFeedSets() {
   if (!coldFeedSetsCache) {
@@ -34,8 +41,6 @@ function getColdFeedSets() {
   }
   return coldFeedSetsCache;
 }
-const COLD_HERO_IMG_SELECTOR =
-  'ytd-rich-item-renderer a#thumbnail img, ytd-rich-item-renderer yt-thumbnail-view-model img, ytd-rich-item-renderer img.ytCoreImageHost, ytd-rich-item-renderer img';
 const COLD_CHROME_WAKE_EVENTS = ['pointerdown', 'click', 'keydown'];
 
 export function poHasOwn(obj, key) {
@@ -141,27 +146,24 @@ function coldFeedSplitInitialContents(contents) {
   return { head, tail };
 }
 
-export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, watchUiApplyAppProto = null) {
+export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, watchUiApplyAppProto = null, poPatchPolymerTarget = null) {
   const { win, doc, config } = ctx || {};
   const initPath = win?.location?.pathname || '';
-  const isColdFeedRouteAtBoot = isColdFeedPath(initPath);
+  const isColdFeedRouteAtBoot = cpIsColdNonMediaPath(initPath);
   const isColdWatchRouteAtBoot = initPath === '/watch' || initPath.startsWith('/live/');
-  const isColdChromeRouteAtBoot = isColdFeedRouteAtBoot || isColdWatchRouteAtBoot;
-  const isColdChromePath = (p) => isColdFeedPath(p) || p === '/watch' || p.startsWith('/live/');
+  const isColdChromeRouteAtBoot = cpIsAppRoutePath(initPath);
   let coldFeedSliceGen = 0;
-  let coldFeedSliceRaf = null;
-  let coldFeedSliceTimer = null;
   let coldFeedScrollActiveUntil = 0;
   let coldFeedNavigated = false;
   let coldHeroBoostActive = isColdFeedRouteAtBoot && doc?.readyState === 'loading';
   let coldChromeDeferActive = isColdChromeRouteAtBoot && doc?.readyState === 'loading';
   let coldChromeSafetyTimer = null;
   let coldChromeRestoreRaf = null;
-  let heroImgCleanup = null;
-  const preSlicedRichGrids = new WeakMap();
-  let pendingColdHomeTail = null;
-  let lastRichGrid = null;
-  let activePump = null;
+  const preSlicedContainers = new WeakMap();
+  let pendingColdTail = null;
+  const lastColdContainers = new Map();
+  const activePumps = new Set();
+  const activeCancelers = new Set();
   const promotedHeroSlots = [];
   const primedDeferredChrome = [];
   const deferredChromeMap = new Map();
@@ -172,7 +174,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       !coldFeedNavigated &&
       config.enabled &&
       (config.instantWatchPaint || config.warpHydrationBoost) &&
-      isColdFeedPath(win?.location?.pathname || '') &&
+      cpIsColdNonMediaPath(win?.location?.pathname || '') &&
       (!isFn(ctx?.isColdFeedBoostActive) || ctx.isColdFeedBoostActive())
     );
 
@@ -182,7 +184,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       !coldFeedNavigated &&
       config.enabled &&
       config.instantWatchPaint &&
-      isColdChromePath(win?.location?.pathname || '')
+      cpIsAppRoutePath(win?.location?.pathname || '')
     );
 
   const runWithColdHeroBoost = (fn) => {
@@ -329,18 +331,10 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
 
   const cancelColdFeedSlice = () => {
     coldFeedSliceGen += 1;
-    if (heroImgCleanup) {
-      heroImgCleanup();
-      heroImgCleanup = null;
+    for (const cancel of activeCancelers) {
+      try { cancel(); } catch {}
     }
-    if (coldFeedSliceRaf !== null) {
-      try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(coldFeedSliceRaf); } catch {}
-      coldFeedSliceRaf = null;
-    }
-    if (coldFeedSliceTimer !== null) {
-      try { (ctx?.natives?.clearTimeout || clearTimeout)(coldFeedSliceTimer); } catch {}
-      coldFeedSliceTimer = null;
-    }
+    activeCancelers.clear();
   };
 
   const onColdFeedScroll = () => {
@@ -350,15 +344,17 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   if (isFn(win?.addEventListener)) {
     onSharedEvent(win, 'yt-navigate-start', () => {
       coldFeedNavigated = true;
-      restoreOrphanTail(pendingColdHomeTail);
-      pendingColdHomeTail = null;
-      if (activePump && activePump.queue.length > 0) {
-        // Keep cached/back-nav data lossless: write unpumped tail straight into the data array.
-        const arr = activePump.self?.data?.contents;
-        if (Array.isArray(arr)) arr.push(...activePump.queue);
-        activePump.queue.length = 0;
+      restoreOrphanTail(pendingColdTail);
+      pendingColdTail = null;
+      for (const pump of activePumps) {
+        if (pump.queue.length > 0) {
+          // Keep cached/back-nav data lossless: write unpumped tail straight into the data array.
+          const arr = pump.self?.data?.contents;
+          if (Array.isArray(arr)) arr.push(...pump.queue);
+          pump.queue.length = 0;
+        }
       }
-      activePump = null;
+      activePumps.clear();
       cancelColdFeedSlice();
       disarmColdHeroBoost();
       flushDeferredChrome(true);
@@ -374,21 +370,21 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     entry.deferred.length = 0;
   }
 
-  // Safety net: if the grid never consumed the pre-sliced tail, re-pump it or restore the array.
+  // Safety net: if the container never consumed the pre-sliced tail, re-pump it or restore the array.
   function armOrphanTailGuard(entry) {
     const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
     if (!isFn(st)) return;
     st(() => {
       if (entry.consumed || coldFeedNavigated || entry.deferred.length === 0) return;
-      const g = lastRichGrid;
+      const g = lastColdContainers.get(entry.kind);
       if (g && isObj(g.data) && g.data.contents === entry.contents && (isFn(g.push) || isFn(g.handleAppendContinuationItemsAction))) {
         entry.consumed = true;
-        if (pendingColdHomeTail === entry) pendingColdHomeTail = null;
-        scheduleColdFeedPump(g, g.hostElement || g, entry.deferred, g.data?.targetId || entry.targetId || null, coldFeedSliceGen);
+        if (pendingColdTail === entry) pendingColdTail = null;
+        scheduleColdFeedPump(g, g.hostElement || g, entry.deferred, g.data?.targetId || entry.targetId || null, coldFeedSliceGen, entry.kind);
         return;
       }
       restoreOrphanTail(entry);
-      if (pendingColdHomeTail === entry) pendingColdHomeTail = null;
+      if (pendingColdTail === entry) pendingColdTail = null;
     }, COLD_FEED_ORPHAN_GUARD_MS);
   }
 
@@ -398,46 +394,66 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         coldFeedNavigated ||
         !config.enabled ||
         !config.instantWatchPaint ||
-        !isColdFeedPath(win?.location?.pathname || '')
+        !cpIsColdNonMediaPath(win?.location?.pathname || '')
       ) {
         return null;
       }
-      const plan = extractDeferredHomeRichGridItems(initialData, COLD_FEED_INITIAL_ITEMS);
+      const plan = extractDeferredColdPageItems(initialData, COLD_FEED_INITIAL_ITEMS);
       if (!plan || !plan.deferred.length) return null;
-      const movedConts = [];
-      while (
-        plan.contents.length > 0 &&
-        plan.contents[plan.contents.length - 1]?.continuationItemRenderer !== undefined
-      ) {
-        movedConts.unshift(plan.contents.pop());
-      }
-      if (movedConts.length > 0) plan.deferred.push(...movedConts);
       const entry = {
+        kind: plan.kind || 'richGrid',
         deferred: plan.deferred,
         contents: plan.contents,
-        targetId: plan.richGrid?.targetId || null,
+        targetId: plan.targetId || plan.container?.targetId || null,
         consumed: false,
       };
-      preSlicedRichGrids.set(plan.richGrid, entry);
-      pendingColdHomeTail = entry;
+      preSlicedContainers.set(plan.container, entry);
+      pendingColdTail = entry;
       armOrphanTailGuard(entry);
       return plan;
     };
   }
 
-  function scheduleColdFeedPump(self, host, queue, targetId, myGen) {
+  function scheduleColdFeedPump(self, host, queue, targetId, myGen, kind = 'richGrid') {
     const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
     if (!isFn(raf)) return;
+    const caf = ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame;
     const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
     const ct = ctx?.natives?.clearTimeout || clearTimeout;
+    const heroMeta = cpGetHeroMetaForKind(kind);
+
+    let localRaf = null;
+    let localTimer = null;
+    let heroImgCleanup = null;
+    const pumpRec = { self, queue };
+    activePumps.add(pumpRec);
+
+    const clearHeroImgListener = () => {
+      if (heroImgCleanup) {
+        heroImgCleanup();
+        heroImgCleanup = null;
+      }
+    };
+    const cleanupPump = () => {
+      clearHeroImgListener();
+      if (localRaf !== null) {
+        try { caf?.(localRaf); } catch {}
+        localRaf = null;
+      }
+      if (localTimer !== null) {
+        try { ct(localTimer); } catch {}
+        localTimer = null;
+      }
+      activeCancelers.delete(cleanupPump);
+      if (queue.length === 0) activePumps.delete(pumpRec);
+    };
+    activeCancelers.add(cleanupPump);
 
     const onHeroDone = () => {
       disarmColdHeroBoost();
       ctx?.releaseColdHomeGate?.();
       scheduleDeferredChromeRestore();
     };
-
-    activePump = { self, queue };
 
     const appendChunk = () => {
       const chunk = queue.splice(0, COLD_FEED_SLICE_SIZE);
@@ -472,76 +488,80 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
           } catch {}
         }
       }
+      if (queue.length === 0) activePumps.delete(pumpRec);
     };
 
     const pumpNext = () => {
-      coldFeedSliceRaf = null;
-      if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
-      if (host && host.isConnected === false) return;
+      localRaf = null;
+      if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) {
+        cleanupPump();
+        return;
+      }
+      if (host && host.isConnected === false) {
+        cleanupPump();
+        return;
+      }
       const scrollRem = coldFeedScrollActiveUntil - Date.now();
       if (scrollRem > 0 && isFn(st)) {
-        coldFeedSliceTimer = st(() => {
-          coldFeedSliceTimer = null;
-          if (myGen === coldFeedSliceGen && queue.length > 0) coldFeedSliceRaf = raf(pumpNext);
+        localTimer = st(() => {
+          localTimer = null;
+          if (myGen === coldFeedSliceGen && queue.length > 0) localRaf = raf(pumpNext);
         }, Math.min(COLD_FEED_SCROLL_DEFER_MS, scrollRem));
         return;
       }
       appendChunk();
       if (queue.length > 0 && myGen === coldFeedSliceGen) {
-        coldFeedSliceRaf = raf(pumpNext);
+        localRaf = raf(pumpNext);
+      } else {
+        cleanupPump();
       }
     };
 
-    // Background tabs throttle rAF: drain via timer so cards 7+ and the continuation are never lost.
+    // Background tabs throttle rAF: drain via timer so tail items and continuations are never lost.
     if (doc?.hidden === true && isFn(st)) {
       st(() => {
         if (doc.hidden !== true) return;
         while (myGen === coldFeedSliceGen && config.enabled && queue.length > 0 && (!host || host.isConnected !== false)) {
           appendChunk();
         }
+        cleanupPump();
       }, COLD_FEED_HIDDEN_DRAIN_MS);
     }
 
     const hasHeroQuery = Boolean(isFn(host?.querySelector) && isFn(host?.querySelectorAll) && isFn(st));
     if (!hasHeroQuery) {
-      // Wait two animation frames so initial 6-card cold paint completes first.
-      coldFeedSliceRaf = raf(() => {
-        coldFeedSliceRaf = null;
-        if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
-        if (host && host.isConnected === false) return;
+      // Wait two animation frames so initial hero cold paint completes first.
+      localRaf = raf(() => {
+        localRaf = null;
+        if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) { cleanupPump(); return; }
+        if (host && host.isConnected === false) { cleanupPump(); return; }
         onHeroDone();
-        coldFeedSliceRaf = raf(pumpNext);
+        localRaf = raf(pumpNext);
       });
       return;
     }
 
     let pumpStarted = false;
     let boundHeroImg = null;
-    const clearHeroImgListener = () => {
-      if (heroImgCleanup) {
-        heroImgCleanup();
-        heroImgCleanup = null;
-      }
-      boundHeroImg = null;
-    };
 
     const startPump = () => {
       if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
       if (host && host.isConnected === false) return;
       pumpStarted = true;
       clearHeroImgListener();
-      if (coldFeedSliceTimer !== null) {
-        try { ct(coldFeedSliceTimer); } catch {}
-        coldFeedSliceTimer = null;
+      boundHeroImg = null;
+      if (localTimer !== null) {
+        try { ct(localTimer); } catch {}
+        localTimer = null;
       }
       onHeroDone();
-      coldFeedSliceRaf = raf(pumpNext);
+      localRaf = raf(pumpNext);
     };
 
     const bindHeroImgListener = () => {
       if (pumpStarted) return;
       try {
-        const img = host.querySelector(COLD_HERO_IMG_SELECTOR);
+        const img = host.querySelector(heroMeta.imgSelector);
         if (!img || img === boundHeroImg) return;
         if (img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0)) {
           startPump();
@@ -565,15 +585,15 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       if ((Number(win?.scrollY) || 0) > 40) return true;
       if (Date.now() - startedAt >= COLD_FEED_HERO_CAP_MS) return true;
       try {
-        if (host.querySelectorAll('ytd-rich-item-renderer').length < COLD_FEED_INITIAL_ITEMS) return false;
-        const img = host.querySelector(COLD_HERO_IMG_SELECTOR);
+        if (host.querySelectorAll(heroMeta.itemSelector).length < heroMeta.minItems) return false;
+        const img = host.querySelector(heroMeta.imgSelector);
         return Boolean(img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
       } catch {
         return true;
       }
     };
     const waitHeroOrCap = () => {
-      coldFeedSliceTimer = null;
+      localTimer = null;
       if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
       if (host && host.isConnected === false) return;
       if (isHeroReady()) {
@@ -583,19 +603,84 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       bindHeroImgListener();
       if (pumpStarted) return;
       const rem = COLD_FEED_HERO_CAP_MS - (Date.now() - startedAt);
-      coldFeedSliceTimer = st(waitHeroOrCap, Math.max(16, Math.min(COLD_FEED_HERO_POLL_MS, rem)));
+      localTimer = st(waitHeroOrCap, Math.max(16, Math.min(COLD_FEED_HERO_POLL_MS, rem)));
     };
-    coldFeedSliceRaf = raf(() => {
-      coldFeedSliceRaf = null;
+    localRaf = raf(() => {
+      localRaf = null;
       if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
       if (host && host.isConnected === false) return;
       if (isHeroReady()) {
         startPump();
       } else {
         bindHeroImgListener();
-        if (!pumpStarted) coldFeedSliceTimer = st(waitHeroOrCap, COLD_FEED_HERO_POLL_MS);
+        if (!pumpStarted) localTimer = st(waitHeroOrCap, COLD_FEED_HERO_POLL_MS);
       }
     });
+  }
+
+  function tryConsumePreSlicedOrLiveSlice(self, kind, initialKeep, liveSliceThreshold, orig, origArgs) {
+    lastColdContainers.set(kind, self);
+    const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
+    const canSlice =
+      !self.__ythoColdSliced &&
+      !coldFeedNavigated &&
+      config.enabled &&
+      config.instantWatchPaint &&
+      cpIsColdNonMediaPath(win?.location?.pathname || '') &&
+      Array.isArray(self.data?.contents) &&
+      (isFn(self.push) || isFn(self.handleAppendContinuationItemsAction)) &&
+      isFn(raf);
+
+    if (canSlice) {
+      let preEntry = (isObj(self.data) && preSlicedContainers.get(self.data)) || null;
+      if (
+        !preEntry &&
+        pendingColdTail &&
+        !pendingColdTail.consumed &&
+        pendingColdTail.kind === kind &&
+        self.data.contents.length > 0 &&
+        self.data.contents.length <= initialKeep + 2
+      ) {
+        preEntry = pendingColdTail;
+      }
+      if (preEntry && !preEntry.consumed && preEntry.deferred.length > 0) {
+        preEntry.consumed = true;
+        if (pendingColdTail === preEntry) pendingColdTail = null;
+        self.__ythoColdSliced = true;
+        const res = runWithColdHeroBoost(() => orig.apply(self, origArgs));
+        const host = self.hostElement || self;
+        scheduleColdFeedPump(self, host, preEntry.deferred, self.data?.targetId || preEntry.targetId || null, coldFeedSliceGen, kind);
+        return res;
+      }
+
+      if (self.data.contents.length > liveSliceThreshold) {
+        self.__ythoColdSliced = true;
+        const origData = self.data;
+        const { head, tail } =
+          kind === 'richGrid'
+            ? coldFeedSplitInitialContents(origData.contents)
+            : cpSplitGenericContents(origData.contents, initialKeep);
+        if (head.length > 0 && tail.length > 0) {
+          const slicedData = { ...origData, contents: head };
+          try {
+            if (isObj(self.__data) && self.__data.data === origData) {
+              self.__data.data = slicedData;
+            } else {
+              self.data = slicedData;
+            }
+          } catch {
+            return runWithColdHeroBoost(() => orig.apply(self, origArgs));
+          }
+          const args = Array.from(origArgs);
+          if (args.length > 0 && args[0] === origData) args[0] = slicedData;
+          const res = runWithColdHeroBoost(() => orig.apply(self, args));
+          const host = self.hostElement || self;
+          scheduleColdFeedPump(self, host, tail, origData.targetId || null, coldFeedSliceGen, kind);
+          return res;
+        }
+      }
+    }
+    return runWithColdHeroBoost(() => orig.apply(self, origArgs));
   }
 
   function applyColdAppProto(target) {
@@ -723,64 +808,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     });
 
     wrapMethod(target, 'dataChanged', (orig) => function hyperColdRichGridDataChanged() {
-      lastRichGrid = this;
-      const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
-      const canSlice =
-        !this.__ythoColdSliced &&
-        !coldFeedNavigated &&
-        config.enabled &&
-        config.instantWatchPaint &&
-        isColdFeedPath(win?.location?.pathname || '') &&
-        Array.isArray(this.data?.contents) &&
-        (isFn(this.push) || isFn(this.handleAppendContinuationItemsAction)) &&
-        isFn(raf);
-
-      if (canSlice) {
-        let preEntry = (isObj(this.data) && preSlicedRichGrids.get(this.data)) || null;
-        if (
-          !preEntry &&
-          pendingColdHomeTail &&
-          !pendingColdHomeTail.consumed &&
-          this.data.contents.length > 0 &&
-          this.data.contents.length <= COLD_FEED_INITIAL_ITEMS + 2
-        ) {
-          preEntry = pendingColdHomeTail;
-        }
-        if (preEntry && !preEntry.consumed && preEntry.deferred.length > 0) {
-          preEntry.consumed = true;
-          if (pendingColdHomeTail === preEntry) pendingColdHomeTail = null;
-          this.__ythoColdSliced = true;
-          const res = runWithColdHeroBoost(() => orig.apply(this, arguments));
-          const host = this.hostElement || this;
-          scheduleColdFeedPump(this, host, preEntry.deferred, this.data?.targetId || preEntry.targetId || null, coldFeedSliceGen);
-          return res;
-        }
-
-        if (this.data.contents.length > 10) {
-          this.__ythoColdSliced = true;
-          const origData = this.data;
-          const { head, tail } = coldFeedSplitInitialContents(origData.contents);
-          if (head.length > 0 && tail.length > 0) {
-            const slicedData = { ...origData, contents: head };
-            try {
-              if (isObj(this.__data) && this.__data.data === origData) {
-                this.__data.data = slicedData;
-              } else {
-                this.data = slicedData;
-              }
-            } catch {
-              return runWithColdHeroBoost(() => orig.apply(this, arguments));
-            }
-            const args = Array.from(arguments);
-            if (args.length > 0 && args[0] === origData) args[0] = slicedData;
-            const res = runWithColdHeroBoost(() => orig.apply(this, args));
-            const host = this.hostElement || this;
-            scheduleColdFeedPump(this, host, tail, origData.targetId || null, coldFeedSliceGen);
-            return res;
-          }
-        }
-      }
-      return runWithColdHeroBoost(() => orig.apply(this, arguments));
+      return tryConsumePreSlicedOrLiveSlice(this, 'richGrid', COLD_FEED_INITIAL_ITEMS, 10, orig, arguments);
     });
   }
 
@@ -797,6 +825,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
 
   const deferFeedTags = !isColdFeedRouteAtBoot;
   const deferAppTag = !isColdChromeRouteAtBoot;
+  const deferLockupTag = !isColdFeedRouteAtBoot && !isColdWatchRouteAtBoot;
   patchWatchComponent('ytd-app', applyColdAppProto, primeColdAppInstance, deferAppTag);
   patchWatchComponent('ytd-browse', applyBrowseProto, primeBrowseInstance, deferFeedTags);
   patchWatchComponent('ytd-two-column-browse-results-renderer', applyTwoColBrowseProto, primeHeroContainerInstance, deferFeedTags);
@@ -804,5 +833,24 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   patchWatchComponent('ytd-rich-grid-row', applyHeroCardProto, primeHeroContainerInstance, deferFeedTags);
   patchWatchComponent('ytd-rich-item-renderer', applyHeroCardProto, primeHeroCardInstance, deferFeedTags);
   patchWatchComponent('ytd-rich-grid-media', applyHeroCardProto, primeHeroCardInstance, deferFeedTags);
-  patchWatchComponent('yt-lockup-view-model', applyHeroCardProto, primeHeroCardInstance, deferFeedTags);
+  patchWatchComponent('yt-lockup-view-model', applyHeroCardProto, primeHeroCardInstance, deferLockupTag);
+
+  if (isFn(poPatchPolymerTarget)) {
+    registerColdPagePatches(ctx, {
+      patchWatchComponent,
+      wrapMethod,
+      isColdHeroStampActive,
+      isColdChromeDeferActive,
+      runWithColdHeroBoost,
+      deferColdChromeSlot,
+      primeColdChromeSlot,
+      promoteHeroSlot: (ctrl, prop) => coldFeedPromoteSlotPriority(ctrl, prop, promotedHeroSlots),
+      primeHeroContainerInstance,
+      applyHeroCardProto,
+      primeHeroCardInstance,
+      tryConsumePreSlicedOrLiveSlice,
+      poEnsureWritableSlot,
+      poPatchPolymerTarget,
+    });
+  }
 }

@@ -1,9 +1,14 @@
+/**
+ * Auto-update manifest & metadata helpers for yt-hyperopt (Firefox & Chromium).
+ */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export function sha256Hex(buf) {
-  return crypto.createHash('sha256').update(buf).digest('hex');
+const UPDATE_CONFIG_FILES = ['update-config.json', '.ytho-update.json'];
+
+export function sha256Hex(data) {
+  return crypto.createHash('sha256').update(data).digest('hex');
 }
 
 export function sha256FileHex(filePath) {
@@ -16,14 +21,11 @@ export function compareVersions(a, b) {
       .trim()
       .replace(/^v/i, '')
       .split('.')
-      .map((p) => {
-        const n = Number.parseInt(p, 10);
-        return Number.isFinite(n) ? n : 0;
-      });
+      .map((n) => Number.parseInt(n, 10) || 0);
   const pa = parse(a);
   const pb = parse(b);
   const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i < len; i += 1) {
     const da = pa[i] || 0;
     const db = pb[i] || 0;
     if (da > db) return 1;
@@ -32,26 +34,24 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-export function parseGitHubRepo(input) {
-  if (!input || typeof input !== 'string') return null;
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-  const direct = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/);
-  if (direct) return `${direct[1]}/${direct[2]}`;
-  const httpsMatch = trimmed.match(/^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i);
-  if (httpsMatch) return `${httpsMatch[1]}/${httpsMatch[2]}`;
-  const sshMatch = trimmed.match(/^git@github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/i);
-  if (sshMatch) return `${sshMatch[1]}/${sshMatch[2]}`;
-  return null;
+export function parseGitHubRepo(raw) {
+  if (typeof raw !== 'string') return null;
+  let s = raw.trim();
+  if (!s) return null;
+  s = s.replace(/^https?:\/\/github\.com\//i, '');
+  s = s.replace(/^git@github\.com:/i, '');
+  s = s.replace(/\.git$/i, '').replace(/\/+$/, '');
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s)) return null;
+  return s;
 }
 
-export function isValidUpdateBaseUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return false;
+export function isValidUpdateBaseUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return false;
   try {
-    const u = new URL(rawUrl.trim());
-    if (u.protocol === 'https:') return Boolean(u.hostname);
-    if (u.protocol === 'http:') {
-      return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1';
+    const u = new URL(raw.trim());
+    if (u.protocol === 'https:') return true;
+    if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
+      return true;
     }
     return false;
   } catch {
@@ -60,39 +60,52 @@ export function isValidUpdateBaseUrl(rawUrl) {
 }
 
 export function readUpdateConfigFile(rootDir) {
-  try {
-    const cfgPath = path.join(rootDir, 'update.config.json');
-    if (!fs.existsSync(cfgPath)) return null;
-    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    return null;
+  if (!rootDir) return null;
+  for (const rel of UPDATE_CONFIG_FILES) {
+    const abs = path.join(rootDir, rel);
+    if (!fs.existsSync(abs)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      return null;
+    }
   }
+  return null;
 }
 
 export function resolveUpdateConfig(rootDir, version, options = {}) {
   const fileCfg = readUpdateConfigFile(rootDir) || {};
+  const rawRepo = options.repo || process.env.YTHO_UPDATE_REPO || fileCfg.repo || null;
+  const repo = rawRepo ? parseGitHubRepo(rawRepo) : null;
   const tag = `v${String(version || '').replace(/^v/i, '')}`;
-  const rawRepo = options.repo || process.env.YTHO_GITHUB_REPO || fileCfg.githubRepo || null;
-  const repo = parseGitHubRepo(rawRepo);
 
-  let rawBase = options.updateBaseUrl || process.env.YTHO_UPDATE_BASE_URL || fileCfg.updateBaseUrl || null;
-  if (rawBase && !isValidUpdateBaseUrl(rawBase)) rawBase = null;
-  const cleanBase = rawBase ? rawBase.trim().replace(/\/+$/, '') : null;
+  const rawBaseUrl = options.updateBaseUrl || process.env.YTHO_UPDATE_URL || fileCfg.updateBaseUrl || null;
+  let assetBaseUrl = null;
+  let firefoxUpdateUrl = null;
+  let chromiumUpdateUrl = null;
+  let releasePageUrl = null;
 
-  const assetBaseUrl = cleanBase || (repo ? `https://github.com/${repo}/releases/download/${tag}` : null);
-  const manifestBaseUrl = cleanBase || (repo ? `https://github.com/${repo}/releases/latest/download` : null);
-  const releasePageUrl = repo ? `https://github.com/${repo}/releases/tag/${tag}` : null;
+  if (rawBaseUrl && isValidUpdateBaseUrl(rawBaseUrl)) {
+    const trimmed = rawBaseUrl.trim().replace(/\/+$/, '');
+    assetBaseUrl = trimmed;
+    firefoxUpdateUrl = `${trimmed}/updates.json`;
+    chromiumUpdateUrl = `${trimmed}/update.xml`;
+    releasePageUrl = trimmed;
+  } else if (repo) {
+    assetBaseUrl = `https://github.com/${repo}/releases/download/${tag}`;
+    firefoxUpdateUrl = `https://github.com/${repo}/releases/latest/download/updates.json`;
+    chromiumUpdateUrl = `https://github.com/${repo}/releases/latest/download/update.xml`;
+    releasePageUrl = `https://github.com/${repo}/releases/tag/${tag}`;
+  }
 
   return {
-    version,
-    tag,
     repo,
+    tag,
     assetBaseUrl,
+    firefoxUpdateUrl,
+    chromiumUpdateUrl,
     releasePageUrl,
-    firefoxUpdateUrl: manifestBaseUrl ? `${manifestBaseUrl}/updates.json` : null,
-    chromiumUpdateUrl: manifestBaseUrl ? `${manifestBaseUrl}/update.xml` : null,
-    metaUrl: manifestBaseUrl ? `${manifestBaseUrl}/update-meta.json` : null,
   };
 }
 
@@ -108,13 +121,15 @@ export function buildFirefoxUpdatesJson({
   const entry = {
     version,
     update_link: xpiUrl,
-    ...(xpiSha256 ? { update_hash: `sha256:${xpiSha256}` } : {}),
-    ...(releaseNotesUrl ? { update_info_url: releaseNotesUrl } : {}),
+    update_hash: `sha256:${xpiSha256}`,
     applications: {
       gecko: { strict_min_version: minGecko },
       gecko_android: { strict_min_version: minGeckoAndroid },
     },
   };
+  if (releaseNotesUrl) {
+    entry.update_info_url = releaseNotesUrl;
+  }
   return {
     addons: {
       [addonId]: {
@@ -124,20 +139,20 @@ export function buildFirefoxUpdatesJson({
   };
 }
 
-function escapeXml(val) {
-  return String(val ?? '')
+function escapeXmlAttr(str) {
+  return String(str)
     .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/>/g, '&gt;');
 }
 
 function normalizeChromeProdVersion(minChrome) {
   const parts = String(minChrome || '111')
     .trim()
     .split('.')
-    .map((p) => (Number.isFinite(Number.parseInt(p, 10)) ? String(Number.parseInt(p, 10)) : '0'));
-  while (parts.length < 4) parts.push('0');
+    .map((p) => Number.parseInt(p, 10) || 0);
+  while (parts.length < 4) parts.push(0);
   return parts.slice(0, 4).join('.');
 }
 
@@ -149,22 +164,21 @@ export function buildChromiumUpdateXml({
   minChrome = '111',
 }) {
   const prodMin = normalizeChromeProdVersion(minChrome);
-  const hashAttr = crxSha256 ? ` hash_sha256="${escapeXml(crxSha256)}"` : '';
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">',
-    `  <app appid="${escapeXml(appId)}">`,
-    `    <updatecheck codebase="${escapeXml(crxUrl)}" version="${escapeXml(version)}" prodversionmin="${escapeXml(prodMin)}"${hashAttr} />`,
+    `  <app appid="${escapeXmlAttr(appId)}">`,
+    `    <updatecheck codebase="${escapeXmlAttr(crxUrl)}" version="${escapeXmlAttr(version)}" prodversionmin="${escapeXmlAttr(prodMin)}" hash_sha256="${escapeXmlAttr(crxSha256)}" />`,
     '  </app>',
     '</gupdate>',
     '',
   ].join('\n');
 }
 
-export function buildUpdateMetaJson(meta) {
+export function buildUpdateMetaJson(payload) {
   return {
     schemaVersion: 1,
-    name: 'yt-hyperopt',
-    ...meta,
+    generatedAt: new Date().toISOString(),
+    ...payload,
   };
 }
