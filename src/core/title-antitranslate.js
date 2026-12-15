@@ -37,8 +37,15 @@ const TAT_FEED_CARD_SELECTOR = [
   'ytd-grid-video-renderer #video-title',
   'ytd-playlist-video-renderer #video-title',
   'ytd-playlist-panel-video-renderer #video-title',
-  'ytm-shorts-lockup-view-model a[href*="/shorts/"]',
-  'ytm-shorts-lockup-view-model-v2 a[href*="/shorts/"]',
+  'ytd-reel-item-renderer #video-title',
+  'ytm-shorts-lockup-view-model h3 a[href*="/shorts/"]',
+  'ytm-shorts-lockup-view-model-v2 h3 a[href*="/shorts/"]',
+  'ytm-shorts-lockup-view-model .shortsLockupViewModelHostMetadataTitle a[href*="/shorts/"]',
+  'ytm-shorts-lockup-view-model-v2 .shortsLockupViewModelHostMetadataTitle a[href*="/shorts/"]',
+  'ytm-shorts-lockup-view-model .shorts-lockup-view-model-wiz__metadata-title a[href*="/shorts/"]',
+  'ytm-shorts-lockup-view-model-v2 .shorts-lockup-view-model-wiz__metadata-title a[href*="/shorts/"]',
+  'ytm-shorts-lockup-view-model h3:not(:has(a))',
+  'ytm-shorts-lockup-view-model-v2 h3:not(:has(a))',
   'ytm-video-with-context-renderer h3.media-item-headline',
   'ytm-compact-video-renderer h3.media-item-headline',
 ].join(', ');
@@ -51,11 +58,15 @@ const TAT_CARD_CONTAINER_SELECTOR = [
   'ytd-grid-video-renderer',
   'ytd-playlist-video-renderer',
   'ytd-playlist-panel-video-renderer',
+  'ytd-reel-item-renderer',
   'ytm-shorts-lockup-view-model',
   'ytm-shorts-lockup-view-model-v2',
   'ytm-video-with-context-renderer',
   'ytm-compact-video-renderer',
 ].join(', ');
+
+const TAT_MEDIA_WRAPPER_SELECTOR =
+  'yt-image, ytd-thumbnail, yt-thumbnail-view-model, yt-img-shadow, picture, video, canvas';
 
 export function extractVideoIdFromHref(href) {
   if (!isStr(href) || !href) return null;
@@ -102,6 +113,44 @@ function tatSafeQueryOne(root, selector) {
   }
 }
 
+function tatHasNonEmojiImage(el) {
+  if (!el) return false;
+  if (isFn(el.querySelectorAll)) {
+    const imgs = tatSafeQueryAll(el, 'img');
+    for (let i = 0; i < imgs.length; i++) {
+      const img = imgs[i];
+      const cls = (isFn(img?.getAttribute) ? img.getAttribute('class') : null) || img?.className || '';
+      if (!isStr(cls) || (!cls.includes('yt-core-attributed-string__image-element') && !cls.includes('emoji'))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  const img = tatSafeQueryOne(el, 'img');
+  if (!img) return false;
+  const cls = (isFn(img.getAttribute) ? img.getAttribute('class') : null) || img.className || '';
+  return !isStr(cls) || (!cls.includes('yt-core-attributed-string__image-element') && !cls.includes('emoji'));
+}
+
+function tatIsThumbnailOrMediaElement(el) {
+  if (!el) return true;
+  const id = (isFn(el.getAttribute) ? el.getAttribute('id') : null) || el.id || '';
+  if (id === 'thumbnail') return true;
+  if (isFn(el.getAttribute) && el.getAttribute('aria-hidden') === 'true') return true;
+  const cls = (isFn(el.getAttribute) ? el.getAttribute('class') : null) || el.className || '';
+  if (
+    isStr(cls) &&
+    (cls.includes('reel-item-endpoint') ||
+      cls.includes('ThumbnailContainer') ||
+      cls.includes('thumbnail-container') ||
+      cls.includes('yt-thumbnail'))
+  ) {
+    return true;
+  }
+  if (tatSafeQueryOne(el, TAT_MEDIA_WRAPPER_SELECTOR)) return true;
+  return tatHasNonEmojiImage(el);
+}
+
 function tatFindTextTarget(el) {
   if (!el) return null;
   const tag = String(el.tagName || '').toUpperCase();
@@ -110,9 +159,9 @@ function tatFindTextTarget(el) {
       el,
       '.yt-core-attributed-string, yt-formatted-string, .shortsLockupViewModelHostMetadataTitle span, h3 span'
     );
-    if (inner) return inner;
+    if (inner) return tatIsThumbnailOrMediaElement(inner) ? null : inner;
   }
-  return el;
+  return tatIsThumbnailOrMediaElement(el) ? null : el;
 }
 
 function tatResolveCardVideoId(el) {
@@ -120,6 +169,13 @@ function tatResolveCardVideoId(el) {
   const directHref = (isFn(el.getAttribute) ? el.getAttribute('href') : null) || el.href;
   const directId = extractVideoIdFromHref(directHref);
   if (directId) return directId;
+
+  const childAnchor = tatSafeQueryOne(el, 'a[href]');
+  if (childAnchor) {
+    const cHref = (isFn(childAnchor.getAttribute) ? childAnchor.getAttribute('href') : null) || childAnchor.href;
+    const cId = extractVideoIdFromHref(cHref);
+    if (cId) return cId;
+  }
 
   if (isFn(el.closest)) {
     const anchor = el.closest('a[href]');
@@ -352,6 +408,7 @@ export function installTitleAntiTranslate(ctx) {
     const targetAttrEl = attrEl || rawEl;
 
     const curText = isStr(textEl.textContent) ? textEl.textContent : '';
+    if (!curText.trim()) return false;
     let state = elementState.get(textEl);
 
     if (!state || state.videoId !== videoId) {
@@ -502,6 +559,7 @@ export function installTitleAntiTranslate(ctx) {
       const el = cards[i];
       if (!el || seen.has(el)) continue;
       seen.add(el);
+      if (!tatFindTextTarget(el)) continue;
       const videoId = tatResolveCardVideoId(el);
       if (!videoId) continue;
       const attrEl =
@@ -641,7 +699,7 @@ export function installTitleAntiTranslate(ctx) {
       bootDom();
     } else if (!domReadyHooked) {
       domReadyHooked = true;
-      runWhenDomReady(doc, bootDom);
+      runWhenDomReady(ctx, bootDom);
     } else {
       bootDom();
     }

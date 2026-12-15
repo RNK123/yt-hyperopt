@@ -456,3 +456,128 @@ test('MV3 bridge + background.js TITLE_FETCH_ORIGINAL caches across requests and
 
   handle.destroy();
 });
+
+test('installTitleAntiTranslate never overwrites Shorts shelf thumbnail anchors and restores only metadata titles', async () => {
+  const src = fs.readFileSync(path.join(ROOT, 'src/core/title-antitranslate.js'), 'utf8');
+  assert.ok(
+    !src.includes("'ytm-shorts-lockup-view-model a[href*=\"/shorts/\"]'") &&
+      !src.includes("'ytm-shorts-lockup-view-model-v2 a[href*=\"/shorts/\"]'"),
+    'TAT_FEED_CARD_SELECTOR must not match generic Shorts anchor tags (which include thumbnail links)'
+  );
+
+  // Build a realistic ytm-shorts-lockup-view-model card with BOTH a thumbnail <a> and a title <h3><a><span>
+  const card = makeEl('ytm-shorts-lockup-view-model');
+  const thumbLink = makeEl('a', {
+    attrs: {
+      class: 'shortsLockupViewModelHostEndpoint reel-item-endpoint',
+      href: '/shorts/Sh0rtVid001',
+      'aria-hidden': 'true',
+    },
+    parent: card,
+  });
+  const thumbBox = makeEl('div', {
+    attrs: { class: 'shortsLockupViewModelHostThumbnailContainer' },
+    parent: thumbLink,
+  });
+  const thumbImg = makeEl('img', {
+    attrs: { class: 'ytCoreImageHost', src: 'https://i.ytimg.com/vi/Sh0rtVid001/oardefault.jpg', alt: 'Short traduit' },
+    parent: thumbBox,
+  });
+
+  // Also test a thumbnail link WITHOUT aria-hidden/reel-item-endpoint class (pure <img> descendant guard)
+  const bareThumbLink = makeEl('a', {
+    attrs: { href: '/shorts/Sh0rtVid002' },
+    parent: card,
+  });
+  makeEl('img', {
+    attrs: { src: 'https://i.ytimg.com/vi/Sh0rtVid002/oardefault.jpg' },
+    parent: bareThumbLink,
+  });
+
+  const metaH3 = makeEl('h3', {
+    attrs: { class: 'shortsLockupViewModelHostMetadataTitle' },
+    parent: card,
+  });
+  const titleLink = makeEl('a', {
+    attrs: {
+      class: 'shortsLockupViewModelHostEndpoint shortsLockupViewModelHostOutsideMetadataEndpoint',
+      href: '/shorts/Sh0rtVid001',
+      title: 'Short traduit',
+    },
+    parent: metaH3,
+  });
+  const titleSpan = makeEl('span', {
+    text: 'Short traduit',
+    attrs: { class: 'yt-core-attributed-string' },
+    parent: titleLink,
+  });
+
+  // Also test overlay-style Shorts card where <a> wraps thumbnail + <h3><span> (h3 has no child <a>)
+  const overlayCard = makeEl('ytm-shorts-lockup-view-model-v2');
+  const overlayAnchor = makeEl('a', {
+    attrs: { href: '/shorts/Sh0rtVid003', title: 'Overlay traduit' },
+    parent: overlayCard,
+  });
+  const overlayThumb = makeEl('div', {
+    attrs: { class: 'shortsLockupViewModelHostThumbnailContainer' },
+    parent: overlayAnchor,
+  });
+  makeEl('img', {
+    attrs: { src: 'https://i.ytimg.com/vi/Sh0rtVid003/oardefault.jpg' },
+    parent: overlayThumb,
+  });
+  const overlayH3 = makeEl('h3', {
+    attrs: { class: 'shortsLockupViewModelHostMetadataTitle' },
+    parent: overlayAnchor,
+  });
+  const overlaySpan = makeEl('span', {
+    text: 'Overlay traduit',
+    attrs: { class: 'yt-core-attributed-string' },
+    parent: overlayH3,
+  });
+
+  const fetchedIds = [];
+  const titlesById = {
+    Sh0rtVid001: 'Original Short Title One',
+    Sh0rtVid002: 'Should Never Fetch For Bare Thumb',
+    Sh0rtVid003: 'Original Overlay Short Title',
+  };
+
+  const env = makeEnv({
+    pathname: '/',
+    href: 'https://www.youtube.com/',
+    queryMap: {
+      // Simulate both the legitimate title targets AND hostile/accidental thumbnail matches
+      'ytm-shorts-lockup-view-model h3 a[href*="/shorts/"]': [thumbLink, bareThumbLink, titleLink],
+      'ytm-shorts-lockup-view-model-v2 h3:not(:has(a))': [overlayH3],
+    },
+    fetchImpl: async (url) => {
+      const m = decodeURIComponent(url).match(/v=([A-Za-z0-9_-]{11})/);
+      const id = m?.[1];
+      fetchedIds.push(id);
+      if (id && titlesById[id]) {
+        return { ok: true, status: 200, json: async () => ({ title: titlesById[id] }) };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+
+  const handle = installTitleAntiTranslate(env.ctx);
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Thumbnail links must remain completely untouched (textContent stays empty, img child intact)
+  assert.equal(thumbLink.textContent, '', 'Shorts thumbnail <a> must never have textContent overwritten');
+  assert.equal(thumbLink.children.length, 1, 'Shorts thumbnail container must stay intact');
+  assert.equal(thumbBox.children[0], thumbImg, 'Shorts thumbnail <img> must stay intact');
+  assert.equal(bareThumbLink.textContent, '', 'Any <a> containing a thumbnail <img> must never be overwritten');
+  assert.ok(!fetchedIds.includes('Sh0rtVid002'), 'Must not fetch oEmbed for thumbnail-only anchors');
+
+  // Metadata titles must be restored properly
+  assert.equal(titleSpan.textContent, 'Original Short Title One');
+  assert.equal(titleLink.getAttribute('title'), 'Original Short Title One');
+  assert.equal(overlaySpan.textContent, 'Original Overlay Short Title');
+  assert.equal(overlayAnchor.getAttribute('title'), 'Original Overlay Short Title');
+
+  handle.destroy();
+});
+

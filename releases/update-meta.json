@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "name": "yt-hyperopt",
-  "version": "9.9.13",
-  "tag": "v9.9.13",
+  "version": "9.9.14",
+  "tag": "v9.9.14",
   "repo": null,
   "releasePageUrl": null,
   "firefox": {
     "id": "{b8c9f4e2-7a31-4d58-9c6b-2e1f8a4d90c3}",
     "file": "yt-hyperopt-firefox.xpi",
     "url": null,
-    "sha256": "be0402cd84fb708aab7f42aec163963262df67f105f5557920ea504773d55f4c",
+    "sha256": "8a748d10775c37cfd5c96dffce8700f4791cada72d385939250c10286799e2a4",
     "updateManifestUrl": null,
     "minVersion": "140.0"
   },
@@ -20,7 +20,7 @@
     "crxSha256": null,
     "zipFile": "yt-hyperopt-chromium.zip",
     "zipUrl": null,
-    "zipSha256": "a0f52e2a483b67b4521ed20dbf9edaf8bd72b54a02a5bae58844f97afa4d8789",
+    "zipSha256": "31bb6702ee11492dca607cea5c3dc4f24f185d55729e24bc169dfaca344696cb",
     "updateManifestUrl": null,
     "minVersion": "111"
   }
