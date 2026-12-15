@@ -13,6 +13,7 @@ import { installMediaOptimizer } from './media-optimizer.js';
 import { installMemoryReclaimer } from './memory-reclaimer.js';
 import { installSponsorBlock } from './sponsorblock.js';
 import { installFlashbangDefender } from './flashbang-defender.js';
+import { installTitleAntiTranslate } from './title-antitranslate.js';
 import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
 
@@ -67,6 +68,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
   let spaHandle = null;
   let sbHandle = null;
   let fbHandle = null;
+  let titleHandle = null;
   let telemetryCollectorHandle = null;
 
   let ensureTelemetryCollector = () => telemetryCollectorHandle;
@@ -99,6 +101,13 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     const ensureSponsorBlock = () => {
       if (!sbHandle) sbHandle = installSponsorBlock(ctx);
       return sbHandle;
+    };
+
+    const ensureTitleAntiTranslate = () => {
+      if (!titleHandle && typeof installTitleAntiTranslate === 'function') {
+        titleHandle = installTitleAntiTranslate(ctx);
+      }
+      return titleHandle;
     };
 
     let watchTurboInstalled = false;
@@ -161,6 +170,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
 
       fbHandle = installFlashbangDefender(ctx);
+      if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
+        ensureTitleAntiTranslate();
+      }
 
       // Install fullscreen before watch-ui so watch-ui's !ctx.__ythoFsInstalled listener dedup triggers.
       if (typeof installDeferredFullscreen === 'function') {
@@ -245,6 +257,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         const launch = () => {
           if (!watchTurboInstalled) ensureWatchTurbo();
           installWatchUiNow();
+          if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
+            ensureTitleAntiTranslate();
+          }
         };
         const isColdLoad = !boot.wasCompleteAtBoot && doc?.readyState !== 'complete';
         if (isColdLoad) {
@@ -426,6 +441,11 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         reclaimerHandle?.updateConfig(changedKeys);
         sbHandle?.updateConfig(changedKeys);
         fbHandle?.updateConfig(changedKeys);
+        if (titleHandle) {
+          titleHandle.updateConfig(changedKeys);
+        } else if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
+          ensureTitleAntiTranslate();
+        }
       },
       purgeNow() {
         ensurePhaseB();

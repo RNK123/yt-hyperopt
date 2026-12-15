@@ -216,6 +216,7 @@ const PREVIEW_SHIM_JS = `(() => {
     telemetrySilenced: 127,
     liveChatPruned: 0,
     mseSecondsFreed: 45,
+    titlesRestored: 4,
   };
 
   let diagReport = {

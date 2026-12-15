@@ -1,6 +1,3 @@
-/**
- * Zero-dependency Firefox & Chromium native update manifest generator and version helpers.
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,60 +11,47 @@ export function sha256FileHex(filePath) {
 }
 
 export function compareVersions(a, b) {
-  const cleanA = String(a || '').trim().replace(/^v/i, '');
-  const cleanB = String(b || '').trim().replace(/^v/i, '');
-  const partsA = cleanA.split('.').map((p) => Number.parseInt(p, 10) || 0);
-  const partsB = cleanB.split('.').map((p) => Number.parseInt(p, 10) || 0);
-  const len = Math.max(partsA.length, partsB.length, 3);
+  const parse = (v) =>
+    String(v || '')
+      .trim()
+      .replace(/^v/i, '')
+      .split('.')
+      .map((p) => {
+        const n = Number.parseInt(p, 10);
+        return Number.isFinite(n) ? n : 0;
+      });
+  const pa = parse(a);
+  const pb = parse(b);
+  const len = Math.max(pa.length, pb.length);
   for (let i = 0; i < len; i++) {
-    const va = partsA[i] || 0;
-    const vb = partsB[i] || 0;
-    if (va > vb) return 1;
-    if (va < vb) return -1;
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
   }
   return 0;
 }
 
-export function parseGitHubRepo(raw) {
-  if (typeof raw !== 'string') return null;
-  let s = raw.trim();
-  if (!s) return null;
-
-  const sshMatch = s.match(/^git@github\.com:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/);
-  if (sshMatch) return sshMatch[1];
-
-  if (/^https?:\/\//i.test(s)) {
-    try {
-      const u = new URL(s);
-      if (u.hostname.toLowerCase() !== 'github.com') return null;
-      const segs = u.pathname.replace(/^\/+|\/+$/g, '').split('/');
-      if (segs.length >= 2) {
-        const owner = segs[0];
-        const repo = segs[1].replace(/\.git$/i, '');
-        if (/^[A-Za-z0-9_.-]+$/.test(owner) && /^[A-Za-z0-9_.-]+$/.test(repo)) {
-          return `${owner}/${repo}`;
-        }
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  s = s.replace(/\.git$/i, '');
-  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s)) {
-    return s;
-  }
+export function parseGitHubRepo(input) {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const direct = trimmed.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/);
+  if (direct) return `${direct[1]}/${direct[2]}`;
+  const httpsMatch = trimmed.match(/^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i);
+  if (httpsMatch) return `${httpsMatch[1]}/${httpsMatch[2]}`;
+  const sshMatch = trimmed.match(/^git@github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/i);
+  if (sshMatch) return `${sshMatch[1]}/${sshMatch[2]}`;
   return null;
 }
 
-export function isValidUpdateBaseUrl(raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return false;
+export function isValidUpdateBaseUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
   try {
-    const u = new URL(raw.trim());
+    const u = new URL(rawUrl.trim());
     if (u.protocol === 'https:') return Boolean(u.hostname);
-    if (u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]')) {
-      return true;
+    if (u.protocol === 'http:') {
+      return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1';
     }
     return false;
   } catch {
@@ -76,11 +60,10 @@ export function isValidUpdateBaseUrl(raw) {
 }
 
 export function readUpdateConfigFile(rootDir) {
-  if (!rootDir) return null;
-  const p = path.join(rootDir, 'update.config.json');
-  if (!fs.existsSync(p)) return null;
   try {
-    const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const cfgPath = path.join(rootDir, 'update.config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     return parsed && typeof parsed === 'object' ? parsed : null;
   } catch {
     return null;
@@ -89,58 +72,27 @@ export function readUpdateConfigFile(rootDir) {
 
 export function resolveUpdateConfig(rootDir, version, options = {}) {
   const fileCfg = readUpdateConfigFile(rootDir) || {};
-  const cleanVer = String(version || '0.0.0').trim().replace(/^v/i, '');
-  const tag = `v${cleanVer}`;
+  const tag = `v${String(version || '').replace(/^v/i, '')}`;
+  const rawRepo = options.repo || process.env.YTHO_GITHUB_REPO || fileCfg.githubRepo || null;
+  const repo = parseGitHubRepo(rawRepo);
 
-  const rawRepo =
-    options.repo ||
-    process.env.YTHO_GITHUB_REPO ||
-    process.env.GITHUB_REPOSITORY ||
-    fileCfg.githubRepo ||
-    null;
-  const repo = rawRepo ? parseGitHubRepo(rawRepo) : null;
+  let rawBase = options.updateBaseUrl || process.env.YTHO_UPDATE_BASE_URL || fileCfg.updateBaseUrl || null;
+  if (rawBase && !isValidUpdateBaseUrl(rawBase)) rawBase = null;
+  const cleanBase = rawBase ? rawBase.trim().replace(/\/+$/, '') : null;
 
-  const rawBaseUrl =
-    options.updateBaseUrl ||
-    process.env.YTHO_UPDATE_BASE_URL ||
-    fileCfg.updateBaseUrl ||
-    null;
-  const customBaseUrl =
-    rawBaseUrl && isValidUpdateBaseUrl(rawBaseUrl) ? rawBaseUrl.trim().replace(/\/+$/, '') : null;
-
-  if (customBaseUrl) {
-    return {
-      repo,
-      tag,
-      releasePageUrl: repo ? `https://github.com/${repo}/releases/tag/${tag}` : null,
-      assetBaseUrl: customBaseUrl,
-      firefoxUpdateUrl: `${customBaseUrl}/updates.json`,
-      chromiumUpdateUrl: `${customBaseUrl}/update.xml`,
-      metaUrl: `${customBaseUrl}/update-meta.json`,
-    };
-  }
-
-  if (repo) {
-    const latestDownload = `https://github.com/${repo}/releases/latest/download`;
-    return {
-      repo,
-      tag,
-      releasePageUrl: `https://github.com/${repo}/releases/tag/${tag}`,
-      assetBaseUrl: `https://github.com/${repo}/releases/download/${tag}`,
-      firefoxUpdateUrl: `${latestDownload}/updates.json`,
-      chromiumUpdateUrl: `${latestDownload}/update.xml`,
-      metaUrl: `${latestDownload}/update-meta.json`,
-    };
-  }
+  const assetBaseUrl = cleanBase || (repo ? `https://github.com/${repo}/releases/download/${tag}` : null);
+  const manifestBaseUrl = cleanBase || (repo ? `https://github.com/${repo}/releases/latest/download` : null);
+  const releasePageUrl = repo ? `https://github.com/${repo}/releases/tag/${tag}` : null;
 
   return {
-    repo: null,
+    version,
     tag,
-    releasePageUrl: null,
-    assetBaseUrl: null,
-    firefoxUpdateUrl: null,
-    chromiumUpdateUrl: null,
-    metaUrl: null,
+    repo,
+    assetBaseUrl,
+    releasePageUrl,
+    firefoxUpdateUrl: manifestBaseUrl ? `${manifestBaseUrl}/updates.json` : null,
+    chromiumUpdateUrl: manifestBaseUrl ? `${manifestBaseUrl}/update.xml` : null,
+    metaUrl: manifestBaseUrl ? `${manifestBaseUrl}/update-meta.json` : null,
   };
 }
 
@@ -154,9 +106,9 @@ export function buildFirefoxUpdatesJson({
   releaseNotesUrl = null,
 }) {
   const entry = {
-    version: String(version).replace(/^v/i, ''),
+    version,
     update_link: xpiUrl,
-    update_hash: `sha256:${String(xpiSha256).toLowerCase()}`,
+    ...(xpiSha256 ? { update_hash: `sha256:${xpiSha256}` } : {}),
     ...(releaseNotesUrl ? { update_info_url: releaseNotesUrl } : {}),
     applications: {
       gecko: { strict_min_version: minGecko },
@@ -172,29 +124,37 @@ export function buildFirefoxUpdatesJson({
   };
 }
 
-function escapeXmlAttr(str) {
-  return String(str ?? '')
+function escapeXml(val) {
+  return String(val ?? '')
     .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
     .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-function normalizeChromeMinVersion(minChrome) {
-  const raw = String(minChrome || '111').trim();
-  const segs = raw.split('.');
-  while (segs.length < 4) segs.push('0');
-  return segs.slice(0, 4).join('.');
+function normalizeChromeProdVersion(minChrome) {
+  const parts = String(minChrome || '111')
+    .trim()
+    .split('.')
+    .map((p) => (Number.isFinite(Number.parseInt(p, 10)) ? String(Number.parseInt(p, 10)) : '0'));
+  while (parts.length < 4) parts.push('0');
+  return parts.slice(0, 4).join('.');
 }
 
-export function buildChromiumUpdateXml({ appId, version, crxUrl, crxSha256, minChrome = '111' }) {
-  const prodMin = normalizeChromeMinVersion(minChrome);
-  const cleanVersion = String(version).replace(/^v/i, '');
+export function buildChromiumUpdateXml({
+  appId,
+  version,
+  crxUrl,
+  crxSha256,
+  minChrome = '111',
+}) {
+  const prodMin = normalizeChromeProdVersion(minChrome);
+  const hashAttr = crxSha256 ? ` hash_sha256="${escapeXml(crxSha256)}"` : '';
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">',
-    `  <app appid="${escapeXmlAttr(appId)}">`,
-    `    <updatecheck codebase="${escapeXmlAttr(crxUrl)}" version="${escapeXmlAttr(cleanVersion)}" hash_sha256="${escapeXmlAttr(String(crxSha256).toLowerCase())}" prodversionmin="${escapeXmlAttr(prodMin)}" />`,
+    `  <app appid="${escapeXml(appId)}">`,
+    `    <updatecheck codebase="${escapeXml(crxUrl)}" version="${escapeXml(version)}" prodversionmin="${escapeXml(prodMin)}"${hashAttr} />`,
     '  </app>',
     '</gupdate>',
     '',

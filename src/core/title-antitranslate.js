@@ -1,0 +1,676 @@
+import { clearTimer, dispatchJsonEvent, extractCurrentVideoId, hasAnyKey, isFn, isObj, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
+
+const TAT_CONFIG_KEYS = new Set(['enabled', 'disableAutoTranslateTitles']);
+const TAT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const TAT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const TAT_NEG_TTL_MS = 10 * 60 * 1000;
+const TAT_MAX_CACHE = 300;
+const TAT_MAX_CONCURRENT = 4;
+const TAT_SCAN_DEBOUNCE_MS = 120;
+const TAT_BRIDGE_TIMEOUT_MS = 5000;
+const TAT_MAX_TRACKED = 600;
+
+const TAT_WATCH_TITLE_SELECTOR = [
+  'ytd-watch-metadata #title h1 yt-formatted-string',
+  'ytd-watch-metadata h1 yt-formatted-string',
+  '#above-the-fold #title h1 yt-formatted-string',
+  '#title h1.ytd-video-primary-info-renderer yt-formatted-string',
+  '.slim-video-information-title .yt-core-attributed-string',
+  'h2.slim-video-information-title',
+].join(', ');
+
+const TAT_SHORTS_TITLE_SELECTOR = [
+  'ytd-reel-video-renderer[is-active] h2.ytShortsVideoTitleViewModelShortsVideoTitle span',
+  'ytd-reel-video-renderer[is-active] yt-shorts-video-title-view-model span',
+  'ytd-reel-video-renderer[is-active] #overlay yt-formatted-string.ytd-reel-player-header-renderer',
+  'ytd-reel-video-renderer[is-active] h2.title yt-formatted-string',
+].join(', ');
+
+const TAT_FEED_CARD_SELECTOR = [
+  'a.yt-lockup-metadata-view-model__title[href]',
+  'a.yt-lockup-metadata-view-model-wiz__title[href]',
+  'a#video-title-link[href]',
+  'a#video-title[href]',
+  'ytd-compact-video-renderer #video-title',
+  'ytd-rich-item-renderer #video-title',
+  'ytd-video-renderer #video-title',
+  'ytd-grid-video-renderer #video-title',
+  'ytd-playlist-video-renderer #video-title',
+  'ytd-playlist-panel-video-renderer #video-title',
+  'ytm-shorts-lockup-view-model a[href*="/shorts/"]',
+  'ytm-shorts-lockup-view-model-v2 a[href*="/shorts/"]',
+  'ytm-video-with-context-renderer h3.media-item-headline',
+  'ytm-compact-video-renderer h3.media-item-headline',
+].join(', ');
+
+const TAT_CARD_CONTAINER_SELECTOR = [
+  'yt-lockup-view-model',
+  'ytd-rich-item-renderer',
+  'ytd-video-renderer',
+  'ytd-compact-video-renderer',
+  'ytd-grid-video-renderer',
+  'ytd-playlist-video-renderer',
+  'ytd-playlist-panel-video-renderer',
+  'ytm-shorts-lockup-view-model',
+  'ytm-shorts-lockup-view-model-v2',
+  'ytm-video-with-context-renderer',
+  'ytm-compact-video-renderer',
+].join(', ');
+
+export function extractVideoIdFromHref(href) {
+  if (!isStr(href) || !href) return null;
+  const trimmed = href.trim();
+  if (!trimmed) return null;
+
+  // Fast-path regex for watch?v=, /shorts/, /live/, /embed/, youtu.be/
+  const vMatch = trimmed.match(/[?&]v=([A-Za-z0-9_-]{11})(?:[&#]|$)/);
+  if (vMatch && TAT_VIDEO_ID_RE.test(vMatch[1])) return vMatch[1];
+
+  const pathMatch = trimmed.match(/(?:\/shorts\/|\/live\/|\/embed\/|youtu\.be\/)([A-Za-z0-9_-]{11})(?:[/?#&]|$)/);
+  if (pathMatch && TAT_VIDEO_ID_RE.test(pathMatch[1])) return pathMatch[1];
+
+  return null;
+}
+
+export function buildRestoredDocumentTitle(currentDocTitle, originalTitle) {
+  if (!isStr(originalTitle)) return currentDocTitle;
+  const cleanOrig = originalTitle.trim();
+  if (!cleanOrig) return currentDocTitle;
+
+  const cur = isStr(currentDocTitle) ? currentDocTitle : '';
+  const prefixMatch = cur.match(/^(\(\d+\)\s+)/);
+  const prefix = prefixMatch ? prefixMatch[1] : '';
+  const hasSuffix = cur.endsWith(' - YouTube');
+  return hasSuffix ? `${prefix}${cleanOrig} - YouTube` : `${prefix}${cleanOrig}`;
+}
+
+function tatSafeQueryAll(root, selector) {
+  if (!root || !isFn(root.querySelectorAll)) return [];
+  try {
+    return root.querySelectorAll(selector) || [];
+  } catch {
+    return [];
+  }
+}
+
+function tatSafeQueryOne(root, selector) {
+  if (!root || !isFn(root.querySelector)) return null;
+  try {
+    return root.querySelector(selector);
+  } catch {
+    return null;
+  }
+}
+
+function tatFindTextTarget(el) {
+  if (!el) return null;
+  const tag = String(el.tagName || '').toUpperCase();
+  if (tag === 'A' || tag === 'H3') {
+    const inner = tatSafeQueryOne(
+      el,
+      '.yt-core-attributed-string, yt-formatted-string, .shortsLockupViewModelHostMetadataTitle span, h3 span'
+    );
+    if (inner) return inner;
+  }
+  return el;
+}
+
+function tatResolveCardVideoId(el) {
+  if (!el) return null;
+  const directHref = (isFn(el.getAttribute) ? el.getAttribute('href') : null) || el.href;
+  const directId = extractVideoIdFromHref(directHref);
+  if (directId) return directId;
+
+  if (isFn(el.closest)) {
+    const anchor = el.closest('a[href]');
+    if (anchor) {
+      const aHref = (isFn(anchor.getAttribute) ? anchor.getAttribute('href') : null) || anchor.href;
+      const aId = extractVideoIdFromHref(aHref);
+      if (aId) return aId;
+    }
+    const card = el.closest(TAT_CARD_CONTAINER_SELECTOR);
+    if (card) {
+      const link = tatSafeQueryOne(card, 'a[href*="/watch?v="], a[href*="/shorts/"], a[href*="/live/"]');
+      if (link) {
+        const lHref = (isFn(link.getAttribute) ? link.getAttribute('href') : null) || link.href;
+        const lId = extractVideoIdFromHref(lHref);
+        if (lId) return lId;
+      }
+    }
+  }
+  return null;
+}
+
+export function installTitleAntiTranslate(ctx) {
+  const { win, doc, config, stats, natives } = ctx;
+
+  const titleCache = new Map(); // videoId -> { title: string|null, expiresAt: number }
+  const inFlight = new Map(); // videoId -> Promise<string|null>
+  const waitQueue = []; // { videoId, priority, run }
+  let activeFetches = 0;
+
+  const elementState = new WeakMap(); // textEl -> { videoId, originalTitle, savedText, attrEl, savedAttrTitle, countedKey }
+  const trackedElements = new Set(); // Set<textEl>
+  const docTitleState = { videoId: null, originalTitle: null, savedDocTitle: null };
+
+  let observer = null;
+  let titleObserver = null;
+  let scanTimer = null;
+  let titleReqSeq = 0;
+  let isApplying = false;
+  let destroyed = false;
+  let listenersAttached = false;
+  let domReadyHooked = false;
+
+  const isActive = () => !destroyed && Boolean(config.enabled && config.disableAutoTranslateTitles);
+
+  function pruneTrackedElements() {
+    if (trackedElements.size <= TAT_MAX_TRACKED) return;
+    for (const el of trackedElements) {
+      if (el.isConnected === false) trackedElements.delete(el);
+      if (trackedElements.size <= TAT_MAX_TRACKED) break;
+    }
+  }
+
+  function getCachedTitle(videoId) {
+    const entry = titleCache.get(videoId);
+    if (!entry) return undefined;
+    if (entry.expiresAt > Date.now()) return entry.title;
+    titleCache.delete(videoId);
+    return undefined;
+  }
+
+  function cacheTitle(videoId, title) {
+    const ttl = title ? TAT_CACHE_TTL_MS : TAT_NEG_TTL_MS;
+    setBounded(titleCache, videoId, { title: title || null, expiresAt: Date.now() + ttl }, TAT_MAX_CACHE);
+  }
+
+  function pumpQueue() {
+    while (activeFetches < TAT_MAX_CONCURRENT && waitQueue.length > 0) {
+      const task = waitQueue.shift();
+      if (!task) break;
+      activeFetches += 1;
+      Promise.resolve()
+        .then(() => task.run())
+        .finally(() => {
+          activeFetches = Math.max(0, activeFetches - 1);
+          pumpQueue();
+        });
+    }
+  }
+
+  function enqueueFetch(videoId, priority, fn) {
+    return new Promise((resolve) => {
+      const task = {
+        videoId,
+        priority,
+        run: () => Promise.resolve().then(fn).then(resolve, () => resolve(null)),
+      };
+      if (priority) {
+        waitQueue.unshift(task);
+      } else {
+        waitQueue.push(task);
+      }
+      pumpQueue();
+    });
+  }
+
+  function requestTitleViaBridge(videoId) {
+    if (
+      !isFn(win.CustomEvent) ||
+      !isFn(win.dispatchEvent) ||
+      !isFn(win.addEventListener) ||
+      !isFn(win.removeEventListener)
+    ) {
+      return null;
+    }
+
+    const id = `tat_${++titleReqSeq}`;
+    const parseDetail = (d) => (isStr(d) ? JSON.parse(d) : d);
+    let acked = false;
+    let timer = null;
+    let settled = false;
+    let resolvePromise = null;
+
+    const onAck = (ev) => {
+      if (ev?.detail != null) {
+        try {
+          const msg = parseDetail(ev.detail);
+          if (msg?.id && msg.id !== id) return;
+        } catch {
+          return;
+        }
+      }
+      acked = true;
+    };
+
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      timer = clearTimer(natives, timer);
+      try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
+      resolvePromise?.(payload);
+    };
+
+    const onRes = (ev) => {
+      let msg;
+      try { msg = parseDetail(ev.detail); } catch { return; }
+      if (!msg || msg.id !== id) return;
+      const payload = isObj(msg.result) ? msg.result : msg;
+      finish({
+        ok: Boolean(payload.ok),
+        title: isStr(payload.title) && payload.title.trim() ? payload.title.trim() : null,
+        notFound: Boolean(payload.notFound),
+      });
+    };
+
+    const promise = new Promise((resolve) => { resolvePromise = resolve; });
+    win.addEventListener('yt-hyperopt:title-ack', onAck);
+    win.addEventListener('yt-hyperopt:title-res', onRes);
+    if (!dispatchJsonEvent(win, 'yt-hyperopt:title-req', { id, videoId })) acked = false;
+    try { win.removeEventListener('yt-hyperopt:title-ack', onAck); } catch {}
+
+    if (!acked) {
+      try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
+      return null;
+    }
+
+    if (!settled && isFn(natives.setTimeout)) {
+      timer = natives.setTimeout(() => finish({ ok: false, title: null, notFound: false }), TAT_BRIDGE_TIMEOUT_MS);
+    }
+    return promise;
+  }
+
+  async function fetchTitleDirect(videoId) {
+    if (!isFn(natives.fetch)) return { ok: false, title: null, notFound: false };
+    const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
+    let ctrl = null;
+    let timeoutId = null;
+    try {
+      if (typeof win.AbortController === 'function' && isFn(natives.setTimeout)) {
+        ctrl = new win.AbortController();
+        timeoutId = natives.setTimeout(() => {
+          try { ctrl.abort(); } catch {}
+        }, 6000);
+      }
+      const opts = { credentials: 'omit', priority: 'low' };
+      if (ctrl) opts.signal = ctrl.signal;
+      const res = await natives.fetch(url, opts);
+      if (!res) return { ok: false, title: null, notFound: false };
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        return { ok: true, title: null, notFound: true };
+      }
+      if (!res.ok) return { ok: false, title: null, notFound: false };
+      const data = await res.json();
+      const title = isStr(data?.title) && data.title.trim() ? data.title.trim() : null;
+      return { ok: true, title, notFound: !title };
+    } catch {
+      return { ok: false, title: null, notFound: false };
+    } finally {
+      timeoutId = clearTimer(natives, timeoutId);
+    }
+  }
+
+  function fetchOriginalTitle(videoId, priority = false) {
+    if (!isActive() || !isStr(videoId) || !TAT_VIDEO_ID_RE.test(videoId)) {
+      return Promise.resolve(null);
+    }
+    const cached = getCachedTitle(videoId);
+    if (cached !== undefined) return Promise.resolve(cached);
+    if (inFlight.has(videoId)) return inFlight.get(videoId);
+
+    const p = enqueueFetch(videoId, priority, async () => {
+      if (!isActive()) return null;
+      const bridgePromise = requestTitleViaBridge(videoId);
+      let result = null;
+      if (bridgePromise) {
+        result = await bridgePromise;
+      }
+      if (!result || (!result.ok && !result.notFound)) {
+        result = await fetchTitleDirect(videoId);
+      }
+      if (result?.title) {
+        cacheTitle(videoId, result.title);
+        return result.title;
+      }
+      if (result?.notFound) {
+        cacheTitle(videoId, null);
+      }
+      return null;
+    }).finally(() => {
+      inFlight.delete(videoId);
+    });
+
+    inFlight.set(videoId, p);
+    return p;
+  }
+
+  function applyTitleToElement(rawEl, videoId, originalTitle, attrEl = null) {
+    if (!rawEl || !isStr(originalTitle) || !originalTitle) return false;
+    const textEl = tatFindTextTarget(rawEl);
+    if (!textEl) return false;
+    const targetAttrEl = attrEl || rawEl;
+
+    const curText = isStr(textEl.textContent) ? textEl.textContent : '';
+    let state = elementState.get(textEl);
+
+    if (!state || state.videoId !== videoId) {
+      const savedAttrTitle =
+        targetAttrEl && isFn(targetAttrEl.getAttribute) && targetAttrEl.hasAttribute?.('title')
+          ? targetAttrEl.getAttribute('title')
+          : null;
+      state = {
+        videoId,
+        originalTitle,
+        savedText: curText,
+        attrEl: targetAttrEl,
+        savedAttrTitle,
+        countedKey: null,
+      };
+      elementState.set(textEl, state);
+      trackedElements.add(textEl);
+      pruneTrackedElements();
+    } else {
+      state.originalTitle = originalTitle;
+      // If YouTube overwrote the text back to something other than originalTitle, keep latest translated text
+      if (curText.trim() && curText.trim() !== originalTitle.trim()) {
+        state.savedText = curText;
+      }
+    }
+
+    const changedText = curText.trim() !== originalTitle.trim();
+    const hasTitleAttr =
+      targetAttrEl && isFn(targetAttrEl.getAttribute) && isFn(targetAttrEl.setAttribute) && targetAttrEl.hasAttribute?.('title');
+    const curAttrTitle = hasTitleAttr ? targetAttrEl.getAttribute('title') : null;
+    const changedAttr = Boolean(hasTitleAttr && curAttrTitle !== originalTitle);
+
+    if (!changedText && !changedAttr) return false;
+
+    isApplying = true;
+    try {
+      if (changedText) {
+        textEl.textContent = originalTitle;
+      }
+      if (changedAttr) {
+        targetAttrEl.setAttribute('title', originalTitle);
+      }
+    } finally {
+      isApplying = false;
+    }
+
+    const countKey = `${videoId}:${originalTitle}`;
+    if (state.countedKey !== countKey && state.savedText.trim() !== originalTitle.trim()) {
+      state.countedKey = countKey;
+      stats.titlesRestored = (stats.titlesRestored || 0) + 1;
+    }
+    return true;
+  }
+
+  function applyDocumentTitle(videoId, originalTitle) {
+    if (!doc || !isStr(doc.title) || !isStr(originalTitle) || !originalTitle) return;
+    const nextTitle = buildRestoredDocumentTitle(doc.title, originalTitle);
+    if (docTitleState.videoId !== videoId) {
+      docTitleState.videoId = videoId;
+      docTitleState.originalTitle = originalTitle;
+      docTitleState.savedDocTitle = doc.title;
+    } else if (doc.title !== nextTitle) {
+      docTitleState.savedDocTitle = doc.title;
+      docTitleState.originalTitle = originalTitle;
+    }
+    if (doc.title !== nextTitle) {
+      isApplying = true;
+      try {
+        doc.title = nextTitle;
+      } finally {
+        isApplying = false;
+      }
+    }
+  }
+
+  function restoreElementIfReady(rawEl, videoId, priority, attrEl = null) {
+    if (!rawEl || !videoId || !TAT_VIDEO_ID_RE.test(videoId)) return;
+    const cached = getCachedTitle(videoId);
+    if (cached !== undefined) {
+      if (cached) applyTitleToElement(rawEl, videoId, cached, attrEl);
+      return;
+    }
+    fetchOriginalTitle(videoId, priority).then((orig) => {
+      if (!orig || !isActive()) return;
+      if (rawEl.isConnected === false) return;
+      // Re-verify videoId for recycled feed cards before writing
+      if (!priority) {
+        const currentCardId = tatResolveCardVideoId(rawEl);
+        if (currentCardId && currentCardId !== videoId) return;
+      } else {
+        const activeId = extractCurrentVideoId(win.location?.href);
+        if (activeId && activeId !== videoId) return;
+      }
+      applyTitleToElement(rawEl, videoId, orig, attrEl);
+    });
+  }
+
+  function scanActiveVideo() {
+    const pathname = win.location?.pathname || '';
+    const isWatch = pathname === '/watch' || pathname.startsWith('/live/');
+    const isShorts = pathname === '/shorts' || pathname.startsWith('/shorts/');
+    if (!isWatch && !isShorts) {
+      docTitleState.videoId = null;
+      docTitleState.originalTitle = null;
+      docTitleState.savedDocTitle = null;
+      return;
+    }
+
+    const videoId = extractCurrentVideoId(win.location?.href);
+    if (!videoId || !TAT_VIDEO_ID_RE.test(videoId)) return;
+
+    const selector = isShorts ? TAT_SHORTS_TITLE_SELECTOR : TAT_WATCH_TITLE_SELECTOR;
+    const titleNodes = tatSafeQueryAll(doc, selector);
+    const playerTitleLink = isWatch ? tatSafeQueryOne(doc, '.ytp-title-link') : null;
+
+    const applyActive = (orig) => {
+      if (!orig || !isActive()) return;
+      const curId = extractCurrentVideoId(win.location?.href);
+      if (curId && curId !== videoId) return;
+      for (let i = 0; i < titleNodes.length; i++) {
+        if (titleNodes[i]?.isConnected !== false) {
+          applyTitleToElement(titleNodes[i], videoId, orig);
+        }
+      }
+      if (playerTitleLink && playerTitleLink.isConnected !== false) {
+        applyTitleToElement(playerTitleLink, videoId, orig, playerTitleLink);
+      }
+      applyDocumentTitle(videoId, orig);
+    };
+
+    const cached = getCachedTitle(videoId);
+    if (cached !== undefined) {
+      if (cached) applyActive(cached);
+      return;
+    }
+
+    fetchOriginalTitle(videoId, true).then((orig) => {
+      if (orig) applyActive(orig);
+    });
+  }
+
+  function scanFeedCards() {
+    const cards = tatSafeQueryAll(doc, TAT_FEED_CARD_SELECTOR);
+    if (!cards || cards.length === 0) return;
+
+    const seen = new Set();
+    for (let i = 0; i < cards.length; i++) {
+      const el = cards[i];
+      if (!el || seen.has(el)) continue;
+      seen.add(el);
+      const videoId = tatResolveCardVideoId(el);
+      if (!videoId) continue;
+      const attrEl =
+        isFn(el.hasAttribute) && el.hasAttribute('title')
+          ? el
+          : isFn(el.closest)
+            ? el.closest('a[title]') || el
+            : el;
+      restoreElementIfReady(el, videoId, false, attrEl);
+    }
+  }
+
+  function scanNow() {
+    scanTimer = clearTimer(natives, scanTimer);
+    if (!isActive() || !doc) return;
+    scanActiveVideo();
+    scanFeedCards();
+  }
+
+  function scheduleScan(delayMs = TAT_SCAN_DEBOUNCE_MS) {
+    if (!isActive()) return;
+    if (scanTimer !== null) return;
+    if (isFn(natives.setTimeout)) {
+      scanTimer = natives.setTimeout(() => {
+        scanTimer = null;
+        scanNow();
+      }, delayMs);
+    } else {
+      scanNow();
+    }
+  }
+
+  function stopObservers() {
+    scanTimer = clearTimer(natives, scanTimer);
+    if (observer) {
+      try { observer.disconnect(); } catch {}
+      observer = null;
+    }
+    if (titleObserver) {
+      try { titleObserver.disconnect(); } catch {}
+      titleObserver = null;
+    }
+  }
+
+  function revertAll() {
+    stopObservers();
+    waitQueue.length = 0;
+
+    isApplying = true;
+    try {
+      for (const textEl of trackedElements) {
+        const state = elementState.get(textEl);
+        if (!state) continue;
+        if (textEl.isConnected !== false && isStr(state.savedText)) {
+          textEl.textContent = state.savedText;
+        }
+        if (
+          state.attrEl &&
+          state.attrEl.isConnected !== false &&
+          state.savedAttrTitle !== null &&
+          isFn(state.attrEl.setAttribute)
+        ) {
+          state.attrEl.setAttribute('title', state.savedAttrTitle);
+        }
+        elementState.delete(textEl);
+      }
+      trackedElements.clear();
+
+      if (doc && docTitleState.savedDocTitle !== null && docTitleState.originalTitle) {
+        const expected = buildRestoredDocumentTitle(docTitleState.savedDocTitle, docTitleState.originalTitle);
+        if (doc.title === expected) {
+          doc.title = docTitleState.savedDocTitle;
+        }
+      }
+      docTitleState.videoId = null;
+      docTitleState.originalTitle = null;
+      docTitleState.savedDocTitle = null;
+    } finally {
+      isApplying = false;
+    }
+  }
+
+  function attachObservers() {
+    if (!isActive() || !doc || !isFn(win.MutationObserver)) return;
+    const root = doc.body || doc.documentElement;
+    if (root && !observer) {
+      observer = new win.MutationObserver((mutations) => {
+        if (isApplying || !isActive()) return;
+        for (let i = 0; i < mutations.length; i++) {
+          if (mutations[i].addedNodes && mutations[i].addedNodes.length > 0) {
+            scheduleScan();
+            return;
+          }
+        }
+      });
+      try {
+        observer.observe(root, { childList: true, subtree: true });
+      } catch {
+        observer = null;
+      }
+    }
+
+    const titleEl = tatSafeQueryOne(doc, 'title');
+    if (titleEl && !titleObserver) {
+      titleObserver = new win.MutationObserver(() => {
+        if (isApplying || !isActive()) return;
+        const videoId = extractCurrentVideoId(win.location?.href);
+        if (!videoId) return;
+        const cached = getCachedTitle(videoId);
+        if (cached) applyDocumentTitle(videoId, cached);
+      });
+      try {
+        titleObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
+      } catch {
+        titleObserver = null;
+      }
+    }
+  }
+
+  function start() {
+    if (!isActive()) return;
+    if (!listenersAttached && isFn(win?.addEventListener)) {
+      listenersAttached = true;
+      const onNav = () => {
+        if (isActive()) scheduleScan(40);
+      };
+      onSharedEvent(win, 'yt-navigate-finish', onNav, { passive: true });
+      onSharedEvent(win, 'yt-page-data-updated', onNav, { passive: true });
+      onSharedEvent(win, 'popstate', onNav, { passive: true });
+    }
+    const bootDom = () => {
+      if (!isActive()) return;
+      attachObservers();
+      scanNow();
+    };
+    if (doc?.readyState && doc.readyState !== 'loading') {
+      bootDom();
+    } else if (!domReadyHooked) {
+      domReadyHooked = true;
+      runWhenDomReady(doc, bootDom);
+    } else {
+      bootDom();
+    }
+  }
+
+  function updateConfig(changedKeys) {
+    if (changedKeys && !hasAnyKey(changedKeys, TAT_CONFIG_KEYS)) return;
+    if (isActive()) {
+      start();
+    } else {
+      revertAll();
+    }
+  }
+
+  function destroy() {
+    destroyed = true;
+    revertAll();
+  }
+
+  if (isActive()) {
+    start();
+  }
+
+  return {
+    updateConfig,
+    scanNow,
+    revertAll,
+    destroy,
+    fetchOriginalTitle,
+    getCacheSize: () => titleCache.size,
+  };
+}

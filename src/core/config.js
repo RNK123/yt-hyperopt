@@ -42,6 +42,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   flashbangDefender: true,
   flashbangBrightness: 55,
   flashbangContrast: 100,
+  disableAutoTranslateTitles: true,
   jsHeapResetMB: 850,
   elementPoolCap: 16,
   maxInlinePreviewPlayers: 0,

@@ -35,5 +35,6 @@ export function createStats() {
     playerShieldPatched: 0,
     playerShieldRecoveries: 0,
     playerShieldToastsHidden: 0,
+    titlesRestored: 0,
   };
 }

@@ -623,18 +623,19 @@ test('master switch toggles #main-content.is-disabled and #status-pill.is-paused
   assert.equal(h.els.get('status-text').textContent, 'Actif');
 });
 
-test('all 21 active boolean toggles are rendered (unused/cheat options removed), wired, and update advanced group counters dynamically', async () => {
+test('all 22 active boolean toggles are rendered (unused/cheat options removed), wired, and update advanced group counters dynamically', async () => {
   const h = createPopupHarness({
     snapshot: { stats: makeSampleStats(), config: { ...DEFAULT_CONFIG } },
   });
   await flushMicrotasks();
 
-  const expected21Keys = [
+  const expected22Keys = [
     'enabled',
-    // Essential (4)
+    // Essential (5)
     'proactiveAdShield',
     'sponsorBlock',
     'flashbangDefender',
+    'disableAutoTranslateTitles',
     'cleanMenus',
     // Advanced: Vitesse & Navigation (4)
     'warpWatchPrefetch',
@@ -672,10 +673,10 @@ test('all 21 active boolean toggles are rendered (unused/cheat options removed),
 
   // Check structure of essential list & advanced groups
   const essentialCards = h.els.get('essential-list').children.filter((c) => c.classList.contains('toggle-card'));
-  assert.equal(essentialCards.length, 4);
+  assert.equal(essentialCards.length, 5);
   assert.deepEqual(
     essentialCards.map((c) => c.queryAll((n) => n.tagName === 'INPUT')[0].getAttribute('data-key')),
-    ['proactiveAdShield', 'sponsorBlock', 'flashbangDefender', 'cleanMenus']
+    ['proactiveAdShield', 'sponsorBlock', 'flashbangDefender', 'disableAutoTranslateTitles', 'cleanMenus']
   );
 
   const advDetails = h.els.get('advanced-groups').children;
@@ -694,8 +695,8 @@ test('all 21 active boolean toggles are rendered (unused/cheat options removed),
   // Initial defaults: speed=4/4 (confirmed-click warpWatchPrefetch & warpBrowsePrefetch enabled), ui=5/5, memory=4/4, privacy=1/2
   assert.deepEqual(getGroupCounts(), ['4/4', '5/5', '4/4', '1/2']);
 
-  // Verify every single one of the 21 toggles exists, matches DEFAULT_CONFIG, and persists on change
-  for (const key of expected21Keys) {
+  // Verify every single one of the 22 toggles exists, matches DEFAULT_CONFIG, and persists on change
+  for (const key of expected22Keys) {
     const cb = h.findCheckboxByKey(key);
     assert.ok(cb, `Missing checkbox for ${key}`);
     assert.equal(cb.checked, DEFAULT_CONFIG[key], `Default mismatch for ${key}`);
@@ -1001,7 +1002,7 @@ test('live 1500ms stats refresh updates KPIs + Shield mode and stops on pagehide
   assert.equal(h.timers.intervalCount(), 0);
 });
 
-test('full 43-key reset via config-shared.js replaces storage without residual keys, and autoDiscardMinutes + storage.onChanged work live', async () => {
+test('full 44-key reset via config-shared.js replaces storage without residual keys, and autoDiscardMinutes + storage.onChanged work live', async () => {
   const h = createPopupHarness({
     withSharedConfig: true,
     storedConfig: {
@@ -1081,9 +1082,9 @@ test('full 43-key reset via config-shared.js replaces storage without residual k
   );
   assert.equal(h.els.get('toggle-enabled').checked, false);
 
-  // Full 43-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 43 DEFAULT_CONFIG keys restored)
+  // Full 44-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 44 DEFAULT_CONFIG keys restored)
   const expectedKeys = Object.keys(DEFAULT_CONFIG).sort();
-  assert.equal(expectedKeys.length, 43);
+  assert.equal(expectedKeys.length, 44);
 
   h.els.get('btn-reset').dispatch('click');
   await flushMicrotasks();

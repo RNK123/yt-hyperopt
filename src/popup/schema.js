@@ -16,8 +16,8 @@ const FALLBACK_DEFAULT_CONFIG = Object.freeze({
   instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 10,
   proactiveAdShield: true, sponsorBlock: true,
   sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
-  flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 850,
-  elementPoolCap: 16, maxInlinePreviewPlayers: 0,
+  flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, disableAutoTranslateTitles: true,
+  jsHeapResetMB: 850, elementPoolCap: 16, maxInlinePreviewPlayers: 0,
 });
 /* @ytho-strip-end */
 
@@ -47,6 +47,7 @@ const ESSENTIAL_ITEMS = [
   ['proactiveAdShield', 'Bouclier anti-blocage', 'Évite les faux chargements et accélère le seek'],
   ['sponsorBlock', 'SponsorBlock', 'Passe automatiquement les sponsors et intros'],
   ['flashbangDefender', 'Flash Bang Defender', 'Adoucit les écrans blancs sur la vidéo'],
+  ['disableAutoTranslateTitles', 'Titres originaux', 'Désactive la traduction automatique des titres'],
   ['cleanMenus', 'Menus épurés', 'Allège la barre latérale et le menu compte'],
 ];
 

@@ -20,6 +20,11 @@ try {
   const SB_CACHE_KEY = 'ytHyperOptSbCache';
   const SB_TTL_MS = 600_000;
   const SB_MAX_ENTRIES = 40;
+  const TITLE_CACHE_KEY = 'ytHyperOptTitleCache';
+  const TITLE_TTL_MS = 24 * 60 * 60 * 1000;
+  const TITLE_NEG_TTL_MS = 10 * 60 * 1000;
+  const TITLE_MAX_ENTRIES = 400;
+  const TITLE_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 
   /* @ytho-strip-start */
   function createFallbackConfigApi() {
@@ -36,8 +41,8 @@ try {
       warpBrowsePrefetch: true, warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true,
       cleanMenus: true, maxInitialSidebarItems: 10, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
-      flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, jsHeapResetMB: 850,
-      elementPoolCap: 16, maxInlinePreviewPlayers: 0,
+      flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, disableAutoTranslateTitles: true,
+      jsHeapResetMB: 850, elementPoolCap: 16, maxInlinePreviewPlayers: 0,
     });
     const SB_CATEGORIES = new Set(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic', 'preview', 'filler']);
     const CODEC_POLICIES = new Set(['auto', 'blockAV1', 'forceH264']);
@@ -142,6 +147,12 @@ try {
   let sbL2Hydrated = false;
   let sbL2HydratePromise = null;
   const enqueueSbL2 = makeQueue();
+
+  const titleL1Cache = new Map();
+  const titleInFlight = new Map();
+  let titleL2Hydrated = false;
+  let titleL2HydratePromise = null;
+  const enqueueTitleL2 = makeQueue();
 
   const telemetryStore =
     globalThis.__YTHO_TELEMETRY_STORE__?.createTelemetryStore
@@ -638,6 +649,88 @@ try {
     return task;
   }
 
+  // --- Original Video Title Cross-Tab Cache (oEmbed) ---
+  function setBoundedTitleL1(videoId, entry) {
+    if (titleL1Cache.has(videoId)) titleL1Cache.delete(videoId);
+    titleL1Cache.set(videoId, entry);
+    while (titleL1Cache.size > TITLE_MAX_ENTRIES) titleL1Cache.delete(titleL1Cache.keys().next().value);
+  }
+  function ensureTitleL2Hydrated() {
+    if (titleL2Hydrated) return Promise.resolve();
+    if (titleL2HydratePromise) return titleL2HydratePromise;
+    return (titleL2HydratePromise = (async () => {
+      try {
+        const raw = (await ext?.storage?.session?.get?.(TITLE_CACHE_KEY))?.[TITLE_CACHE_KEY];
+        if (raw && typeof raw === 'object') {
+          const now = Date.now();
+          for (const [k, v] of Object.entries(raw)) {
+            const exp = Number(v?.expiresAt) || 0;
+            if (TITLE_VIDEO_ID_RE.test(k) && exp > now && !titleL1Cache.has(k)) {
+              setBoundedTitleL1(k, { title: typeof v.title === 'string' && v.title ? v.title : null, notFound: Boolean(v.notFound), expiresAt: exp });
+            }
+          }
+        }
+      } catch {}
+      titleL2Hydrated = true;
+      titleL2HydratePromise = null;
+    })());
+  }
+  const titleL2Writer = makeThrottledWriter(1500, (_v, now) => enqueueTitleL2(async () => {
+    if (!ext?.storage?.session?.set) return;
+    const obj = {};
+    for (const [k, v] of titleL1Cache.entries()) if (v && v.expiresAt > now) obj[k] = v;
+    try { await ext.storage.session.set({ [TITLE_CACHE_KEY]: obj }); } catch {}
+  }));
+  function getFreshTitleL1(videoId, now) {
+    const e = titleL1Cache.get(videoId);
+    if (!e) return null;
+    if (e.expiresAt > now) return { ok: true, title: e.title, notFound: Boolean(e.notFound) };
+    titleL1Cache.delete(videoId);
+    return null;
+  }
+  async function fetchOriginalVideoTitle(videoId) {
+    if (typeof videoId !== 'string' || !TITLE_VIDEO_ID_RE.test(videoId)) return { ok: false, title: null, notFound: false };
+    const l1 = getFreshTitleL1(videoId, Date.now());
+    if (l1) return l1;
+    if (titleInFlight.has(videoId)) return titleInFlight.get(videoId);
+    const task = (async () => {
+      try {
+        if (!titleL2Hydrated) {
+          await ensureTitleL2Hydrated();
+          const l2 = getFreshTitleL1(videoId, Date.now());
+          if (l2) return l2;
+        }
+        if (typeof globalThis.fetch !== 'function') return { ok: false, title: null, notFound: false };
+        const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
+        const ac = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
+        const tid = ac && typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout(() => { try { ac.abort(); } catch {} }, 6_000) : null;
+        let res;
+        try {
+          res = await globalThis.fetch(url, ac ? { credentials: 'omit', signal: ac.signal } : { credentials: 'omit' });
+        } finally {
+          if (tid !== null && typeof globalThis.clearTimeout === 'function') globalThis.clearTimeout(tid);
+        }
+        const now = Date.now();
+        const store = (title, notFound) => {
+          setBoundedTitleL1(videoId, { title, notFound, expiresAt: now + (title ? TITLE_TTL_MS : TITLE_NEG_TTL_MS) });
+          titleL2Writer.schedule(true, now).catch(() => {});
+          return { ok: true, title, notFound };
+        };
+        if (res.status === 401 || res.status === 403 || res.status === 404) return store(null, true);
+        if (!res.ok) return { ok: false, title: null, notFound: false };
+        const json = await res.json();
+        const title = typeof json?.title === 'string' && json.title.trim() ? json.title.trim() : null;
+        return store(title, !title);
+      } catch {
+        return { ok: false, title: null, notFound: false };
+      } finally {
+        titleInFlight.delete(videoId);
+      }
+    })();
+    titleInFlight.set(videoId, task);
+    return task;
+  }
+
   // --- Lifecycle & Storage Listeners ---
   ext?.runtime?.onInstalled?.addListener?.((details) => {
     if (details?.reason === 'update') {
@@ -654,6 +747,7 @@ try {
       if (typeof telemetryStore?.flush === 'function') Promise.resolve(telemetryStore.flush()).catch(() => {});
       flushTabActivityPersist().catch(() => {});
       sbL2Writer.flush().catch(() => {});
+      titleL2Writer.flush().catch(() => {});
     });
   }
 
@@ -679,6 +773,7 @@ try {
     ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || typeof msg.type !== 'string') return undefined;
       if (msg.type === 'SB_FETCH_SEGMENTS') return replyAsync(fetchSponsorBlockSegments(msg.videoId, msg.categories), sendResponse, { ok: false });
+      if (msg.type === 'TITLE_FETCH_ORIGINAL') return replyAsync(fetchOriginalVideoTitle(msg.videoId), sendResponse, { ok: false, title: null, notFound: false });
       if (updateChecker) {
         if (msg.type === 'UPDATE_GET_STATE') return replyAsync(updateChecker.getState().then((state) => ({ ok: true, state })), sendResponse, { ok: false, state: null });
         if (msg.type === 'UPDATE_SET_CONFIG') return replyAsync(updateChecker.setConfig(msg.payload || {}), sendResponse, { ok: false });

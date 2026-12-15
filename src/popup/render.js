@@ -92,7 +92,7 @@ function renderTechnicalStats(s) {
     `Watch/Browse: ${s.getWatchHits}/${s.browseHits} | Flags: ${s.ytcfgFlagsPatched} | Trim: ${s.payloadItemsTrimmed || 0}`,
     `SponsorBlock: ${s.sponsorsSkipped} sauts (${s.sponsorSecondsSaved}s) | ${shieldLabel}: ${s.playerShieldPatched || 0}p/${s.playerShieldRecoveries || 0}r/${s.playerShieldToastsHidden || 0}t`,
     `FlashBang: ${s.fbEnabled ? `FIXE ${s.fbBrightnessPct}%` : 'OFF'} | Images: ${s.currentlyOffloadedImages || 0}/${s.imagesOffloaded || 0}`,
-    `Télémétrie: ${s.telemetrySilenced} | Chat: ${s.liveChatPruned} | MSE: ${s.mseSecondsFreed}s`,
+    `Télémétrie: ${s.telemetrySilenced} | Chat: ${s.liveChatPruned} | MSE: ${s.mseSecondsFreed}s | Titres: ${s.titlesRestored || 0}`,
   ].join('\n');
   if (nextText) setTextIfChanged(statsBox, 'statsBox', nextText);
 }

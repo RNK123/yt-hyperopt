@@ -151,6 +151,28 @@
       .catch(() => dispatchRes(false, []));
   });
 
+  window.addEventListener('yt-hyperopt:title-req', (ev) => {
+    const req = parseDetail(ev?.detail);
+    if (!req?.id || !req.videoId) return;
+    emitEvent('yt-hyperopt:title-ack', { id: req.id });
+    const dispatchRes = (ok, title, notFound = false) =>
+      emitEvent('yt-hyperopt:title-res', {
+        id: req.id,
+        ok: Boolean(ok),
+        title: typeof title === 'string' && title ? title : null,
+        notFound: Boolean(notFound),
+      });
+    if (!ext?.runtime?.sendMessage) return dispatchRes(false, null, false);
+    Promise.resolve(
+      ext.runtime.sendMessage({
+        type: 'TITLE_FETCH_ORIGINAL',
+        videoId: req.videoId,
+      })
+    )
+      .then((res) => dispatchRes(Boolean(res?.ok), res?.title, Boolean(res?.notFound)))
+      .catch(() => dispatchRes(false, null, false));
+  });
+
   function sendToMain(type, payload) {
     return new Promise((resolve) => {
       const id = `b_${nextId++}`;
