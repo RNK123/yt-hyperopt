@@ -279,6 +279,7 @@ function renderSnapshot(snap, options) {
     if (fromPoll) return;
     hasLiveSnapshot = false;
     lastStats = null;
+    lastTechStatsKey = '';
     setClass(inactiveBanner, 'hidden', false);
     setClass(kpiStrip, 'hidden', true);
     setTextIfChanged(statsBox, 'statsBox', 'Ouvrez un onglet YouTube pour voir les stats en direct.');

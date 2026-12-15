@@ -419,7 +419,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
         const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
         if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
-          const skipStreamPreparse = Boolean(rt.isStream());
+          const skipStreamPreparse = Boolean(rt.isStream?.());
           const pParsedObj = skipStreamPreparse
             ? null
             : wtScheduleIdlePreparse(

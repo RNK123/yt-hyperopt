@@ -128,6 +128,7 @@ export function mountDeferredWatchUi(ctx, bootApi, sharedMountedBatch = null) {
     setSidebarInitialCount,
     extraMap,
     deferredHooks,
+    flushDeferredTargets,
     getActiveFlexyCtrl,
     setActiveFlexyCtrl,
   } = bootApi;
@@ -330,6 +331,11 @@ export function mountDeferredWatchUi(ctx, bootApi, sharedMountedBatch = null) {
     bindFlexyPanelFlushListener(ctrl, host || ctrl.hostElement || ctrl);
   }
 
+  deferredHooks.applyFlexyDeferredProto = applyWatchFlexyDeferredProto;
+  deferredHooks.primeFlexyDeferredInstance = primeFlexyDeferredInstance;
+  deferredHooks.applyAppDeferredProto = applyAppFsProto;
+  flushDeferredTargets?.();
+
   function applyStructuredDescProto(target) {
     wrapStampDomArray(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperSdcStamper(prop, cid, rec) {
@@ -395,9 +401,6 @@ export function mountDeferredWatchUi(ctx, bootApi, sharedMountedBatch = null) {
   };
 
   addDefTag('ytd-masthead', applyMastheadProto);
-  addDefTag('ytd-app', applyAppFsProto, null, false, '__ythoWatchUiDefApp');
-  addDefTag('ytd-watch-flexy', applyWatchFlexyDeferredProto, primeFlexyDeferredInstance, false, '__ythoWatchUiDefFlexy');
-  addDefTag('ytd-watch-grid', applyWatchFlexyDeferredProto, primeFlexyDeferredInstance, false, '__ythoWatchUiDefFlexy');
   addDefTag('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance);
   addDefTag('ytd-compact-video-renderer', applyCompactSidebarCardProto, primeCompactSidebarCardInstance);
   addDefTag('yt-related-chip-cloud-renderer', (t) => { applyAroundVideoFastProto(t); cHelpers?.applyMenuLayoutCoalesceProto(t); });
@@ -455,7 +458,11 @@ export function mountDeferredWatchUi(ctx, bootApi, sharedMountedBatch = null) {
   }
 
   const activeFlexy = getActiveFlexyCtrl();
-  if (activeFlexy) bindFlexyPanelFlushListener(activeFlexy, activeFlexy.hostElement || activeFlexy);
+  if (activeFlexy) {
+    const activeProto = Object.getPrototypeOf(activeFlexy);
+    if (activeProto && activeProto !== Object.prototype) applyWatchFlexyDeferredProto(activeProto);
+    primeFlexyDeferredInstance(activeFlexy, activeFlexy.hostElement || activeFlexy);
+  }
   return true;
 }
 

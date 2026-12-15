@@ -48,7 +48,7 @@ const TAT_FEED_CARD_SELECTOR_BASE = [
   'ytm-shorts-lockup-view-model .shorts-lockup-view-model-wiz__metadata-title a[href*="/shorts/"]',
   'ytm-shorts-lockup-view-model-v2 .shorts-lockup-view-model-wiz__metadata-title a[href*="/shorts/"]',
   'ytm-shorts-lockup-view-model h3',
-  'ytm-shorts-lockup-view-model-v2 h3:not(:has(a))',
+  'ytm-shorts-lockup-view-model-v2 h3',
 ];
 
 const TAT_FEED_CARD_SELECTOR_DESKTOP = TAT_FEED_CARD_SELECTOR_BASE.join(', ');
@@ -214,7 +214,7 @@ export function installTitleAntiTranslate(ctx) {
   let activeFetches = 0;
 
   const elementState = new WeakMap(); // textEl -> { videoId, originalTitle, savedText, attrEl, savedAttrTitle, countedKey }
-  const rejectedNodes = new WeakSet();
+  let rejectedNodes = new WeakSet();
   const trackedElements = new Set(); // Set<textEl>
   const pendingRoots = new Set();
   const docTitleState = { videoId: null, originalTitle: null, savedDocTitle: null };
@@ -602,7 +602,9 @@ export function installTitleAntiTranslate(ctx) {
     }
     const textTarget = tatFindTextTarget(el);
     if (!textTarget) {
-      rejectedNodes.add(el);
+      if (!(isFn(el.getAttribute) && el.getAttribute('aria-hidden') === 'true')) {
+        rejectedNodes.add(el);
+      }
       return;
     }
     if (textTarget !== el) {
@@ -797,6 +799,7 @@ export function installTitleAntiTranslate(ctx) {
       const onNav = () => {
         pruneTrackedElements(true);
         drainStaleWaitQueue();
+        rejectedNodes = new WeakSet();
         fullScanNeeded = true;
         pendingRoots.clear();
         if (isActive()) {

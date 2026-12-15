@@ -168,6 +168,14 @@ test('P0-3: fullscreen enter checks ctrl.engagementPanelExpanded without DOM que
   assert.ok(rmIdx !== -1 && calcIdx !== -1 && setSizeIdx !== -1);
   assert.ok(rmIdx < calcIdx && calcIdx < setSizeIdx, `Expected rm:data-ytho-fs-exiting before calcSize & playerSetSize, got ${order.join(', ')}`);
 
+  // Duplicate FS exit event within PO_FS_EXIT_BOOST_MS must still schedule fallback rAF to clear data-ytho-fs-exiting
+  rafQueue.length = 0;
+  for (const fn of docListeners.get('fullscreenchange') || []) fn();
+  assert.equal(attrs.get('data-ytho-fs-exiting'), '1');
+  assert.equal(rafQueue.length, 1, 'duplicate FS exit must schedule fallback rAF to clear data-ytho-fs-exiting');
+  rafQueue.shift()();
+  assert.equal(attrs.has('data-ytho-fs-exiting'), false, 'data-ytho-fs-exiting must be cleared after duplicate FS exit');
+
   // 2) watch-ui updatePanelsLocation uses ctrl.$ instead of host.querySelector
   let flexyQsCalls = 0;
   let origUpdateCalls = 0;

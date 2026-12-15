@@ -297,6 +297,11 @@ test('extension/updater.js checks GitHub Releases & custom JSON, manages alarm o
     storage: {
       local: {
         async get(key) {
+          if (Array.isArray(key)) {
+            const out = {};
+            for (const k of key) if (k in localStore) out[k] = localStore[k];
+            return out;
+          }
           return key in localStore ? { [key]: localStore[key] } : {};
         },
         async set(obj) {
@@ -420,7 +425,14 @@ test('extension/updater.js integrates native Chromium requestUpdateCheck, onUpda
     },
     storage: {
       local: {
-        async get(key) { return key in localStore ? { [key]: localStore[key] } : {}; },
+        async get(key) {
+          if (Array.isArray(key)) {
+            const out = {};
+            for (const k of key) if (k in localStore) out[k] = localStore[k];
+            return out;
+          }
+          return key in localStore ? { [key]: localStore[key] } : {};
+        },
         async set(obj) { Object.assign(localStore, obj); },
       },
     },
@@ -599,7 +611,14 @@ test('updater.js does not intercept runtime.onUpdateAvailable on Firefox and ign
     },
     storage: {
       local: {
-        async get(key) { return { [key]: storage[key] }; },
+        async get(key) {
+          if (Array.isArray(key)) {
+            const out = {};
+            for (const k of key) if (k in storage) out[k] = storage[k];
+            return out;
+          }
+          return { [key]: storage[key] };
+        },
         async set(obj) { Object.assign(storage, obj); },
       },
     },

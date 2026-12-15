@@ -220,9 +220,9 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       if (ev.defaultPrevented || ev.button !== 0) return;
       if (ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return;
 
+      if (!isNearOrAtThreshold()) return;
       const anchor = ev.target?.closest?.('a[href]');
       if (!anchor) return;
-      if (!isNearOrAtThreshold()) return;
 
       const targetUrl = parseNavigableSameOriginUrl(anchor, win);
       if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;

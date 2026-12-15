@@ -99,7 +99,7 @@ export function installDeferredFullscreen(ctx) {
   };
 
   const scheduleFsExitResizeDriver = (host) => {
-    if (exitNudged) return;
+    if (exitNudged) return false;
     cleanupExitDriver();
     let driven = false;
     const triggerDrive = () => {
@@ -108,6 +108,7 @@ export function installDeferredFullscreen(ctx) {
       cleanupExitDriver();
       const run = () => {
         exitDriverRafId = null;
+        clearFsExiting();
         driveFsExitResize(host);
       };
       if (isFn(win.requestAnimationFrame)) {
@@ -119,7 +120,7 @@ export function installDeferredFullscreen(ctx) {
 
     if (!hasHostFullscreenAttr(host)) {
       triggerDrive();
-      return;
+      return driven;
     }
 
     if (isFn(win.MutationObserver) && host) {
@@ -157,6 +158,7 @@ export function installDeferredFullscreen(ctx) {
     }
 
     exitCleanupTimer = scheduleTimeout(cleanupExitDriver, PO_FS_EXIT_BOOST_MS);
+    return false;
   };
 
   const markFsTransition = (ms) => {
@@ -185,20 +187,19 @@ export function installDeferredFullscreen(ctx) {
     ctx.fsExitUntil = bumpDeadline(ctx.fsExitUntil || 0, PO_FS_EXIT_BOOST_MS);
     host.removeAttribute?.('data-ytho-fs-reveal');
     const willDriveResize = Boolean(config.enabled && config.disableHeavyTransitions);
-    if (config.enabled && config.cssContainment && host.isConnected !== false) {
+    const needFsExiting = Boolean(config.enabled && config.cssContainment && host.isConnected !== false);
+    if (needFsExiting) {
       clearFsExiting();
       fsExitingActive = true;
       host.setAttribute?.('data-ytho-fs-exiting', '1');
-      if (!(willDriveResize && !hasHostFullscreenAttr(host))) {
-        if (isFn(win.requestAnimationFrame)) {
-          fsExitingRafId = win.requestAnimationFrame(() => { fsExitingRafId = null; clearFsExiting(); });
-        } else {
-          scheduleTimeout(clearFsExiting, 16);
-        }
-      }
     }
-    if (willDriveResize) {
-      scheduleFsExitResizeDriver(host);
+    const scheduled = willDriveResize ? scheduleFsExitResizeDriver(host) : false;
+    if (needFsExiting && !scheduled) {
+      if (isFn(win.requestAnimationFrame)) {
+        fsExitingRafId = win.requestAnimationFrame(() => { fsExitingRafId = null; clearFsExiting(); });
+      } else {
+        scheduleTimeout(clearFsExiting, 16);
+      }
     }
   };
 

@@ -171,10 +171,15 @@ function registerWatchUiBootPatches(ctx, pendingTags, extraTagPatches) {
   const { win, doc, config } = ctx;
   let activeFlexyCtrl = null;
   const fallbackPatchedCtrlProtos = new WeakSet();
+  const discoveredFlexyTargets = new Set();
+  const discoveredAppTargets = new Set();
   const deferredHooks = {
     getCommentHelpers: null,
     onFlexyPanelsStamped: null,
     bindFlexyFlush: null,
+    applyFlexyDeferredProto: null,
+    primeFlexyDeferredInstance: null,
+    applyAppDeferredProto: null,
   };
 
   const runWatchUiBoost = (fn) => {
@@ -274,6 +279,8 @@ function registerWatchUiBootPatches(ctx, pendingTags, extraTagPatches) {
       if (s.hiddenFlexySlots.has(prop)) return watchUiApplyStamperSlotPolicy(this, prop, cid, rec, origApply, active && watchUiIsContainerHidden(this, host, cid));
       return origApply.apply(this, arguments);
     });
+    if (deferredHooks.applyFlexyDeferredProto) deferredHooks.applyFlexyDeferredProto(target);
+    else if (isObj(target)) discoveredFlexyTargets.add(target);
   }
 
   function primeFlexyInstance(ctrl, host) {
@@ -290,6 +297,7 @@ function registerWatchUiBootPatches(ctx, pendingTags, extraTagPatches) {
     }
     if (!config.instantWatchPaint) return;
     const el = host || ctrl.hostElement || ctrl;
+    deferredHooks.primeFlexyDeferredInstance?.(ctrl, el);
     deferredHooks.bindFlexyFlush?.(ctrl, el);
     if (!isObj(sd)) return;
     const prioMap = (ctrl.__ythoJobPrio ||= Object.create(null));
@@ -363,7 +371,7 @@ function registerWatchUiBootPatches(ctx, pendingTags, extraTagPatches) {
     const markerKey = opts?.markerKey || '__ytHyperOptPatched';
     const syncedKey = markerKey === '__ytHyperOptPatched' ? '__ythoSynced' : `__ythoSynced_${markerKey}`;
     const installGhostTrap = Boolean(opts?.installGhostTrap);
-    const canTeardownTraps = !applyCtrlInstance && !hookControllerDiscovery && !installGhostTrap;
+    const canTeardownTraps = !applyCtrlInstance && !hookControllerDiscovery && !installGhostTrap && !opts?.keepTraps;
 
     return (ctor, mountedSyncBatch = null) => {
       const proto = ctor?.prototype;
@@ -572,7 +580,19 @@ function registerWatchUiBootPatches(ctx, pendingTags, extraTagPatches) {
   }
 
   function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false, hookControllerDiscovery = false) {
-    const registerPatch = buildWatchComponentPatcher(tag, applyCtrlProto, applyCtrlInstance, hookControllerDiscovery);
+    let effectiveApplyProto = applyCtrlProto;
+    let opts = null;
+    if (tag === 'ytd-app') {
+      effectiveApplyProto = (target) => {
+        applyCtrlProto(target);
+        if (deferredHooks.applyAppDeferredProto) deferredHooks.applyAppDeferredProto(target);
+        else if (isObj(target)) discoveredAppTargets.add(target);
+      };
+      opts = { keepTraps: true };
+    } else if (tag === 'ytd-watch-flexy' || tag === 'ytd-watch-grid') {
+      opts = { keepTraps: true };
+    }
+    const registerPatch = buildWatchComponentPatcher(tag, effectiveApplyProto, applyCtrlInstance, hookControllerDiscovery, opts);
     if (isExtra && extraTagPatches) extraTagPatches.set(tag, registerPatch);
     else pendingTags[tag] = registerPatch;
   }
@@ -605,6 +625,16 @@ function registerWatchUiBootPatches(ctx, pendingTags, extraTagPatches) {
     setSidebarInitialCount,
     extraMap: extraTagPatches,
     deferredHooks,
+    flushDeferredTargets: () => {
+      if (deferredHooks.applyFlexyDeferredProto && discoveredFlexyTargets.size > 0) {
+        for (const t of discoveredFlexyTargets) deferredHooks.applyFlexyDeferredProto(t);
+        discoveredFlexyTargets.clear();
+      }
+      if (deferredHooks.applyAppDeferredProto && discoveredAppTargets.size > 0) {
+        for (const t of discoveredAppTargets) deferredHooks.applyAppDeferredProto(t);
+        discoveredAppTargets.clear();
+      }
+    },
     getActiveFlexyCtrl: () => activeFlexyCtrl,
     setActiveFlexyCtrl: (c) => { activeFlexyCtrl = c; },
   };

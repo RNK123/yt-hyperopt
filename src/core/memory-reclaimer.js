@@ -57,8 +57,8 @@ export function isOffloadableImage(img) { return classifyOffloadableImage(img) =
 
 function getImgElements(root) {
   if (!root) return [];
-  if (isFn(root.getElementsByTagName)) return root.getElementsByTagName('img');
-  return isFn(root.querySelectorAll) ? root.querySelectorAll(IMG_SELECTOR) : [];
+  if (isFn(root.querySelectorAll)) return root.querySelectorAll(IMG_SELECTOR);
+  return isFn(root.getElementsByTagName) ? root.getElementsByTagName('img') : [];
 }
 
 

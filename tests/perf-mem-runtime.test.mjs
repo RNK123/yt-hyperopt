@@ -116,6 +116,7 @@ test('title-antitranslate skips scans while hidden, scans only added subtrees, a
   for (const fn of docListeners.get('visibilitychange') || []) fn();
   flushTimers();
   assert.equal(docQsaCalls, 1);
+  assert.equal(lastDocSelector.includes(':has('), false, 'feedCardSelector must not use :has()');
   assert.equal(lastDocSelector.includes('ytm-video-with-context-renderer'), false);
   assert.equal(lastDocSelector.includes('ytm-compact-video-renderer'), false);
 
@@ -127,6 +128,37 @@ test('title-antitranslate skips scans while hidden, scans only added subtrees, a
   assert.equal(docQsaCalls, 0);
   assert.equal(subtreeQsaCalls, 1);
   assert.equal(addedCard.textContent, 'Original Added Title');
+
+  // Recycled Polymer node with aria-hidden="true" must NOT be permanently blacklisted in rejectedNodes
+  let isAriaHidden = true;
+  const recycledCard = {
+    nodeType: 1,
+    tagName: 'A',
+    isConnected: true,
+    children: [],
+    textContent: 'Translated Recycled',
+    getAttribute: (k) => (k === 'href' ? '/watch?v=AddedVid001' : k === 'aria-hidden' ? (isAriaHidden ? 'true' : null) : null),
+    hasAttribute: (k) => k === 'href' || (k === 'aria-hidden' && isAriaHidden),
+    setAttribute() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    matches: () => true,
+  };
+  const recycledWrap = {
+    nodeType: 1,
+    tagName: 'DIV',
+    isConnected: true,
+    matches: () => false,
+    querySelectorAll: () => [recycledCard],
+  };
+  observers[0].cb([{ addedNodes: [recycledWrap] }]);
+  flushTimers();
+  assert.equal(recycledCard.textContent, 'Translated Recycled', 'aria-hidden node must be skipped while hidden');
+  isAriaHidden = false;
+  observers[0].cb([{ addedNodes: [recycledWrap] }]);
+  flushTimers();
+  assert.equal(recycledCard.textContent, 'Original Added Title', 'unhidden recycled node must be restored');
 
   handle.destroy();
 });
@@ -158,6 +190,7 @@ test('spa-heap-guard skips hasActiveUnsavedQueue DOM queries when below threshol
     natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
   });
 
+  let closestCalls = 0;
   clickHandler({
     defaultPrevented: false,
     button: 0,
@@ -166,19 +199,23 @@ test('spa-heap-guard skips hasActiveUnsavedQueue DOM queries when below threshol
     altKey: false,
     metaKey: false,
     target: {
-      closest: () => ({
-        href: 'https://www.youtube.com/watch?v=abc12345678',
-        target: '',
-        hasAttribute: () => false,
-        getAttribute: () => '/watch?v=abc12345678',
-      }),
+      closest: () => {
+        closestCalls += 1;
+        return {
+          href: 'https://www.youtube.com/watch?v=abc12345678',
+          target: '',
+          hasAttribute: () => false,
+          getAttribute: () => '/watch?v=abc12345678',
+        };
+      },
     },
   });
 
+  assert.equal(closestCalls, 0);
   assert.equal(querySelectorCalls, 0);
 });
 
-test('memory-reclaimer disconnects detached preview host, prefers getElementsByTagName, uses 20s hidden timer, and applies post-restore cooldown', () => {
+test('memory-reclaimer disconnects detached preview host, prefers querySelectorAll(img[src]), uses 20s hidden timer, and applies post-restore cooldown', () => {
   let ioCallback = null;
   class MockIO {
     constructor(cb) { ioCallback = cb; }
@@ -229,7 +266,10 @@ test('memory-reclaimer disconnects detached preview host, prefers getElementsByT
       return null;
     },
     querySelectorAll(sel) {
-      if (sel === 'img[src]') qsaImgCalls += 1;
+      if (sel === 'img[src]') {
+        qsaImgCalls += 1;
+        return [img];
+      }
       return [];
     },
   };
@@ -260,9 +300,9 @@ test('memory-reclaimer disconnects detached preview host, prefers getElementsByT
   const handle = installMemoryReclaimer({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
   handle.purgeNow();
 
-  // Prefers getElementsByTagName('img') over querySelectorAll('img[src]')
-  assert.ok(tagNameCalls >= 1);
-  assert.equal(qsaImgCalls, 0);
+  // Prefers querySelectorAll('img[src]') over getElementsByTagName('img') (P2-1c)
+  assert.ok(qsaImgCalls >= 1);
+  assert.equal(tagNameCalls, 0);
 
   // Detached previewHost is disconnected on onNavigate()
   previewHost.isConnected = false;

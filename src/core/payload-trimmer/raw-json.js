@@ -251,6 +251,8 @@ function ptSkipWs(raw, i, limit) {
   return i;
 }
 
+const PT_OVERLAY_AD_RE = /"(?:mealbarPromoRenderer|bannerPromoRenderer|statementBannerRenderer|primetimePromoRenderer|adSlotRenderer|displayAdRenderer|inlineSurveyRenderer|feedNudgeRenderer|enforcementMessageViewModel|upsellDialogRenderer|promotedSparklesWebRenderer|brandVideoSingletonRenderer)"\s*:/;
+
 function ptTrySpliceWatchNext(raw, config) {
   const len = raw.length;
   if (len < 2 || raw.charCodeAt(0) !== 123 || raw.charCodeAt(1) !== 34) return null;
@@ -305,6 +307,13 @@ function ptTrySpliceWatchNext(raw, config) {
     } else if (c1 === 121) { // 'y'
       if (stripMovingThumbs && pos >= 13 && raw.startsWith('"hoverOverlay', pos - 13)) {
         return null;
+      }
+      if (pos >= 8 && raw.startsWith('"overlay', pos - 8)) {
+        const valStart = ptSkipWs(raw, pos + 2, len);
+        if (raw.charCodeAt(valStart) === 123) {
+          const valEnd = ptFindJsonClose(raw, valStart, 123, 125);
+          if (valEnd !== -1 && PT_OVERLAY_AD_RE.test(raw.slice(valStart, valEnd + 1))) return null;
+        }
       }
     } else if (c1 === 116) { // 't'
       if (pos >= 5 && raw.startsWith('"hint', pos - 5)) return null;

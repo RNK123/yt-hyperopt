@@ -549,7 +549,7 @@ test('installTitleAntiTranslate never overwrites Shorts shelf thumbnail anchors 
     queryMap: {
       // Simulate both the legitimate title targets AND hostile/accidental thumbnail matches
       'ytm-shorts-lockup-view-model h3 a[href*="/shorts/"]': [thumbLink, bareThumbLink, titleLink],
-      'ytm-shorts-lockup-view-model-v2 h3:not(:has(a))': [overlayH3],
+      'ytm-shorts-lockup-view-model-v2 h3': [overlayH3],
     },
     fetchImpl: async (url) => {
       const m = decodeURIComponent(url).match(/v=([A-Za-z0-9_-]{11})/);
