@@ -503,32 +503,36 @@ test('real-perf: clean payloads skip JSON.stringify, mobile singleColumnWatchNex
   assert.equal(closestCalled, 0);
 });
 
-test('real-perf: memory-reclaimer prunes hidden ytd-watch-flexy comments and sidebar while preserving continuation', () => {
-  const commentNodes = Array.from({ length: 30 }, (_, i) => ({
-    tagName: 'YTD-COMMENT-THREAD-RENDERER',
-    id: i,
-    removed: false,
-    remove() { this.removed = true; },
-  }));
-  const contNode = { tagName: 'YTD-CONTINUATION-ITEM-RENDERER', removed: false, remove() { this.removed = true; } };
-  const commentsContainer = { children: [...commentNodes, contNode] };
+test('real-perf: memory-reclaimer prunes hidden ytd-watch-flexy comments and sidebar via Polymer splice while preserving continuation', () => {
+  const commentData = [
+    ...Array.from({ length: 30 }, (_, i) => ({ commentThreadRenderer: { id: i } })),
+    { continuationItemRenderer: { token: 'C_CONT' } },
+  ];
+  const commentsIsr = {
+    data: { contents: commentData },
+    splice(path, start, count) {
+      if (path === 'data.contents') this.data.contents.splice(start, count);
+    },
+  };
 
-  const sidebarNodes = Array.from({ length: 24 }, (_, i) => ({
-    tagName: 'YTD-COMPACT-VIDEO-RENDERER',
-    id: i,
-    removed: false,
-    remove() { this.removed = true; },
-  }));
-  const sidebarCont = { tagName: 'YTD-CONTINUATION-ITEM-RENDERER', removed: false, remove() { this.removed = true; } };
-  const sidebarContainer = { children: [...sidebarNodes, sidebarCont] };
+  const sidebarData = [
+    ...Array.from({ length: 24 }, (_, i) => ({ compactVideoRenderer: { id: i } })),
+    { continuationItemRenderer: { token: 'S_CONT' } },
+  ];
+  const sidebarIsr = {
+    data: { contents: sidebarData },
+    splice(path, start, count) {
+      if (path === 'data.contents') this.data.contents.splice(start, count);
+    },
+  };
 
   const hiddenWatch = {
     tagName: 'YTD-WATCH-FLEXY',
     querySelectorAll: () => [],
     querySelector(sel) {
-      if (sel === 'ytd-comments #contents') return commentsContainer;
+      if (sel === 'ytd-comments ytd-item-section-renderer') return commentsIsr;
       if (sel === '#secondary ytd-watch-next-secondary-results-renderer') {
-        return { querySelector: (s) => (s === '#items' ? sidebarContainer : null) };
+        return { querySelector: (s) => (s === 'ytd-item-section-renderer' ? sidebarIsr : null) };
       }
       return null;
     },
@@ -555,12 +559,10 @@ test('real-perf: memory-reclaimer prunes hidden ytd-watch-flexy comments and sid
   });
 
   reclaimer.purgeNow();
-  assert.equal(commentNodes.filter((n) => !n.removed).length, 2, 'Top 2 hidden comments preserved');
-  assert.equal(commentNodes.filter((n) => n.removed).length, 28, '28 excess hidden comments pruned');
-  assert.equal(contNode.removed, false, 'Comments continuation renderer preserved');
-  assert.equal(sidebarNodes.filter((n) => !n.removed).length, 2, 'Top 2 hidden sidebar items preserved');
-  assert.equal(sidebarNodes.filter((n) => n.removed).length, 22, '22 excess hidden sidebar items pruned');
-  assert.equal(sidebarCont.removed, false, 'Sidebar continuation renderer preserved');
+  assert.equal(commentData.length, 3, 'Top 2 hidden comments + continuation preserved');
+  assert.ok(commentData[2].continuationItemRenderer, 'Comments continuation renderer preserved');
+  assert.equal(sidebarData.length, 3, 'Top 2 hidden sidebar items + continuation preserved');
+  assert.ok(sidebarData[2].continuationItemRenderer, 'Sidebar continuation renderer preserved');
 });
 
 test('real-perf: handleBrowseFetch skips Request.clone() on infinite-scroll continuations when not popstate', async () => {

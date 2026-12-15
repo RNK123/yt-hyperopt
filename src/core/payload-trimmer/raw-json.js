@@ -4,6 +4,7 @@ import {
   COMMERCIAL_SHELF_KEY_SET,
   FEED_AD_KEY_SET,
   PROMOTED_ITEM_KEY_SET,
+  SIDEBAR_STRUCTURAL_KEY_SET,
   getWatchNextContainer,
   stripAdsFromFeedData,
   trimWatchNextObject,
@@ -450,6 +451,7 @@ function ptTrySpliceWatchNext(raw, config) {
           if (raw.charCodeAt(arrStart) === 91) {
             const maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
             const keptBounds = [];
+            const overflowBounds = [];
             const contBounds = [];
             let keptCount = 0;
             let dropped = 0;
@@ -479,8 +481,12 @@ function ptTrySpliceWatchNext(raw, config) {
 
                 if (firstKey === 'continuationItemRenderer') {
                   contBounds.push(elStart, elEnd + 1);
-                } else if (PROMOTED_ITEM_KEY_SET.has(firstKey) || keptCount >= maxItems) {
+                } else if (PROMOTED_ITEM_KEY_SET.has(firstKey)) {
                   dropped += 1;
+                } else if (SIDEBAR_STRUCTURAL_KEY_SET.has(firstKey)) {
+                  keptBounds.push(elStart, elEnd + 1);
+                } else if (keptCount >= maxItems) {
+                  overflowBounds.push(elStart, elEnd + 1);
                 } else {
                   keptCount += 1;
                   keptBounds.push(elStart, elEnd + 1);
@@ -500,6 +506,11 @@ function ptTrySpliceWatchNext(raw, config) {
             }
 
             if (arrEnd === -1) return null;
+            if (contBounds.length > 0) {
+              dropped += overflowBounds.length >> 1;
+            } else if (overflowBounds.length > 0) {
+              for (let k = 0; k < overflowBounds.length; k++) keptBounds.push(overflowBounds[k]);
+            }
             if (dropped > 0) {
               uiTrimmed += dropped;
               ranges.push({

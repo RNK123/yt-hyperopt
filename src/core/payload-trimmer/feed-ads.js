@@ -9,6 +9,9 @@ export const PROMOTED_ITEM_KEY_SET = ptMkSet(
 export const COMMERCIAL_SHELF_KEY_SET = ptMkSet(
   'merchandiseShelfRenderer ticketShelfRenderer brandVideoShelfRenderer mealbarPromoRenderer inlineSurveyRenderer feedNudgeRenderer'
 );
+export const SIDEBAR_STRUCTURAL_KEY_SET = ptMkSet(
+  'relatedChipCloudRenderer chipCloudRenderer feedFilterChipBarRenderer messageRenderer'
+);
 export const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise|promoted-sparkles|offers-panel/i;
 
 export const FEED_AD_KEY_SET = ptMkSet(
@@ -427,6 +430,13 @@ function trimListInPlace(arr, budget, stripMovingThumbs = false /* @ytho-strip-s
   let keptCount = 0;
   let dropped = 0;
   const len = arr.length;
+  let hasContinuation = false;
+  for (let i = 0; i < len; i++) {
+    if (arr[i]?.continuationItemRenderer !== undefined) {
+      hasContinuation = true;
+      break;
+    }
+  }
 
   for (let i = 0; i < len; i++) {
     const item = arr[i];
@@ -436,11 +446,16 @@ function trimListInPlace(arr, budget, stripMovingThumbs = false /* @ytho-strip-s
       else continuations.push(item);
       continue;
     }
-    if (isPromotedItem(item) || keptCount >= budget) {
+    if (isPromotedItem(item)) {
       dropped += 1;
       continue;
     }
-    keptCount += 1;
+    const isStructural = hasKeyInSet(item, SIDEBAR_STRUCTURAL_KEY_SET);
+    if (!isStructural && hasContinuation && keptCount >= budget) {
+      dropped += 1;
+      continue;
+    }
+    if (!isStructural) keptCount += 1;
     dropped += stripWatchSidebarCardBloat(item, stripMovingThumbs);
     /* @ytho-strip-start */
     if (thumbLists && thumbLists.length < maxThumbs) {
@@ -556,8 +571,7 @@ export function trimWatchNextObject(data, config, options = null) {
   const secObj = wnContainer?.secondaryResults?.secondaryResults;
   if (secObj && Array.isArray(secObj.results)) {
     const results = secObj.results;
-    let maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
-    if (options?.coldInitial) maxItems = Math.min(maxItems, 8);
+    const maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
     let hasNestedSections = false;
     for (let i = 0; i < results.length; i++) {
       if (Array.isArray(results[i]?.itemSectionRenderer?.contents)) {

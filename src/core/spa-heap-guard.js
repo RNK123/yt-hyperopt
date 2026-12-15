@@ -36,6 +36,28 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     );
   }
 
+  const SOFT_RECLAIM_COOLDOWN_MS = 15_000;
+  let lastSoftReclaimAt = 0;
+
+  function runSoftReclaim(force = false) {
+    const now = Date.now();
+    if (!force && now - lastSoftReclaimAt < SOFT_RECLAIM_COOLDOWN_MS) return false;
+    lastSoftReclaimAt = now;
+    if (isFn(reclaimer?.onNavigate)) reclaimer.onNavigate();
+    if (isFn(ctx.onBeforeReset)) ctx.onBeforeReset();
+    return true;
+  }
+
+  function isMemoryElevated() {
+    const usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
+    const heapThresholdBytes = config.jsHeapResetMB > 0 ? config.jsHeapResetMB * 1048576 : 0;
+    if (heapThresholdBytes > 0 && usedHeapBytes >= heapThresholdBytes * 0.7) return true;
+    if (config.domNodeResetThreshold > 0 && cachedDomAt > 0 && cachedDomCount >= config.domNodeResetThreshold * 0.7) {
+      return true;
+    }
+    return false;
+  }
+
   function onNavFinish() {
     const now = Date.now();
     if (now - lastNavAt < 50) return;
@@ -48,15 +70,23 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     }
     lastNavPathname = curPath;
     cancelPendingNavCleanup();
+    if (!config.enabled) return;
     if (isShortsSwipe) {
-      if (shortsSwipeNavs % 10 === 0) {
+      if (config.smartSpaHeapReset && shortsSwipeNavs % 10 === 0) {
         scheduleIdle(natives, sampleDomCount, 1000, null);
       }
       return;
     }
     const runIdleCleanup = () => {
+      if (!config.enabled) return;
       if (isFn(reclaimer?.onNavigate)) reclaimer.onNavigate();
-      sampleDomCount();
+      if (config.smartSpaHeapReset) {
+        sampleDomCount();
+        if (isMemoryElevated() && isFn(ctx.onBeforeReset)) {
+          lastSoftReclaimAt = Date.now();
+          ctx.onBeforeReset();
+        }
+      }
     };
     const scheduleIdleCleanup = () => scheduleIdle(natives, runIdleCleanup, 1000, null);
     const runCleanup = () => {
@@ -86,8 +116,26 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   onSharedEvent(win, 'yt-navigate-start', cancelPendingNavCleanup, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavFinish, { passive: true });
 
+  function hasUnsavedUserInput() {
+    const active = doc?.activeElement;
+    if (active) {
+      const tag = active.tagName;
+      if (active.isContentEditable || tag === 'TEXTAREA') {
+        const text = (active.value !== undefined ? active.value : active.textContent) || '';
+        if (isStr(text) && text.trim().length > 0) return true;
+      }
+    }
+    const commentDraft = doc?.querySelector?.('ytd-comments #contenteditable-root');
+    if (commentDraft && isStr(commentDraft.textContent) && commentDraft.textContent.trim().length > 0) {
+      return true;
+    }
+    return false;
+  }
+
   function hasActiveUnsavedQueue(url) {
-    if (doc.querySelector('ytd-miniplayer[active]')) return true;
+    if (doc?.pictureInPictureElement) return true;
+    if (doc?.querySelector?.('ytd-miniplayer[active]')) return true;
+    if (hasUnsavedUserInput()) return true;
     if (url.searchParams.get('list')?.startsWith('TLPQ')) return true;
     const search = win.location?.search;
     if (isStr(search) && search.includes('list=TLPQ')) return true;
@@ -112,10 +160,13 @@ export function installSpaHeapGuard(ctx, reclaimer) {
 
   function isThresholdReached() {
     const effectiveSpaNavs = Math.max(0, stats.spaNavCount - shortsSwipeNavs);
-    const usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
     const heapThresholdBytes = config.jsHeapResetMB > 0 ? config.jsHeapResetMB * 1048576 : 0;
+    let usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
     if (heapThresholdBytes > 0 && usedHeapBytes >= heapThresholdBytes) {
-      return true;
+      if (runSoftReclaim()) {
+        usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
+      }
+      if (usedHeapBytes >= heapThresholdBytes) return true;
     }
     if (config.domNodeResetThreshold > 0) {
       const now = Date.now();
@@ -125,9 +176,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       } else {
         if (now - cachedDomAt > 30000) scheduleDomSample(1000);
         if (cachedDomCount >= config.domNodeResetThreshold) {
-          if (isFn(reclaimer?.onNavigate)) reclaimer.onNavigate();
-          if (isFn(ctx.onBeforeReset)) ctx.onBeforeReset();
-          sampleDomCount();
+          if (runSoftReclaim()) sampleDomCount();
           if (cachedDomCount >= config.domNodeResetThreshold) return true;
         }
       }
@@ -156,10 +205,10 @@ export function installSpaHeapGuard(ctx, reclaimer) {
 
       const anchor = ev.target?.closest?.('a[href]');
       if (!anchor) return;
-      if (!isThresholdReached()) return;
 
       const targetUrl = parseNavigableSameOriginUrl(anchor, win);
       if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;
+      if (!isThresholdReached()) return;
 
       ev.preventDefault();
       ev.stopImmediatePropagation?.();

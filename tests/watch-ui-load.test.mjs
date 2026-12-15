@@ -335,15 +335,16 @@ test('watch-ui-load: page-load-accelerator avoids speculative watch hero image p
   assert.equal(commentHintCalls, 0);
 });
 
-test('watch-ui-load: content.css defers sidebar content-visibility to nth-child(n+9) and flags disable mweb scheduler stop', () => {
+test('watch-ui-load: content.css defers sidebar content-visibility to nth-child(n+11) and flags keep continuation unstamped safely', () => {
   assert.ok(
-    CONTENT_CSS.includes('ytd-compact-movie-renderer):nth-child(n+9)'),
-    'Sidebar content-visibility: auto should start at nth-child(n+9) so visible items paint on frame 1'
+    CONTENT_CSS.includes('ytd-compact-movie-renderer):nth-child(n+11)'),
+    'Sidebar content-visibility: auto should start at nth-child(n+11) so visible items paint on frame 1'
   );
   const flags = buildExperimentFlags({ ...DEFAULT_CONFIG });
   assert.equal(flags.web_watch_stop_scheduler_on_player_response, undefined);
   assert.equal(flags.mweb_watch_stop_scheduler_on_player_response, undefined);
-  assert.equal(flags.web_watch_next_secondary_results_initial_items_count, 8);
+  assert.equal(flags.web_watch_next_secondary_results_limit_results, false);
+  assert.equal(flags.web_watch_next_secondary_results_initial_items_count, 12);
 });
 
 test('watch-ui-load: PolySi ytd-page-manager skips watch view-transition and unblocks priority-2 updatePageData via cancelable microtask', async () => {
@@ -602,7 +603,7 @@ test('watch-ui-load: PolySi structured description defers while hidden and flush
   const secIsr = new IsrHost(true);
   secIsr.createElement();
   secIsr.polymerController.setInitialItemsOnDataChanged();
-  assert.equal(secIsr.polymerController.initialCount, 8);
+  assert.equal(secIsr.polymerController.initialCount, 12);
 
   const commentsIsr = new IsrHost(false);
   commentsIsr.createElement();

@@ -93,10 +93,6 @@ html[data-ytho-fb="1"][dark] ytd-app {
 }
 
 /* 2. CSS Containment & content-visibility (cssContainment) — merged single-pass rules */
-html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid) ytd-comments#comments {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 800px;
-}
 html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+7) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 300px;
@@ -129,7 +125,7 @@ html[data-ytho-contain="1"] :is(ytd-reel-shelf-renderer, grid-shelf-view-model) 
   content-visibility: auto;
   contain-intrinsic-block-size: auto 360px;
 }
-html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer :is(#items, #contents) > :is(ytd-compact-video-renderer, yt-lockup-view-model, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer):nth-child(n+9) {
+html[data-ytho-contain="1"] ytd-watch-next-secondary-results-renderer :is(#items, #contents) > :is(ytd-compact-video-renderer, yt-lockup-view-model, ytd-compact-playlist-renderer, ytd-compact-radio-renderer, ytd-compact-movie-renderer):nth-child(n+11) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 104px;
 }
@@ -205,8 +201,8 @@ html[data-ytho-contain="1"] yt-interaction > :is(.fill, .stroke) {
 html[data-ytho-hidden="1"] :is(ytd-ghost-grid-renderer .ghost-card, tp-yt-paper-spinner, .ytp-spinner, .ytp-spinner-rotator, .ytp-spinner-circle, .ytp-live-badge, ytd-thumbnail-overlay-now-playing-renderer, yt-lottie-player, lottie-player, ytd-yoodle-renderer) {
   animation-play-state: paused !important;
 }
-html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-watch-flexy :is(#below, #secondary), ytd-watch-grid :is(#below, #secondary), yt-live-chat-item-list-renderer #item-scroller),
-html[data-ytho-hidden="1"][data-ytho-contain="1"] :is(ytd-browse #contents, ytd-search #contents, ytd-channel-page #contents),
+html[data-ytho-hidden="1"][data-ytho-contain="1"]:not([data-ytho-scrolled="1"]) :is(ytd-watch-flexy :is(#below, #secondary), ytd-watch-grid :is(#below, #secondary), yt-live-chat-item-list-renderer #item-scroller),
+html[data-ytho-hidden="1"][data-ytho-contain="1"]:not([data-ytho-scrolled="1"]) :is(ytd-browse #contents, ytd-search #contents, ytd-channel-page #contents),
 html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary),
 html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below,
 html[data-ytho-contain="1"] :is(tp-yt-app-drawer:not([opened]), ytd-mini-guide-renderer[hidden], #chat-container ytd-live-chat-frame[collapsed], ytd-page-manager > :is(ytd-browse, ytd-watch-flexy, ytd-watch-grid, ytd-search, ytd-shorts, ytd-channel-page)[hidden], :is(ytd-watch-flexy, ytd-watch-grid, ytd-shorts) ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]:not([target-id="engagement-panel-comments-section"])) {

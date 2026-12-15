@@ -198,7 +198,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     }, { capture: true, passive: true });
     onSharedEvent(win, 'yt-navigate-start', () => { pendingActivePanelItems.clear(); cHelpers?.pendingExpanders?.clear(); awaitingPanelsStamp = true; }, { passive: true });
   }
-  const getTargetSidebarInitialCount = () => Math.max(6, Math.min(Number(config.maxInitialSidebarItems) || 12, 8));
+  const getTargetSidebarInitialCount = () => Math.max(6, Number(config.maxInitialSidebarItems) || 12) + 2;
 
   function applyStamperSlotPolicy(ctrl, prop, cid, rec, origApply, wantIdle) {
     const slot = poEnsureWritableSlot(ctrl, prop);

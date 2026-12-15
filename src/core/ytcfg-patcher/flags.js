@@ -85,8 +85,8 @@ export function buildExperimentFlags(c) {
 
   if (c.trimWatchPayload) {
     ytcfgSetF(f, false, 'BC_shoppFtimely_shelfQ C_active_view_dispOad_renderer_Bhome BJ_C_featured_product_banner_exclusivesSdesktop');
-    f.web_watch_next_secondary_results_limit_results = true;
-    f.web_watch_next_secondary_results_initial_items_count = Math.max(6, Math.min(Number(c.maxInitialSidebarItems) || 12, 8));
+    f.web_watch_next_secondary_results_limit_results = false;
+    f.web_watch_next_secondary_results_initial_items_count = Math.max(6, Number(c.maxInitialSidebarItems) || 12) + 2;
   }
 
   if (c.silenceTelemetry) {

@@ -44,22 +44,40 @@ function makeListContainer(tagPrefix, count, { withContinuation = true, itemHeig
   return { children };
 }
 
-test('memory-reclaimer: runScrollReclaim prunes far-below-viewport tail without head-pruning or mutating scrollTop', () => {
+test('memory-reclaimer: runScrollReclaim prunes Polymer-managed Browse tail at top while keeping live /watch #secondary and #comments untouched', () => {
   const winListeners = new Map();
   const timers = [];
   const idles = [];
 
-  // 1) Feed with 60 cards + continuation, far below viewport (tail prune)
+  // 1) Active Browse rich-grid with 60 cards + continuation, Polymer-managed
   const feedContainer = makeListContainer('YTD-RICH-ITEM-RENDERER', 60, {
     withContinuation: true,
     itemHeight: 300,
     startTop: 0,
   });
   const richGrid = {
+    data: {
+      contents: [
+        ...Array.from({ length: 60 }, (_, i) => ({ richItemRenderer: { id: i } })),
+        { continuationItemRenderer: { token: 'F_CONT' } },
+      ],
+    },
+    splice(path, start, count) {
+      if (path === 'data.contents') {
+        this.data.contents.splice(start, count);
+        feedContainer.children.splice(start, count);
+      }
+    },
     querySelector: (sel) => (sel === '#contents' ? feedContainer : null),
   };
+  const browsePage = {
+    tagName: 'YTD-BROWSE',
+    scrollHeight: 18_000,
+    querySelectorAll: (sel) => (sel === 'ytd-rich-grid-renderer' ? [richGrid] : []),
+    querySelector: (sel) => (sel === 'ytd-rich-grid-renderer' ? richGrid : null),
+  };
 
-  // 2) Comments with 75 threads + continuation, scrolled far down (must NOT head-prune or jump scrollTop)
+  // 2) Active /watch with comments + secondary — must NEVER be pruned while watching/scrolling
   let totalDocHeight = 20_000;
   const scroller = {
     scrollTop: 15_000,
@@ -68,11 +86,9 @@ test('memory-reclaimer: runScrollReclaim prunes far-below-viewport tail without 
   const commentsContainer = makeListContainer('YTD-COMMENT-THREAD-RENDERER', 75, {
     withContinuation: true,
     itemHeight: 200,
-    startTop: -14_000, // top items are far above viewport (-14000..-2000), bottom items near viewport
+    startTop: -14_000,
     onRemove: () => { totalDocHeight -= 200; },
   });
-
-  // 3) Secondary with 55 items + continuation, far below viewport (tail prune)
   const secContainer = makeListContainer('YTD-COMPACT-VIDEO-RENDERER', 55, {
     withContinuation: true,
     itemHeight: 150,
@@ -81,19 +97,18 @@ test('memory-reclaimer: runScrollReclaim prunes far-below-viewport tail without 
   const secResults = {
     querySelector: (sel) => (sel === '#items' ? secContainer : null),
   };
-
-  const activePage = {
+  const watchPage = {
     tagName: 'YTD-WATCH-FLEXY',
     scrollHeight: 20_000,
-    querySelectorAll: (sel) => (sel === 'ytd-rich-grid-renderer' ? [richGrid] : []),
+    querySelectorAll: () => [],
     querySelector: (sel) => {
-      if (sel === 'ytd-rich-grid-renderer') return richGrid;
       if (sel === 'ytd-comments #contents') return commentsContainer;
       if (sel === '#secondary ytd-watch-next-secondary-results-renderer') return secResults;
       return null;
     },
   };
 
+  let activePage = browsePage;
   const doc = {
     readyState: 'complete',
     hidden: false,
@@ -107,7 +122,8 @@ test('memory-reclaimer: runScrollReclaim prunes far-below-viewport tail without 
 
   const win = {
     innerHeight: 900,
-    location: { pathname: '/watch', href: 'https://www.youtube.com/watch?v=aaa' },
+    scrollY: 0,
+    location: { pathname: '/', href: 'https://www.youtube.com/' },
     addEventListener(type, fn) {
       if (!winListeners.has(type)) winListeners.set(type, []);
       winListeners.get(type).push(fn);
@@ -142,39 +158,41 @@ test('memory-reclaimer: runScrollReclaim prunes far-below-viewport tail without 
 
     installMemoryReclaimer({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
 
-    // Trigger scroll -> timer -> idle callback
-    for (const fn of winListeners.get('scroll') || []) fn();
-    now += 1600;
-    for (const t of timers.splice(0)) {
-      if (!t.cleared) t.fn();
-    }
-    for (const idle of idles.splice(0)) {
-      if (!idle.cancelled) idle.fn();
-    }
+    const fireScrollReclaim = () => {
+      for (const fn of winListeners.get('scroll') || []) fn();
+      now += 1600;
+      for (const t of timers.splice(0)) if (!t.cleared) t.fn();
+      for (const idle of idles.splice(0)) if (!idle.cancelled) idle.fn();
+    };
 
-    // Feed tail pruned, continuation preserved
+    // Browse feed tail pruned cleanly via Polymer splice at top of page, continuation preserved
+    fireScrollReclaim();
     assert.ok(feedContainer.children.length < 61, `Expected feed pruned, got ${feedContainer.children.length}`);
     assert.equal(feedContainer.children[feedContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
 
-    // Secondary tail pruned, continuation preserved
-    assert.ok(secContainer.children.length < 56, `Expected secondary pruned, got ${secContainer.children.length}`);
-    assert.equal(secContainer.children[secContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
-
-    // Above-viewport comments must NOT be head-pruned and scrollTop must never jump upward
-    assert.equal(commentsContainer.children.length, 76, 'Above-viewport items must not be head-pruned on active page');
-    assert.equal(commentsContainer.children[commentsContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
+    // Switch to active /watch scrolled down -> neither #secondary nor #comments is ever pruned
+    activePage = watchPage;
+    win.location.pathname = '/watch';
+    win.scrollY = 15_000;
+    fireScrollReclaim();
+    assert.equal(secContainer.children.length, 56, 'Active /watch #secondary must never be pruned during scroll');
+    assert.equal(commentsContainer.children.length, 76, 'Active /watch #comments must never be pruned during scroll');
     assert.equal(scroller.scrollTop, 15_000, 'scrollTop must not be mutated during active scroll reclaim');
   } finally {
     Date.now = realNow;
   }
 });
 
-test('memory-reclaimer: yt-navigate-start defers pruning stale comments & sidebar off sync click INP via setTimeout(0)', () => {
+test('memory-reclaimer: yt-navigate-start defers hidden engagement panel cleanup via setTimeout(0) without corrupting live comments or #secondary', () => {
   const winListeners = new Map();
   const timers = [];
   const commentsContainer = makeListContainer('YTD-COMMENT-THREAD-RENDERER', 40, { withContinuation: true });
   const secContainer = makeListContainer('YTD-COMPACT-VIDEO-RENDERER', 35, { withContinuation: true });
+  const hiddenTranscript = makeListContainer('YTD-TRANSCRIPT-SEGMENT-RENDERER', 14, { withContinuation: false });
   const secResults = { querySelector: (sel) => (sel === '#items' ? secContainer : null) };
+  const hiddenPanel = {
+    querySelector: (sel) => (sel === 'ytd-transcript-segment-list-renderer #segments-container' ? hiddenTranscript : null),
+  };
   const watchPage = {
     tagName: 'YTD-WATCH-FLEXY',
     querySelector: (sel) => {
@@ -182,6 +200,7 @@ test('memory-reclaimer: yt-navigate-start defers pruning stale comments & sideba
       if (sel === '#secondary ytd-watch-next-secondary-results-renderer') return secResults;
       return null;
     },
+    querySelectorAll: (sel) => (sel.includes('ENGAGEMENT_PANEL_VISIBILITY_HIDDEN') ? [hiddenPanel] : []),
   };
 
   const doc = {
@@ -221,15 +240,15 @@ test('memory-reclaimer: yt-navigate-start defers pruning stale comments & sideba
   // Must NOT prune synchronously during click/yt-navigate-start
   assert.equal(commentsContainer.children.length, 41);
   assert.equal(secContainer.children.length, 36);
+  assert.equal(hiddenTranscript.children.length, 14);
   assert.equal(timers.length, 1);
   assert.equal(timers[0].ms, 0);
 
-  // Flushing setTimeout(..., 0) prunes stale comments (2 + 1 cont = 3) & sidebar (4 + 1 cont = 5)
+  // Flushing setTimeout(..., 0) safely prunes hidden engagement panels while leaving live comments & #secondary untouched
   timers.shift().fn();
-  assert.equal(commentsContainer.children.length, 3);
-  assert.equal(commentsContainer.children[commentsContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
-  assert.equal(secContainer.children.length, 5);
-  assert.equal(secContainer.children[secContainer.children.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
+  assert.equal(hiddenTranscript.children.length, 2);
+  assert.equal(commentsContainer.children.length, 41);
+  assert.equal(secContainer.children.length, 36);
 });
 
 test('memory-reclaimer: IO batches offloadImage into requestIdleCallback(250ms), restores synchronously, and avoids redundant unobserve/observe loops', () => {
@@ -829,7 +848,18 @@ test('memory-reclaimer: isRow rich-grid pruning, tightened hidden pages (6/8), a
   // 1) Active rich-grid in row mode: 16 rows + continuation -> highWater=12, keep=8
   const rowContainer = makeListContainer('YTD-RICH-GRID-ROW', 16, { withContinuation: true, itemHeight: 350, startTop: 0 });
   const richGrid = {
-    data: { contents: [{ richGridRow: {} }] },
+    data: {
+      contents: [
+        ...Array.from({ length: 16 }, () => ({ richGridRow: {} })),
+        { continuationItemRenderer: { token: 'ROW_CONT' } },
+      ],
+    },
+    splice(path, start, count) {
+      if (path === 'data.contents') {
+        this.data.contents.splice(start, count);
+        rowContainer.children.splice(start, count);
+      }
+    },
     querySelector: (sel) => (sel === '#contents' ? rowContainer : null),
   };
   const activeBrowse = {

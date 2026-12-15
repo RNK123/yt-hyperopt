@@ -495,7 +495,10 @@ test('bimodal load fixes: yt-navigate-finish clears navW, sidebar skips hidden #
             twoColumnWatchNextResults: {
               secondaryResults: {
                 secondaryResults: {
-                  results: Array.from({ length: 20 }, (_, i) => ({ compactVideoRenderer: { videoId: `s${i}` } })),
+                  results: [
+                    ...Array.from({ length: 20 }, (_, i) => ({ compactVideoRenderer: { videoId: `s${i}` } })),
+                    { continuationItemRenderer: { token: 'NEXT_SIDEBAR' } },
+                  ],
                 },
               },
             },

@@ -3,8 +3,8 @@ import {
   mrCanReleaseHydratedInitialGlobals,
   mrDeleteChildRange,
   mrPruneActivePageDom,
+  mrPruneHiddenEngagementPanels,
   mrPruneHiddenPageDom,
-  mrPruneWatchSections,
   mrReleaseInitialGlobals,
 } from './memory-reclaimer/dom-pruner.js';
 
@@ -478,7 +478,7 @@ export function installMemoryReclaimer(ctx) {
     const watchPage =
       doc.querySelector('ytd-page-manager > ytd-watch-flexy:not([hidden]), ytd-page-manager > ytd-watch-grid:not([hidden])') ||
       doc.querySelector('ytd-watch-flexy:not([hidden]), ytd-watch-grid:not([hidden])');
-    if (watchPage) mrPruneWatchSections(doc, stats, watchPage, 2, 4, 4, 8);
+    if (watchPage) mrPruneHiddenEngagementPanels(doc, stats, watchPage);
   }
 
   function reclaimHiddenPageResources(page) {
@@ -606,7 +606,7 @@ export function installMemoryReclaimer(ctx) {
       lastScrollScanHeight = pageHeight;
       scanImages(activePage);
     }
-    mrPruneActivePageDom(win, doc, stats, activePage, seekPauseUntil);
+    mrPruneActivePageDom(win, doc, stats, activePage, seekPauseUntil, Boolean(config.smartSpaHeapReset));
     if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) cleanPreviewPlayers();
   }
 
@@ -634,6 +634,9 @@ export function installMemoryReclaimer(ctx) {
   onSharedEvent(doc, 'visibilitychange', () => {
     const root = doc?.documentElement;
     if (doc.hidden) {
+      const scrollY = Number(win.scrollY) || Number(root?.scrollTop) || Number(doc.body?.scrollTop) || 0;
+      if (scrollY > 50) root?.setAttribute?.('data-ytho-scrolled', '1');
+      else root?.removeAttribute?.('data-ytho-scrolled');
       root?.setAttribute?.('data-ytho-hidden', '1');
       cancelScrollReclaim();
       if (config.enabled && hiddenPurgeTimer === null) {
@@ -648,7 +651,7 @@ export function installMemoryReclaimer(ctx) {
           if (!doc.hidden || !config.enabled) return;
           const visiblePages = doc.querySelectorAll?.('ytd-page-manager > :not([hidden])') || [];
           for (let i = 0; i < visiblePages.length; i++) {
-            mrPruneActivePageDom(win, doc, stats, visiblePages[i], seekPauseUntil);
+            mrPruneActivePageDom(win, doc, stats, visiblePages[i], seekPauseUntil, Boolean(config.smartSpaHeapReset));
             if (config.offloadOffscreenImages) {
               const imgs = getImgElements(visiblePages[i]);
               for (let j = 0; j < imgs.length; j++) offloadImage(imgs[j]);
@@ -659,6 +662,7 @@ export function installMemoryReclaimer(ctx) {
       }
     } else {
       root?.removeAttribute?.('data-ytho-hidden');
+      root?.removeAttribute?.('data-ytho-scrolled');
       hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer, win);
       hiddenVisibleOffloadTimer = clearTimer(natives, hiddenVisibleOffloadTimer, win);
       if (config.enabled && config.offloadOffscreenImages) {

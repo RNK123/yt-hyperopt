@@ -82,32 +82,37 @@ export function mrSpliceOrPrune(doc, stats, el, keep, min, getFallback, spliceKe
 export function mrRemoveActiveRange(doc, stats, el, kids, startIdx, endIdx) {
   const count = endIdx - startIdx;
   if (count <= 0) return 0;
+  // Active Polymer-managed containers must only be mutated via Polymer's splice()
+  // so template stampers, scroll anchoring, and continuation sentinels stay intact.
+  if (!Array.isArray(el?.data?.contents) || !isFn(el.splice) || el.data.contents.length !== kids.length) {
+    return 0;
+  }
   let offloadedRemoved = 0;
   for (let k = startIdx; k < endIdx; k++) offloadedRemoved += mrCountOffloadedInSubtree(kids[k]);
-  if (offloadedRemoved > 0) {
-    stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - offloadedRemoved);
+  try {
+    el.splice('data.contents', startIdx, count);
+    if (offloadedRemoved > 0) {
+      stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - offloadedRemoved);
+    }
+    return count;
+  } catch {
+    return 0;
   }
-  if (Array.isArray(el?.data?.contents) && isFn(el.splice) && el.data.contents.length === kids.length) {
-    try {
-      el.splice('data.contents', startIdx, count);
-      return count;
-    } catch {}
-  }
-  if (!mrDeleteChildRange(doc, kids, startIdx, endIdx)) {
-    for (let k = endIdx - 1; k >= startIdx; k--) kids[k]?.remove?.();
-  }
-  return count;
 }
 
 export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount, highWater) {
   const kids = container?.children;
-  if (!kids || kids.length === 0) return el ? mrSplicePolymerContents(el, keepCount, highWater) : 0;
+  if (!kids || kids.length === 0) return 0;
+  // Never prune active lists while scrolled down — reducing scrollHeight snaps the viewport upward.
+  const scrollY = Number(win?.scrollY) || Number(doc?.documentElement?.scrollTop) || Number(doc?.body?.scrollTop) || 0;
+  if (scrollY > 120) return 0;
+  if (!Array.isArray(el?.data?.contents) || !isFn(el.splice) || el.data.contents.length !== kids.length) return 0;
   const endIdx = mrTrimTrailingContinuations(kids, keepCount);
   if (endIdx <= highWater) return 0;
   const vh = Number(win?.innerHeight) || 0;
-  if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return mrRemoveActiveRange(doc, stats, el, kids, keepCount, endIdx);
+  if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return 0;
 
-  const margin = Math.max(Math.round(vh * 1.25), 900);
+  const margin = Math.max(Math.round(vh * 1.5), 1400);
   let tailStart = endIdx;
   while (tailStart > keepCount) {
     const rect = kids[tailStart - 1]?.getBoundingClientRect?.();
@@ -117,53 +122,38 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
   return tailStart < endIdx ? mrRemoveActiveRange(doc, stats, el, kids, tailStart, endIdx) : 0;
 }
 
-export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil) {
+export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil, allowFeedTrim = true) {
   if (!page || page.tagName === 'YTD-SHORTS' || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
   if (Date.now() < seekPauseUntil || isDocumentFullscreen(doc)) return;
+  // On live /watch pages, never remove comments or #secondary suggestions — rely on
+  // lossless offscreen image offloading, CSS content-visibility, and hidden engagement panel pruning.
+  if (page.tagName === 'YTD-WATCH-FLEXY' || page.tagName === 'YTD-WATCH-GRID') {
+    mrPruneHiddenEngagementPanels(doc, stats, page);
+    return;
+  }
+  if (!allowFeedTrim) return;
   for (const g of mrQueryAllOrOne(page, 'ytd-rich-grid-renderer')) {
     const gBox = g.querySelector?.('#contents');
     const isRow = Boolean(
       (Array.isArray(g.data?.contents) && g.data.contents[0]?.richGridRow) ||
       gBox?.children?.[0]?.tagName === 'YTD-RICH-GRID-ROW'
     );
-    mrPruneActiveContainer(win, doc, stats, g, gBox, isRow ? 4 : 12, isRow ? 6 : 18);
-  }
-  const commentsIsr = page.querySelector?.('ytd-comments ytd-item-section-renderer');
-  const commentsBox = commentsIsr?.querySelector?.('#contents') || page.querySelector?.('ytd-comments #contents');
-  if (commentsIsr || commentsBox) mrPruneActiveContainer(win, doc, stats, commentsIsr, commentsBox, 12, 20);
-  const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
-  const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
-  const secBox = secItem?.querySelector?.('#contents') || secResults?.querySelector?.('#items');
-  if (secItem || secBox) mrPruneActiveContainer(win, doc, stats, secItem, secBox, 12, 18);
-  if (page.tagName === 'YTD-WATCH-FLEXY' || page.tagName === 'YTD-WATCH-GRID') {
-    mrPruneHiddenEngagementPanels(doc, stats, page);
+    mrPruneActiveContainer(win, doc, stats, g, gBox, isRow ? 6 : 20, isRow ? 10 : 32);
   }
   if (page.tagName === 'YTD-SEARCH') {
     for (const s of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) {
-      mrPruneActiveContainer(win, doc, stats, s, s.querySelector?.('#contents'), 12, 18);
+      mrPruneActiveContainer(win, doc, stats, s, s.querySelector?.('#contents'), 20, 32);
     }
   }
 }
 
-export function mrPruneWatchSections(doc, stats, page, cKeep, cMin, sKeep, sMin) {
-  mrSpliceOrPrune(
-    doc,
-    stats,
-    page.querySelector?.('ytd-comments ytd-item-section-renderer'),
-    cKeep,
-    cMin,
-    () => page.querySelector?.('ytd-comments #contents')
-  );
+export function mrPruneWatchSections(_doc, _stats, page, cKeep, cMin, sKeep, sMin) {
+  // YouTube reuses the single <ytd-watch-flexy> element across SPA navigations:
+  // only trim via Polymer's splice() so DOM children never desync from Polymer's stamper.
+  mrSplicePolymerContents(page.querySelector?.('ytd-comments ytd-item-section-renderer'), cKeep, cMin);
   const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
   const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
-  mrSpliceOrPrune(
-    doc,
-    stats,
-    secItem,
-    sKeep,
-    sMin,
-    () => secItem?.querySelector?.('#contents') || secResults?.querySelector?.('#items')
-  );
+  mrSplicePolymerContents(secItem, sKeep, sMin);
 }
 
 export function mrPruneHiddenEngagementPanels(doc, stats, page) {

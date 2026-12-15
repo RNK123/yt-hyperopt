@@ -150,6 +150,17 @@ test('RT-02 & RT-04: memory-reclaimer prunes before offload, handles Watch #cont
   };
   origRemove(watchItems);
 
+  const watchSecIsr = {
+    data: { contents: watchItems.map((_, i) => ({ compactVideoRenderer: { id: `w${i}` } })) },
+    splice(path, start, count) {
+      if (path === 'data.contents') {
+        this.data.contents.splice(start, count);
+        watchItems.splice(start, count);
+      }
+    },
+    querySelector: (s2) => (s2 === '#contents' ? watchContentsEl : null),
+  };
+
   const hiddenWatch = {
     tagName: 'YTD-WATCH-FLEXY',
     getElementsByTagName(tag) {
@@ -160,11 +171,7 @@ test('RT-02 & RT-04: memory-reclaimer prunes before offload, handles Watch #cont
       if (sel === '#secondary ytd-watch-next-secondary-results-renderer') {
         return {
           querySelector(s) {
-            if (s === 'ytd-item-section-renderer') {
-              return {
-                querySelector: (s2) => (s2 === '#contents' ? watchContentsEl : null),
-              };
-            }
+            if (s === 'ytd-item-section-renderer') return watchSecIsr;
             return null;
           },
         };

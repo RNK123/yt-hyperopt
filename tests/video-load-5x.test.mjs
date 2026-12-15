@@ -474,7 +474,10 @@ test('in-place JSON.parse watchNextResponse trimming, low-priority all sidebar t
     },
   });
 
-  const sidebarItems = Array.from({ length: 14 }, (_, i) => ({ compactVideoRenderer: { videoId: `v${i}` } }));
+  const sidebarItems = [
+    ...Array.from({ length: 14 }, (_, i) => ({ compactVideoRenderer: { videoId: `v${i}` } })),
+    { continuationItemRenderer: { token: 'NEXT_SIDEBAR' } },
+  ];
   const parsed = fakeJson.parse(
     JSON.stringify([
       {
@@ -488,7 +491,7 @@ test('in-place JSON.parse watchNextResponse trimming, low-priority all sidebar t
       },
     ])
   );
-  assert.equal(parsed[0].watchNextResponse.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results.length, 6);
+  assert.equal(parsed[0].watchNextResponse.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results.length, 7);
   assert.equal(stats.payloadItemsTrimmed, 8);
 
   // 2. polymer-optimizer keeps top-6 visible /watch sidebar thumbnails non-lazy at low fetchPriority behind video startup and marks below-the-fold (idx >= 6) lazy + low

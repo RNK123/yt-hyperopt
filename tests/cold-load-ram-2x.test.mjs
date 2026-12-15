@@ -309,8 +309,10 @@ test('mrPruneActivePageDom uses tightened retention caps and prunes hidden engag
   const stats = createStats();
   mrPruneActivePageDom({ innerHeight: 800 }, {}, stats, page, 0);
 
-  assert.equal(commentsBox.children.length, 12);
-  assert.equal(secBox.children.length, 12);
+  // Active /watch must never prune live #comments or #secondary (prevents scroll jump-up & broken suggestions)
+  assert.equal(commentsBox.children.length, 25);
+  assert.equal(secBox.children.length, 24);
+  // Hidden collapsed engagement panels are still safely pruned
   assert.equal(hiddenPanelSegments.children.length, 2);
 });
 
