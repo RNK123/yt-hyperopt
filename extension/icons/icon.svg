@@ -1,5 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#141418"/>
-  <path d="M18 16h28c5 0 8 3 8 8v16c0 5-3 8-8 8H18c-5 0-8-3-8-8V24c0-5 3-8 8-8z" fill="#ff3b47"/>
-  <path d="M35 20L24 34h8l-3 10 11-14h-8l3-10z" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="YT-HyperOpt logo">
+  <defs>
+    <linearGradient id="yt-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#18181B"/>
+      <stop offset="100%" stop-color="#2D0A10"/>
+    </linearGradient>
+    <linearGradient id="yt-red" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF3B4E"/>
+      <stop offset="100%" stop-color="#DC2626"/>
+    </linearGradient>
+    <linearGradient id="yt-bolt" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FEF9C3"/>
+      <stop offset="50%" stop-color="#FACC15"/>
+      <stop offset="100%" stop-color="#F97316"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#yt-bg)"/>
+  <rect x="5" y="5" width="118" height="118" rx="27" fill="none" stroke="#EF4444" stroke-opacity="0.38" stroke-width="2"/>
+  <!-- Rounded YouTube-style screen pill -->
+  <rect x="20" y="34" width="88" height="60" rx="18" fill="url(#yt-red)"/>
+  <!-- Crisp play triangle -->
+  <path d="M 52 49 L 81 64 L 52 79 Z" fill="#FFFFFF" fill-opacity="0.92"/>
+  <!-- HyperOpt lightning bolt slashing across -->
+  <path d="M 74 18 L 48 63 L 64 63 L 52 110 L 86 58 L 69 58 Z" fill="url(#yt-bolt)" stroke="#18181B" stroke-width="3" stroke-linejoin="round"/>
 </svg>
