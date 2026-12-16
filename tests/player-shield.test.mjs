@@ -1393,3 +1393,47 @@ test('about:blank iframe guard preserves same-realm intrinsics, isolates BotGuar
   assert.equal(cw.TextEncoder.prototype.encode, wrappedEncode);
   assert.equal(cw.XMLHttpRequest.prototype.send, wrappedXhrSend);
 });
+
+test('cleanPlayerResponseObject restores exp=xpe on timedtext captionTracks baseUrl without breaking signed sparams', () => {
+  const missingExpUrl =
+    'https://www.youtube.com/api/timedtext?v=Tn6-PIqc4UM&caps=asr&xoaf=5&xowf=1&sparams=ip,ipbits,expire,v,ei,caps,opi,xoaf&signature=ABC&lang=en&kind=asr';
+  const partialExpUrl =
+    'https://www.youtube.com/api/timedtext?v=Tn6-PIqc4UM&exp=xwmhp&sparams=ip,expire,v&signature=DEF&lang=en&kind=asr';
+  const alreadyXpeUrl =
+    'https://www.youtube.com/api/timedtext?v=Tn6-PIqc4UM&exp=xpo,xwmhp,xpe&sparams=ip,expire,v&signature=GHI&lang=en&kind=asr';
+  const signedExpUrl =
+    'https://www.youtube.com/api/timedtext?v=Tn6-PIqc4UM&sparams=ip%2Cexp%2Cv&signature=JKL&lang=en&kind=asr';
+  const otherUrl = 'https://www.youtube.com/watch?v=Tn6-PIqc4UM';
+
+  const pr = {
+    videoDetails: { videoId: 'Tn6-PIqc4UM' },
+    playabilityStatus: { status: 'OK' },
+    captions: {
+      playerCaptionsTracklistRenderer: {
+        captionTracks: [
+          { baseUrl: missingExpUrl, languageCode: 'en', kind: 'asr' },
+          { baseUrl: partialExpUrl, languageCode: 'fr', kind: 'asr' },
+          { baseUrl: alreadyXpeUrl, languageCode: 'de' },
+          { baseUrl: signedExpUrl, languageCode: 'es' },
+          { baseUrl: otherUrl, languageCode: 'it' },
+        ],
+      },
+    },
+  };
+
+  const res1 = cleanPlayerResponseObject(pr, 'param_first', true);
+  assert.equal(res1.cleaned, true);
+  const tracks = pr.captions.playerCaptionsTracklistRenderer.captionTracks;
+  assert.equal(tracks[0].baseUrl, `${missingExpUrl}&exp=xpe`);
+  assert.equal(
+    tracks[1].baseUrl,
+    'https://www.youtube.com/api/timedtext?v=Tn6-PIqc4UM&exp=xwmhp,xpe&sparams=ip,expire,v&signature=DEF&lang=en&kind=asr'
+  );
+  assert.equal(tracks[2].baseUrl, alreadyXpeUrl);
+  assert.equal(tracks[3].baseUrl, signedExpUrl);
+  assert.equal(tracks[4].baseUrl, otherUrl);
+
+  // Second pass is an idempotent no-op
+  const res2 = cleanPlayerResponseObject(pr, 'param_first', true);
+  assert.equal(res2.cleaned, false);
+});

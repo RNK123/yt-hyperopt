@@ -324,6 +324,36 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
   return { payload: next, modified: true, videoId, usedMode: mode };
 }
 
+const SHIELD_TIMEDTEXT_EXP_RE = /(?:^|[?&])exp=([^&]*)/;
+const SHIELD_TIMEDTEXT_SPARAMS_RE = /(?:^|[?&])sparams=([^&]*)/;
+
+function restoreCaptionTrackPotExp(pr) {
+  const tracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+  if (!Array.isArray(tracks) || tracks.length === 0) return false;
+  let modified = false;
+  for (let i = 0; i < tracks.length; i++) {
+    const tr = tracks[i];
+    const url = tr?.baseUrl;
+    if (!isStr(url) || !url.includes('/api/timedtext')) continue;
+    const sparamsMatch = SHIELD_TIMEDTEXT_SPARAMS_RE.exec(url);
+    if (sparamsMatch) {
+      const signed = sparamsMatch[1].replace(/%2[cC]/g, ',').split(',');
+      if (signed.includes('exp')) continue;
+    }
+    const expMatch = SHIELD_TIMEDTEXT_EXP_RE.exec(url);
+    if (!expMatch) {
+      tr.baseUrl = `${url}${url.includes('?') ? '&' : '?'}exp=xpe`;
+      modified = true;
+    } else if (!expMatch[1].replace(/%2[cC]/g, ',').split(',').includes('xpe')) {
+      const prefix = expMatch[0];
+      const nextVal = expMatch[1] ? `${expMatch[1]},xpe` : 'xpe';
+      tr.baseUrl = url.replace(prefix, `${prefix.slice(0, prefix.indexOf('=') + 1)}${nextVal}`);
+      modified = true;
+    }
+  }
+  return modified;
+}
+
 function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
   if (!isObj(pr)) return { unplayable: false, preserve: false, cleaned: false, videoId: null };
 
@@ -371,11 +401,15 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
     }
   } catch {}
 
-  // Clean side effects introduced by params="eAFgAQ" (muted inline start + idle prompt)
+  // Clean side effects introduced by params="eAFgAQ" (muted inline start + idle prompt + missing timedtext exp=xpe)
   const audioCfg = pr.playerConfig?.audioConfig;
   if (audioCfg?.muteOnStart === true && (isWatchPage || (pr.cards && !ps?.miniplayer))) {
     try { delete audioCfg.muteOnStart; cleaned = true; } catch {}
   }
+
+  try {
+    if (restoreCaptionTrackPotExp(pr)) cleaned = true;
+  } catch {}
 
   if (Array.isArray(pr.messages) && pr.messages.length > 0 && mode === 'param_first') {
     try {
