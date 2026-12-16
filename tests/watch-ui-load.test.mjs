@@ -1137,15 +1137,119 @@ test('watch-ui: retries pending chapter highlight until macro-markers list hydra
   assert.equal(dispatched.length, 1);
   assert.equal(dispatched[0].detail.args[0].setActivePanelItemAction.itemIndex, 21);
 
-  // If panel expands while active highlight is still missing (e.g. duplicate panel / fullscreen reparent),
-  // onYtEngagementPanelVisibleChanged resyncs active chapter and re-scrolls when scrollTop === 0
+  // If panel expands while active highlight is still missing after reparenting (sc.activeItem is set
+  // and syncEntity already matches, so yt-set-active-panel-item-action would be ignored),
+  // onYtEngagementPanelVisibleChanged reconciles active DOM via yt-synced-panel-active-item-update and scrolls.
   dispatched.length = 0;
+  const itemEvents = [];
+  mockActiveItem.isConnected = true;
+  mockActiveItem.active = false;
+  mockActiveItem.hasAttribute = (a) => a === 'active' && mockActiveItem.active;
+  mockActiveItem.dispatchEvent = (ev) => {
+    itemEvents.push(ev);
+    if (ev.type === 'yt-synced-panel-active-item-update') {
+      mockActiveItem.active = Boolean(ev.detail?.active);
+      hasActiveItemDom = mockActiveItem.active;
+    }
+  };
   mockScrollController.activeItem = mockActiveItem;
   flexy.onYtEngagementPanelVisibleChanged();
   await new Promise((r) => queueMicrotask(r));
-  assert.equal(dispatched.length, 1);
-  assert.equal(dispatched[0].detail.args[0].setActivePanelItemAction.itemIndex, 21);
-  assert.equal(rafs.length, 1);
-  rafs.shift()();
+  await new Promise((r) => queueMicrotask(r));
+  assert.equal(itemEvents.length, 1);
+  assert.equal(itemEvents[0].type, 'yt-synced-panel-active-item-update');
+  assert.equal(itemEvents[0].detail.active, true);
+  assert.equal(mockActiveItem.active, true);
   assert.equal(scrollCalledWith, mockActiveItem);
+});
+
+test('watch-ui-load: ytd-macro-markers-list-renderer attached/panelContentVisibleChanged restores [active] lost during #panels reparenting', async () => {
+  const registry = new Map();
+  const ce = {
+    get: (t) => registry.get(t),
+    define(t, c) { registry.set(t, c); },
+  };
+  const rafs = [];
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.bubbles = Boolean(init.bubbles);
+      this.composed = Boolean(init.composed);
+      this.detail = init.detail;
+    }
+  }
+  const win = {
+    customElements: ce,
+    CustomEvent: FakeCustomEvent,
+    queueMicrotask: (fn) => queueMicrotask(fn),
+    requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
+    addEventListener: () => {},
+  };
+  const doc = {
+    readyState: 'loading',
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: () => {},
+  };
+
+  installDeferredWatchUi({
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true, disableHeavyTransitions: true },
+    stats: { polymerBatches: 0 },
+  });
+
+  const makeChapterItem = (idx) => {
+    const item = {
+      id: `ch-${idx}`,
+      isConnected: true,
+      active: false,
+      events: [],
+      hasAttribute(a) { return a === 'active' && this.active; },
+      dispatchEvent(ev) {
+        this.events.push(ev);
+        if (ev.type === 'yt-synced-panel-active-item-update') this.active = Boolean(ev.detail?.active);
+      },
+    };
+    return item;
+  };
+  const items = [makeChapterItem(0), makeChapterItem(1), makeChapterItem(2)];
+  items[0].active = true; // stale active on another item
+  let scrolledTo = null;
+
+  class MacroListCtor {
+    constructor() {
+      this.panelContentVisible = true;
+      this.syncEntity = { key: 'sync-key', activeItemIndex: 1 };
+      this.scrollController = {
+        activeItem: items[1],
+        browsingMode: false,
+        contentVisible: true,
+        containerElement: { scrollTop: 0, clientHeight: 450 },
+        scrollToItem(it) { scrolledTo = it; this.containerElement.scrollTop = 72; },
+      };
+      this.hostElement = {
+        contains: (n) => items.includes(n),
+        querySelector: (sel) => (sel.includes('ytd-macro-markers-list-item-renderer') ? items[0] : null),
+        querySelectorAll: (sel) => (sel.includes('[active]') ? items.filter((it) => it.active) : items),
+      };
+    }
+    attached() {
+      // Simulates YouTube parent-before-child reparenting: scrollController already set activeItem
+      // before child item's attached() re-registered its yt-synced-panel-active-item-update listener.
+      items[1].active = false;
+    }
+    panelContentVisibleChanged() {}
+  }
+  ce.define('ytd-macro-markers-list-renderer', MacroListCtor);
+
+  const list = new MacroListCtor();
+  list.attached();
+  await new Promise((r) => queueMicrotask(r));
+
+  assert.equal(items[0].active, false, 'stale active sibling must be deactivated');
+  assert.equal(items[1].active, true, 'active chapter must be restored via yt-synced-panel-active-item-update');
+  assert.equal(items[1].events.at(-1)?.type, 'yt-synced-panel-active-item-update');
+  assert.equal(items[1].events.at(-1)?.detail?.active, true);
+  assert.equal(scrolledTo, items[1], 'active chapter must scroll into view when scrollTop === 0');
 });

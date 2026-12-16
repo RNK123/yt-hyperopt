@@ -22,7 +22,7 @@ function getWatchUiSets() {
     metaPromoteSlots: s(['videoPrimaryInfoRenderer.videoActions', 'videoSecondaryInfoRenderer.subscribeButton', 'title', 'videoPrimaryInfoRenderer', 'videoPrimaryInfoRenderer.title', 'videoPrimaryInfoRenderer.viewCount', 'videoSecondaryInfoRenderer', 'videoSecondaryInfoRenderer.owner', 'owner', 'videoOwner', 'description', 'topRow', 'bottomRow', 'aboveTheFold', 'actions', 'subscribeButton', 'commentTeaser']),
     metaPromoteCids: s(['menu', 'subscribe-button', 'title', 'owner', 'top-row', 'bottom-row', 'description', 'description-inner', 'actions', 'actions-inner', 'comment-teaser']),
     structuredDescSlots: s(['stampedItems', 'videoSummary', 'merchShelf', 'ticketShelf']),
-    panelOpenActions: s(['changeEngagementPanelVisibilityAction', 'showEngagementPanelEndpoint', 'scrollToEngagementPanelCommand', 'yt-show-engagement-panel', 'yt-toggle-engagement-panel', 'yt-change-engagement-panel-visibility-action', 'yt-scroll-to-engagement-panel-command', 'yt-activate-engagement-panel', 'yt-update-engagement-panel-action', 'yt-live-chat-toggle', 'yt-set-live-chat-collapsed', 'yt-show-playlist-panel']),
+    panelOpenActions: s(['changeEngagementPanelVisibilityAction', 'showEngagementPanelEndpoint', 'scrollToEngagementPanelCommand', 'updateEngagementPanelContentCommand', 'yt-show-engagement-panel', 'yt-toggle-engagement-panel', 'yt-change-engagement-panel-visibility-action', 'yt-scroll-to-engagement-panel-command', 'yt-activate-engagement-panel', 'yt-update-engagement-panel-action', 'yt-update-engagement-panel-content-command', 'yt-live-chat-toggle', 'yt-set-live-chat-collapsed', 'yt-show-playlist-panel']),
     panelCids: s(['panels', 'inline-panels']),
   });
 }
@@ -179,7 +179,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       const actionName = ev?.detail?.actionName;
       const args = ev?.detail?.args;
       const hasPanelArg = Boolean(actionName === 'yt-service-request' && Array.isArray(args) && args[1] &&
-        (args[1].changeEngagementPanelVisibilityAction || args[1].showEngagementPanelEndpoint || args[1].scrollToEngagementPanelCommand));
+        (args[1].changeEngagementPanelVisibilityAction || args[1].showEngagementPanelEndpoint || args[1].scrollToEngagementPanelCommand || args[1].updateEngagementPanelContentCommand));
       if (actionName === 'yt-engagement-panel-visible-changed') {
         const argExpanded = (Array.isArray(args) && args[0]?.visibility === WATCH_UI_EXPANDED_VIS) || ev?.target?.visibility === WATCH_UI_EXPANDED_VIS;
         if (argExpanded || flexyHasVisibleFullBleedPanels(ctrl, target)) {
@@ -191,7 +191,8 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (!hasPanelArg && !getWatchUiSets().panelOpenActions.has(actionName)) return;
       const origApply = ctrl?.__ythoOrigStamperApply;
       if (isFn(origApply)) watchUiFlushAllPending(ctrl, origApply, ['panels', 'inline-panels']);
-      flexyFlushDeferredPanelsLocation(ctrl);
+      const flushed = flexyFlushDeferredPanelsLocation(ctrl);
+      if (flushed) panelSync.onPanelVisibilityOrExpand(target, true);
     }, { capture: true, passive: true });
     onSharedEvent(target, 'yt-engagement-panel-visible-changed', () => {
       if (flexyHasVisibleFullBleedPanels(ctrl, target)) {
@@ -306,7 +307,12 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       const isFs = Boolean(this.fullscreen);
       const isImaxTheater = Boolean(this.theater && this.iMaxTheaterMode);
       if (isFs && !isImaxTheater) {
-        if (flexyHasVisibleFullBleedPanels(this, host)) { this.__ythoFsPanelsDeferred = null; return orig.apply(this, arguments); }
+        if (flexyHasVisibleFullBleedPanels(this, host)) {
+          this.__ythoFsPanelsDeferred = null;
+          const res = orig.apply(this, arguments);
+          panelSync.onPanelVisibilityOrExpand(host, true);
+          return res;
+        }
         if (!this.__ythoFsPanelsDeferred) {
           this.__ythoFsPanelsDeferred = {
             orig, theater: Boolean(this.theater), iMaxTheaterMode: isImaxTheater, isTwoColumns: Boolean(this.isTwoColumns_),
@@ -328,7 +334,13 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
           return undefined;
         }
       }
-      return orig.apply(this, arguments);
+      const prevPanelsParent = (this.$?.panels || (isFn(host?.querySelector) ? host.querySelector('#panels') : null))?.parentElement || null;
+      const res = orig.apply(this, arguments);
+      const nextPanelsParent = (this.$?.panels || (isFn(host?.querySelector) ? host.querySelector('#panels') : null))?.parentElement || null;
+      if (prevPanelsParent && nextPanelsParent && prevPanelsParent !== nextPanelsParent) {
+        panelSync.onPanelVisibilityOrExpand(host, true);
+      }
+      return res;
     });
   }
 
@@ -660,7 +672,25 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   patchWatchComponent('ytd-watch-grid', applyWatchFlexyProto, primeFlexyInstance, deferWatchTags);
   patchWatchComponent('ytd-watch-metadata', applyWatchMetadataProto, primeWatchMetadataInstance, deferWatchTags);
   registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, applyAppProto, patchPolymerTarget);
+  function applyMacroMarkersListProto(target) {
+    wrapMethod(target, 'attached', (orig) => function hyperMarkerListAttached() {
+      const res = orig.apply(this, arguments);
+      if (config.enabled) panelSync.reconcileMarkerList(this, Boolean(this.panelContentVisible));
+      return res;
+    });
+    wrapMethod(target, 'panelContentVisibleChanged', (orig) => function hyperMarkerListVisible() {
+      const res = orig.apply(this, arguments);
+      if (config.enabled && this.panelContentVisible) panelSync.reconcileMarkerList(this, true);
+      return res;
+    });
+  }
+
+  function primeMacroMarkersListInstance(ctrl) {
+    if (ctrl && config.enabled) panelSync.reconcileMarkerList(ctrl, Boolean(ctrl.panelContentVisible));
+  }
+
   patchWatchComponent('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance, deferWatchTags);
+  patchWatchComponent('ytd-macro-markers-list-renderer', applyMacroMarkersListProto, primeMacroMarkersListInstance, true);
   patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
   patchWatchComponent('ytd-compact-video-renderer', applyCompactSidebarCardProto, primeCompactSidebarCardInstance, true);
   patchWatchComponent('yt-related-chip-cloud-renderer', (t) => { applyAroundVideoFastProto(t); cHelpers?.applyMenuLayoutCoalesceProto(t); }, null, true);

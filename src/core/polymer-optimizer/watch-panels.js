@@ -2,6 +2,8 @@ import { enqueueMicrotask, isFn, onSharedEvent } from '../dom-helpers.js';
 
 export const WATCH_UI_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
 const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
+const WATCH_UI_SYNCED_ITEM_UPDATE = 'yt-synced-panel-active-item-update';
+const WATCH_UI_MARKER_ITEM_SELECTOR = 'ytd-macro-markers-list-item-renderer, macro-markers-panel-item-view-model';
 
 export function watchUiFindPanelByTargetId(host, doc, targetId) {
   if (!targetId) return null;
@@ -112,8 +114,90 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     enqueueMicrotask(win, () => { replayScheduled = false; replayPendingActivePanelItems(host); });
   }
 
-  function resyncExpanded(host) {
-    if (lastActivePanelItems.size === 0 || !config.enabled) return;
+  function isMarkerItemActive(item) {
+    if (!item) return false;
+    if (isFn(item.hasAttribute) && item.hasAttribute('active')) return true;
+    const ctrl = item.polymerController || item.inst;
+    return Boolean(ctrl ? ctrl.active === true : item.active === true);
+  }
+
+  function dispatchSyncedItemUpdate(item, active) {
+    const CustomEv = win?.CustomEvent;
+    if (!item || !isFn(item.dispatchEvent) || !isFn(CustomEv)) return false;
+    try {
+      item.dispatchEvent(new CustomEv(WATCH_UI_SYNCED_ITEM_UPDATE, { detail: { active } }));
+      return true;
+    } catch { return false; }
+  }
+
+  function reconcileMarkerListActiveItem(list, expectedIdx = null, ensureScroll = false) {
+    if (!list) return false;
+    const listEl = list.hostElement || list;
+    const listCtrl = list.polymerController || list.inst || list;
+    const sc = listCtrl?.scrollController;
+    const syncIdx = typeof listCtrl?.syncEntity?.activeItemIndex === 'number' ? listCtrl.syncEntity.activeItemIndex : null;
+    const targetIdx = syncIdx !== null ? syncIdx : (typeof expectedIdx === 'number' ? expectedIdx : null);
+
+    let targetItem = null;
+    if (sc?.activeItem && sc.activeItem.isConnected !== false && (!isFn(listEl?.contains) || listEl.contains(sc.activeItem))) {
+      targetItem = sc.activeItem;
+    } else if (targetIdx !== null && targetIdx >= 0) {
+      if (isFn(sc?.getItemByIndex)) {
+        try { targetItem = sc.getItemByIndex(targetIdx) || null; } catch {}
+      }
+      if (!targetItem && isFn(listEl?.querySelectorAll)) {
+        const items = listEl.querySelectorAll(WATCH_UI_MARKER_ITEM_SELECTOR);
+        if (items.length > targetIdx) targetItem = items[targetIdx];
+      }
+      if (targetItem && sc && !sc.activeItem) {
+        try { sc.activeItem = targetItem; } catch {}
+      }
+    }
+    if (!targetItem) return false;
+
+    if (!isMarkerItemActive(targetItem)) {
+      if (isFn(listEl?.querySelectorAll)) {
+        const stale = listEl.querySelectorAll('ytd-macro-markers-list-item-renderer[active], macro-markers-panel-item-view-model[active]');
+        for (let i = 0; i < stale.length; i++) {
+          if (stale[i] && stale[i] !== targetItem) dispatchSyncedItemUpdate(stale[i], false);
+        }
+      }
+      dispatchSyncedItemUpdate(targetItem, true);
+    }
+
+    const synced = isMarkerItemActive(targetItem);
+    if (ensureScroll && sc && !sc.browsingMode && sc.contentVisible !== false && isFn(sc.scrollToItem)) {
+      const container = sc.containerElement;
+      if (container && container.scrollTop === 0 && (typeof container.clientHeight !== 'number' || container.clientHeight > 0)) {
+        const firstItem = isFn(listEl?.querySelector) ? listEl.querySelector(WATCH_UI_MARKER_ITEM_SELECTOR) : null;
+        if ((targetIdx !== null && targetIdx > 0) || (firstItem && firstItem !== targetItem)) {
+          try { sc.scrollToItem(targetItem); } catch {}
+        }
+      }
+    }
+    return synced;
+  }
+
+  function scheduleReconcileMarkerList(list, expectedIdx = null, ensureScroll = false) {
+    if (!list || !config.enabled) return;
+    enqueueMicrotask(win, () => {
+      if (!config.enabled) return;
+      const ok = reconcileMarkerListActiveItem(list, expectedIdx, ensureScroll);
+      const listCtrl = list.polymerController || list.inst || list;
+      const sc = listCtrl?.scrollController;
+      const needsScrollPass = Boolean(ensureScroll && sc && !sc.browsingMode && sc.containerElement && sc.containerElement.scrollTop === 0);
+      if ((!ok || needsScrollPass) && isFn(win?.requestAnimationFrame)) {
+        win.requestAnimationFrame(() => {
+          if (!config.enabled) return;
+          reconcileMarkerListActiveItem(list, expectedIdx, ensureScroll);
+        });
+      }
+    });
+  }
+
+  function resyncExpanded(host, includeAllPanels = false) {
+    if (!config.enabled) return;
+    const reconciledLists = new Set();
     for (const [panelTargetId, entry] of lastActivePanelItems.entries()) {
       const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
       if (!panel) continue;
@@ -126,20 +210,26 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
       }
       const list = isFn(panel.querySelector) ? panel.querySelector('ytd-macro-markers-list-renderer') : null;
       if (!list) continue;
-      const hasActiveDom = Boolean(isFn(list.querySelector) && list.querySelector('ytd-macro-markers-list-item-renderer[active], macro-markers-panel-item-view-model[active]'));
+      reconciledLists.add(list);
       const listCtrl = list.polymerController || list.inst || list;
       const sc = listCtrl?.scrollController;
-      if (!hasActiveDom || !sc?.activeItem) dispatchActivePanelItem(host, panel, entry);
-      const raf = isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : null;
-      if (raf && (entry.itemIndex ?? 0) > 0) {
-        raf(() => {
-          const curSc = (list.polymerController || list.inst || list)?.scrollController;
-          if (!curSc || curSc.browsingMode || !curSc.activeItem) return;
-          if (curSc.containerElement && curSc.containerElement.scrollTop === 0) {
-            try { curSc.scrollToItem?.(curSc.activeItem); } catch {}
-          }
-        });
-      }
+      const hasSyncIndex = typeof listCtrl?.syncEntity?.activeItemIndex === 'number';
+      if (!sc?.activeItem && !hasSyncIndex) dispatchActivePanelItem(host, panel, entry);
+      scheduleReconcileMarkerList(list, entry.itemIndex, true);
+    }
+    const root = isFn(host?.querySelectorAll) ? host : (isFn(doc?.querySelectorAll) ? doc : null);
+    if (!root) return;
+    const selector = includeAllPanels
+      ? 'ytd-engagement-panel-section-list-renderer ytd-macro-markers-list-renderer'
+      : `ytd-engagement-panel-section-list-renderer[visibility="${WATCH_UI_EXPANDED_VIS}"] ytd-macro-markers-list-renderer`;
+    const lists = root.querySelectorAll(selector);
+    for (let i = 0; i < lists.length; i++) {
+      const list = lists[i];
+      if (!list || reconciledLists.has(list)) continue;
+      reconciledLists.add(list);
+      const panel = isFn(list.closest) ? list.closest('ytd-engagement-panel-section-list-renderer') : null;
+      const expanded = (panel?.getAttribute?.('visibility') || panel?.visibility) === WATCH_UI_EXPANDED_VIS;
+      scheduleReconcileMarkerList(list, null, expanded);
     }
   }
 
@@ -176,7 +266,10 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     },
     onPanelVisibilityOrExpand(host, forceResync = false) {
       if (pendingActivePanelItems.size > 0) scheduleReplay(host);
-      if (forceResync || lastActivePanelItems.size > 0) enqueueMicrotask(win, () => resyncExpanded(host));
+      enqueueMicrotask(win, () => resyncExpanded(host, forceResync));
+    },
+    reconcileMarkerList(list, ensureScroll = false) {
+      scheduleReconcileMarkerList(list, null, ensureScroll);
     },
   };
 }
