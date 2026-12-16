@@ -192,10 +192,10 @@ test('cold-feed fallback synthetic yt-action includes returnValue: [], optionalA
 });
 
 test('watch-ui replayPendingActivePanelItems ensures detail.returnValue is an array', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'src/core/polymer-optimizer/watch-ui.js'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT, 'src/core/polymer-optimizer/watch-panels.js'), 'utf8');
   assert.ok(
     src.includes('Array.isArray(entry.detail?.returnValue)'),
-    'watch-ui.js must guard replayed yt-action detail.returnValue as an array'
+    'watch-panels.js must guard replayed yt-action detail.returnValue as an array'
   );
   assert.ok(typeof installDeferredWatchUi === 'function');
 });

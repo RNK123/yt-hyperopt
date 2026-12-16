@@ -111,7 +111,7 @@ html[data-ytho-contain="1"] :is(ytd-browse yt-lockup-view-model:nth-child(n+7), 
   content-visibility: auto;
   contain-intrinsic-block-size: auto 280px;
 }
-html[data-ytho-contain="1"] :is(ytd-video-renderer:nth-child(n+6), ytd-grid-video-renderer:nth-child(n+13), #structured-description, ytd-video-description-infocards-section-renderer, ytd-video-description-transcript-section-renderer, ytd-video-description-music-section-renderer, ytd-video-description-course-section-renderer, ytd-macro-markers-list-renderer, ytd-metadata-row-container-renderer, ytd-expandable-metadata-renderer, ytd-merch-shelf-renderer, ytd-ticket-shelf-renderer, ytd-info-panel-container-renderer, ytd-guide-collapsible-section-entry-renderer),
+html[data-ytho-contain="1"] :is(ytd-video-renderer:nth-child(n+6), ytd-grid-video-renderer:nth-child(n+13), #structured-description, ytd-video-description-infocards-section-renderer, ytd-video-description-transcript-section-renderer, ytd-video-description-music-section-renderer, ytd-video-description-course-section-renderer, ytd-metadata-row-container-renderer, ytd-expandable-metadata-renderer, ytd-merch-shelf-renderer, ytd-ticket-shelf-renderer, ytd-info-panel-container-renderer, ytd-guide-collapsible-section-entry-renderer),
 html[data-ytho-contain="1"] ytd-browse[page-subtype="subscriptions"] ytd-item-section-renderer:nth-child(n+6) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 240px;

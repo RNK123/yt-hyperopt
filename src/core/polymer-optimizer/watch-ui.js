@@ -1,13 +1,12 @@
-import { attachFullscreenListeners, bumpDeadline, enqueueMicrotask, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 import { createWatchCommentsHelpers } from './watch-comments.js';
 import { poEnsureWritableSlot, poHasOwn, poResetRenderJob, registerColdFeedPatches } from './cold-feed.js';
+import { WATCH_UI_EXPANDED_VIS, createActivePanelItemSync } from './watch-panels.js';
 
 const WATCH_UI_FS_POLISH_WINDOW_MS = 32;
 
 const WATCH_META_ADS_SLOT = 'videoPrimaryInfoRenderer.videoActionsDuringAds';
 const WATCH_UI_MICROFORMAT_SLOT = 'playerData.microformat';
-const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
-const WATCH_UI_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
 let watchUiSetsCache = null;
 function getWatchUiSets() {
   if (watchUiSetsCache) return watchUiSetsCache;
@@ -30,20 +29,6 @@ function getWatchUiSets() {
 export function poMarkWrapped(fn) {
   try { fn.__ytHyperOptWrapped = true; } catch { try { Object.defineProperty(fn, '__ytHyperOptWrapped', { value: true }); } catch {} }
   return fn;
-}
-function watchUiFindPanelByTargetId(host, doc, targetId) {
-  if (!targetId) return null;
-  const root = isFn(host?.querySelector) || isFn(host?.querySelectorAll)
-    ? host
-    : (isFn(doc?.querySelector) || isFn(doc?.querySelectorAll) ? doc : null);
-  if (!root) return null;
-  if (isFn(root.querySelector) && /^[\w-]+$/.test(targetId)) {
-    return root.querySelector(`ytd-engagement-panel-section-list-renderer[target-id="${targetId}"]`) || null;
-  }
-  if (!isFn(root.querySelectorAll)) return null;
-  const panels = root.querySelectorAll('ytd-engagement-panel-section-list-renderer');
-  for (let i = 0; i < panels.length; i++) if (panels[i]?.getAttribute?.('target-id') === targetId) return panels[i];
-  return null;
 }
 
 function flexyHasVisibleFullBleedPanels(ctrl, host) {
@@ -125,9 +110,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   const { win, doc, config } = ctx;
   const { wrapMethod, patchPolymerTarget, isInFsPolishWindow, deferAfterFsPolish, extraTagPatches } = helpers;
 
-  const pendingActivePanelItems = new Map();
-  let activeFlexyCtrl = null, awaitingPanelsStamp = false, replayingActivePanelItem = false, replayScheduled = false;
-
+  let activeFlexyCtrl = null;
   const runWatchUiBoost = (fn) => {
     if (isFn(ctx?.runWithWatchUiUpdate)) return ctx.runWithWatchUiUpdate(fn);
     if (isFn(ctx?.runWithWatchPageDataUpdate)) return ctx.runWithWatchPageDataUpdate(fn);
@@ -151,58 +134,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     initCommentHelpers(createWatchCommentsHelpers);
     ctx.__ythoWatchCommentsInstalled = true;
   }
-
-  function hasPendingDeferredPanels() {
-    const pending = activeFlexyCtrl?.__ythoPendingStamp;
-    return Boolean(pending && (pending.has('panels') || pending.has('inline-panels')));
-  }
-
-  function isPanelContentReady(panel) {
-    if (!panel) return false;
-    if (!isFn(panel.querySelector)) return true;
-    const content = panel.querySelector('#content');
-    return content && typeof content.childElementCount === 'number' ? content.childElementCount > 0 : true;
-  }
-
-  function replayPendingActivePanelItems(host) {
-    if (pendingActivePanelItems.size === 0 || !config.enabled || !config.instantWatchPaint) return;
-    const CustomEv = win?.CustomEvent;
-    if (!isFn(CustomEv)) return;
-    for (const [panelTargetId, entry] of Array.from(pendingActivePanelItems.entries())) {
-      const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
-      if (!isPanelContentReady(panel)) continue;
-      pendingActivePanelItems.delete(panelTargetId);
-      const dispatchTarget = (entry.target && entry.target.isConnected !== false && isFn(entry.target.dispatchEvent))
-        ? entry.target : (host && isFn(host.dispatchEvent) ? host : panel);
-      if (!dispatchTarget || !isFn(dispatchTarget.dispatchEvent)) continue;
-      const replayDetail = Array.isArray(entry.detail?.returnValue)
-        ? entry.detail
-        : { ...entry.detail, optionalAction: entry.detail?.optionalAction ?? false, returnValue: [] };
-      replayingActivePanelItem = true;
-      try { dispatchTarget.dispatchEvent(new CustomEv('yt-action', { bubbles: true, composed: true, detail: replayDetail })); }
-      catch {} finally { replayingActivePanelItem = false; }
-    }
-  }
-
-  function scheduleActivePanelItemReplay(host) {
-    if (replayScheduled || pendingActivePanelItems.size === 0) return;
-    replayScheduled = true;
-    enqueueMicrotask(win, () => { replayScheduled = false; replayPendingActivePanelItems(host); });
-  }
-  if (win && isFn(win.addEventListener)) {
-    onSharedEvent(win, 'yt-action', (ev) => {
-      if (replayingActivePanelItem || !config.enabled || !config.instantWatchPaint) return;
-      const detail = ev?.detail;
-      if (detail?.actionName !== WATCH_UI_SET_ACTIVE_PANEL_ITEM) return;
-      const panelTargetId = detail?.args?.[0]?.setActivePanelItemAction?.panelTargetId;
-      if (!panelTargetId) return;
-      const host = activeFlexyCtrl?.hostElement || activeFlexyCtrl;
-      const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
-      if (awaitingPanelsStamp || hasPendingDeferredPanels() || !isPanelContentReady(panel)) pendingActivePanelItems.set(panelTargetId, { detail, target: ev.target || null });
-      else pendingActivePanelItems.delete(panelTargetId);
-    }, { capture: true, passive: true });
-    onSharedEvent(win, 'yt-navigate-start', () => { pendingActivePanelItems.clear(); cHelpers?.pendingExpanders?.clear(); awaitingPanelsStamp = true; }, { passive: true });
-  }
+  const panelSync = createActivePanelItemSync(win, doc, config, () => activeFlexyCtrl, () => cHelpers?.pendingExpanders?.clear());
   const getTargetSidebarInitialCount = () => Math.max(6, Number(config.maxInitialSidebarItems) || 12) + 2;
 
   function applyStamperSlotPolicy(ctrl, prop, cid, rec, origApply, wantIdle) {
@@ -235,10 +167,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     wrapMethod(target, 'stampDomArray_', (orig) => function hyperStampDone(_arr, cid) {
       if (cid) this.__ythoPendingStamp?.delete(cid);
       const res = orig.apply(this, arguments);
-      if (isFlexy && cid && getWatchUiSets().panelCids.has(cid)) {
-        awaitingPanelsStamp = false;
-        if (pendingActivePanelItems.size > 0) scheduleActivePanelItemReplay(this.hostElement || this);
-      }
+      if (isFlexy && cid && getWatchUiSets().panelCids.has(cid)) panelSync.onPanelsStamped(this.hostElement || this);
       return res;
     });
   }
@@ -253,7 +182,10 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         (args[1].changeEngagementPanelVisibilityAction || args[1].showEngagementPanelEndpoint || args[1].scrollToEngagementPanelCommand));
       if (actionName === 'yt-engagement-panel-visible-changed') {
         const argExpanded = (Array.isArray(args) && args[0]?.visibility === WATCH_UI_EXPANDED_VIS) || ev?.target?.visibility === WATCH_UI_EXPANDED_VIS;
-        if (argExpanded || flexyHasVisibleFullBleedPanels(ctrl, target)) flexyFlushDeferredPanelsLocation(ctrl);
+        if (argExpanded || flexyHasVisibleFullBleedPanels(ctrl, target)) {
+          const flushed = flexyFlushDeferredPanelsLocation(ctrl);
+          panelSync.onPanelVisibilityOrExpand(target, flushed);
+        }
         return;
       }
       if (!hasPanelArg && !getWatchUiSets().panelOpenActions.has(actionName)) return;
@@ -262,7 +194,10 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       flexyFlushDeferredPanelsLocation(ctrl);
     }, { capture: true, passive: true });
     onSharedEvent(target, 'yt-engagement-panel-visible-changed', () => {
-      if (flexyHasVisibleFullBleedPanels(ctrl, target)) flexyFlushDeferredPanelsLocation(ctrl);
+      if (flexyHasVisibleFullBleedPanels(ctrl, target)) {
+        const flushed = flexyFlushDeferredPanelsLocation(ctrl);
+        panelSync.onPanelVisibilityOrExpand(target, flushed);
+      }
     }, { capture: true, passive: true });
   }
 
@@ -343,18 +278,21 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       const origApply = this.__ythoOrigStamperApply;
       if (isFn(origApply)) watchUiFlushAllPending(this, origApply, ['panels', 'inline-panels']);
       const host = this.hostElement || this;
-      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flexyFlushDeferredPanelsLocation(this);
+      let flushedFs = false;
+      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flushedFs = flexyFlushDeferredPanelsLocation(this);
       const res = orig.apply(this, arguments);
-      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flexyFlushDeferredPanelsLocation(this);
-      if (pendingActivePanelItems.size > 0) scheduleActivePanelItemReplay(host);
+      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flushedFs = flexyFlushDeferredPanelsLocation(this) || flushedFs;
+      panelSync.onPanelVisibilityOrExpand(host, flushedFs);
       return res;
     });
 
     wrapMethod(target, 'onYtEngagementPanelVisibleChanged', (orig) => function hyperFlexyPanelVisibleChanged() {
       const host = this.hostElement || this;
-      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flexyFlushDeferredPanelsLocation(this);
+      let flushedFs = false;
+      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flushedFs = flexyFlushDeferredPanelsLocation(this);
       const res = orig.apply(this, arguments);
-      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flexyFlushDeferredPanelsLocation(this);
+      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flushedFs = flexyFlushDeferredPanelsLocation(this) || flushedFs;
+      panelSync.onPanelVisibilityOrExpand(host, flushedFs);
       return res;
     });
 

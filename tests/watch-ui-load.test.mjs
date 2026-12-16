@@ -1000,3 +1000,152 @@ test('watch-ui-load: deferred engagementPanels buffers and replays yt-set-active
   await new Promise((r) => queueMicrotask(r));
   assert.equal(dispatched.length, 0);
 });
+
+test('watch-ui: retries pending chapter highlight until macro-markers list hydrates and resyncs on panel expand', async () => {
+  const winListeners = new Map();
+  const dispatched = [];
+  const timers = [];
+  const rafs = [];
+  let mountedPanels = [];
+
+  class FakeCustomEvent {
+    constructor(type, init = {}) {
+      this.type = type;
+      this.detail = init.detail;
+      this.bubbles = Boolean(init.bubbles);
+      this.composed = Boolean(init.composed);
+    }
+  }
+
+  const ceMap = new Map();
+  const ce = {
+    get: (t) => ceMap.get(t),
+    define(name, ctor) { ceMap.set(name, ctor); },
+    whenDefined: () => Promise.resolve(),
+  };
+
+  const doc = {
+    readyState: 'loading',
+    querySelectorAll: () => mountedPanels,
+    querySelector: () => mountedPanels[0] || null,
+    addEventListener: () => {},
+  };
+
+  const win = {
+    location: { pathname: '/watch' },
+    customElements: ce,
+    CustomEvent: FakeCustomEvent,
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+    requestAnimationFrame: (fn) => { rafs.push(fn); return rafs.length; },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+  };
+
+  const ctx = {
+    win,
+    doc,
+    config: { enabled: true, instantWatchPaint: true, disableHeavyTransitions: true },
+    stats: { polymerBatches: 0 },
+  };
+
+  installDeferredWatchUi(ctx);
+
+  class FlexyCtor {
+    constructor() {
+      this.$ = { panels: { querySelector: () => null } };
+      this.hostElement = {
+        querySelector: () => mountedPanels[0] || null,
+        querySelectorAll: () => mountedPanels,
+        dispatchEvent: (ev) => dispatched.push(ev),
+        addEventListener: () => {},
+      };
+    }
+    rendererStamperApplyChangeRecord_() {}
+    stampDomArray_() {}
+    updateEngagementPanelExpanded_() {}
+    onYtEngagementPanelVisibleChanged() {}
+  }
+  FlexyCtor.prototype.stampDom = {
+    engagementPanels: { id: 'panels', initialRenderPriority: 1 },
+  };
+  ce.define('ytd-watch-flexy', FlexyCtor);
+
+  const flexy = new FlexyCtor();
+  const playerTarget = {
+    isConnected: true,
+    dispatchEvent(ev) {
+      dispatched.push(ev);
+      for (const fn of winListeners.get(ev.type) || []) fn(ev);
+    },
+  };
+
+  const collapsedPanels = [{ engagementPanelSectionListRenderer: { visibility: 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN' } }];
+  flexy.rendererStamperApplyChangeRecord_('engagementPanels', 'panels', { path: 'engagementPanels', value: collapsedPanels });
+
+  const actionEv = {
+    target: playerTarget,
+    detail: {
+      actionName: 'yt-set-active-panel-item-action',
+      args: [{
+        setActivePanelItemAction: {
+          panelTargetId: 'engagement-panel-macro-markers-description-chapters',
+          itemIndex: 21,
+        },
+      }],
+    },
+  };
+  for (const fn of winListeners.get('yt-action') || []) fn(actionEv);
+
+  // Panel stamps, but macro-markers list has not hydrated panelTargetId / scrollController yet
+  let listReady = false;
+  let hasActiveItemDom = false;
+  let scrollCalledWith = null;
+  const mockActiveItem = { id: 'chapter-21' };
+  const mockScrollController = {
+    activeItem: null,
+    browsingMode: false,
+    containerElement: { scrollTop: 0 },
+    scrollToItem(item) { scrollCalledWith = item; },
+  };
+  const mockList = {
+    get panelTargetId() { return listReady ? 'engagement-panel-macro-markers-description-chapters' : ''; },
+    get scrollController() { return listReady ? mockScrollController : null; },
+    querySelector: (sel) => (sel.includes('[active]') && hasActiveItemDom ? mockActiveItem : null),
+  };
+  const hiddenDupPanel = {
+    getAttribute: (a) => (a === 'target-id' ? 'engagement-panel-macro-markers-description-chapters' : a === 'visibility' ? 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN' : null),
+    querySelector: (s) => (s === '#content' ? { childElementCount: 0 } : null),
+  };
+  const expandedPanel = {
+    getAttribute: (a) => (a === 'target-id' ? 'engagement-panel-macro-markers-description-chapters' : a === 'visibility' ? 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED' : null),
+    querySelector: (s) => (s === '#content' ? { childElementCount: 1 } : s === 'ytd-macro-markers-list-renderer' ? mockList : null),
+  };
+  mountedPanels = [hiddenDupPanel, expandedPanel];
+
+  // stampDomArray_ microtask sees unhydrated list -> does NOT drop action, schedules bounded retry
+  flexy.stampDomArray_(collapsedPanels, 'panels');
+  await new Promise((r) => queueMicrotask(r));
+  assert.equal(dispatched.length, 0);
+  assert.equal(timers.length, 1);
+
+  // List hydrates -> retry fires and dispatches chapter 21
+  listReady = true;
+  timers.shift()();
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].detail.args[0].setActivePanelItemAction.itemIndex, 21);
+
+  // If panel expands while active highlight is still missing (e.g. duplicate panel / fullscreen reparent),
+  // onYtEngagementPanelVisibleChanged resyncs active chapter and re-scrolls when scrollTop === 0
+  dispatched.length = 0;
+  mockScrollController.activeItem = mockActiveItem;
+  flexy.onYtEngagementPanelVisibleChanged();
+  await new Promise((r) => queueMicrotask(r));
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].detail.args[0].setActivePanelItemAction.itemIndex, 21);
+  assert.equal(rafs.length, 1);
+  rafs.shift()();
+  assert.equal(scrollCalledWith, mockActiveItem);
+});

@@ -908,6 +908,7 @@ test('extension/content.css: zero universal * selectors, live-chat containment &
   // New content-visibility: auto selectors (macro-markers excluded: Gecko scrollTop/offsetTop miscalculates active chapter under content-visibility:auto)
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-transcript-segment-renderer:nth-child(n+25)'));
   assert.ok(!CONTENT_CSS.includes('ytd-macro-markers-list-item-renderer'));
+  assert.ok(!CONTENT_CSS.includes('ytd-macro-markers-list-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-backstage-post-thread-renderer:nth-child(n+4)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-reel-item-renderer:nth-child(n+7)'));
 });

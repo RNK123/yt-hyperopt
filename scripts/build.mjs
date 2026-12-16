@@ -33,6 +33,7 @@ export const CORE_BOOT_FILES = [
   'src/core/ytcfg-patcher.js',
   'src/core/polymer-optimizer/cold-pages.js',
   'src/core/polymer-optimizer/cold-feed.js',
+  'src/core/polymer-optimizer/watch-panels.js',
   'src/core/polymer-optimizer/watch-ui.js',
   'src/core/polymer-optimizer.js',
   'src/core/telemetry-silencer.js',
