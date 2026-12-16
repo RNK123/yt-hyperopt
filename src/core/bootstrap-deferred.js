@@ -433,6 +433,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         if (ev?.type === 'playing' || !ctx.config?.sponsorBlock) {
           try { doc.removeEventListener('playing', onMediaReady, true); } catch {}
           try { doc.removeEventListener('loadeddata', onMediaReady, true); } catch {}
+          try { doc.removeEventListener('loadedmetadata', onMediaReady, true); } catch {}
         }
         if (ev?.type === 'playing') {
           armPassiveWatchPhaseB();
@@ -441,6 +442,13 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       doc.addEventListener('playing', onMediaReady, { capture: true, passive: true });
       if (ctx.config?.sponsorBlock) {
         doc.addEventListener('loadeddata', onMediaReady, { capture: true, passive: true });
+        doc.addEventListener('loadedmetadata', onMediaReady, { capture: true, passive: true });
+        scheduleAfterDomIdle(() => {
+          if (!sbArmed && ctx.config?.enabled && ctx.config?.sponsorBlock) {
+            sbArmed = true;
+            ensureSponsorBlock();
+          }
+        }, 1500);
       }
     }
 

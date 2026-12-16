@@ -133,12 +133,15 @@ export function installSponsorBlock(ctx) {
   let scheduledSegUUID = null;
   let scheduledRate = 1;
   let retryTimer = null;
+  let markerRetryTimer = null;
   let toastTimer = null;
   let sbReqSeq = 0;
   let lastCheckedTime = -1;
   let nextTriggerTime = -Infinity;
   let timeupdateAttached = false;
   let lastRenderedBarKey = '';
+  let renderedBarEl = null;
+  let adHiddenBar = false;
 
   function resetTimeTracking() {
     lastCheckedTime = -1;
@@ -194,11 +197,22 @@ export function installSponsorBlock(ctx) {
     doc.getElementById?.('yt-hyperopt-sb-toast')?.remove();
   }
 
+  function clearRenderedBar(forceQuery = false) {
+    markerRetryTimer = clearTimer(natives, markerRetryTimer);
+    if (renderedBarEl) {
+      renderedBarEl.remove?.();
+      renderedBarEl = null;
+    } else if (forceQuery || lastRenderedBarKey) {
+      doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
+    }
+    lastRenderedBarKey = '';
+  }
+
   function clearActiveUiAndTimers() {
     clearPrecisionTimer();
     retryTimer = clearTimer(natives, retryTimer);
-    doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
-    lastRenderedBarKey = '';
+    clearRenderedBar(true);
+    adHiddenBar = false;
     clearToast();
   }
 
@@ -242,51 +256,114 @@ export function installSponsorBlock(ctx) {
     toastTimer = natives.setTimeout(clearToast, 4000);
   }
 
+  function getMarkerDuration(video, player) {
+    if (video && Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+    try {
+      const d = player?.getDuration?.();
+      if (Number.isFinite(d) && d > 0) return d;
+    } catch {}
+    return 0;
+  }
+
+  function findProgressBarHost(player, href) {
+    const direct = player?.querySelector?.('.ytp-progress-bar') || player?.querySelector?.('.ytp-progress-list');
+    if (direct) return direct;
+    if (isShortsHref(href)) return null;
+    return doc.querySelector?.('.ytp-progress-bar') || doc.querySelector?.('.ytp-progress-list') || null;
+  }
+
+  function isPlayerMatchedForActiveId(player) {
+    try {
+      const loadedId = player?.getVideoData?.()?.video_id;
+      if (isStr(loadedId) && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) return false;
+    } catch {}
+    return true;
+  }
+
   function renderMarkers(video) {
-    if (!config.enabled || !config.sponsorBlock || !video || !Number.isFinite(video.duration) || video.duration <= 0 || activeSegments.length === 0) {
-      if (lastRenderedBarKey) {
-        doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
-        lastRenderedBarKey = '';
-      }
-      return;
+    markerRetryTimer = clearTimer(natives, markerRetryTimer);
+    if (!config.enabled || !config.sponsorBlock || !video || activeSegments.length === 0) {
+      if (renderedBarEl || lastRenderedBarKey) clearRenderedBar();
+      adHiddenBar = false;
+      return false;
+    }
+    if (isAdShowing()) {
+      if (renderedBarEl || lastRenderedBarKey) clearRenderedBar();
+      adHiddenBar = true;
+      return false;
     }
 
-    const barKey = `${activeVideoId || ''}:${Math.round(video.duration)}:${activeSegments.length}`;
-    const existingBar = doc.getElementById?.('yt-hyperopt-sb-bar');
-    if (existingBar && existingBar.isConnected !== false && lastRenderedBarKey === barKey) {
-      return;
-    }
-    existingBar?.remove();
-    lastRenderedBarKey = '';
+    const player = getOrRefreshPlayer();
+    if (!isPlayerMatchedForActiveId(player)) return false;
+
+    const duration = getMarkerDuration(video, player);
+    if (!(duration > 0)) return false;
 
     const href = win.location?.href;
-    const player = getOrRefreshPlayer();
-    const progressList =
-      player?.querySelector?.('.ytp-progress-list') ||
-      (isShortsHref(href) ? null : doc.querySelector?.('.ytp-progress-list'));
-    if (!progressList) return;
+    const progressHost = findProgressBarHost(player, href);
+    if (!progressHost) return false;
+
+    const barKey = `${activeVideoId || ''}:${Math.round(duration)}:${activeSegments.length}`;
+    const existingBar =
+      (renderedBarEl && renderedBarEl.isConnected !== false ? renderedBarEl : null) ||
+      doc.getElementById?.('yt-hyperopt-sb-bar');
+    if (
+      existingBar &&
+      existingBar.isConnected !== false &&
+      lastRenderedBarKey === barKey &&
+      (!existingBar.parentElement || existingBar.parentElement === progressHost)
+    ) {
+      renderedBarEl = existingBar;
+      return true;
+    }
+    existingBar?.remove?.();
+    renderedBarEl = null;
+    lastRenderedBarKey = '';
 
     const bar = doc.createElement('div');
     bar.id = 'yt-hyperopt-sb-bar';
     bar.style.cssText =
-      'position:absolute;inset:0;pointer-events:none;z-index:35;overflow:hidden;';
+      'position:absolute;inset:0;pointer-events:none;z-index:40;overflow:hidden;border-radius:2px;';
 
-    const duration = video.duration;
-    for (let i = 0; i < activeSegments.length; i++) {
-      const seg = activeSegments[i];
-      const startPct = Math.max(0, Math.min(100, (seg.segment[0] / duration) * 100));
-      const endPct = Math.max(startPct, Math.min(100, (seg.segment[1] / duration) * 100));
-      const widthPct = Math.max(0.3, endPct - startPct);
+    const drawOrder =
+      activeSegments.length > 1
+        ? activeSegments.slice().sort((a, b) => (b.segment[1] - b.segment[0]) - (a.segment[1] - a.segment[0]))
+        : activeSegments;
+
+    for (let i = 0; i < drawOrder.length; i++) {
+      const seg = drawOrder[i];
+      const rawStartPct = Math.max(0, Math.min(100, (seg.segment[0] / duration) * 100));
+      const endPct = Math.max(rawStartPct, Math.min(100, (seg.segment[1] / duration) * 100));
+      const widthPct = Math.max(0.3, Math.min(100, endPct - rawStartPct));
+      const startPct = Math.max(0, Math.min(rawStartPct, 100 - widthPct));
 
       const mark = doc.createElement('div');
       mark.style.cssText =
         `position:absolute;top:0;bottom:0;left:${startPct.toFixed(3)}%;width:${widthPct.toFixed(3)}%;` +
-        `background:${CATEGORY_META[seg.category]?.[0] || '#00d400'};opacity:0.85;`;
+        `min-width:2px;background:${CATEGORY_META[seg.category]?.[0] || '#00d400'};opacity:0.92;`;
       bar.appendChild(mark);
     }
 
-    progressList.appendChild(bar);
+    progressHost.appendChild(bar);
+    renderedBarEl = bar;
+    adHiddenBar = false;
     lastRenderedBarKey = barKey;
+    return true;
+  }
+
+  function scheduleMarkerRetry(expectedVid, attempt = 0) {
+    markerRetryTimer = clearTimer(natives, markerRetryTimer);
+    if (attempt >= 12 || activeVideoId !== expectedVid || !config.enabled || !config.sponsorBlock || activeSegments.length === 0) return;
+    markerRetryTimer = natives.setTimeout(() => {
+      markerRetryTimer = null;
+      if (activeVideoId !== expectedVid || !config.enabled || !config.sponsorBlock || activeSegments.length === 0) return;
+      const v = attachedVideo && attachedVideo.isConnected !== false ? attachedVideo : findActiveOrPrimaryVideo(doc, win.location?.href);
+      if (v) {
+        if (v !== attachedVideo) attachVideo(v);
+        if (renderMarkers(v)) return;
+      }
+      scheduleMarkerRetry(expectedVid, attempt + 1);
+    }, 250);
   }
 
   function isSkipped(seg) {
@@ -297,16 +374,7 @@ export function installSponsorBlock(ctx) {
   function isVideoReadyForActiveId(video) {
     if (!video) return false;
     if (typeof video.readyState === 'number' && video.readyState < 1) return false;
-    const player = getOrRefreshPlayer();
-    try {
-      const loadedId = player?.getVideoData?.()?.video_id;
-      if (isStr(loadedId) && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) {
-        return false;
-      }
-    } catch {
-      // Ignore getVideoData errors
-    }
-    return true;
+    return isPlayerMatchedForActiveId(getOrRefreshPlayer());
   }
 
   function getOrRefreshPlayer() {
@@ -387,16 +455,22 @@ export function installSponsorBlock(ctx) {
     if (!config.enabled || !config.sponsorBlock || !attachedVideo || activeSegments.length === 0) return;
     const force = forceTimer === true;
     const t = attachedVideo.currentTime;
-    if (!force && t >= lastCheckedTime && t < nextTriggerTime) {
+    const barNeedsRestore = adHiddenBar || Boolean(renderedBarEl && renderedBarEl.isConnected === false);
+    if (!force && !barNeedsRestore && t >= lastCheckedTime && t < nextTriggerTime) {
       lastCheckedTime = t;
       return;
     }
     if (!isVideoReadyForActiveId(attachedVideo)) return;
     if (isAdShowing()) {
       clearPrecisionTimer();
+      if (renderedBarEl || lastRenderedBarKey) {
+        clearRenderedBar();
+        adHiddenBar = true;
+      }
       lastCheckedTime = t;
       return;
     }
+    if (barNeedsRestore) renderMarkers(attachedVideo);
 
     // Re-arm auto-skipped segments on rewind/loop or forced check (including segments starting < 1.5s)
     if (autoSkippedUUIDs.size > 0 && (t < lastCheckedTime - 0.5 || force)) {
@@ -434,7 +508,7 @@ export function installSponsorBlock(ctx) {
   }
 
   function onPlaying() {
-    if (attachedVideo && activeSegments.length > 0 && !doc.getElementById?.('yt-hyperopt-sb-bar')) {
+    if (attachedVideo && activeSegments.length > 0 && (!renderedBarEl || renderedBarEl.isConnected === false)) {
       renderMarkers(attachedVideo);
     }
     onTimeCheck(true);
@@ -757,8 +831,15 @@ export function installSponsorBlock(ctx) {
     lastNavHandledAt = Date.now();
     resetTimeTracking();
     syncTimeUpdateListener();
-    if (attachedVideo && isVideoReadyForActiveId(attachedVideo)) {
-      syncMarkersAndCheck(attachedVideo);
+    if (attachedVideo) {
+      if (!renderMarkers(attachedVideo) && segments.length > 0) {
+        scheduleMarkerRetry(vid, 0);
+      }
+      if (isVideoReadyForActiveId(attachedVideo)) {
+        onTimeCheck(false);
+      }
+    } else if (segments.length > 0) {
+      scheduleMarkerRetry(vid, 0);
     }
   }
 

@@ -181,3 +181,200 @@ test('sponsorblock precisionTimer skips active segment without ReferenceError wh
   assert.equal(video.currentTime, 20);
   assert.equal(stats.sponsorsSkipped, 1);
 });
+
+test('sponsorblock renders markers into full-width .ytp-progress-bar (not per-chapter .ytp-progress-list), layers shorter segments on top, and clamps right edge', async () => {
+  const barAppends = [];
+  const chapterListAppends = [];
+  let currentBar = null;
+
+  const progressBar = {
+    appendChild(el) {
+      el.isConnected = true;
+      el.parentElement = progressBar;
+      el.remove = () => { el.isConnected = false; if (currentBar === el) currentBar = null; };
+      currentBar = el;
+      barAppends.push(el);
+    },
+  };
+  const firstChapterList = {
+    appendChild(el) { chapterListAppends.push(el); },
+  };
+  const player = {
+    isConnected: true,
+    classList: { contains: () => false },
+    getVideoData: () => ({ video_id: 'chapVid0001' }),
+    querySelector: (sel) => {
+      if (sel === '.ytp-progress-bar') return progressBar;
+      if (sel === '.ytp-progress-list') return firstChapterList;
+      return null;
+    },
+  };
+  const video = {
+    isConnected: true,
+    readyState: 0, // paused/unstarted video should still render markers!
+    paused: true,
+    duration: 1000,
+    currentTime: 0,
+    playbackRate: 1,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const doc = {
+    getElementById: (id) => (id === 'yt-hyperopt-sb-bar' ? currentBar : null),
+    querySelector: (sel) => {
+      if (sel === '#movie_player') return player;
+      if (sel === '#movie_player video.html5-main-video') return video;
+      return null;
+    },
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      appendChild(c) { this.children.push(c); },
+      addEventListener() {},
+    }),
+  };
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=chapVid0001', pathname: '/watch' },
+    crypto: globalThis.crypto,
+    addEventListener: () => {},
+  };
+
+  installSponsorBlock({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: {
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => [{
+          videoID: 'chapVid0001',
+          segments: [
+            { UUID: 'short-inside', category: 'selfpromo', actionType: 'skip', segment: [120, 140] },
+            { UUID: 'long-outer', category: 'sponsor', actionType: 'skip', segment: [100, 300] },
+            { UUID: 'edge-outro', category: 'outro', actionType: 'skip', segment: [1005, 1020] },
+          ],
+        }],
+      }),
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(barAppends.length, 1, 'Must render into full-width .ytp-progress-bar');
+  assert.equal(chapterListAppends.length, 0, 'Must NOT render into per-chapter .ytp-progress-list when .ytp-progress-bar exists');
+  assert.match(currentBar.style.cssText, /z-index:40/);
+  assert.equal(currentBar.children.length, 3);
+  // Longest segment rendered first (underneath), shorter overlapping segment rendered after (on top)
+  assert.match(currentBar.children[0].style.cssText, /#00d400/);
+  assert.match(currentBar.children[1].style.cssText, /#ffff00/);
+  // End-of-video segment clamped within 0..100% (left: 99.700%, width: 0.300%)
+  assert.match(currentBar.children[2].style.cssText, /left:99\.700%;width:0\.300%;min-width:2px/);
+});
+
+test('sponsorblock hides markers during ad-showing and restores after ad ends or bar detachment', async () => {
+  const listeners = new Map();
+  let adActive = true;
+  let currentBar = null;
+  let appendCount = 0;
+
+  const progressBar = {
+    appendChild(el) {
+      appendCount += 1;
+      el.isConnected = true;
+      el.parentElement = progressBar;
+      el.remove = () => { el.isConnected = false; if (currentBar === el) currentBar = null; };
+      currentBar = el;
+    },
+  };
+  const player = {
+    isConnected: true,
+    classList: { contains: (cls) => cls === 'ad-showing' && adActive },
+    getVideoData: () => ({ video_id: 'adRestore01' }),
+    querySelector: (sel) => (sel === '.ytp-progress-bar' ? progressBar : null),
+  };
+  const video = {
+    isConnected: true,
+    readyState: 4,
+    paused: false,
+    duration: 15, // ad duration
+    currentTime: 2,
+    playbackRate: 1,
+    addEventListener: (t, fn) => listeners.set(t, fn),
+    removeEventListener: () => {},
+  };
+  const doc = {
+    getElementById: (id) => (id === 'yt-hyperopt-sb-bar' ? currentBar : null),
+    querySelector: (sel) => {
+      if (sel === '#movie_player') return player;
+      if (sel === '#movie_player video.html5-main-video') return video;
+      return null;
+    },
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      style: {},
+      children: [],
+      appendChild(c) { this.children.push(c); },
+      addEventListener() {},
+    }),
+  };
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=adRestore01', pathname: '/watch' },
+    crypto: globalThis.crypto,
+    addEventListener: () => {},
+  };
+
+  installSponsorBlock({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: {
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => [{
+          videoID: 'adRestore01',
+          segments: [{ UUID: 'u-ad', category: 'sponsor', actionType: 'skip', segment: [100, 120] }],
+        }],
+      }),
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+    },
+  });
+
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(currentBar, null, 'Must not render markers while ad-showing is active');
+
+  // Ad ends, real video duration arrives
+  adActive = false;
+  video.duration = 600;
+  listeners.get('durationchange')?.();
+  assert.ok(currentBar && currentBar.isConnected, 'Markers must render once ad ends');
+  const countAfterRender = appendCount;
+
+  // Mid-roll ad starts -> durationchange hides bar
+  adActive = true;
+  video.duration = 15;
+  video.currentTime = 0;
+  listeners.get('durationchange')?.();
+  assert.equal(currentBar, null, 'Mid-roll ad must hide marker bar');
+
+  // Mid-roll ad ends -> timeupdate restores bar automatically
+  adActive = false;
+  video.duration = 600;
+  video.currentTime = 10;
+  listeners.get('timeupdate')?.();
+  assert.ok(currentBar && currentBar.isConnected, 'Markers must restore after mid-roll ad ends');
+  assert.equal(appendCount, countAfterRender + 1);
+
+  // If YouTube detaches the bar -> next timeupdate restores it
+  currentBar.isConnected = false;
+  video.currentTime = 11;
+  listeners.get('timeupdate')?.();
+  assert.ok(currentBar && currentBar.isConnected, 'Detached marker bar must be restored on timeupdate');
+  assert.equal(appendCount, countAfterRender + 2);
+});
