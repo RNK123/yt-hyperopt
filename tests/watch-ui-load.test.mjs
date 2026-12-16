@@ -8,6 +8,7 @@ import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import { extractCommentsTokenFromWatchNext } from '../src/core/payload-trimmer.js';
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
+import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
 import { startSplitWatchPrefetch, synthesizeColdSplitWatch } from '../src/core/watch-turbo/split-watch.js';
 import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
 import { installPolymerOptimizer, installDeferredWatchUi } from '../src/core/polymer-optimizer.js';
@@ -1252,4 +1253,145 @@ test('watch-ui-load: ytd-macro-markers-list-renderer attached/panelContentVisibl
   assert.equal(items[1].events.at(-1)?.type, 'yt-synced-panel-active-item-update');
   assert.equal(items[1].events.at(-1)?.detail?.active, true);
   assert.equal(scrolledTo, items[1], 'active chapter must scroll into view when scrollTop === 0');
+});
+
+test('watch-ui-load: idle-scheduler wraps yt.scheduler.instance populated AFTER {} assignment and enforces priority-3-first threshold-gated watch UI slices', () => {
+  const listeners = new Map();
+  const posted = [];
+  class FakeMessageChannel {
+    constructor() {
+      this.port1 = { onmessage: null };
+      this.port2 = { postMessage: () => posted.push(() => this.port1.onmessage?.()) };
+    }
+  }
+  const win = {
+    location: { pathname: '/watch' },
+    MessageChannel: FakeMessageChannel,
+    performance: { now: () => 0 },
+    addEventListener(ev, fn) {
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+    },
+    dispatch(ev) {
+      for (const fn of listeners.get(ev) || []) fn({});
+    },
+  };
+  const doc = {
+    readyState: 'interactive',
+    querySelector: () => ({ readyState: 3, paused: false, isConnected: true }),
+  };
+  const stats = createStats();
+  const boost = createIdleSchedulerBoost({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, instantWatchPaint: true, warpHydrationBoost: true },
+    stats,
+    natives: { setTimeout, clearTimeout },
+  });
+
+  // Simulate YouTube scheduler.js: assigns empty instance = {} first, then populates addJob/cancelJob/etc.
+  const nativeCalls = [];
+  win.yt = { scheduler: { instance: {} } };
+  win.yt.scheduler.instance.setPriorityThreshold = () => {};
+  win.yt.scheduler.instance.clearPriorityThreshold = () => {};
+  win.yt.scheduler.instance.addJob = (fn, prio, delay) => {
+    nativeCalls.push({ fn, prio, delay });
+    return nativeCalls.length;
+  };
+  win.yt.scheduler.instance.cancelJob = () => {};
+  win.yt.scheduler.instance.cancelAllJobs = () => {};
+
+  const addJobDesc = Object.getOwnPropertyDescriptor(win.yt.scheduler.instance, 'addJob');
+  assert.equal('value' in addJobDesc, true, 'one-shot trap must replace itself with a plain data property');
+  assert.equal(win.yt.scheduler.instance.addJob.__ytHyperOptWrapped, true);
+  assert.equal(win.yt.scheduler.instance.__ytHyperOptWrapped, true);
+
+  // Cold pre-UI comments 1000ms job stages at 240ms while document is still interactive & hero not painted
+  boost.markNavPlaying(true);
+  win.yt.scheduler.instance.addJob(() => {}, 0, 1000);
+  assert.equal(nativeCalls[0].prio, 3);
+  assert.equal(nativeCalls[0].delay, 240);
+
+  // After yt-page-data-fetched, p3 jobs promote ONLY when schedThreshold < 4, and p1/p2 stay native
+  win.yt.scheduler.instance.setPriorityThreshold(4);
+  win.dispatch('yt-page-data-fetched');
+  win.yt.scheduler.instance.addJob(() => {}, 3, 0);
+  assert.equal(nativeCalls.length, 2, 'p3 must stay native while player holds setPriorityThreshold(4)');
+
+  win.yt.scheduler.instance.clearPriorityThreshold();
+  const ran = [];
+  boost.runWithWatchUiUpdate(() => {
+    win.yt.scheduler.instance.addJob(() => ran.push('p2'), 2, 0);
+    win.yt.scheduler.instance.addJob(() => ran.push('p3'), 3, 0);
+  });
+  win.yt.scheduler.instance.addJob(() => ran.push('win-p3'), 3, 0);
+  win.yt.scheduler.instance.addJob(() => ran.push('win-p1'), 1, 0);
+  assert.equal(nativeCalls.length, 3, 'broad watchUiWindow must leave p1 native (no priority inversion)');
+  while (posted.length) posted.shift()();
+  assert.deepEqual(ran, ['p3', 'win-p3', 'p2'], 'p3 hero jobs must drain ahead of p2');
+
+  // After yt-page-data-updated, comments 1000ms promotes to 30ms
+  win.dispatch('yt-page-data-updated');
+  win.yt.scheduler.instance.addJob(() => {}, 0, 1000);
+  assert.equal(nativeCalls[3].delay, 30);
+});
+
+test('watch-ui-load: PolySI controller _registered() re-applies watch-ui & ghost-comments wraps and preserves synchronous stampDom slots', () => {
+  const registry = new Map();
+  const ce = {
+    get: (t) => registry.get(t),
+    define(t, c) { registry.set(t, c); },
+  };
+  const win = { location: { pathname: '/watch' }, customElements: ce, addEventListener: () => {} };
+  const doc = { readyState: 'loading', querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {} };
+  let pageDataBoostCalls = 0;
+  let uiBoostCalls = 0;
+  let videoLoading = false;
+
+  installDeferredWatchUi({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, instantWatchPaint: true, trimWatchPayload: true },
+    stats: createStats(),
+    isVideoLoading: () => videoLoading,
+    runWithWatchPageDataUpdate: (fn) => { pageDataBoostCalls += 1; return fn(); },
+    runWithWatchUiUpdate: (fn) => { uiBoostCalls += 1; return fn(); },
+  });
+
+  // PolySI wrapper whose controller prototype populates rendererStamperApplyChangeRecord_ inside _registered()
+  class MetaCtrlProto {}
+  MetaCtrlProto.prototype._registered = function () {
+    MetaCtrlProto.prototype.rendererStamperApplyChangeRecord_ = function (prop) {
+      return this.stampDom[prop];
+    };
+  };
+  class MetaHost {
+    mountComponent() {
+      const ctrl = new MetaCtrlProto();
+      ctrl.stampDom = {
+        'videoPrimaryInfoRenderer.videoActions': { id: 'menu' },
+        'videoSecondaryInfoRenderer.subscribeButton': { id: 'subscribe-button', initialRenderPriority: 1, renderPriority: 1 },
+        'videoPrimaryInfoRenderer.videoActionsDuringAds': { id: 'menu-during-ads', initialRenderPriority: 3, renderPriority: 3 },
+      };
+      this.polymerController = ctrl;
+      ctrl._registered();
+      return ctrl;
+    }
+  }
+  ce.define('ytd-watch-metadata', MetaHost);
+
+  const host = new MetaHost();
+  const ctrl = host.mountComponent();
+  assert.equal(ctrl.rendererStamperApplyChangeRecord_.__ytHyperOptWrapped, true, 'must re-wrap after ctrlProto._registered()');
+  assert.equal(ctrl.stampDom['videoPrimaryInfoRenderer.videoActions'].renderPriority, undefined, 'synchronous slot must stay undefined');
+  assert.equal(ctrl.stampDom['videoSecondaryInfoRenderer.subscribeButton'].renderPriority, 4, 'deferred slot promotes to 4');
+  assert.equal(ctrl.stampDom['videoPrimaryInfoRenderer.videoActionsDuringAds'].renderPriority, 0, 'ads slot deferred to 0');
+
+  ctrl.rendererStamperApplyChangeRecord_('videoPrimaryInfoRenderer.videoActions', 'menu', {});
+  assert.equal(pageDataBoostCalls, 1, 'metadata uses microtask boost once video is ready');
+  assert.equal(uiBoostCalls, 0);
+
+  videoLoading = true;
+  ctrl.rendererStamperApplyChangeRecord_('videoPrimaryInfoRenderer.videoActions', 'menu', {});
+  assert.equal(uiBoostCalls, 1, 'metadata falls back to 4ms cooperative slices while video is loading');
 });

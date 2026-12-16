@@ -32,11 +32,17 @@ export function createIdleSchedulerBoost(ctx) {
   let navStartedAt = 0;
   let watchPageDataUpdateDepth = 0;
   let watchUiUpdateDepth = 0;
+  let watchUiWindowUntil = 0;
+  let watchUiPaintedAt = 0;
+  let schedThreshold = 0;
   let syntheticJobSeq = -900_000_000;
   const microIds = [];
   const microFns = [];
   let microFlushScheduled = false;
   let microFlushPromotedCount = 0;
+  const uiHighIds = [];
+  const uiHighFns = [];
+  let uiHighHead = 0;
   const uiSliceIds = [];
   const uiSliceFns = [];
   let uiSliceHead = 0;
@@ -45,7 +51,7 @@ export function createIdleSchedulerBoost(ctx) {
   let uiSlicePort2 = null;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
   const COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH = 256;
-  const MAX_UI_SLICE_JOBS = 128;
+  const MAX_UI_SLICE_JOBS = 256;
   const UI_SLICE_BUDGET_MS = 4;
 
   const enqueueMicrotask =
@@ -57,7 +63,14 @@ export function createIdleSchedulerBoost(ctx) {
 
   const nowMs = () => (isFn(win?.performance?.now) ? win.performance.now() : Date.now());
 
+  function hasPendingUiSliceJobs() {
+    return uiHighHead < uiHighFns.length || uiSliceHead < uiSliceFns.length;
+  }
+
   function clearUiSliceJobs() {
+    uiHighIds.length = 0;
+    uiHighFns.length = 0;
+    uiHighHead = 0;
     uiSliceIds.length = 0;
     uiSliceFns.length = 0;
     uiSliceHead = 0;
@@ -65,7 +78,7 @@ export function createIdleSchedulerBoost(ctx) {
   }
 
   function scheduleUiSliceFlush() {
-    if (uiSliceScheduled || uiSliceHead >= uiSliceFns.length) return;
+    if (uiSliceScheduled || !hasPendingUiSliceJobs()) return;
     uiSliceScheduled = true;
     if (!uiSlicePort2 && isFn(win?.MessageChannel)) {
       try {
@@ -96,21 +109,26 @@ export function createIdleSchedulerBoost(ctx) {
 
   function flushUiSliceJobs() {
     uiSliceScheduled = false;
-    if (uiSliceHead >= uiSliceFns.length) {
-      uiSliceIds.length = 0;
-      uiSliceFns.length = 0;
-      uiSliceHead = 0;
+    if (!hasPendingUiSliceJobs()) {
+      clearUiSliceJobs();
       return;
     }
     const startMs = nowMs();
     let ran = 0;
-    watchUiUpdateDepth += 1;
     try {
-      while (uiSliceHead < uiSliceFns.length) {
-        const idx = uiSliceHead++;
-        const cb = uiSliceFns[idx];
-        uiSliceFns[idx] = null;
-        uiSliceIds[idx] = 0;
+      while (hasPendingUiSliceJobs()) {
+        let cb = null;
+        if (uiHighHead < uiHighFns.length) {
+          const idx = uiHighHead++;
+          cb = uiHighFns[idx];
+          uiHighFns[idx] = null;
+          uiHighIds[idx] = 0;
+        } else {
+          const idx = uiSliceHead++;
+          cb = uiSliceFns[idx];
+          uiSliceFns[idx] = null;
+          uiSliceIds[idx] = 0;
+        }
         if (!cb) continue;
         try {
           cb();
@@ -118,17 +136,22 @@ export function createIdleSchedulerBoost(ctx) {
           win.yt?.logging?.errors?.log?.(err);
         }
         ran += 1;
-        if (uiSliceHead < uiSliceFns.length && ran >= 1 && nowMs() - startMs >= UI_SLICE_BUDGET_MS) {
+        if (hasPendingUiSliceJobs() && ran >= 1 && nowMs() - startMs >= UI_SLICE_BUDGET_MS) {
           break;
         }
       }
     } finally {
-      watchUiUpdateDepth -= 1;
+      if (uiHighHead >= uiHighFns.length) {
+        uiHighIds.length = 0;
+        uiHighFns.length = 0;
+        uiHighHead = 0;
+      }
       if (uiSliceHead >= uiSliceFns.length) {
         uiSliceIds.length = 0;
         uiSliceFns.length = 0;
         uiSliceHead = 0;
-      } else {
+      }
+      if (hasPendingUiSliceJobs()) {
         scheduleUiSliceFlush();
       }
     }
@@ -201,11 +224,51 @@ export function createIdleSchedulerBoost(ctx) {
     }
   }
 
+  const isWatchOrLivePath = () => {
+    const p = win.location?.pathname || '';
+    return p === '/watch' || p.startsWith('/live/');
+  };
+
+  function openWatchUiWindow(ms = 900) {
+    if (!config.enabled || (!config.instantWatchPaint && !config.warpHydrationBoost)) return;
+    if (!isWatchOrLivePath()) return;
+    const until = Date.now() + ms;
+    if (until > watchUiWindowUntil) watchUiWindowUntil = until;
+  }
+
+  function isWatchUiWindowActive() {
+    if (watchUiWindowUntil === 0 || schedThreshold >= 4) return false;
+    if (!isWatchOrLivePath()) {
+      watchUiWindowUntil = 0;
+      return false;
+    }
+    if (Date.now() >= watchUiWindowUntil) {
+      watchUiWindowUntil = 0;
+      return false;
+    }
+    return true;
+  }
+
+  if (isFn(win?.addEventListener)) {
+    onSharedEvent(win, 'yt-page-data-fetched', () => {
+      if (isWatchOrLivePath()) openWatchUiWindow(450);
+    }, { passive: true });
+    onSharedEvent(win, 'yt-page-data-updated', () => {
+      if (!isWatchOrLivePath()) return;
+      watchUiPaintedAt = Date.now();
+      const cap = watchUiPaintedAt + 150;
+      if (watchUiWindowUntil > cap) watchUiWindowUntil = cap;
+      else if (watchUiWindowUntil === 0) openWatchUiWindow(150);
+    }, { passive: true });
+  }
+
   function markNavStart() {
     disarmColdFeedBoost();
     clearUiSliceJobs();
     navVideoReady = false;
     navStartedAt = Date.now();
+    watchUiWindowUntil = 0;
+    watchUiPaintedAt = 0;
     cachedActiveVideo = null;
   }
 
@@ -218,6 +281,7 @@ export function createIdleSchedulerBoost(ctx) {
     ) {
       const p = win.location?.pathname || '';
       if (p === '/watch' || p.startsWith('/live') || p.startsWith('/shorts/') || navStartedAt > 0 || Boolean(ctx.isWatchNavActive?.())) {
+        if (p === '/watch' || p.startsWith('/live')) activateBoost(2500);
         try {
           win.yt?.scheduler?.instance?.clearPriorityThreshold?.();
         } catch {
@@ -271,9 +335,57 @@ export function createIdleSchedulerBoost(ctx) {
     return isMediaPath(path) || Boolean(ctx.isWatchNavActive?.()) || Boolean(ctx.isShortsNavActive?.());
   }
 
-  let wrappedInst = null;
   let lastFsExitUntil = 0;
   let fsExitPromotedCount = 0;
+
+  function markWrappedFn(fn) {
+    try {
+      Object.defineProperty(fn, '__ytHyperOptWrapped', { value: true, configurable: true });
+    } catch {
+      try { fn.__ytHyperOptWrapped = true; } catch {}
+    }
+    return fn;
+  }
+
+  function installSchedulerMethodWrap(inst, prop, buildWrapper) {
+    const cur = inst[prop];
+    if (isFn(cur)) {
+      if (cur.__ytHyperOptWrapped) return true;
+      const wrapped = markWrappedFn(buildWrapper(cur));
+      try {
+        Object.defineProperty(inst, prop, { value: wrapped, writable: true, configurable: true, enumerable: true });
+      } catch {
+        try { inst[prop] = wrapped; } catch { return false; }
+      }
+      if (prop === 'addJob') {
+        try { Object.defineProperty(inst, '__ytHyperOptWrapped', { value: true, configurable: true }); } catch {}
+      }
+      return true;
+    }
+    const desc = Object.getOwnPropertyDescriptor(inst, prop);
+    if (desc && (!desc.configurable || desc.set?.__ytHyperOptSchedTrap)) return false;
+    const trapSet = function (val) {
+      const next = isFn(val) && !val.__ytHyperOptWrapped ? markWrappedFn(buildWrapper(val)) : val;
+      try {
+        Object.defineProperty(this, prop, { value: next, writable: true, configurable: true, enumerable: true });
+      } catch {
+        try { this[prop] = next; } catch {}
+      }
+      if (prop === 'addJob' && next?.__ytHyperOptWrapped) {
+        try { Object.defineProperty(this, '__ytHyperOptWrapped', { value: true, configurable: true }); } catch {}
+      }
+    };
+    trapSet.__ytHyperOptSchedTrap = true;
+    try {
+      Object.defineProperty(inst, prop, {
+        configurable: true,
+        enumerable: true,
+        get() { return undefined; },
+        set: trapSet,
+      });
+    } catch {}
+    return false;
+  }
 
   function canPromoteFsExitJob(fn, delayMs) {
     const fsExitUntil = ctx.fsExitUntil || 0;
@@ -301,163 +413,190 @@ export function createIdleSchedulerBoost(ctx) {
 
   function tryWrapYtScheduler() {
     const inst = win.yt?.scheduler?.instance;
-    if (!inst || inst === wrappedInst || inst.__ytHyperOptWrapped) return;
-    wrappedInst = inst;
-    try {
-      Object.defineProperty(inst, '__ytHyperOptWrapped', { value: true, configurable: true });
-    } catch {
+    if (!inst || typeof inst !== 'object') return;
+    if (
+      inst.addJob?.__ytHyperOptWrapped &&
+      (!isFn(inst.addLowPriorityJob) || inst.addLowPriorityJob.__ytHyperOptWrapped) &&
+      (!isFn(inst.cancelJob) || inst.cancelJob.__ytHyperOptWrapped) &&
+      (!isFn(inst.cancelAllJobs) || inst.cancelAllJobs.__ytHyperOptWrapped) &&
+      (!isFn(inst.setPriorityThreshold) || inst.setPriorityThreshold.__ytHyperOptWrapped) &&
+      (!isFn(inst.clearPriorityThreshold) || inst.clearPriorityThreshold.__ytHyperOptWrapped)
+    ) {
       return;
     }
 
+    // Passively track YouTube's native priority threshold so post-play watch UI slices
+    // NEVER preempt the video player while setPriorityThreshold(4) is active.
+    installSchedulerMethodWrap(inst, 'setPriorityThreshold', (origSet) => function hyperObserveSetThreshold(prio) {
+      if (typeof prio === 'number') schedThreshold = prio;
+      return origSet.apply(this, arguments);
+    });
+    installSchedulerMethodWrap(inst, 'enablePriorityThreshold', (origEnable) => function hyperObserveEnableThreshold(prio) {
+      if (typeof prio === 'number' && schedThreshold > prio) schedThreshold = prio;
+      return origEnable.apply(this, arguments);
+    });
+    installSchedulerMethodWrap(inst, 'clearPriorityThreshold', (origClear) => function hyperObserveClearThreshold() {
+      schedThreshold = 0;
+      return origClear.apply(this, arguments);
+    });
+
     // NOTE: setPriorityThreshold is intentionally left native — YouTube's player calls
     // setPriorityThreshold(4) during video startup to keep secondary UI off the main thread.
-    if (isFn(inst.addJob)) {
-      const origAddJob = inst.addJob;
-      inst.addJob = function hyperAddJob(fn, priority, delayMs) {
-        if (
-          boostUntil === 0 &&
-          !(ctx.fsExitUntil > 0) &&
-          watchPageDataUpdateDepth === 0 &&
-          watchUiUpdateDepth === 0 &&
-          !(coldFeedBoostActive && Date.now() < coldFeedBoostUntil)
-        ) {
+    // YouTube's scheduler.js initializes yt.scheduler.instance = {} before populating addJob/cancelJob/etc.,
+    // so install one-shot self-replacing setter traps when methods are not yet attached.
+    installSchedulerMethodWrap(inst, 'addJob', (origAddJob) => function hyperAddJob(fn, priority, delayMs) {
+      if (
+        boostUntil === 0 &&
+        !(ctx.fsExitUntil > 0) &&
+        watchPageDataUpdateDepth === 0 &&
+        watchUiUpdateDepth === 0 &&
+        watchUiWindowUntil === 0 &&
+        !(coldFeedBoostActive && Date.now() < coldFeedBoostUntil)
+      ) {
+        return arguments.length <= 3
+          ? origAddJob.call(this, fn, priority, delayMs)
+          : origAddJob.apply(this, arguments);
+      }
+      // Promote up to 2 delayed resize jobs (<=250ms) during fullscreen exit
+      if (canPromoteFsExitJob(fn, delayMs)) {
+        const nextPrio = typeof priority === 'number' && priority > 3 ? priority : 3;
+        return origAddJob.call(this, fn, nextPrio, 0);
+      }
+      // Promote priority-1/2/3 jobs:
+      // - Critical routing (ytd-page-manager) & cold Home hero stamp via microtask.
+      // - Surrounding watch UI (sync hooks + post-video-ready window when schedThreshold < 4) executes
+      //   in cooperative 4ms MessageChannel time-slices (0ms start delay, <=4ms max task slice)
+      //   so watch UI renders at full speed while media/MSE callbacks interleave seamlessly.
+      const coldFeedActive = isColdFeedBoostActive();
+      const immediatePromote = watchPageDataUpdateDepth > 0 || coldFeedActive;
+      const inWatchUiWindow = !immediatePromote && watchUiUpdateDepth === 0 && priority === 3 && isWatchUiWindowActive();
+      const watchUiPromote = !immediatePromote && (watchUiUpdateDepth > 0 || inWatchUiWindow);
+      const promoteEligible = immediatePromote || watchUiPromote;
+      const maxMicroJobs = coldFeedActive ? COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH : MAX_PROMOTED_MICRO_JOBS_PER_FLUSH;
+      const delayEligible = inWatchUiWindow
+        ? (delayMs === undefined || delayMs === 0)
+        : (delayMs === undefined ||
+          delayMs === 0 ||
+          (promoteEligible && typeof delayMs === 'number' && delayMs > 0 && delayMs <= 16));
+      if (
+        promoteEligible &&
+        (priority === 1 || priority === 2 || priority === 3) &&
+        delayEligible &&
+        config.enabled &&
+        (config.instantWatchPaint || config.warpHydrationBoost) &&
+        isFn(fn)
+      ) {
+        if (watchUiPromote) {
+          const pendingUiCount = (uiHighFns.length - uiHighHead) + (uiSliceFns.length - uiSliceHead);
+          if (pendingUiCount < MAX_UI_SLICE_JOBS) {
+            const jobId = --syntheticJobSeq;
+            if (priority === 3) {
+              uiHighIds.push(jobId);
+              uiHighFns.push(fn);
+            } else {
+              uiSliceIds.push(jobId);
+              uiSliceFns.push(fn);
+            }
+            stats.schedulerJobsPromoted += 1;
+            scheduleUiSliceFlush();
+            return jobId;
+          }
           return arguments.length <= 3
             ? origAddJob.call(this, fn, priority, delayMs)
             : origAddJob.apply(this, arguments);
         }
-        // Promote up to 2 delayed resize jobs (<=250ms) during fullscreen exit
-        if (canPromoteFsExitJob(fn, delayMs)) {
-          const nextPrio = typeof priority === 'number' && priority > 3 ? priority : 3;
-          return origAddJob.call(this, fn, nextPrio, 0);
-        }
-        // Promote priority-1/2/3 jobs:
-        // - Critical routing (ytd-page-manager) & cold Home hero stamp via microtask.
-        // - Surrounding watch UI (watch-flexy/watch-grid/metadata/secondary) executes immediately
-        //   in cooperative 4ms MessageChannel time-slices (0ms start delay, <=4ms max task slice)
-        //   so watch UI renders at full speed while media/MSE callbacks interleave seamlessly.
-        const coldFeedActive = isColdFeedBoostActive();
-        const immediatePromote = watchPageDataUpdateDepth > 0 || coldFeedActive;
-        const watchUiPromote = !immediatePromote && watchUiUpdateDepth > 0;
-        const promoteEligible = immediatePromote || watchUiPromote;
-        const maxMicroJobs = coldFeedActive ? COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH : MAX_PROMOTED_MICRO_JOBS_PER_FLUSH;
-        const delayEligible =
-          delayMs === undefined ||
-          delayMs === 0 ||
-          (promoteEligible && typeof delayMs === 'number' && delayMs > 0 && delayMs <= 16);
-        if (
-          promoteEligible &&
-          (priority === 1 || priority === 2 || priority === 3) &&
-          delayEligible &&
-          config.enabled &&
-          (config.instantWatchPaint || config.warpHydrationBoost) &&
-          isFn(fn)
-        ) {
-          if (watchUiPromote) {
-            const pendingUiCount = uiSliceFns.length - uiSliceHead;
-            if (pendingUiCount < MAX_UI_SLICE_JOBS) {
-              const jobId = --syntheticJobSeq;
-              uiSliceIds.push(jobId);
-              uiSliceFns.push(fn);
-              stats.schedulerJobsPromoted += 1;
-              scheduleUiSliceFlush();
-              return jobId;
-            }
-            return arguments.length <= 3
-              ? origAddJob.call(this, fn, priority, delayMs)
-              : origAddJob.apply(this, arguments);
+        if (microFlushPromotedCount < maxMicroJobs) {
+          microFlushPromotedCount += 1;
+          const jobId = --syntheticJobSeq;
+          microIds.push(jobId);
+          microFns.push(fn);
+          stats.schedulerJobsPromoted += 1;
+          if (!microFlushScheduled) {
+            microFlushScheduled = true;
+            enqueueMicrotask(flushMicroJobs);
           }
-          if (microFlushPromotedCount < maxMicroJobs) {
-            microFlushPromotedCount += 1;
-            const jobId = --syntheticJobSeq;
-            microIds.push(jobId);
-            microFns.push(fn);
-            stats.schedulerJobsPromoted += 1;
-            if (!microFlushScheduled) {
-              microFlushScheduled = true;
-              enqueueMicrotask(flushMicroJobs);
-            }
-            return jobId;
-          }
+          return jobId;
         }
-        // Accelerate only YouTube's 1000ms QUZ comments job on /watch; leave priority 0 DEFERRED_DETACH in idle
-        if (
-          priority === 0 &&
-          delayMs === 1000 &&
-          config.enabled &&
-          config.warpHydrationBoost &&
-          boostUntil > 0 &&
-          win.location?.pathname === '/watch'
-        ) {
-          if (Date.now() >= boostUntil) {
-            boostUntil = 0;
-          } else {
-            const activeVideo = getActiveVideo();
-            if (navStartedAt === 0 && (!activeVideo || activeVideo.readyState < 3 || activeVideo.paused)) {
-              return origAddJob.call(this, fn, priority, delayMs);
-            }
-            let videoReady = !isVideoLoading();
-            if (videoReady) {
-              videoReady = Boolean(activeVideo && activeVideo.readyState >= 2);
-            }
-            stats.schedulerJobsPromoted += 1;
-            // Player holds priority < 4 via setPriorityThreshold(4) during startup, so priority 3 never stalls playback.
-            return origAddJob.call(this, fn, 3, videoReady ? 30 : 180);
+      }
+      // Accelerate only YouTube's 1000ms QUZ comments job on /watch; leave priority 0 DEFERRED_DETACH in idle
+      if (
+        priority === 0 &&
+        delayMs === 1000 &&
+        config.enabled &&
+        config.warpHydrationBoost &&
+        boostUntil > 0 &&
+        win.location?.pathname === '/watch'
+      ) {
+        if (Date.now() >= boostUntil) {
+          boostUntil = 0;
+        } else {
+          const activeVideo = getActiveVideo();
+          if (navStartedAt === 0 && (!activeVideo || activeVideo.readyState < 3 || activeVideo.paused)) {
+            return origAddJob.call(this, fn, priority, delayMs);
           }
+          let videoReady = !isVideoLoading();
+          if (videoReady) {
+            videoReady = Boolean(activeVideo && activeVideo.readyState >= 2);
+          }
+          const rs = ctx.doc?.readyState;
+          const coldPreUi = navStartedAt === 0 && watchUiPaintedAt === 0 && (rs === 'loading' || rs === 'interactive');
+          stats.schedulerJobsPromoted += 1;
+          // Player holds priority < 4 via setPriorityThreshold(4) during startup, so priority 3 never stalls playback.
+          return origAddJob.call(this, fn, 3, coldPreUi ? 240 : (videoReady ? 30 : 180));
         }
-        return arguments.length <= 3
-          ? origAddJob.call(this, fn, priority, delayMs)
-          : origAddJob.apply(this, arguments);
-      };
-    }
+      }
+      return arguments.length <= 3
+        ? origAddJob.call(this, fn, priority, delayMs)
+        : origAddJob.apply(this, arguments);
+    });
 
-    if (isFn(inst.addLowPriorityJob)) {
-      const origAddLow = inst.addLowPriorityJob;
-      inst.addLowPriorityJob = function hyperAddLowPriorityJob(fn, delayMs) {
-        if (canPromoteFsExitJob(fn, delayMs)) {
-          if (isFn(inst.addJob)) return inst.addJob.call(this, fn, 3, 0);
-          return origAddLow.call(this, fn, 0);
-        }
-        return arguments.length <= 2
-          ? origAddLow.call(this, fn, delayMs)
-          : origAddLow.apply(this, arguments);
-      };
-    }
+    installSchedulerMethodWrap(inst, 'addLowPriorityJob', (origAddLow) => function hyperAddLowPriorityJob(fn, delayMs) {
+      if (canPromoteFsExitJob(fn, delayMs)) {
+        if (isFn(inst.addJob)) return inst.addJob.call(this, fn, 3, 0);
+        return origAddLow.call(this, fn, 0);
+      }
+      return arguments.length <= 2
+        ? origAddLow.call(this, fn, delayMs)
+        : origAddLow.apply(this, arguments);
+    });
 
-    if (isFn(inst.cancelJob)) {
-      const origCancelJob = inst.cancelJob;
-      inst.cancelJob = function hyperCancelJob(jobId) {
-        if (jobId < 0) {
-          if (microIds.length > 0) {
-            const idx = microIds.indexOf(jobId);
-            if (idx !== -1) {
-              microIds[idx] = 0;
-              microFns[idx] = null;
-              return;
-            }
-          }
-          if (uiSliceHead < uiSliceIds.length) {
-            const dIdx = uiSliceIds.indexOf(jobId, uiSliceHead);
-            if (dIdx !== -1) {
-              uiSliceIds[dIdx] = 0;
-              uiSliceFns[dIdx] = null;
-              return;
-            }
+    installSchedulerMethodWrap(inst, 'cancelJob', (origCancelJob) => function hyperCancelJob(jobId) {
+      if (jobId < 0) {
+        if (microIds.length > 0) {
+          const idx = microIds.indexOf(jobId);
+          if (idx !== -1) {
+            microIds[idx] = 0;
+            microFns[idx] = null;
+            return;
           }
         }
-        return arguments.length === 1 ? origCancelJob.call(this, jobId) : origCancelJob.apply(this, arguments);
-      };
-    }
+        if (uiHighHead < uiHighIds.length) {
+          const hIdx = uiHighIds.indexOf(jobId, uiHighHead);
+          if (hIdx !== -1) {
+            uiHighIds[hIdx] = 0;
+            uiHighFns[hIdx] = null;
+            return;
+          }
+        }
+        if (uiSliceHead < uiSliceIds.length) {
+          const dIdx = uiSliceIds.indexOf(jobId, uiSliceHead);
+          if (dIdx !== -1) {
+            uiSliceIds[dIdx] = 0;
+            uiSliceFns[dIdx] = null;
+            return;
+          }
+        }
+      }
+      return arguments.length === 1 ? origCancelJob.call(this, jobId) : origCancelJob.apply(this, arguments);
+    });
 
-    if (isFn(inst.cancelAllJobs)) {
-      const origCancelAll = inst.cancelAllJobs;
-      inst.cancelAllJobs = function hyperCancelAllJobs() {
-        microIds.length = 0;
-        microFns.length = 0;
-        microFlushPromotedCount = 0;
-        clearUiSliceJobs();
-        return origCancelAll.apply(this, arguments);
-      };
-    }
+    installSchedulerMethodWrap(inst, 'cancelAllJobs', (origCancelAll) => function hyperCancelAllJobs() {
+      microIds.length = 0;
+      microFns.length = 0;
+      microFlushPromotedCount = 0;
+      clearUiSliceJobs();
+      return origCancelAll.apply(this, arguments);
+    });
   }
 
   const hookedContainers = new WeakSet();

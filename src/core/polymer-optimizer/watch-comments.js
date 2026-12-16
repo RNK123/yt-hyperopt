@@ -85,7 +85,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
   }
 
   const WATCH_EXPANDER_METHODS = ['calculateCanCollapse', 'calculateIsExpandable_', 'updateTruncation_', 'computeShouldTruncate_'];
-  const WATCH_MENU_REFLOW_METHODS = ['onResize', 'recalculateFlexibleItems_', 'updateFlexibleItems_', 'updateTopLevelButtons_'];
+  const WATCH_MENU_REFLOW_METHODS = ['onResize', 'recalculateFlexibleItems_', 'updateFlexibleItems_'];
   const pendingMenuReflows = new Map();
   let menuReflowRafScheduled = false;
 

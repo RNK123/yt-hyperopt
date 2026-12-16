@@ -592,7 +592,7 @@ test('watch-ui: 2026 ytd-watch-metadata & ytd-watch-flexy slot promotion/deferra
 
   const meta = new FakeWatchMeta();
   meta.stampDom = {
-    'videoPrimaryInfoRenderer.videoActions': { id: 'menu' },
+    'videoPrimaryInfoRenderer.videoActions': { id: 'menu', initialRenderPriority: 1, renderPriority: 1 },
     'videoSecondaryInfoRenderer.subscribeButton': { id: 'subscribe-button' },
     'videoPrimaryInfoRenderer.videoActionsDuringAds': { id: 'menu-during-ads', initialRenderPriority: 3, renderPriority: 3 },
   };
@@ -602,8 +602,8 @@ test('watch-ui: 2026 ytd-watch-metadata & ytd-watch-flexy slot promotion/deferra
   assert.equal(depthCalls, 5, 'promoted watch-metadata slots must run inside runWithWatchPageDataUpdate');
   assert.equal(meta.stampDom['videoPrimaryInfoRenderer.videoActions'].initialRenderPriority, 4);
   assert.equal(meta.stampDom['videoPrimaryInfoRenderer.videoActions'].renderPriority, 4);
-  assert.equal(meta.stampDom['videoSecondaryInfoRenderer.subscribeButton'].initialRenderPriority, 4);
-  assert.equal(meta.stampDom['videoSecondaryInfoRenderer.subscribeButton'].renderPriority, 4);
+  assert.equal(meta.stampDom['videoSecondaryInfoRenderer.subscribeButton'].initialRenderPriority, undefined, 'synchronous slot must not be downgraded to async scheduler priority');
+  assert.equal(meta.stampDom['videoSecondaryInfoRenderer.subscribeButton'].renderPriority, undefined, 'synchronous slot must remain synchronous');
   assert.equal(meta.stampDom['videoPrimaryInfoRenderer.videoActionsDuringAds'].renderPriority, 0);
 });
 
