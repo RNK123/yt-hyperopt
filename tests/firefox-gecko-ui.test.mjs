@@ -232,11 +232,16 @@ test('polymer-optimizer: never toggles root data-ytho-scrolling attribute on scr
   assert.equal(removeCalls, 0);
 });
 
-test('extension/content.css: non-watch hover rule, Theater shift rule, and expanded containment/will-change rules', () => {
+test('extension/content.css: never toggles content-visibility on :hover (prevents Gecko 1-frame card flicker), uses overflow-clip-margin, and preserves containment/will-change rules', () => {
   const css = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
-  assert.match(
+  assert.doesNotMatch(
     css,
-    /html\[data-ytho-contain="1"\]\s*:is\(ytd-rich-item-renderer, ytd-browse yt-lockup-view-model, ytd-search yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer\):hover\s*\{\s*content-visibility:\s*visible\s*!important;/
+    /:hover[^{]*\{[^}]*content-visibility\s*:/,
+    'content.css must never toggle content-visibility on :hover (triggers Gecko 1-frame card/thumbnail blanking on hover exit while scrolling)'
+  );
+  assert.ok(
+    css.includes('overflow-clip-margin: 16px;'),
+    'feed cards with content-visibility: auto should use static overflow-clip-margin to avoid clipping hover glows'
   );
   assert.equal(css.includes('data-ytho-scrolling'), false);
   assert.equal(css.includes('data-ytho-theater-shift'), false);

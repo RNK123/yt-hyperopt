@@ -96,6 +96,7 @@ html[data-ytho-fb="1"][dark] ytd-app {
 html[data-ytho-contain="1"] ytd-rich-item-renderer:nth-child(n+7) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 300px;
+  overflow-clip-margin: 16px;
 }
 html[data-ytho-contain="1"] ytd-reel-item-renderer:nth-child(n+7),
 html[data-ytho-contain="1"] :is(ytd-rich-grid-row:nth-child(n+3), ytd-shelf-renderer:nth-child(n+3), ytm-shorts-lockup-view-model:nth-child(n+7), ytm-shorts-lockup-view-model-v2:nth-child(n+7)) {
@@ -110,11 +111,13 @@ html[data-ytho-contain="1"] ytm-rich-item-renderer:nth-child(n+6),
 html[data-ytho-contain="1"] :is(ytd-browse yt-lockup-view-model:nth-child(n+7), ytd-search yt-lockup-view-model:nth-child(n+7), ytd-channel-page yt-lockup-view-model:nth-child(n+7), ytd-horizontal-card-list-renderer:nth-child(n+3), ytm-video-with-context-renderer:nth-child(n+6)) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 280px;
+  overflow-clip-margin: 16px;
 }
 html[data-ytho-contain="1"] :is(ytd-video-renderer:nth-child(n+6), ytd-grid-video-renderer:nth-child(n+13), #structured-description, ytd-video-description-infocards-section-renderer, ytd-video-description-transcript-section-renderer, ytd-video-description-music-section-renderer, ytd-video-description-course-section-renderer, ytd-metadata-row-container-renderer, ytd-expandable-metadata-renderer, ytd-merch-shelf-renderer, ytd-ticket-shelf-renderer, ytd-info-panel-container-renderer, ytd-guide-collapsible-section-entry-renderer),
 html[data-ytho-contain="1"] ytd-browse[page-subtype="subscriptions"] ytd-item-section-renderer:nth-child(n+6) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 240px;
+  overflow-clip-margin: 16px;
 }
 html[data-ytho-contain="1"] ytd-channel-renderer:nth-child(n+5),
 html[data-ytho-contain="1"] ytd-playlist-renderer:nth-child(n+6) {
@@ -194,10 +197,7 @@ html[data-ytho-contain="1"] ytd-rich-grid-slim-media:nth-child(n+7) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 320px;
 }
-/* Drop implicit paint containment on hovered feed cards so YouTube hover previews are never clipped (exclude /watch sidebar to avoid Gecko frame reconstruction jank) */
-html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-browse yt-lockup-view-model, ytd-search yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer):hover {
-  content-visibility: visible !important;
-}
+/* Never toggle content-visibility on :hover — transitioning visible -> auto on hover exit triggers Gecko frame reconstruction + 1-frame card/thumbnail blanking while scrolling under cursor (static overflow-clip-margin above avoids hover-glow clipping without state flips) */
 html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-thumbnail, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-comment-thread-renderer, ytd-grid-video-renderer, ytd-rich-grid-slim-media, ytd-backstage-post-thread-renderer, ytd-guide-entry-renderer, ytd-notification-renderer, yt-touch-feedback-shape, yt-interaction, .ytSpecTouchFeedbackShapeFill, .ytSpecTouchFeedbackShapeStroke, .ytSpecTouchFeedbackShapeHoverEffect, .ytp-modern-videowall-still-info-content, .ytdVideoPreviewPlayerContainerWrapper),
 html[data-ytho-contain="1"] yt-interaction > :is(.fill, .stroke) {
   will-change: auto !important;

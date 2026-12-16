@@ -499,10 +499,11 @@ test('memory-reclaimer defers mid-scroll rIC timeout without reading scrollHeigh
   assert.ok(hiddenSel.includes('ytd-channel-page[hidden]'), 'Post-nav hidden prune must include ytd-channel-page[hidden]');
 });
 
-test('content.css excludes /watch sidebar lockups from :hover content-visibility and adds comment/sidebar layout containment', () => {
-  assert.ok(
-    CONTENT_CSS.includes('ytd-browse yt-lockup-view-model') && CONTENT_CSS.includes('ytd-search yt-lockup-view-model'),
-    'yt-lockup-view-model:hover must be scoped to feed/search pages, excluding /watch sidebar'
+test('content.css never toggles content-visibility on :hover and adds comment/sidebar layout containment', () => {
+  assert.doesNotMatch(
+    CONTENT_CSS,
+    /:hover[^{]*\{[^}]*content-visibility\s*:/,
+    'content.css must not toggle content-visibility on :hover (causes Gecko frame reconstruction and 1-frame flicker)'
   );
   assert.equal(
     CONTENT_CSS.includes(':is(ytd-rich-item-renderer, yt-lockup-view-model, ytd-video-renderer, ytd-grid-video-renderer):hover'),

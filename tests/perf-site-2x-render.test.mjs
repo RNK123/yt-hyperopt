@@ -354,28 +354,14 @@ test('memory-reclaimer: IO batches offloadImage into requestIdleCallback(250ms),
   assert.equal(stats.imagesRestored, 1);
 });
 
-test('content.css: hover content-visibility scoped to 4 feed cards without :focus-within, static notrans player rules, and scoped fullscreen insulation', () => {
-  const hoverMatch = CONTENT_CSS.match(/html\[data-ytho-contain="1"\][^{]*:hover\s*\{[^}]*\}/);
-  assert.ok(hoverMatch, 'Expected hover content-visibility override rule');
-  const hoverRule = hoverMatch[0];
-
+test('content.css: no :hover/:focus-within content-visibility toggles, static overflow-clip-margin, static notrans player rules, and scoped fullscreen insulation', () => {
+  assert.equal(
+    /:hover[^{]*\{[^}]*content-visibility\s*:/.test(CONTENT_CSS),
+    false,
+    ':hover must NOT toggle content-visibility (causes Gecko 1-frame card/thumbnail flicker on scroll)'
+  );
   assert.equal(CONTENT_CSS.includes(':focus-within'), false, ':focus-within must NOT toggle content-visibility');
-  for (const tag of [
-    'ytd-rich-item-renderer',
-    'yt-lockup-view-model',
-    'ytd-video-renderer',
-    'ytd-grid-video-renderer',
-  ]) {
-    assert.ok(hoverRule.includes(tag), `Feed card ${tag} must remain in hover content-visibility rule`);
-  }
-  for (const excluded of [
-    'ytd-rich-grid-row',
-    'ytd-comment-thread-renderer',
-    'ytd-comment-renderer',
-    'ytd-compact-video-renderer',
-  ]) {
-    assert.equal(hoverRule.includes(excluded), false, `${excluded} must NOT be in hover content-visibility rule`);
-  }
+  assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 16px;'), 'Feed cards with content-visibility: auto should use static overflow-clip-margin');
 
   assert.equal(CONTENT_CSS.includes('ytd-macro-markers-list-item-renderer'), false);
   assert.equal(CONTENT_CSS.includes('data-ytho-fs-trans'), false, 'Dynamic html[data-ytho-fs-trans] must be removed');

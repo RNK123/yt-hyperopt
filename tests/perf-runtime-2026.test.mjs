@@ -498,11 +498,13 @@ test('RT-08: content.css adds layout+style containment for feed cards without pa
   assert.equal(CONTENT_CSS.includes('html[data-ytho-contain="1"] #secondary yt-lockup-view-model:nth-child(n+7)'), false);
 });
 
-test('RT-08b: content.css drops content-visibility paint clipping on hovered feed cards without :focus-within thrash', () => {
-  assert.match(
+test('RT-08b: content.css uses static overflow-clip-margin on feed cards without :hover or :focus-within content-visibility thrash', () => {
+  assert.doesNotMatch(
     CONTENT_CSS,
-    /html\[data-ytho-contain="1"\](?::not\(\[data-ytho-scrolling="1"\]\))?\s*:is\([^)]*ytd-rich-item-renderer[^)]*yt-lockup-view-model[^)]*\):hover\s*\{\s*content-visibility:\s*visible\s*!important;\s*\}/
+    /:hover[^{]*\{[^}]*content-visibility\s*:/,
+    'hover must never toggle content-visibility (triggers Gecko 1-frame card/thumbnail blanking)'
   );
+  assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 16px;'));
   assert.equal(CONTENT_CSS.includes(':focus-within'), false);
 });
 
