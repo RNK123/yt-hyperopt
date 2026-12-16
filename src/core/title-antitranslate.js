@@ -105,58 +105,73 @@ export function buildRestoredDocumentTitle(currentDocTitle, originalTitle) {
 
 function tatSafeQueryAll(root, selector) {
   if (!root || !isFn(root.querySelectorAll)) return [];
-  try {
-    return root.querySelectorAll(selector) || [];
-  } catch {
-    return [];
-  }
+  try { return root.querySelectorAll(selector) || []; } catch { return []; }
 }
 
 function tatSafeQueryOne(root, selector) {
   if (!root || !isFn(root.querySelector)) return null;
-  try {
-    return root.querySelector(selector);
-  } catch {
-    return null;
-  }
+  try { return root.querySelector(selector); } catch { return null; }
+}
+
+function tatGetAttrOrProp(el, attr, prop = attr) {
+  return (isFn(el?.getAttribute) ? el.getAttribute(attr) : null) || el?.[prop] || '';
+}
+
+function tatIsNonEmojiImg(img) {
+  const cls = tatGetAttrOrProp(img, 'class', 'className');
+  return !isStr(cls) || (!cls.includes('yt-core-attributed-string__image-element') && !cls.includes('emoji'));
 }
 
 function tatHasNonEmojiImage(el) {
   if (!el) return false;
   if (isFn(el.querySelectorAll)) {
     const imgs = tatSafeQueryAll(el, 'img');
-    for (let i = 0; i < imgs.length; i++) {
-      const img = imgs[i];
-      const cls = (isFn(img?.getAttribute) ? img.getAttribute('class') : null) || img?.className || '';
-      if (!isStr(cls) || (!cls.includes('yt-core-attributed-string__image-element') && !cls.includes('emoji'))) {
-        return true;
-      }
-    }
+    for (let i = 0; i < imgs.length; i++) if (tatIsNonEmojiImg(imgs[i])) return true;
     return false;
   }
   const img = tatSafeQueryOne(el, 'img');
-  if (!img) return false;
-  const cls = (isFn(img.getAttribute) ? img.getAttribute('class') : null) || img.className || '';
-  return !isStr(cls) || (!cls.includes('yt-core-attributed-string__image-element') && !cls.includes('emoji'));
+  return Boolean(img && tatIsNonEmojiImg(img));
 }
 
 function tatIsThumbnailOrMediaElement(el) {
   if (!el) return true;
-  const id = (isFn(el.getAttribute) ? el.getAttribute('id') : null) || el.id || '';
-  if (id === 'thumbnail') return true;
+  if (tatGetAttrOrProp(el, 'id') === 'thumbnail') return true;
   if (isFn(el.getAttribute) && el.getAttribute('aria-hidden') === 'true') return true;
-  const cls = (isFn(el.getAttribute) ? el.getAttribute('class') : null) || el.className || '';
+  const cls = tatGetAttrOrProp(el, 'class', 'className');
   if (
     isStr(cls) &&
-    (cls.includes('reel-item-endpoint') ||
-      cls.includes('ThumbnailContainer') ||
-      cls.includes('thumbnail-container') ||
-      cls.includes('yt-thumbnail'))
-  ) {
-    return true;
+    (cls.includes('reel-item-endpoint') || cls.includes('ThumbnailContainer') ||
+      cls.includes('thumbnail-container') || cls.includes('yt-thumbnail'))
+  ) return true;
+  return Boolean(tatSafeQueryOne(el, TAT_MEDIA_WRAPPER_SELECTOR)) || tatHasNonEmojiImage(el);
+}
+
+function tatWriteText(textEl, text) {
+  if (!textEl || !isStr(text)) return;
+  const isFormatted = String(textEl.tagName || '').toUpperCase() === 'YT-FORMATTED-STRING';
+  // Mutate an existing single Text child's nodeValue in-place so Polymer <yt-formatted-string>
+  // ShadyDOM logical children stay intact (direct .textContent assignment desyncs ShadyDOM and
+  // causes yt-formatted-string.textChanged_ to flip is-empty="" / display:none on the next SPA nav).
+  const children = textEl.childNodes;
+  if (children && children.length === 1 && children[0]?.nodeType === 3) {
+    children[0].nodeValue = text;
+  } else if (isFormatted) {
+    const ctrl = textEl.polymerController || textEl.inst || null;
+    if ('text' in textEl) textEl.text = { simpleText: text };
+    else if (ctrl && 'text' in ctrl) ctrl.text = { simpleText: text };
+    else textEl.textContent = text;
+  } else {
+    textEl.textContent = text;
   }
-  if (tatSafeQueryOne(el, TAT_MEDIA_WRAPPER_SELECTOR)) return true;
-  return tatHasNonEmojiImage(el);
+  if (isFormatted && text.trim()) {
+    if (isFn(textEl.hasAttribute) && textEl.hasAttribute('is-empty')) {
+      try { textEl.removeAttribute?.('is-empty'); } catch {}
+    }
+    const ctrl = textEl.polymerController || textEl.inst || null;
+    if (ctrl && ctrl.isEmpty === true) {
+      try { ctrl.isEmpty = false; } catch {}
+    }
+  }
 }
 
 function tatFindTextTarget(el) {
@@ -174,33 +189,14 @@ function tatFindTextTarget(el) {
 
 function tatResolveCardVideoId(el) {
   if (!el) return null;
-  const directHref = (isFn(el.getAttribute) ? el.getAttribute('href') : null) || el.href;
-  const directId = extractVideoIdFromHref(directHref);
-  if (directId) return directId;
-
-  const childAnchor = tatSafeQueryOne(el, 'a[href]');
-  if (childAnchor) {
-    const cHref = (isFn(childAnchor.getAttribute) ? childAnchor.getAttribute('href') : null) || childAnchor.href;
-    const cId = extractVideoIdFromHref(cHref);
-    if (cId) return cId;
-  }
-
+  const fromEl = (node) => (node ? extractVideoIdFromHref(tatGetAttrOrProp(node, 'href')) : null);
+  const direct = fromEl(el) || fromEl(tatSafeQueryOne(el, 'a[href]'));
+  if (direct) return direct;
   if (isFn(el.closest)) {
-    const anchor = el.closest('a[href]');
-    if (anchor) {
-      const aHref = (isFn(anchor.getAttribute) ? anchor.getAttribute('href') : null) || anchor.href;
-      const aId = extractVideoIdFromHref(aHref);
-      if (aId) return aId;
-    }
+    const fromAnchor = fromEl(el.closest('a[href]'));
+    if (fromAnchor) return fromAnchor;
     const card = el.closest(TAT_CARD_CONTAINER_SELECTOR);
-    if (card) {
-      const link = tatSafeQueryOne(card, 'a[href*="/watch?v="], a[href*="/shorts/"], a[href*="/live/"]');
-      if (link) {
-        const lHref = (isFn(link.getAttribute) ? link.getAttribute('href') : null) || link.href;
-        const lId = extractVideoIdFromHref(lHref);
-        if (lId) return lId;
-      }
-    }
+    if (card) return fromEl(tatSafeQueryOne(card, 'a[href*="/watch?v="], a[href*="/shorts/"], a[href*="/live/"]'));
   }
   return null;
 }
@@ -225,6 +221,8 @@ export function installTitleAntiTranslate(ctx) {
   let observer = null;
   let titleObserver = null;
   let scanTimer = null;
+  let watchNavTimer = null;
+  let watchNavPending = false;
   let titleReqSeq = 0;
   let isApplying = false;
   let destroyed = false;
@@ -248,11 +246,8 @@ export function installTitleAntiTranslate(ctx) {
     const kept = [];
     for (let i = 0; i < waitQueue.length; i++) {
       const task = waitQueue[i];
-      if (task && task.priority) {
-        kept.push(task);
-      } else if (task && isFn(task.cancel)) {
-        task.cancel();
-      }
+      if (task?.priority) kept.push(task);
+      else if (isFn(task?.cancel)) task.cancel();
     }
     waitQueue.length = 0;
     for (let i = 0; i < kept.length; i++) waitQueue.push(kept[i]);
@@ -276,32 +271,24 @@ export function installTitleAntiTranslate(ctx) {
       const task = waitQueue.shift();
       if (!task) break;
       activeFetches += 1;
-      Promise.resolve()
-        .then(() => task.run())
-        .finally(() => {
-          activeFetches = Math.max(0, activeFetches - 1);
-          pumpQueue();
-        });
+      Promise.resolve().then(() => task.run()).finally(() => {
+        activeFetches = Math.max(0, activeFetches - 1);
+        pumpQueue();
+      });
     }
   }
 
   function enqueueFetch(videoId, priority, fn) {
     return new Promise((resolve) => {
-      if (!priority && waitQueue.length >= TAT_MAX_WAIT_QUEUE) {
-        resolve(null);
-        return;
-      }
+      if (!priority && waitQueue.length >= TAT_MAX_WAIT_QUEUE) { resolve(null); return; }
       const task = {
         videoId,
         priority,
         cancel: () => resolve(null),
         run: () => Promise.resolve().then(fn).then(resolve, () => resolve(null)),
       };
-      if (priority) {
-        waitQueue.unshift(task);
-      } else {
-        waitQueue.push(task);
-      }
+      if (priority) waitQueue.unshift(task);
+      else waitQueue.push(task);
       pumpQueue();
     });
   }
@@ -481,7 +468,7 @@ export function installTitleAntiTranslate(ctx) {
     isApplying = true;
     try {
       if (changedText) {
-        textEl.textContent = originalTitle;
+        tatWriteText(textEl, originalTitle);
       }
       if (changedAttr) {
         targetAttrEl.setAttribute('title', originalTitle);
@@ -554,6 +541,16 @@ export function installTitleAntiTranslate(ctx) {
 
     const videoId = extractCurrentVideoId(win.location?.href);
     if (!videoId || !TAT_VIDEO_ID_RE.test(videoId)) return;
+
+    // While a SPA navigation is in progress (between yt-navigate-start and yt-page-data-updated),
+    // prefetch the new video's original title into cache without mutating the previous video's
+    // still-mounted title DOM.
+    if (watchNavPending) {
+      if (getCachedTitle(videoId) === undefined) {
+        fetchOriginalTitle(videoId, true);
+      }
+      return;
+    }
 
     const selector = isShorts ? TAT_SHORTS_TITLE_SELECTOR : TAT_WATCH_TITLE_SELECTOR;
     const titleNodes = tatSafeQueryAll(doc, selector);
@@ -688,6 +685,8 @@ export function installTitleAntiTranslate(ctx) {
 
   function stopObservers() {
     scanTimer = clearTimer(natives, scanTimer);
+    watchNavTimer = clearTimer(natives, watchNavTimer);
+    watchNavPending = false;
     if (observer) {
       try { observer.disconnect(); } catch {}
       observer = null;
@@ -708,7 +707,7 @@ export function installTitleAntiTranslate(ctx) {
         const state = elementState.get(textEl);
         if (!state) continue;
         if (textEl.isConnected !== false && isStr(state.savedText)) {
-          textEl.textContent = state.savedText;
+          tatWriteText(textEl, state.savedText);
         }
         if (
           state.attrEl &&
@@ -796,7 +795,35 @@ export function installTitleAntiTranslate(ctx) {
     if (!isActive()) return;
     if (!listenersAttached && isFn(win?.addEventListener)) {
       listenersAttached = true;
-      const onNav = () => {
+      const clearWatchNavPending = () => {
+        watchNavTimer = clearTimer(natives, watchNavTimer);
+        watchNavPending = false;
+      };
+      const armWatchNavFallback = (delayMs) => {
+        watchNavTimer = clearTimer(natives, watchNavTimer);
+        if (isFn(natives.setTimeout)) {
+          watchNavTimer = natives.setTimeout(() => {
+            watchNavTimer = null;
+            watchNavPending = false;
+            if (isActive()) scheduleScan(40);
+          }, delayMs);
+        } else {
+          watchNavPending = false;
+        }
+      };
+      const onNavStart = () => {
+        drainStaleWaitQueue();
+        if (isActive()) {
+          watchNavPending = true;
+          armWatchNavFallback(4000);
+        }
+      };
+      const onNav = (isDataUpdated = false) => {
+        if (isDataUpdated) {
+          clearWatchNavPending();
+        } else if (watchNavPending) {
+          armWatchNavFallback(600);
+        }
         pruneTrackedElements(true);
         drainStaleWaitQueue();
         rejectedNodes = new WeakSet();
@@ -807,9 +834,10 @@ export function installTitleAntiTranslate(ctx) {
           else scheduleScan(40);
         }
       };
-      onSharedEvent(win, 'yt-navigate-finish', onNav, { passive: true });
-      onSharedEvent(win, 'yt-page-data-updated', onNav, { passive: true });
-      onSharedEvent(win, 'popstate', onNav, { passive: true });
+      onSharedEvent(win, 'yt-navigate-start', onNavStart, { passive: true });
+      onSharedEvent(win, 'yt-navigate-finish', () => onNav(false), { passive: true });
+      onSharedEvent(win, 'yt-page-data-updated', () => onNav(true), { passive: true });
+      onSharedEvent(win, 'popstate', () => onNav(true), { passive: true });
       if (isFn(doc?.addEventListener)) {
         onSharedEvent(doc, 'visibilitychange', () => {
           if (isActive() && !doc.hidden && pendingHiddenScan) {

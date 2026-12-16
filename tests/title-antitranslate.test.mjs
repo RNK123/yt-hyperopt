@@ -581,3 +581,153 @@ test('installTitleAntiTranslate never overwrites Shorts shelf thumbnail anchors 
   handle.destroy();
 });
 
+test('installTitleAntiTranslate updates <yt-formatted-string> via nodeValue/Polymer text without corrupting ShadyDOM or leaving is-empty', async () => {
+  // Single-Text-node <yt-formatted-string> (watch title): must mutate childNodes[0].nodeValue
+  // in-place instead of calling the host .textContent setter (which desyncs Polymer ShadyDOM
+  // and causes YouTube textChanged_ to set is-empty="" / display:none on the next SPA nav).
+  let hostTextContentWrites = 0;
+  const textNode = { nodeType: 3, nodeValue: 'Titre Traduit Watch' };
+  const attrs = new Map([['title', 'Titre Traduit Watch'], ['is-empty', '']]);
+  const watchTitleEl = {
+    tagName: 'YT-FORMATTED-STRING',
+    isConnected: true,
+    childNodes: [textNode],
+    polymerController: { isEmpty: true },
+    get textContent() { return textNode.nodeValue; },
+    set textContent(v) { hostTextContentWrites += 1; textNode.nodeValue = String(v); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    removeAttribute(k) { attrs.delete(k); },
+    hasAttribute(k) { return attrs.has(k); },
+  };
+
+  // Multi-run <yt-formatted-string> (e.g. title with emoji/hashtag spans): must use Polymer's
+  // .text = { simpleText } property instead of overwriting .textContent directly.
+  let multiHostTextContentWrites = 0;
+  let assignedPolymerText = null;
+  let multiText = 'Titre Multi Traduit';
+  const multiAttrs = new Map([['title', 'Titre Multi Traduit']]);
+  const multiRunEl = {
+    tagName: 'YT-FORMATTED-STRING',
+    isConnected: true,
+    childNodes: [{ nodeType: 1, tagName: 'SPAN' }, { nodeType: 1, tagName: 'SPAN' }],
+    get text() { return assignedPolymerText; },
+    set text(v) { assignedPolymerText = v; multiText = v?.simpleText || ''; },
+    get textContent() { return multiText; },
+    set textContent(v) { multiHostTextContentWrites += 1; multiText = String(v); },
+    getAttribute(k) { return multiAttrs.has(k) ? multiAttrs.get(k) : null; },
+    setAttribute(k, v) { multiAttrs.set(k, String(v)); },
+    removeAttribute(k) { multiAttrs.delete(k); },
+    hasAttribute(k) { return multiAttrs.has(k); },
+    closest() { return { querySelector: () => ({ getAttribute: () => '/watch?v=MulTiRun001' }) }; },
+  };
+
+  const titles = {
+    ShadyDom001: 'Original Watch Title',
+    MulTiRun001: 'Original Multi Run Title',
+  };
+
+  const env = makeEnv({
+    pathname: '/watch',
+    href: 'https://www.youtube.com/watch?v=ShadyDom001',
+    queryMap: {
+      'ytd-watch-metadata #title h1 yt-formatted-string': [watchTitleEl],
+      'ytd-compact-video-renderer #video-title': [multiRunEl],
+    },
+    fetchImpl: async (url) => {
+      const m = decodeURIComponent(url).match(/v=([A-Za-z0-9_-]{11})/);
+      const id = m?.[1];
+      if (id && titles[id]) return { ok: true, status: 200, json: async () => ({ title: titles[id] }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+
+  const handle = installTitleAntiTranslate(env.ctx);
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(textNode.nodeValue, 'Original Watch Title');
+  assert.equal(hostTextContentWrites, 0, 'Must mutate Text.nodeValue in-place, never host .textContent');
+  assert.equal(watchTitleEl.hasAttribute('is-empty'), false, 'Must clear stale is-empty attribute');
+  assert.equal(watchTitleEl.polymerController.isEmpty, false, 'Must reset controller.isEmpty');
+
+  assert.deepEqual(assignedPolymerText, { simpleText: 'Original Multi Run Title' });
+  assert.equal(multiHostTextContentWrites, 0, 'Multi-run yt-formatted-string must use Polymer .text property');
+
+  // Toggle OFF must also revert via nodeValue / Polymer .text without touching host .textContent
+  env.config.disableAutoTranslateTitles = false;
+  handle.updateConfig(new Set(['disableAutoTranslateTitles']));
+  assert.equal(textNode.nodeValue, 'Titre Traduit Watch');
+  assert.equal(hostTextContentWrites, 0, 'revertAll must also avoid direct host .textContent writes');
+  assert.deepEqual(assignedPolymerText, { simpleText: 'Titre Multi Traduit' });
+  assert.equal(multiHostTextContentWrites, 0);
+
+  handle.destroy();
+});
+
+test('installTitleAntiTranslate defers watch title DOM writes between yt-navigate-start and yt-page-data-updated', async () => {
+  const textNode = { nodeType: 3, nodeValue: 'Video A Title' };
+  const attrs = new Map([['title', 'Video A Title']]);
+  const watchTitleEl = {
+    tagName: 'YT-FORMATTED-STRING',
+    isConnected: true,
+    childNodes: [textNode],
+    get textContent() { return textNode.nodeValue; },
+    set textContent(v) { textNode.nodeValue = String(v); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    removeAttribute(k) { attrs.delete(k); },
+    hasAttribute(k) { return attrs.has(k); },
+  };
+
+  const fetched = [];
+  const titles = {
+    VidAlpha001: 'Video A Title',
+    VidBravo002: 'Video B Original Title',
+  };
+
+  const env = makeEnv({
+    pathname: '/watch',
+    href: 'https://www.youtube.com/watch?v=VidAlpha001',
+    queryMap: {
+      'ytd-watch-metadata #title h1 yt-formatted-string': [watchTitleEl],
+    },
+    fetchImpl: async (url) => {
+      const m = decodeURIComponent(url).match(/v=([A-Za-z0-9_-]{11})/);
+      const id = m?.[1];
+      fetched.push(id);
+      if (id && titles[id]) return { ok: true, status: 200, json: async () => ({ title: titles[id] }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    },
+  });
+  // Preserve multi-second safety timeouts while keeping short debounce timers fast
+  env.ctx.natives.setTimeout = (fn, ms) => globalThis.setTimeout(fn, ms >= 1000 ? ms : Math.min(ms, 10));
+
+  const handle = installTitleAntiTranslate(env.ctx);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(env.stats.titlesRestored, 0);
+
+  // Simulate SPA navigation start: URL switches to Video B while DOM still holds Video A's title
+  env.win.location.href = 'https://www.youtube.com/watch?v=VidBravo002';
+  env.win.dispatchEvent(new env.win.CustomEvent('yt-navigate-start'));
+  handle.scanNow();
+  await new Promise((r) => setTimeout(r, 40));
+
+  // Prefetched into cache, but did NOT prematurely overwrite Video A's DOM or falsely count a restore
+  assert.ok(fetched.includes('VidBravo002'), 'Should warm title cache during navigation');
+  assert.equal(textNode.nodeValue, 'Video A Title', 'Must not mutate stale watch title before yt-page-data-updated');
+  assert.equal(env.stats.titlesRestored, 0, 'Must not falsely increment titlesRestored mid-navigation');
+
+  // YouTube now renders Video B's (auto-translated) title and fires yt-page-data-updated
+  textNode.nodeValue = 'Titre B Traduit';
+  attrs.set('title', 'Titre B Traduit');
+  env.win.dispatchEvent(new env.win.CustomEvent('yt-page-data-updated'));
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.equal(textNode.nodeValue, 'Video B Original Title');
+  assert.equal(attrs.get('title'), 'Video B Original Title');
+  assert.equal(env.stats.titlesRestored, 1);
+
+  handle.destroy();
+});
+
+
