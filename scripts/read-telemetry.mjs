@@ -130,6 +130,15 @@ function findFirefoxProfiles() {
           activePaths.add(path.isAbsolute(rel) ? rel : path.join(root, rel));
         }
       }
+      for (const section of ini.split(/\r?\n(?=\[)/)) {
+        const pathMatch = /^Path=(.+)$/m.exec(section);
+        if (!pathMatch) continue;
+        const pVal = pathMatch[1].trim();
+        if (!pVal) continue;
+        const relMatch = /^IsRelative=(\d)$/m.exec(section);
+        const isRel = relMatch ? relMatch[1] !== '0' : !path.isAbsolute(pVal);
+        activePaths.add(isRel ? path.join(root, pVal) : pVal);
+      }
     }
     if (activePaths.size === 0) {
       for (const d of fs.readdirSync(root)) {
@@ -497,6 +506,14 @@ function summarize(raw, browser = '') {
     telemetrySilenced: totals.telemetrySilenced || 0,
     payloadItemsTrimmed: totals.payloadItemsTrimmed || 0,
     titlesRestored: totals.titlesRestored || 0,
+    ytcfgFlagsPatched: totals.ytcfgFlagsPatched || 0,
+    ripplesNeutralized: totals.ripplesNeutralized || 0,
+    preconnectsInjected: totals.preconnectsInjected || 0,
+    liveChatPruned: totals.liveChatPruned || 0,
+    previewPlayersCleaned: totals.previewPlayersCleaned || 0,
+    schedulerJobsPromoted: totals.schedulerJobsPromoted || 0,
+    playerShieldPatched: totals.playerShieldPatched || 0,
+    playerShieldToastsHidden: totals.playerShieldToastsHidden || 0,
   };
   out.resources = {
     peakJsHeapMB: resources.peakJsHeapMB ?? null,
@@ -676,7 +693,8 @@ function main() {
       `  Interactivity: INP p50/p95=${fmtMetric(l.interactionP50, l.interactionP95, n.interaction)}ms (max ${ia.maxInteractionMs}ms, slow>100ms=${ia.slowInteractions}) | longTasks=${s.capabilities.longTask ? `${ia.longTasks} (max ${ia.maxLongTaskMs}ms)` : 'n/a'}`,
       `  Playback quality: rebuffers=${pb.rebuffers}${pb.rebufferP50Ms != null ? ` (p50=${pb.rebufferP50Ms}ms)` : ''} | frames dropped=${pb.droppedVideoFrames}/${pb.totalVideoFrames} (${pb.droppedPct != null ? `${pb.droppedPct}%` : '-'})`,
       `  Prefetch hit %: getWatch=${h.getWatch ?? '-'}% | watchNext=${h.watchNext ?? '-'}% | browse=${h.browse ?? '-'}% | watch(cache=${wb.cacheHits}, split=${wb.splitFastPaths}, miss=${wb.misses})`,
-      `  Savings: sponsors=${sv.sponsorsSkipped} (${fmtDuration(sv.sponsorSecondsSaved)}) | imgsOffload=${sv.imagesOffloaded} | mseTrims=${sv.mseTrimsPerformed} (${fmtDuration(sv.mseSecondsFreed)}) | timers=${sv.backgroundTimersThrottled} | resizes=${sv.dampenedResizeLoops} | telemetryBlocked=${sv.telemetrySilenced} | itemsTrimmed=${sv.payloadItemsTrimmed} | titles=${sv.titlesRestored}`,
+      `  Savings: sponsors=${sv.sponsorsSkipped} (${fmtDuration(sv.sponsorSecondsSaved)}) | imgsOffload=${sv.imagesOffloaded} (restored=${sv.imagesRestored}) | mseTrims=${sv.mseTrimsPerformed} (${fmtDuration(sv.mseSecondsFreed)}) | timers=${sv.backgroundTimersThrottled} | resizes=${sv.dampenedResizeLoops} | telemetryBlocked=${sv.telemetrySilenced} | itemsTrimmed=${sv.payloadItemsTrimmed} | titles=${sv.titlesRestored}`,
+      `  Optimizations: ytcfg=${sv.ytcfgFlagsPatched} | preconnects=${sv.preconnectsInjected} | ripples=${sv.ripplesNeutralized} | liveChatPruned=${sv.liveChatPruned} | previewsCleaned=${sv.previewPlayersCleaned} | schedPromoted=${sv.schedulerJobsPromoted} | shieldPatched=${sv.playerShieldPatched} (toastsHidden=${sv.playerShieldToastsHidden})`,
       `  Resources & Shield: peakHeap=${s.capabilities.memory ? `${r.peakJsHeapMB ?? '-'}MB` : 'n/a'} | peakDOM=${r.peakDomNodes} | recoveries=${s.playerShieldRecoveries} | hardResets=${s.hardResetsTriggered} | errorEvents=${s.errorEvents.length}`,
       ...(s.alerts.length > 0 ? [`  Alerts: ${s.alerts.join(' | ')}`] : []),
     ];
