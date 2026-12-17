@@ -1,6 +1,7 @@
 import { dispatchJsonEvent, isDocumentFullscreen, isFn, isMediaPath, isStr, monoNow } from './dom-helpers.js';
 
-const TELEMETRY_FLUSH_INTERVAL_MS = 60_000;
+const TELEMETRY_FLUSH_INTERVAL_MS = 180_000;
+const TELEMETRY_VISIBILITY_FLUSH_THRESHOLD = 10;
 const TELEMETRY_DOM_SAMPLE_INTERVAL_MS = 180_000;
 const TELEMETRY_MAX_PENDING_SAMPLES = 30;
 const TELEMETRY_MAX_PENDING_EVENTS = 20;
@@ -585,13 +586,47 @@ export function installTelemetryCollector(ctx) {
     flushTimerId = null;
   }
 
+  function shouldFlushOnVisibilityHide() {
+    if (
+      pendingEvents.length > 0 ||
+      pendingRebuffers > 0 ||
+      pendingLongTasks > 0 ||
+      pendingSlowInteractions > 0
+    ) {
+      return true;
+    }
+    if (
+      (Number(stats?.playerShieldRecoveries) || 0) > (lastFlushedCounters.playerShieldRecoveries || 0) ||
+      (Number(stats?.hardResetsTriggered) || 0) > (lastFlushedCounters.hardResetsTriggered || 0)
+    ) {
+      return true;
+    }
+    let dirtyCount = 0;
+    for (let i = 0; i < deltaKeys.length; i += 1) {
+      const key = deltaKeys[i];
+      const diff = (Number(stats?.[key]) || 0) - (lastFlushedCounters[key] || 0);
+      if (diff > 0) {
+        dirtyCount += diff;
+        if (dirtyCount >= TELEMETRY_VISIBILITY_FLUSH_THRESHOLD) return true;
+      }
+    }
+    const timingKeys = Object.keys(pendingTimings);
+    for (let i = 0; i < timingKeys.length; i += 1) {
+      dirtyCount += pendingTimings[timingKeys[i]].length;
+      if (dirtyCount >= TELEMETRY_VISIBILITY_FLUSH_THRESHOLD) return true;
+    }
+    return false;
+  }
+
   function onVisibilityChange() {
     if (doc.hidden) {
       finalizeColdLcp();
       coldLoadInvalidated = true;
       activeNavInvalidated = true;
       stopFlushTimer();
-      flushNow();
+      if (shouldFlushOnVisibilityHide()) {
+        flushNow();
+      }
     } else {
       startFlushTimer();
     }

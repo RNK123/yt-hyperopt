@@ -97,7 +97,7 @@ export function psWrapTextEncode(teProto, config, { isActive, patchJsonStringBod
         !config.enabled ||
         !config.proactiveAdShield ||
         typeof input !== 'string' ||
-        input.length < 48 ||
+        input.length < 120 ||
         input.charCodeAt(0) !== 123
       ) {
         return nativeEncode.call(this, input);
@@ -108,7 +108,11 @@ export function psWrapTextEncode(teProto, config, { isActive, patchJsonStringBod
           const out = nativeEncode.call(this, input);
           return onEncoded ? onEncoded(out) : out;
         }
-        if (isActive() && (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))) {
+        if (
+          isActive() &&
+          input.includes('"context"') &&
+          (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))
+        ) {
           const next = patchJsonStringBody(input, true);
           if (next !== input) {
             const out = nativeEncode.call(this, next);

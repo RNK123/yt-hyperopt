@@ -580,7 +580,7 @@
     return true;
   }
 
-  const PERSIST_DEBOUNCE_MS = 6000;
+  const PERSIST_DEBOUNCE_MS = 15000;
 
   function createTelemetryStore(ext) {
     let cachedState = null;
@@ -652,6 +652,16 @@
       const next = writeChain.then(task, task);
       writeChain = next.catch(() => {});
       return next;
+    }
+
+    if (ext?.runtime?.onSuspend?.addListener) {
+      try {
+        ext.runtime.onSuspend.addListener(() => {
+          enqueue(() => flushDirty()).catch(() => {});
+        });
+      } catch {
+        // Ignore environments where onSuspend is unsupported
+      }
     }
 
     return {

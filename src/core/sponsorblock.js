@@ -163,6 +163,7 @@ export function installSponsorBlock(ctx) {
       maxEnds[i] = maxEnd;
     }
     activeMaxEnds = maxEnds;
+    if (attachedVideo) syncTimeUpdateListener(true);
   }
 
   function computeNextTriggerTime(currentTime) {
@@ -458,6 +459,9 @@ export function installSponsorBlock(ctx) {
     const barNeedsRestore = adHiddenBar || Boolean(renderedBarEl && renderedBarEl.isConnected === false);
     if (!force && !barNeedsRestore && t >= lastCheckedTime && t < nextTriggerTime) {
       lastCheckedTime = t;
+      if (nextTriggerTime === Infinity && !isAdShowing()) {
+        syncTimeUpdateListener(false);
+      }
       return;
     }
     if (!isVideoReadyForActiveId(attachedVideo)) return;
@@ -495,15 +499,22 @@ export function installSponsorBlock(ctx) {
     lastCheckedTime = postTime;
     nextTriggerTime = computeNextTriggerTime(postTime);
     scheduleNextPrecisionSkip(attachedVideo, force);
+    if (nextTriggerTime === Infinity && !barNeedsRestore && !isAdShowing()) {
+      syncTimeUpdateListener(false);
+    } else if (!timeupdateAttached) {
+      syncTimeUpdateListener(true);
+    }
   }
 
   function onEnded() {
     clearPrecisionTimer();
     autoSkippedUUIDs.clear();
     resetTimeTracking();
+    syncTimeUpdateListener(true);
   }
 
   function onSeeking() {
+    syncTimeUpdateListener(true);
     onTimeCheck(true);
   }
 
@@ -511,6 +522,7 @@ export function installSponsorBlock(ctx) {
     if (attachedVideo && activeSegments.length > 0 && (!renderedBarEl || renderedBarEl.isConnected === false)) {
       renderMarkers(attachedVideo);
     }
+    syncTimeUpdateListener(true);
     onTimeCheck(true);
   }
 
@@ -524,7 +536,10 @@ export function installSponsorBlock(ctx) {
   }
 
   function onMetadataOrDuration() {
-    if (attachedVideo) syncMarkersAndCheck(attachedVideo, true);
+    if (attachedVideo) {
+      syncTimeUpdateListener(true);
+      syncMarkersAndCheck(attachedVideo, true);
+    }
   }
 
   const videoEvents = [
@@ -537,12 +552,13 @@ export function installSponsorBlock(ctx) {
     ['durationchange', onMetadataOrDuration],
   ];
 
-  function syncTimeUpdateListener() {
+  function syncTimeUpdateListener(forceState) {
     if (!attachedVideo) {
       timeupdateAttached = false;
       return;
     }
-    const shouldAttach = config.enabled && config.sponsorBlock && activeSegments.length > 0;
+    const baseAllowed = config.enabled && config.sponsorBlock && activeSegments.length > 0;
+    const shouldAttach = forceState === false ? false : baseAllowed;
     if (shouldAttach && !timeupdateAttached) {
       attachedVideo.addEventListener('timeupdate', onTimeCheck);
       timeupdateAttached = true;

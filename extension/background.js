@@ -308,6 +308,7 @@ try {
     const prevAutoDiscard = autoDiscardEnabled;
     autoDiscardEnabled = Boolean(clean.enabled && clean.autoDiscardBackgroundTabs);
     hydrated = true;
+    syncTabListeners();
     await Promise.all([
       syncDiscardAlarm(clean, force),
       syncDnrRuleset(clean, force),
@@ -348,6 +349,7 @@ try {
             if (marker && typeof marker === 'object') {
               autoDiscardEnabled = Boolean(marker.autoDiscardEnabled);
               hydrated = true;
+              syncTabListeners();
               return;
             }
           } catch {
@@ -414,60 +416,97 @@ try {
       .catch(() => {});
   }
 
-  if (ext?.tabs?.onActivated?.addListener) {
-    ext.tabs.onActivated.addListener((activeInfo) => {
-      const tabId = activeInfo?.tabId;
-      onAutoDiscardTabEvent(tabId, () => {
-        const now = Date.now();
-        const winKey = activeInfo.windowId ?? 'default';
-        const prevTabId = activeTabByWindow.get(winKey);
-        activeTabByWindow.set(winKey, tabId);
-        return loadTabActivity().then((map) => {
-          if (typeof prevTabId === 'number' && prevTabId !== tabId) map[String(prevTabId)] = now;
-          map[String(tabId)] = now;
-          return persistTabActivity(map);
-        });
+  let tabListenersAttached = false;
+
+  function onTabActivated(activeInfo) {
+    const tabId = activeInfo?.tabId;
+    onAutoDiscardTabEvent(tabId, () => {
+      const now = Date.now();
+      const winKey = activeInfo.windowId ?? 'default';
+      const prevTabId = activeTabByWindow.get(winKey);
+      activeTabByWindow.set(winKey, tabId);
+      return loadTabActivity().then((map) => {
+        if (typeof prevTabId === 'number' && prevTabId !== tabId) map[String(prevTabId)] = now;
+        map[String(tabId)] = now;
+        return persistTabActivity(map);
       });
     });
   }
 
-  if (ext?.tabs?.onUpdated?.addListener) {
-    ext.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-      if (hydrated && !autoDiscardEnabled) return;
-      const isAudibleChange = typeof changeInfo?.audible === 'boolean';
-      const isComplete = changeInfo?.status === 'complete';
-      if (!isAudibleChange && !isComplete) return;
-      const tabUrl = tab?.url || changeInfo?.url;
-      if (tabUrl && !isSupportedYouTubeUrl(tabUrl)) return;
-      if (isAudibleChange || isSupportedYouTubeUrl(tabUrl)) {
-        onAutoDiscardTabEvent(tabId, () => markTabActivity(tabId));
-      }
-    });
+  function onTabUpdated(tabId, changeInfo, tab) {
+    if (hydrated && !autoDiscardEnabled) return;
+    const isAudibleChange = typeof changeInfo?.audible === 'boolean';
+    const isComplete = changeInfo?.status === 'complete';
+    if (!isAudibleChange && !isComplete) return;
+    const tabUrl = tab?.url || changeInfo?.url;
+    if (tabUrl && !isSupportedYouTubeUrl(tabUrl)) return;
+    if (isAudibleChange || isSupportedYouTubeUrl(tabUrl)) {
+      onAutoDiscardTabEvent(tabId, () => markTabActivity(tabId));
+    }
   }
 
-  if (ext?.tabs?.onRemoved?.addListener) {
-    ext.tabs.onRemoved.addListener((tabId) => {
-      if (typeof tabId !== 'number') return;
-      if (hydrated && !autoDiscardEnabled && activeTabByWindow.size === 0 && !tabActivityCache) return;
-      for (const [winKey, activeId] of activeTabByWindow.entries()) {
-        if (activeId === tabId) activeTabByWindow.delete(winKey);
-      }
-      let removedFromCache = false;
-      if (tabActivityCache && Object.hasOwn(tabActivityCache, String(tabId))) {
-        delete tabActivityCache[String(tabId)];
-        removedFromCache = true;
-      }
-      onAutoDiscardTabEvent(tabId, () =>
-        loadTabActivity().then((map) => {
-          if (Object.hasOwn(map, String(tabId))) {
-            delete map[String(tabId)];
-            return persistTabActivity(map);
-          }
-          return removedFromCache ? persistTabActivity(map) : undefined;
-        })
-      );
-    });
+  function onTabRemoved(tabId) {
+    if (typeof tabId !== 'number') return;
+    if (hydrated && !autoDiscardEnabled && activeTabByWindow.size === 0 && !tabActivityCache) return;
+    for (const [winKey, activeId] of activeTabByWindow.entries()) {
+      if (activeId === tabId) activeTabByWindow.delete(winKey);
+    }
+    let removedFromCache = false;
+    if (tabActivityCache && Object.hasOwn(tabActivityCache, String(tabId))) {
+      delete tabActivityCache[String(tabId)];
+      removedFromCache = true;
+    }
+    onAutoDiscardTabEvent(tabId, () =>
+      loadTabActivity().then((map) => {
+        if (Object.hasOwn(map, String(tabId))) {
+          delete map[String(tabId)];
+          return persistTabActivity(map);
+        }
+        return removedFromCache ? persistTabActivity(map) : undefined;
+      })
+    );
   }
+
+  function attachTabListeners() {
+    if (tabListenersAttached) return;
+    tabListenersAttached = true;
+    if (ext?.tabs?.onActivated?.addListener) {
+      ext.tabs.onActivated.addListener(onTabActivated);
+    }
+    if (ext?.tabs?.onUpdated?.addListener) {
+      let attachedWithFilter = false;
+      if (ext?.runtime?.getBrowserInfo) {
+        try {
+          ext.tabs.onUpdated.addListener(onTabUpdated, { properties: ['status', 'audible'] });
+          attachedWithFilter = true;
+        } catch {
+          attachedWithFilter = false;
+        }
+      }
+      if (!attachedWithFilter) {
+        ext.tabs.onUpdated.addListener(onTabUpdated);
+      }
+    }
+    if (ext?.tabs?.onRemoved?.addListener) {
+      ext.tabs.onRemoved.addListener(onTabRemoved);
+    }
+  }
+
+  function detachTabListeners() {
+    if (!tabListenersAttached) return;
+    tabListenersAttached = false;
+    try { ext?.tabs?.onActivated?.removeListener?.(onTabActivated); } catch {}
+    try { ext?.tabs?.onUpdated?.removeListener?.(onTabUpdated); } catch {}
+    try { ext?.tabs?.onRemoved?.removeListener?.(onTabRemoved); } catch {}
+  }
+
+  function syncTabListeners() {
+    if (autoDiscardEnabled) attachTabListeners();
+    else detachTabListeners();
+  }
+
+  // Register synchronously at top level per MV3 spec; detached in syncAllFromConfig/hydrateOnWakeup when disabled.
+  attachTabListeners();
 
   // --- SponsorBlock cross-tab proxy + L1/L2 cache ---
   function setBoundedL1(key, entry) {

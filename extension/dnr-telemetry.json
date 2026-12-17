@@ -350,5 +350,16 @@
       "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
       "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
     }
+  },
+  {
+    "id": 33,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "||youtube.com/generate_204",
+      "initiatorDomains": ["www.youtube.com", "m.youtube.com"],
+      "excludedRequestDomains": ["googlevideo.com", "c.youtube.com"],
+      "resourceTypes": ["xmlhttprequest", "ping", "image", "other"]
+    }
   }
 ]
