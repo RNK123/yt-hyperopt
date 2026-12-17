@@ -130,7 +130,7 @@ export function createBrowsePrefetcher(ctx, rt) {
           }
           return null;
         }
-        if (entry.claimed && ctx.hasJsonParseHook) {
+        if (entry.claimed) {
           stats.browsePrefetched += 1;
           return { rawRes: res };
         }

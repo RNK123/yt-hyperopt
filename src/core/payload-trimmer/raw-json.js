@@ -21,19 +21,24 @@ function parseJsonSafe(rawText) {
   try { return NATIVE_JSON_PARSE(rawText); } catch { return null; }
 }
 
+function ptFindJsonStringEnd(raw, quoteIdx) {
+  let q = raw.indexOf('"', quoteIdx + 1);
+  while (q !== -1 && raw.charCodeAt(q - 1) === 92) {
+    let bs = 1;
+    while (q - 1 - bs > quoteIdx && raw.charCodeAt(q - 1 - bs) === 92) bs += 1;
+    if ((bs & 1) === 0) break;
+    q = raw.indexOf('"', q + 1);
+  }
+  return q;
+}
+
 function ptFindJsonClose(raw, openIdx, openCh, closeCh) {
   const len = raw.length;
   let depth = 0;
   for (let i = openIdx; i < len; i++) {
     const c = raw.charCodeAt(i);
     if (c === 34) {
-      let q = raw.indexOf('"', i + 1);
-      while (q !== -1 && raw.charCodeAt(q - 1) === 92) {
-        let bs = 1;
-        while (q - 1 - bs > i && raw.charCodeAt(q - 1 - bs) === 92) bs += 1;
-        if ((bs & 1) === 0) break;
-        q = raw.indexOf('"', q + 1);
-      }
+      const q = ptFindJsonStringEnd(raw, i);
       if (q === -1) return -1;
       i = q;
       continue;
@@ -567,7 +572,120 @@ export function trimWatchNextPayload(rawJsonText, config) {
   );
 }
 
+function ptSkipJsonValue(raw, startIdx, len) {
+  if (startIdx >= len) return -1;
+  const ch = raw.charCodeAt(startIdx);
+  if (ch === 123) {
+    const end = ptFindJsonClose(raw, startIdx, 123, 125);
+    return end === -1 ? -1 : end + 1;
+  }
+  if (ch === 91) {
+    const end = ptFindJsonClose(raw, startIdx, 91, 93);
+    return end === -1 ? -1 : end + 1;
+  }
+  if (ch === 34) {
+    const end = ptFindJsonStringEnd(raw, startIdx);
+    return end === -1 ? -1 : end + 1;
+  }
+  let i = startIdx;
+  while (i < len) {
+    const c = raw.charCodeAt(i);
+    if (c <= 32 || c === 44 || c === 125 || c === 93) break;
+    i += 1;
+  }
+  return i > startIdx ? i : -1;
+}
+
+function ptTrySpliceGetWatch(raw, config) {
+  const len = raw.length;
+  let p = ptSkipWs(raw, 0, len);
+  if (p >= len || raw.charCodeAt(p) !== 91) return null;
+  p = ptSkipWs(raw, p + 1, len);
+  if (p < len && raw.charCodeAt(p) === 93) {
+    return ptSkipWs(raw, p + 1, len) === len ? { text: raw, trimmedItems: 0 } : null;
+  }
+
+  const ranges = [];
+  let totalTrimmed = 0;
+
+  while (p < len) {
+    const elCh = raw.charCodeAt(p);
+    if (elCh === 123) {
+      let kp = ptSkipWs(raw, p + 1, len);
+      if (kp < len && raw.charCodeAt(kp) === 125) {
+        p = kp + 1;
+      } else {
+        while (kp < len) {
+          if (raw.charCodeAt(kp) !== 34) return null;
+          const kEnd = ptFindJsonStringEnd(raw, kp);
+          if (kEnd === -1) return null;
+          const isWatchNextKey = kEnd - kp === 18 && raw.startsWith('"watchNextResponse"', kp);
+          const colon = ptSkipWs(raw, kEnd + 1, len);
+          if (colon >= len || raw.charCodeAt(colon) !== 58) return null;
+          const valStart = ptSkipWs(raw, colon + 1, len);
+          if (valStart >= len) return null;
+
+          if (isWatchNextKey && raw.charCodeAt(valStart) === 123) {
+            const valEnd = ptFindJsonClose(raw, valStart, 123, 125);
+            if (valEnd === -1) return null;
+            const wnSlice = raw.slice(valStart, valEnd + 1);
+            if (hasWatchNextMarker(wnSlice)) {
+              const spliced = ptTrySpliceWatchNext(wnSlice, config);
+              if (spliced === null) return null;
+              if (spliced.trimmedItems > 0) {
+                totalTrimmed += spliced.trimmedItems;
+                ranges.push({ start: valStart, end: valEnd + 1, replacement: spliced.text });
+              }
+            }
+            kp = ptSkipWs(raw, valEnd + 1, len);
+          } else {
+            const valAfter = ptSkipJsonValue(raw, valStart, len);
+            if (valAfter === -1) return null;
+            kp = ptSkipWs(raw, valAfter, len);
+          }
+
+          if (kp >= len) return null;
+          const sep = raw.charCodeAt(kp);
+          if (sep === 44) {
+            kp = ptSkipWs(raw, kp + 1, len);
+          } else if (sep === 125) {
+            p = kp + 1;
+            break;
+          } else {
+            return null;
+          }
+        }
+      }
+    } else {
+      const nextP = ptSkipJsonValue(raw, p, len);
+      if (nextP === -1) return null;
+      p = nextP;
+    }
+
+    p = ptSkipWs(raw, p, len);
+    if (p >= len) return null;
+    const arrSep = raw.charCodeAt(p);
+    if (arrSep === 44) {
+      p = ptSkipWs(raw, p + 1, len);
+    } else if (arrSep === 93) {
+      if (ptSkipWs(raw, p + 1, len) !== len) return null;
+      break;
+    } else {
+      return null;
+    }
+  }
+
+  if (ranges.length === 0) return { text: raw, trimmedItems: 0 };
+  const out = ptApplyRanges(raw, ranges);
+  return out === null ? null : { text: out, trimmedItems: totalTrimmed };
+}
+
 export function trimGetWatchPayload(rawJsonText, config) {
+  if (!config?.enabled || !config.trimWatchPayload || !rawJsonText || !isStr(rawJsonText) || !hasWatchNextMarker(rawJsonText)) {
+    return { text: rawJsonText, trimmedItems: 0 };
+  }
+  const spliced = ptTrySpliceGetWatch(rawJsonText, config);
+  if (spliced !== null) return spliced;
   return ptTrimJsonPayload(rawJsonText, config, 'trimWatchPayload', hasWatchNextMarker, (parsed) => {
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
     let totalTrimmed = 0;

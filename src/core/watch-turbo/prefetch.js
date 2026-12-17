@@ -28,9 +28,39 @@ import { createBrowsePrefetcher } from './predictive-browse.js';
 export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
   const { win, config, stats } = ctx;
   const browsePf = createBrowsePrefetcher(ctx, rt);
+  const textFlightMeta = new Map();
 
-  function runWatchTextPrefetch({ apiUrl, payload, priority, cacheMap, flightMap, key, ttlMs, maxEntries, handleAuthReject = false, transformText = null, onStored = null }) {
+  const origAbortHover = rt.abortHover;
+  rt.abortHover = (keep = null, opts = {}) => {
+    origAbortHover?.(keep, opts);
+    if (textFlightMeta.size === 0) return;
+    const { includeUrgent = true, keepPrefix = null, lowPriorityOnly = false } = opts;
+    if (lowPriorityOnly) return;
+    const isKeepStr = isStr(keep);
+    const isKeepArr = !isKeepStr && Array.isArray(keep);
+    for (const [k, meta] of textFlightMeta.entries()) {
+      if (meta.flightMap.get(k) !== meta.promise) {
+        textFlightMeta.delete(k);
+        continue;
+      }
+      if (!includeUrgent && meta.urgent) continue;
+      if (
+        (keepPrefix && isStr(k) && k.startsWith(keepPrefix)) ||
+        (keep !== null && (isKeepStr ? k === keep : isKeepArr ? keep.includes(k) : false))
+      ) {
+        continue;
+      }
+      try {
+        meta.abortController?.abort();
+      } catch {}
+      meta.flightMap.delete(k);
+      textFlightMeta.delete(k);
+    }
+  };
+
+  function runWatchTextPrefetch({ apiUrl, payload, priority, cacheMap, flightMap, key, ttlMs, maxEntries, handleAuthReject = false, transformText = null, onStored = null, urgent = false }) {
     const startGen = rt.wGen;
+    const abortController = wtCreateAbortController(win);
     rt.actPf += 1;
     const fetchOpts = {
       method: 'POST',
@@ -39,8 +69,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       body: JSON.stringify(payload),
     };
     if (priority) fetchOpts.priority = priority;
+    if (abortController) fetchOpts.signal = abortController.signal;
     const p = rt.nf(apiUrl, fetchOpts)
       .then(async (res) => {
+        if (abortController?.signal?.aborted) return null;
         if (!res || res.status !== 200) {
           if (handleAuthReject && res && (res.status === 401 || res.status === 403)) {
             rt.onAuthRejected?.(res.status);
@@ -48,7 +80,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
           return null;
         }
         const rawText = await res.text();
-        if (!rawText || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
+        if (abortController?.signal?.aborted || !rawText || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
           return null;
         }
         const bodyText = transformText ? transformText(rawText) : rawText;
@@ -63,8 +95,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       .finally(() => {
         rt.actPf = Math.max(0, rt.actPf - 1);
         if (flightMap.get(key) === p) flightMap.delete(key);
+        if (textFlightMeta.get(key)?.promise === p) textFlightMeta.delete(key);
       });
     flightMap.set(key, p);
+    textFlightMeta.set(key, { flightMap, promise: p, abortController, urgent: Boolean(urgent) });
   }
 
   function prefetchWatchNext(target, { urgent = false } = {}) {
@@ -74,7 +108,14 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     const playlistIndex = wtZeroBasedPlaylistIndex(target);
     const key = getNextCacheKey(target.videoId, target.playlistId, playlistIndex);
-    if (getFreshCache(rt.nextC, key) || rt.nextF.has(key)) return;
+    if (getFreshCache(rt.nextC, key)) return;
+    if (rt.nextF.has(key)) {
+      if (urgent) {
+        const meta = textFlightMeta.get(key);
+        if (meta) meta.urgent = true;
+      }
+      return;
+    }
     // A speculative hover /next for the same target is already cached or in flight.
     if (rt.hasSpecNext?.(target)) return;
 
@@ -95,6 +136,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       key,
       ttlMs: 90_000,
       maxEntries: 4,
+      urgent,
       transformText: (rawText) =>
         ctx.hasJsonParseHook ? rawText : wtTrimPayloadAndCount(trimWatchNextPayload, rawText, config, stats).text,
       onStored: () => { stats.watchNextPrefetched += 1; },
@@ -275,7 +317,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     // and feeds it into split-watch without triggering SABR throttling or startup buffering.
     const poToken = rt.getPoToken?.() || null;
     if (!poToken && rt.hasSeenPoToken?.()) {
-      prefetchWatchNext(target, { urgent });
+      if (urgent) prefetchWatchNext(target, { urgent: true });
       return false;
     }
 

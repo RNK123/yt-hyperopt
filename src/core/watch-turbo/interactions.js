@@ -118,7 +118,8 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     const browseKey = getBrowseCacheKey(browseTarget.browseId, browseTarget.params);
     rt.clrNav(true);
     rt.navB = browseKey ? { key: browseKey, ts: Date.now() } : null;
-    boost.markNavPlaying?.();
+    boost.boost?.(1500);
+    boost.wrapYt?.();
     const isSelfRefresh = wtIsHomeOrSubsPath(browseKey, win.location?.pathname || '');
     if (config.warpBrowsePrefetch && (isSelfRefresh || !rt.hasFreshExplicitBrowseCache?.(browseKey))) {
       pf.browse(browseTarget, anchorHref, { urgent: true });
