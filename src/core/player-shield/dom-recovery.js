@@ -15,9 +15,25 @@ import {
 } from './payload.js';
 
 const PS_TOAST_RE = /snackbar|toast|notification/i;
-const PS_TOAST_TITLE_SEL = '.snackbarViewModelTitle, yt-formatted-string#text.yt-notification-action-renderer';
+const PS_TOAST_TITLE_SEL =
+  '.snackbarViewModelTitle, .ytSnackbarViewModelText, yt-formatted-string#text.yt-notification-action-renderer, yt-notification-action-renderer #text';
 const PS_TOAST_HOST_SEL = 'snackbar-container, tp-yt-paper-toast, yt-notification-action-renderer, #toast';
 const PS_TOAST_SUBTREE_SEL = `${PS_TOAST_HOST_SEL}, ${PS_TOAST_TITLE_SEL}`;
+const PS_RESUME_VERIFY_TTL_MS = 20000;
+
+function psReadCurrentTime(player, video = null) {
+  try {
+    if (isFn(player?.getCurrentTime)) {
+      const pt = player.getCurrentTime();
+      if (Number.isFinite(pt) && pt > 0) return pt;
+    }
+  } catch {}
+  try {
+    const v = video || player?.querySelector?.('video');
+    if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) return v.currentTime;
+  } catch {}
+  return 0;
+}
 
 function isBufferHealthEmpty(st) {
   const raw = st?.buffer_health_seconds;
@@ -93,6 +109,47 @@ export function createShieldDomRecovery(ctx, env) {
   let observedFlexy = null;
   let errorScreenHidden = false;
   let hiddenToastCount = 0;
+  let pendingResume = null;
+
+  function clearPendingResume() {
+    pendingResume = null;
+  }
+
+  function verifyPendingResume(video) {
+    if (!pendingResume || !env.isActive()) return false;
+    const pr = pendingResume;
+    if (Date.now() - pr.armedAt > PS_RESUME_VERIFY_TTL_MS) {
+      pendingResume = null;
+      return false;
+    }
+    const { player, videoId } = env.watch();
+    if (!videoId || videoId !== pr.videoId) {
+      pendingResume = null;
+      return false;
+    }
+    const cur = psReadCurrentTime(player, video);
+    if (cur >= pr.time - 2) {
+      pendingResume = null;
+      const st = env.vidState(videoId);
+      if (st) st.resumeAt = 0;
+      return false;
+    }
+    if (pr.attempts < 2 && cur <= 2) {
+      pr.attempts += 1;
+      try {
+        if (isFn(player?.seekTo)) {
+          player.seekTo(pr.time, true);
+          return true;
+        }
+        if (video && typeof video.currentTime === 'number') {
+          video.currentTime = pr.time;
+          return true;
+        }
+      } catch {}
+    }
+    if (pr.attempts >= 2) pendingResume = null;
+    return false;
+  }
 
   function maybeRestorePlaylist(player) {
     const href = win.location?.href || '';
@@ -149,9 +206,11 @@ export function createShieldDomRecovery(ctx, env) {
     const now = Date.now();
     if (now - st.lastReloadTs < SHIELD_RELOAD_COOLDOWN_MS) return false;
 
-    if (advance && st.idx < SHIELD_MODES.length - 1) {
+    const isNoneMode = SHIELD_MODES[st.idx] === 'none';
+    const effectiveAdvance = advance || (isNoneMode && st.lastReloadIdx === st.idx);
+    if (effectiveAdvance && st.idx < SHIELD_MODES.length - 1) {
       st.idx += 1;
-    } else if (advance || st.retries >= SHIELD_MODES.length) {
+    } else if (effectiveAdvance || st.retries >= SHIELD_MODES.length) {
       st.exhausted = true;
       env.setVis(false);
       toggleErrorScreenVisibility(false);
@@ -160,6 +219,7 @@ export function createShieldDomRecovery(ctx, env) {
 
     st.retries += 1;
     st.lastReloadTs = now;
+    st.lastReloadIdx = st.idx;
     if (SHIELD_MODES[st.idx] === 'none') env.setVis(false);
     else scrubStaleUboUaTag();
     if (reason === 'error') toggleErrorScreenVisibility(true);
@@ -170,8 +230,15 @@ export function createShieldDomRecovery(ctx, env) {
       const loadedId = player.getVideoData?.()?.video_id || player.getPlayerResponse?.()?.videoDetails?.videoId || null;
       const sameVideoLoaded = !loadedId || loadedId === targetId;
       const stalledAtStart = reason === 'error' && isPlayerStalledAtStart(player);
-      const curTime = sameVideoLoaded && !stalledAtStart && isFn(player.getCurrentTime) ? player.getCurrentTime() : 0;
-      const resumeAt = Number.isFinite(curTime) && curTime > 1 ? Math.floor(curTime) : t;
+      const curTime = sameVideoLoaded && !stalledAtStart ? psReadCurrentTime(player) : 0;
+      const savedResume = Number.isFinite(st.resumeAt) && st.resumeAt > 1 ? st.resumeAt : 0;
+      const resumeAt = Number.isFinite(curTime) && curTime > 1 ? Math.floor(curTime) : (savedResume || t);
+      if (resumeAt > 1) {
+        st.resumeAt = resumeAt;
+        pendingResume = { videoId: targetId, time: resumeAt, armedAt: now, attempts: 0 };
+      } else {
+        pendingResume = null;
+      }
       ctx.onShieldReloadVideo?.(targetId);
       player.loadVideoById(targetId, resumeAt);
       stats.playerShieldRecoveries += 1;
@@ -242,6 +309,8 @@ export function createShieldDomRecovery(ctx, env) {
         const container =
           titleEl.closest?.('.ytSnackbarContainerOpened') ||
           titleEl.closest?.('snackbar-view-model') ||
+          titleEl.closest?.('yt-snackbar-view-model') ||
+          titleEl.closest?.('tp-yt-paper-toast') ||
           titleEl.closest?.('#toast') ||
           titleEl;
         if (!isInterruptionSnackbarText(titleEl?.textContent || '')) {
@@ -458,6 +527,8 @@ export function createShieldDomRecovery(ctx, env) {
     reload: triggerPlayerReload,
     checkErr: checkPlayerErrorState,
     showErr: () => toggleErrorScreenVisibility(false),
+    verifyResume: verifyPendingResume,
+    clearResume: clearPendingResume,
     scanSnack: scanSnackbars,
     attachObs: attachScopedObservers,
     detachObs: detachScopedObservers,
@@ -468,10 +539,20 @@ export function psCreateStallWatchdog(ctx, env) {
   const { doc, natives } = ctx;
   let stallTimer = null;
   let pendingColdVideo = null;
+  let seekSeq = 0;
 
   function clearStall() {
     pendingColdVideo = null;
     stallTimer = clearTimer(natives, stallTimer);
+  }
+
+  function onSeek(video) {
+    seekSeq += 1;
+    if (stallTimer === null) return;
+    clearStall();
+    if (video && !video.paused && !video.ended && video.isConnected !== false) {
+      armWait(video);
+    }
   }
 
   function isColdInitialBlocked(st, video) {
@@ -485,7 +566,7 @@ export function psCreateStallWatchdog(ctx, env) {
 
   function armWait(video) {
     if (!env.isActive() || stallTimer !== null) return;
-    if (!env.href().watch || video.closest?.('#inline-preview-player')) return;
+    if (!env.href().watch || video.paused || video.ended || video.closest?.('#inline-preview-player')) return;
     const { player, videoId, startSeconds } = env.watch();
     if (!videoId) return;
     const st = env.vidState(videoId);
@@ -501,26 +582,24 @@ export function psCreateStallWatchdog(ctx, env) {
     let delayMs;
     let earlyStartStall = false;
     let earlyStartTime = 0;
+    const armedSeekSeq = seekSeq;
+    const armedSeekTime = isSeeking ? psReadCurrentTime(player, video) : 0;
     if (st.patchedOnce) {
       if (isSeeking) delayMs = SHIELD_POST_PATCH_SEEK_STALL_MS;
       else if (isPlayerStalledAtStart(player)) delayMs = SHIELD_STALL_PATCHED_MS;
       else if (isPlayerEarlyStartStall(player, startSeconds)) {
         earlyStartStall = true;
-        try {
-          const curT = isFn(player?.getCurrentTime) ? player.getCurrentTime() : video.currentTime;
-          earlyStartTime = Number.isFinite(curT) ? curT : 0;
-        } catch {
-          earlyStartTime = 0;
-        }
+        earlyStartTime = psReadCurrentTime(player, video);
         delayMs = SHIELD_POST_PATCH_EARLY_STALL_MS;
       } else return;
     } else {
       delayMs = isSeeking ? SHIELD_SEEK_STALL_MS : SHIELD_STALL_UNPATCHED_MS;
     }
 
-    stallTimer = natives.setTimeout(() => {
+    const myTimerId = natives.setTimeout(() => {
+      if (stallTimer !== myTimerId) return;
       stallTimer = null;
-      if (!env.isActive()) return;
+      if (!env.isActive() || video.paused || video.ended) return;
       const cur = env.watch();
       if (!cur.videoId || cur.videoId !== videoId || !cur.player) return;
       const curSt = env.vidState(videoId);
@@ -529,24 +608,32 @@ export function psCreateStallWatchdog(ctx, env) {
         env.reload(videoId, curSt.patchedOnce && curSt.idx === curSt.lastPatchedIdx, 'stall');
         return;
       }
+      if (hasHealthyForwardBuffer(video)) return;
       if (!curSt.patchedOnce) {
         if (isPlayerBufferingEmpty(cur.player)) {
-          if (!isSeeking && isColdInitialBlocked(curSt, video)) return;
-          env.reload(videoId, false, 'seek_stall');
+          if (isSeeking) {
+            if (!video.seeking || seekSeq !== armedSeekSeq) return;
+            const curNow = psReadCurrentTime(cur.player, video);
+            if (Math.abs(curNow - armedSeekTime) >= 0.5) return;
+            env.reload(videoId, false, 'seek_stall');
+          } else {
+            if (isColdInitialBlocked(curSt, video)) return;
+            env.reload(videoId, false, 'stall');
+          }
         }
-      } else if (isSeeking && video.seeking && isPlayerBufferingEmpty(cur.player)) {
-        env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'seek_stall');
+      } else if (isSeeking && video.seeking && seekSeq === armedSeekSeq && isPlayerBufferingEmpty(cur.player)) {
+        const curNow = psReadCurrentTime(cur.player, video);
+        if (Math.abs(curNow - armedSeekTime) < 0.5) {
+          env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'seek_stall');
+        }
       } else if (earlyStartStall && isPlayerEarlyStartStall(cur.player, cur.startSeconds)) {
-        let curNow = 0;
-        try {
-          const t = isFn(cur.player.getCurrentTime) ? cur.player.getCurrentTime() : video.currentTime;
-          curNow = Number.isFinite(t) ? t : 0;
-        } catch {}
+        const curNow = psReadCurrentTime(cur.player, video);
         if (Math.abs(curNow - earlyStartTime) < 0.25) {
           env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'early_stall');
         }
       }
     }, delayMs);
+    stallTimer = myTimerId;
   }
 
   function rearmPending() {
@@ -557,5 +644,5 @@ export function psCreateStallWatchdog(ctx, env) {
     armWait(video);
   }
 
-  return { clearStall, armWait, rearmPending };
+  return { clearStall, onSeek, armWait, rearmPending };
 }

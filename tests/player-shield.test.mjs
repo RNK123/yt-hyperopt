@@ -293,6 +293,8 @@ test('cleanPlayerResponseObject strips muteOnStart/youThereRenderer, fixes locke
 
 test('isInterruptionSnackbarText matches interruption notices and preserves normal toasts', () => {
   assert.equal(isInterruptionSnackbarText('Votre lecteur se bloque ?'), true);
+  assert.equal(isInterruptionSnackbarText('La lecture de la vidéo se bloque ?'), true);
+  assert.equal(isInterruptionSnackbarText('La lecture se bloque ?'), true);
   assert.equal(isInterruptionSnackbarText('  Experiencing interruptions?  '), true);
   assert.equal(isInterruptionSnackbarText('Kesintiler mi yaşıyorsunuz?'), true);
   assert.equal(isInterruptionSnackbarText('Возникли неполадки?'), true);
@@ -807,7 +809,7 @@ test('installPlayerShield waiting watchdog recovers fast startup stall and unpat
   const video = { tagName: 'VIDEO', seeking: true, closest: () => null };
   env.emitDoc('waiting', { target: video });
   assert.equal(env.timers.length, 1);
-  assert.equal(env.timers[0].ms, 2000);
+  assert.equal(env.timers[0].ms, 4500);
 
   // Playing clears watchdog before it fires
   env.emitDoc('playing', { target: video });
@@ -929,11 +931,11 @@ test('installPlayerShield speculative prefetch does not pollute patchedOnce and 
   env.emitDoc('waiting', { target: video });
   assert.equal(env.timers.length, 1);
 
-  // Seeking waiting on already-patched video arms conservative 4000ms timer
+  // Seeking waiting on already-patched video arms conservative 10000ms timer
   video.seeking = true;
   env.emitDoc('waiting', { target: video });
   assert.equal(env.timers.length, 2);
-  assert.equal(env.timers[1].ms, 4000);
+  assert.equal(env.timers[1].ms, 10000);
 
   // With non-zero buffer health (4.00 s), firing does NOT reload
   env.timers[1].fn();
@@ -943,7 +945,7 @@ test('installPlayerShield speculative prefetch does not pollute patchedOnce and 
   bufHealth = '0.00 s';
   env.emitDoc('waiting', { target: video });
   assert.equal(env.timers.length, 3);
-  assert.equal(env.timers[2].ms, 4000);
+  assert.equal(env.timers[2].ms, 10000);
   env.timers[2].fn();
   assert.equal(reloads.length, 1);
   assert.equal(shield.getMode('vidSpec1'), 'param_second');

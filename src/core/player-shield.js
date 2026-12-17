@@ -33,12 +33,14 @@ const PS_NOOP_RECOVERY = {
   reload: PS_NOOP,
   scrubUa: PS_NOOP,
   showErr: PS_NOOP,
+  verifyResume: PS_NOOP,
+  clearResume: PS_NOOP,
   attachObs: PS_NOOP,
   detachObs: PS_NOOP,
   checkErr: PS_NOOP,
   scanSnack: PS_NOOP,
 };
-const PS_NOOP_WATCHDOG = { clearStall: PS_NOOP, armWait: PS_NOOP, rearmPending: PS_NOOP };
+const PS_NOOP_WATCHDOG = { clearStall: PS_NOOP, onSeek: PS_NOOP, armWait: PS_NOOP, rearmPending: PS_NOOP };
 
 export function installPlayerShield(ctx) {
   const { win, doc, config, stats } = ctx;
@@ -136,7 +138,7 @@ export function installPlayerShield(ctx) {
     const key = videoId || '__default__';
     let st = videoModes.get(key);
     if (!st) {
-      st = { idx: 0, lastPatchedIdx: -1, retries: 0, lastReloadTs: 0, patchedOnce: false, exhausted: false };
+      st = { idx: 0, lastPatchedIdx: -1, lastReloadIdx: -1, retries: 0, lastReloadTs: 0, resumeAt: 0, patchedOnce: false, exhausted: false };
       setBounded(videoModes, key, st, SHIELD_MAX_TRACKED_VIDEOS);
     }
     return st;
@@ -402,15 +404,35 @@ export function installPlayerShield(ctx) {
     if (doc.readyState === 'loading') runWhenDomReady(ctx, onDomReady);
     else onDomReady(); // 'interactive' or 'complete' (late injection): still clean the initial response & check errors
 
-    const onPlaybackResumed = (ev) => {
+    const onPlaybackStopped = (ev) => {
       if (ev?.target?.tagName !== 'VIDEO') return;
       if (pendingWaitingVideo === ev.target) pendingWaitingVideo = null;
       watchdog.clearStall();
       recovery.showErr();
     };
-    for (const ev of ['playing', 'canplay', 'pause', 'ended']) {
+    const onPlaybackResumed = (ev) => {
+      if (ev?.target?.tagName !== 'VIDEO') return;
+      if (pendingWaitingVideo === ev.target) pendingWaitingVideo = null;
+      watchdog.clearStall();
+      recovery.showErr();
+      recovery.verifyResume(ev.target);
+    };
+    for (const ev of ['playing', 'canplay']) {
       onSharedEvent(doc, ev, onPlaybackResumed, { passive: true, capture: true });
     }
+    for (const ev of ['pause', 'ended']) {
+      onSharedEvent(doc, ev, onPlaybackStopped, { passive: true, capture: true });
+    }
+    onSharedEvent(
+      doc,
+      'seeking',
+      (ev) => {
+        if (!isActiveForCurrentPage() || ev?.target?.tagName !== 'VIDEO') return;
+        if (pendingWaitingVideo === ev.target) pendingWaitingVideo = null;
+        watchdog.onSeek(ev.target);
+      },
+      { passive: true, capture: true }
+    );
     onSharedEvent(doc, 'visibilitychange', () => watchdog.rearmPending(), { passive: true });
     onSharedEvent(win, 'load', () => watchdog.rearmPending(), { passive: true });
     onSharedEvent(
@@ -436,6 +458,7 @@ export function installPlayerShield(ctx) {
     hasSpaNavigated = true;
     pendingWaitingVideo = null;
     watchdog.clearStall();
+    recovery.clearResume();
     recovery.scrubUa();
     recovery.showErr();
   }, { passive: true });
@@ -458,6 +481,7 @@ export function installPlayerShield(ctx) {
     if (!isEnabled()) {
       pendingWaitingVideo = null;
       watchdog.clearStall();
+      recovery.clearResume();
       setVisibilityVisible(false);
       recovery.detachObs();
     } else {

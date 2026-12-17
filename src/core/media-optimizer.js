@@ -272,7 +272,7 @@ export function installMediaOptimizer(ctx) {
     onSharedEvent(win, 'yt-navigate-finish', pruneDeadBuffers, { passive: true });
     onSharedEvent(doc, 'playing', ensureTrimTimer, { capture: true, passive: true });
     const bumpSeekCooldown = () => {
-      seekCooldownUntil = bumpDeadline(seekCooldownUntil, 5000);
+      seekCooldownUntil = bumpDeadline(seekCooldownUntil, 15000);
     };
     onSharedEvent(doc, 'seeking', bumpSeekCooldown, { capture: true, passive: true });
     onSharedEvent(doc, 'seeked', bumpSeekCooldown, { capture: true, passive: true });

@@ -12,8 +12,8 @@ export const SHIELD_RELOAD_COOLDOWN_MS = 250;
 export const SHIELD_STALL_UNPATCHED_MS = 5000;
 export const SHIELD_STALL_PATCHED_MS = 1500;
 export const SHIELD_POST_PATCH_EARLY_STALL_MS = 2500;
-export const SHIELD_SEEK_STALL_MS = 2000;
-export const SHIELD_POST_PATCH_SEEK_STALL_MS = 4000;
+export const SHIELD_SEEK_STALL_MS = 4500;
+export const SHIELD_POST_PATCH_SEEK_STALL_MS = 10000;
 
 export const SHIELD_PRESERVE_STATUSES = new Set([
   'LOGIN_REQUIRED',
@@ -22,7 +22,7 @@ export const SHIELD_PRESERVE_STATUSES = new Set([
 ]);
 
 const SHIELD_INTERRUPTION_RE =
-  /^(?:votre lecteur se bloque|des interruptions|experiencing interruptions|experiencing playback issues|having trouble playing|возникли неполадки|film nie odtwarza si[eę] p[łl]ynnie|wiedergabe unterbrochen|st[öo]rungen bei der wiedergabe|¿tienes interrupciones|interrupciones en la reproducci[oó]n|kesintiler mi ya[sş][ıi]yorsun|interruzioni nella riproduzione|está sofrendo interrupções|재생이 중단)/i;
+  /^(?:votre lecteur se bloque|la lecture(?: de la vid[eé]o)? se bloque|des interruptions|experiencing interruptions|experiencing playback issues|having trouble playing|возникли неполадки|film nie odtwarza si[eę] p[łl]ynnie|wiedergabe unterbrochen|st[öo]rungen bei der wiedergabe|¿tienes interrupciones|interrupciones en la reproducci[oó]n|kesintiler mi ya[sş][ıi]yorsun|interruzioni nella riproduzione|está sofrendo interrupções|재생이 중단)/i;
 
 export const SHIELD_MODES = Object.freeze([
   'param_first',
