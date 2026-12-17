@@ -618,11 +618,11 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
   assert.equal(assignedUrl, null);
   assert.equal(reclaimCalls, 0);
 
-  // When DOM exceeds 38k threshold, reclaim runs first and re-samples -> avoids hard reset if reclaim succeeded
+  // When DOM exceeds 70% of 38k threshold (30000), click stays non-blocking (0 sync reclaim) and schedules idle soft reclaim
   const stats2 = createStats();
   const idleCbs2 = [];
   const listeners2 = new Map();
-  let domCount2 = 42000;
+  let domCount2 = 30000;
   let reclaim2 = 0;
   let assigned2 = null;
   const win2 = {
@@ -660,7 +660,7 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
       },
     }
   );
-  idleCbs2[0](); // samples 42000
+  idleCbs2.shift()(); // samples 30000 (>= 0.7 * 38000)
   let prevented2 = false;
   listeners2.get('click')({
     defaultPrevented: false,
@@ -673,9 +673,12 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
     stopImmediatePropagation: () => {},
     target: { closest: () => ({ href: 'https://www.youtube.com/watch?v=222', target: '', hasAttribute: () => false }) },
   });
-  assert.equal(reclaim2, 1, 'Must invoke reclaimer.onNavigate() before arming DOM hard reset');
-  assert.equal(prevented2, false, 'Successful reclaim below threshold must prevent hard reset');
+  assert.equal(reclaim2, 0, 'Click handler must not run synchronous reclaim (avoids INP stall)');
+  assert.equal(prevented2, false, 'Below hard threshold must not trigger hard reset');
   assert.equal(assigned2, null);
+  assert.ok(idleCbs2.length >= 1, 'Proactive soft reclaim must be scheduled via idle callback at >=70% threshold');
+  while (idleCbs2.length) idleCbs2.shift()();
+  assert.equal(reclaim2, 1, 'Idle soft reclaim must invoke reclaimer.onNavigate()');
 
   // At 2x threshold (110 navs), DOES hard-reset to protect long-running sessions
   stats.spaNavCount = 110;

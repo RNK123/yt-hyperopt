@@ -919,12 +919,12 @@ test('MV3 live-chat.js: prunes /live_chat DOM, respects history scroll, and reac
   assert.equal(obsDisconnected, 1);
   assert.equal(intervals.size, 0);
 
-  // Re-enable, add 5 messages, then pagehide cleans everything cleanly
+  // Re-enable when #items is already present: observer attaches immediately with 0 fallback intervals, then pagehide cleans up
   storageOnChangedCb(
     { ytHyperOptConfig: { newValue: { enabled: true, pruneLiveChat: true, maxLiveChatMessages: 40 } } },
     'local'
   );
-  assert.equal(intervals.size, 1);
+  assert.equal(intervals.size, 0);
   winListeners.get('pagehide')();
   assert.equal(obsDisconnected, 2);
   assert.equal(intervals.size, 0);

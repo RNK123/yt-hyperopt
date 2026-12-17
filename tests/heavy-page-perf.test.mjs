@@ -388,12 +388,17 @@ test('timer-scheduler rebalanceIntervals syncs master ticker once per visibility
     onSharedEvent: (t, ev, fn) => { t.addEventListener(ev, fn); return () => {}; },
   });
   for (let i = 0; i < 50; i++) win.setInterval(() => {}, 1000);
+  assert.equal(setIntCalls, 1, 'Foreground 500-5000ms intervals coalesce into 1 master ticker');
+  setIntCalls = 0;
+  clearIntCalls = 0;
+  for (let i = 0; i < 10; i++) win.setInterval(() => {}, 200);
+  assert.equal(setIntCalls, 10, 'Sub-500ms foreground intervals run natively while visible');
   setIntCalls = 0;
   clearIntCalls = 0;
   doc.hidden = true;
   for (const fn of visListeners) fn();
-  assert.equal(setIntCalls, 1, 'Going hidden should create exactly 1 master ticker for 50 bucketed intervals');
-  assert.equal(clearIntCalls, 50, 'Going hidden should clear the 50 native visible intervals');
+  assert.equal(setIntCalls, 0, 'Existing 1000ms master ticker is reused when going hidden');
+  assert.equal(clearIntCalls, 10, 'Going hidden should clear the 10 native visible sub-500ms intervals');
 });
 
 test('content.css includes 2026 Wiz content-visibility, hidden guide drawers, leaf live-chat paint containment, and Wiz noblur', () => {

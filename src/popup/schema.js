@@ -7,7 +7,7 @@ const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
 const FALLBACK_DEFAULT_CONFIG = Object.freeze({
   configVersion: 17, enabled: true, patchYtcfg: true, disableAmbientMode: true, disableLottieAnimations: true,
   timerScheduler: true, backgroundIntervalFloorMs: 1000, resizeLoopGuard: true,
-  cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 600,
+  cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 1200,
   pruneLiveChat: true, maxLiveChatMessages: 80, silenceTelemetry: true, smartSpaHeapReset: true,
   spaNavResetThreshold: 55, domNodeResetThreshold: 38000, trimMediaBuffer: true, keepPastBufferSeconds: 15,
   codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,

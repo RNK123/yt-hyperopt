@@ -8,7 +8,8 @@ import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import { createWatchCommentsHelpers } from '../src/core/polymer-optimizer/watch-comments.js';
 import { registerColdFeedPatches } from '../src/core/polymer-optimizer/cold-feed.js';
-import { installDeferredWatchUi, poWrapMethod } from '../src/core/polymer-optimizer/watch-ui.js';
+import { installDeferredWatchUi } from '../src/core/polymer-optimizer/watch-ui.js';
+import { poWrapMethod } from '../src/core/polymer-optimizer.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

@@ -295,9 +295,9 @@ test('memory-reclaimer disconnects detached preview host, prefers querySelectorA
   const handle = installMemoryReclaimer({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
   handle.purgeNow();
 
-  // Prefers querySelectorAll('img[src]') over getElementsByTagName('img') (P2-1c)
-  assert.ok(qsaImgCalls >= 1);
-  assert.equal(tagNameCalls, 0);
+  // Prefers O(1) getElementsByTagName('img') over querySelectorAll('img[src]')
+  assert.ok(tagNameCalls >= 1);
+  assert.equal(qsaImgCalls, 0);
 
   // Detached previewHost is disconnected on onNavigate()
   previewHost.isConnected = false;

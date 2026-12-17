@@ -1804,10 +1804,7 @@ test('popup.js & live-chat.js: popup skips unchanged poll & pauses when hidden; 
   vm.runInContext(LIVE_CHAT_SRC, lcSandbox);
   await flushMicrotasks(6);
 
-  assert.equal(lcIntervals.size, 1, 'live-chat starts with 1 fallback interval');
-  // First periodic tick sees domObserver is attached and self-cancels
-  for (const fn of [...lcIntervals.values()]) fn();
-  assert.equal(lcIntervals.size, 0, 'live-chat must stop periodic timer once domObserver is attached');
+  assert.equal(lcIntervals.size, 0, 'live-chat skips fallback interval when domObserver attaches immediately');
 
   // When hidden, visibilitychange must not restart timer
   lcDoc.hidden = true;

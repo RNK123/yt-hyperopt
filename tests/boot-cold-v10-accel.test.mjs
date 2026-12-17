@@ -412,11 +412,11 @@ test('bootstrap-deferred (non-eager): cold Home defers interaction Phase A until
   };
   bootHyperOptDeferred(win);
 
-  // At document_end on cold Home: WatchTurbo, Fullscreen, ShortsSnap are NOT installed yet (WatchUi runs at document_start)
+  // At document_end on cold Home: WatchTurbo, Fullscreen, ShortsSnap, WatchUi are NOT installed yet (WatchUi is deferred)
   assert.equal(boot.ctx.__ythoFsInstalled, undefined);
   assert.equal(boot.ctx.__ythoShortsSnapInstalled, undefined);
   assert.equal(watchTurboRegistered, 0);
-  assert.equal(boot.ctx.__ythoWatchUiInstalled, true);
+  assert.equal(boot.ctx.__ythoWatchUiInstalled, undefined);
   assert.ok((winCapture.get('keydown') || []).length >= 1, 'window capture wakeup must be registered');
 
   // Cold yt-navigate-start during initial hydration MUST be ignored (no Phase A or Phase B leak)
@@ -429,7 +429,9 @@ test('bootstrap-deferred (non-eager): cold Home defers interaction Phase A until
   const fsEv = { type: 'fullscreenchange', target: doc.documentElement };
   for (const fn of [...(winCapture.get('fullscreenchange') || [])]) fn(fsEv);
   assert.equal((winCapture.get('fullscreenchange') || []).length, 0, 'window capture wakeups must self-dispose on first interaction');
-  assert.equal((winCapture.get('pointerdown') || []).length, 0, 'all window capture wakeups must self-dispose');
+  assert.equal((winCapture.get('pointerover') || []).length, 0, 'all window capture wakeups must self-dispose');
+  assert.equal((winCapture.get('mouseover') || []).length, 0, 'all window capture wakeups must self-dispose');
+  assert.equal(boot.ctx.__ythoWatchUiInstalled, true, 'WatchUi installs on Phase A wakeup');
   assert.equal(boot.ctx.__ythoFsInstalled, true);
   assert.equal(boot.ctx.__ythoShortsSnapInstalled, true);
   assert.equal(watchTurboRegistered, 1);

@@ -33,7 +33,7 @@ try {
       configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
       disableLottieAnimations: true, timerScheduler: true,
       backgroundIntervalFloorMs: 1000, resizeLoopGuard: true, cssContainment: true, reduceBlurFilters: true,
-      offloadOffscreenImages: true, imageOffloadMarginPx: 600, pruneLiveChat: true, maxLiveChatMessages: 80,
+      offloadOffscreenImages: true, imageOffloadMarginPx: 1200, pruneLiveChat: true, maxLiveChatMessages: 80,
       silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 55, domNodeResetThreshold: 38000,
       trimMediaBuffer: true, keepPastBufferSeconds: 15, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
       autoDiscardMinutes: 20, cdnPreconnect: true,
@@ -142,17 +142,87 @@ try {
   }
 
   const TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
-  const sbL1Cache = new Map();
   const sbInFlight = new Map();
-  let sbL2Hydrated = false;
-  let sbL2HydratePromise = null;
-  const enqueueSbL2 = makeQueue();
-
-  const titleL1Cache = new Map();
   const titleInFlight = new Map();
-  let titleL2Hydrated = false;
-  let titleL2HydratePromise = null;
-  const enqueueTitleL2 = makeQueue();
+
+  function createSessionCache(storageKey, maxEntries, normalizeStored, toResult, sortEvict = false) {
+    const l1 = new Map();
+    const enqueue = makeQueue();
+    let hydratedFlag = false;
+    let hydratePromise = null;
+    const setL1 = (k, v) => {
+      if (l1.has(k)) l1.delete(k);
+      l1.set(k, v);
+      while (l1.size > maxEntries) {
+        const oldest = l1.keys().next().value;
+        if (oldest === undefined) break;
+        l1.delete(oldest);
+      }
+    };
+    const ensureHydrated = () => {
+      if (hydratedFlag) return Promise.resolve();
+      if (hydratePromise) return hydratePromise;
+      return (hydratePromise = (async () => {
+        try {
+          const store = (await ext?.storage?.session?.get?.(storageKey))?.[storageKey];
+          if (store && typeof store === 'object') {
+            const now = Date.now();
+            for (const [k, v] of Object.entries(store)) {
+              if (!l1.has(k)) {
+                const norm = normalizeStored(k, v, now);
+                if (norm) setL1(k, norm);
+              }
+            }
+          }
+        } catch {}
+        hydratedFlag = true;
+        hydratePromise = null;
+      })());
+    };
+    const writer = makeThrottledWriter(1500, (_v, now) =>
+      enqueue(async () => {
+        try {
+          if (!ext?.storage?.session?.set) return;
+          if (!hydratedFlag) await ensureHydrated();
+          const entries = [];
+          for (const [k, v] of l1.entries()) {
+            if (v && Number.isFinite(v.expiresAt) && v.expiresAt > now) entries.push([k, v]);
+            else l1.delete(k);
+          }
+          if (sortEvict && entries.length > maxEntries) {
+            entries.sort((a, b) => a[1].expiresAt - b[1].expiresAt);
+            entries.splice(0, entries.length - maxEntries);
+          }
+          await ext.storage.session.set({ [storageKey]: Object.fromEntries(entries) });
+        } catch {}
+      })
+    );
+    const getFresh = (k, now) => {
+      const e = l1.get(k);
+      if (!e) return null;
+      if (e.expiresAt > now) return toResult(e);
+      l1.delete(k);
+      return null;
+    };
+    const put = (k, entry, now) => {
+      setL1(k, entry);
+      writer.schedule(true, now).catch(() => {});
+    };
+    return { isHydrated: () => hydratedFlag, ensureHydrated, getFresh, put, flush: () => writer.flush() };
+  }
+
+  async function fetchWithTimeout(url, timeoutMs) {
+    const ac = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
+    const tid =
+      ac && typeof globalThis.setTimeout === 'function'
+        ? globalThis.setTimeout(() => { try { ac.abort(); } catch {} }, timeoutMs)
+        : null;
+    try {
+      return await globalThis.fetch(url, ac ? { credentials: 'omit', signal: ac.signal } : { credentials: 'omit' });
+    } finally {
+      if (tid !== null && typeof globalThis.clearTimeout === 'function') globalThis.clearTimeout(tid);
+    }
+  }
 
   const telemetryStore =
     globalThis.__YTHO_TELEMETRY_STORE__?.createTelemetryStore
@@ -509,68 +579,13 @@ try {
   attachTabListeners();
 
   // --- SponsorBlock cross-tab proxy + L1/L2 cache ---
-  function setBoundedL1(key, entry) {
-    if (sbL1Cache.has(key)) sbL1Cache.delete(key);
-    sbL1Cache.set(key, entry);
-    while (sbL1Cache.size > SB_MAX_ENTRIES) {
-      const oldest = sbL1Cache.keys().next().value;
-      if (oldest === undefined) break;
-      sbL1Cache.delete(oldest);
-    }
-  }
-
-  const isFreshSbEntry = (v, now) =>
-    Boolean(v && typeof v === 'object' && Number.isFinite(v.expiresAt) && v.expiresAt > now && Array.isArray(v.segments));
-
-  function ensureSbL2Hydrated() {
-    if (sbL2Hydrated) return Promise.resolve();
-    if (sbL2HydratePromise) return sbL2HydratePromise;
-    sbL2HydratePromise = (async () => {
-      try {
-        if (ext?.storage?.session?.get) {
-          const data = await ext.storage.session.get(SB_CACHE_KEY);
-          const store = data?.[SB_CACHE_KEY];
-          if (store && typeof store === 'object') {
-            const now = Date.now();
-            for (const [k, v] of Object.entries(store)) {
-              if (!sbL1Cache.has(k) && isFreshSbEntry(v, now)) setBoundedL1(k, v);
-            }
-          }
-        }
-      } catch {}
-      sbL2Hydrated = true;
-      sbL2HydratePromise = null;
-    })();
-    return sbL2HydratePromise;
-  }
-
-  async function writeSbL2(now) {
-    try {
-      if (!ext?.storage?.session?.set) return;
-      if (!sbL2Hydrated) await ensureSbL2Hydrated();
-      const entries = [];
-      for (const [k, v] of sbL1Cache.entries()) {
-        if (isFreshSbEntry(v, now)) entries.push([k, v]);
-        else sbL1Cache.delete(k);
-      }
-      if (entries.length > SB_MAX_ENTRIES) {
-        entries.sort((a, b) => a[1].expiresAt - b[1].expiresAt);
-        entries.splice(0, entries.length - SB_MAX_ENTRIES);
-      }
-      await ext.storage.session.set({ [SB_CACHE_KEY]: Object.fromEntries(entries) });
-    } catch {}
-  }
-
-  const sbL2Writer = makeThrottledWriter(1500, (_val, now) => enqueueSbL2(() => writeSbL2(now)));
-  const enqueueSbL2Write = (now) => sbL2Writer.schedule(true, now);
-
-  function getFreshSbL1(cacheKey, now) {
-    const entry = sbL1Cache.get(cacheKey);
-    if (!entry) return null;
-    if (entry.expiresAt > now) return { ok: true, segments: entry.segments };
-    sbL1Cache.delete(cacheKey);
-    return null;
-  }
+  const sbCache = createSessionCache(
+    SB_CACHE_KEY,
+    SB_MAX_ENTRIES,
+    (_k, v, now) => (v && typeof v === 'object' && Number.isFinite(v.expiresAt) && v.expiresAt > now && Array.isArray(v.segments) ? v : null),
+    (e) => ({ ok: true, segments: e.segments }),
+    true
+  );
 
   async function computeSha256Prefix4(videoId) {
     const subtle = globalThis.crypto?.subtle;
@@ -596,89 +611,46 @@ try {
   }
 
   async function fetchSponsorBlockSegments(videoId, rawCategories) {
-    if (!videoId || typeof videoId !== 'string' || videoId.length > 64) {
-      return { ok: false };
-    }
+    if (!videoId || typeof videoId !== 'string' || videoId.length > 64) return { ok: false };
     const cats = normalizeCategories(rawCategories);
-    if (cats.length === 0) {
-      return { ok: true, segments: [] };
-    }
+    if (cats.length === 0) return { ok: true, segments: [] };
 
     const catsKey = cats.join(',');
     const cacheKey = `${videoId}:${catsKey}`;
-    const l1Hit = getFreshSbL1(cacheKey, Date.now());
+    const l1Hit = sbCache.getFresh(cacheKey, Date.now());
     if (l1Hit) return l1Hit;
-
-    if (sbInFlight.has(cacheKey)) {
-      return sbInFlight.get(cacheKey);
-    }
+    if (sbInFlight.has(cacheKey)) return sbInFlight.get(cacheKey);
 
     const task = (async () => {
       try {
-        if (!sbL2Hydrated) {
-          await ensureSbL2Hydrated();
-          const l2Hit = getFreshSbL1(cacheKey, Date.now());
+        if (!sbCache.isHydrated()) {
+          await sbCache.ensureHydrated();
+          const l2Hit = sbCache.getFresh(cacheKey, Date.now());
           if (l2Hit) return l2Hit;
         }
-
         const prefix = await computeSha256Prefix4(videoId);
-        if (!prefix || typeof globalThis.fetch !== 'function') {
-          return { ok: false };
-        }
-
+        if (!prefix || typeof globalThis.fetch !== 'function') return { ok: false };
         if (catsKey !== cachedCatKey) {
           cachedCatKey = catsKey;
           cachedCatEncoded = encodeURIComponent(JSON.stringify(cats));
         }
-        const url = `https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${cachedCatEncoded}`;
-        const ac = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
-        const timeoutId =
-          ac && typeof globalThis.setTimeout === 'function'
-            ? globalThis.setTimeout(() => {
-                try {
-                  ac.abort();
-                } catch {}
-              }, 8_000)
-            : null;
-        let res;
-        try {
-          res = await globalThis.fetch(
-            url,
-            ac ? { credentials: 'omit', signal: ac.signal } : { credentials: 'omit' }
-          );
-        } finally {
-          if (timeoutId !== null && typeof globalThis.clearTimeout === 'function') {
-            globalThis.clearTimeout(timeoutId);
-          }
-        }
+        const res = await fetchWithTimeout(`https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${cachedCatEncoded}`, 8_000);
         const fetchedAt = Date.now();
         const cacheSegments = (segments) => {
-          const entry = { segments, expiresAt: fetchedAt + SB_TTL_MS };
-          setBoundedL1(cacheKey, entry);
-          enqueueSbL2Write(fetchedAt).catch(() => {});
+          sbCache.put(cacheKey, { segments, expiresAt: fetchedAt + SB_TTL_MS }, fetchedAt);
           return { ok: true, segments };
         };
-
-        if (res.status === 404) {
-          return cacheSegments([]);
-        }
-        if (!res.ok) {
-          return { ok: false };
-        }
-
+        if (res.status === 404) return cacheSegments([]);
+        if (!res.ok) return { ok: false };
         const json = await res.json();
         const match = Array.isArray(json) ? json.find((x) => x && x.videoID === videoId) : null;
         const segments = (match && Array.isArray(match.segments) ? match.segments : []).filter(
           (s) =>
-            s &&
-            Array.isArray(s.segment) &&
-            s.segment.length >= 2 &&
+            s && Array.isArray(s.segment) && s.segment.length >= 2 &&
             (!s.actionType || s.actionType === 'skip') &&
-            Number.isFinite(s.segment[0]) &&
-            Number.isFinite(s.segment[1]) &&
+            Number.isFinite(s.segment[0]) && Number.isFinite(s.segment[1]) &&
             s.segment[1] > s.segment[0] + 0.2
         );
-
         return cacheSegments(segments);
       } catch {
         return { ok: false };
@@ -692,70 +664,35 @@ try {
   }
 
   // --- Original Video Title Cross-Tab Cache (oEmbed) ---
-  function setBoundedTitleL1(videoId, entry) {
-    if (titleL1Cache.has(videoId)) titleL1Cache.delete(videoId);
-    titleL1Cache.set(videoId, entry);
-    while (titleL1Cache.size > TITLE_MAX_ENTRIES) titleL1Cache.delete(titleL1Cache.keys().next().value);
-  }
-  function ensureTitleL2Hydrated() {
-    if (titleL2Hydrated) return Promise.resolve();
-    if (titleL2HydratePromise) return titleL2HydratePromise;
-    return (titleL2HydratePromise = (async () => {
-      try {
-        const raw = (await ext?.storage?.session?.get?.(TITLE_CACHE_KEY))?.[TITLE_CACHE_KEY];
-        if (raw && typeof raw === 'object') {
-          const now = Date.now();
-          for (const [k, v] of Object.entries(raw)) {
-            const exp = Number(v?.expiresAt) || 0;
-            if (TITLE_VIDEO_ID_RE.test(k) && exp > now && !titleL1Cache.has(k)) {
-              setBoundedTitleL1(k, { title: typeof v.title === 'string' && v.title ? v.title : null, notFound: Boolean(v.notFound), expiresAt: exp });
-            }
-          }
-        }
-      } catch {}
-      titleL2Hydrated = true;
-      titleL2HydratePromise = null;
-    })());
-  }
-  const titleL2Writer = makeThrottledWriter(1500, (_v, now) => enqueueTitleL2(async () => {
-    if (!ext?.storage?.session?.set) return;
-    const obj = {};
-    for (const [k, v] of titleL1Cache.entries()) if (v && v.expiresAt > now) obj[k] = v;
-    try { await ext.storage.session.set({ [TITLE_CACHE_KEY]: obj }); } catch {}
-  }));
-  function getFreshTitleL1(videoId, now) {
-    const e = titleL1Cache.get(videoId);
-    if (!e) return null;
-    if (e.expiresAt > now) return { ok: true, title: e.title, notFound: Boolean(e.notFound) };
-    titleL1Cache.delete(videoId);
-    return null;
-  }
+  const titleCache = createSessionCache(
+    TITLE_CACHE_KEY,
+    TITLE_MAX_ENTRIES,
+    (k, v, now) => {
+      const exp = Number(v?.expiresAt) || 0;
+      if (!TITLE_VIDEO_ID_RE.test(k) || exp <= now) return null;
+      return { title: typeof v.title === 'string' && v.title ? v.title : null, notFound: Boolean(v.notFound), expiresAt: exp };
+    },
+    (e) => ({ ok: true, title: e.title, notFound: Boolean(e.notFound) })
+  );
+
   async function fetchOriginalVideoTitle(videoId) {
     if (typeof videoId !== 'string' || !TITLE_VIDEO_ID_RE.test(videoId)) return { ok: false, title: null, notFound: false };
-    const l1 = getFreshTitleL1(videoId, Date.now());
+    const l1 = titleCache.getFresh(videoId, Date.now());
     if (l1) return l1;
     if (titleInFlight.has(videoId)) return titleInFlight.get(videoId);
     const task = (async () => {
       try {
-        if (!titleL2Hydrated) {
-          await ensureTitleL2Hydrated();
-          const l2 = getFreshTitleL1(videoId, Date.now());
+        if (!titleCache.isHydrated()) {
+          await titleCache.ensureHydrated();
+          const l2 = titleCache.getFresh(videoId, Date.now());
           if (l2) return l2;
         }
         if (typeof globalThis.fetch !== 'function') return { ok: false, title: null, notFound: false };
         const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
-        const ac = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
-        const tid = ac && typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout(() => { try { ac.abort(); } catch {} }, 6_000) : null;
-        let res;
-        try {
-          res = await globalThis.fetch(url, ac ? { credentials: 'omit', signal: ac.signal } : { credentials: 'omit' });
-        } finally {
-          if (tid !== null && typeof globalThis.clearTimeout === 'function') globalThis.clearTimeout(tid);
-        }
+        const res = await fetchWithTimeout(url, 6_000);
         const now = Date.now();
         const store = (title, notFound) => {
-          setBoundedTitleL1(videoId, { title, notFound, expiresAt: now + (title ? TITLE_TTL_MS : TITLE_NEG_TTL_MS) });
-          titleL2Writer.schedule(true, now).catch(() => {});
+          titleCache.put(videoId, { title, notFound, expiresAt: now + (title ? TITLE_TTL_MS : TITLE_NEG_TTL_MS) }, now);
           return { ok: true, title, notFound };
         };
         if (res.status === 401 || res.status === 403 || res.status === 404) return store(null, true);
@@ -788,8 +725,8 @@ try {
     ext.runtime.onSuspend.addListener(() => {
       if (typeof telemetryStore?.flush === 'function') Promise.resolve(telemetryStore.flush()).catch(() => {});
       flushTabActivityPersist().catch(() => {});
-      sbL2Writer.flush().catch(() => {});
-      titleL2Writer.flush().catch(() => {});
+      sbCache.flush().catch(() => {});
+      titleCache.flush().catch(() => {});
     });
   }
 

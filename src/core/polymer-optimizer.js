@@ -4,7 +4,7 @@ import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
 export * from './polymer-optimizer/watch-comments.js';
 export * from './polymer-optimizer/cold-pages.js';
 export * from './polymer-optimizer/cold-feed.js';
-export { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
+export * from './polymer-optimizer/watch-ui.js';
 export * from './polymer-optimizer/fullscreen.js';
 export * from './polymer-optimizer/shorts-snap.js';
 

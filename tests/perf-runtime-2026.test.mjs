@@ -483,9 +483,11 @@ test('RT-07: player-shield request-hooks parses array/object cleanly and skips T
   const strContents = win.JSON.parse('{"contents":"text","pad":"1234567890"}');
   assert.equal(strContents.contents, 'text');
 
-  // TextEncoder checks isActiveForCurrentPage() before scanning payload
+  // TextEncoder fast-rejects short (<120 char) JSON strings and checks isActiveForCurrentPage() on >=120 char payloads
   const te = new win.TextEncoder();
   te.encode('{"contentPlaybackContext":{"x":1},"big":"aaaaaaaaaaaaaaaaaaaa"}');
+  assert.equal(activeChecks, 0);
+  te.encode(`{"context":{"client":{"clientName":"WEB"}},"contentPlaybackContext":{"x":1},"pad":"${'a'.repeat(80)}"}`);
   assert.equal(activeChecks, 1);
 });
 

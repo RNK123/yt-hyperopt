@@ -84,6 +84,7 @@ export const CORE_DEFERRED_FILES = [
   'src/core/memory-reclaimer.js',
   'src/core/sponsorblock.js',
   'src/core/flashbang-defender.js',
+  'src/core/title-antitranslate/dom-utils.js',
   'src/core/title-antitranslate.js',
   'src/core/spa-heap-guard.js',
   'src/core/telemetry-collector.js',
