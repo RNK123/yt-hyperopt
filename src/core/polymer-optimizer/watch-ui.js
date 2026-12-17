@@ -801,9 +801,10 @@ export function installDeferredWatchUi(ctx) {
     isInFsPolishWindow, deferAfterFsPolish, extraTagPatches: extraMap,
   });
 
+  const isPreComplete = doc?.readyState === 'loading' || doc?.readyState === 'interactive';
   const pendingMap = new Map();
   for (const tag of Object.keys(pendingTags)) pendingMap.set(tag, pendingTags[tag]);
-  if (doc?.readyState === 'loading' && ctx?.__ythoColdThumbSyncPatches instanceof Map) {
+  if (isPreComplete && ctx?.__ythoColdThumbSyncPatches instanceof Map) {
     for (const [tag, patch] of ctx.__ythoColdThumbSyncPatches) if (!pendingMap.has(tag)) pendingMap.set(tag, patch);
     ctx.__ythoColdThumbSyncPatches.clear();
   }
@@ -821,9 +822,10 @@ export function installDeferredWatchUi(ctx) {
   }
   if (pendingMap.size === 0 && extraMap.size === 0) return;
 
-  // On loading documents, synchronously hook ce.define for pendingMap ONLY so Polymer constructors
-  // are patched BEFORE customElements.define upgrades initial <ytd-watch-flexy>/<ytd-watch-metadata>.
-  const useSyncDefineForPending = Boolean(doc?.readyState === 'loading' && pendingMap.size > 0 && isFn(ce.define));
+  // On loading/interactive documents (including document_end before deferred Polymer runs),
+  // synchronously hook ce.define for pendingMap ONLY so Polymer constructors are patched
+  // BEFORE customElements.define upgrades initial <ytd-watch-flexy>/<ytd-watch-metadata>.
+  const useSyncDefineForPending = Boolean(isPreComplete && pendingMap.size > 0 && isFn(ce.define));
   const whenDefinedTargets = useSyncDefineForPending ? extraMap : new Map([...extraMap, ...pendingMap]);
 
   if (isFn(ce.whenDefined)) {

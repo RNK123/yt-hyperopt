@@ -47,8 +47,11 @@ export function createIdleSchedulerBoost(ctx) {
   const uiSliceFns = [];
   let uiSliceHead = 0;
   let uiSliceScheduled = false;
+  let uiSliceScrollTimer = null;
   let uiSlicePort1 = null;
   let uiSlicePort2 = null;
+  let scrollActiveUntil = 0;
+  const SCROLL_PAUSE_MS = 220;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
   const COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH = 256;
   const MAX_UI_SLICE_JOBS = 256;
@@ -75,6 +78,10 @@ export function createIdleSchedulerBoost(ctx) {
     uiSliceFns.length = 0;
     uiSliceHead = 0;
     uiSliceScheduled = false;
+    if (uiSliceScrollTimer !== null) {
+      try { (ctx.natives?.clearTimeout || win?.clearTimeout || clearTimeout)(uiSliceScrollTimer); } catch {}
+      uiSliceScrollTimer = null;
+    }
   }
 
   function scheduleUiSliceFlush() {
@@ -112,6 +119,23 @@ export function createIdleSchedulerBoost(ctx) {
     if (!hasPendingUiSliceJobs()) {
       clearUiSliceJobs();
       return;
+    }
+    if (watchUiPaintedAt > 0 && scrollActiveUntil > 0) {
+      const scrollRem = scrollActiveUntil - Date.now();
+      if (scrollRem > 0) {
+        const st = ctx.natives?.setTimeout || win?.setTimeout;
+        if (isFn(st)) {
+          uiSliceScheduled = true;
+          uiSliceScrollTimer = st(() => {
+            uiSliceScrollTimer = null;
+            uiSliceScheduled = false;
+            if (hasPendingUiSliceJobs()) flushUiSliceJobs();
+          }, Math.min(SCROLL_PAUSE_MS, scrollRem));
+          return;
+        }
+      } else {
+        scrollActiveUntil = 0;
+      }
     }
     const startMs = nowMs();
     let ran = 0;
@@ -260,6 +284,11 @@ export function createIdleSchedulerBoost(ctx) {
       if (watchUiWindowUntil > cap) watchUiWindowUntil = cap;
       else if (watchUiWindowUntil === 0) openWatchUiWindow(150);
     }, { passive: true });
+    const onWatchScrollActivity = () => {
+      if (isWatchOrLivePath()) scrollActiveUntil = Date.now() + SCROLL_PAUSE_MS;
+    };
+    onSharedEvent(win, 'scroll', onWatchScrollActivity, { passive: true });
+    onSharedEvent(win, 'wheel', onWatchScrollActivity, { passive: true });
   }
 
   function markNavStart() {
@@ -530,6 +559,9 @@ export function createIdleSchedulerBoost(ctx) {
         if (Date.now() >= boostUntil) {
           boostUntil = 0;
         } else {
+          if (scrollActiveUntil > 0 && Date.now() < scrollActiveUntil) {
+            return origAddJob.call(this, fn, priority, delayMs);
+          }
           const activeVideo = getActiveVideo();
           if (navStartedAt === 0 && (!activeVideo || activeVideo.readyState < 3 || activeVideo.paused)) {
             return origAddJob.call(this, fn, priority, delayMs);

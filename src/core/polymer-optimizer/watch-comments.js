@@ -3,6 +3,7 @@ import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 const WATCH_UI_MAX_GHOST_COMMENTS = 0;
 const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
 const WATCH_UI_COMMENTS_SLICE_SIZE = 4;
+const WATCH_COMMENTS_SCROLL_BURST_MS = 220;
 const WATCH_UI_SECONDARY_ANCESTOR = '#secondary, ytd-watch-next-secondary-results-renderer';
 const WATCH_UI_COMMENTS_ANCESTOR = 'ytd-comments, #comments';
 const WATCH_UI_GHOST_FN_SYM = Symbol('ythoGhostFn');
@@ -15,11 +16,28 @@ export function createWatchCommentsHelpers(ctx, deps) {
 
   const pendingExpanders = new Map();
   let expanderRafScheduled = false;
+  let expanderScrollTimer = null;
+  let commentsScrollActiveUntil = 0;
   const patchedCtrlProtos = new WeakSet();
 
   function flushPendingExpanders() {
     expanderRafScheduled = false;
     if (pendingExpanders.size === 0) return;
+    const scrollRem = commentsScrollActiveUntil - Date.now();
+    const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+    const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
+    if (scrollRem > 0 && isFn(st) && rafFn) {
+      if (expanderScrollTimer === null) {
+        expanderScrollTimer = st(() => {
+          expanderScrollTimer = null;
+          if (pendingExpanders.size > 0 && !expanderRafScheduled) {
+            expanderRafScheduled = true;
+            rafFn.call(win, flushPendingExpanders);
+          }
+        }, Math.min(WATCH_COMMENTS_SCROLL_BURST_MS, scrollRem));
+      }
+      return;
+    }
     const nowFn = isFn(win?.performance?.now) ? () => win.performance.now() : Date.now;
     const startMs = nowFn();
     let processed = 0;
@@ -33,7 +51,6 @@ export function createWatchCommentsHelpers(ctx, deps) {
       processed += 1;
       if (processed >= 2 || (processed >= 1 && nowFn() - startMs >= 1.5)) break;
     }
-    const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
     if (pendingExpanders.size > 0 && rafFn) {
       expanderRafScheduled = true;
       rafFn.call(win, flushPendingExpanders);
@@ -91,20 +108,43 @@ export function createWatchCommentsHelpers(ctx, deps) {
   const WATCH_MENU_REFLOW_METHODS = ['onResize', 'recalculateFlexibleItems_', 'updateFlexibleItems_'];
   const pendingMenuReflows = new Map();
   let menuReflowRafScheduled = false;
+  let menuReflowScrollTimer = null;
 
   function flushPendingMenuReflows() {
     menuReflowRafScheduled = false;
     if (pendingMenuReflows.size === 0) return;
-    const batch = Array.from(pendingMenuReflows.entries());
-    pendingMenuReflows.clear();
-    for (let i = 0; i < batch.length; i++) {
-      const [inst, calls] = batch[i];
+    const scrollRem = commentsScrollActiveUntil - Date.now();
+    const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+    const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
+    if (scrollRem > 0 && isFn(st) && rafFn) {
+      if (menuReflowScrollTimer === null) {
+        menuReflowScrollTimer = st(() => {
+          menuReflowScrollTimer = null;
+          if (pendingMenuReflows.size > 0 && !menuReflowRafScheduled) {
+            menuReflowRafScheduled = true;
+            rafFn.call(win, flushPendingMenuReflows);
+          }
+        }, Math.min(WATCH_COMMENTS_SCROLL_BURST_MS, scrollRem));
+      }
+      return;
+    }
+    const nowFn = isFn(win?.performance?.now) ? () => win.performance.now() : Date.now;
+    const startMs = nowFn();
+    let processed = 0;
+    for (const [inst, calls] of pendingMenuReflows) {
+      pendingMenuReflows.delete(inst);
       const host = inst?.hostElement || inst;
       if (host && host.isConnected === false) continue;
       for (const m in calls) {
         const entry = calls[m];
         try { entry.orig.apply(inst, entry.args); } catch {}
       }
+      processed += 1;
+      if (processed >= 3 || (processed >= 1 && nowFn() - startMs >= 2)) break;
+    }
+    if (pendingMenuReflows.size > 0 && rafFn) {
+      menuReflowRafScheduled = true;
+      rafFn.call(win, flushPendingMenuReflows);
     }
   }
 
@@ -196,7 +236,6 @@ export function createWatchCommentsHelpers(ctx, deps) {
   let commentsSliceGen = 0;
   let commentsSliceRaf = null;
   let commentsSliceDelayTimer = null;
-  let commentsScrollActiveUntil = 0;
   const cancelCommentsSlice = () => {
     commentsSliceGen += 1;
     if (commentsSliceRaf !== null) {
@@ -209,13 +248,21 @@ export function createWatchCommentsHelpers(ctx, deps) {
     }
   };
   const onCommentsScrollBurst = () => {
-    commentsScrollActiveUntil = Date.now() + 140;
+    commentsScrollActiveUntil = Date.now() + WATCH_COMMENTS_SCROLL_BURST_MS;
   };
   if (isFn(win?.addEventListener)) {
     onSharedEvent(win, 'yt-navigate-start', () => {
       cancelCommentsSlice();
       pendingExpanders.clear();
       pendingMenuReflows.clear();
+      if (expanderScrollTimer !== null) {
+        try { (ctx?.natives?.clearTimeout || clearTimeout)(expanderScrollTimer); } catch {}
+        expanderScrollTimer = null;
+      }
+      if (menuReflowScrollTimer !== null) {
+        try { (ctx?.natives?.clearTimeout || clearTimeout)(menuReflowScrollTimer); } catch {}
+        menuReflowScrollTimer = null;
+      }
     }, { passive: true });
     onSharedEvent(win, 'scroll', onCommentsScrollBurst, { passive: true });
     onSharedEvent(win, 'wheel', onCommentsScrollBurst, { passive: true });
@@ -244,7 +291,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
         commentsSliceDelayTimer = st(() => {
           commentsSliceDelayTimer = null;
           if (myGen === commentsSliceGen && queue.length > 0) commentsSliceRaf = raf(pumpNext);
-        }, Math.min(140, scrollRem));
+        }, Math.min(WATCH_COMMENTS_SCROLL_BURST_MS, scrollRem));
         return;
       }
       const chunk = queue.splice(0, WATCH_UI_COMMENTS_SLICE_SIZE);

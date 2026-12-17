@@ -18,8 +18,9 @@ import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
 
 const BOOT_DEF_WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']);
+const HOVER_WAKEUP_EVENTS = ['pointerover', 'mouseover'];
 const INTERACTION_WAKEUP_EVENTS = [
-  'pointerover', 'mouseover', 'pointerdown', 'mousedown',
+  'pointerdown', 'mousedown',
   'touchstart', 'keydown', 'wheel', 'click', 'submit',
   'fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange',
 ];
@@ -249,16 +250,51 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
       if (isFn(win?.addEventListener)) {
         const captureOpts = { capture: true, passive: true };
+        let hoverWakeTimer = null;
         const onFirstInteraction = () => {
+          if (hoverWakeTimer !== null && isFn(natives.clearTimeout)) {
+            try { natives.clearTimeout(hoverWakeTimer); } catch {}
+            hoverWakeTimer = null;
+          }
+          ensureInteractionPhaseA();
+        };
+        const onHoverInteraction = () => {
+          if (interactionPhaseAInstalled) return;
+          const rem = activeScrollUntil - Date.now();
+          if (rem > 0 && isFn(natives.setTimeout)) {
+            if (hoverWakeTimer !== null) return;
+            const waitHoverQuiet = () => {
+              hoverWakeTimer = null;
+              if (interactionPhaseAInstalled) return;
+              const nextRem = activeScrollUntil - Date.now();
+              if (nextRem > 0) {
+                hoverWakeTimer = natives.setTimeout(waitHoverQuiet, nextRem);
+                return;
+              }
+              ensureInteractionPhaseA();
+            };
+            hoverWakeTimer = natives.setTimeout(waitHoverQuiet, rem);
+            return;
+          }
           ensureInteractionPhaseA();
         };
         for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
           win.addEventListener(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts);
         }
+        for (let i = 0; i < HOVER_WAKEUP_EVENTS.length; i++) {
+          win.addEventListener(HOVER_WAKEUP_EVENTS[i], onHoverInteraction, captureOpts);
+        }
         onSharedEvent(win, 'yt-navigate-start', onFirstInteraction, captureOpts);
         disposeInteractionWakeups = () => {
+          if (hoverWakeTimer !== null && isFn(natives.clearTimeout)) {
+            try { natives.clearTimeout(hoverWakeTimer); } catch {}
+            hoverWakeTimer = null;
+          }
           for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
             try { win.removeEventListener?.(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts); } catch {}
+          }
+          for (let i = 0; i < HOVER_WAKEUP_EVENTS.length; i++) {
+            try { win.removeEventListener?.(HOVER_WAKEUP_EVENTS[i], onHoverInteraction, captureOpts); } catch {}
           }
         };
       }
