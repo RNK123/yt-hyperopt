@@ -36,10 +36,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     );
   }
 
+  const DOM_SAMPLE_MIN_INTERVAL_MS = 30_000;
   const SOFT_RECLAIM_COOLDOWN_MS = 15_000;
   const HARD_RESET_COOLDOWN_MS = 5_000;
   let lastSoftReclaimAt = 0;
   let lastHardResetAt = 0;
+  let softReclaimScheduled = false;
 
   function runSoftReclaim(force = false) {
     const now = Date.now();
@@ -48,6 +50,23 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (isFn(reclaimer?.onNavigate)) reclaimer.onNavigate();
     if (isFn(ctx.onBeforeReset)) ctx.onBeforeReset();
     return true;
+  }
+
+  function scheduleSoftReclaim(timeout = 1000) {
+    if (softReclaimScheduled || !config.enabled) return;
+    if (Date.now() - lastSoftReclaimAt < SOFT_RECLAIM_COOLDOWN_MS) return;
+    softReclaimScheduled = true;
+    scheduleIdle(
+      natives,
+      () => {
+        softReclaimScheduled = false;
+        if (!config.enabled) return;
+        if (runSoftReclaim()) scheduleDomSample(1000);
+      },
+      timeout,
+      0,
+      win
+    );
   }
 
   function isMemoryElevated() {
@@ -74,8 +93,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     cancelPendingNavCleanup();
     if (!config.enabled) return;
     if (isShortsSwipe) {
-      if (config.smartSpaHeapReset && shortsSwipeNavs % 10 === 0) {
-        scheduleIdle(natives, sampleDomCount, 1000, null);
+      if (
+        config.smartSpaHeapReset &&
+        shortsSwipeNavs % 10 === 0 &&
+        (cachedDomAt === 0 || Date.now() - cachedDomAt >= DOM_SAMPLE_MIN_INTERVAL_MS)
+      ) {
+        scheduleDomSample(1000);
       }
       return;
     }
@@ -83,7 +106,10 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       if (!config.enabled) return;
       if (isFn(reclaimer?.onNavigate)) reclaimer.onNavigate();
       if (config.smartSpaHeapReset) {
-        sampleDomCount();
+        const nowTs = Date.now();
+        if (cachedDomAt === 0 || nowTs - cachedDomAt >= DOM_SAMPLE_MIN_INTERVAL_MS) {
+          sampleDomCount();
+        }
         if (isMemoryElevated() && isFn(ctx.onBeforeReset)) {
           lastSoftReclaimAt = Date.now();
           ctx.onBeforeReset();
@@ -163,13 +189,13 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   function getResetTriggerReason() {
     const effectiveSpaNavs = Math.max(0, stats.spaNavCount - shortsSwipeNavs);
     const heapThresholdBytes = config.jsHeapResetMB > 0 ? config.jsHeapResetMB * 1048576 : 0;
-    let usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
-    if (heapThresholdBytes > 0 && usedHeapBytes >= heapThresholdBytes) {
-      if (runSoftReclaim()) {
-        usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
-      }
+    const usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
+    if (heapThresholdBytes > 0) {
       if (usedHeapBytes >= heapThresholdBytes) {
         return `heap=${Math.round(usedHeapBytes / 1048576)}/${config.jsHeapResetMB}MB`;
+      }
+      if (usedHeapBytes >= heapThresholdBytes * 0.7) {
+        scheduleSoftReclaim(1000);
       }
     }
     if (config.domNodeResetThreshold > 0) {
@@ -178,12 +204,12 @@ export function installSpaHeapGuard(ctx, reclaimer) {
         // No sample yet: fall through to nav count check instead of blocking synchronously.
         scheduleDomSample(1000);
       } else {
-        if (now - cachedDomAt > 30000) scheduleDomSample(1000);
+        if (now - cachedDomAt >= DOM_SAMPLE_MIN_INTERVAL_MS) scheduleDomSample(1000);
         if (cachedDomCount >= config.domNodeResetThreshold) {
-          if (runSoftReclaim()) sampleDomCount();
-          if (cachedDomCount >= config.domNodeResetThreshold) {
-            return `dom=${cachedDomCount}/${config.domNodeResetThreshold}`;
-          }
+          return `dom=${cachedDomCount}/${config.domNodeResetThreshold}`;
+        }
+        if (cachedDomCount >= config.domNodeResetThreshold * 0.7) {
+          scheduleSoftReclaim(1000);
         }
       }
     }
@@ -208,15 +234,18 @@ export function installSpaHeapGuard(ctx, reclaimer) {
 
   function isNearOrAtThreshold() {
     const heapThresholdBytes = config.jsHeapResetMB > 0 ? config.jsHeapResetMB * 1048576 : 0;
-    if (heapThresholdBytes > 0 && (win.performance?.memory?.usedJSHeapSize || 0) >= heapThresholdBytes) {
-      return true;
+    const usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
+    if (heapThresholdBytes > 0) {
+      if (usedHeapBytes >= heapThresholdBytes) return true;
+      if (usedHeapBytes >= heapThresholdBytes * 0.7) scheduleSoftReclaim(1000);
     }
     if (config.domNodeResetThreshold > 0) {
       if (cachedDomAt === 0) {
         scheduleDomSample(1000);
       } else {
-        if (Date.now() - cachedDomAt > 30000) scheduleDomSample(1000);
+        if (Date.now() - cachedDomAt >= DOM_SAMPLE_MIN_INTERVAL_MS) scheduleDomSample(1000);
         if (cachedDomCount >= config.domNodeResetThreshold) return true;
+        if (cachedDomCount >= config.domNodeResetThreshold * 0.7) scheduleSoftReclaim(1000);
       }
     }
     if (

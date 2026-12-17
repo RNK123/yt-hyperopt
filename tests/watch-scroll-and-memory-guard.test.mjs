@@ -99,7 +99,7 @@ test('scroll safety: active Browse pruning is skipped when scrolled down, non-Po
   assert.equal(mrPruneActiveContainer({ innerHeight: 800, scrollY: 0 }, {}, createStats(), rawOnlyEl, { children: kids }, 20, 32), 0);
   assert.equal(kids.length, 51);
 
-  // 2. Polymer container is skipped while scrolled down (scrollY > 120)
+  // 2. Polymer container while scrolled down (scrollY > 120) only prunes far-below-viewport tail items (rect.top > vh*2.5)
   const polyEl = {
     data: { contents: Array.from({ length: kids.length }, (_, i) => ({ id: i })) },
     splice(path, start, count) {
@@ -110,22 +110,37 @@ test('scroll safety: active Browse pruning is skipped when scrolled down, non-Po
     },
     querySelector: (s) => (s === '#contents' ? { children: kids } : null),
   };
-  assert.equal(mrPruneActiveContainer({ innerHeight: 800, scrollY: 400 }, {}, createStats(), polyEl, { children: kids }, 20, 32), 0);
-  assert.equal(kids.length, 51);
+  const prunedScrolled = mrPruneActiveContainer({ innerHeight: 800, scrollY: 400 }, {}, createStats(), polyEl, { children: kids }, 20, 32);
+  assert.ok(prunedScrolled > 0, 'Far-below-viewport tail items are safely pruned even when scrollY > 120');
+  assert.ok(kids.length >= 21, 'Keep count and trailing continuation sentinel remain intact');
+  assert.equal(kids[kids.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
+
+  // Re-populate for allowFeedTrim=false / scrollY=0 checks below
+  const kids2 = makeDomItems('YTD-RICH-ITEM-RENDERER', 50, { itemHeight: 300, startTop: 0 });
+  const polyEl2 = {
+    data: { contents: Array.from({ length: kids2.length }, (_, i) => ({ id: i })) },
+    splice(path, start, count) {
+      if (path === 'data.contents') {
+        this.data.contents.splice(start, count);
+        kids2.splice(start, count);
+      }
+    },
+    querySelector: (s) => (s === '#contents' ? { children: kids2 } : null),
+  };
 
   // 3. allowFeedTrim = false (smartSpaHeapReset off) skips active feed pruning even at scrollY=0
   const browsePage = {
     tagName: 'YTD-BROWSE',
-    querySelectorAll: (s) => (s === 'ytd-rich-grid-renderer' ? [polyEl] : []),
-    querySelector: (s) => (s === 'ytd-rich-grid-renderer' ? polyEl : null),
+    querySelectorAll: (s) => (s === 'ytd-rich-grid-renderer' ? [polyEl2] : []),
+    querySelector: (s) => (s === 'ytd-rich-grid-renderer' ? polyEl2 : null),
   };
   mrPruneActivePageDom({ innerHeight: 800, scrollY: 0 }, {}, createStats(), browsePage, 0, false);
-  assert.equal(kids.length, 51);
+  assert.equal(kids2.length, 51);
 
   // 4. allowFeedTrim = true at scrollY=0 safely splices far-below-fold tail via Polymer
   mrPruneActivePageDom({ innerHeight: 800, scrollY: 0 }, {}, createStats(), browsePage, 0, true);
-  assert.ok(kids.length < 51 && kids.length >= 21);
-  assert.equal(kids[kids.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
+  assert.ok(kids2.length < 51 && kids2.length >= 21);
+  assert.equal(kids2[kids2.length - 1].tagName, 'YTD-CONTINUATION-ITEM-RENDERER');
 });
 
 test('reused ytd-watch-flexy[hidden] never raw-deletes DOM nodes behind Polymer back', () => {
@@ -387,13 +402,14 @@ test('spa-heap-guard: validates URL & PiP/comment drafts before threshold checks
   assert.equal(assignedUrl, null);
   config.smartSpaHeapReset = true;
 
-  // 5. Real navigable click with high DOM runs soft reclaim first; if DOM recovers, skips hard reload!
+  // 5. Real navigable click with high cached DOM NEVER runs synchronous soft reclaim or DOM scan (eliminates INP click stall)
   reclaimer.onNavigate = () => {
     softReclaimCalls += 1;
-    domCount = 12_000; // soft reclaim freed enough DOM nodes!
+    domCount = 12_000;
   };
-  assert.equal(click('https://www.youtube.com/watch?v=vid2', '/watch?v=vid2'), false);
-  assert.equal(softReclaimCalls, 1);
-  assert.equal(beforeResetCalls, 1);
-  assert.equal(assignedUrl, null, 'Must skip hard reload when soft reclaim brings DOM back below threshold');
+  assert.equal(click('https://www.youtube.com/watch?v=vid2', '/watch?v=vid2'), true);
+  assert.equal(softReclaimCalls, 0, 'click handler must never run synchronous soft reclaim');
+  assert.equal(beforeResetCalls, 0, 'click handler must never run synchronous onBeforeReset');
+  assert.equal(domReads, 1, 'click handler must never run synchronous getElementsByTagName(*)');
+  assert.equal(assignedUrl, 'https://www.youtube.com/watch?v=vid2');
 });

@@ -5,6 +5,7 @@ import {
   mrPruneActivePageDom,
   mrPruneHiddenEngagementPanels,
   mrPruneHiddenPageDom,
+  mrPruneWatchSections,
   mrReleaseInitialGlobals,
 } from './memory-reclaimer/dom-pruner.js';
 
@@ -57,8 +58,8 @@ export function isOffloadableImage(img) { return classifyOffloadableImage(img) =
 
 function getImgElements(root) {
   if (!root) return [];
-  if (isFn(root.querySelectorAll)) return root.querySelectorAll(IMG_SELECTOR);
-  return isFn(root.getElementsByTagName) ? root.getElementsByTagName('img') : [];
+  if (isFn(root.getElementsByTagName)) return root.getElementsByTagName('img');
+  return isFn(root.querySelectorAll) ? root.querySelectorAll(IMG_SELECTOR) : [];
 }
 
 
@@ -94,6 +95,8 @@ export function installMemoryReclaimer(ctx) {
   let lastScrollScanAt = 0;
   let lastScrollScanPage = null;
   let lastScrollScanChildCount = -1;
+  let lastScrollScanContentsCount = -1;
+  let lastScrollScanImgCount = -1;
   let lastScrollScanHeight = 0;
   const SCROLL_SCAN_COOLDOWN_MS = 8_000;
   let seekPauseUntil = 0;
@@ -104,6 +107,8 @@ export function installMemoryReclaimer(ctx) {
     lastScrollScanAt = 0;
     lastScrollScanPage = null;
     lastScrollScanChildCount = -1;
+    lastScrollScanContentsCount = -1;
+    lastScrollScanImgCount = -1;
     lastScrollScanHeight = 0;
   }
   let observedPreviewHost = null;
@@ -282,8 +287,7 @@ export function installMemoryReclaimer(ctx) {
               target &&
               target.__ythoSaved === undefined &&
               !savedImages.has(target) &&
-              (lastRestored === undefined || Date.now() - lastRestored >= POST_RESTORE_COOLDOWN_MS) &&
-              (target.__ythoOk === true || verifiedNonExcluded.has(target) || verifyImageNotExcluded(target))
+              (lastRestored === undefined || Date.now() - lastRestored >= POST_RESTORE_COOLDOWN_MS)
             ) {
               pendingOffloadQueue.add(target);
             }
@@ -312,7 +316,7 @@ export function installMemoryReclaimer(ctx) {
     if (!io) return;
     if (!force && Date.now() < seekPauseUntil) return;
     if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
-    const usedTagName = Boolean(!isFn(root?.querySelectorAll) && isFn(root?.getElementsByTagName));
+    const usedTagName = Boolean(isFn(root?.getElementsByTagName));
     const imgs = getImgElements(root);
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
@@ -495,7 +499,10 @@ export function installMemoryReclaimer(ctx) {
     const watchPage =
       doc.querySelector('ytd-page-manager > ytd-watch-flexy:not([hidden]), ytd-page-manager > ytd-watch-grid:not([hidden])') ||
       doc.querySelector('ytd-watch-flexy:not([hidden]), ytd-watch-grid:not([hidden])');
-    if (watchPage) mrPruneHiddenEngagementPanels(doc, stats, watchPage);
+    if (watchPage) {
+      mrPruneWatchSections(doc, stats, watchPage, 2, 4, 2, 4);
+      mrPruneHiddenEngagementPanels(doc, stats, watchPage);
+    }
   }
 
   function reclaimHiddenPageResources(page) {
@@ -611,15 +618,30 @@ export function installMemoryReclaimer(ctx) {
     let shouldScan = lastScrollScanAt === 0;
     let pageHeight = lastScrollScanHeight;
     const childCount = typeof activePage?.childElementCount === 'number' ? activePage.childElementCount : -1;
+    const contentsEl = isFn(activePage?.querySelector) ? activePage.querySelector('#contents') : null;
+    const contentsCount = typeof contentsEl?.childElementCount === 'number' ? contentsEl.childElementCount : -1;
+    const imgCount = isFn(activePage?.getElementsByTagName) ? activePage.getElementsByTagName('img').length : -1;
     if (!shouldScan && now - lastScrollScanAt >= SCROLL_SCAN_COOLDOWN_MS) {
-      if (activePage !== lastScrollScanPage) { shouldScan = true; pageHeight = 0; }
-      else if (childCount >= 0 && lastScrollScanChildCount >= 0 && childCount !== lastScrollScanChildCount) shouldScan = true;
-      else { pageHeight = activePage?.scrollHeight || 0; shouldScan = pageHeight === 0 || pageHeight !== lastScrollScanHeight; }
+      if (activePage !== lastScrollScanPage) {
+        shouldScan = true;
+        pageHeight = 0;
+      } else if (childCount >= 0 && lastScrollScanChildCount >= 0 && childCount !== lastScrollScanChildCount) {
+        shouldScan = true;
+      } else if (contentsCount >= 0 || imgCount >= 0) {
+        shouldScan =
+          (contentsCount >= 0 && contentsCount !== lastScrollScanContentsCount) ||
+          (imgCount >= 0 && imgCount !== lastScrollScanImgCount);
+      } else {
+        pageHeight = activePage?.scrollHeight || 0;
+        shouldScan = pageHeight === 0 || pageHeight !== lastScrollScanHeight;
+      }
     }
     if (shouldScan) {
       lastScrollScanAt = now;
       lastScrollScanPage = activePage;
       lastScrollScanChildCount = childCount;
+      lastScrollScanContentsCount = contentsCount;
+      lastScrollScanImgCount = imgCount;
       lastScrollScanHeight = pageHeight;
       scanImages(activePage);
     }

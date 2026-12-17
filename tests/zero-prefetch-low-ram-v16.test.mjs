@@ -32,7 +32,7 @@ test('v17 defaults: confirmed-click launch, zero speculative prefetching, zero U
   assert.equal(DEFAULT_CONFIG.maxInlinePreviewPlayers, 0);
   assert.equal(DEFAULT_CONFIG.keepPastBufferSeconds, 15);
   assert.equal(DEFAULT_CONFIG.elementPoolCap, 16);
-  assert.equal(DEFAULT_CONFIG.imageOffloadMarginPx, 600);
+  assert.equal(DEFAULT_CONFIG.imageOffloadMarginPx, 1200);
   assert.equal(DEFAULT_CONFIG.maxLiveChatMessages, 80);
   assert.equal(DEFAULT_CONFIG.maxInitialSidebarItems, 10);
   assert.equal(DEFAULT_CONFIG.domNodeResetThreshold, 38000);

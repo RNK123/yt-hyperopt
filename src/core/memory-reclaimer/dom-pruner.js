@@ -100,25 +100,46 @@ export function mrRemoveActiveRange(doc, stats, el, kids, startIdx, endIdx) {
   }
 }
 
+function mrHasInitializedRect(rect) {
+  if (!rect) return false;
+  if (typeof rect.height === 'number') return rect.height > 0;
+  if (typeof rect.bottom === 'number' && typeof rect.top === 'number') return rect.bottom > rect.top;
+  return true;
+}
+
 export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount, highWater) {
   const kids = container?.children;
   if (!kids || kids.length === 0) return 0;
-  // Never prune active lists while scrolled down — reducing scrollHeight snaps the viewport upward.
-  const scrollY = Number(win?.scrollY) || Number(doc?.documentElement?.scrollTop) || Number(doc?.body?.scrollTop) || 0;
-  if (scrollY > 120) return 0;
   if (!Array.isArray(el?.data?.contents) || !isFn(el.splice) || el.data.contents.length !== kids.length) return 0;
   const endIdx = mrTrimTrailingContinuations(kids, keepCount);
   if (endIdx <= highWater) return 0;
   const vh = Number(win?.innerHeight) || 0;
   if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return 0;
 
-  const margin = Math.max(Math.round(vh * 1.5), 1400);
-  let tailStart = endIdx;
-  while (tailStart > keepCount) {
-    const rect = kids[tailStart - 1]?.getBoundingClientRect?.();
-    if (!rect || rect.top <= vh + margin) break;
-    tailStart -= 1;
+  const scrollY = Number(win?.scrollY) || Number(doc?.documentElement?.scrollTop) || Number(doc?.body?.scrollTop) || 0;
+  // When scrolled down (scrollY > 120), only prune tail items strictly far below the viewport
+  // (rect.top > vh * 2.5) so removing tail items NEVER shifts scrollY upward.
+  const cutoffTop =
+    scrollY > 120
+      ? Math.max(Math.round(vh * 2.5), 2200)
+      : vh + Math.max(Math.round(vh * 1.5), 1400);
+
+  const lastRect = kids[endIdx - 1]?.getBoundingClientRect?.();
+  if (!mrHasInitializedRect(lastRect) || lastRect.top <= cutoffTop) return 0;
+
+  // Binary search in [keepCount, endIdx - 1] for the first tail item strictly below cutoffTop (O(log N) layout reads).
+  let lo = keepCount;
+  let hi = endIdx - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const rect = kids[mid]?.getBoundingClientRect?.();
+    if (mrHasInitializedRect(rect) && rect.top > cutoffTop) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
   }
+  const tailStart = lo;
   return tailStart < endIdx ? mrRemoveActiveRange(doc, stats, el, kids, tailStart, endIdx) : 0;
 }
 

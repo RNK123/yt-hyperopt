@@ -157,7 +157,7 @@ test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifes
   assert.equal(migCfg.jsHeapResetMB, 850);
   assert.equal(migCfg.elementPoolCap, 16);
   assert.equal(migCfg.keepPastBufferSeconds, 15);
-  assert.equal(migCfg.imageOffloadMarginPx, 600);
+  assert.equal(migCfg.imageOffloadMarginPx, 1200);
   assert.equal(migCfg.maxInlinePreviewPlayers, 0);
   assert.equal(migCfg.warpWatchPrefetch, true);
   assert.equal(migCfg.warpBrowsePrefetch, true);

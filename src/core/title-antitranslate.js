@@ -11,6 +11,30 @@ const TAT_BRIDGE_TIMEOUT_MS = 5000;
 const TAT_MAX_TRACKED = 600;
 const TAT_MAX_WAIT_QUEUE = 64;
 const TAT_MAX_PENDING_ROOTS = 64;
+const TAT_SCROLL_DEFER_MS = 150;
+const TAT_IGNORED_MUTATION_SELECTOR = '#movie_player, #shorts-player, ytd-popup-container, yt-live-chat-renderer';
+const TAT_ACTIVE_TITLE_CONTAINER_SELECTOR = 'ytd-watch-metadata, #above-the-fold, ytd-video-primary-info-renderer, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, .slim-video-information-title';
+const TAT_ACTIVE_TITLE_TAGS = new Set(['YTD-WATCH-METADATA', 'YTD-VIDEO-PRIMARY-INFO-RENDERER', 'YTD-REEL-VIDEO-RENDERER', 'YTD-REEL-VIDEO-RENDERER-COW', 'H1', 'YT-FORMATTED-STRING']);
+
+function tatIsIgnoredMutationTarget(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (node.id === 'movie_player' || node.id === 'shorts-player' || node.tagName === 'YTD-POPUP-CONTAINER' || node.tagName === 'YT-LIVE-CHAT-RENDERER') return true;
+  try { return isFn(node.closest) && Boolean(node.closest(TAT_IGNORED_MUTATION_SELECTOR)); } catch { return false; }
+}
+
+function tatIsActiveTitleMutation(target, addedNodes) {
+  if (target?.nodeType === 1) {
+    if (TAT_ACTIVE_TITLE_TAGS.has(target.tagName)) return true;
+    try { if (isFn(target.closest) && target.closest(TAT_ACTIVE_TITLE_CONTAINER_SELECTOR)) return true; } catch {}
+  }
+  for (let i = 0; addedNodes && i < addedNodes.length; i++) {
+    const n = addedNodes[i];
+    if (!n || n.nodeType !== 1) continue;
+    if (TAT_ACTIVE_TITLE_TAGS.has(n.tagName)) return true;
+    try { if (isFn(n.matches) && n.matches(TAT_ACTIVE_TITLE_CONTAINER_SELECTOR)) return true; } catch {}
+  }
+  return false;
+}
 
 const TAT_WATCH_TITLE_SELECTOR = [
   'ytd-watch-metadata #title h1 yt-formatted-string',
@@ -229,7 +253,10 @@ export function installTitleAntiTranslate(ctx) {
   let listenersAttached = false;
   let domReadyHooked = false;
   let fullScanNeeded = true;
+  let activeVideoScanNeeded = true;
   let pendingHiddenScan = false;
+  let observerBoundToPageManager = false;
+  let scrollActiveUntil = 0;
 
   const isActive = () => !destroyed && Boolean(config.enabled && config.disableAutoTranslateTitles);
 
@@ -655,15 +682,32 @@ export function installTitleAntiTranslate(ctx) {
     }
   }
 
-  function scanNow() {
+  function scanNow(includeActive = true) {
     scanTimer = clearTimer(natives, scanTimer);
     if (!isActive() || !doc) return;
     if (doc.hidden) {
       pendingHiddenScan = true;
       return;
     }
-    scanActiveVideo();
-    scanFeedCards();
+    const scrollRemaining = scrollActiveUntil - Date.now();
+    if (scrollRemaining > 0 && isFn(natives.setTimeout)) {
+      if (includeActive) activeVideoScanNeeded = true;
+      scanTimer = natives.setTimeout(() => {
+        scanTimer = null;
+        scanNow(false);
+      }, scrollRemaining + 20);
+      return;
+    }
+    if (includeActive || activeVideoScanNeeded) {
+      activeVideoScanNeeded = false;
+      scanActiveVideo();
+    }
+    if (includeActive && pendingRoots.size === 0) {
+      fullScanNeeded = true;
+    }
+    if (fullScanNeeded || pendingRoots.size > 0) {
+      scanFeedCards();
+    }
   }
 
   function scheduleScan(delayMs = TAT_SCAN_DEBOUNCE_MS) {
@@ -674,12 +718,14 @@ export function installTitleAntiTranslate(ctx) {
     }
     if (scanTimer !== null) return;
     if (isFn(natives.setTimeout)) {
+      const scrollRemaining = scrollActiveUntil - Date.now();
+      const effectiveDelay = scrollRemaining > 0 ? Math.max(delayMs, scrollRemaining + 20) : delayMs;
       scanTimer = natives.setTimeout(() => {
         scanTimer = null;
-        scanNow();
-      }, delayMs);
+        scanNow(false);
+      }, effectiveDelay);
     } else {
-      scanNow();
+      scanNow(false);
     }
   }
 
@@ -687,6 +733,7 @@ export function installTitleAntiTranslate(ctx) {
     scanTimer = clearTimer(natives, scanTimer);
     watchNavTimer = clearTimer(natives, watchNavTimer);
     watchNavPending = false;
+    observerBoundToPageManager = false;
     if (observer) {
       try { observer.disconnect(); } catch {}
       observer = null;
@@ -737,25 +784,44 @@ export function installTitleAntiTranslate(ctx) {
 
   function attachObservers() {
     if (!isActive() || !doc || !isFn(win.MutationObserver)) return;
-    const root = doc.body || doc.documentElement;
+    const pageManager = tatSafeQueryOne(doc, 'ytd-page-manager');
+    const root = pageManager || tatSafeQueryOne(doc, 'ytd-app') || doc.body || doc.documentElement;
     if (root && !observer) {
+      observerBoundToPageManager = Boolean(pageManager);
       observer = new win.MutationObserver((mutations) => {
         if (isApplying || !isActive()) return;
+        if (!observerBoundToPageManager) {
+          const pm = tatSafeQueryOne(doc, 'ytd-page-manager');
+          if (pm) {
+            try {
+              observer.disconnect();
+              observer.observe(pm, { childList: true, subtree: true });
+              observerBoundToPageManager = true;
+            } catch {}
+          }
+        }
         if (doc.hidden) {
           pendingHiddenScan = true;
           fullScanNeeded = true;
+          activeVideoScanNeeded = true;
           pendingRoots.clear();
           return;
         }
         let sawAdded = false;
         for (let i = 0; i < mutations.length; i++) {
-          const added = mutations[i].addedNodes;
+          const m = mutations[i];
+          if (tatIsIgnoredMutationTarget(m.target)) continue;
+          const added = m.addedNodes;
           if (!added || added.length === 0) continue;
-          sawAdded = true;
-          if (fullScanNeeded) break;
+          if (!activeVideoScanNeeded && tatIsActiveTitleMutation(m.target, added)) {
+            activeVideoScanNeeded = true;
+          }
           for (let j = 0; j < added.length; j++) {
             const node = added[j];
             if (node && node.nodeType === 1) {
+              if (tatIsIgnoredMutationTarget(node)) continue;
+              sawAdded = true;
+              if (fullScanNeeded) break;
               if (pendingRoots.size >= TAT_MAX_PENDING_ROOTS) {
                 fullScanNeeded = true;
                 pendingRoots.clear();
@@ -765,12 +831,13 @@ export function installTitleAntiTranslate(ctx) {
             }
           }
         }
-        if (sawAdded) scheduleScan();
+        if (sawAdded || activeVideoScanNeeded) scheduleScan();
       });
       try {
         observer.observe(root, { childList: true, subtree: true });
       } catch {
         observer = null;
+        observerBoundToPageManager = false;
       }
     }
 
@@ -805,6 +872,7 @@ export function installTitleAntiTranslate(ctx) {
           watchNavTimer = natives.setTimeout(() => {
             watchNavTimer = null;
             watchNavPending = false;
+            activeVideoScanNeeded = true;
             if (isActive()) scheduleScan(40);
           }, delayMs);
         } else {
@@ -828,12 +896,16 @@ export function installTitleAntiTranslate(ctx) {
         drainStaleWaitQueue();
         rejectedNodes = new WeakSet();
         fullScanNeeded = true;
+        activeVideoScanNeeded = true;
         pendingRoots.clear();
         if (isActive()) {
           if (doc?.hidden) pendingHiddenScan = true;
           else scheduleScan(40);
         }
       };
+      onSharedEvent(win, 'scroll', () => {
+        scrollActiveUntil = Date.now() + TAT_SCROLL_DEFER_MS;
+      }, { passive: true, capture: true });
       onSharedEvent(win, 'yt-navigate-start', onNavStart, { passive: true });
       onSharedEvent(win, 'yt-navigate-finish', () => onNav(false), { passive: true });
       onSharedEvent(win, 'yt-page-data-updated', () => onNav(true), { passive: true });
@@ -843,6 +915,7 @@ export function installTitleAntiTranslate(ctx) {
           if (isActive() && !doc.hidden && pendingHiddenScan) {
             pendingHiddenScan = false;
             fullScanNeeded = true;
+            activeVideoScanNeeded = true;
             pendingRoots.clear();
             scheduleScan(40);
           }

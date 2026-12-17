@@ -304,7 +304,7 @@
 
   function startWatching() {
     setupObserver(0);
-    startPeriodicFallback();
+    if (!domObserver) startPeriodicFallback();
   }
 
   function stopWatching() {
