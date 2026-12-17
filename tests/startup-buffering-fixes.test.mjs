@@ -217,7 +217,7 @@ test('player-shield cold-watch deferred attachDomRecovery wakes up and recovers 
   assert.equal(typeof psCreateStallWatchdog, 'function');
 });
 
-function makeWatchEnv({ fetchImpl, sts = undefined } = {}) {
+function makeWatchEnv({ fetchImpl, sts = undefined, ytcfgExtra = null, storage = null } = {}) {
   const docListeners = new Map();
   const winListeners = new Map();
   const add = (m, t, fn) => {
@@ -237,12 +237,20 @@ function makeWatchEnv({ fetchImpl, sts = undefined } = {}) {
     INNERTUBE_API_KEY: 'k1',
     INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.2026' } },
     EXPERIMENT_FLAGS: { web_streaming_watch: true },
+    ...(ytcfgExtra || {}),
   };
   if (sts !== undefined) ytData.STS = sts;
+  const storeMap = storage instanceof Map ? storage : new Map();
+  const localStorage = {
+    getItem: (k) => (storeMap.has(k) ? storeMap.get(k) : null),
+    setItem: (k, v) => { storeMap.set(k, String(v)); },
+    removeItem: (k) => { storeMap.delete(k); },
+  };
   const win = {
     location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/', pathname: '/', search: '' },
     navigator: { userAgent: 'Mozilla/5.0 Gecko/20100101 Firefox/140.0', connection: { saveData: false } },
     ytcfg: { data_: ytData, d: () => ytData, get: (k) => ytData[k] },
+    localStorage,
     addEventListener: (t, fn) => add(winListeners, t, fn),
     removeEventListener: () => {},
     fetch: fetchImpl,
@@ -499,4 +507,126 @@ test('split-bundle cold-watch: waiting event before Phase B wakes up domRecovery
   stallTimer.fn();
   assert.equal(reloads.length, 1);
   assert.equal(reloads[0].id, 'coldSplit01');
+});
+
+test('fresh tab with ytcfg WebPO flags skips PO-token-less /player prefetch, prefetches /next, captures PO token + persists storage hint', async () => {
+  const calls = [];
+  const storage = new Map();
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('/player')) {
+      return new Response(JSON.stringify({ videoDetails: { videoId: 'v7wxVyzb2k0' }, playabilityStatus: { status: 'OK' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ contents: { twoColumnWatchNextResults: { ok: true } } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const env = makeWatchEnv({
+    fetchImpl,
+    storage,
+    ytcfgExtra: {
+      WEB_PLAYER_CONTEXT_CONFIGS: {
+        WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH: {
+          serializedExperimentFlags: 'html5_generate_content_po_token=true&web_player_gulfstream=true',
+        },
+      },
+    },
+  });
+
+  // First SPA click on a fresh tab: must NOT fire a PO-token-less /player prefetch; must prefetch /next only
+  const a1 = { href: 'https://www.youtube.com/watch?v=v7wxVyzb2k0' };
+  a1.closest = (sel) => (sel === 'a[href]' ? a1 : null);
+  env.emitDoc('pointerdown', { button: 0, target: a1 });
+  await wait(25);
+  assert.equal(calls.filter((c) => c.url.includes('/player')).length, 0, 'Must not fire PO-token-less /player on fresh WebPO tab');
+  assert.equal(calls.filter((c) => c.url.includes('/next')).length, 1, 'Must prefetch /next on urgent pointerdown');
+
+  // YouTube's real /get_watch supplies the PO token -> split-watch synthesizes /player WITH PO token and reuses /next
+  env.emitWin('yt-navigate-start', {
+    detail: { url: '/watch?v=v7wxVyzb2k0', endpoint: { watchEndpoint: { videoId: 'v7wxVyzb2k0' } } },
+  });
+  const req = new Request('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
+    method: 'POST',
+    body: JSON.stringify({
+      context: { client: { clientName: 'WEB' } },
+      playerRequest: {
+        videoId: 'v7wxVyzb2k0',
+        serviceIntegrityDimensions: { poToken: 'tok_first_nav_real' },
+      },
+      watchNextRequest: { videoId: 'v7wxVyzb2k0' },
+    }),
+  });
+  const res = await env.win.fetch(req);
+  assert.ok((await res.text()).includes('"v7wxVyzb2k0"'));
+
+  const playerCalls = calls.filter((c) => c.url.includes('/player'));
+  assert.equal(playerCalls.length, 1);
+  assert.deepEqual(JSON.parse(playerCalls[0].init.body).serviceIntegrityDimensions, { poToken: 'tok_first_nav_real' });
+  assert.equal(calls.filter((c) => c.url.includes('/next')).length, 1, 'Must reuse preloaded /next');
+  assert.equal(storage.get('__yt_hyperopt_po_seen_v1'), '1', 'Must persist cross-tab PO-seen hint');
+
+  // Second video in same tab now prefetches /player + /next immediately with the captured PO token
+  const a2 = { href: 'https://www.youtube.com/watch?v=vidSecond02' };
+  a2.closest = (sel) => (sel === 'a[href]' ? a2 : null);
+  env.emitDoc('pointerdown', { button: 0, target: a2 });
+  await wait(25);
+  const playerCalls2 = calls.filter((c) => c.url.includes('/player'));
+  assert.equal(playerCalls2.length, 2);
+  assert.deepEqual(JSON.parse(playerCalls2[1].init.body).serviceIntegrityDimensions, { poToken: 'tok_first_nav_real' });
+});
+
+test('fresh Home tab with persisted PO-seen storage hint skips PO-token-less /player and self-heals after 3 PO-less misses', async () => {
+  const calls = [];
+  const storage = new Map([['__yt_hyperopt_po_seen_v1', '1']]);
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), init });
+    if (String(url).includes('/player')) {
+      return new Response(JSON.stringify({ videoDetails: { videoId: 'vidNoPo0004' }, playabilityStatus: { status: 'OK' } }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(JSON.stringify({ contents: { twoColumnWatchNextResults: { ok: true } } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  const env = makeWatchEnv({ fetchImpl, storage });
+
+  // Fresh Home tab (no WEB_PLAYER_CONTEXT_CONFIGS) still skips PO-token-less /player via storage hint
+  const a1 = { href: 'https://www.youtube.com/watch?v=vidHomePo01' };
+  a1.closest = (sel) => (sel === 'a[href]' ? a1 : null);
+  env.emitDoc('pointerdown', { button: 0, target: a1 });
+  await wait(25);
+  assert.equal(calls.filter((c) => c.url.includes('/player')).length, 0);
+  assert.equal(calls.filter((c) => c.url.includes('/next')).length, 1);
+
+  // 3 real /get_watch requests without any PO token -> self-heals and clears persisted hint
+  for (let i = 1; i <= 3; i++) {
+    const vid = `vidNoPo000${i}`;
+    env.emitWin('yt-navigate-start', {
+      detail: { url: `/watch?v=${vid}`, endpoint: { watchEndpoint: { videoId: vid } } },
+    });
+    const req = new Request('https://www.youtube.com/youtubei/v1/get_watch?prettyPrint=false', {
+      method: 'POST',
+      body: JSON.stringify({
+        context: { client: { clientName: 'WEB' } },
+        playerRequest: { videoId: vid },
+        watchNextRequest: { videoId: vid },
+      }),
+    });
+    await (await env.win.fetch(req)).text();
+  }
+  assert.equal(storage.has('__yt_hyperopt_po_seen_v1'), false, 'Must clear persisted PO hint after 3 misses');
+
+  const prevPlayers = calls.filter((c) => c.url.includes('/player')).length;
+  const a4 = { href: 'https://www.youtube.com/watch?v=vidNoPo0004' };
+  a4.closest = (sel) => (sel === 'a[href]' ? a4 : null);
+  env.emitDoc('pointerdown', { button: 0, target: a4 });
+  await wait(25);
+  assert.equal(calls.filter((c) => c.url.includes('/player')).length, prevPlayers + 1, 'Must resume /player prefetch after self-heal');
 });

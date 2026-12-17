@@ -182,13 +182,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
 
     if (disablePlayerResponse === true) {
       const poToken = rt.getPoToken?.() || null;
-      const skipPlayerForExpiredPo = !poToken && Boolean(rt.hasSeenPoToken?.());
+      const skipPlayerForMissingPo = !poToken && Boolean(rt.expectsPoToken?.() || rt.hasSeenPoToken?.());
       const cachedPr = getFreshCache(rt.shPC, videoId);
       const prCacheHit = Boolean(cachedPr && (cachedPr.playerParams || null) === effectivePlayerParams);
       const flightPr = rt.shPF.get(videoId);
       const prFlightHit = Boolean(flightPr && (flightPr.playerParams || null) === effectivePlayerParams);
 
-      if (!skipPlayerForExpiredPo && !(lowPriority && rt.shSeenPlayer.has(videoId)) && !prCacheHit && !prFlightHit) {
+      if (!skipPlayerForMissingPo && !(lowPriority && rt.shSeenPlayer.has(videoId)) && !prCacheHit && !prFlightHit) {
         const playerUrl = rt.apiUrl('player', rt.cap.playerUrl);
         const rawSts = getYtcfgValue(win, 'STS');
         const sts = rawSts !== undefined && rawSts !== null ? rawSts : rt.getSts?.();

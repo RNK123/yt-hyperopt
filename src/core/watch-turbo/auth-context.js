@@ -7,6 +7,35 @@ const SAPISID_COOKIE_SPECS = [
   ['SAPISID3PHASH', /(?:^|;\s*)__Secure-3PAPISID=([^;]+)/],
 ];
 
+const WT_PO_SEEN_STORAGE_KEY = '__yt_hyperopt_po_seen_v1';
+
+function wtDetectYtcfgWebPo(win) {
+  try {
+    const wpcc = getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS');
+    if (isObj(wpcc)) {
+      const watchCfg =
+        wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH ||
+        wpcc.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH ||
+        wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_SHORTS;
+      if (isObj(watchCfg) && isStr(watchCfg.serializedExperimentFlags) && watchCfg.serializedExperimentFlags.includes('po_token')) {
+        return true;
+      }
+      for (const key in wpcc) {
+        if (!Object.hasOwn(wpcc, key)) continue;
+        const cfg = wpcc[key];
+        if (isObj(cfg) && isStr(cfg.serializedExperimentFlags) && cfg.serializedExperimentFlags.includes('po_token')) {
+          return true;
+        }
+      }
+    }
+    const exp = getYtcfgValue(win, 'EXPERIMENT_FLAGS');
+    if (isObj(exp) && (exp.html5_generate_content_po_token || exp.web_po_token_enabled || exp.html5_check_po_token)) {
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
   const { win, doc, config } = ctx;
 
@@ -314,11 +343,48 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     return p;
   }
 
+  let poSeenInStorage = null;
+  let ytcfgWebPo = false;
+
+  function readPoSeenInStorage() {
+    if (poSeenInStorage !== null) return poSeenInStorage;
+    try {
+      poSeenInStorage = win.localStorage?.getItem?.(WT_PO_SEEN_STORAGE_KEY) === '1';
+    } catch {
+      poSeenInStorage = false;
+    }
+    return poSeenInStorage;
+  }
+
+  function hasPoTokenHint() {
+    if (captured.hasSeenPoToken || readPoSeenInStorage()) return true;
+    if (ytcfgWebPo) return true;
+    if (wtDetectYtcfgWebPo(win)) {
+      ytcfgWebPo = true;
+      return true;
+    }
+    return false;
+  }
+
+  function clearPoSeenHint() {
+    if (poSeenInStorage) {
+      poSeenInStorage = false;
+      try { win.localStorage?.removeItem?.(WT_PO_SEEN_STORAGE_KEY); } catch {}
+    } else {
+      poSeenInStorage = false;
+    }
+    ytcfgWebPo = false;
+  }
+
   function capturePoToken(sid) {
     if (isObj(sid) && isStr(sid.poToken) && sid.poToken) {
       captured.poToken = sid;
       captured.poTokenAt = Date.now();
       captured.hasSeenPoToken = true;
+      if (poSeenInStorage !== true) {
+        poSeenInStorage = true;
+        try { win.localStorage?.setItem?.(WT_PO_SEEN_STORAGE_KEY, '1'); } catch {}
+      }
     }
   }
 
@@ -409,6 +475,8 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
     capturePoToken,
     getFreshPoToken,
     hasSeenPoToken,
+    hasPoTokenHint,
+    clearPoSeenHint,
     captureSts,
     getSts,
     getAuthKey,

@@ -204,13 +204,17 @@ export function installWatchTurbo(ctx) {
     },
     getPoToken: auth.getFreshPoToken,
     hasSeenPoToken: auth.hasSeenPoToken,
+    expectsPoToken: () => Boolean(auth.hasSeenPoToken() || (poTokenProbeMisses < 3 && auth.hasPoTokenHint())),
     capSts: auth.captureSts,
     getSts: auth.getSts,
     needsPoTokenCapture: () =>
       (!auth.captured.poToken && poTokenProbeMisses < 3) ||
       Boolean(auth.captured.poToken && Date.now() - auth.captured.poTokenAt >= 300_000),
     notePoTokenProbeMiss: () => {
-      if (!auth.captured.poToken) poTokenProbeMisses += 1;
+      if (!auth.captured.poToken) {
+        poTokenProbeMisses += 1;
+        if (poTokenProbeMisses >= 3) auth.clearPoSeenHint();
+      }
     },
   };
 
