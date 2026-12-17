@@ -1,7 +1,17 @@
 import { attachFullscreenListeners, bumpDeadline, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
+import {
+  poCollectWrappedMethods,
+  poDeferAfterFsPolish,
+  poMarkPatched,
+  poMarkWrapped,
+  poPatchPolymerTarget,
+  poWrapMethod,
+} from '../polymer-optimizer.js';
 import { createWatchCommentsHelpers } from './watch-comments.js';
 import { poEnsureWritableSlot, poHasOwn, poResetRenderJob, registerColdFeedPatches } from './cold-feed.js';
 import { WATCH_UI_EXPANDED_VIS, createActivePanelItemSync } from './watch-panels.js';
+
+export { poDeferAfterFsPolish, poMarkPatched, poMarkWrapped, poPatchPolymerTarget, poWrapMethod } from '../polymer-optimizer.js';
 
 const WATCH_UI_FS_POLISH_WINDOW_MS = 32;
 
@@ -25,10 +35,6 @@ function getWatchUiSets() {
     panelOpenActions: s(['changeEngagementPanelVisibilityAction', 'showEngagementPanelEndpoint', 'scrollToEngagementPanelCommand', 'updateEngagementPanelContentCommand', 'yt-show-engagement-panel', 'yt-toggle-engagement-panel', 'yt-change-engagement-panel-visibility-action', 'yt-scroll-to-engagement-panel-command', 'yt-activate-engagement-panel', 'yt-update-engagement-panel-action', 'yt-update-engagement-panel-content-command', 'yt-live-chat-toggle', 'yt-set-live-chat-collapsed', 'yt-show-playlist-panel']),
     panelCids: s(['panels', 'inline-panels']),
   });
-}
-export function poMarkWrapped(fn) {
-  try { fn.__ytHyperOptWrapped = true; } catch { try { Object.defineProperty(fn, '__ytHyperOptWrapped', { value: true }); } catch {} }
-  return fn;
 }
 
 function flexyHasVisibleFullBleedPanels(ctrl, host) {
@@ -473,11 +479,26 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
   function buildWatchComponentPatcher(tag, applyCtrlProto, applyCtrlInstance = null, hookControllerDiscovery = false) {
     const installGhostTrap = Boolean(cHelpers && (applyCtrlProto === cHelpers.applyGhostCommentsProto || applyCtrlProto === cHelpers.applyItemSectionProto));
-    const canTeardownTraps = !applyCtrlInstance && !hookControllerDiscovery && !installGhostTrap;
+    const canTeardownTraps = !hookControllerDiscovery && !installGhostTrap;
+    const wrapCtrlInstanceHooks = (target) => {
+      if (!applyCtrlInstance || !isObj(target)) return false;
+      let wrappedAny = false;
+      for (const hook of ['created', 'attached']) {
+        if (isFn(target[hook])) {
+          wrapMethod(target, hook, (orig) => function hyperWatchUiHook() {
+            const res = orig.apply(this, arguments);
+            applyCtrlInstance(this, this.hostElement || this);
+            return res;
+          });
+          wrappedAny = true;
+        }
+      }
+      return wrappedAny;
+    };
     return (ctor, mountedSyncBatch = null) => {
       const proto = ctor?.prototype;
       const isPolySiWrapper = isObj(proto) && (isFn(proto.mountComponent) || isFn(proto.createElement));
-      let ctrlProtoDone = false, patchedMethodNames = null, trapsTornDown = false, origCreateElement = null, origMountComponent = null;
+      let ctrlProtoDone = false, ctrlInstanceHooksWrapped = !applyCtrlInstance, patchedMethodNames = null, trapsTornDown = false, origCreateElement = null, origMountComponent = null;
       const savedPropDescs = [];
       const hasOwnUnwrappedMethod = (obj) => {
         if (!patchedMethodNames || !isObj(obj)) return true;
@@ -503,9 +524,11 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         if (ctrlProto && ctrlProto !== Object.prototype) {
           const needPatch = !protosSet.has(ctrlProto) && watchUiMarkOwn(ctrlProto, `__ythoWatchUi_${tag}`);
           if (needPatch || !patchedMethodNames) {
-            const prevCollector = poActiveWrapCollector, collected = []; poActiveWrapCollector = collected;
-            try { applyCtrlProto(ctrlProto); } finally { poActiveWrapCollector = prevCollector; }
+            const collected = poCollectWrappedMethods(() => applyCtrlProto(ctrlProto));
             if (needPatch) patched = true; if (collected.length > 0) { patchedMethodNames = collected; ctrlProtoDone = true; }
+          }
+          if (applyCtrlInstance && !ctrlInstanceHooksWrapped && wrapCtrlInstanceHooks(ctrlProto)) {
+            ctrlInstanceHooksWrapped = true;
           }
           if (isFn(ctrlProto._registered)) {
             if (!Array.isArray(ctrlProto.__ythoCtrlRegCbs)) {
@@ -522,19 +545,21 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
             if (tags && !tags.has(tag)) {
               tags.add(tag);
               cbs.push((p, inst) => {
-                const prev = poActiveWrapCollector, col = []; poActiveWrapCollector = col;
-                try { applyCtrlProto(p); } finally { poActiveWrapCollector = prev; }
+                const col = poCollectWrappedMethods(() => applyCtrlProto(p));
                 if (col.length > 0) { patchedMethodNames = col; ctrlProtoDone = true; }
+                if (applyCtrlInstance && !ctrlInstanceHooksWrapped && wrapCtrlInstanceHooks(p)) {
+                  ctrlInstanceHooksWrapped = true;
+                }
                 if (hookControllerDiscovery) cHelpers?.patchControllerProtoFromObj(inst);
                 if (applyCtrlInstance) applyCtrlInstance(inst, inst?.hostElement || inst);
-                if (ctrlProtoDone && canTeardownTraps) teardownProtoTraps();
+                if (ctrlProtoDone && ctrlInstanceHooksWrapped && canTeardownTraps) teardownProtoTraps();
               });
             }
           }
         }
         if (hookControllerDiscovery && cHelpers?.patchControllerProtoFromObj(ctrl)) patched = true;
         if (applyCtrlInstance) applyCtrlInstance(ctrl, host);
-        if (ctrlProtoDone && canTeardownTraps) teardownProtoTraps();
+        if (ctrlProtoDone && ctrlInstanceHooksWrapped && canTeardownTraps) teardownProtoTraps();
         return patched;
       };
       const syncHostController = (host) => {
@@ -557,15 +582,7 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
 
       patchPolymerTarget(ctor, (target) => {
         applyCtrlProto(target);
-        if (applyCtrlInstance) {
-          for (const hook of ['created', 'attached']) {
-            wrapMethod(target, hook, (orig) => function hyperWatchUiHook() {
-              const res = orig.apply(this, arguments);
-              applyCtrlInstance(this, this.hostElement || this);
-              return res;
-            });
-          }
-        }
+        if (applyCtrlInstance) wrapCtrlInstanceHooks(target);
       });
 
       if (installGhostTrap && isObj(proto)) cHelpers?.installGhostCommentsProtoTrap(proto);
@@ -759,57 +776,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       }
     };
   }
-}
-
-export function poMarkPatched(proto, markerKey = '__ytHyperOptPatched') {
-  if (!proto || proto[markerKey]) return false;
-  try { Object.defineProperty(proto, markerKey, { value: true, configurable: true }); } catch {}
-  return true;
-}
-let poActiveWrapCollector = null;
-export function poWrapMethod(target, method, buildWrapper) {
-  if (!isObj(target)) return;
-  const orig = target[method];
-  if (!isFn(orig)) return;
-  if (orig.__ytHyperOptWrapped) { if (poActiveWrapCollector && !poActiveWrapCollector.includes(method)) poActiveWrapCollector.push(method); return; }
-  const wrapped = poMarkWrapped(buildWrapper(orig));
-  try { target[method] = wrapped; if (poActiveWrapCollector && !poActiveWrapCollector.includes(method)) poActiveWrapCollector.push(method); } catch {}
-}
-// Polymer.legacyOptimizations=true (watch.html) defers copying methods from ctor.generatedFrom onto ctor.prototype until _registered() runs on first instantiation.
-export function poPatchPolymerTarget(ctor, applyToTarget, markerKey = '__ytHyperOptPatched') {
-  const proto = ctor?.prototype;
-  if (!poMarkPatched(proto, markerKey)) return;
-  if (isObj(ctor.generatedFrom)) applyToTarget(ctor.generatedFrom);
-  applyToTarget(proto);
-  if (isFn(proto._registered)) {
-    if (!Array.isArray(proto.__ythoRegCbs)) {
-      const cbs = [applyToTarget];
-      try { Object.defineProperty(proto, '__ythoRegCbs', { value: cbs, configurable: true }); } catch {}
-      poWrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
-        const res = origRegistered.apply(this, arguments);
-        for (let i = 0; i < cbs.length; i++) cbs[i](proto);
-        return res;
-      });
-    } else proto.__ythoRegCbs.push(applyToTarget);
-  }
-}
-export function poDeferAfterFsPolish(win, getUntil, instance, slotKey, invoke) {
-  let state = instance[slotKey];
-  if (!state) {
-    state = { pending: false, invoke: null };
-    try { Object.defineProperty(instance, slotKey, { value: state, configurable: true, writable: true }); } catch { instance[slotKey] = state; }
-  }
-  state.invoke = invoke;
-  if (state.pending) return;
-  state.pending = true;
-  const scheduleTimer = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
-  const runAfterWindow = () => {
-    const rem = getUntil() - Date.now();
-    if (rem > 0) { scheduleTimer(runAfterWindow, rem); return; }
-    const raf = isFn(win.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : (cb) => scheduleTimer(cb, 0);
-    raf(() => { state.pending = false; const fn = state.invoke; state.invoke = null; if (isFn(fn)) fn(); });
-  };
-  scheduleTimer(runAfterWindow, Math.max(0, getUntil() - Date.now()));
 }
 
 export function installDeferredWatchUi(ctx) {

@@ -1,5 +1,5 @@
 import { isFn, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
-import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from './watch-ui.js';
+import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from '../polymer-optimizer.js';
 
 const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
 const SHORTS_WHEEL_EXCLUDE_SELECTOR =
@@ -43,12 +43,18 @@ export function installDeferredShortsSnap(ctx) {
 
   function hasScrollableAncestor(node, boundary) {
     let el = unwrapTextNode(node);
-    if (el && isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper')) {
+    if (el && isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper, .reel-video-in-sequence-new')) {
       return false;
     }
     for (; el && el !== boundary; el = el.parentElement) {
       const tag = el.tagName;
-      if (tag === 'YTD-SHORTS-CAROUSEL') return false;
+      if (
+        tag === 'YTD-SHORTS-CAROUSEL' ||
+        el.id === 'shorts-player' ||
+        el.classList?.contains?.('reel-video-in-sequence-new')
+      ) {
+        return false;
+      }
       if (
         tag === 'YTD-REEL-VIDEO-RENDERER' ||
         tag === 'YTD-REEL-VIDEO-RENDERER-COW' ||

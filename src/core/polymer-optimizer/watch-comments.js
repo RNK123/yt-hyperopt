@@ -6,10 +6,12 @@ const WATCH_UI_COMMENTS_SLICE_SIZE = 4;
 const WATCH_UI_SECONDARY_ANCESTOR = '#secondary, ytd-watch-next-secondary-results-renderer';
 const WATCH_UI_COMMENTS_ANCESTOR = 'ytd-comments, #comments';
 const WATCH_UI_GHOST_FN_SYM = Symbol('ythoGhostFn');
+const WATCH_COMMENTS_EMPTY_ARGS = Object.freeze([]);
 
 export function createWatchCommentsHelpers(ctx, deps) {
   const { win, doc, config } = ctx || {};
   const { wrapMethod, markWrapped, markOwn, hasOwnMarker, setSidebarInitialCount } = deps;
+  const nativeRaf = ctx?.natives?.requestAnimationFrame || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
 
   const pendingExpanders = new Map();
   let expanderRafScheduled = false;
@@ -31,9 +33,10 @@ export function createWatchCommentsHelpers(ctx, deps) {
       processed += 1;
       if (processed >= 2 || (processed >= 1 && nowFn() - startMs >= 1.5)) break;
     }
-    if (pendingExpanders.size > 0 && isFn(win?.requestAnimationFrame)) {
+    const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
+    if (pendingExpanders.size > 0 && rafFn) {
       expanderRafScheduled = true;
-      win.requestAnimationFrame(flushPendingExpanders);
+      rafFn.call(win, flushPendingExpanders);
     }
   }
 
@@ -112,15 +115,15 @@ export function createWatchCommentsHelpers(ctx, deps) {
         if (!config.enabled || (!config.instantWatchPaint && !config.disableHeavyTransitions)) return orig.apply(this, arguments);
         const host = this?.hostElement || this;
         if (host && host.isConnected === false) return undefined;
-        const raf = isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : null;
-        if (!raf) return orig.apply(this, arguments);
+        const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
+        if (!rafFn) return orig.apply(this, arguments);
         let calls = pendingExpanders.get(this);
         if (!calls) {
           calls = Object.create(null);
           pendingExpanders.set(this, calls);
         }
         calls[method] = orig;
-        if (!expanderRafScheduled) { expanderRafScheduled = true; raf(flushPendingExpanders); }
+        if (!expanderRafScheduled) { expanderRafScheduled = true; rafFn.call(win, flushPendingExpanders); }
         return undefined;
       });
     }
@@ -133,17 +136,17 @@ export function createWatchCommentsHelpers(ctx, deps) {
         if (!config.enabled || !config.instantWatchPaint) return orig.apply(this, arguments);
         const host = this?.hostElement || this;
         if (host && host.isConnected === false) return undefined;
-        const raf = isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : null;
-        if (!raf) return orig.apply(this, arguments);
+        const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
+        if (!rafFn) return orig.apply(this, arguments);
         let calls = pendingMenuReflows.get(this);
         if (!calls) {
           calls = Object.create(null);
           pendingMenuReflows.set(this, calls);
         }
-        calls[method] = { orig, args: Array.from(arguments) };
+        calls[method] = { orig, args: arguments.length === 0 ? WATCH_COMMENTS_EMPTY_ARGS : Array.from(arguments) };
         if (!menuReflowRafScheduled) {
           menuReflowRafScheduled = true;
-          raf(flushPendingMenuReflows);
+          rafFn.call(win, flushPendingMenuReflows);
         }
         return undefined;
       });

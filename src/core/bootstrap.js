@@ -2,7 +2,7 @@ import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig }
 import { createStats } from './stats.js';
 import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, onSharedEvent, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
-import { installDeferredWatchUi, installPolymerOptimizer } from './polymer-optimizer.js';
+import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
 import { installPlayerShield } from './player-shield.js';
 import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
@@ -255,8 +255,6 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       onSharedEvent(doc, 'loadeddata', onBootVideoReady, { passive: true, capture: true });
     }
     installPolymerOptimizer(ctx);
-    ctx.installWatchUi = () => installDeferredWatchUi(ctx);
-    ctx.installWatchUi();
     ctx.onPoTokenCaptured = (sid) => { earlyPoToken = sid; };
     ctx.onXhrHeader = (name, value) => {
       if (!earlyXhrHeaders) earlyXhrHeaders = [];

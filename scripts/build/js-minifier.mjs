@@ -50,6 +50,11 @@ const BINARY_CONTINUATION_PUNCT = new Set([
   '*', '/', '%', '**', '&', '|', '^', '&&', '||', '??', '=>',
 ]);
 const BINARY_CONTINUATION_KW = new Set(['in', 'instanceof']);
+const NON_EXPR_END_KW = new Set([
+  'return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await',
+  'in', 'instanceof', 'new', 'else', 'do', 'const', 'let', 'var', 'function',
+  'class', 'if', 'while', 'for', 'with', 'switch', 'try', 'catch', 'finally',
+]);
 
 function isWordLike(tok) {
   return tok.type === 'ident' || tok.type === 'num';
@@ -58,11 +63,7 @@ function isWordLike(tok) {
 function canEndExprToken(tok) {
   if (!tok) return false;
   if (tok.type === 'ident') {
-    return !new Set([
-      'return', 'throw', 'case', 'delete', 'void', 'typeof', 'yield', 'await',
-      'in', 'instanceof', 'new', 'else', 'do', 'const', 'let', 'var', 'function',
-      'class', 'if', 'while', 'for', 'with', 'switch', 'try', 'catch', 'finally',
-    ]).has(tok.value);
+    return !NON_EXPR_END_KW.has(tok.value);
   }
   if (tok.type === 'num' || tok.type === 'str' || tok.type === 'regex') return true;
   if (tok.type === 'tpl') return tok.value.endsWith('`');

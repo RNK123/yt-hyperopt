@@ -6,7 +6,6 @@ import {
   isMediaPath,
   isObj,
   isStr,
-  runWhenDomReady,
   whenDocRootReady,
 } from '../dom-helpers.js';
 import { trimInitialDataObject } from '../payload-trimmer.js';
@@ -51,7 +50,7 @@ export function createPageLoadWarmups(
     if (!validJs && !validCss || !canPreloadStatic()) return;
     if (isMediaPath(win.location?.pathname || '')) {
       if (validJs) injectStaticPreload('script', validJs, false);
-      if (validCss) injectStaticPreload('style', validCss, true);
+      if (validCss) injectStaticPreload('style', validCss, false);
     }
   }
 
@@ -115,10 +114,6 @@ export function createPageLoadWarmups(
           warmedOrigins.add(u.origin);
           if (isColdPreDcl) {
             attachPreconnect(u.origin, true, true);
-            if (isFn(warmMediaOrigin)) {
-              const origin = u.origin;
-              runWhenDomReady(ctx, () => warmMediaOrigin(origin));
-            }
           } else if (isFn(warmMediaOrigin)) {
             warmMediaOrigin(u.origin);
           } else {

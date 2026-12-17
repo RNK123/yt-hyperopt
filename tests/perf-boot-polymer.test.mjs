@@ -90,8 +90,11 @@ test('P0-1: watch-ui tears down prototype accessor traps, restores mountComponen
   assert.equal(watchUiSrc.includes('getOwnPropertyNames'), false, 'watch-ui.js must not use Object.getOwnPropertyNames');
 });
 
-test('P0-4: unified watch-ui.js lives in CORE_BOOT_FILES, bridge is valid, and js-minifier strips safe trailing commas while preserving array holes', () => {
-  assert.equal(CORE_BOOT_FILES.includes('src/core/polymer-optimizer/watch-ui.js'), true);
+test('P0-4: watch-ui.js and watch-panels.js live in CORE_DEFERRED_FILES, bridge is valid, and js-minifier strips safe trailing commas while preserving array holes', () => {
+  assert.equal(CORE_BOOT_FILES.includes('src/core/polymer-optimizer/watch-ui.js'), false);
+  assert.equal(CORE_BOOT_FILES.includes('src/core/polymer-optimizer/watch-panels.js'), false);
+  assert.equal(CORE_DEFERRED_FILES.includes('src/core/polymer-optimizer/watch-ui.js'), true);
+  assert.equal(CORE_DEFERRED_FILES.includes('src/core/polymer-optimizer/watch-panels.js'), true);
   assert.equal(CORE_BOOT_FILES.includes('src/core/polymer-optimizer/watch-ui-deferred.js'), false);
   assert.equal(CORE_DEFERRED_FILES.includes('src/core/polymer-optimizer/watch-ui-deferred.js'), false);
   assert.ok(Array.isArray(computeBootDeferredBridge()));

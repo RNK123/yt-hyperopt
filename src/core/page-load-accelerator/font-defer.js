@@ -67,16 +67,15 @@ export function createGoogleFontDeferrer(ctx) {
   return {
     init() {
       if (!config.enabled || !config.instantWatchPaint) return;
-      const nativeDisabled = getYtcfgValue(win, 'EXPERIMENT_FLAGS')?.kevlar_prevent_polymer_dynamic_font_load === true;
-      const dynamicFontsDisabled = Boolean(
-        (config.patchYtcfg && (config.instantWatchPaint || config.warpHydrationBoost)) || nativeDisabled
+      const fontFlag = getYtcfgValue(win, 'EXPERIMENT_FLAGS')?.kevlar_prevent_polymer_dynamic_font_load;
+      const nativeDisabled = fontFlag === true;
+      const patchedDisabled = Boolean(
+        config.patchYtcfg && (config.instantWatchPaint || config.warpHydrationBoost) && fontFlag !== false
       );
-      if (dynamicFontsDisabled) {
+      if (nativeDisabled || patchedDisabled) {
         if (doc?.readyState && doc.readyState !== 'loading') return;
-        if (nativeDisabled) {
-          scanExistingHeadLinks();
-          return;
-        }
+        scanExistingHeadLinks();
+        return;
       }
       if (!obs) {
         obs = createHeadNodeObserver(win, doc, (node) => {

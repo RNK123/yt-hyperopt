@@ -617,23 +617,37 @@ test('D10: warmMediaOriginFromResp preconnects up to 2 distinct googlevideo orig
   );
 });
 
-test('D11: font-defer attaches MutationObserver at document_start (SSR font links) when patchYtcfg + instantWatchPaint is enabled', () => {
+test('D11: font-defer skips MutationObserver when patchYtcfg + instantWatchPaint is enabled unless ytcfg explicitly disables flag', () => {
   let moConstructed = 0;
+  const CountingMO = class {
+    constructor() { moConstructed += 1; }
+    observe() {}
+    disconnect() {}
+  };
   const deferrer = createGoogleFontDeferrer({
     win: {
       location: { href: 'https://www.youtube.com/' },
-      MutationObserver: class {
-        constructor() { moConstructed += 1; }
-        observe() {}
-        disconnect() {}
-      },
+      MutationObserver: CountingMO,
     },
     doc: { readyState: 'loading', head: { children: [] }, addEventListener() {} },
     config: { ...DEFAULT_CONFIG, patchYtcfg: true, instantWatchPaint: true },
     natives: { setTimeout: () => 1, clearTimeout() {} },
   });
   deferrer.init();
-  assert.equal(moConstructed, 1, 'must observe head so SSR google font links are deferred');
+  assert.equal(moConstructed, 0, 'must skip MutationObserver when patchYtcfg + instantWatchPaint is enabled');
+
+  const deferrerExplicitFalse = createGoogleFontDeferrer({
+    win: {
+      location: { href: 'https://www.youtube.com/' },
+      ytcfg: { data_: { EXPERIMENT_FLAGS: { kevlar_prevent_polymer_dynamic_font_load: false } }, d() { return this.data_; } },
+      MutationObserver: CountingMO,
+    },
+    doc: { readyState: 'loading', head: { children: [] }, addEventListener() {} },
+    config: { ...DEFAULT_CONFIG, patchYtcfg: true, instantWatchPaint: true },
+    natives: { setTimeout: () => 1, clearTimeout() {} },
+  });
+  deferrerExplicitFalse.init();
+  assert.equal(moConstructed, 1, 'must still observe head when ytcfg explicitly sets kevlar_prevent_polymer_dynamic_font_load=false');
 });
 
 test('D12: bootstrap-deferred schedules Phase B off input frame (60ms + rIC) and registers mozfullscreenchange wakeup', () => {
