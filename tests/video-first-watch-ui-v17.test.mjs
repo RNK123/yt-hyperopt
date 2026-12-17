@@ -98,16 +98,39 @@ test('pure watch-ui scheduling: cooperative 4ms MessageChannel time-slicing runs
   assert.deepEqual(order, ['ui-1', 'media-append', 'ui-2']);
   assert.equal(cancelledRan, 0);
 
-  // markNavStart cancels any queued watch UI slice jobs cleanly
-  let staleRan = 0;
+  // markNavStart rehomes queued watch UI slice jobs back to native addJob instead of silently dropping them,
+  // while draining zero MessageChannel slice tasks on the new navigation.
+  const nativeRehomed = [];
+  win.yt.scheduler.instance.addJob = (fn, prio, delayMs) => {
+    nativeRehomed.push({ fn, prio, delayMs });
+    return 100 + nativeRehomed.length;
+  };
+  win.yt.scheduler.instance.cancelAllJobs = () => {};
+  boost.wrapYt();
+  let rehomedRan = 0;
   boost.runWithWatchUiUpdate(() => {
     win.yt.scheduler.instance.addJob(() => {
-      staleRan += 1;
+      rehomedRan += 1;
     }, 1, 0);
   });
   boost.markNavStart();
   while (posted.length) posted.shift()();
-  assert.equal(staleRan, 0);
+  assert.equal(rehomedRan, 0, 'MessageChannel slice must not run rehomed jobs after markNavStart');
+  assert.equal(nativeRehomed.length, 1, 'markNavStart must rehome uncancelled slice job to native scheduler');
+  nativeRehomed[0].fn();
+  assert.equal(rehomedRan, 1);
+
+  // Explicit YouTube cancelAllJobs still drops queued slice jobs without running or rehoming them
+  let cancelledAllRan = 0;
+  boost.runWithWatchUiUpdate(() => {
+    win.yt.scheduler.instance.addJob(() => {
+      cancelledAllRan += 1;
+    }, 1, 0);
+  });
+  win.yt.scheduler.instance.cancelAllJobs();
+  while (posted.length) posted.shift()();
+  assert.equal(cancelledAllRan, 0);
+  assert.equal(nativeRehomed.length, 1);
 });
 
 test('pure watch-ui polymer: ytd-watch-grid parity, compact-video dead preview deferral, expander rAF batching, and menu reflow coalescing', () => {

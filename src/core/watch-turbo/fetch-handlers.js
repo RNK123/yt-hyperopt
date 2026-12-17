@@ -24,9 +24,7 @@ import {
   wtBindAbortSignal,
   wtBuildWatchRequestPayloads,
   wtClaimPrefetchedNext,
-  wtNextLookupKeys,
   wtTrimPayloadAndCount,
-  wtZeroBasedPlaylistIndex,
 } from './body-utils.js';
 import {
   canUseSplitWatch,
@@ -326,6 +324,9 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         ? rt.claimSpecNext?.(target, reqSignal) || wtClaimPrefetchedNext(rt, stats, target)
         : null;
     if (opts?.parsedBody && (shouldUseSplitWatch(win, rt) || preloadedNextPromise)) {
+      if (!isSpeculative && rt.navW?.target?.videoId === target.videoId) {
+        rt.navW = null;
+      }
       return synthesizeColdSplitWatch(
         ctx,
         rt,
@@ -449,6 +450,12 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     const reqSignal = getRequestSignal(args[0], args[1]);
     if (parsed && isStr(parsed.videoId) && parsed.videoId && !parsed.continuation) {
       hist.invFeed();
+      const markNavNextClaimed = () => {
+        if (rt.navW?.target?.videoId === parsed.videoId) {
+          rt.navW.claimedNext = true;
+          if (rt.navW.claimedPlayer) rt.navW = null;
+        }
+      };
       const canUseCache = config.warpWatchPrefetch && !scannerApi.isLcFor(parsed.videoId);
       const exactKey = getNextCacheKey(parsed.videoId, parsed.playlistId, parsed.playlistIndex);
       const fallbackKey =
@@ -458,11 +465,13 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       if (canUseCache) {
         const hitKey = findMatchingKey(rt.nextC, [exactKey, fallbackKey], true);
         if (hitKey) {
+          markNavNextClaimed();
           return Promise.resolve(serveWatchNextRecord(hitKey, rt.nextC.get(hitKey)));
         }
 
         const inFlightKey = findMatchingKey(rt.nextF, [exactKey, fallbackKey], false);
         if (inFlightKey) {
+          markNavNextClaimed();
           const inFlightPromise = rt.nextF.get(inFlightKey);
           rt.nextF.delete(inFlightKey);
           return inFlightPromise.then((rec) => {
@@ -482,6 +491,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         };
         const specNextPromise = rt.claimSpecNext?.(nextTarget, reqSignal);
         if (specNextPromise) {
+          markNavNextClaimed();
           boost.boost(2500);
           return specNextPromise.then((rec) => {
             if (reqSignal?.aborted || !rec) return baseFetch.apply(thisArg, args);
@@ -500,7 +510,10 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
             ? rt.navW.hintStartTimeSecs || rt.navW.target?.startTimeSecs || null
             : null;
         const splitNextHit = lookupSplitWatchNext(nextTarget, reqSignal, baseFetch, thisArg, args, hintT);
-        if (splitNextHit) return splitNextHit;
+        if (splitNextHit) {
+          markNavNextClaimed();
+          return splitNextHit;
+        }
       }
 
       if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
@@ -545,63 +558,15 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
     }
 
+    // Always inspect opaque /youtubei/v1/next request bodies before claiming watch-next caches:
+    // YouTube sends comments, replies, sort changes, and sidebar pagination as opaque POSTs to /next
+    // with { continuation }, which must never be served a cached watch-next page payload.
     const hasAnyNextCache =
       rt.nextC.size > 0 ||
       rt.nextF.size > 0 ||
       Boolean(rt.hasSpecNext?.()) ||
       rt.gwC.size > 0 ||
       rt.gwF.size > 0;
-    if (
-      config.warpWatchPrefetch &&
-      hasAnyNextCache &&
-      rt.navW &&
-      rt.navW.confirmed &&
-      !rt.navW.claimedNext &&
-      Date.now() - rt.navW.ts < 2000 &&
-      rt.navW.target?.videoId &&
-      !scannerApi.isLcFor(rt.navW.target.videoId) &&
-      canInspectOpaqueBody(input, init)
-    ) {
-      const freshNav = rt.navW;
-      const t = freshNav.target;
-      const zeroIdx = wtZeroBasedPlaylistIndex(t);
-      const nextKeys = wtNextLookupKeys(t);
-      const hintT = freshNav.hintStartTimeSecs || t.startTimeSecs || null;
-      const now = Date.now();
-      const hasMatch = Boolean(
-        findMatchingKey(rt.nextC, nextKeys, true, now) ||
-        findMatchingKey(rt.nextF, nextKeys, false, now) ||
-        rt.hasSpecNext?.(t) ||
-        findMatchingWatchKey(rt.gwC, t, hintT, true, now, (rec) => !rec.claimedNext && Boolean(rec.splitChunks?.nBytes)) ||
-        findMatchingWatchKey(
-          rt.gwF,
-          t,
-          hintT,
-          false,
-          now,
-          (entry) =>
-            !entry.claimedNext &&
-            Boolean(entry.splitState?.nextPromise) &&
-            entry.startGen === rt.wGen &&
-            !entry.splitState.cancelled
-        )
-      );
-      if (hasMatch) {
-        freshNav.claimedNext = true;
-        if (freshNav.claimedPlayer) rt.navW = null;
-        return processParsedWatchNext(
-          {
-            videoId: t.videoId,
-            playlistId: t.playlistId || undefined,
-            playlistIndex: zeroIdx !== null ? zeroIdx : undefined,
-          },
-          urlStr,
-          baseFetch,
-          thisArg,
-          args
-        );
-      }
-    }
 
     if (hasAnyNextCache && canInspectOpaqueBody(input, init)) {
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>

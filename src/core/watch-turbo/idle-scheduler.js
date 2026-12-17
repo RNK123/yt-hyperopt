@@ -51,6 +51,9 @@ export function createIdleSchedulerBoost(ctx) {
   let uiSlicePort1 = null;
   let uiSlicePort2 = null;
   let scrollActiveUntil = 0;
+  let nativeAddJobRef = null;
+  let nativeSchedInst = null;
+  const rehomedJobIds = new Map();
   const SCROLL_PAUSE_MS = 220;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
   const COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH = 256;
@@ -82,6 +85,36 @@ export function createIdleSchedulerBoost(ctx) {
       try { (ctx.natives?.clearTimeout || win?.clearTimeout || clearTimeout)(uiSliceScrollTimer); } catch {}
       uiSliceScrollTimer = null;
     }
+  }
+
+  // Hand uncancelled watch-UI slice jobs back to YouTube's native scheduler on nav start
+  // instead of silently dropping them (Polymer wraps updates in `()=>{y();f.scheduledJobs.delete(p)}`,
+  // so dropping without YouTube's cancelJob/cancelAllJobs can wedge reused elements like ytd-comments).
+  function rehomeUiSliceJobs() {
+    if (isFn(nativeAddJobRef) && nativeSchedInst && hasPendingUiSliceJobs()) {
+      const rehomeQueue = (ids, fns, head, prio) => {
+        for (let i = head; i < fns.length; i++) {
+          const cb = fns[i];
+          const synId = ids[i];
+          fns[i] = null;
+          ids[i] = 0;
+          if (!cb) continue;
+          try {
+            const wrapped = () => {
+              rehomedJobIds.delete(synId);
+              cb();
+            };
+            const natId = nativeAddJobRef.call(nativeSchedInst, wrapped, prio, 0);
+            if (synId < 0 && natId !== undefined && natId !== null && rehomedJobIds.size < 256) {
+              rehomedJobIds.set(synId, natId);
+            }
+          } catch {}
+        }
+      };
+      rehomeQueue(uiHighIds, uiHighFns, uiHighHead, 3);
+      rehomeQueue(uiSliceIds, uiSliceFns, uiSliceHead, 1);
+    }
+    clearUiSliceJobs();
   }
 
   function scheduleUiSliceFlush() {
@@ -293,7 +326,7 @@ export function createIdleSchedulerBoost(ctx) {
 
   function markNavStart() {
     disarmColdFeedBoost();
-    clearUiSliceJobs();
+    rehomeUiSliceJobs();
     navVideoReady = false;
     navStartedAt = Date.now();
     watchUiWindowUntil = 0;
@@ -473,7 +506,10 @@ export function createIdleSchedulerBoost(ctx) {
     // setPriorityThreshold(4) during video startup to keep secondary UI off the main thread.
     // YouTube's scheduler.js initializes yt.scheduler.instance = {} before populating addJob/cancelJob/etc.,
     // so install one-shot self-replacing setter traps when methods are not yet attached.
-    installSchedulerMethodWrap(inst, 'addJob', (origAddJob) => function hyperAddJob(fn, priority, delayMs) {
+    installSchedulerMethodWrap(inst, 'addJob', (origAddJob) => {
+      nativeAddJobRef = origAddJob;
+      nativeSchedInst = inst;
+      return function hyperAddJob(fn, priority, delayMs) {
       if (
         boostUntil === 0 &&
         !(ctx.fsExitUntil > 0) &&
@@ -580,6 +616,7 @@ export function createIdleSchedulerBoost(ctx) {
       return arguments.length <= 3
         ? origAddJob.call(this, fn, priority, delayMs)
         : origAddJob.apply(this, arguments);
+      };
     });
 
     installSchedulerMethodWrap(inst, 'addLowPriorityJob', (origAddLow) => function hyperAddLowPriorityJob(fn, delayMs) {
@@ -594,6 +631,11 @@ export function createIdleSchedulerBoost(ctx) {
 
     installSchedulerMethodWrap(inst, 'cancelJob', (origCancelJob) => function hyperCancelJob(jobId) {
       if (jobId < 0) {
+        if (rehomedJobIds.has(jobId)) {
+          const natId = rehomedJobIds.get(jobId);
+          rehomedJobIds.delete(jobId);
+          return origCancelJob.call(this, natId);
+        }
         if (microIds.length > 0) {
           const idx = microIds.indexOf(jobId);
           if (idx !== -1) {
@@ -626,6 +668,7 @@ export function createIdleSchedulerBoost(ctx) {
       microIds.length = 0;
       microFns.length = 0;
       microFlushPromotedCount = 0;
+      rehomedJobIds.clear();
       clearUiSliceJobs();
       return origCancelAll.apply(this, arguments);
     });

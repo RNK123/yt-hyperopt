@@ -1,4 +1,4 @@
-import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
+import { extractCurrentVideoId, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 
 const WATCH_UI_MAX_GHOST_COMMENTS = 0;
 const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
@@ -264,28 +264,44 @@ export function createWatchCommentsHelpers(ctx, deps) {
         menuReflowScrollTimer = null;
       }
     }, { passive: true });
+    onSharedEvent(win, 'popstate', cancelCommentsSlice, { passive: true });
     onSharedEvent(win, 'scroll', onCommentsScrollBurst, { passive: true });
     onSharedEvent(win, 'wheel', onCommentsScrollBurst, { passive: true });
+  }
+
+  function isCommentsReloadTarget(host, cmd) {
+    if (!cmd) return false;
+    const tid = cmd.targetId;
+    if (
+      tid === 'comments-section' ||
+      tid === 'engagement-panel-comments-section' ||
+      cmd.slot === 'RELOAD_CONTINUATION_SLOT_BODY' ||
+      cmd.slot === 'RELOAD_CONTINUATION_SLOT_HEADER'
+    ) {
+      return true;
+    }
+    return Boolean(isFn(host?.closest) && host.closest(WATCH_UI_COMMENTS_ANCESTOR));
   }
 
   function isCommentsContinuationCmd(host, cmd) {
     if (!cmd || !Array.isArray(cmd.continuationItems) || cmd.continuationItems.length <= 5) return false;
     const hasCommentThread = cmd.continuationItems.some((it) => it?.commentThreadRenderer !== undefined);
     if (!hasCommentThread) return false;
-    const tid = cmd.targetId;
-    if (tid === 'comments-section' || tid === 'engagement-panel-comments-section' || cmd.slot === 'RELOAD_CONTINUATION_SLOT_BODY') {
-      return true;
-    }
-    return Boolean(isFn(host?.closest) && host.closest(WATCH_UI_COMMENTS_ANCESTOR));
+    return isCommentsReloadTarget(host, cmd);
   }
 
   function scheduleCommentsSlicePump(queue, targetId, myGen, dispatchChunk) {
     const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
     if (!isFn(raf)) return;
     const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+    const startVid = extractCurrentVideoId(win?.location?.href);
     const pumpNext = () => {
       commentsSliceRaf = null;
       if (myGen !== commentsSliceGen || !config.enabled || queue.length === 0) return;
+      if (startVid && extractCurrentVideoId(win?.location?.href) !== startVid) {
+        cancelCommentsSlice();
+        return;
+      }
       const scrollRem = commentsScrollActiveUntil - Date.now();
       if (scrollRem > 0 && isFn(st)) {
         commentsSliceDelayTimer = st(() => {
@@ -312,6 +328,8 @@ export function createWatchCommentsHelpers(ctx, deps) {
       const arg0 = Array.isArray(detail.args) ? detail.args[0] : null;
       const cmd = arg0?.reloadContinuationItemsCommand || arg0?.appendContinuationItemsAction || arg0;
       if (!cmd || cmd.__ythoSliced) return;
+      const isReload = actionName === 'yt-reload-continuation-items-command';
+      if (isReload && isCommentsReloadTarget(ev.target, cmd)) cancelCommentsSlice();
       const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
       if (!isFn(raf) || !isCommentsContinuationCmd(ev.target, cmd)) return;
       const regular = [];
@@ -321,7 +339,6 @@ export function createWatchCommentsHelpers(ctx, deps) {
         (it?.continuationItemRenderer !== undefined ? contTail : regular).push(it);
       }
       if (regular.length <= WATCH_UI_COMMENTS_SLICE_SIZE) return;
-      if (actionName === 'yt-reload-continuation-items-command') cancelCommentsSlice();
       cmd.__ythoSliced = true;
       cmd.continuationItems = regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
       const queue = regular.slice(WATCH_UI_COMMENTS_SLICE_SIZE);
@@ -373,9 +390,9 @@ export function createWatchCommentsHelpers(ctx, deps) {
     const wrapCont = (methodName, isReload) => wrapMethod(target, methodName, (orig) => function hyperSliceCommentsCont(cmd) {
       if (!config.enabled || !config.instantWatchPaint || !cmd || cmd.__ythoSliced) return orig.apply(this, arguments);
       const host = this.hostElement || this;
+      if (isReload && isCommentsReloadTarget(host, cmd)) cancelCommentsSlice();
       const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
       if (!isFn(raf) || !isCommentsContinuationCmd(host, cmd)) return orig.apply(this, arguments);
-      if (isReload) cancelCommentsSlice();
       const regular = [];
       const contTail = [];
       for (let i = 0; i < cmd.continuationItems.length; i++) {

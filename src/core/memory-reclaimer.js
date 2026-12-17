@@ -590,7 +590,11 @@ export function installMemoryReclaimer(ctx) {
       }, 0);
     }
   }, { passive: true });
+  onSharedEvent(win, 'yt-page-data-fetched', () => {
+    navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
+  }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', () => {
+    navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
     restoreVisibleOffloaded(false);
     releaseStaleInitialGlobals();
     if (!config.enabled || !isFn(doc.querySelectorAll)) return;

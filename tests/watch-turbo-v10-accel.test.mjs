@@ -374,7 +374,7 @@ test('v10-accel: pointerover and pointerout fire zero background hover /player o
   assert.equal(h.netCalls.length, 0);
 });
 
-test('v10-accel: opaque Request fast-path hits standalone /player + /next via confirmed navW without blocking on clone()', async () => {
+test('v10-accel: opaque Request hits standalone /player via confirmed navW and inspects opaque /next body before claiming cache', async () => {
   const h = makeWatchTurboV10Harness({ streaming: false });
   const { anchor } = makeWatchAnchor('opaqueVid01');
 
@@ -415,7 +415,7 @@ test('v10-accel: opaque Request fast-path hits standalone /player + /next via co
     })
   );
   assert.equal((await nRes.json()).contents.twoColumnWatchNextResults.v10NextVid, 'opaqueVid01');
-  assert.equal(nextCloneCalls, 0, 'Confirmed navW opaque /next must hit without calling Request.clone()');
+  assert.equal(nextCloneCalls, 1, 'Opaque /next must inspect body via clone() so comments continuations are never hijacked');
   assert.equal(h.netCalls.length, 2, 'Zero duplicate network calls for opaque standalone /player + /next');
   // playerCloneCalls may be 1 asynchronously for poToken probe, which is non-blocking
   assert.ok(playerCloneCalls <= 1);

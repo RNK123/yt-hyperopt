@@ -92,11 +92,11 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
   onSharedEvent(doc, 'playing', onWatchVideoReady, { passive: true, capture: true });
   onSharedEvent(doc, 'loadeddata', onWatchVideoReady, { passive: true, capture: true });
 
-  const beginMediaNav = (href, vid, { clearPending = false, withBoost = false } = {}) => {
+  const beginMediaNav = (href, vid, { clearPending = false, withBoost = false, markStart = true } = {}) => {
     rt.clrNav(clearPending);
     if (clearPending && vid) rt.markShortId?.(vid);
     rt.setPend(href, vid, 2500);
-    boost.markNavStart?.();
+    if (markStart) boost.markNavStart?.();
     if (withBoost) {
       boost.boost(2500);
       boost.wrapYt();
@@ -106,7 +106,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
 
   const launchWatchNav = (href, target, confirmed, ts = Date.now()) => {
     rt.warmKnownGv?.();
-    beginMediaNav(href, target.videoId, { withBoost: true });
+    beginMediaNav(href, target.videoId, { withBoost: true, markStart: confirmed });
     rt.navW = { target, ts, confirmed };
     if (config.warpWatchPrefetch) {
       if (shouldPrefetchGetWatch(win, rt)) pf.getWatch(target, { urgent: true });
@@ -207,11 +207,11 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       } else {
         const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
         if (shortsTarget) {
-          beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true });
+          beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true, markStart: false });
           rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
           if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
         } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
-          beginMediaNav(anchor.href, null, { clearPending: true, withBoost: true });
+          beginMediaNav(anchor.href, null, { clearPending: true, withBoost: true, markStart: false });
           rt.abortHover?.(null, { includeUrgent: true });
         } else {
           const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
@@ -285,6 +285,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       const now = Date.now();
       if (rt.navW && !rt.navW.confirmed && now - rt.navW.ts < 2000) {
         rt.navW.confirmed = true;
+        boost.markNavStart?.();
         return;
       }
       if (!isPrimaryUnmodifiedClick(ev)) return;
