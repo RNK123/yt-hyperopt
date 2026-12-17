@@ -481,12 +481,12 @@ test('memory-reclaimer defers mid-scroll rIC timeout without reading scrollHeigh
     Date.now = origDateNow;
   }
 
-  // Trigger yt-navigate-finish -> 100ms timer -> idle -> verify expanded hidden-page selector
+  // Trigger yt-navigate-finish -> 350ms timer (deferred off SPA paint path) -> idle -> verify expanded hidden-page selector
   queryAllSelectors = [];
   const navFinish = winListeners.get('yt-navigate-finish') || [];
   assert.ok(navFinish.length >= 1);
   navFinish[0]();
-  const navTimer = timers.find((t) => !t.cleared && t.ms === 100);
+  const navTimer = timers.find((t) => !t.cleared && t.ms === 350);
   assert.ok(navTimer);
   navTimer.fn();
   while (idles.length > 0) {

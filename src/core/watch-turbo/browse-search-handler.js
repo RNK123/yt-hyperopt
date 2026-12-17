@@ -124,10 +124,11 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     if (!isPopstate && wtIsHomeOrSubsPath(browseId, curPath)) {
       if (rt.hiC.size > 0) rt.hiC.delete(histKey);
       if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
-      const hasUrgentPrefetch =
-        (rt.brF.size > 0 && rt.brF.has(browseId)) ||
-        (rt.brC.size > 0 && Boolean(getFreshCache(rt.brC, browseId)));
-      if (!hasUrgentPrefetch) {
+      // Claim an in-flight pointerdown prefetch (e.g. Watch->Home where pushState
+      // updates pathname to '/' before fetch('/browse')), but never reuse a stale
+      // completed cache entry on '/' or '/feed/subscriptions' self-refresh.
+      if (!(rt.brF.size > 0 && rt.brF.has(browseId))) {
+        if (rt.brC.size > 0) rt.brC.delete(browseId);
         return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
       }
     }

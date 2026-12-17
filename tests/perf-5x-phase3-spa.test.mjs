@@ -302,7 +302,7 @@ test('prefetch: abortHover normalizes gw:<videoId> keep keys/prefixes so same-vi
   for (const r of resolvers) r(null);
 });
 
-test('split-watch: urgent prefetch and non-speculative cold split send /next with high priority', async () => {
+test('split-watch: keeps /next at auto priority (low when speculative) so /player and media are never starved', async () => {
   const sent = [];
   const win = {
     navigator: { userAgent: 'Mozilla/5.0 Firefox/135.0' },
@@ -339,7 +339,7 @@ test('split-watch: urgent prefetch and non-speculative cold split send /next wit
     watchNextRequest: { videoId: 'vidSplit001' },
   };
 
-  // 1. startSplitWatchPrefetch(urgent: true) -> /next uses 'high'; urgent: false -> 'auto'
+  // 1. startSplitWatchPrefetch(urgent: true/false) -> /player uses 'high', /next stays 'auto'
   await startSplitWatchPrefetch(ctx, rt, com, { videoId: 'vidSplit001' }, 'gw:vidSplit001::0', rawPayloads, {
     urgent: true,
     priority: 'high',
@@ -349,8 +349,8 @@ test('split-watch: urgent prefetch and non-speculative cold split send /next wit
     entry: { claimed: false },
     releaseSlot() {},
   });
-  const urgentNext = sent.find((x) => x.url.includes('/next'));
-  assert.equal(urgentNext?.priority, 'high', 'Urgent split-watch prefetch must send /next at high priority');
+  assert.equal(sent.find((x) => x.url.includes('/player'))?.priority, 'high');
+  assert.equal(sent.find((x) => x.url.includes('/next'))?.priority, 'auto', 'Urgent split-watch prefetch must keep /next at auto priority');
 
   sent.length = 0;
   await startSplitWatchPrefetch(ctx, rt, com, { videoId: 'vidSplit002' }, 'gw:vidSplit002::0', rawPayloads, {
@@ -362,15 +362,15 @@ test('split-watch: urgent prefetch and non-speculative cold split send /next wit
     entry: { claimed: false },
     releaseSlot() {},
   });
-  const nonUrgentNext = sent.find((x) => x.url.includes('/next'));
-  assert.equal(nonUrgentNext?.priority, 'auto', 'Non-urgent split-watch prefetch should keep /next at auto priority');
+  assert.equal(sent.find((x) => x.url.includes('/next'))?.priority, 'auto', 'Non-urgent split-watch prefetch should keep /next at auto priority');
 
-  // 2. synthesizeColdSplitWatch: non-speculative -> 'high', speculative -> 'low'
+  // 2. synthesizeColdSplitWatch: non-speculative -> 'auto', speculative -> 'low'
   sent.length = 0;
   const boost = { boost() {} };
   const realRes = await synthesizeColdSplitWatch(ctx, rt, com, boost, rawPayloads, '/youtubei/v1/get_watch', {}, null, async () => null, win, [], false);
   await realRes.text();
-  assert.equal(sent.find((x) => x.url.includes('/next'))?.priority, 'high', 'Non-speculative cold split must send /next at high priority');
+  assert.equal(sent.find((x) => x.url.includes('/player'))?.priority, 'high');
+  assert.equal(sent.find((x) => x.url.includes('/next'))?.priority, 'auto', 'Non-speculative cold split must keep /next at auto priority');
 
   sent.length = 0;
   const specRes = await synthesizeColdSplitWatch(ctx, rt, com, boost, rawPayloads, '/youtubei/v1/get_watch', {}, null, async () => null, win, [], true);

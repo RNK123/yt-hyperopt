@@ -441,12 +441,12 @@ test('watch-comments: capture-phase yt-action slices 20-item comments continuati
   assert.equal(cmd.__ythoSliced, true);
   assert.equal(rafs.length, 1);
 
-  // Active scroll defers pumping by up to 140ms
+  // Active scroll defers pumping by up to 220ms (WATCH_COMMENTS_SCROLL_BURST_MS)
   win.dispatch('scroll');
   rafs.shift()();
   assert.equal(dispatched.length, 0, 'must defer chunk pump while scroll is active');
   assert.equal(timers.length, 1);
-  assert.ok(timers[0].ms > 0 && timers[0].ms <= 140);
+  assert.ok(timers[0].ms > 0 && timers[0].ms <= 220);
 
   // Once scroll settles (simulate scroll burst expired), drain remaining chunks (4 + 4 + continuation)
   // Fast-forward by calling pump without active scroll
@@ -454,7 +454,7 @@ test('watch-comments: capture-phase yt-action slices 20-item comments continuati
   let sawCont = false;
   // Wait for timers/rafs after scroll window expires
   const origNow = Date.now;
-  Date.now = () => origNow() + 200;
+  Date.now = () => origNow() + 250;
   try {
     timers.shift().fn();
     let guard = 0;

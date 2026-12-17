@@ -607,11 +607,11 @@ test('memory-reclaimer: releases hydrated ytInitialData/ytInitialPlayerResponse 
     'ytInitialData must shrink to minimal topbar logo stub'
   );
 
-  // 2. SPA yt-navigate-finish immediately reclaims hidden ytd-watch-flexy collapsed panels & images
+  // 2. SPA yt-navigate-finish schedules 350ms + idle hidden ytd-watch-flexy collapsed panel & image reclamation (off SPA paint path)
   timers.length = 0;
   for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
-  const navTimer = timers.find((t) => t.ms === 100);
-  assert.ok(navTimer, 'yt-navigate-finish must schedule 100ms hidden-page reclamation');
+  const navTimer = timers.find((t) => t.ms === 350);
+  assert.ok(navTimer, 'yt-navigate-finish must schedule 350ms hidden-page reclamation');
   navTimer.fn();
   while (idleTasks.length > 0) idleTasks.shift()();
 
