@@ -479,14 +479,16 @@ export function installMemoryReclaimer(ctx) {
     for (let i = 0; i < visiblePages.length; i++) {
       purgedHiddenPages.delete(visiblePages[i]);
       if (!shouldOffload) continue;
-      const imgs = visiblePages[i].querySelectorAll('img[data-ytho-offloaded="1"]');
-      for (let j = 0; j < imgs.length; j++) {
-        const img = imgs[j];
-        if (!io) { restoreImage(img); continue; }
-        if (forceReobserve || !observedImages.has(img)) {
-          if (forceReobserve) io.unobserve?.(img);
-          observedImages.add(img);
-          io.observe(img);
+      if (stats.currentlyOffloadedImages > 0) {
+        const imgs = visiblePages[i].querySelectorAll('img[data-ytho-offloaded="1"]');
+        for (let j = 0; j < imgs.length; j++) {
+          const img = imgs[j];
+          if (!io) { restoreImage(img); continue; }
+          if (forceReobserve || !observedImages.has(img)) {
+            if (forceReobserve) io.unobserve?.(img);
+            observedImages.add(img);
+            io.observe(img);
+          }
         }
       }
       if (scanAfter) scanImages(visiblePages[i]);
@@ -564,11 +566,23 @@ export function installMemoryReclaimer(ctx) {
   const pauseReclaim = (ms) => { seekPauseUntil = bumpDeadline(seekPauseUntil, ms); };
   onSharedEvent(doc, 'seeking', () => { pauseReclaim(1500); }, { passive: true, capture: true });
   onSharedEvent(doc, 'seeked', () => { seekPauseUntil = 0; }, { passive: true, capture: true });
-  onSharedEvent(win, 'yt-navigate-start', () => {
+  onSharedEvent(win, 'yt-navigate-start', (ev) => {
     if (config.enabled) {
       pauseReclaim(1500);
       navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
       navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
+      const detail = ev?.detail;
+      const destUrl = typeof detail?.url === 'string' ? detail.url : '';
+      const ep = detail?.endpoint;
+      const isNonWatchDest = Boolean(
+        detail &&
+          !ep?.watchEndpoint &&
+          ((destUrl && !destUrl.includes('/watch') && !destUrl.includes('/live/')) ||
+            ep?.browseEndpoint ||
+            ep?.searchEndpoint ||
+            ep?.reelWatchEndpoint)
+      );
+      if (isNonWatchDest) return;
       const sched = isFn(natives?.setTimeout) ? (fn, ms) => natives.setTimeout.call(win, fn, ms) : setTimeout;
       navStartPruneTimer = sched(() => {
         navStartPruneTimer = null;
@@ -592,8 +606,8 @@ export function installMemoryReclaimer(ctx) {
         for (let i = 0; i < hiddenPages.length; i++) {
           reclaimHiddenPageResources(hiddenPages[i]);
         }
-      }, 150, 0);
-    }, 100);
+      }, 500, 0);
+    }, 350);
   }, { passive: true });
   attachFullscreenListeners(doc, config, pauseReclaim, pauseReclaim);
   function cancelScrollReclaim() {

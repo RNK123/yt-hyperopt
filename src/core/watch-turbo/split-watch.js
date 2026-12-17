@@ -323,7 +323,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
   const nextUrl = rt.apiUrl('next', rt.cap.apiUrl);
   let nextBodyStr = null;
   const getNextBodyStr = () => nextBodyStr || (nextBodyStr = JSON.stringify({ context, ...watchNextRequest }));
-  const nextPriority = opts.nextPriority || 'auto';
+  const nextPriority = opts.nextPriority || (opts.urgent ? 'high' : 'auto');
   const signal = abortController?.signal || null;
   const { playerOpts, shieldPatched } = splitWatchPreparePlayer(
     ctx,
@@ -791,7 +791,7 @@ export function synthesizeColdSplitWatch(
   );
 
   const startGen = rt.wGen;
-  const nextPriority = isSpeculative ? 'low' : 'auto';
+  const nextPriority = isSpeculative ? 'low' : 'high';
   const fetchNext = (prio = nextPriority) =>
     splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, getNextBodyStr(), prio, signal, startGen, () => true);
 

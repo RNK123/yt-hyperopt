@@ -38,16 +38,35 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (lowPriorityOnly) return;
     const isKeepStr = isStr(keep);
     const isKeepArr = !isKeepStr && Array.isArray(keep);
+    const extractGwVid = (raw) => {
+      if (!isStr(raw) || !raw.startsWith('gw:')) return null;
+      const rest = raw.slice(3);
+      const sep = rest.indexOf(':');
+      return sep > 0 ? rest.slice(0, sep) : rest || null;
+    };
+    const matchesVid = (k, vid) => Boolean(vid && (k === vid || k.startsWith(`${vid}:`) || k.startsWith(`next:${vid}:`)));
+    const keepPrefixVid = extractGwVid(keepPrefix);
+    const matchesKeepKey = (k) => {
+      if (keepPrefix && isStr(k) && (k.startsWith(keepPrefix) || matchesVid(k, keepPrefixVid))) return true;
+      if (keep === null) return false;
+      if (isKeepStr) {
+        return k === keep || matchesVid(k, extractGwVid(keep));
+      }
+      if (isKeepArr) {
+        for (let i = 0; i < keep.length; i++) {
+          const entryKey = keep[i];
+          if (entryKey === k || matchesVid(k, extractGwVid(entryKey))) return true;
+        }
+      }
+      return false;
+    };
     for (const [k, meta] of textFlightMeta.entries()) {
       if (meta.flightMap.get(k) !== meta.promise) {
         textFlightMeta.delete(k);
         continue;
       }
       if (!includeUrgent && meta.urgent) continue;
-      if (
-        (keepPrefix && isStr(k) && k.startsWith(keepPrefix)) ||
-        (keep !== null && (isKeepStr ? k === keep : isKeepArr ? keep.includes(k) : false))
-      ) {
+      if (matchesKeepKey(k)) {
         continue;
       }
       try {

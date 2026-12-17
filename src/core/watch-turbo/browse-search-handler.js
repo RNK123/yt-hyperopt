@@ -124,7 +124,12 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     if (!isPopstate && wtIsHomeOrSubsPath(browseId, curPath)) {
       if (rt.hiC.size > 0) rt.hiC.delete(histKey);
       if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
-      return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+      const hasUrgentPrefetch =
+        (rt.brF.size > 0 && rt.brF.has(browseId)) ||
+        (rt.brC.size > 0 && Boolean(getFreshCache(rt.brC, browseId)));
+      if (!hasUrgentPrefetch) {
+        return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+      }
     }
     if (
       rt.hiC.size > 0 &&
@@ -172,7 +177,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     const canUseHist = rt.hiC.size > 0 && now < rt.popUntil;
     const freshNavB = rt.navB && now - rt.navB.ts < 1500 ? rt.navB : null;
     const canUseHomeRec = Boolean(rt.homeRec && (freshNavB || now < rt.popUntil));
-    if ((rt.brC.size > 0 || rt.brF.size > 0 || canUseHist || canUseHomeRec || freshNavB) && canInspectOpaqueBody(input, init)) {
+    if ((rt.brC.size > 0 || rt.brF.size > 0 || canUseHist || canUseHomeRec) && canInspectOpaqueBody(input, init)) {
       const authKey = rt.authKey();
       const navHistKey = freshNavB?.key ? `browse:${freshNavB.key}::${authKey}` : null;
       if (
