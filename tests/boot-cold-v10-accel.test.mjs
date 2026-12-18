@@ -636,3 +636,62 @@ test('wave3: PolySi host own-method wrapping + single-scan DOM batch + cross-rou
   idleBoost.markNavPlaying(true);
   assert.equal(cleared, 1, 'Cross-route playing during active nav must unfreeze YouTube scheduler');
 });
+
+test('bootstrap-deferred (non-eager): cold /shorts/* skips watch-ui/comments and arms watchTurbo promptly without waiting for window.load', () => {
+  const timers = [];
+  const idleCbs = [];
+  let watchTurboRegistered = 0;
+  const doc = {
+    readyState: 'interactive',
+    hidden: false,
+    documentElement: {
+      style: { setProperty() {}, removeProperty() {} },
+      setAttribute() {},
+      removeAttribute() {},
+    },
+    head: { children: [], appendChild() {} },
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), style: {}, setAttribute() {}, remove() {} }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const win = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/shorts/abc12345678', pathname: '/shorts/abc12345678', protocol: 'https:' },
+    document: doc,
+    customElements: {
+      get: () => undefined,
+      define() {},
+      whenDefined: () => new Promise(() => {}),
+    },
+    addEventListener() {},
+    removeEventListener() {},
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout() {},
+    setInterval() { return 1; },
+    clearInterval() {},
+    requestAnimationFrame() { return 1; },
+    cancelAnimationFrame() {},
+    requestIdleCallback: (cb) => { idleCbs.push(cb); return idleCbs.length; },
+    cancelIdleCallback() {},
+    fetch: async () => new Response('{}'),
+    console,
+  };
+  win.top = win;
+  bootHyperOpt(win, { skipDeferred: true });
+  const boot = win[Symbol.for('ytho.boot.v1')];
+  delete boot.ctx.__ythoWatchUiInstalled;
+  const origRegWt = boot.netPipeline?.registerWatchTurbo;
+  boot.netPipeline = {
+    ...(boot.netPipeline || {}),
+    registerWatchTurbo(wt) {
+      watchTurboRegistered += 1;
+      return origRegWt?.call(this, wt);
+    },
+  };
+  bootHyperOptDeferred(win);
+
+  assert.equal(boot.ctx.__ythoWatchUiInstalled, undefined, 'Cold /shorts/* must NOT install /watch-only watch-ui');
+  assert.equal(watchTurboRegistered, 1, 'Cold /shorts/* must arm watchTurbo promptly without waiting for window.load or 900ms timer');
+  assert.equal(timers.find((t) => t.ms === 900), undefined, 'Cold /shorts/* must not defer watchTurbo behind 900ms fallback timer');
+});

@@ -1,6 +1,7 @@
 import { isFn, isMediaPath, onSharedEvent } from '../dom-helpers.js';
 
 const COLD_FEED_POST_DCL_CAP_MS = 1000;
+const isShortsPathname = (p) => p === '/shorts' || p.startsWith('/shorts/');
 
 function isColdNonMediaBootPath(pathname) {
   return Boolean(
@@ -33,6 +34,7 @@ export function createIdleSchedulerBoost(ctx) {
   let watchPageDataUpdateDepth = 0;
   let watchUiUpdateDepth = 0;
   let watchUiWindowUntil = 0;
+  let shortsUiWindowUntil = isShortsPathname(initPath) ? Date.now() + 3500 : 0;
   let watchUiPaintedAt = 0;
   let schedThreshold = 0;
   let syntheticJobSeq = -900_000_000;
@@ -56,7 +58,6 @@ export function createIdleSchedulerBoost(ctx) {
   const rehomedJobIds = new Map();
   const SCROLL_PAUSE_MS = 220;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
-  const COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH = 256;
   const MAX_UI_SLICE_JOBS = 256;
   const UI_SLICE_BUDGET_MS = 4;
 
@@ -286,6 +287,8 @@ export function createIdleSchedulerBoost(ctx) {
     return p === '/watch' || p.startsWith('/live/');
   };
 
+  const isShortsPath = () => isShortsPathname(win.location?.pathname || '');
+
   function openWatchUiWindow(ms = 900) {
     if (!config.enabled || (!config.instantWatchPaint && !config.warpHydrationBoost)) return;
     if (!isWatchOrLivePath()) return;
@@ -306,16 +309,43 @@ export function createIdleSchedulerBoost(ctx) {
     return true;
   }
 
+  function openShortsUiWindow(ms = 2500) {
+    if (!config.enabled || (!config.instantWatchPaint && !config.warpHydrationBoost)) return;
+    if (!isShortsPath() && !ctx.isShortsNavActive?.()) return;
+    const until = Date.now() + ms;
+    if (until > shortsUiWindowUntil) shortsUiWindowUntil = until;
+  }
+
+  function isShortsUiWindowActive() {
+    if (shortsUiWindowUntil === 0) return false;
+    if (!isShortsPath() && !ctx.isShortsNavActive?.()) {
+      shortsUiWindowUntil = 0;
+      return false;
+    }
+    if (Date.now() >= shortsUiWindowUntil) {
+      shortsUiWindowUntil = 0;
+      return false;
+    }
+    return true;
+  }
+
   if (isFn(win?.addEventListener)) {
     onSharedEvent(win, 'yt-page-data-fetched', () => {
       if (isWatchOrLivePath()) openWatchUiWindow(450);
+      else if (isShortsPath() || ctx.isShortsNavActive?.()) openShortsUiWindow(2500);
     }, { passive: true });
     onSharedEvent(win, 'yt-page-data-updated', () => {
-      if (!isWatchOrLivePath()) return;
-      watchUiPaintedAt = Date.now();
-      const cap = watchUiPaintedAt + 150;
-      if (watchUiWindowUntil > cap) watchUiWindowUntil = cap;
-      else if (watchUiWindowUntil === 0) openWatchUiWindow(150);
+      if (isWatchOrLivePath()) {
+        watchUiPaintedAt = Date.now();
+        const cap = watchUiPaintedAt + 150;
+        if (watchUiWindowUntil > cap) watchUiWindowUntil = cap;
+        else if (watchUiWindowUntil === 0) openWatchUiWindow(150);
+      } else if (isShortsPath()) {
+        const now = Date.now();
+        const cap = now + 600;
+        if (shortsUiWindowUntil > cap) shortsUiWindowUntil = cap;
+        else if (shortsUiWindowUntil === 0) openShortsUiWindow(600);
+      }
     }, { passive: true });
     const onWatchScrollActivity = () => {
       if (isWatchOrLivePath()) scrollActiveUntil = Date.now() + SCROLL_PAUSE_MS;
@@ -330,6 +360,7 @@ export function createIdleSchedulerBoost(ctx) {
     navVideoReady = false;
     navStartedAt = Date.now();
     watchUiWindowUntil = 0;
+    shortsUiWindowUntil = (isShortsPath() || ctx.isShortsNavActive?.()) ? navStartedAt + 2500 : 0;
     watchUiPaintedAt = 0;
     cachedActiveVideo = null;
   }
@@ -344,6 +375,7 @@ export function createIdleSchedulerBoost(ctx) {
       const p = win.location?.pathname || '';
       if (p === '/watch' || p.startsWith('/live') || p.startsWith('/shorts/') || navStartedAt > 0 || Boolean(ctx.isWatchNavActive?.())) {
         if (p === '/watch' || p.startsWith('/live')) activateBoost(2500);
+        if (isShortsPathname(p)) openShortsUiWindow(1200);
         try {
           win.yt?.scheduler?.instance?.clearPriorityThreshold?.();
         } catch {
@@ -516,6 +548,7 @@ export function createIdleSchedulerBoost(ctx) {
         watchPageDataUpdateDepth === 0 &&
         watchUiUpdateDepth === 0 &&
         watchUiWindowUntil === 0 &&
+        shortsUiWindowUntil === 0 &&
         !(coldFeedBoostActive && Date.now() < coldFeedBoostUntil)
       ) {
         return arguments.length <= 3
@@ -528,16 +561,17 @@ export function createIdleSchedulerBoost(ctx) {
         return origAddJob.call(this, fn, nextPrio, 0);
       }
       // Promote priority-1/2/3 jobs:
-      // - Critical routing (ytd-page-manager) & cold Home hero stamp via microtask.
-      // - Surrounding watch UI (sync hooks + post-video-ready window when schedThreshold < 4) executes
-      //   in cooperative 4ms MessageChannel time-slices (0ms start delay, <=4ms max task slice)
-      //   so watch UI renders at full speed while media/MSE callbacks interleave seamlessly.
+      // - Critical routing (ytd-page-manager) via microtask.
+      // - Cold feed boot, surrounding watch UI (sync hooks + post-video-ready window when schedThreshold < 4),
+      //   and Shorts UI overlay stamping (cold & SPA, bypassing setPriorityThreshold(4)) execute in
+      //   cooperative 4ms MessageChannel time-slices (0ms start delay, <=4ms max task slice)
+      //   so UI renders fast while paint (FCP/LCP) and media/MSE callbacks interleave seamlessly.
       const coldFeedActive = isColdFeedBoostActive();
-      const immediatePromote = watchPageDataUpdateDepth > 0 || coldFeedActive;
+      const immediatePromote = watchPageDataUpdateDepth > 0;
       const inWatchUiWindow = !immediatePromote && watchUiUpdateDepth === 0 && priority === 3 && isWatchUiWindowActive();
-      const watchUiPromote = !immediatePromote && (watchUiUpdateDepth > 0 || inWatchUiWindow);
-      const promoteEligible = immediatePromote || watchUiPromote;
-      const maxMicroJobs = coldFeedActive ? COLD_FEED_MAX_MICRO_JOBS_PER_FLUSH : MAX_PROMOTED_MICRO_JOBS_PER_FLUSH;
+      const inShortsUiWindow = !immediatePromote && isShortsUiWindowActive();
+      const uiSlicePromote = !immediatePromote && (coldFeedActive || watchUiUpdateDepth > 0 || inWatchUiWindow || inShortsUiWindow);
+      const promoteEligible = immediatePromote || uiSlicePromote;
       const delayEligible = inWatchUiWindow
         ? (delayMs === undefined || delayMs === 0)
         : (delayMs === undefined ||
@@ -551,7 +585,7 @@ export function createIdleSchedulerBoost(ctx) {
         (config.instantWatchPaint || config.warpHydrationBoost) &&
         isFn(fn)
       ) {
-        if (watchUiPromote) {
+        if (uiSlicePromote) {
           const pendingUiCount = (uiHighFns.length - uiHighHead) + (uiSliceFns.length - uiSliceHead);
           if (pendingUiCount < MAX_UI_SLICE_JOBS) {
             const jobId = --syntheticJobSeq;
@@ -570,7 +604,7 @@ export function createIdleSchedulerBoost(ctx) {
             ? origAddJob.call(this, fn, priority, delayMs)
             : origAddJob.apply(this, arguments);
         }
-        if (microFlushPromotedCount < maxMicroJobs) {
+        if (microFlushPromotedCount < MAX_PROMOTED_MICRO_JOBS_PER_FLUSH) {
           microFlushPromotedCount += 1;
           const jobId = --syntheticJobSeq;
           microIds.push(jobId);

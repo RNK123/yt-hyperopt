@@ -245,7 +245,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     if (eager) {
       ensureInteractionPhaseA();
     } else {
-      if (isMediaRoute && !watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
+      if (isMediaRoute && !isShortsRoute && !watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
         if (ctx.fsPolishUntil === undefined) ctx.fsPolishUntil = 0;
         installWatchUiNow();
       }
@@ -304,6 +304,13 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
       const armWatchTurboEarly = () => {
         if (watchTurboInstalled) return;
+        if (isShortsRoute) {
+          ensureWatchTurbo();
+          if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
+            scheduleIdleTask(() => ensureTitleAntiTranslate(), 1000);
+          }
+          return;
+        }
         const launch = () => {
           if (!watchTurboInstalled) ensureWatchTurbo();
           installWatchUiNow();

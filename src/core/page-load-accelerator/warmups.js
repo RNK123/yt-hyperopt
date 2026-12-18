@@ -146,6 +146,7 @@ export function createPageLoadWarmups(
     if (!config.enabled || !isObj(val) || trimmedInitialData.has(val)) return;
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
+    if (p === '/shorts' || p.startsWith('/shorts/')) return;
     const res = trimInitialDataObject(val, config);
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     if (!isMediaPath(p)) {

@@ -89,12 +89,24 @@ test('W4.1: bootstrap syncs data-ytho-* CSS attributes at document_start and han
   assert.equal(root.attrs.has('data-ytho-notrans'), false);
 });
 
-test('W4.2: idle-scheduler expands microtask flush budget to 256 and promotes <=16ms delayed priority 1-3 jobs during active cold-home boost', async () => {
+test('W4.2: idle-scheduler cooperatively time-slices up to 256 cold-home hero jobs (<=16ms delay) via MessageChannel without starving paint in microtasks, and promotes Shorts UI past setPriorityThreshold(4)', async () => {
   const nativeCalls = [];
   const doc = { readyState: 'loading', addEventListener() {} };
+  const mcPosts = [];
+  class MockMessageChannel {
+    constructor() {
+      this.port1 = { onmessage: null };
+      this.port2 = {
+        postMessage: () => {
+          mcPosts.push(() => this.port1.onmessage?.());
+        },
+      };
+    }
+  }
   const win = {
     location: { pathname: '/' },
     addEventListener() {},
+    MessageChannel: MockMessageChannel,
     yt: {
       scheduler: {
         instance: {
@@ -134,7 +146,50 @@ test('W4.2: idle-scheduler expands microtask flush budget to 256 and promotes <=
 
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(ran.length, 180, 'All 180 priority-2 hero jobs (including <=16ms delayed) must flush in one cold-home microtask wave');
+  assert.equal(ran.length, 0, 'Cold-home jobs must NOT drain synchronously in microtasks before paint');
+  assert.ok(mcPosts.length >= 1, 'Cold-home jobs must schedule cooperative MessageChannel slice');
+  while (mcPosts.length > 0) mcPosts.shift()();
+  assert.equal(ran.length, 180, 'All 180 priority-2 hero jobs (including <=16ms delayed) must drain via cooperative slices');
+
+  // Verify Shorts cold boot promotes priority 1-3 jobs cooperatively even while setPriorityThreshold(4) is active
+  const shortsMcPosts = [];
+  class ShortsMockMC {
+    constructor() {
+      this.port1 = { onmessage: null };
+      this.port2 = { postMessage: () => { shortsMcPosts.push(() => this.port1.onmessage?.()); } };
+    }
+  }
+  const shortsNative = [];
+  const shortsWin = {
+    location: { pathname: '/shorts/abc12345678' },
+    addEventListener() {},
+    MessageChannel: ShortsMockMC,
+    yt: {
+      scheduler: {
+        instance: {
+          addJob(fn, priority, delay) { shortsNative.push({ fn, priority, delay }); return shortsNative.length; },
+          cancelJob() {},
+          setPriorityThreshold() {},
+          clearPriorityThreshold() {},
+        },
+      },
+    },
+  };
+  const shortsBoost = createIdleSchedulerBoost({
+    win: shortsWin,
+    doc: { readyState: 'loading', addEventListener() {} },
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+  });
+  shortsBoost.wrapYt();
+  shortsWin.yt.scheduler.instance.setPriorityThreshold(4);
+  const shortsRan = [];
+  shortsWin.yt.scheduler.instance.addJob(() => shortsRan.push('overlay-p2'), 2, 0);
+  shortsWin.yt.scheduler.instance.addJob(() => shortsRan.push('overlay-p3'), 3, 8);
+  assert.equal(shortsNative.length, 0, 'Shorts UI jobs must be promoted cooperatively past setPriorityThreshold(4)');
+  assert.equal(shortsMcPosts.length, 1);
+  while (shortsMcPosts.length > 0) shortsMcPosts.shift()();
+  assert.deepEqual(shortsRan, ['overlay-p3', 'overlay-p2']);
 });
 
 test('W4.3: cold-feed honors trimWatchPayload, defers expanded shell/browse/card overlays, promotes hero lockup cards, and releases guide gate immediately', async () => {

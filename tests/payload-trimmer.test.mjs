@@ -338,11 +338,11 @@ test('trimGuidePayload removes Explore, More from YouTube, and Report history wh
   assert.equal(items[4].guideSectionRenderer.items[0].guideEntryRenderer.formattedTitle.simpleText, 'Paramètres');
 });
 
-test('guide/menu trimming is bundled in Phase A boot and content.css hides ytd-guide-renderer #footer', () => {
-  assert.equal(CORE_BOOT_FILES.includes('src/core/payload-trimmer/menus.js'), true);
-  assert.equal(CORE_BOOT_FILES.includes('src/core/page-load-accelerator/menu-height.js'), true);
-  assert.equal(CORE_DEFERRED_FILES.includes('src/core/payload-trimmer/menus.js'), false);
-  assert.equal(CORE_DEFERRED_FILES.includes('src/core/page-load-accelerator/menu-height.js'), false);
+test('guide/menu trimming is bundled in core-deferred.js and content.css hides ytd-guide-renderer #footer', () => {
+  assert.equal(CORE_BOOT_FILES.includes('src/core/payload-trimmer/menus.js'), false);
+  assert.equal(CORE_BOOT_FILES.includes('src/core/page-load-accelerator/menu-height.js'), false);
+  assert.equal(CORE_DEFERRED_FILES.includes('src/core/payload-trimmer/menus.js'), true);
+  assert.equal(CORE_DEFERRED_FILES.includes('src/core/page-load-accelerator/menu-height.js'), true);
   const css = fs.readFileSync(new URL('../extension/content.css', import.meta.url), 'utf8');
   assert.match(css, /html\[data-ytho-cleanmenus="1"\]\s+ytd-guide-renderer\s+#footer\s*\{\s*display:\s*none\s*!important;/);
 });
