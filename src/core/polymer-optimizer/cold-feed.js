@@ -98,8 +98,8 @@ function coldFeedPromoteSlotPriority(ctrl, prop, promotedList = null) {
     ctrl.__ythoColdPromoted[prop] = true;
     promotedList.push({ ctrl, prop });
   }
-  slot.initialRenderPriority = 4;
-  slot.renderPriority = 4;
+  slot.initialRenderPriority = 3;
+  slot.renderPriority = 3;
   return slot;
 }
 
@@ -188,8 +188,9 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     );
 
   const runWithColdHeroBoost = (fn) => {
-    if (isColdHeroStampActive() && isFn(ctx?.runWithWatchPageDataUpdate)) {
-      return ctx.runWithWatchPageDataUpdate(fn);
+    if (isColdHeroStampActive()) {
+      if (isFn(ctx?.runWithWatchUiUpdate)) return ctx.runWithWatchUiUpdate(fn);
+      if (isFn(ctx?.runWithWatchPageDataUpdate)) return ctx.runWithWatchPageDataUpdate(fn);
     }
     return fn();
   };

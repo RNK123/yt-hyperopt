@@ -266,7 +266,7 @@ test('cold Search (/results): hero promotion, chrome deferral, lossless rAF pump
   search.dataChanged();
   assert.equal(boostDepthInSearch, 1, 'ytd-search.dataChanged runs inside cold boost');
   search.rendererStamperApplyChangeRecord_('primaryContents', 'primary', {});
-  assert.equal(search.stampDom.primaryContents.renderPriority, 4, 'primaryContents promoted to prio 4');
+  assert.equal(search.stampDom.primaryContents.renderPriority, 3, 'primaryContents promoted to cooperative prio 3');
   search.rendererStamperApplyChangeRecord_('secondaryContents', 'secondary-contents', {});
   assert.equal(search.stampDom.secondaryContents.renderPriority, 0, 'secondaryContents deferred to prio 0');
 
@@ -373,7 +373,7 @@ test('cold Playlist (/playlist) and Channel (/@handle): lossless pumping and hea
   chCe.define('yt-page-header-renderer', MockPageHeader);
   const hdr = new MockPageHeader();
   hdr.rendererStamperApplyChangeRecord_('banner', 'banner', {});
-  assert.equal(hdr.stampDom.banner.renderPriority, 4, 'Channel header banner promoted to priority 4');
+  assert.equal(hdr.stampDom.banner.renderPriority, 3, 'Channel header banner promoted to cooperative priority 3');
 });
 
 test('cold Shorts (/shorts/*) and Watch (/watch): Shorts hero promotion + chrome deferral, and sync ytd-watch-grid + yt-lockup-view-model', () => {

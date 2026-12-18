@@ -1047,11 +1047,11 @@ test('cold-home Phase 2: pre-ingestion onColdHomeInitialData 6-card slice, hero 
 
   const browse = new FakeBrowse();
   browse.rendererStamperApplyChangeRecord_('contents', 'contents', { path: 'contents' });
-  assert.equal(browse.stampDom.contents.renderPriority, 4, 'ytd-browse contents slot promoted to prio 4');
+  assert.equal(browse.stampDom.contents.renderPriority, 3, 'ytd-browse contents slot promoted to cooperative prio 3');
 
   const twoCol = new FakeTwoCol();
   twoCol.rendererStamperApplyChangeRecord_('tabs', 'tabs', { path: 'tabs' });
-  assert.equal(twoCol.stampDom.tabs.renderPriority, 4, 'ytd-two-column-browse-results-renderer tabs promoted to prio 4');
+  assert.equal(twoCol.stampDom.tabs.renderPriority, 3, 'ytd-two-column-browse-results-renderer tabs promoted to cooperative prio 3');
 
   const grid = new FakeGrid();
   grid.rendererStamperApplyChangeRecord_('header', 'header', { path: 'header' });
