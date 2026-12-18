@@ -8,6 +8,7 @@ import {
   tatIsActiveTitleMutation,
   tatIsIgnoredMutationTarget,
   tatIsThumbnailOrMediaElement,
+  tatNormalizeDocTitleWs,
   tatResolveCardVideoId,
   tatSafeQueryAll,
   tatSafeQueryOne,
@@ -86,7 +87,13 @@ export function installTitleAntiTranslate(ctx) {
   let rejectedNodes = new WeakSet();
   const trackedElements = new Set(); // Set<textEl>
   const pendingRoots = new Set();
-  const docTitleState = { videoId: null, originalTitle: null, savedDocTitle: null };
+  const docTitleState = {
+    videoId: null,
+    originalTitle: null,
+    savedDocTitle: null,
+    lastWrittenTitle: null,
+    lastObservedAfterWrite: null,
+  };
 
   const isDesktopHost = win.location?.hostname === 'www.youtube.com';
   const feedCardSelector = isDesktopHost ? TAT_FEED_CARD_SELECTOR_DESKTOP : TAT_FEED_CARD_SELECTOR_MOBILE;
@@ -350,6 +357,7 @@ export function installTitleAntiTranslate(ctx) {
         targetAttrEl.setAttribute('title', originalTitle);
       }
     } finally {
+      try { observer?.takeRecords?.(); } catch {}
       isApplying = false;
     }
 
@@ -364,19 +372,32 @@ export function installTitleAntiTranslate(ctx) {
   function applyDocumentTitle(videoId, originalTitle) {
     if (!doc || !isStr(doc.title) || !isStr(originalTitle) || !originalTitle) return;
     const nextTitle = buildRestoredDocumentTitle(doc.title, originalTitle);
+    const sameAsCurrent = tatNormalizeDocTitleWs(doc.title) === tatNormalizeDocTitleWs(nextTitle);
+    if (
+      docTitleState.videoId === videoId &&
+      docTitleState.lastWrittenTitle === nextTitle &&
+      docTitleState.lastObservedAfterWrite === doc.title
+    ) {
+      return;
+    }
     if (docTitleState.videoId !== videoId) {
       docTitleState.videoId = videoId;
       docTitleState.originalTitle = originalTitle;
       docTitleState.savedDocTitle = doc.title;
-    } else if (doc.title !== nextTitle) {
+      docTitleState.lastWrittenTitle = null;
+      docTitleState.lastObservedAfterWrite = null;
+    } else if (!sameAsCurrent) {
       docTitleState.savedDocTitle = doc.title;
       docTitleState.originalTitle = originalTitle;
     }
-    if (doc.title !== nextTitle) {
+    if (!sameAsCurrent) {
       isApplying = true;
       try {
         doc.title = nextTitle;
+        docTitleState.lastWrittenTitle = nextTitle;
+        docTitleState.lastObservedAfterWrite = doc.title;
       } finally {
+        try { titleObserver?.takeRecords?.(); } catch {}
         isApplying = false;
       }
     }
@@ -412,6 +433,8 @@ export function installTitleAntiTranslate(ctx) {
       docTitleState.videoId = null;
       docTitleState.originalTitle = null;
       docTitleState.savedDocTitle = null;
+      docTitleState.lastWrittenTitle = null;
+      docTitleState.lastObservedAfterWrite = null;
       return;
     }
 
@@ -626,6 +649,8 @@ export function installTitleAntiTranslate(ctx) {
       docTitleState.videoId = null;
       docTitleState.originalTitle = null;
       docTitleState.savedDocTitle = null;
+      docTitleState.lastWrittenTitle = null;
+      docTitleState.lastObservedAfterWrite = null;
     } finally {
       isApplying = false;
     }

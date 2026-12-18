@@ -730,4 +730,109 @@ test('installTitleAntiTranslate defers watch title DOM writes between yt-navigat
   handle.destroy();
 });
 
+test('buildRestoredDocumentTitle collapses consecutive ASCII whitespace to match HTML document.title getter', () => {
+  assert.equal(
+    buildRestoredDocumentTitle('MODERN PROBLEMS NEED SIMPLE SOLUTION 🫀 - YouTube', 'MODERN PROBLEMS NEED  SIMPLE SOLUTION 🫀'),
+    'MODERN PROBLEMS NEED SIMPLE SOLUTION 🫀 - YouTube'
+  );
+  assert.equal(
+    buildRestoredDocumentTitle('(2)   Titre traduit - YouTube', 'Line1\n\t  Line2'),
+    '(2) Line1 Line2 - YouTube'
+  );
+});
+
+test('installTitleAntiTranslate avoids infinite titleObserver microtask loop when original title has double spaces or browser normalizes doc.title', async () => {
+  const titleEl = makeEl('title', { text: 'MODERN PROBLEMS NEED SIMPLE SOLUTION 🫀 - YouTube' });
+  const env = makeEnv({
+    pathname: '/shorts/t5uK5nuz2p0',
+    href: 'https://www.youtube.com/shorts/t5uK5nuz2p0',
+    queryMap: {
+      title: [titleEl],
+    },
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ title: 'MODERN PROBLEMS NEED  SIMPLE SOLUTION 🫀' }),
+    }),
+  });
+
+  // Simulate HTML Living Standard document.title getter (collapses ASCII whitespace)
+  // AND async microtask MutationObserver firing on every doc.title write unless takeRecords() drains it.
+  let rawDocTitle = 'MODERN PROBLEMS NEED SIMPLE SOLUTION 🫀 - YouTube';
+  let titleWrites = 0;
+  let titleObserverCb = null;
+  let pendingRecords = [];
+  let microtaskScheduled = false;
+
+  env.win.MutationObserver = class MockMO {
+    constructor(cb) {
+      this._cb = cb;
+      this._observingTitle = false;
+    }
+    observe(target) {
+      if (target === titleEl) {
+        this._observingTitle = true;
+        titleObserverCb = this._cb;
+      }
+    }
+    takeRecords() {
+      if (!this._observingTitle) return [];
+      const out = pendingRecords;
+      pendingRecords = [];
+      return out;
+    }
+    disconnect() {
+      if (this._observingTitle) {
+        this._observingTitle = false;
+        titleObserverCb = null;
+        pendingRecords = [];
+      }
+    }
+  };
+
+  Object.defineProperty(env.doc, 'title', {
+    configurable: true,
+    get() {
+      return rawDocTitle.replace(/[\t\n\f\r ]+/g, ' ').trim();
+    },
+    set(val) {
+      titleWrites += 1;
+      rawDocTitle = String(val);
+      pendingRecords.push({ type: 'childList', target: titleEl });
+      if (!microtaskScheduled && titleObserverCb) {
+        microtaskScheduled = true;
+        queueMicrotask(() => {
+          microtaskScheduled = false;
+          if (pendingRecords.length > 0 && titleObserverCb) {
+            const recs = pendingRecords;
+            pendingRecords = [];
+            titleObserverCb(recs);
+          }
+        });
+      }
+    },
+  });
+
+  const handle = installTitleAntiTranslate(env.ctx);
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(titleWrites, 0, 'Already-matching whitespace-collapsed title should not even write doc.title');
+
+  // Now simulate a translated doc.title where browser also alters a character on write (e.g. control char stripped)
+  rawDocTitle = 'Problèmes modernes - YouTube';
+  pendingRecords.push({ type: 'childList', target: titleEl });
+  if (titleObserverCb) {
+    const recs = pendingRecords;
+    pendingRecords = [];
+    titleObserverCb(recs);
+  }
+  await new Promise((r) => setTimeout(r, 60));
+
+  assert.equal(titleWrites, 1, 'Should write doc.title at most once and never loop in titleObserver');
+  assert.equal(env.doc.title, 'MODERN PROBLEMS NEED SIMPLE SOLUTION 🫀 - YouTube');
+
+  handle.destroy();
+});
+
+
 

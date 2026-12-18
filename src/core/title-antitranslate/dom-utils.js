@@ -58,15 +58,19 @@ export function extractVideoIdFromHref(href) {
   return null;
 }
 
+export function tatNormalizeDocTitleWs(str) {
+  return isStr(str) ? str.replace(/[\t\n\f\r ]+/g, ' ').trim() : '';
+}
+
 export function buildRestoredDocumentTitle(currentDocTitle, originalTitle) {
   if (!isStr(originalTitle)) return currentDocTitle;
-  const cleanOrig = originalTitle.trim();
+  const cleanOrig = tatNormalizeDocTitleWs(originalTitle);
   if (!cleanOrig) return currentDocTitle;
 
   const cur = isStr(currentDocTitle) ? currentDocTitle : '';
-  const prefixMatch = cur.match(/^(\(\d+\)\s+)/);
-  const prefix = prefixMatch ? prefixMatch[1] : '';
-  const hasSuffix = cur.endsWith(' - YouTube');
+  const prefixMatch = cur.match(/^(\(\d+\))\s+/);
+  const prefix = prefixMatch ? `${prefixMatch[1]} ` : '';
+  const hasSuffix = cur.trimEnd().endsWith(' - YouTube');
   return hasSuffix ? `${prefix}${cleanOrig} - YouTube` : `${prefix}${cleanOrig}`;
 }
 
