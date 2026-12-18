@@ -218,7 +218,11 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         if (shortsTarget) {
           clearShortsHover();
           beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true, markStart: false });
-          rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
+          rt.navS = {
+            videoId: shortsTarget.videoId,
+            sequenceParams: shortsTarget.sequenceParams || null,
+            ts: Date.now(),
+          };
           if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
         } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
           clearShortsHover();
@@ -361,7 +365,11 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           if (shortsTarget) {
             clearShortsHover();
             beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true });
-            rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
+            rt.navS = {
+              videoId: shortsTarget.videoId,
+              sequenceParams: shortsTarget.sequenceParams || null,
+              ts: Date.now(),
+            };
             if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
           } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
             clearShortsHover();
@@ -378,7 +386,11 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       'pointerover',
       (ev) => {
         if (!config.enabled || !config.warpWatchPrefetch || ev.pointerType === 'touch') return;
-        const anchor = wtClosestAnchor(ev.target, true);
+        let anchor = wtClosestAnchor(ev.target, true);
+        if (!anchor || !anchor.href) {
+          const walk = wtWalkAncestors(ev.target);
+          anchor = wtResolveAnchorFromWalk(walk, true) || resolveCardAnchorFromWalk(walk);
+        }
         if (!anchor || !anchor.href) return;
         if (anchor === shortsHoverAnchor) return;
         const origin = win.location?.origin;
@@ -393,7 +405,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           if (!config.enabled || !config.warpWatchPrefetch) return;
           if (isSeedless) rt.pfShortsSeq?.({ lowPriority: true });
           else if (shortsTarget) pf.shorts(shortsTarget, null, { lowPriority: true });
-        }, 65);
+        }, 40);
       },
       { passive: true, capture: true }
     );

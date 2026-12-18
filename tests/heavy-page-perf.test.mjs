@@ -615,3 +615,67 @@ test('real-perf: handleBrowseFetch skips Request.clone() on infinite-scroll cont
   await handle.handleFetch(req, undefined, req.url, baseFetch, win, [req]);
   assert.equal(clones, 0, 'Infinite-scroll /browse continuation must not clone Request body when not in popstate');
 });
+
+test('payload-trimmer & content.css: strips Home promo/spotlight banners across richGrid, reloadContinuationItemsCommand, ViewModels, and CSS', async () => {
+  const { syncYthoCssAttributes } = await import('../src/core/dom-helpers.js');
+  const feedPayload = {
+    contents: {
+      twoColumnBrowseResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              selected: true,
+              content: {
+                richGridRenderer: {
+                  topBanner: { statementBannerRenderer: { title: 'Cookies' } },
+                  contents: [
+                    { richItemRenderer: { content: { videoRenderer: { videoId: 'keepVid0001' } } } },
+                    { richSectionRenderer: { content: { statementBannerRenderer: { title: 'Sélection YouTube' } } } },
+                    { richSectionRenderer: { content: { imageBannerViewModel: { title: 'New 2026 Banner' } } } },
+                    { richSectionRenderer: { content: { defaultPromoPanelRenderer: { title: 'Promo' } } } },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+    onResponseReceivedActions: [
+      {
+        reloadContinuationItemsCommand: {
+          continuationItems: [
+            { richSectionRenderer: { content: { statementBannerRenderer: { title: 'Reload Banner' } } } },
+            { richItemRenderer: { content: { videoRenderer: { videoId: 'keepVid0002' } } } },
+          ],
+        },
+      },
+    ],
+  };
+
+  const trimmed = trimBrowseOrSearchPayload(JSON.stringify(feedPayload), { ...DEFAULT_CONFIG, trimWatchPayload: true });
+  assert.ok(trimmed.trimmedItems >= 5, 'Must strip topBanner, statementBanner, imageBannerViewModel, defaultPromoPanel, and reloadContinuation banner');
+  const parsed = JSON.parse(trimmed.text);
+  const rg = parsed.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer;
+  assert.equal(rg.topBanner, undefined);
+  assert.equal(rg.contents.length, 1);
+  assert.equal(rg.contents[0].richItemRenderer.content.videoRenderer.videoId, 'keepVid0001');
+  const reloadItems = parsed.onResponseReceivedActions[0].reloadContinuationItemsCommand.continuationItems;
+  assert.equal(reloadItems.length, 1);
+  assert.equal(reloadItems[0].richItemRenderer.content.videoRenderer.videoId, 'keepVid0002');
+
+  const attrs = new Map();
+  syncYthoCssAttributes({
+    win: {},
+    doc: {
+      documentElement: {
+        setAttribute: (k, v) => attrs.set(k, v),
+        removeAttribute: (k) => attrs.delete(k),
+      },
+    },
+    config: { ...DEFAULT_CONFIG, enabled: true, trimWatchPayload: true },
+  });
+  assert.equal(attrs.get('data-ytho-trim'), '1');
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-trim="1"] :is(ytd-statement-banner-renderer'));
+  assert.ok(CONTENT_CSS.includes('ytd-rich-section-renderer:has(> #content > :is(ytd-statement-banner-renderer'));
+});

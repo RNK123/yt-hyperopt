@@ -50,6 +50,8 @@ export function installWatchTurbo(ctx) {
   const shortsInFlight = new Map();
   const shortsPlayerCache = new Map();
   const shortsPlayerInFlight = new Map();
+  const shortsSeqCache = new Map();
+  const shortsSeqInFlight = new Map();
   const knownShortsIds = new Set();
   const seenShortsMeta = new Set();
   const seenShortsPlayer = new Set();
@@ -146,6 +148,8 @@ export function installWatchTurbo(ctx) {
     shF: shortsInFlight,
     shPC: shortsPlayerCache,
     shPF: shortsPlayerInFlight,
+    shSeqC: shortsSeqCache,
+    shSeqF: shortsSeqInFlight,
     shIds: knownShortsIds,
     shSeenMeta: seenShortsMeta,
     shSeenPlayer: seenShortsPlayer,
@@ -299,12 +303,17 @@ export function installWatchTurbo(ctx) {
       return;
     }
     if (ep?.reelWatchEndpoint?.videoId) {
-      rt.navS = { videoId: ep.reelWatchEndpoint.videoId, ts: Date.now() };
+      const rwe = ep.reelWatchEndpoint;
+      rt.navS = {
+        videoId: rwe.videoId,
+        sequenceParams: isStr(rwe.sequenceParams) && rwe.sequenceParams ? rwe.sequenceParams : null,
+        ts: Date.now(),
+      };
       return;
     }
     const shortsId = extractShortsId(destUrl, win.location?.origin);
     if (shortsId) {
-      rt.navS = { videoId: shortsId, ts: Date.now() };
+      rt.navS = { videoId: shortsId, sequenceParams: null, ts: Date.now() };
       return;
     }
     if (ep?.browseEndpoint?.browseId) {
@@ -322,12 +331,13 @@ export function installWatchTurbo(ctx) {
 
   const wt2WatchClearMaps = [
     getWatchCache, ytSpecGetWatch, nextCache, nextInFlight,
-    shortsCache, shortsInFlight, shortsPlayerCache, shortsPlayerInFlight, seenShortsMeta, seenShortsPlayer,
+    shortsCache, shortsInFlight, shortsPlayerCache, shortsPlayerInFlight,
+    shortsSeqCache, shortsSeqInFlight, seenShortsMeta, seenShortsPlayer,
   ];
   const wt2BrowseFlightMaps = [browseInFlight, searchInFlight];
   const wt2BrowseClearMaps = [browseCache, browseInFlight, historyCache, searchPrefetchCache, searchInFlight];
   const wt2PruneMaps = [
-    nextCache, getWatchCache, shortsCache, shortsPlayerCache,
+    nextCache, getWatchCache, shortsCache, shortsPlayerCache, shortsSeqCache,
     browseCache, historyCache, searchPrefetchCache,
   ];
 
@@ -442,7 +452,18 @@ export function installWatchTurbo(ctx) {
     rt.navPending = true;
     const prevNavW = rt.navW;
     const prevNavB = rt.navB;
+    const prevNavS = rt.navS;
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
+    if (
+      rt.navS &&
+      !rt.navS.sequenceParams &&
+      prevNavS &&
+      prevNavS.videoId === rt.navS.videoId &&
+      prevNavS.sequenceParams &&
+      Date.now() - prevNavS.ts < 1500
+    ) {
+      rt.navS.sequenceParams = prevNavS.sequenceParams;
+    }
     if (!rt.navW && !rt.navS && !rt.navB) {
       if (prevNavW && Date.now() - prevNavW.ts < 500) {
         rt.navW = { target: prevNavW.target, ts: prevNavW.ts, confirmed: true };

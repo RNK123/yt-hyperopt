@@ -768,3 +768,130 @@ test('interactions: unconfirmed pointerdown does not call boost.markNavStart; co
   assert.equal(markNavStartCalls, 1, 'confirmed click must call boost.markNavStart()');
   assert.equal(rt.navW?.confirmed, true);
 });
+
+test('watch-comments + content.css: preserves Shorts panel slide animation and defers mid-slide comment slice pumping', async () => {
+  const fs = await import('node:fs');
+  const contentCss = fs.readFileSync(new URL('../extension/content.css', import.meta.url), 'utf8');
+  assert.equal(
+    /#anchored-panel[^{]*\{[^}]*transition-duration\s*:\s*0s/i.test(contentCss),
+    false,
+    'Shorts #anchored-panel slide animation must not be disabled'
+  );
+  assert.equal(
+    /ytd-shorts\)\s+ytd-engagement-panel-section-list-renderer\[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"\]/i.test(contentCss),
+    false,
+    'ytd-shorts engagement panels must not get content-visibility: hidden (causes blanking/reflow on slide)'
+  );
+
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const rafQueue = [];
+  const timerQueue = [];
+  let timerSeq = 0;
+
+  const win = {
+    location: { href: 'https://www.youtube.com/shorts/animShort01', pathname: '/shorts/animShort01' },
+    addEventListener(type, fn) {
+      const list = winListeners.get(type) || [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener() {},
+    requestAnimationFrame(fn) {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    },
+    cancelAnimationFrame() {},
+    setTimeout(fn, ms) {
+      const id = ++timerSeq;
+      timerQueue.push({ id, fn, ms });
+      return id;
+    },
+    clearTimeout() {},
+    CustomEvent: class CustomEvent {
+      constructor(type, init = {}) {
+        this.type = type;
+        this.detail = init.detail;
+      }
+    },
+  };
+  const doc = {
+    addEventListener(type, fn) {
+      const list = docListeners.get(type) || [];
+      list.push(fn);
+      docListeners.set(type, list);
+    },
+    removeEventListener() {},
+    querySelector: () => null,
+  };
+
+  createWatchCommentsHelpers(
+    {
+      win,
+      doc,
+      config: { ...DEFAULT_CONFIG, enabled: true, instantWatchPaint: true },
+      natives: {
+        requestAnimationFrame: win.requestAnimationFrame,
+        cancelAnimationFrame: win.cancelAnimationFrame,
+        setTimeout: win.setTimeout,
+        clearTimeout: win.clearTimeout,
+      },
+    },
+    {
+      wrapMethod(target, method, build) {
+        const orig = target[method];
+        if (typeof orig === 'function') target[method] = build(orig);
+      },
+      markWrapped: (fn) => fn,
+      markOwn() {},
+      hasOwnMarker: () => false,
+      setSidebarInitialCount() {},
+    }
+  );
+
+  // Trigger Shorts panel open animation
+  for (const fn of docListeners.get('yt-engagement-panel-visible-changed') || []) {
+    fn({ detail: {} });
+  }
+
+  const appended = [];
+  const section = {
+    isConnected: true,
+    closest: () => null,
+    dispatchEvent(ev) {
+      const items = ev?.detail?.args?.[0]?.appendContinuationItemsAction?.continuationItems || [];
+      appended.push(...items);
+    },
+  };
+
+  const items = Array.from({ length: 10 }, (_, i) => ({ commentThreadRenderer: { id: `sc-${i}` } }));
+  items.push({ continuationItemRenderer: { token: 'NEXT_SHORTS_C' } });
+  const cmd = {
+    targetId: 'engagement-panel-comments-section',
+    slot: 'RELOAD_CONTINUATION_SLOT_BODY',
+    continuationItems: items,
+  };
+
+  for (const fn of winListeners.get('yt-action') || []) {
+    fn({
+      target: section,
+      detail: {
+        actionName: 'yt-reload-continuation-items-command',
+        args: [{ reloadContinuationItemsCommand: cmd }],
+      },
+    });
+  }
+
+  assert.equal(cmd.continuationItems.length, 2, 'Mid-slide Shorts comments reload keeps lean 2-comment head for 60fps animation');
+  assert.equal(rafQueue.length, 0, 'Remaining Shorts comment chunks must defer via timer until slide animation completes');
+  assert.equal(timerQueue.length, 1, 'Deferred Shorts comment slice pump timer must be scheduled');
+
+  // Simulate slide animation completion by waiting/advancing past animation window
+  await new Promise((r) => setTimeout(r, 360));
+  while (timerQueue.length > 0 || rafQueue.length > 0) {
+    while (timerQueue.length > 0) timerQueue.shift().fn();
+    while (rafQueue.length > 0) rafQueue.shift()(0);
+  }
+  assert.equal(appended.length, 9, 'All remaining 8 comments + 1 continuation must flush after slide completes');
+  assert.equal(appended[appended.length - 1]?.continuationItemRenderer?.token, 'NEXT_SHORTS_C');
+});

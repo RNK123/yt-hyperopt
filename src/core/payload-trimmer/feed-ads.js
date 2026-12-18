@@ -36,7 +36,7 @@ export const SIDEBAR_STRUCTURAL_KEY_SET = ptMkSet(
 export const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise|promoted-sparkles|offers-panel/i;
 
 export const FEED_AD_KEY_SET = ptMkSet(
-  'adSlotRenderer promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer'
+  'adSlotRenderer promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer defaultPromoPanelRenderer compactTextPromoRenderer imageBannerViewModel statementBannerViewModel bannerPromoViewModel feedNudgeViewModel promoBannerViewModel brandVideoSingletonViewModel'
 );
 
 function hasKeyInSet(obj, keySet) {
@@ -148,6 +148,14 @@ function stripAdsFromRichGrid(richGrid) {
     delete richGrid.masthead;
     removed += 1;
   }
+  if (richGrid.topBanner && hasFeedAdKey(richGrid.topBanner)) {
+    delete richGrid.topBanner;
+    removed += 1;
+  }
+  if (richGrid.header && hasFeedAdKey(richGrid.header)) {
+    delete richGrid.header;
+    removed += 1;
+  }
   const contents = richGrid.contents;
   if (Array.isArray(contents) && contents.length > 0) {
     let w = 0;
@@ -168,7 +176,11 @@ function stripAdsFromRichGrid(richGrid) {
       }
       const shelf = entry?.richSectionRenderer?.content?.richShelfRenderer;
       if (shelf && Array.isArray(shelf.contents)) {
-        removed += stripAdsFromArrayInPlace(shelf.contents);
+        const shelfRemoved = stripAdsFromArrayInPlace(shelf.contents);
+        if (shelfRemoved > 0) {
+          removed += shelfRemoved;
+          if (shelf.contents.length === 0) continue;
+        }
       }
       if (w !== i) contents[w] = entry;
       w += 1;
@@ -260,6 +272,10 @@ function stripPromoActionsInPlace(actions) {
     const contItems = act?.appendContinuationItemsAction?.continuationItems;
     if (Array.isArray(contItems)) {
       removed += stripAdsFromArrayInPlace(contItems);
+    }
+    const reloadItems = act?.reloadContinuationItemsCommand?.continuationItems;
+    if (Array.isArray(reloadItems)) {
+      removed += stripAdsFromArrayInPlace(reloadItems);
     }
     if (w !== i) actions[w] = act;
     w += 1;

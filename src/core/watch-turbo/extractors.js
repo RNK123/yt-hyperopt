@@ -200,19 +200,37 @@ function readAnchorShortsEndpoint(anchor) {
     obj?.rendererContext?.commandContext?.onTap?.innertubeCommand?.reelWatchEndpoint ||
     null;
 
-  const direct =
-    pickEp(anchor.data) ||
-    pickEp(anchor.__data?.data) ||
-    anchor._data?.reelWatchEndpoint ||
-    null;
+  const pickElEp = (el) => {
+    if (!isObj(el)) return null;
+    return (
+      pickEp(el.data) ||
+      pickEp(el.__data?.data) ||
+      pickEp(el.polymerController?.data) ||
+      pickEp(el.inst?.data) ||
+      el._data?.reelWatchEndpoint ||
+      null
+    );
+  };
+
+  const direct = pickElEp(anchor);
   if (isObj(direct)) return direct;
 
   if (isFn(anchor.closest)) {
     const host = anchor.closest(
-      'ytm-shorts-lockup-view-model-v2, ytm-shorts-lockup-view-model, ytd-reel-item-renderer, ytd-rich-item-renderer, yt-lockup-view-model, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer'
+      'ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-reel-item-renderer, ytd-rich-item-renderer, yt-lockup-view-model, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer'
     );
-    const hostEp = pickEp(host?.data) || pickEp(host?.__data?.data) || null;
+    const hostEp = pickElEp(host);
     if (isObj(hostEp)) return hostEp;
+    if (host) {
+      let cur = host.parentElement;
+      for (let d = 0; d < 3 && cur; d++, cur = cur.parentElement) {
+        const upEp = pickElEp(cur);
+        if (isObj(upEp)) return upEp;
+      }
+      const nested = isFn(host.querySelector) ? host.querySelector('ytm-shorts-lockup-view-model, ytd-reel-item-renderer') : null;
+      const nestedEp = pickElEp(nested);
+      if (isObj(nestedEp)) return nestedEp;
+    }
   }
   return null;
 }
@@ -234,11 +252,14 @@ export function extractShortsTargetFromAnchor(anchor, origin = 'https://www.yout
   if (!ep || (ep.videoId && ep.videoId !== videoId)) {
     return { videoId, params: null, playerParams: null };
   }
-  return {
+  const sequenceParams = isStr(ep.sequenceParams) && ep.sequenceParams ? ep.sequenceParams : null;
+  const out = {
     videoId,
     params: isStr(ep.params) && ep.params ? ep.params : null,
     playerParams: isStr(ep.playerParams) && ep.playerParams ? ep.playerParams : null,
   };
+  if (sequenceParams) out.sequenceParams = sequenceParams;
+  return out;
 }
 
 function extractBrowseTargetFromUrl(url) {

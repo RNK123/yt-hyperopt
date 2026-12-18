@@ -737,3 +737,136 @@ test('flashbang-defender: Shorts mount uses zero setTimeout polling when action 
   assert.equal(timeoutCalls, 0, 'Shorts mount must schedule zero setTimeout polling timers when mounted');
   assert.equal(rafCalls, 1, 'Shorts mount schedules at most 1 rAF relocation check');
 });
+
+test('shorts-turbo: extracts sequenceParams, prefetches seeded reel_watch_sequence FIRST, and serves 0ms opaque/string hits', async () => {
+  const { installWatchTurbo } = await import('../src/core/watch-turbo.js');
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const win = {
+    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
+    ytcfg: { data_: { INNERTUBE_API_KEY: 'k1', INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.2026' } } }, get(k) { return this.data_[k]; }, d() { return this.data_; } },
+    Response: globalThis.Response,
+    Request: globalThis.Request,
+    AbortController: globalThis.AbortController,
+    TextDecoder: globalThis.TextDecoder,
+    addEventListener(t, fn) { (winListeners.get(t) || winListeners.set(t, []).get(t)).push(fn); },
+    removeEventListener() {},
+  };
+  const doc = {
+    readyState: 'complete',
+    hidden: false,
+    addEventListener(t, fn) { (docListeners.get(t) || docListeners.set(t, []).get(t)).push(fn); },
+    removeEventListener() {},
+  };
+  const networkCalls = [];
+  const baseFetch = async (input, init) => {
+    const urlStr = typeof input === 'string' ? input : input?.url || '';
+    const body = typeof init?.body === 'string' ? init.body : '';
+    networkCalls.push({ url: urlStr, body });
+    if (urlStr.includes('reel_watch_sequence')) {
+      return new Response(JSON.stringify({
+        entries: [{ command: { reelWatchEndpoint: { videoId: 'nextShort99' } } }],
+        continuationEndpoint: { continuationCommand: { token: 'TOK_SEEDED' } },
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  const fastTimeout = (fn, ms) => globalThis.setTimeout(fn, Math.min(ms, 15));
+  const stats = createStats();
+  const handle = installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
+    stats,
+    natives: { setTimeout: fastTimeout, clearTimeout: globalThis.clearTimeout, fetch: baseFetch },
+    useUnifiedFetch: true,
+    useUnifiedPointer: false,
+  });
+
+  // 1. Nested card with polymerController.data extracts sequenceParams
+  const innerCard = {
+    tagName: 'YTM-SHORTS-LOCKUP-VIEW-MODEL',
+    polymerController: {
+      data: {
+        onTap: {
+          innertubeCommand: {
+            reelWatchEndpoint: {
+              videoId: 'seedVid0001',
+              params: 'P_HOME',
+              playerParams: 'PP_HOME',
+              sequenceParams: 'SEQ_HOME_PROTO_123',
+            },
+          },
+        },
+      },
+    },
+  };
+  const anchor = {
+    tagName: 'A',
+    href: 'https://www.youtube.com/shorts/seedVid0001',
+    getAttribute: (k) => (k === 'href' ? '/shorts/seedVid0001' : null),
+    hasAttribute: (k) => k === 'href',
+    closest: (sel) => (sel.includes('ytm-shorts-lockup-view-model') ? outerCard : null),
+  };
+  const outerCard = {
+    tagName: 'YTM-SHORTS-LOCKUP-VIEW-MODEL-V2',
+    data: {},
+    parentElement: null,
+    querySelector: (sel) => (sel.includes('ytm-shorts-lockup-view-model') ? innerCard : anchor),
+  };
+  assert.deepEqual(extractShortsTargetFromAnchor(anchor, 'https://www.youtube.com'), {
+    videoId: 'seedVid0001',
+    params: 'P_HOME',
+    playerParams: 'PP_HOME',
+    sequenceParams: 'SEQ_HOME_PROTO_123',
+  });
+
+  // 2. pointerover on card child launches seeded reel_watch_sequence FIRST
+  const cardChild = {
+    tagName: 'DIV',
+    parentElement: outerCard,
+    closest: (sel) => (sel.includes('ytm-shorts-lockup-view-model') ? outerCard : null),
+  };
+  for (const fn of docListeners.get('pointerover') || []) {
+    fn({ target: cardChild, pointerType: 'mouse' });
+  }
+  await wait(45);
+  assert.ok(networkCalls.length >= 2, 'Hover on Shorts card must launch seeded sequence + reel_item_watch');
+  assert.ok(networkCalls[0].url.includes('reel_watch_sequence'), 'Seeded reel_watch_sequence must launch FIRST');
+  assert.ok(networkCalls[0].body.includes('SEQ_HOME_PROTO_123'));
+
+  // 3. pointerdown + yt-navigate-start + opaque Request reel_watch_sequence hits 0ms cache without calling Request.clone()
+  for (const fn of docListeners.get('pointerdown') || []) {
+    fn({ target: anchor, button: 0 });
+  }
+  for (const fn of winListeners.get('yt-navigate-start') || []) {
+    fn({
+      detail: {
+        url: '/shorts/seedVid0001',
+        endpoint: { reelWatchEndpoint: { videoId: 'seedVid0001', sequenceParams: 'SEQ_HOME_PROTO_123' } },
+      },
+    });
+  }
+  const callsBeforeHit = networkCalls.length;
+  let cloneCount = 0;
+  const opaqueSeqReq = new Request('https://www.youtube.com/youtubei/v1/reel/reel_watch_sequence', {
+    method: 'POST',
+    body: JSON.stringify({ sequenceParams: 'SEQ_HOME_PROTO_123' }),
+  });
+  const origClone = opaqueSeqReq.clone.bind(opaqueSeqReq);
+  opaqueSeqReq.clone = () => { cloneCount += 1; return origClone(); };
+
+  const seqRes = await handle.handleFetch(
+    opaqueSeqReq,
+    undefined,
+    opaqueSeqReq.url,
+    baseFetch,
+    win,
+    [opaqueSeqReq]
+  );
+  const seqJson = await seqRes.json();
+  assert.equal(seqJson.continuationEndpoint.continuationCommand.token, 'TOK_SEEDED');
+  assert.equal(networkCalls.length, callsBeforeHit, 'Seeded reel_watch_sequence must serve 0ms cache hit');
+  assert.equal(cloneCount, 0, 'Opaque seeded reel_watch_sequence hit must use 0ms rt.navS fast path without Request.clone()');
+  assert.ok(stats.getWatchHits >= 1);
+});

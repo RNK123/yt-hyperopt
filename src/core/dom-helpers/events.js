@@ -393,6 +393,7 @@ const YTHO_CSS_ATTR_FLAGS = [
   ['data-ytho-instant', 'instantWatchPaint'], ['data-ytho-notrans', 'disableHeavyTransitions'],
   ['data-ytho-noripples', 'disableRipples'], ['data-ytho-noblur', 'reduceBlurFilters'],
   ['data-ytho-noambient', 'disableAmbientMode'], ['data-ytho-cleanmenus', 'cleanMenus'],
+  ['data-ytho-trim', 'trimWatchPayload'],
 ];
 
 export function syncYthoCssAttributes(ctx) {

@@ -12,7 +12,7 @@ import {
 } from './feed-ads.js';
 
 const FEED_AD_SUBSTRING_SRC =
-  'adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|searchPyvRenderer|promotedVideoRenderer|merchandiseShelfRenderer|ticketShelfRenderer|brandVideoShelfRenderer|actionCompanionAdRenderer|imageCompanionAdRenderer|feedNudgeRenderer';
+  'adSlotRenderer|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inlineSurveyRenderer|searchPyvRenderer|promotedVideoRenderer|merchandiseShelfRenderer|ticketShelfRenderer|brandVideoShelfRenderer|actionCompanionAdRenderer|imageCompanionAdRenderer|feedNudgeRenderer|defaultPromoPanelRenderer|compactTextPromoRenderer|imageBannerViewModel|statementBannerViewModel|bannerPromoViewModel|feedNudgeViewModel|promoBannerViewModel|brandVideoSingletonViewModel';
 export const FEED_AD_SUBSTRING_RE = new RegExp(FEED_AD_SUBSTRING_SRC);
 export const FEED_AD_OR_AMBIENT_SUBSTRING_RE = new RegExp(`${FEED_AD_SUBSTRING_SRC}|cinematicContainerRenderer`);
 
@@ -72,8 +72,8 @@ function ptExpandCommaRange(raw, start, end, openContainerCh, closeContainerCh) 
 }
 
 // Bitmask of charCode - 97 for the character immediately before 'Renderer' across all FEED_AD_KEY_SET entries:
-// b(1), d(3), e(4), f(5), h(7), m(12), n(13), o(14), r(17), t(19), v(21), y(24)
-const FEED_AD_PREV_CH_MASK = 0x012a70ba;
+// b(1), d(3), e(4), f(5), h(7), l(11), m(12), n(13), o(14), r(17), t(19), v(21), y(24)
+const FEED_AD_PREV_CH_MASK = 0x012a78ba;
 const PT_TOP_AD_LENS = [12, 10, 15];
 
 function ptJoinBounds(raw, bounds, extraBounds = null) {
@@ -212,6 +212,15 @@ function ptTrySpliceFeedAds(raw, config) {
           }
         }
       }
+    } else if (c1 === 108) { // 'l' -> check ...ViewModel"
+      if (pos >= 10 && raw.charCodeAt(pos - 2) === 101 && raw.startsWith('ViewModel', pos - 9)) {
+        const minQ = pos > 48 ? pos - 48 : 0;
+        let keyStart = pos - 10;
+        while (keyStart >= minQ && raw.charCodeAt(keyStart) !== 34) keyStart -= 1;
+        if (keyStart >= minQ && raw.charCodeAt(keyStart) === 34 && (keyStart === 0 || raw.charCodeAt(keyStart - 1) !== 92)) {
+          if (FEED_AD_KEY_SET.has(raw.slice(keyStart + 1, pos))) return null;
+        }
+      }
     } else if (c1 === 115) { // 's' -> Actions / Endpoints / Ads / Slots / Placements / VisualEffects / Panels
       const c2 = raw.charCodeAt(pos - 2);
       if (c2 === 110) {
@@ -257,7 +266,7 @@ function ptSkipWs(raw, i, limit) {
   return i;
 }
 
-const PT_OVERLAY_AD_RE = /"(?:mealbarPromoRenderer|bannerPromoRenderer|statementBannerRenderer|primetimePromoRenderer|adSlotRenderer|displayAdRenderer|inlineSurveyRenderer|feedNudgeRenderer|enforcementMessageViewModel|upsellDialogRenderer|promotedSparklesWebRenderer|brandVideoSingletonRenderer)"\s*:/;
+const PT_OVERLAY_AD_RE = /"(?:mealbarPromoRenderer|bannerPromoRenderer|statementBannerRenderer|primetimePromoRenderer|adSlotRenderer|displayAdRenderer|inlineSurveyRenderer|feedNudgeRenderer|enforcementMessageViewModel|upsellDialogRenderer|promotedSparklesWebRenderer|brandVideoSingletonRenderer|defaultPromoPanelRenderer|compactTextPromoRenderer|imageBannerViewModel|statementBannerViewModel|bannerPromoViewModel|feedNudgeViewModel|promoBannerViewModel|brandVideoSingletonViewModel)"\s*:/;
 
 function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length, outRanges = null) {
   const len = rangeEnd;

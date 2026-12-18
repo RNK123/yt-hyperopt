@@ -72,6 +72,7 @@ export const CORE_DEFERRED_FILES = [
   'src/core/watch-turbo/stream-scanner.js',
   'src/core/watch-turbo/history-cache.js',
   'src/core/watch-turbo/split-watch.js',
+  'src/core/watch-turbo/shorts-sequence.js',
   'src/core/watch-turbo/shorts-turbo.js',
   'src/core/watch-turbo/predictive-browse.js',
   'src/core/watch-turbo/prefetch.js',

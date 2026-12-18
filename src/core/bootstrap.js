@@ -86,7 +86,7 @@ function boot2GetKeySets() {
       flashbang: new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']),
       cssAttrs: new Set([
         'enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions',
-        'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus',
+        'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus', 'trimWatchPayload',
       ]),
       configKeys: getBootConfigKeys(),
     };
