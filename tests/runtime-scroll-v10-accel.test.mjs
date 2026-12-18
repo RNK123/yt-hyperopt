@@ -514,11 +514,15 @@ test('content.css never toggles content-visibility on :hover and adds comment/si
     'ytd-comment-thread-renderer',
     'ytd-comment-view-model',
     'ytd-comment-renderer',
-    'ytd-comments-header-renderer',
     'ytd-watch-next-secondary-results-renderer',
   ]) {
     assert.ok(CONTENT_CSS.includes(tag), `content.css must include ${tag}`);
   }
+  assert.equal(
+    CONTENT_CSS.includes('ytd-comments-header-renderer'),
+    false,
+    'ytd-comments-header-renderer must not have contain: layout (traps inline Sort-by dropdown behind comments)'
+  );
 });
 
 test('spa-heap-guard & telemetry-collector use O(1) getElementsByTagName(*) on Chromium, preserve querySelectorAll(*) on Gecko, and buffer longtasks', () => {

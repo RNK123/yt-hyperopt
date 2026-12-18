@@ -255,6 +255,10 @@ test('extension/content.css: never toggles content-visibility on :hover (prevent
     layoutContainBlock && !layoutContainBlock.includes('ytd-feed-filter-chip-bar-renderer'),
     'ytd-feed-filter-chip-bar-renderer must NOT have contain: layout (breaks position:fixed #chips-wrapper and traps its z-index behind feed thumbnails)'
   );
+  assert.ok(
+    layoutContainBlock && !layoutContainBlock.includes('ytd-comments-header-renderer'),
+    'ytd-comments-header-renderer must NOT have contain: layout (traps inline Sort-by tp-yt-iron-dropdown stacking context behind ytd-comment-thread-renderer comments and blocks clicks)'
+  );
   for (const sel of ['ytd-rich-grid-slim-media', 'ytd-backstage-post-thread-renderer', 'ytd-guide-entry-renderer', 'ytd-notification-renderer']) {
     assert.ok(css.includes(sel), `expected ${sel} in content.css will-change rule`);
   }
