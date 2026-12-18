@@ -201,11 +201,25 @@ function hasMoreYtHostUrl(cmd) {
   });
 }
 
-function hasReportHistoryUrl(cmd) {
+const GUIDE_HIDDEN_ENTRY_BROWSE_IDS = ptMkSet(
+  'SPreport_history FEmy_videos FEstorefront FEpurchases FEstorefront_purchases FEmy_movies'
+);
+const GUIDE_HIDDEN_ENTRY_ICONS = ptMkSet('FLAG MY_VIDEOS CLAPPERBOARD MOVIES');
+
+function hasHiddenGuideEntryUrl(cmd) {
   return cmdMatchesUrl(cmd, (raw) => {
-    if (!raw.includes('/reporthistory')) return false;
+    if (
+      !raw.includes('/reporthistory') &&
+      !raw.includes('studio.youtube.com') &&
+      !raw.includes('/feed/storefront') &&
+      !raw.includes('/my_videos')
+    ) {
+      return false;
+    }
     const u = parseEndpointUrl(raw);
-    return Boolean(u && u.pathname === '/reporthistory');
+    if (!u) return false;
+    if (u.hostname.toLowerCase() === 'studio.youtube.com') return true;
+    return u.pathname === '/reporthistory' || u.pathname === '/my_videos' || u.pathname === '/feed/storefront';
   });
 }
 
@@ -249,10 +263,42 @@ function isHiddenGuideSection(sec) {
   );
 }
 
-function isReportHistoryEntry(entry) {
-  if (!isObj(entry)) return false;
+function isHiddenGuideEntry(entry) {
+  if (!isObj(entry) || entry.thumbnail) return false;
   const nav = entry.navigationEndpoint;
-  return getCommandBrowseId(nav) === 'SPreport_history' || normalizeIconType(entry.icon?.iconType) === 'FLAG' || hasReportHistoryUrl(nav);
+  const bid = getCommandBrowseId(nav);
+  if (bid && GUIDE_HIDDEN_ENTRY_BROWSE_IDS.has(bid)) return true;
+  const icon = normalizeIconType(entry.icon?.iconType);
+  if (icon && GUIDE_HIDDEN_ENTRY_ICONS.has(icon)) return true;
+  return hasHiddenGuideEntryUrl(nav);
+}
+
+function trimGuideItemList(items) {
+  if (!Array.isArray(items) || items.length === 0) return 0;
+  let removed = 0;
+  let iw = 0;
+  const iLen = items.length;
+  for (let k = 0; k < iLen; k++) {
+    const entry = items[k];
+    if (entry?.guideEntryRenderer && isHiddenGuideEntry(entry.guideEntryRenderer)) {
+      removed += 1;
+      continue;
+    }
+    const collapsibleSec = entry?.guideCollapsibleSectionEntryRenderer;
+    if (collapsibleSec && Array.isArray(collapsibleSec.sectionItems)) {
+      removed += trimGuideItemList(collapsibleSec.sectionItems);
+    }
+    const collapsibleEntry = entry?.guideCollapsibleEntryRenderer;
+    if (collapsibleEntry && Array.isArray(collapsibleEntry.expandableItems)) {
+      const subRemoved = trimGuideItemList(collapsibleEntry.expandableItems);
+      removed += subRemoved;
+      if (subRemoved > 0 && collapsibleEntry.expandableItems.length === 0) continue;
+    }
+    if (iw !== k) items[iw] = entry;
+    iw += 1;
+  }
+  if (iw !== iLen) items.length = iw;
+  return removed;
 }
 
 export function trimGuideObject(data, config) {
@@ -281,20 +327,10 @@ export function trimGuideObject(data, config) {
         uiTrimmed += sec.items.length;
         continue;
       }
-      const items = sec.items;
-      let iw = 0;
-      const iLen = items.length;
-      for (let k = 0; k < iLen; k++) {
-        const entry = items[k];
-        if (!(entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer))) {
-          if (iw !== k) items[iw] = entry;
-          iw += 1;
-        }
-      }
-      if (iw !== iLen) {
-        uiTrimmed += iLen - iw;
-        if (iw === 0) continue;
-        items.length = iw;
+      const removed = trimGuideItemList(sec.items);
+      if (removed > 0) {
+        uiTrimmed += removed;
+        if (sec.items.length === 0) continue;
       }
       if (dw !== i) data.items[dw] = item;
       dw += 1;

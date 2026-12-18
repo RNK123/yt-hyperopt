@@ -242,13 +242,22 @@ test('trimGuidePayload removes Explore, More from YouTube, and Report history wh
         },
       },
       {
-        // Signed-in "Vous" section with studio/storefront links must never be removed
+        // Signed-in "Vous" section keeps core items while removing Vos vidéos and Films et séries TV
         guideSectionRenderer: {
           formattedTitle: { simpleText: 'Vous' },
           items: [
             { guideEntryRenderer: { formattedTitle: { simpleText: 'Historique' }, navigationEndpoint: { browseEndpoint: { browseId: 'FEhistory' } } } },
-            { guideEntryRenderer: { formattedTitle: { simpleText: 'Vos vidéos' }, navigationEndpoint: { urlEndpoint: { url: 'https://studio.youtube.com/channel/UC1/videos' } } } },
-            { guideEntryRenderer: { formattedTitle: { simpleText: 'Vos films' }, navigationEndpoint: { browseEndpoint: { browseId: 'FEstorefront' } } } },
+            { guideEntryRenderer: { formattedTitle: { simpleText: 'Vos vidéos' }, icon: { iconType: 'MY_VIDEOS_CAIRO' }, navigationEndpoint: { urlEndpoint: { url: 'https://studio.youtube.com/channel/UC1/videos' } } } },
+            { guideEntryRenderer: { formattedTitle: { simpleText: 'Vos films' }, icon: { iconType: 'CLAPPERBOARD_CAIRO' }, navigationEndpoint: { browseEndpoint: { browseId: 'FEstorefront' } } } },
+            {
+              guideCollapsibleSectionEntryRenderer: {
+                sectionItems: [
+                  { guideEntryRenderer: { formattedTitle: { simpleText: 'Téléchargements' }, navigationEndpoint: { browseEndpoint: { browseId: 'FEdownloads' } } } },
+                  { guideEntryRenderer: { formattedTitle: { simpleText: 'Vos vidéos' }, navigationEndpoint: { browseEndpoint: { browseId: 'FEmy_videos' } } } },
+                  { guideEntryRenderer: { formattedTitle: { simpleText: 'Films et séries TV' }, navigationEndpoint: { commandMetadata: { webCommandMetadata: { url: '/feed/storefront?bp=ogUCKAE%3D' } } } } },
+                ],
+              },
+            },
           ],
         },
       },
@@ -309,7 +318,7 @@ test('trimGuidePayload removes Explore, More from YouTube, and Report history wh
   assert.equal(trimGuidePayload(raw, { ...DEFAULT_CONFIG, cleanMenus: false }).trimmedItems, 0);
 
   const { text, trimmedItems } = trimGuidePayload(raw, DEFAULT_CONFIG);
-  assert.equal(trimmedItems, 11); // 4 Explore + 4 More from YT + 1 standalone Report + 1 mixed Report + 1 footer
+  assert.equal(trimmedItems, 15); // 4 Vous (2 direct + 2 collapsible) + 4 Explore + 4 More from YT + 1 standalone Report + 1 mixed Report + 1 footer
   const parsed = JSON.parse(text);
   assert.equal(parsed.footer, undefined);
   const items = parsed.items;
@@ -318,6 +327,13 @@ test('trimGuidePayload removes Explore, More from YouTube, and Report history wh
   assert.ok(items[1].guideSubscriptionsSectionRenderer);
   assert.equal(items[2].guideSectionRenderer.formattedTitle.simpleText, 'Abonnements');
   assert.equal(items[3].guideSectionRenderer.formattedTitle.simpleText, 'Vous');
+  assert.equal(items[3].guideSectionRenderer.items.length, 2);
+  assert.equal(items[3].guideSectionRenderer.items[0].guideEntryRenderer.formattedTitle.simpleText, 'Historique');
+  assert.equal(items[3].guideSectionRenderer.items[1].guideCollapsibleSectionEntryRenderer.sectionItems.length, 1);
+  assert.equal(
+    items[3].guideSectionRenderer.items[1].guideCollapsibleSectionEntryRenderer.sectionItems[0].guideEntryRenderer.formattedTitle.simpleText,
+    'Téléchargements'
+  );
   assert.equal(items[4].guideSectionRenderer.items.length, 1);
   assert.equal(items[4].guideSectionRenderer.items[0].guideEntryRenderer.formattedTitle.simpleText, 'Paramètres');
 });
