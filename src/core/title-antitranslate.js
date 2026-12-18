@@ -489,7 +489,8 @@ export function installTitleAntiTranslate(ctx) {
     if (fullScanNeeded || pendingRoots.size === 0) {
       fullScanNeeded = false;
       pendingRoots.clear();
-      const visiblePages = tatSafeQueryAll(doc, 'ytd-page-manager > :not([hidden])');
+      const pageManager = isFn(doc.querySelector) ? doc.querySelector('ytd-page-manager') : null;
+      const visiblePages = pageManager ? tatSafeQueryAll(pageManager, ':scope > :not([hidden])') : null;
       const scanTargets = visiblePages && visiblePages.length > 0 ? visiblePages : [doc];
       for (let p = 0; p < scanTargets.length; p++) {
         const cards = tatSafeQueryAll(scanTargets[p], feedCardSelector);
@@ -501,7 +502,7 @@ export function installTitleAntiTranslate(ctx) {
       return;
     }
 
-    const roots = tatDedupOutermostNodes(pendingRoots);
+    const roots = tatDedupOutermostNodes(Array.from(pendingRoots));
     pendingRoots.clear();
     for (let r = 0; r < roots.length; r++) {
       const root = roots[r];

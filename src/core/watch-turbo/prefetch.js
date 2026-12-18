@@ -109,7 +109,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
           const bodyBytes = new Uint8Array(buf);
           // Never cache an empty/non-object body: serving it would break YouTube's JSON parse.
           if (!wtIsJsonObjectBytes(bodyBytes)) return null;
-          rec = wtMakeBytesRecord(res, bodyBytes, ttlMs);
+          rec = wtMakeBytesRecord(res, bodyBytes, ttlMs, { bodyBytes });
         } else {
           const rawText = await res.text();
           if (abortController?.signal?.aborted || !rawText || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
