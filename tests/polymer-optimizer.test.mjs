@@ -406,3 +406,101 @@ test('polymer-optimizer toggles Shorts fullscreen on left double-click on player
   fireDblClick({ button: 0, target: noBtnTarget, preventDefault() {} });
   assert.equal(exitFsCalls, 1);
 });
+
+test('shorts-snap: respects scroll-snap-align start, avoids stale index/throttle snap-back, and refreshes shouldUpdateItemHeight on wheel', async () => {
+  const registry = new Map();
+  const win = {
+    location: { pathname: '/shorts/abc12345678' },
+    customElements: {
+      get: (n) => registry.get(n),
+      define(n, c) { registry.set(n, c); },
+    },
+    getComputedStyle: (el) => ({
+      overflowY: el?._overflowY || 'visible',
+      scrollSnapAlign: el?._snapAlign || '',
+    }),
+  };
+
+  const config = { ...DEFAULT_CONFIG };
+  installPolymerOptimizer({ win, config, stats: createStats() });
+
+  const listeners = new Map();
+  const scrollCalls = [];
+  const scroller = {
+    scrollTop: 0,
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    getBoundingClientRect: () => ({ top: 64, height: 1062 }),
+    scrollTo(opts) {
+      scrollCalls.push(opts);
+      this.scrollTop = opts.top;
+    },
+  };
+  const makeSlide = (id, offsetTop) => ({
+    id: String(id),
+    _snapAlign: 'start',
+    classList: { contains: (c) => c === 'reel-video-in-sequence-new' },
+    getBoundingClientRect: () => ({ top: 64 + offsetTop - scroller.scrollTop, height: 1022 }),
+  });
+  const slides = [makeSlide(0, 0), makeSlide(1, 1038), makeSlide(2, 2076)];
+
+  const throttleFires = [];
+  let throttleStops = 0;
+  let updateItemHeightCalls = 0;
+
+  class YtdShorts {
+    created() {
+      this.index = 0;
+      this.shouldUpdateItemHeight = true;
+      this.shortsContainer = scroller;
+      this.scrollToVideoThrottle = {
+        fire(idx, beh) { throttleFires.push({ idx, beh }); },
+        stop() { throttleStops += 1; },
+      };
+    }
+    attached() {}
+    updateItemHeight() { updateItemHeightCalls += 1; }
+    getActiveReelVideo(idx) { return slides[idx] || null; }
+    querySelectorAll(sel) { return sel === '.reel-video-in-sequence-new' ? slides : []; }
+  }
+  win.customElements.define('ytd-shorts', YtdShorts);
+
+  const el = new YtdShorts();
+  el.created();
+  el.attached();
+
+  const onWheel = listeners.get('wheel');
+  const onScrollEnd = listeners.get('scrollend');
+
+  // 1. First wheel after fullscreen/maximize refreshes itemHeight, clears shouldUpdateItemHeight,
+  //    cancels pending scrollToVideoThrottle, and snaps to exact start-aligned offset (1038, NOT 1018).
+  onWheel({ deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  assert.equal(updateItemHeightCalls, 1);
+  assert.equal(el.shouldUpdateItemHeight, false);
+  assert.equal(throttleStops, 1);
+  assert.deepEqual(scrollCalls, [{ top: 1038, behavior: 'instant' }]);
+
+  // 2. Immediate scrollend right after wheel is a no-op (no double-scrollTo fight)
+  onScrollEnd();
+  assert.equal(scrollCalls.length, 1);
+
+  // 3. Stale onScroll calling scrollToVideoThrottle.fire(0) while el.index is still 0 is dropped
+  el.scrollToVideoThrottle.fire(0);
+  assert.equal(throttleFires.length, 0);
+  assert.equal(throttleStops, 2);
+
+  // 4. Rapid second wheel after cooldown while el.index is STILL stale (0) advances to slide 2 (2076), not back to slide 1
+  await new Promise((r) => setTimeout(r, 200));
+  onWheel({ deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  assert.equal(scrollCalls.length, 2);
+  assert.deepEqual(scrollCalls[1], { top: 2076, behavior: 'instant' });
+
+  // 5. After el.index catches up to 2, explicit scrollToVideoThrottle.fire(1) still executes with 'instant'
+  el.index = 2;
+  el.scrollToVideoThrottle.fire(1);
+  assert.deepEqual(throttleFires, [{ idx: 1, beh: 'instant' }]);
+
+  // 6. Later scrollend (> 120ms) when already start-aligned at 2076 is a no-op (no 20px bounce)
+  await new Promise((r) => setTimeout(r, 140));
+  onScrollEnd();
+  assert.equal(scrollCalls.length, 2);
+});

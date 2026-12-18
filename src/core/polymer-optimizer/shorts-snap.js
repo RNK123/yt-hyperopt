@@ -45,6 +45,7 @@ export function installDeferredShortsSnap(ctx) {
   ctx.__ythoShortsSnapInstalled = true;
 
   const boundShortsScrollers = new WeakSet();
+  const scrollerSnapAlignStart = new WeakMap();
   const initPath = win.location?.pathname;
   let shortsNavGen = 0;
 
@@ -57,12 +58,22 @@ export function installDeferredShortsSnap(ctx) {
 
   function wrapShortsScrollThrottle(instance) {
     poWrapMethod(instance?.scrollToVideoThrottle, 'fire', (origFire) => function hyperInstantShortsScroll(index, behavior) {
-      if (
-        config.enabled &&
-        config.disableHeavyTransitions &&
-        (behavior === undefined || behavior === 'smooth')
-      ) {
-        return origFire.call(this, index, 'instant');
+      if (config.enabled && config.disableHeavyTransitions) {
+        const jump = instance.__ythoWheelJump;
+        if (
+          jump &&
+          behavior === undefined &&
+          index === jump.fromIndex &&
+          instance.index === jump.fromIndex &&
+          index !== jump.targetIndex &&
+          Date.now() - jump.at < 600
+        ) {
+          try { this?.stop?.(); } catch {}
+          return undefined;
+        }
+        if (behavior === undefined || behavior === 'smooth') {
+          return origFire.call(this, index, 'instant');
+        }
       }
       return origFire.apply(this, arguments);
     });
@@ -104,11 +115,26 @@ export function installDeferredShortsSnap(ctx) {
     return shortsEl?.querySelector?.(`.reel-video-in-sequence-new[id="${index}"]`) || null;
   }
 
+  function isStartAlignedSlide(scroller, slideEl) {
+    const cached = scrollerSnapAlignStart.get(scroller);
+    if (cached !== undefined) return cached;
+    const raw = isFn(win.getComputedStyle) ? win.getComputedStyle(slideEl)?.scrollSnapAlign : '';
+    if (!isStr(raw)) return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    const isStart = trimmed.startsWith('start');
+    scrollerSnapAlignStart.set(scroller, isStart);
+    return isStart;
+  }
+
   function computeSnapTop(scroller, slideEl, preSr = null, preTr = null) {
     const sr = preSr || (isFn(scroller?.getBoundingClientRect) ? scroller.getBoundingClientRect() : null);
     const tr = preTr || (isFn(slideEl?.getBoundingClientRect) ? slideEl.getBoundingClientRect() : null);
     if (sr && tr && sr.height > 0) {
-      const centerOffset = tr.height > 0 && tr.height < sr.height ? (sr.height - tr.height) / 2 : 0;
+      const centerOffset =
+        !isStartAlignedSlide(scroller, slideEl) && tr.height > 0 && tr.height < sr.height
+          ? (sr.height - tr.height) / 2
+          : 0;
       return Math.max(0, Math.round((scroller.scrollTop || 0) + (tr.top - sr.top) - centerOffset));
     }
     return null;
@@ -198,6 +224,12 @@ export function installDeferredShortsSnap(ctx) {
     boundShortsScrollers.add(scroller);
 
     let lastJumpAt = 0;
+    let lastProgrammaticSnapAt = 0;
+    let pendingFromIndex = null;
+    let pendingTargetIndex = null;
+    let pendingTargetTop = null;
+    let pendingTargetAt = 0;
+    let pendingNavGen = -1;
     let wheelAccum = 0;
     let lastDeltaAt = 0;
     let lastScrollableTarget = null;
@@ -265,7 +297,14 @@ export function installDeferredShortsSnap(ctx) {
         }
 
         const dir = effectiveDelta > 0 ? 1 : -1;
-        const baseIndex = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
+        const rawIndex = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
+        const usePending =
+          pendingTargetIndex !== null &&
+          pendingNavGen === shortsNavGen &&
+          now - pendingTargetAt < 500 &&
+          rawIndex === pendingFromIndex &&
+          (pendingTargetTop === null || Math.abs((scroller.scrollTop || 0) - pendingTargetTop) <= 40);
+        const baseIndex = usePending ? pendingTargetIndex : rawIndex;
         const nextIndex = baseIndex + dir;
 
         if (shortsEl.cowCarousel && isFn(shortsEl.carouselScrollToIndex)) {
@@ -278,6 +317,13 @@ export function installDeferredShortsSnap(ctx) {
           }
           ev.preventDefault?.();
           lastJumpAt = now;
+          pendingFromIndex = rawIndex;
+          pendingTargetIndex = nextIndex;
+          pendingTargetTop = null;
+          pendingTargetAt = now;
+          pendingNavGen = shortsNavGen;
+          shortsEl.__ythoWheelJump = { fromIndex: rawIndex, targetIndex: nextIndex, at: now };
+          try { shortsEl.scrollToVideoThrottle?.stop?.(); } catch {}
           shortsEl.carouselScrollToIndex(nextIndex, 'instant');
           return;
         }
@@ -294,7 +340,30 @@ export function installDeferredShortsSnap(ctx) {
 
         ev.preventDefault?.();
         lastJumpAt = now;
-        snapScrollerToSlide(scroller, targetSlide, false);
+        lastProgrammaticSnapAt = now;
+        if (shortsEl.shouldUpdateItemHeight) {
+          try {
+            if (isFn(shortsEl.updateItemHeight)) shortsEl.updateItemHeight();
+            shortsEl.shouldUpdateItemHeight = false;
+          } catch {}
+        }
+        try { shortsEl.scrollToVideoThrottle?.stop?.(); } catch {}
+        const targetTop = computeSnapTop(scroller, targetSlide);
+        pendingFromIndex = rawIndex;
+        pendingTargetIndex = nextIndex;
+        pendingTargetTop = targetTop;
+        pendingTargetAt = now;
+        pendingNavGen = shortsNavGen;
+        shortsEl.__ythoWheelJump = { fromIndex: rawIndex, targetIndex: nextIndex, at: now };
+        if (targetTop !== null) {
+          if (isFn(scroller.scrollTo)) {
+            scroller.scrollTo({ top: targetTop, behavior: 'instant' });
+          } else {
+            scroller.scrollTop = targetTop;
+          }
+        } else {
+          snapScrollerToSlide(scroller, targetSlide, false);
+        }
       },
       { passive: false }
     );
@@ -303,6 +372,7 @@ export function installDeferredShortsSnap(ctx) {
       'scrollend',
       () => {
         if (!config.enabled || !config.disableHeavyTransitions || shortsEl.cowCarousel) return;
+        if (Date.now() - lastProgrammaticSnapAt < 120) return;
         if (Date.now() < (ctx.fsTransitionUntil || 0) || shortsEl.shouldUpdateItemHeight) return;
         const nearest = findNearestShortsSlide(shortsEl, scroller);
         if (nearest) snapScrollerToSlide(scroller, nearest.slide, true, nearest.sr, nearest.tr);
