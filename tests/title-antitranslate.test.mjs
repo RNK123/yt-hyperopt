@@ -834,5 +834,82 @@ test('installTitleAntiTranslate avoids infinite titleObserver microtask loop whe
   handle.destroy();
 });
 
+test('installTitleAntiTranslate restores 2026 #reel-video-renderer Shorts h1/span (even when mounted late), syncs aria-label, skips feed scans, and guards titleObserver during nav', async () => {
+  let resolveFetch;
+  const fetchPromise = new Promise((r) => { resolveFetch = r; });
+  let feedQueryCalls = 0;
+
+  const reelRenderer = makeEl('ytd-reel-video-renderer', { attrs: { id: 'reel-video-renderer' } });
+  const titleModel = makeEl('yt-shorts-video-title-view-model', { parent: reelRenderer });
+  const h1 = makeEl('h1', {
+    attrs: {
+      class: 'ytShortsVideoTitleViewModelShortsVideoTitle',
+      'aria-label': 'À PROBLÈMES MODERNES, SOLUTIONS SIMPLES 🫀',
+    },
+    parent: titleModel,
+  });
+  const outerSpan = makeEl('span', {
+    text: 'À PROBLÈMES MODERNES, SOLUTIONS SIMPLES 🫀',
+    attrs: { class: 'ytAttributedStringHost' },
+    parent: h1,
+  });
+  const innerSpan = makeEl('span', { text: '#shorts', parent: outerSpan });
+  outerSpan.contains = (n) => n === outerSpan || n === innerSpan;
+  innerSpan.contains = (n) => n === innerSpan;
+
+  let domMounted = false;
+  reelRenderer.querySelectorAll = () => (domMounted ? [outerSpan, innerSpan] : []);
+
+  const titleEl = makeEl('title', { text: 'À PROBLÈMES MODERNES, SOLUTIONS SIMPLES 🫀 - YouTube' });
+  const env = makeEnv({
+    pathname: '/shorts/t5uK5nuz2p0',
+    href: 'https://www.youtube.com/shorts/t5uK5nuz2p0',
+    docTitle: 'À PROBLÈMES MODERNES, SOLUTIONS SIMPLES 🫀 - YouTube',
+    queryMap: { title: [titleEl] },
+    fetchImpl: () => fetchPromise,
+  });
+  env.doc.getElementById = (id) => (id === 'reel-video-renderer' ? reelRenderer : null);
+  const origQsa = env.doc.querySelectorAll.bind(env.doc);
+  env.doc.querySelectorAll = (sel) => {
+    if (sel.includes('ytLockupMetadataViewModelTitle')) feedQueryCalls += 1;
+    return origQsa(sel);
+  };
+  h1.closest = (sel) => (sel.includes('h1[aria-label]') ? h1 : null);
+  outerSpan.closest = (sel) => (sel.includes('h1[aria-label]') ? h1 : null);
+
+  const handle = installTitleAntiTranslate(env.ctx);
+  await new Promise((r) => setTimeout(r, 20));
+
+  // Mount the Shorts title DOM AFTER the initial scan & fetch started, then resolve oEmbed
+  domMounted = true;
+  resolveFetch({
+    ok: true,
+    status: 200,
+    json: async () => ({ title: 'MODERN PROBLEMS NEED  SIMPLE SOLUTION 🫀' }),
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(outerSpan.textContent, 'MODERN PROBLEMS NEED  SIMPLE SOLUTION 🫀');
+  assert.equal(innerSpan.textContent, '#shorts', 'Nested child span must not be overwritten separately');
+  assert.equal(h1.getAttribute('aria-label'), 'MODERN PROBLEMS NEED  SIMPLE SOLUTION 🫀');
+  assert.equal(env.doc.title, 'MODERN PROBLEMS NEED SIMPLE SOLUTION 🫀 - YouTube');
+  assert.equal(env.stats.titlesRestored, 1);
+  assert.equal(feedQueryCalls, 0, 'Must skip full-document feed card scans on /shorts/*');
+
+  // During SPA navigation (watchNavPending), titleObserver must NOT clobber incoming doc.title
+  env.win.dispatchEvent(new env.win.CustomEvent('yt-navigate-start'));
+  env.doc.title = 'Next Short Title - YouTube';
+  const titleObs = env.observers.find((o) => o.observed.some((x) => x.target === titleEl));
+  titleObs?.trigger([{ type: 'childList', target: titleEl }]);
+  assert.equal(env.doc.title, 'Next Short Title - YouTube');
+
+  // Reverts both text and aria-label cleanly
+  handle.revertAll();
+  assert.equal(outerSpan.textContent, 'À PROBLÈMES MODERNES, SOLUTIONS SIMPLES 🫀');
+  assert.equal(h1.getAttribute('aria-label'), 'À PROBLÈMES MODERNES, SOLUTIONS SIMPLES 🫀');
+
+  handle.destroy();
+});
+
 
 

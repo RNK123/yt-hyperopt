@@ -1,9 +1,20 @@
-import { isFn, isStr } from '../dom-helpers.js';
+import { clearTimer, dispatchJsonEvent, isFn, isObj, isStr } from '../dom-helpers.js';
 
 export const TAT_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const TAT_IGNORED_MUTATION_SELECTOR = '#movie_player, #shorts-player, ytd-popup-container, yt-live-chat-renderer';
-const TAT_ACTIVE_TITLE_CONTAINER_SELECTOR = 'ytd-watch-metadata, #above-the-fold, ytd-video-primary-info-renderer, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, .slim-video-information-title';
-const TAT_ACTIVE_TITLE_TAGS = new Set(['YTD-WATCH-METADATA', 'YTD-VIDEO-PRIMARY-INFO-RENDERER', 'YTD-REEL-VIDEO-RENDERER', 'YTD-REEL-VIDEO-RENDERER-COW', 'H1', 'YT-FORMATTED-STRING']);
+const TAT_ACTIVE_TITLE_CONTAINER_SELECTOR = 'ytd-watch-metadata, #above-the-fold, ytd-video-primary-info-renderer, yt-shorts-video-title-view-model, yt-reel-metapanel-view-model, ytd-reel-player-header-renderer, .slim-video-information-title';
+const TAT_ACTIVE_TITLE_TAGS = new Set([
+  'YTD-WATCH-METADATA',
+  'YTD-VIDEO-PRIMARY-INFO-RENDERER',
+  'YTD-REEL-VIDEO-RENDERER',
+  'YTD-REEL-VIDEO-RENDERER-COW',
+  'YT-SHORTS-VIDEO-TITLE-VIEW-MODEL',
+  'YT-REEL-METAPANEL-VIEW-MODEL',
+  'YTD-REEL-PLAYER-HEADER-RENDERER',
+  'H1',
+  'H2',
+  'YT-FORMATTED-STRING',
+]);
 
 const TAT_CARD_CONTAINER_SELECTOR = [
   'yt-lockup-view-model',
@@ -170,4 +181,116 @@ export function tatResolveCardVideoId(el) {
     if (card) return fromEl(tatSafeQueryOne(card, 'a[href*="/watch?v="], a[href*="/shorts/"], a[href*="/live/"]'));
   }
   return null;
+}
+
+export function tatDedupOutermostNodes(nodes) {
+  if (!nodes || nodes.length <= 1) return nodes || [];
+  const out = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const cand = nodes[i];
+    if (!cand) continue;
+    let nested = false;
+    for (let j = 0; j < nodes.length; j++) {
+      if (i !== j && nodes[j] && isFn(nodes[j].contains) && nodes[j].contains(cand)) {
+        nested = true;
+        break;
+      }
+    }
+    if (!nested && !out.includes(cand)) out.push(cand);
+  }
+  return out;
+}
+
+export function tatRequestTitleViaBridge(win, natives, videoId, reqId, timeoutMs) {
+  if (
+    !isFn(win.CustomEvent) ||
+    !isFn(win.dispatchEvent) ||
+    !isFn(win.addEventListener) ||
+    !isFn(win.removeEventListener)
+  ) {
+    return null;
+  }
+  const parseDetail = (d) => (isStr(d) ? JSON.parse(d) : d);
+  let acked = false;
+  let timer = null;
+  let settled = false;
+  let resolvePromise = null;
+
+  const onAck = (ev) => {
+    if (ev?.detail != null) {
+      try {
+        const msg = parseDetail(ev.detail);
+        if (msg?.id && msg.id !== reqId) return;
+      } catch {
+        return;
+      }
+    }
+    acked = true;
+  };
+
+  const finish = (payload) => {
+    if (settled) return;
+    settled = true;
+    timer = clearTimer(natives, timer);
+    try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
+    resolvePromise?.(payload);
+  };
+
+  const onRes = (ev) => {
+    let msg;
+    try { msg = parseDetail(ev.detail); } catch { return; }
+    if (!msg || msg.id !== reqId) return;
+    const payload = isObj(msg.result) ? msg.result : msg;
+    finish({
+      ok: Boolean(payload.ok),
+      title: isStr(payload.title) && payload.title.trim() ? payload.title.trim() : null,
+      notFound: Boolean(payload.notFound),
+    });
+  };
+
+  const promise = new Promise((resolve) => { resolvePromise = resolve; });
+  win.addEventListener('yt-hyperopt:title-ack', onAck);
+  win.addEventListener('yt-hyperopt:title-res', onRes);
+  if (!dispatchJsonEvent(win, 'yt-hyperopt:title-req', { id: reqId, videoId })) acked = false;
+  try { win.removeEventListener('yt-hyperopt:title-ack', onAck); } catch {}
+
+  if (!acked) {
+    try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
+    return null;
+  }
+
+  if (!settled && isFn(natives.setTimeout)) {
+    timer = natives.setTimeout(() => finish({ ok: false, title: null, notFound: false }), timeoutMs);
+  }
+  return promise;
+}
+
+export async function tatFetchTitleDirect(win, natives, videoId) {
+  if (!isFn(natives.fetch)) return { ok: false, title: null, notFound: false };
+  const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
+  let ctrl = null;
+  let timeoutId = null;
+  try {
+    if (typeof win.AbortController === 'function' && isFn(natives.setTimeout)) {
+      ctrl = new win.AbortController();
+      timeoutId = natives.setTimeout(() => {
+        try { ctrl.abort(); } catch {}
+      }, 6000);
+    }
+    const opts = { credentials: 'omit', priority: 'low' };
+    if (ctrl) opts.signal = ctrl.signal;
+    const res = await natives.fetch(url, opts);
+    if (!res) return { ok: false, title: null, notFound: false };
+    if (res.status === 401 || res.status === 403 || res.status === 404) {
+      return { ok: true, title: null, notFound: true };
+    }
+    if (!res.ok) return { ok: false, title: null, notFound: false };
+    const data = await res.json();
+    const title = isStr(data?.title) && data.title.trim() ? data.title.trim() : null;
+    return { ok: true, title, notFound: !title };
+  } catch {
+    return { ok: false, title: null, notFound: false };
+  } finally {
+    timeoutId = clearTimer(natives, timeoutId);
+  }
 }

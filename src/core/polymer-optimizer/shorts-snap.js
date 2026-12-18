@@ -3,7 +3,7 @@ import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod
 
 const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
 const SHORTS_WHEEL_EXCLUDE_SELECTOR =
-  'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, ytd-comments, tp-yt-paper-dialog, ytd-popup-container, .ytp-popup, [role="dialog"], [role="menu"], input, textarea, select';
+  'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, ytd-comments, ytd-macro-markers-list-renderer, tp-yt-paper-dialog, ytd-popup-container, yt-sheet-view-model, yt-dialog-view-model, .ytp-popup, [role="dialog"], [role="menu"], input, textarea, select';
 const SHORTS_WHEEL_COOLDOWN_MS = 180;
 const SHORTS_WHEEL_PIXEL_THRESHOLD = 40;
 const SHORTS_WHEEL_ACCUM_RESET_MS = 150;
@@ -75,7 +75,9 @@ export function installDeferredShortsSnap(ctx) {
   function getShortsSlideEl(shortsEl, index) {
     if (isFn(shortsEl?.getActiveReelVideo)) {
       const active = shortsEl.getActiveReelVideo(index);
-      if (active) return active;
+      if (active && (shortsEl.cowCarousel || !active.id || active.id === String(index))) {
+        return active;
+      }
     }
     return shortsEl?.querySelector?.(`.reel-video-in-sequence-new[id="${index}"]`) || null;
   }
@@ -329,16 +331,22 @@ export function installDeferredShortsSnap(ctx) {
 
   const ce = win.customElements;
   const hasWhenDefined = isFn(ce.whenDefined);
-  const isInitialShorts = isStr(initPath) && initPath.startsWith('/shorts/');
+  const isShortsNow = () => {
+    const p = win.location?.pathname;
+    return isStr(p) && (p === '/shorts' || p.startsWith('/shorts/'));
+  };
+  const isInitialShorts = (isStr(initPath) && (initPath === '/shorts' || initPath.startsWith('/shorts/'))) || isShortsNow();
+  const bindMountedShorts = () => {
+    if (!doc || doc.readyState === 'loading' || !isFn(doc.querySelector)) return;
+    const mounted = doc.querySelector('ytd-shorts');
+    if (mounted) {
+      wrapShortsScrollThrottle(mounted);
+      attachShortsWheelSnap(mounted);
+    }
+  };
   const patchShortsCtor = (ctor) => {
     poPatchPolymerTarget(ctor, applyShortsMethods);
-    if (doc && doc.readyState !== 'loading' && isFn(doc.querySelector)) {
-      const mounted = doc.querySelector('ytd-shorts');
-      if (mounted) {
-        wrapShortsScrollThrottle(mounted);
-        attachShortsWheelSnap(mounted);
-      }
-    }
+    bindMountedShorts();
   };
 
   const shortsEntries = [
@@ -356,13 +364,7 @@ export function installDeferredShortsSnap(ctx) {
     for (let i = 0; i < shortsEntries.length; i++) {
       ctx.__ythoRegPolyTag(shortsEntries[i][0], shortsEntries[i][1], shortsEntries[i][2]);
     }
-    if (isFn(ce.get) && doc?.readyState !== 'loading' && isInitialShorts) {
-      const mountedShorts = doc?.querySelector?.('ytd-shorts');
-      if (mountedShorts) {
-        wrapShortsScrollThrottle(mountedShorts);
-        attachShortsWheelSnap(mountedShorts);
-      }
-    }
+    if (isFn(ce.get) && (isInitialShorts || isShortsNow())) bindMountedShorts();
     return;
   }
 
@@ -379,13 +381,7 @@ export function installDeferredShortsSnap(ctx) {
         tagPatches.delete(tag);
       }
     }
-    if (doc?.readyState !== 'loading' && isInitialShorts) {
-      const mountedShorts = doc?.querySelector?.('ytd-shorts');
-      if (mountedShorts) {
-        wrapShortsScrollThrottle(mountedShorts);
-        attachShortsWheelSnap(mountedShorts);
-      }
-    }
+    if (isInitialShorts || isShortsNow()) bindMountedShorts();
   }
 
   if (tagPatches.size === 0) return;

@@ -1,14 +1,15 @@
-import { clearTimer, dispatchJsonEvent, extractCurrentVideoId, hasAnyKey, isFn, isObj, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
+import { clearTimer, extractCurrentVideoId, hasAnyKey, isFn, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
 import {
   TAT_VIDEO_ID_RE,
   buildRestoredDocumentTitle,
   extractVideoIdFromHref,
+  tatDedupOutermostNodes,
+  tatFetchTitleDirect,
   tatFindTextTarget,
-  tatGetAttrOrProp,
   tatIsActiveTitleMutation,
   tatIsIgnoredMutationTarget,
-  tatIsThumbnailOrMediaElement,
   tatNormalizeDocTitleWs,
+  tatRequestTitleViaBridge,
   tatResolveCardVideoId,
   tatSafeQueryAll,
   tatSafeQueryOne,
@@ -38,11 +39,23 @@ const TAT_WATCH_TITLE_SELECTOR = [
   'h2.slim-video-information-title',
 ].join(', ');
 
+const TAT_SHORTS_SCOPED_TITLE_SELECTOR = [
+  'yt-shorts-video-title-view-model :is(.ytAttributedStringHost, .yt-core-attributed-string)',
+  ':is(h1, h2).ytShortsVideoTitleViewModelShortsVideoTitle > span',
+  'yt-shorts-video-title-view-model > :is(h1, h2) > span',
+  '#overlay yt-formatted-string.ytd-reel-player-header-renderer',
+  'h2.title yt-formatted-string',
+].join(', ');
+
 const TAT_SHORTS_TITLE_SELECTOR = [
-  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] h2.ytShortsVideoTitleViewModelShortsVideoTitle span',
-  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] yt-shorts-video-title-view-model span',
+  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] :is(h1, h2).ytShortsVideoTitleViewModelShortsVideoTitle > span',
+  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] yt-shorts-video-title-view-model :is(.ytAttributedStringHost, .yt-core-attributed-string)',
+  ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] yt-shorts-video-title-view-model > :is(h1, h2) > span',
   ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] #overlay yt-formatted-string.ytd-reel-player-header-renderer',
   ':is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow)[is-active] h2.title yt-formatted-string',
+  'ytd-reel-video-renderer#reel-video-renderer yt-shorts-video-title-view-model :is(.ytAttributedStringHost, .yt-core-attributed-string)',
+  'ytd-reel-video-renderer#reel-video-renderer :is(h1, h2).ytShortsVideoTitleViewModelShortsVideoTitle > span',
+  'ytd-reel-video-renderer#reel-video-renderer #overlay yt-formatted-string.ytd-reel-player-header-renderer',
 ].join(', ');
 
 const TAT_FEED_CARD_SELECTOR_BASE = [
@@ -93,6 +106,14 @@ export function installTitleAntiTranslate(ctx) {
     savedDocTitle: null,
     lastWrittenTitle: null,
     lastObservedAfterWrite: null,
+  };
+
+  const resetDocTitleState = () => {
+    docTitleState.videoId = null;
+    docTitleState.originalTitle = null;
+    docTitleState.savedDocTitle = null;
+    docTitleState.lastWrittenTitle = null;
+    docTitleState.lastObservedAfterWrite = null;
   };
 
   const isDesktopHost = win.location?.hostname === 'www.youtube.com';
@@ -176,102 +197,6 @@ export function installTitleAntiTranslate(ctx) {
     });
   }
 
-  function requestTitleViaBridge(videoId) {
-    if (
-      !isFn(win.CustomEvent) ||
-      !isFn(win.dispatchEvent) ||
-      !isFn(win.addEventListener) ||
-      !isFn(win.removeEventListener)
-    ) {
-      return null;
-    }
-
-    const id = `tat_${++titleReqSeq}`;
-    const parseDetail = (d) => (isStr(d) ? JSON.parse(d) : d);
-    let acked = false;
-    let timer = null;
-    let settled = false;
-    let resolvePromise = null;
-
-    const onAck = (ev) => {
-      if (ev?.detail != null) {
-        try {
-          const msg = parseDetail(ev.detail);
-          if (msg?.id && msg.id !== id) return;
-        } catch {
-          return;
-        }
-      }
-      acked = true;
-    };
-
-    const finish = (payload) => {
-      if (settled) return;
-      settled = true;
-      timer = clearTimer(natives, timer);
-      try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
-      resolvePromise?.(payload);
-    };
-
-    const onRes = (ev) => {
-      let msg;
-      try { msg = parseDetail(ev.detail); } catch { return; }
-      if (!msg || msg.id !== id) return;
-      const payload = isObj(msg.result) ? msg.result : msg;
-      finish({
-        ok: Boolean(payload.ok),
-        title: isStr(payload.title) && payload.title.trim() ? payload.title.trim() : null,
-        notFound: Boolean(payload.notFound),
-      });
-    };
-
-    const promise = new Promise((resolve) => { resolvePromise = resolve; });
-    win.addEventListener('yt-hyperopt:title-ack', onAck);
-    win.addEventListener('yt-hyperopt:title-res', onRes);
-    if (!dispatchJsonEvent(win, 'yt-hyperopt:title-req', { id, videoId })) acked = false;
-    try { win.removeEventListener('yt-hyperopt:title-ack', onAck); } catch {}
-
-    if (!acked) {
-      try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
-      return null;
-    }
-
-    if (!settled && isFn(natives.setTimeout)) {
-      timer = natives.setTimeout(() => finish({ ok: false, title: null, notFound: false }), TAT_BRIDGE_TIMEOUT_MS);
-    }
-    return promise;
-  }
-
-  async function fetchTitleDirect(videoId) {
-    if (!isFn(natives.fetch)) return { ok: false, title: null, notFound: false };
-    const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
-    let ctrl = null;
-    let timeoutId = null;
-    try {
-      if (typeof win.AbortController === 'function' && isFn(natives.setTimeout)) {
-        ctrl = new win.AbortController();
-        timeoutId = natives.setTimeout(() => {
-          try { ctrl.abort(); } catch {}
-        }, 6000);
-      }
-      const opts = { credentials: 'omit', priority: 'low' };
-      if (ctrl) opts.signal = ctrl.signal;
-      const res = await natives.fetch(url, opts);
-      if (!res) return { ok: false, title: null, notFound: false };
-      if (res.status === 401 || res.status === 403 || res.status === 404) {
-        return { ok: true, title: null, notFound: true };
-      }
-      if (!res.ok) return { ok: false, title: null, notFound: false };
-      const data = await res.json();
-      const title = isStr(data?.title) && data.title.trim() ? data.title.trim() : null;
-      return { ok: true, title, notFound: !title };
-    } catch {
-      return { ok: false, title: null, notFound: false };
-    } finally {
-      timeoutId = clearTimer(natives, timeoutId);
-    }
-  }
-
   function fetchOriginalTitle(videoId, priority = false) {
     if (!isActive() || !isStr(videoId) || !TAT_VIDEO_ID_RE.test(videoId)) {
       return Promise.resolve(null);
@@ -282,13 +207,13 @@ export function installTitleAntiTranslate(ctx) {
 
     const p = enqueueFetch(videoId, priority, async () => {
       if (!isActive()) return null;
-      const bridgePromise = requestTitleViaBridge(videoId);
+      const bridgePromise = tatRequestTitleViaBridge(win, natives, videoId, `tat_${++titleReqSeq}`, TAT_BRIDGE_TIMEOUT_MS);
       let result = null;
       if (bridgePromise) {
         result = await bridgePromise;
       }
       if (!result || (!result.ok && !result.notFound)) {
-        result = await fetchTitleDirect(videoId);
+        result = await tatFetchTitleDirect(win, natives, videoId);
       }
       if (result?.title) {
         cacheTitle(videoId, result.title);
@@ -306,7 +231,7 @@ export function installTitleAntiTranslate(ctx) {
     return p;
   }
 
-  function applyTitleToElement(rawEl, videoId, originalTitle, attrEl = null) {
+  function applyTitleToElement(rawEl, videoId, originalTitle, attrEl = null, ariaEl = null) {
     if (!rawEl || !isStr(originalTitle) || !originalTitle) return false;
     const textEl = tatFindTextTarget(rawEl);
     if (!textEl) return false;
@@ -321,12 +246,18 @@ export function installTitleAntiTranslate(ctx) {
         targetAttrEl && isFn(targetAttrEl.getAttribute) && targetAttrEl.hasAttribute?.('title')
           ? targetAttrEl.getAttribute('title')
           : null;
+      const savedAriaLabel =
+        ariaEl && isFn(ariaEl.getAttribute) && ariaEl.hasAttribute?.('aria-label')
+          ? ariaEl.getAttribute('aria-label')
+          : null;
       state = {
         videoId,
         originalTitle,
         savedText: curText,
         attrEl: targetAttrEl,
         savedAttrTitle,
+        ariaEl,
+        savedAriaLabel,
         countedKey: null,
       };
       elementState.set(textEl, state);
@@ -334,6 +265,11 @@ export function installTitleAntiTranslate(ctx) {
       pruneTrackedElements();
     } else {
       state.originalTitle = originalTitle;
+      if (ariaEl && !state.ariaEl) {
+        state.ariaEl = ariaEl;
+        state.savedAriaLabel =
+          isFn(ariaEl.getAttribute) && ariaEl.hasAttribute?.('aria-label') ? ariaEl.getAttribute('aria-label') : null;
+      }
       // If YouTube overwrote the text back to something other than originalTitle, keep latest translated text
       if (curText.trim() && curText.trim() !== originalTitle.trim()) {
         state.savedText = curText;
@@ -345,8 +281,12 @@ export function installTitleAntiTranslate(ctx) {
       targetAttrEl && isFn(targetAttrEl.getAttribute) && isFn(targetAttrEl.setAttribute) && targetAttrEl.hasAttribute?.('title');
     const curAttrTitle = hasTitleAttr ? targetAttrEl.getAttribute('title') : null;
     const changedAttr = Boolean(hasTitleAttr && curAttrTitle !== originalTitle);
+    const hasAriaAttr =
+      ariaEl && isFn(ariaEl.getAttribute) && isFn(ariaEl.setAttribute) && ariaEl.hasAttribute?.('aria-label');
+    const curAriaLabel = hasAriaAttr ? ariaEl.getAttribute('aria-label') : null;
+    const changedAria = Boolean(hasAriaAttr && curAriaLabel !== originalTitle);
 
-    if (!changedText && !changedAttr) return false;
+    if (!changedText && !changedAttr && !changedAria) return false;
 
     isApplying = true;
     try {
@@ -355,6 +295,9 @@ export function installTitleAntiTranslate(ctx) {
       }
       if (changedAttr) {
         targetAttrEl.setAttribute('title', originalTitle);
+      }
+      if (changedAria) {
+        ariaEl.setAttribute('aria-label', originalTitle);
       }
     } finally {
       try { observer?.takeRecords?.(); } catch {}
@@ -425,16 +368,24 @@ export function installTitleAntiTranslate(ctx) {
     });
   }
 
+  function queryActiveTitleNodes(isShorts) {
+    if (isShorts) {
+      const reelEl = doc?.getElementById?.('reel-video-renderer');
+      if (reelEl) {
+        const scoped = tatSafeQueryAll(reelEl, TAT_SHORTS_SCOPED_TITLE_SELECTOR);
+        if (scoped.length > 0) return tatDedupOutermostNodes(scoped);
+      }
+      return tatDedupOutermostNodes(tatSafeQueryAll(doc, TAT_SHORTS_TITLE_SELECTOR));
+    }
+    return tatDedupOutermostNodes(tatSafeQueryAll(doc, TAT_WATCH_TITLE_SELECTOR));
+  }
+
   function scanActiveVideo() {
     const pathname = win.location?.pathname || '';
     const isWatch = pathname === '/watch' || pathname.startsWith('/live/');
     const isShorts = pathname === '/shorts' || pathname.startsWith('/shorts/');
     if (!isWatch && !isShorts) {
-      docTitleState.videoId = null;
-      docTitleState.originalTitle = null;
-      docTitleState.savedDocTitle = null;
-      docTitleState.lastWrittenTitle = null;
-      docTitleState.lastObservedAfterWrite = null;
+      resetDocTitleState();
       return;
     }
 
@@ -451,33 +402,42 @@ export function installTitleAntiTranslate(ctx) {
       return;
     }
 
-    const selector = isShorts ? TAT_SHORTS_TITLE_SELECTOR : TAT_WATCH_TITLE_SELECTOR;
-    const titleNodes = tatSafeQueryAll(doc, selector);
-    const playerTitleLink = isWatch ? tatSafeQueryOne(doc, '.ytp-title-link') : null;
+    const initialTitleNodes = queryActiveTitleNodes(isShorts);
+    const initialPlayerTitleLink = isWatch ? tatSafeQueryOne(doc, '.ytp-title-link') : null;
 
-    const applyActive = (orig) => {
-      if (!orig || !isActive()) return;
+    const applyActive = (orig, requery = false) => {
+      if (!orig || !isActive() || watchNavPending) return;
       const curId = extractCurrentVideoId(win.location?.href);
       if (curId && curId !== videoId) return;
+      const titleNodes =
+        requery || initialTitleNodes.length === 0 ? queryActiveTitleNodes(isShorts) : initialTitleNodes;
       for (let i = 0; i < titleNodes.length; i++) {
-        if (titleNodes[i]?.isConnected !== false) {
-          applyTitleToElement(titleNodes[i], videoId, orig);
+        const node = titleNodes[i];
+        if (node?.isConnected !== false) {
+          const ariaEl = isShorts && isFn(node.closest) ? node.closest('h1[aria-label], h2[aria-label]') : null;
+          applyTitleToElement(node, videoId, orig, null, ariaEl);
         }
       }
-      if (playerTitleLink && playerTitleLink.isConnected !== false) {
-        applyTitleToElement(playerTitleLink, videoId, orig, playerTitleLink);
+      if (isWatch) {
+        const playerTitleLink =
+          requery || !initialPlayerTitleLink || initialPlayerTitleLink.isConnected === false
+            ? tatSafeQueryOne(doc, '.ytp-title-link')
+            : initialPlayerTitleLink;
+        if (playerTitleLink && playerTitleLink.isConnected !== false) {
+          applyTitleToElement(playerTitleLink, videoId, orig, playerTitleLink);
+        }
       }
       applyDocumentTitle(videoId, orig);
     };
 
     const cached = getCachedTitle(videoId);
     if (cached !== undefined) {
-      if (cached) applyActive(cached);
+      if (cached) applyActive(cached, false);
       return;
     }
 
     fetchOriginalTitle(videoId, true).then((orig) => {
-      if (orig) applyActive(orig);
+      if (orig) applyActive(orig, true);
     });
   }
 
@@ -554,6 +514,11 @@ export function installTitleAntiTranslate(ctx) {
     }
   }
 
+  function isShortsPathname() {
+    const p = win.location?.pathname || '';
+    return p === '/shorts' || p.startsWith('/shorts/');
+  }
+
   function scanNow(includeActive = true) {
     scanTimer = clearTimer(natives, scanTimer);
     if (!isActive() || !doc) return;
@@ -573,6 +538,11 @@ export function installTitleAntiTranslate(ctx) {
     if (includeActive || activeVideoScanNeeded) {
       activeVideoScanNeeded = false;
       scanActiveVideo();
+    }
+    if (isShortsPathname()) {
+      fullScanNeeded = false;
+      pendingRoots.clear();
+      return;
     }
     if (includeActive && pendingRoots.size === 0) {
       fullScanNeeded = true;
@@ -636,6 +606,14 @@ export function installTitleAntiTranslate(ctx) {
         ) {
           state.attrEl.setAttribute('title', state.savedAttrTitle);
         }
+        if (
+          state.ariaEl &&
+          state.ariaEl.isConnected !== false &&
+          state.savedAriaLabel !== null &&
+          isFn(state.ariaEl.setAttribute)
+        ) {
+          state.ariaEl.setAttribute('aria-label', state.savedAriaLabel);
+        }
         elementState.delete(textEl);
       }
       trackedElements.clear();
@@ -646,11 +624,7 @@ export function installTitleAntiTranslate(ctx) {
           doc.title = docTitleState.savedDocTitle;
         }
       }
-      docTitleState.videoId = null;
-      docTitleState.originalTitle = null;
-      docTitleState.savedDocTitle = null;
-      docTitleState.lastWrittenTitle = null;
-      docTitleState.lastObservedAfterWrite = null;
+      resetDocTitleState();
     } finally {
       isApplying = false;
     }
@@ -681,6 +655,7 @@ export function installTitleAntiTranslate(ctx) {
           pendingRoots.clear();
           return;
         }
+        const onShorts = isShortsPathname();
         let sawAdded = false;
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
@@ -690,6 +665,7 @@ export function installTitleAntiTranslate(ctx) {
           if (!activeVideoScanNeeded && tatIsActiveTitleMutation(m.target, added)) {
             activeVideoScanNeeded = true;
           }
+          if (onShorts) continue;
           for (let j = 0; j < added.length; j++) {
             const node = added[j];
             if (node && node.nodeType === 1) {
@@ -718,7 +694,7 @@ export function installTitleAntiTranslate(ctx) {
     const titleEl = tatSafeQueryOne(doc, 'title');
     if (titleEl && !titleObserver) {
       titleObserver = new win.MutationObserver(() => {
-        if (isApplying || !isActive()) return;
+        if (isApplying || watchNavPending || !isActive()) return;
         const videoId = extractCurrentVideoId(win.location?.href);
         if (!videoId) return;
         const cached = getCachedTitle(videoId);

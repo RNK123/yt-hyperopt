@@ -507,6 +507,11 @@ export function installFlashbangDefender(ctx) {
   }
 
   function findShortsActionsContainer() {
+    const activeReelById = doc.getElementById?.('reel-video-renderer');
+    if (activeReelById && isFn(activeReelById.querySelector)) {
+      const hit = activeReelById.querySelector(SHORTS_BAR_SELECTOR);
+      if (hit) return hit;
+    }
     if (!isFn(doc.querySelector)) return null;
     const fast = doc.querySelector('ytd-reel-video-renderer[is-active] reel-action-bar-view-model');
     if (fast) return fast;

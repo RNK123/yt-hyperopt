@@ -222,6 +222,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     };
 
     const pathname = win.location?.pathname || '';
+    const isShortsRoute = pathname === '/shorts' || pathname.startsWith('/shorts/');
     const isMediaRoute =
       Boolean(extractCurrentVideoId(win.location?.href)) || isMediaPathname(pathname);
     if (isMediaRoute || eager) {
@@ -247,6 +248,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       if (isMediaRoute && !watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
         if (ctx.fsPolishUntil === undefined) ctx.fsPolishUntil = 0;
         installWatchUiNow();
+      }
+      if (isShortsRoute && typeof installDeferredShortsSnap === 'function') {
+        installDeferredShortsSnap(ctx);
       }
       if (isFn(win?.addEventListener)) {
         const captureOpts = { capture: true, passive: true };
