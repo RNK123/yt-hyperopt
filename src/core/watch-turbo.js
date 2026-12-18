@@ -469,7 +469,7 @@ export function installWatchTurbo(ctx) {
       Boolean(rt.navW) ||
       (!destUrl && !rt.navB && !rt.navS && wtIsWatchOrLivePath(win));
     const isShortsDest =
-      destUrl.includes('/shorts/') || destUrl === '/shorts' || Boolean(rt.navS);
+      /(?:^|\/)shorts(?:\/|[?#]|$)/.test(destUrl) || Boolean(rt.navS);
     shorts.onShortsNavStart(isShortsDest);
     if (isWatchDest) {
       if (getWatchInFlight.size > 0) {

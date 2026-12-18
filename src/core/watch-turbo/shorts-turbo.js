@@ -1,4 +1,4 @@
-import { NATIVE_JSON_STRINGIFY, addBoundedSet, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, setBounded } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, addBoundedSet, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, setBounded } from '../dom-helpers.js';
 import { wt2ReadJsonBool, wt2ReadJsonStr, wtMakeFastCachedResponse, wtScheduleIdlePreparse } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
@@ -15,6 +15,8 @@ import {
   readRequestBodyJson,
   tapResponseClone,
   wtCreateAbortController,
+  wtIsJsonObjectBytes,
+  wtIsJsonObjectText,
   wtMakeBytesRecord,
   wtSafeAbort,
 } from './body-utils.js';
@@ -82,6 +84,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const cleanPlayerParams = isStr(rawPlayerParams) && rawPlayerParams ? rawPlayerParams : null;
     const urgent = Boolean(opts?.urgent);
     const lowPriority = Boolean(opts?.lowPriority);
+    if (!lowPriority) seedlessNavTs = 0;
 
     markShortId(videoId);
 
@@ -667,6 +670,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       if (b.includes('REEL_WATCH_INPUT_TYPE_SEEDLESS')) return true;
       return !b.includes('sequenceParams') && !b.includes('"videoId"');
     }
+    if (rt.navS?.videoId || extractShortsPathVideoId(win.location?.pathname)) return false;
     return Boolean(seedlessNavTs && Date.now() - seedlessNavTs < 3000);
   }
 
@@ -674,6 +678,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (!config.enabled || !config.warpWatchPrefetch) return false;
     const urgent = Boolean(opts?.urgent);
     const lowPriority = Boolean(opts?.lowPriority);
+    if (!lowPriority) seedlessNavTs = 0;
     if (urgent) seedlessNavTs = Date.now();
     if (!opts?.force && win.location?.pathname?.startsWith('/shorts')) return false;
     const now = Date.now();
@@ -721,16 +726,19 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen || seqGen !== startSeqGen) return null;
           const bytes = isBin ? (raw ? new Uint8Array(raw) : null) : null;
           const bodyText = isBin ? null : raw;
+          if (bytes ? !wtIsJsonObjectBytes(bytes) : !wtIsJsonObjectText(bodyText)) return null;
           const rec = bytes
             ? wtMakeBytesRecord(res, bytes, SHORTS_SEQ_CACHE_TTL_MS, null)
             : makeTextRecord(res, bodyText, SHORTS_SEQ_CACHE_TTL_MS, null);
           if (!rec) return null;
           stats.getWatchPrefetched += 1;
-          seqCache = { rec, gen: startGen, ts: Date.now() };
+          if (!flightEntry.claimed) {
+            seqCache = { rec, gen: startGen, ts: Date.now() };
+          }
           try {
             const dec = isFn(rt.dec) ? rt.dec() : rt.dec;
             const text = bodyText !== null ? bodyText : (bytes && dec ? dec.decode(bytes) : '');
-            if (text) prefetchUpcomingFromSequence(JSON.parse(text), startGen, startSeqGen, true);
+            if (text) prefetchUpcomingFromSequence(NATIVE_JSON_PARSE(text), startGen, startSeqGen, true);
           } catch {}
           return rec;
         });

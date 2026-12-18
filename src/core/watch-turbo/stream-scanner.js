@@ -212,7 +212,6 @@ export function createStreamScanner(ctx, rt) {
   const recentGvOrigins = [];
   let lastKnownGvWarmAt = 0;
   let lastGvEmittedAt = 0;
-  let lastGvEmittedGen = -1;
   const getWarmOriginFn = () => ctx.onWarmMediaOrigin || ctx.onPreconnectOrigin || null;
 
   function rememberGvOrigin(origin) {
@@ -281,7 +280,6 @@ export function createStreamScanner(ctx, rt) {
     }
     if (emitted) {
       lastGvEmittedAt = Date.now();
-      lastGvEmittedGen = rt.wGen;
     }
   }
 
@@ -371,10 +369,7 @@ export function createStreamScanner(ctx, rt) {
     const warmOrigin = getWarmOriginFn();
     if (!res || !isFn(res.clone) || !config.cdnPreconnect || !warmOrigin) return;
     const startWatchGen = rt.wGen;
-    if (
-      lastGvEmittedGen === startWatchGen ||
-      (recentGvOrigins.length >= 2 && Date.now() - lastGvEmittedAt < 20_000)
-    ) {
+    if (recentGvOrigins.length >= 2 && Date.now() - lastGvEmittedAt < 20_000) {
       return;
     }
     let cloned;
@@ -390,7 +385,6 @@ export function createStreamScanner(ctx, rt) {
         if (config.enabled && rt.wGen === startWatchGen) {
           (getWarmOriginFn())?.(origin);
           lastGvEmittedAt = Date.now();
-          lastGvEmittedGen = startWatchGen;
         }
       }, 131_072);
       const shouldStop = () => !config.enabled || rt.wGen !== startWatchGen || scanner.isDone();

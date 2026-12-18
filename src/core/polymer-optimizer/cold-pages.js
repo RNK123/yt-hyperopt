@@ -217,7 +217,7 @@ export function registerColdPagePatches(ctx, deps) {
   let spaShortsDeferActive = false;
   let spaShortsSafetyTimer = null;
   let spaShortsFlushRaf = null;
-  const spaShortsDeferred = new Map();
+  let spaShortsDeferred = [];
 
   const flushSpaShortsDeferred = (reStamp = true) => {
     spaShortsDeferActive = false;
@@ -229,9 +229,9 @@ export function registerColdPagePatches(ctx, deps) {
       try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(spaShortsFlushRaf); } catch {}
       spaShortsFlushRaf = null;
     }
-    if (spaShortsDeferred.size === 0) return;
-    const entries = Array.from(spaShortsDeferred.values());
-    spaShortsDeferred.clear();
+    if (spaShortsDeferred.length === 0) return;
+    const entries = spaShortsDeferred;
+    spaShortsDeferred = [];
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
       if (reStamp && isFn(e.origApply)) {
@@ -244,8 +244,8 @@ export function registerColdPagePatches(ctx, deps) {
   };
 
   const scheduleSpaShortsFlush = () => {
-    if (!spaShortsDeferActive && spaShortsDeferred.size === 0) return;
-    if (spaShortsDeferred.size === 0) {
+    if (!spaShortsDeferActive && spaShortsDeferred.length === 0) return;
+    if (spaShortsDeferred.length === 0) {
       flushSpaShortsDeferred(false);
       return;
     }
@@ -275,17 +275,23 @@ export function registerColdPagePatches(ctx, deps) {
   };
 
   const deferSpaShortsSlot = (ctrl, prop, cid, rec, origApply) => {
-    spaShortsDeferred.set(`${prop}|${cid || ''}`, { ctrl, prop, cid, rec, origApply });
+    const keyCid = cid || '';
+    for (let i = 0; i < spaShortsDeferred.length; i++) {
+      const e = spaShortsDeferred[i];
+      if (e.ctrl === ctrl && e.prop === prop && (e.cid || '') === keyCid) {
+        e.rec = rec;
+        e.origApply = origApply;
+        return undefined;
+      }
+    }
+    spaShortsDeferred.push({ ctrl, prop, cid, rec, origApply });
     return undefined;
   };
 
   if (win) {
     onSharedEvent(win, 'yt-navigate-start', (ev) => {
       const destUrl = typeof ev?.detail?.url === 'string' ? ev.detail.url : '';
-      const isShortsDest =
-        destUrl === '/shorts' ||
-        destUrl.startsWith('/shorts/') ||
-        destUrl.includes('/shorts/');
+      const isShortsDest = /(?:^|\/)shorts(?:\/|[?#]|$)/.test(destUrl);
       if (isShortsDest) armSpaShortsDefer();
       else flushSpaShortsDeferred(false);
     }, { passive: true });
