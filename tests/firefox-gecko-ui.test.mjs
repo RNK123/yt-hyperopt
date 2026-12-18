@@ -760,7 +760,7 @@ test('extension/content.css: Gecko cold containment thresholds (rich-item n+9, a
   const css = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
   assert.ok(css.includes('ytd-rich-item-renderer:nth-child(n+7)'));
   assert.equal(css.includes('ytd-rich-item-renderer:nth-child(n+5)'), false);
-  assert.match(css, /html\[data-ytho-contain="1"\]\s+ytd-rich-section-renderer\s*\{/);
+  assert.match(css, /html\[data-ytho-contain="1"\]\s+ytd-rich-section-renderer:nth-child\(n\+2\)\s*\{/);
   assert.ok(css.includes('ytd-guide-entry-renderer:nth-child(n+9)'));
   assert.equal(css.includes('ytd-guide-entry-renderer:nth-child(n+15)'), false);
 });

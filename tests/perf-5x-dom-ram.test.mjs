@@ -492,8 +492,8 @@ test('content.css: raises /watch content-visibility thresholds (n+8 comments, n+
   assert.equal(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-comment-thread-renderer:nth-child(n+3)'), false);
   assert.ok(CONTENT_CSS.includes('ytd-compact-movie-renderer):nth-child(n+16)'));
   assert.equal(CONTENT_CSS.includes('ytd-compact-movie-renderer):nth-child(n+11)'), false);
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] yt-thumbnail-view-model img.yt-core-image'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] :is(yt-avatar-shape, yt-decorated-avatar-view-model) img.yt-core-image'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] img.yt-core-image'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] img.ytCoreImageHost'));
   assert.equal(CONTENT_CSS.includes('html[data-ytho-instant="1"] ytd-thumbnail :is(yt-image, img)'), false);
 });
 

@@ -42,7 +42,7 @@ export function installMediaOptimizer(ctx) {
   }
 
   function ensureTrimTimer() {
-    if (trimTimer !== null) return;
+    if (trimTimer !== null || doc.hidden) return;
     if (!config.enabled || !config.trimMediaBuffer || trackedBuffers.size === 0) return;
     trimTimer = natives.setInterval.call(win, trimPastBuffers, 30000);
   }
@@ -288,15 +288,20 @@ export function installMediaOptimizer(ctx) {
 
     onSharedEvent(doc, 'visibilitychange', () => {
       hiddenTrimTimer = clearTimer(natives, hiddenTrimTimer, win);
-      if (doc.hidden && config.enabled && config.trimMediaBuffer) {
-        pruneDeadBuffers();
-        if (trackedBuffers.size > 0) {
-          const sched = natives.setTimeout || setTimeout;
-          hiddenTrimTimer = sched.call(win, () => {
-            hiddenTrimTimer = null;
-            if (doc.hidden) trimPastBuffers(true);
-          }, 10000);
+      if (doc.hidden) {
+        stopTrimTimer();
+        if (config.enabled && config.trimMediaBuffer) {
+          pruneDeadBuffers();
+          if (trackedBuffers.size > 0) {
+            const sched = natives.setTimeout || setTimeout;
+            hiddenTrimTimer = sched.call(win, () => {
+              hiddenTrimTimer = null;
+              if (doc.hidden) trimPastBuffers(true);
+            }, 10000);
+          }
         }
+      } else if (config.enabled && config.trimMediaBuffer && trackedBuffers.size > 0 && findPlayingVideo(doc)) {
+        ensureTrimTimer();
       }
     }, { passive: true });
   }

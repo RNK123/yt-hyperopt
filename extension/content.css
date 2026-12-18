@@ -103,7 +103,7 @@ html[data-ytho-contain="1"] :is(ytd-rich-grid-row:nth-child(n+3), ytd-shelf-rend
   content-visibility: auto;
   contain-intrinsic-block-size: auto 340px;
 }
-html[data-ytho-contain="1"] ytd-rich-section-renderer {
+html[data-ytho-contain="1"] ytd-rich-section-renderer:nth-child(n+2) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 500px;
 }
@@ -124,7 +124,7 @@ html[data-ytho-contain="1"] ytd-playlist-renderer:nth-child(n+6) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 160px;
 }
-html[data-ytho-contain="1"] :is(ytd-reel-shelf-renderer, grid-shelf-view-model) {
+html[data-ytho-contain="1"] :is(ytd-reel-shelf-renderer, grid-shelf-view-model):nth-child(n+2) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 360px;
 }
@@ -225,11 +225,9 @@ html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id
 /* 3. Instant Watch Paint (instantWatchPaint) */
 html[data-ytho-instant="1"] yt-core-image,
 html[data-ytho-instant="1"] :is(ytd-watch-metadata, yt-img-shadow, ytm-shorts-lockup-view-model-v2, ytd-compact-video-renderer, yt-lockup-view-model, yt-lockup-metadata-view-model, yt-content-metadata-view-model, ytd-video-primary-info-renderer, ytd-video-secondary-info-renderer, ytd-watch-info-text, ytd-comments-entry-point-header-renderer, yt-chip-cloud-chip-renderer, yt-button-view-model, segmented-like-dislike-button-view-model, like-button-view-model, dislike-button-view-model, yt-animated-rolling-number, ytd-comment-thread-renderer, ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow, yt-reel-player-overlay-view-model, reel-action-bar-view-model, yt-reel-metapanel-view-model, yt-reel-channel-bar-view-model, yt-shorts-video-title-view-model, ytd-shorts-player-controls, desktop-shorts-player-controls),
-html[data-ytho-instant="1"] yt-thumbnail-view-model img.yt-core-image,
-html[data-ytho-instant="1"] :is(yt-avatar-shape, yt-decorated-avatar-view-model) img.yt-core-image,
+html[data-ytho-instant="1"] img.yt-core-image,
 html[data-ytho-instant="1"] img.ytCoreImageHost,
 html[data-ytho-instant="1"] ytd-thumbnail > yt-image,
-html[data-ytho-instant="1"] ytd-thumbnail yt-image > img.yt-core-image,
 html[data-ytho-instant="1"] ytd-watch-metadata :is(#above-the-fold, #top-row, #bottom-row, #owner, #actions, #description, #description-inner, ytd-video-owner-renderer, ytd-subscribe-button-renderer, ytd-menu-renderer, ytd-text-inline-expander, yt-button-shape, .yt-spec-button-shape-next),
 html[data-ytho-instant="1"] #secondary :is(ytd-watch-next-secondary-results-renderer, ytd-item-section-renderer, yt-related-chip-cloud-renderer),
 html[data-ytho-instant="1"] ytd-shorts :is(#actions, #overlay, #metapanel, .yt-spec-button-shape-next, yt-button-shape),
@@ -321,7 +319,7 @@ html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-pa
 html[data-ytho-cleanmenus="1"] ytd-guide-renderer #footer {
   display: none !important;
 }
-html[data-ytho-cleanmenus="1"] ytd-guide-renderer #sections > :last-child {
+html[data-ytho-cleanmenus="1"] ytd-guide-renderer #sections > ytd-guide-section-renderer:last-child {
   border-bottom: none !important;
 }
 

@@ -71,12 +71,12 @@ const TAT_FEED_CARD_SELECTOR_BASE = [
   'ytd-playlist-video-renderer #video-title',
   'ytd-playlist-panel-video-renderer #video-title',
   'ytd-reel-item-renderer #video-title',
-  'ytm-shorts-lockup-view-model h3 a[href*="/shorts/"]',
-  'ytm-shorts-lockup-view-model-v2 h3 a[href*="/shorts/"]',
-  'ytm-shorts-lockup-view-model .shortsLockupViewModelHostMetadataTitle a[href*="/shorts/"]',
-  'ytm-shorts-lockup-view-model-v2 .shortsLockupViewModelHostMetadataTitle a[href*="/shorts/"]',
-  'ytm-shorts-lockup-view-model .shorts-lockup-view-model-wiz__metadata-title a[href*="/shorts/"]',
-  'ytm-shorts-lockup-view-model-v2 .shorts-lockup-view-model-wiz__metadata-title a[href*="/shorts/"]',
+  'ytm-shorts-lockup-view-model h3 a[href]',
+  'ytm-shorts-lockup-view-model-v2 h3 a[href]',
+  'ytm-shorts-lockup-view-model .shortsLockupViewModelHostMetadataTitle a[href]',
+  'ytm-shorts-lockup-view-model-v2 .shortsLockupViewModelHostMetadataTitle a[href]',
+  'ytm-shorts-lockup-view-model .shorts-lockup-view-model-wiz__metadata-title a[href]',
+  'ytm-shorts-lockup-view-model-v2 .shorts-lockup-view-model-wiz__metadata-title a[href]',
   'ytm-shorts-lockup-view-model h3',
   'ytm-shorts-lockup-view-model-v2 h3',
 ];
@@ -489,15 +489,19 @@ export function installTitleAntiTranslate(ctx) {
     if (fullScanNeeded || pendingRoots.size === 0) {
       fullScanNeeded = false;
       pendingRoots.clear();
-      const cards = tatSafeQueryAll(doc, feedCardSelector);
-      if (!cards || cards.length === 0) return;
-      for (let i = 0; i < cards.length; i++) {
-        processFeedCard(cards[i], seen);
+      const visiblePages = tatSafeQueryAll(doc, 'ytd-page-manager > :not([hidden])');
+      const scanTargets = visiblePages && visiblePages.length > 0 ? visiblePages : [doc];
+      for (let p = 0; p < scanTargets.length; p++) {
+        const cards = tatSafeQueryAll(scanTargets[p], feedCardSelector);
+        if (!cards || cards.length === 0) continue;
+        for (let i = 0; i < cards.length; i++) {
+          processFeedCard(cards[i], seen);
+        }
       }
       return;
     }
 
-    const roots = Array.from(pendingRoots);
+    const roots = tatDedupOutermostNodes(pendingRoots);
     pendingRoots.clear();
     for (let r = 0; r < roots.length; r++) {
       const root = roots[r];
@@ -658,6 +662,7 @@ export function installTitleAntiTranslate(ctx) {
         const onShorts = isShortsPathname();
         let sawAdded = false;
         for (let i = 0; i < mutations.length; i++) {
+          if (activeVideoScanNeeded && (onShorts || fullScanNeeded)) break;
           const m = mutations[i];
           if (tatIsIgnoredMutationTarget(m.target)) continue;
           const added = m.addedNodes;

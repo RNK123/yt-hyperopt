@@ -254,6 +254,7 @@ export function installMemoryReclaimer(ctx) {
   function restoreAllOffloaded() {
     clearDeferredRestores();
     clearPendingOffloads();
+    cancelHiddenOffloadSlices();
     if (!isFn(doc.querySelectorAll)) return;
     const imgs = doc.querySelectorAll('img[data-ytho-offloaded="1"]');
     for (let i = 0; i < imgs.length; i++) restoreImage(imgs[i]);
@@ -263,6 +264,7 @@ export function installMemoryReclaimer(ctx) {
   function setupIntersectionObserver() {
     clearDeferredRestores();
     clearPendingOffloads();
+    cancelHiddenOffloadSlices();
     if (io) { io.disconnect(); io = null; }
     observedImages = new WeakSet();
     resetScrollScanState();
@@ -688,13 +690,32 @@ export function installMemoryReclaimer(ctx) {
 
   let hiddenPurgeTimer = null;
   let hiddenVisibleOffloadTimer = null;
+  let hiddenOffloadSliceTimer = null;
+  let hiddenOffloadToken = 0;
+  let rootHiddenSet = false;
+  let rootScrolledSet = false;
+
+  function cancelHiddenOffloadSlices() {
+    hiddenOffloadToken += 1;
+    hiddenOffloadSliceTimer = clearTimer(natives, hiddenOffloadSliceTimer, win);
+  }
+
   onSharedEvent(doc, 'visibilitychange', () => {
     const root = doc?.documentElement;
     if (doc.hidden) {
       const scrollY = Number(win.scrollY) || Number(root?.scrollTop) || Number(doc.body?.scrollTop) || 0;
-      if (scrollY > 50) root?.setAttribute?.('data-ytho-scrolled', '1');
-      else root?.removeAttribute?.('data-ytho-scrolled');
-      root?.setAttribute?.('data-ytho-hidden', '1');
+      const isScrolled = scrollY > 50;
+      if (isScrolled && !rootScrolledSet) {
+        root?.setAttribute?.('data-ytho-scrolled', '1');
+        rootScrolledSet = true;
+      } else if (!isScrolled && rootScrolledSet) {
+        root?.removeAttribute?.('data-ytho-scrolled');
+        rootScrolledSet = false;
+      }
+      if (!rootHiddenSet) {
+        root?.setAttribute?.('data-ytho-hidden', '1');
+        rootHiddenSet = true;
+      }
       cancelScrollReclaim();
       if (config.enabled && hiddenPurgeTimer === null) {
         hiddenPurgeTimer = natives.setTimeout?.call(win, () => {
@@ -707,21 +728,44 @@ export function installMemoryReclaimer(ctx) {
           hiddenVisibleOffloadTimer = null;
           if (!doc.hidden || !config.enabled) return;
           const visiblePages = doc.querySelectorAll?.('ytd-page-manager > :not([hidden])') || [];
+          const imgsToOffload = [];
           for (let i = 0; i < visiblePages.length; i++) {
             mrPruneActivePageDom(win, doc, stats, visiblePages[i], seekPauseUntil, Boolean(config.smartSpaHeapReset));
             if (config.offloadOffscreenImages) {
               const imgs = getImgElements(visiblePages[i]);
-              for (let j = 0; j < imgs.length; j++) offloadImage(imgs[j]);
-              if (imgs.length > 0) offloadedWhileTabHidden = true;
+              for (let j = 0; j < imgs.length; j++) imgsToOffload.push(imgs[j]);
             }
+          }
+          if (imgsToOffload.length > 0) {
+            offloadedWhileTabHidden = true;
+            const token = ++hiddenOffloadToken;
+            const CHUNK_SIZE = 24;
+            let idx = 0;
+            const runSlice = () => {
+              hiddenOffloadSliceTimer = null;
+              if (token !== hiddenOffloadToken || !doc.hidden || !config.enabled) return;
+              const end = Math.min(idx + CHUNK_SIZE, imgsToOffload.length);
+              for (; idx < end; idx++) offloadImage(imgsToOffload[idx]);
+              if (idx < imgsToOffload.length && natives.setTimeout) {
+                hiddenOffloadSliceTimer = natives.setTimeout.call(win, runSlice, 16);
+              }
+            };
+            runSlice();
           }
         }, 20_000);
       }
     } else {
-      root?.removeAttribute?.('data-ytho-hidden');
-      root?.removeAttribute?.('data-ytho-scrolled');
+      if (rootHiddenSet) {
+        root?.removeAttribute?.('data-ytho-hidden');
+        rootHiddenSet = false;
+      }
+      if (rootScrolledSet) {
+        root?.removeAttribute?.('data-ytho-scrolled');
+        rootScrolledSet = false;
+      }
       hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer, win);
       hiddenVisibleOffloadTimer = clearTimer(natives, hiddenVisibleOffloadTimer, win);
+      cancelHiddenOffloadSlices();
       if (config.enabled && config.offloadOffscreenImages) {
         const needsReobserve = offloadedWhileTabHidden;
         offloadedWhileTabHidden = false;
@@ -749,6 +793,7 @@ export function installMemoryReclaimer(ctx) {
     cleanupDetachedPreviewHost();
     clearDeferredRestores();
     clearPendingOffloads();
+    cancelHiddenOffloadSlices();
     resetScrollScanState();
     releaseStaleInitialGlobals();
     if (config.enabled && ++navResourceTick % 3 === 0) clearExcessResourceTimings(40);

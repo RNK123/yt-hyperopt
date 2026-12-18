@@ -26,48 +26,58 @@ function dwdHasElementInfo(target) {
   return Boolean(target && (target.tagName || target.id || isFn(target.closest)));
 }
 
-function dwdIsPlayerTarget(target, doc) {
+function dwdIsPlayerTarget(target, doc, cache) {
   if (!target) return false;
+  if (cache && typeof target === 'object') {
+    const cached = cache.get(target);
+    if (cached !== undefined) return cached;
+  }
   const sets = getDwdSets();
+  let result = false;
   const fsEl = doc && (doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement);
   if (fsEl) {
-    if (target === fsEl) return true;
-    if (!sets.pageTags.has(fsEl.tagName) && fsEl.contains?.(target)) return true;
+    if (target === fsEl) result = true;
+    else if (!sets.pageTags.has(fsEl.tagName) && fsEl.contains?.(target)) result = true;
   }
-  if (target.id && sets.playerIds.has(target.id)) return true;
-  if (target.tagName && sets.playerTags.has(target.tagName)) return true;
-  if (target.classList?.contains?.('html5-video-player')) return true;
-  if (isFn(target.closest) && target.closest(DWD_PLAYER_ANCESTOR_SEL)) return true;
-  return false;
+  if (!result) {
+    if (target.id && sets.playerIds.has(target.id)) result = true;
+    else if (target.tagName && sets.playerTags.has(target.tagName)) result = true;
+    else if (target.classList?.contains?.('html5-video-player')) result = true;
+    else if (isFn(target.closest) && target.closest(DWD_PLAYER_ANCESTOR_SEL)) result = true;
+  }
+  if (cache && typeof target === 'object') {
+    cache.set(target, result);
+  }
+  return result;
 }
 
-function dwdIsTargetListNonPlayer(targets, doc) {
+function dwdIsTargetListNonPlayer(targets, doc, cache) {
   let sawElement = false;
   for (const t of targets) {
     if (!dwdHasElementInfo(t)) continue;
     sawElement = true;
-    if (dwdIsPlayerTarget(t, doc)) return false;
+    if (dwdIsPlayerTarget(t, doc, cache)) return false;
   }
   return sawElement;
 }
 
-function dwdIsBatchNonPlayer(entries, doc) {
+function dwdIsBatchNonPlayer(entries, doc, cache) {
   if (!Array.isArray(entries) || entries.length === 0) return false;
   let sawElement = false;
   for (let i = 0; i < entries.length; i++) {
     const t = entries[i]?.target;
     if (!dwdHasElementInfo(t)) continue;
     sawElement = true;
-    if (dwdIsPlayerTarget(t, doc)) return false;
+    if (dwdIsPlayerTarget(t, doc, cache)) return false;
   }
   return sawElement;
 }
 
-function dwdBatchHasPlayerTarget(entries, doc) {
+function dwdBatchHasPlayerTarget(entries, doc, cache) {
   if (!Array.isArray(entries) || entries.length === 0) return false;
   for (let i = 0; i < entries.length; i++) {
     const t = entries[i]?.target;
-    if (dwdHasElementInfo(t) && dwdIsPlayerTarget(t, doc)) return true;
+    if (dwdHasElementInfo(t) && dwdIsPlayerTarget(t, doc, cache)) return true;
   }
   return false;
 }
@@ -79,11 +89,13 @@ export function installDomWriteDedup(ctx) {
   let fsPolishUntil = 0;
   let fullscreenEpoch = 0;
   let isDocFs = isDocumentFullscreen(doc);
+  let playerTargetCache = new WeakMap();
   const setNavBypass = (ms) => { navBypassUntil = bumpDeadline(navBypassUntil, ms); };
   const setFsPolishWindow = () => { fsPolishUntil = bumpDeadline(fsPolishUntil, DWD_FS_POLISH_WINDOW_MS); };
   const onFullscreenChange = () => {
     isDocFs = isDocumentFullscreen(doc);
     fullscreenEpoch += 1;
+    playerTargetCache = new WeakMap();
     setFsPolishWindow();
   };
   const onNavBypass = () => setNavBypass(1500);
@@ -122,6 +134,10 @@ export function installDomWriteDedup(ctx) {
             }
           }
           const now = Date.now();
+          if (!isDocFs && fsPolishUntil === 0 && seenFsEpoch === fullscreenEpoch && !lastFullscreen && now < navBypassUntil) {
+            this._deliverNow(entries);
+            return;
+          }
           const curFullscreen = isDocumentFullscreen(doc);
           isDocFs = curFullscreen;
           const fsFlipped = curFullscreen !== lastFullscreen;
@@ -130,6 +146,7 @@ export function installDomWriteDedup(ctx) {
             seenFsEpoch = fullscreenEpoch;
             lastFullscreen = curFullscreen;
             if (fsFlipped) {
+              playerTargetCache = new WeakMap();
               fsPolishUntil = bumpDeadline(fsPolishUntil, DWD_FS_POLISH_WINDOW_MS, now);
             }
           }
@@ -139,7 +156,7 @@ export function installDomWriteDedup(ctx) {
             return;
           }
           if (fsPolishUntil > 0) {
-            if (dwdIsBatchNonPlayer(entries, doc)) {
+            if (dwdIsBatchNonPlayer(entries, doc, playerTargetCache)) {
               this._queueEntries(entries);
               if (this._debounceTimer === null) {
                 this._scheduleDebounce(Math.max(16, fsPolishUntil - now));
@@ -163,7 +180,7 @@ export function installDomWriteDedup(ctx) {
           callCount += 1;
 
           if (callCount >= 12 || now < dampenedUntil) {
-            if (dwdBatchHasPlayerTarget(entries, doc)) {
+            if (dwdBatchHasPlayerTarget(entries, doc, playerTargetCache)) {
               if (callCount > 0) callCount -= 1;
               this._deliverNow(entries);
               return;
@@ -221,7 +238,7 @@ export function installDomWriteDedup(ctx) {
           fsPolishUntil > 0 &&
           this._pendingEntries &&
           this._pendingEntries.size > 0 &&
-          dwdIsTargetListNonPlayer(this._pendingEntries.keys(), doc)
+          dwdIsTargetListNonPlayer(this._pendingEntries.keys(), doc, playerTargetCache)
         ) {
           this._scheduleDebounce(Math.max(16, fsPolishUntil - now));
           return;
