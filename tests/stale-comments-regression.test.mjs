@@ -315,6 +315,7 @@ test('watch-comments: small or header-only comments reload cancels an active com
   assert.equal(cmd1.continuationItems.length, 4, 'initial reload must slice to 4 items');
   assert.ok(rafQueue.length > 0, 'a slice pump must be queued via rAF');
 
+  // Same-video HEADER reload arriving after BODY in the same /next response must NOT drop BODY slices
   emit(
     'yt-action',
     {
@@ -337,7 +338,46 @@ test('watch-comments: small or header-only comments reload cancels an active com
     fn(0);
   }
 
-  assert.equal(appendEvents, 0, 'header reload must cancel stale slice pump');
+  assert.ok(appendEvents > 0, 'same-video header reload must not cancel active body slice pump');
+
+  // Cross-video HEADER reload (videoId changed) MUST cancel stale slice pump
+  appendEvents = 0;
+  emit(
+    'yt-action',
+    {
+      actionName: 'yt-reload-continuation-items-command',
+      args: [
+        {
+          reloadContinuationItemsCommand: {
+            targetId: 'comments-section',
+            slot: 'RELOAD_CONTINUATION_SLOT_BODY',
+            continuationItems: makeItems(),
+          },
+        },
+      ],
+    },
+    section
+  );
+  assert.ok(rafQueue.length > 0);
+  win.location.href = 'https://www.youtube.com/watch?v=vidB0000002';
+  emit(
+    'yt-action',
+    {
+      actionName: 'yt-reload-continuation-items-command',
+      args: [
+        {
+          reloadContinuationItemsCommand: {
+            targetId: 'comments-section',
+            slot: 'RELOAD_CONTINUATION_SLOT_HEADER',
+            continuationItems: [{ commentsHeaderRenderer: {} }],
+          },
+        },
+      ],
+    },
+    section
+  );
+  while (rafQueue.length > 0) rafQueue.shift()(0);
+  assert.equal(appendEvents, 0, 'cross-video header reload must cancel stale slice pump');
 
   // Also test a small (2-comment) body reload cancelling an active slice pump
   emit(
@@ -375,6 +415,109 @@ test('watch-comments: small or header-only comments reload cancels an active com
   );
   while (rafQueue.length > 0) rafQueue.shift()(0);
   assert.equal(appendEvents, 0, 'small body reload (<=4 items) must cancel stale slice pump');
+});
+
+test('watch-comments: wrapped/cloned handleReloadContinuationItemsCommand after yt-action does not cancel Shorts comments slice pump', () => {
+  const rafQueue = [];
+  const listeners = new Map();
+  const appendedItems = [];
+
+  const win = {
+    location: { href: 'https://www.youtube.com/shorts/t5uK5nuz2p0' },
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    CustomEvent: class {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+  };
+
+  const emit = (type, detail, target) => {
+    const ev = { type, detail, target: target || win };
+    for (const fn of listeners.get(type) || []) fn(ev);
+  };
+
+  const doc = { querySelector: () => null, querySelectorAll: () => [] };
+  const ctx = makeCtx(win, {
+    doc,
+    natives: {
+      requestAnimationFrame: (fn) => {
+        rafQueue.push(fn);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame: () => {},
+      setTimeout: (fn) => { fn(); return 1; },
+      clearTimeout: () => {},
+    },
+  });
+
+  const deps = {
+    wrapMethod: (target, method, factory) => {
+      if (typeof target[method] === 'function') {
+        target[method] = factory(target[method]);
+      }
+    },
+    markWrapped: (fn) => fn,
+    markOwn: () => {},
+    hasOwnMarker: () => false,
+    setSidebarInitialCount: () => {},
+  };
+
+  const helpers = createWatchCommentsHelpers(ctx, deps);
+  const proto = {
+    handleReloadContinuationItemsCommand(arg) { return arg; },
+    handleAppendContinuationItemsAction(arg) { return arg; },
+    setInitialItemsOnDataChanged() {},
+    numberOfGhostCommentsChanged() {},
+  };
+  helpers.applyItemSectionProto(proto);
+
+  const section = Object.create(proto);
+  section.isConnected = true;
+  section.closest = (sel) => (sel.includes('ytd-comments') ? {} : null);
+  section.dispatchEvent = (ev) => {
+    if (ev.type === 'yt-action' && ev.detail?.actionName === 'yt-append-continuation-items-action') {
+      const items = ev.detail.args?.[0]?.appendContinuationItemsAction?.continuationItems || [];
+      appendedItems.push(...items);
+    }
+    return true;
+  };
+
+  const items = Array.from({ length: 20 }, (_, i) => ({ commentThreadRenderer: { id: i } }));
+  items.push({ continuationItemRenderer: { token: 'next-page' } });
+  const cmd = {
+    targetId: 'shorts-engagement-panel-comments-section',
+    slot: 'RELOAD_CONTINUATION_SLOT_BODY',
+    continuationItems: items,
+  };
+  const arg0 = { reloadContinuationItemsCommand: cmd };
+
+  // 1. Capture-phase yt-action slices cmd to 4 items and schedules rAF pump
+  emit('yt-action', { actionName: 'yt-reload-continuation-items-command', args: [arg0] }, section);
+  assert.equal(cmd.continuationItems.length, 4, 'yt-action must slice initial batch to 4 comments');
+  assert.ok(rafQueue.length > 0, 'slice pump must be queued');
+
+  // 2. YouTube then invokes handleReloadContinuationItemsCommand with a shallow-cloned wrapper
+  //    whose outer object lacks __ythoSliced but carries the sliced continuationItems array
+  section.handleReloadContinuationItemsCommand({
+    reloadContinuationItemsCommand: {
+      targetId: cmd.targetId,
+      slot: cmd.slot,
+      continuationItems: cmd.continuationItems,
+    },
+  });
+
+  // 3. Drain rAF pump: all 16 remaining comments + continuationItemRenderer must arrive
+  while (rafQueue.length > 0) {
+    const fn = rafQueue.shift();
+    fn(0);
+  }
+  assert.equal(appendedItems.length, 17, 'all 16 remaining comments + 1 continuationItemRenderer must be pumped');
+  assert.ok(appendedItems[appendedItems.length - 1]?.continuationItemRenderer, 'trailing continuationItemRenderer must be preserved');
 });
 
 test('watch-comments: comment slice pump aborts if videoId in win.location.href changes before pump fires (even without yt-navigate-start) and cancels on popstate', () => {

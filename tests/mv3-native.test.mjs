@@ -95,7 +95,7 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noambient="1"] #cinematic-shorts-scrim'));
 
   // Must NEVER hide YouTube comments/panels/overlays
-  assert.equal(CONTENT_CSS.includes('#anchored-panel'), false);
+  assert.equal(/#anchored-panel[^{]*\{[^}]*(?:display\s*:\s*none|content-visibility\s*:\s*hidden)/i.test(CONTENT_CSS), false);
   assert.equal(CONTENT_CSS.includes('#experiment-overlay'), false);
 
   // Manifest wiring for CSS-only content script, core.js all_frames:false, and live-chat.js

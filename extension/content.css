@@ -257,6 +257,9 @@ html[data-ytho-notrans="1"] :is(#shorts-container, ytd-shorts-carousel) {
 html[data-ytho-notrans="1"] .reel-video-in-sequence-new {
   scroll-snap-stop: always;
 }
+html[data-ytho-notrans="1"] ytd-shorts :is(#anchored-panel, #shorts-panel-container, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, .reel-video-in-sequence-thumbnail, #sticker-layer, #cinematic-container) {
+  transition-duration: 0s !important;
+}
 html[data-ytho-notrans="1"] .ytp-scrubber-button,
 html[data-ytho-notrans="1"] .ytp-bezel,
 html[data-ytho-notrans="1"] :is(.ytp-scrubber-container, .ytp-play-progress, .ytp-load-progress, .ytp-hover-progress, .ytp-scrubber-pull-indicator, .ytp-doubletap-ui-legacy) {

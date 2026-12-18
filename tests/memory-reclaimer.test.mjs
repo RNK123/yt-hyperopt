@@ -253,7 +253,7 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noambient="1"] #shorts-cinematic-container'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-noambient="1"] #cinematic-shorts-scrim'));
   assert.equal(CONTENT_CSS.includes('#experiment-overlay'), false);
-  assert.equal(CONTENT_CSS.includes('#anchored-panel'), false);
+  assert.equal(/#anchored-panel[^{]*\{[^}]*(?:display\s*:\s*none|content-visibility\s*:\s*hidden)/i.test(CONTENT_CSS), false);
 
   for (const fn of docListeners.get('fullscreenchange') || []) fn();
   handle.purgeNow();

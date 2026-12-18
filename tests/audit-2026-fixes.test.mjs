@@ -648,7 +648,7 @@ test('memory-reclaimer hides Shorts ambient scrim/container without hiding comme
   assert.ok(contentCss.includes('html[data-ytho-noambient="1"] #shorts-cinematic-container'));
   assert.ok(contentCss.includes('html[data-ytho-noambient="1"] #cinematic-shorts-scrim'));
   assert.equal(contentCss.includes('#experiment-overlay'), false);
-  assert.equal(contentCss.includes('#anchored-panel'), false);
+  assert.equal(/#anchored-panel[^{]*\{[^}]*(?:display\s*:\s*none|content-visibility\s*:\s*hidden)/i.test(contentCss), false);
 
   const shortsPoster = {
     tagName: 'IMG',
