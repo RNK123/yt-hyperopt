@@ -385,7 +385,7 @@ test('SPA Home yt-page-data-fetched stages grid to 8 cards, memory-reclaimer res
   assert.equal(guard.isResetArmed(), false, 'Consecutive Shorts swipes must not arm hard reset');
 });
 
-test('shorts-turbo: reel_watch_sequence performs zero background lookahead prefetches, while click-confirmed Short hits metadata-only cache even without playerRequest.params', async () => {
+test('shorts-turbo: reel_watch_sequence speculatively prefetches next 1-2 upcoming Shorts non-blockingly and serves 0ms metadata-only cache hit without playerRequest.params', async () => {
   const networkCalls = [];
   const docListeners = new Map();
   const win = {
@@ -415,6 +415,7 @@ test('shorts-turbo: reel_watch_sequence performs zero background lookahead prefe
         entries: [
           { command: { reelWatchEndpoint: { videoId: 'seqShort001', params: 'P1', playerParams: '8AEB' } } },
           { command: { reelWatchEndpoint: { videoId: 'seqShort002', params: 'P2', playerParams: '8AEB' } } },
+          { command: { reelWatchEndpoint: { videoId: 'seqShort003', params: 'P3', playerParams: '8AEB' } } },
         ],
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
@@ -434,30 +435,21 @@ test('shorts-turbo: reel_watch_sequence performs zero background lookahead prefe
     useUnifiedPointer: false,
   });
 
-  // Trigger reel_watch_sequence -> passes straight through with 0 background upcoming Short prefetches
+  // Trigger reel_watch_sequence -> passes genuine sequence through and non-blockingly prefetches at most 2 upcoming Shorts
   const seqRes = await handle.handleFetch('/youtubei/v1/reel/reel_watch_sequence', {
     method: 'POST',
     body: '{}',
   }, '/youtubei/v1/reel/reel_watch_sequence', baseFetch, win, ['/youtubei/v1/reel/reel_watch_sequence', { method: 'POST', body: '{}' }]);
   const seqJson = await seqRes.json();
-  assert.equal(seqJson.entries.length, 2);
+  assert.equal(seqJson.entries.length, 3);
   await wait(50);
-  assert.equal(networkCalls.filter((c) => c.url.includes('reel_item_watch')).length, 0, 'Must perform 0 speculative background Short prefetches');
+  const prefetchedReels = networkCalls.filter((c) => c.url.includes('reel_item_watch'));
+  assert.equal(prefetchedReels.length, 2, 'Must prefetch at most 2 upcoming Shorts from reel_watch_sequence');
+  assert.equal(prefetchedReels.some((c) => c.body.includes('seqShort001')), true);
+  assert.equal(prefetchedReels.some((c) => c.body.includes('seqShort002')), true);
+  assert.equal(prefetchedReels.some((c) => c.body.includes('seqShort003')), false);
 
-  // Confirmed pointerdown on a Short card prefetches reel_item_watch and hits 0ms cache even when playerRequest.params is omitted
-  const shortAnchor = {
-    href: 'https://www.youtube.com/shorts/seqShort001',
-    target: '',
-    hasAttribute: () => false,
-    data: { reelWatchEndpoint: { videoId: 'seqShort001', params: 'P1', playerParams: '8AEB' } },
-  };
-  docListeners.get('pointerdown')({
-    button: 0,
-    target: { closest: (s) => (s === 'a[href]' ? shortAnchor : null) },
-  });
-  await wait(45);
-  assert.equal(networkCalls.filter((c) => c.url.includes('reel_item_watch')).length, 1);
-
+  // Upcoming Short prefetched from sequence hits 0ms metadata-only cache even when playerRequest.params is omitted
   const callsBeforeHit = networkCalls.length;
   const hitRes = await handle.handleFetch('/youtubei/v1/reel/reel_item_watch', {
     method: 'POST',
@@ -551,4 +543,197 @@ test('content.css includes COW Shorts UI selectors for instant paint and contain
   const css = fs.readFileSync(new URL('../extension/content.css', import.meta.url), 'utf8');
   assert.ok(css.includes('ytd-reel-player-overlay-renderer-cow'));
   assert.ok(css.includes('desktop-shorts-player-controls'));
+});
+
+test('shorts-turbo: seedless /shorts pointerdown prefetches reel_watch_sequence (0ms hit) and opaque cache-miss bypasses Request.clone stall', async () => {
+  const networkCalls = [];
+  const docListeners = new Map();
+  const win = {
+    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/', search: '' },
+    ytcfg: {
+      data_: {
+        LOGGED_IN: false,
+        INNERTUBE_CONTEXT: { client: { clientName: 'WEB', clientVersion: '2.20261218' } },
+      },
+      d() { return this.data_; },
+    },
+    Response: globalThis.Response,
+    TextDecoder: globalThis.TextDecoder,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const doc = {
+    hidden: false,
+    addEventListener: (t, fn) => docListeners.set(t, fn),
+    removeEventListener: () => {},
+  };
+  const baseFetch = async (url, init) => {
+    const urlStr = typeof url === 'string' ? url : url.url;
+    networkCalls.push({ url: urlStr, body: typeof init?.body === 'string' ? init.body : '' });
+    if (urlStr.includes('reel_watch_sequence')) {
+      return new Response(JSON.stringify({
+        entries: [
+          { command: { reelWatchEndpoint: { videoId: 'seedNext001', params: 'P1', playerParams: '8AEB' } } },
+        ],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (urlStr.includes('/youtubei/v1/player')) {
+      return new Response(JSON.stringify({ playabilityStatus: { status: 'OK' }, streamingData: { formats: [] } }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const handle = installWatchTurbo({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
+    stats: createStats(),
+    natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout, fetch: baseFetch },
+    useUnifiedFetch: true,
+    useUnifiedPointer: false,
+  });
+
+  // 1. Seedless /shorts sidebar pointerdown prefetches reel_watch_sequence + upcoming Short
+  const shortsSidebar = { href: 'https://www.youtube.com/shorts', target: '', hasAttribute: () => false };
+  docListeners.get('pointerdown')({
+    button: 0,
+    target: { closest: (s) => (s === 'a[href]' ? shortsSidebar : null) },
+  });
+  await wait(40);
+  assert.equal(networkCalls.filter((c) => c.url.includes('reel_watch_sequence')).length, 1);
+  assert.equal(networkCalls.filter((c) => c.url.includes('reel_item_watch')).length, 1);
+
+  const callsBeforeSeqHit = networkCalls.length;
+  const seqHit = await handle.handleFetch(
+    '/youtubei/v1/reel/reel_watch_sequence',
+    { method: 'POST', body: JSON.stringify({ inputType: 'REEL_WATCH_INPUT_TYPE_SEEDLESS' }) },
+    '/youtubei/v1/reel/reel_watch_sequence',
+    baseFetch,
+    win,
+    ['/youtubei/v1/reel/reel_watch_sequence', { method: 'POST', body: JSON.stringify({ inputType: 'REEL_WATCH_INPUT_TYPE_SEEDLESS' }) }]
+  );
+  assert.equal(seqHit.status, 200);
+  assert.equal(networkCalls.length, callsBeforeSeqHit, 'Seedless reel_watch_sequence must hit 0ms cache');
+
+  // 2. Opaque Request cache-miss on /shorts/missShort99 launches baseFetch synchronously without blocking behind Request.clone()
+  // Prime shortsDisablePr once, then verify subsequent opaque cache-miss performs zero clone() calls
+  await handle.handleFetch(
+    '/youtubei/v1/reel/reel_item_watch',
+    { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'primeShort1' }, disablePlayerResponse: true }) },
+    '/youtubei/v1/reel/reel_item_watch',
+    baseFetch,
+    win,
+    ['/youtubei/v1/reel/reel_item_watch', { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'primeShort1' }, disablePlayerResponse: true }) }]
+  );
+  win.location.pathname = '/shorts/missShort99';
+  win.location.href = 'https://www.youtube.com/shorts/missShort99';
+  let cloneCalled = 0;
+  const opaqueMissReq = {
+    url: 'https://www.youtube.com/youtubei/v1/reel/reel_item_watch',
+    method: 'POST',
+    clone() {
+      cloneCalled += 1;
+      return new Request(this.url, { method: 'POST', body: JSON.stringify({ playerRequest: { videoId: 'missShort99' } }) });
+    },
+  };
+  let baseFetchSyncCount = 0;
+  const syncBaseFetch = (u) => {
+    baseFetchSyncCount += 1;
+    return Promise.resolve(new Response(JSON.stringify({ url: u.url }), { status: 200 }));
+  };
+  const missPromise = handle.handleFetch(opaqueMissReq, undefined, '/youtubei/v1/reel/reel_item_watch', syncBaseFetch, win, [opaqueMissReq]);
+  assert.equal(baseFetchSyncCount, 1, 'Opaque cache-miss must launch baseFetch synchronously');
+  assert.equal(cloneCalled, 0, 'Opaque cache-miss must not clone Request before baseFetch');
+  await missPromise;
+});
+
+test('shorts-snap: scrollend reuses measured rects without duplicate getBoundingClientRect calls', async () => {
+  const { installDeferredShortsSnap } = await import('../src/core/polymer-optimizer/shorts-snap.js');
+  const listeners = new Map();
+  let scrollerRectCalls = 0;
+  let slide0RectCalls = 0;
+  const scrolled = [];
+  const slide0 = {
+    id: '0',
+    classList: { contains: (c) => c === 'reel-video-in-sequence-new' },
+    getBoundingClientRect: () => { slide0RectCalls += 1; return { top: 20, height: 600 }; },
+  };
+  const scroller = {
+    scrollTop: 0,
+    getBoundingClientRect: () => { scrollerRectCalls += 1; return { top: 0, height: 600 }; },
+    scrollTo: (opts) => scrolled.push(opts.top),
+    addEventListener: (t, fn) => listeners.set(t, fn),
+  };
+  const shortsEl = {
+    index: 0,
+    cowCarousel: false,
+    shortsContainer: scroller,
+    getActiveReelVideo: () => slide0,
+    querySelectorAll: () => { throw new Error('querySelectorAll should not be called when active slide is already centered'); },
+  };
+  class FakeShorts { attached() {} }
+  const ce = { get: (n) => (n === 'ytd-shorts' ? FakeShorts : undefined), define() {}, whenDefined: () => new Promise(() => {}) };
+  const win = {
+    location: { pathname: '/shorts/abc12345678', href: 'https://www.youtube.com/shorts/abc12345678' },
+    customElements: ce,
+    addEventListener: () => {},
+  };
+  installDeferredShortsSnap({
+    win,
+    doc: { readyState: 'complete', querySelector: () => shortsEl },
+    config: { ...DEFAULT_CONFIG, enabled: true, disableHeavyTransitions: true },
+  });
+  listeners.get('scrollend')();
+  assert.equal(scrolled.length, 1);
+  assert.equal(scrolled[0], 20);
+  assert.equal(scrollerRectCalls, 1, 'scroller.getBoundingClientRect must be called only once');
+  assert.equal(slide0RectCalls, 1, 'slide.getBoundingClientRect must be called only once');
+});
+
+test('flashbang-defender: Shorts mount uses zero setTimeout polling when action bar is present', async () => {
+  const { installFlashbangDefender } = await import('../src/core/flashbang-defender.js');
+  let timeoutCalls = 0;
+  let rafCalls = 0;
+  const byId = new Map();
+  const makeNode = (tag) => {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      style: { cssText: '' },
+      children: [],
+      parentNode: null,
+      setAttribute() {},
+      getAttribute() { return null; },
+      addEventListener() {},
+      appendChild(c) { c.parentNode = el; el.children.push(c); if (c.id) byId.set(c.id, c); return c; },
+      insertBefore(c) { c.parentNode = el; el.children.unshift(c); if (c.id) byId.set(c.id, c); return c; },
+    };
+    return el;
+  };
+  const actions = makeNode('reel-action-bar-view-model');
+  const doc = {
+    readyState: 'complete',
+    documentElement: { setAttribute() {}, removeAttribute() {}, style: { setProperty() {}, removeProperty() {} } },
+    getElementById: (id) => byId.get(id) || null,
+    querySelector: (sel) => (sel.includes('reel-action-bar-view-model') ? actions : null),
+    createElement: makeNode,
+    createElementNS: (_ns, tag) => makeNode(tag),
+    addEventListener: () => {},
+  };
+  const win = { location: { href: 'https://www.youtube.com/shorts/abc12345678', pathname: '/shorts/abc12345678' }, addEventListener: () => {} };
+  win.top = win;
+  installFlashbangDefender({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, flashbangDefender: true },
+    stats: createStats(),
+    natives: {
+      setTimeout: () => { timeoutCalls += 1; return 1; },
+      clearTimeout() {},
+      requestAnimationFrame: () => { rafCalls += 1; return 1; },
+      cancelAnimationFrame() {},
+    },
+  });
+  assert.ok(byId.get('yt-hyperopt-fb-shorts-btn'));
+  assert.equal(timeoutCalls, 0, 'Shorts mount must schedule zero setTimeout polling timers when mounted');
+  assert.equal(rafCalls, 1, 'Shorts mount schedules at most 1 rAF relocation check');
 });

@@ -54,10 +54,10 @@ test('v17 defaults: confirmed-click launch, zero speculative prefetching, zero U
   assert.equal(popupKeys.includes('warpWatchPrefetch'), true);
   assert.equal(popupKeys.includes('warpBrowsePrefetch'), true);
 
-  // Experiment & player flags zero YouTube's internal prefetch coordinator, inline preview players, and past readbehind bloat
+  // Experiment & player flags bound YouTube's internal prefetch coordinator (2 for Shorts in-sequence), zero inline preview players, and cap past readbehind bloat
   const flags = buildExperimentFlags({ ...DEFAULT_CONFIG });
   const playerFlags = buildPlayerFlagOverrideMap({ ...DEFAULT_CONFIG });
-  assert.equal(flags.prefetch_coordinator_max_inflight_requests, 0);
+  assert.equal(flags.prefetch_coordinator_max_inflight_requests, 2);
   assert.equal(flags.web_concurrent_inline_playback_max_players, 0);
   assert.equal(flags.web_logging_max_batch, 25);
   assert.equal(playerFlags.get('html5_min_readbehind_secs'), '10');

@@ -20,8 +20,10 @@ import {
 } from './body-utils.js';
 import { claimSplitWatchPlayer } from './split-watch.js';
 
-const SHORTS_CACHE_MAX_ENTRIES = 2;
+const SHORTS_CACHE_MAX_ENTRIES = 4;
 const SHORTS_CACHE_TTL_MS = 30_000;
+const SHORTS_SEQ_CACHE_TTL_MS = 15_000;
+const SHORTS_SEQ_LOOKAHEAD_MAX = 2;
 const SHORTS_MAX_TRACKED_IDS = 64;
 const SHORTS_BYTES_STREAMING_DATA = [34, 115, 116, 114, 101, 97, 109, 105, 110, 103, 68, 97, 116, 97, 34]; // "streamingData"
 const SHORTS_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
@@ -31,6 +33,20 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   const { win, config, stats } = ctx;
 
   let poTokenProbeMisses = 0;
+  let seqCache = null;
+  let seqFlight = null;
+  let seqGen = 0;
+  let seedlessNavTs = 0;
+  let lastServedShortVid = null;
+  let lastServedShortTs = 0;
+
+  function extractShortsPathVideoId(pathname) {
+    if (!isStr(pathname) || !pathname.startsWith('/shorts/')) return null;
+    const rest = pathname.slice(8);
+    const slashIdx = rest.indexOf('/');
+    const vid = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+    return vid && vid.length >= 6 && vid.length <= 20 ? vid : null;
+  }
 
   function markShortId(videoId) {
     if (isStr(videoId) && videoId) addBoundedSet(rt.shIds, videoId, SHORTS_MAX_TRACKED_IDS);
@@ -267,7 +283,11 @@ export function createShortsTurbo(ctx, rt, com, boost) {
 
   function serveCachedShorts(cacheMap, videoId, rec, clearNavS = false) {
     cacheMap.delete(videoId);
-    if (clearNavS) rt.navS = null;
+    if (clearNavS) {
+      rt.navS = null;
+      lastServedShortVid = videoId;
+      lastServedShortTs = Date.now();
+    }
     stats.getWatchHits += 1;
     boost.boost(2500);
     emitRecordOrigins(com, rec);
@@ -379,21 +399,30 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (hasEmptyBody(input, init) || hasUninspectableInitBody(init)) return baseFetch.apply(thisArg, args);
     if ((rt.shC.size > 0 || rt.shF.size > 0) && canInspectOpaqueBody(input, init)) {
       const fallbackNav = rt.navS;
-      return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
-        if (parsed) {
-          const meta = extractShortsRequestMeta(parsed);
-          recordReelMeta(meta.videoId, meta.requirePlayerResponse);
-          return lookupShortsCacheOrInFlight(
-            meta.videoId, baseFetch, thisArg, args, meta.requirePlayerResponse, meta.params, meta.playerParams, true
-          );
-        }
-        if (fallbackNav && rt.navS === fallbackNav) {
-          rt.navS = null;
-          const hit = tryNavSFallback(fallbackNav, baseFetch, thisArg, args);
-          if (hit) return hit;
-        }
-        return baseFetch.apply(thisArg, args);
-      });
+      const navVid = fallbackNav && Date.now() - fallbackNav.ts < 2000 ? fallbackNav.videoId : null;
+      const targetVid = navVid || extractShortsPathVideoId(win.location?.pathname);
+      const likelyHit =
+        !targetVid ||
+        rt.shC.has(targetVid) ||
+        rt.shF.has(targetVid) ||
+        (!navVid && rt.shSeenMeta.has(targetVid));
+      if (likelyHit) {
+        return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
+          if (parsed) {
+            const meta = extractShortsRequestMeta(parsed);
+            recordReelMeta(meta.videoId, meta.requirePlayerResponse);
+            return lookupShortsCacheOrInFlight(
+              meta.videoId, baseFetch, thisArg, args, meta.requirePlayerResponse, meta.params, meta.playerParams, true
+            );
+          }
+          if (fallbackNav && rt.navS === fallbackNav) {
+            rt.navS = null;
+            const hit = tryNavSFallback(fallbackNav, baseFetch, thisArg, args);
+            if (hit) return hit;
+          }
+          return baseFetch.apply(thisArg, args);
+        });
+      }
     }
     if (rt.cap.shortsDisablePr === null && canInspectOpaqueBody(input, init)) {
       readRequestBodyJson(win, rt.dec, input, init)
@@ -554,7 +583,26 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       }
     }
 
-    if ((rt.shPC.size > 0 || rt.shPF.size > 0 || hasWatchPlayerCache) && canInspectOpaqueBody(input, init)) {
+    const navSVid =
+      (rt.navS && Date.now() - rt.navS.ts < 2000 ? rt.navS.videoId : null) ||
+      (lastServedShortVid && Date.now() - lastServedShortTs < 2000 ? lastServedShortVid : null);
+    const hasShortsPlayerCache = rt.shPC.size > 0 || rt.shPF.size > 0;
+    let shouldInspectOpaquePlayer = false;
+    if (canInspectOpaqueBody(input, init)) {
+      if (onShortsRoute || navSVid) {
+        if (hasShortsPlayerCache) {
+          const targetVid = navSVid || extractShortsPathVideoId(win.location?.pathname);
+          shouldInspectOpaquePlayer =
+            !targetVid ||
+            rt.shPC.has(targetVid) ||
+            rt.shPF.has(targetVid) ||
+            (!navSVid && rt.shSeenPlayer.has(targetVid));
+        }
+      } else if (hasWatchPlayerCache) {
+        shouldInspectOpaquePlayer = true;
+      }
+    }
+    if (shouldInspectOpaquePlayer) {
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
         resolvePlayerHit(processParsedPlayer(parsed), parsed)
       );
@@ -578,11 +626,193 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, onShortsRoute);
   }
 
-  function handleSequenceFetch(_input, _init, baseFetch, thisArg, args) {
-    return baseFetch.apply(thisArg, args);
+  function extractUpcomingShortsFromSeq(parsed, curVid, maxCount = SHORTS_SEQ_LOOKAHEAD_MAX) {
+    const entries = parsed?.entries;
+    if (!Array.isArray(entries) || entries.length === 0) return [];
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < entries.length && out.length < maxCount; i++) {
+      const ep = entries[i]?.command?.reelWatchEndpoint || entries[i]?.reelWatchEndpoint;
+      const vid = isStr(ep?.videoId) && ep.videoId ? ep.videoId : null;
+      if (!vid || vid === curVid || seen.has(vid)) continue;
+      seen.add(vid);
+      out.push({
+        videoId: vid,
+        params: isStr(ep.params) && ep.params ? ep.params : null,
+        playerParams: isStr(ep.playerParams) && ep.playerParams ? ep.playerParams : null,
+      });
+    }
+    return out;
+  }
+
+  function prefetchUpcomingFromSequence(parsed, startGen, startSeqGen, allowNonShortsPath = false) {
+    if (!parsed || !config.enabled || !config.warpWatchPrefetch) return;
+    if (rt.wGen !== startGen || seqGen !== startSeqGen) return;
+    const onShorts = Boolean(
+      win.location?.pathname?.startsWith('/shorts') ||
+      (rt.navS && Date.now() - rt.navS.ts < 3000)
+    );
+    if (!allowNonShortsPath && !onShorts) return;
+    const curVid = extractCurrentVideoId(win.location?.href);
+    const upcoming = extractUpcomingShortsFromSeq(parsed, curVid, SHORTS_SEQ_LOOKAHEAD_MAX);
+    for (let i = 0; i < upcoming.length; i++) {
+      if (rt.wGen !== startGen || seqGen !== startSeqGen) break;
+      prefetchShorts(upcoming[i], null, { lowPriority: true });
+    }
+  }
+
+  function isSeedlessSequenceRequest(input, init) {
+    if (init && isStr(init.body)) {
+      const b = init.body;
+      if (b.includes('REEL_WATCH_INPUT_TYPE_SEEDLESS')) return true;
+      return !b.includes('sequenceParams') && !b.includes('"videoId"');
+    }
+    return Boolean(seedlessNavTs && Date.now() - seedlessNavTs < 3000);
+  }
+
+  function prefetchShortsSequence(opts = {}) {
+    if (!config.enabled || !config.warpWatchPrefetch) return false;
+    const urgent = Boolean(opts?.urgent);
+    const lowPriority = Boolean(opts?.lowPriority);
+    if (urgent) seedlessNavTs = Date.now();
+    if (!opts?.force && win.location?.pathname?.startsWith('/shorts')) return false;
+    const now = Date.now();
+    if (seqCache && seqCache.gen === rt.wGen && now - seqCache.ts < SHORTS_SEQ_CACHE_TTL_MS) return false;
+    if (seqFlight && seqFlight.gen === rt.wGen) return false;
+    if (!rt.canStart(lowPriority ? 4 : 3, urgent)) return false;
+
+    const baseCtx = rt.ctx();
+    if (!baseCtx) return false;
+    const seqUrl = rt.cap.reelSequenceUrl || rt.apiUrl('reel/reel_watch_sequence');
+    if (!seqUrl) return false;
+
+    const startGen = rt.wGen;
+    const startSeqGen = seqGen;
+    const abortController = wtCreateAbortController(win);
+    const flightEntry = {
+      promise: null,
+      abortController,
+      claimed: false,
+      gen: startGen,
+      lowPriority,
+    };
+    const fetchOpts = {
+      method: 'POST',
+      headers: rt.authHdr(),
+      body: NATIVE_JSON_STRINGIFY({
+        context: buildShortsContext(baseCtx, null),
+        inputType: 'REEL_WATCH_INPUT_TYPE_SEEDLESS',
+      }),
+      credentials: 'include',
+      priority: lowPriority ? 'low' : 'high',
+    };
+    if (abortController) fetchOpts.signal = abortController.signal;
+
+    rt.actPf += 1;
+    flightEntry.promise = rt.nf
+      .call(win, seqUrl, fetchOpts)
+      .then((res) => {
+        if (!res || res.status !== 200) {
+          if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
+          return null;
+        }
+        const isBin = isFn(res.arrayBuffer);
+        return (isBin ? res.arrayBuffer() : res.text()).then((raw) => {
+          if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen || seqGen !== startSeqGen) return null;
+          const bytes = isBin ? (raw ? new Uint8Array(raw) : null) : null;
+          const bodyText = isBin ? null : raw;
+          const rec = bytes
+            ? wtMakeBytesRecord(res, bytes, SHORTS_SEQ_CACHE_TTL_MS, null)
+            : makeTextRecord(res, bodyText, SHORTS_SEQ_CACHE_TTL_MS, null);
+          if (!rec) return null;
+          stats.getWatchPrefetched += 1;
+          seqCache = { rec, gen: startGen, ts: Date.now() };
+          try {
+            const dec = isFn(rt.dec) ? rt.dec() : rt.dec;
+            const text = bodyText !== null ? bodyText : (bytes && dec ? dec.decode(bytes) : '');
+            if (text) prefetchUpcomingFromSequence(JSON.parse(text), startGen, startSeqGen, true);
+          } catch {}
+          return rec;
+        });
+      })
+      .catch(() => null)
+      .finally(() => {
+        rt.actPf = Math.max(0, rt.actPf - 1);
+        if (seqFlight === flightEntry) seqFlight = null;
+      });
+    seqFlight = flightEntry;
+    return true;
+  }
+
+  function handleSequenceFetch(input, init, baseFetch, thisArg, args) {
+    const urlStr = isStr(input) ? input : (input?.url || '');
+    if (urlStr) rt.cap.reelSequenceUrl = urlStr;
+    const reqSignal = getRequestSignal(input, init);
+
+    if (
+      config.enabled &&
+      config.warpWatchPrefetch &&
+      !reqSignal?.aborted &&
+      (seqCache || seqFlight) &&
+      isSeedlessSequenceRequest(input, init)
+    ) {
+      if (seqCache && seqCache.gen === rt.wGen && Date.now() - seqCache.ts < SHORTS_SEQ_CACHE_TTL_MS) {
+        const hit = seqCache;
+        seqCache = null;
+        seedlessNavTs = 0;
+        stats.getWatchHits += 1;
+        boost.boost(2500);
+        return Promise.resolve(wtMakeFastCachedResponse(win, hit.rec));
+      }
+      if (seqFlight && seqFlight.gen === rt.wGen) {
+        const flight = seqFlight;
+        flight.claimed = true;
+        seqFlight = null;
+        seedlessNavTs = 0;
+        return flight.promise.then((rec) => {
+          if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+          if (rec) {
+            stats.getWatchHits += 1;
+            boost.boost(2500);
+            return wtMakeFastCachedResponse(win, rec);
+          }
+          return baseFetch.apply(thisArg, args);
+        });
+      }
+    }
+
+    const resPromise = baseFetch.apply(thisArg, args);
+    if (config.enabled && config.warpWatchPrefetch && resPromise && isFn(resPromise.then)) {
+      const onShorts = Boolean(
+        win.location?.pathname?.startsWith('/shorts') ||
+        (rt.navS && Date.now() - rt.navS.ts < 3000)
+      );
+      if (onShorts) {
+        const startGen = rt.wGen;
+        const startSeqGen = seqGen;
+        resPromise
+          .then((res) => {
+            if (!res || res.status !== 200 || !isFn(res.clone)) return;
+            if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen || seqGen !== startSeqGen) return;
+            res
+              .clone()
+              .json()
+              .then((parsed) => {
+                prefetchUpcomingFromSequence(parsed, startGen, startSeqGen, false);
+              })
+              .catch(() => {});
+          })
+          .catch(() => {});
+      }
+    }
+    return resPromise;
   }
 
   function abortInFlight() {
+    if (seqFlight && !seqFlight.claimed) {
+      wtSafeAbort(seqFlight.abortController);
+      seqFlight = null;
+    }
     for (const map of [rt.shF, rt.shPF]) {
       for (const [k, entry] of map.entries()) {
         if (!entry || entry.claimed) continue;
@@ -592,19 +822,33 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     }
   }
 
+  rt.pfShortsSeq = prefetchShortsSequence;
+
   return {
     markId: markShortId,
     prefetch: prefetchShorts,
+    prefetchSequence: prefetchShortsSequence,
     handleReel: handleReelFetch,
     handlePlayer: handlePlayerFetch,
     handleSequence: handleSequenceFetch,
     abortInFlight,
     onShortsNavStart(isShortsDest) {
-      if (!isShortsDest) abortInFlight();
+      if (!isShortsDest) {
+        seqGen += 1;
+        seqCache = null;
+        seedlessNavTs = 0;
+        lastServedShortVid = null;
+        lastServedShortTs = 0;
+        abortInFlight();
+      }
     },
     onShortsNavFinish(curVid) {
       if (curVid) markShortId(curVid);
     },
-    resetSequence() {},
+    resetSequence() {
+      seqGen += 1;
+      seqCache = null;
+      seedlessNavTs = 0;
+    },
   };
 }

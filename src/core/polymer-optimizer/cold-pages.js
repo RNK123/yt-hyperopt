@@ -1,10 +1,23 @@
-import { isChannelPath, isFn, isMediaPath, isObj } from '../dom-helpers.js';
+import { isChannelPath, isFn, isMediaPath, isObj, onSharedEvent } from '../dom-helpers.js';
 
 export const COLD_PAGES_INITIAL_ITEMS = 6;
 export const COLD_PAGES_INITIAL_SECTIONS = 3;
 export const COLD_PAGES_INITIAL_PLAYLIST_ITEMS = 8;
 
 const COLD_PAGES_NON_APP_PREFIXES = ['/embed', '/redirect', '/signin', '/logout'];
+const SHORTS_OVERLAY_HERO_TAGS = [
+  'yt-reel-player-overlay-view-model',
+  'reel-action-bar-view-model',
+  'yt-reel-metapanel-view-model',
+  'yt-shorts-video-title-view-model',
+  'shorts-video-title-view-model',
+  'desktop-shorts-player-controls',
+  'ytd-reel-player-overlay-renderer',
+  'reel-player-header-renderer',
+  'ytd-reel-player-header-renderer',
+  'yt-shorts-suggested-action-view-model',
+];
+const SHORTS_SPA_DEFER_SAFETY_MS = 1200;
 
 export function cpIsAppRoutePath(pathname) {
   if (!pathname || typeof pathname !== 'string') return false;
@@ -84,10 +97,14 @@ function cpGetSets() {
       searchDeferSlots: new Set(['secondaryContents', 'data.alerts', 'data.microformat', 'alerts', 'microformat', 'data.survey']),
       searchDeferCids: new Set(['secondary-contents']),
       shortsPromoteSlots: new Set([
-        'player', 'reelPlayerOverlay', 'overlay', 'video', 'shortsPlayer',
-        'navigationOverlay', 'playerContainer', 'metapanel', 'actions',
+        'player', 'reelPlayerOverlay', 'playerOverlay', 'overlay', 'video', 'shortsPlayer',
+        'navigationOverlay', 'playerContainer', 'metapanel', 'actions', 'actionBar',
+        'header', 'controls', 'videoTitle', 'suggestedAction',
       ]),
-      shortsPromoteCids: new Set(['player-container', 'overlay', 'shorts-player', 'metapanel', 'actions']),
+      shortsPromoteCids: new Set([
+        'player-container', 'overlay', 'shorts-player', 'metapanel', 'actions',
+        'action-bar', 'header', 'controls', 'video-title',
+      ]),
       shortsDeferSlots: new Set(['engagementPanels', 'anchoredPanel', 'cinematicContainer']),
       channelHeaderPromoteSlots: new Set(['header', 'banner', 'avatar', 'channelHeader', 'tabs', 'content']),
     };
@@ -197,6 +214,90 @@ export function registerColdPagePatches(ctx, deps) {
     }
   }
 
+  let spaShortsDeferActive = false;
+  let spaShortsSafetyTimer = null;
+  let spaShortsFlushRaf = null;
+  const spaShortsDeferred = new Map();
+
+  const flushSpaShortsDeferred = (reStamp = true) => {
+    spaShortsDeferActive = false;
+    if (spaShortsSafetyTimer !== null) {
+      try { (ctx?.natives?.clearTimeout || clearTimeout)(spaShortsSafetyTimer); } catch {}
+      spaShortsSafetyTimer = null;
+    }
+    if (spaShortsFlushRaf !== null) {
+      try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(spaShortsFlushRaf); } catch {}
+      spaShortsFlushRaf = null;
+    }
+    if (spaShortsDeferred.size === 0) return;
+    const entries = Array.from(spaShortsDeferred.values());
+    spaShortsDeferred.clear();
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (reStamp && isFn(e.origApply)) {
+        const host = e.ctrl?.hostElement || e.ctrl;
+        if (!host || host.isConnected !== false) {
+          try { e.origApply.call(e.ctrl, e.prop, e.cid, e.rec); } catch {}
+        }
+      }
+    }
+  };
+
+  const scheduleSpaShortsFlush = () => {
+    if (!spaShortsDeferActive && spaShortsDeferred.size === 0) return;
+    if (spaShortsDeferred.size === 0) {
+      flushSpaShortsDeferred(false);
+      return;
+    }
+    const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
+    if (isFn(raf)) {
+      if (spaShortsFlushRaf !== null) return;
+      spaShortsFlushRaf = raf(() => {
+        spaShortsFlushRaf = null;
+        flushSpaShortsDeferred(true);
+      });
+    } else {
+      flushSpaShortsDeferred(true);
+    }
+  };
+
+  const armSpaShortsDefer = () => {
+    if (!config?.enabled || !config.instantWatchPaint) return;
+    flushSpaShortsDeferred(false);
+    spaShortsDeferActive = true;
+    const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+    if (isFn(st)) {
+      spaShortsSafetyTimer = st(() => {
+        spaShortsSafetyTimer = null;
+        flushSpaShortsDeferred(true);
+      }, SHORTS_SPA_DEFER_SAFETY_MS);
+    }
+  };
+
+  const deferSpaShortsSlot = (ctrl, prop, cid, rec, origApply) => {
+    spaShortsDeferred.set(`${prop}|${cid || ''}`, { ctrl, prop, cid, rec, origApply });
+    return undefined;
+  };
+
+  if (win) {
+    onSharedEvent(win, 'yt-navigate-start', (ev) => {
+      const destUrl = typeof ev?.detail?.url === 'string' ? ev.detail.url : '';
+      const isShortsDest =
+        destUrl === '/shorts' ||
+        destUrl.startsWith('/shorts/') ||
+        destUrl.includes('/shorts/');
+      if (isShortsDest) armSpaShortsDefer();
+      else flushSpaShortsDeferred(false);
+    }, { passive: true });
+    onSharedEvent(win, 'yt-navigate-finish', () => {
+      if (cpIsShortsPath(win.location?.pathname || '')) {
+        scheduleSpaShortsFlush();
+      } else {
+        flushSpaShortsDeferred(false);
+      }
+    }, { passive: true });
+  }
+
   const runShortsUiBoost = (fn) => {
     if (config?.enabled && (config.instantWatchPaint || config.warpHydrationBoost)) {
       if (isFn(ctx?.runWithWatchUiUpdate)) return ctx.runWithWatchUiUpdate(fn);
@@ -213,14 +314,18 @@ export function registerColdPagePatches(ctx, deps) {
     }
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdShortsStamper(prop, cid, rec) {
       const s = cpGetSets();
-      if (isColdChromeDeferActive() && s.shortsDeferSlots.has(prop)) {
-        return deferColdChromeSlot(this, prop, cid, rec, origApply);
+      if (s.shortsDeferSlots.has(prop)) {
+        if (isColdChromeDeferActive()) return deferColdChromeSlot(this, prop, cid, rec, origApply);
+        if (spaShortsDeferActive && config?.enabled && config.instantWatchPaint) {
+          return deferSpaShortsSlot(this, prop, cid, rec, origApply);
+        }
       }
       if (config?.enabled && config.instantWatchPaint && (s.shortsPromoteSlots.has(prop) || s.shortsPromoteCids.has(cid))) {
         const slot = poEnsureWritableSlot(this, prop);
         if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
         const res = runShortsUiBoost(() => origApply.apply(this, arguments));
         ctx?.onWatchHeroUiPainted?.();
+        scheduleSpaShortsFlush();
         return res;
       }
       return runShortsUiBoost(() => origApply.apply(this, arguments));
@@ -239,6 +344,44 @@ export function registerColdPagePatches(ctx, deps) {
     if (isColdChromeDeferActive()) {
       for (const prop of s.shortsDeferSlots) {
         if (isObj(ctrl.stampDom[prop])) primeColdChromeSlot(ctrl, prop);
+      }
+    }
+  }
+
+  function applyShortsOverlayHeroProto(target) {
+    for (const m of ['dataChanged', 'pageDataChanged', 'onReelDataChanged_']) {
+      wrapMethod(target, m, (orig) => function hyperShortsOverlayData() {
+        return runShortsUiBoost(() => orig.apply(this, arguments));
+      });
+    }
+    wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperShortsOverlayStamper(prop, cid, rec) {
+      const s = cpGetSets();
+      if (s.shortsDeferSlots.has(prop)) {
+        if (isColdChromeDeferActive()) return deferColdChromeSlot(this, prop, cid, rec, origApply);
+        if (spaShortsDeferActive && config?.enabled && config.instantWatchPaint) {
+          return deferSpaShortsSlot(this, prop, cid, rec, origApply);
+        }
+      }
+      if (config?.enabled && config.instantWatchPaint) {
+        const slot = poEnsureWritableSlot(this, prop);
+        if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
+        const res = runShortsUiBoost(() => origApply.apply(this, arguments));
+        ctx?.onWatchHeroUiPainted?.();
+        scheduleSpaShortsFlush();
+        return res;
+      }
+      return runShortsUiBoost(() => origApply.apply(this, arguments));
+    });
+  }
+
+  function primeShortsOverlayHeroInstance(ctrl) {
+    if (!ctrl || !config?.enabled || !config.instantWatchPaint || !isObj(ctrl.stampDom)) return;
+    const s = cpGetSets();
+    for (const prop in ctrl.stampDom) {
+      if (s.shortsDeferSlots.has(prop)) continue;
+      if (isObj(ctrl.stampDom[prop])) {
+        const slot = poEnsureWritableSlot(ctrl, prop);
+        if (slot) { slot.initialRenderPriority = 4; slot.renderPriority = 4; }
       }
     }
   }
@@ -280,11 +423,14 @@ export function registerColdPagePatches(ctx, deps) {
   patchWatchComponent('ytd-c4-tabbed-header-renderer', applyChannelHeaderProto, primeChannelHeaderInstance, deferChannelHeader);
   patchWatchComponent('yt-page-header-renderer', applyChannelHeaderProto, primeChannelHeaderInstance, deferChannelHeader);
 
-  // Shorts cold hero boost (/shorts/*)
+  // Shorts cold & SPA hero boost (/shorts/*)
   const deferShorts = !isShortsBoot;
   patchWatchComponent('ytd-shorts', applyShortsColdProto, primeShortsColdInstance, deferShorts);
   patchWatchComponent('ytd-reel-video-renderer', applyShortsColdProto, primeShortsColdInstance, deferShorts);
   patchWatchComponent('ytd-reel-video-renderer-cow', applyShortsColdProto, primeShortsColdInstance, deferShorts);
+  for (let i = 0; i < SHORTS_OVERLAY_HERO_TAGS.length; i++) {
+    patchWatchComponent(SHORTS_OVERLAY_HERO_TAGS[i], applyShortsOverlayHeroProto, primeShortsOverlayHeroInstance, deferShorts);
+  }
 
   // Return item-section cold applier so watch-ui.js can combine it cleanly with watch-comments without marker collision
   const applyColdItemSectionProto = applySliceableListProto('itemSection', COLD_PAGES_INITIAL_ITEMS, 10);

@@ -52,7 +52,8 @@ export function installFlashbangDefender(ctx) {
   let popoverEl = null;
   let popoverControls = null;
   let retryTimer = null;
-  let shortsRelocateTimer = null;
+  let retryRaf = null;
+  let shortsRelocateRaf = null;
   let sliderSaveTimer = null;
   let fsRefreshRaf = null;
   let fsRefreshTimer = null;
@@ -580,31 +581,72 @@ export function installFlashbangDefender(ctx) {
     return btn;
   }
 
-  function mountButtonWithRetry(attempt = 0) {
+  function clearMountTimers() {
     retryTimer = clearTimer(natives, retryTimer);
-    if (!isFn(doc.createElement)) return;
+    if (retryRaf !== null) {
+      if (isFn(natives.cancelAnimationFrame)) {
+        try { natives.cancelAnimationFrame(retryRaf); } catch {}
+      }
+      retryRaf = null;
+    }
+  }
+
+  function clearShortsRelocate() {
+    if (shortsRelocateRaf !== null) {
+      if (isFn(natives.cancelAnimationFrame)) {
+        try { natives.cancelAnimationFrame(shortsRelocateRaf); } catch {}
+      }
+      shortsRelocateRaf = null;
+    }
+  }
+
+  function mountButtonWithRetry(attempt = 0) {
+    clearMountTimers();
+    if (!isFn(doc.createElement)) return null;
     const pathname = win.location?.pathname;
     const onShorts = isShortsPathname(pathname);
-    if (!onShorts && pathname && !isMediaPath(pathname)) return;
+    if (!onShorts && pathname && !isMediaPath(pathname)) return null;
     const mounted = onShorts ? ensureShortsButton() : ensurePlayerButton();
-    if (mounted || attempt >= 12) return;
+    if (mounted) return mounted;
+    if (onShorts) {
+      if (attempt < 2 && isFn(natives.requestAnimationFrame)) {
+        retryRaf = natives.requestAnimationFrame(() => {
+          retryRaf = null;
+          mountButtonWithRetry(attempt + 1);
+        });
+        return null;
+      }
+      if (attempt >= 3) return null;
+      retryTimer = natives.setTimeout(() => {
+        retryTimer = null;
+        mountButtonWithRetry(attempt + 1);
+      }, attempt < 2 ? 250 : 500);
+      return null;
+    }
+    if (attempt >= 12) return null;
     retryTimer = natives.setTimeout(() => {
       retryTimer = null;
       mountButtonWithRetry(attempt + 1);
     }, attempt < 3 ? 120 : 300);
+    return null;
   }
 
   const syncAndMount = () => {
     syncFilterState();
-    mountButtonWithRetry(0);
-    shortsRelocateTimer = clearTimer(natives, shortsRelocateTimer);
-    if (isShortsPathname(win.location?.pathname) && isFn(doc.createElement)) {
-      shortsRelocateTimer = natives.setTimeout(() => {
-        shortsRelocateTimer = null;
+    clearShortsRelocate();
+    const mounted = mountButtonWithRetry(0);
+    if (
+      mounted &&
+      isShortsPathname(win.location?.pathname) &&
+      isFn(doc.createElement) &&
+      isFn(natives.requestAnimationFrame)
+    ) {
+      shortsRelocateRaf = natives.requestAnimationFrame(() => {
+        shortsRelocateRaf = null;
         if (isShortsPathname(win.location?.pathname)) {
           ensureShortsButton();
         }
-      }, 250);
+      });
     }
   };
 
@@ -680,7 +722,8 @@ export function installFlashbangDefender(ctx) {
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     clearFsRefreshTimers();
-    shortsRelocateTimer = clearTimer(natives, shortsRelocateTimer);
+    clearMountTimers();
+    clearShortsRelocate();
     closePopover();
     if (watchBtn.btn?.isConnected === false) Object.assign(watchBtn, fbMakeBtnState());
     if (shortsBtn.wrap?.isConnected === false) Object.assign(shortsBtn, fbMakeBtnState());

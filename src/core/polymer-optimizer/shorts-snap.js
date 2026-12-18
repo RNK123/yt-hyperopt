@@ -10,6 +10,33 @@ const SHORTS_WHEEL_ACCUM_RESET_MS = 150;
 const SHORTS_SNAP_EPSILON_PX = 4;
 const SHORTS_SCROLLABLE_CACHE_MS = 200;
 const POLYMER_OVERLAY_TAGS = ['tp-yt-iron-dropdown', 'tp-yt-paper-dialog'];
+const SHORTS_NON_SCROLLABLE_TAGS = new Set([
+  'VIDEO',
+  'SVG',
+  'PATH',
+  'IMG',
+  'CANVAS',
+  'BUTTON',
+  'A',
+  'SPAN',
+  'YT-ICON',
+  'YT-ICON-SHAPE',
+  'YTD-REEL-PLAYER-OVERLAY-RENDERER',
+  'YT-REEL-PLAYER-OVERLAY-VIEW-MODEL',
+  'REEL-ACTION-BAR-VIEW-MODEL',
+  'YT-REEL-METAPANEL-VIEW-MODEL',
+  'YT-SHORTS-VIDEO-TITLE-VIEW-MODEL',
+  'SHORTS-VIDEO-TITLE-VIEW-MODEL',
+  'DESKTOP-SHORTS-PLAYER-CONTROLS',
+  'REEL-PLAYER-HEADER-RENDERER',
+  'YTD-REEL-PLAYER-HEADER-RENDERER',
+  'YT-SHORTS-SUGGESTED-ACTION-VIEW-MODEL',
+  'YTD-REEL-VIDEO-RENDERER',
+  'YTD-REEL-VIDEO-RENDERER-COW',
+  'YTD-SHORTS',
+  'YTD-APP',
+  'YTD-PAGE-MANAGER',
+]);
 
 export function installDeferredShortsSnap(ctx) {
   if (!ctx || ctx.__ythoShortsSnapInstalled) return;
@@ -43,7 +70,8 @@ export function installDeferredShortsSnap(ctx) {
 
   function hasScrollableAncestor(node, boundary) {
     let el = unwrapTextNode(node);
-    if (el && isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper, .reel-video-in-sequence-new')) {
+    if (!el || el.tagName === 'VIDEO' || el.id === 'shorts-player') return false;
+    if (isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper, .reel-video-in-sequence-new')) {
       return false;
     }
     for (; el && el !== boundary; el = el.parentElement) {
@@ -55,13 +83,7 @@ export function installDeferredShortsSnap(ctx) {
       ) {
         return false;
       }
-      if (
-        tag === 'YTD-REEL-VIDEO-RENDERER' ||
-        tag === 'YTD-REEL-VIDEO-RENDERER-COW' ||
-        tag === 'YTD-SHORTS' ||
-        tag === 'YTD-APP' ||
-        tag === 'YTD-PAGE-MANAGER'
-      ) {
+      if (SHORTS_NON_SCROLLABLE_TAGS.has(tag)) {
         continue;
       }
       if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {
@@ -82,24 +104,19 @@ export function installDeferredShortsSnap(ctx) {
     return shortsEl?.querySelector?.(`.reel-video-in-sequence-new[id="${index}"]`) || null;
   }
 
-  function computeSnapTop(scroller, slideEl) {
-    if (
-      isFn(scroller?.getBoundingClientRect) &&
-      isFn(slideEl?.getBoundingClientRect)
-    ) {
-      const sr = scroller.getBoundingClientRect();
-      const tr = slideEl.getBoundingClientRect();
-      if (sr.height > 0) {
-        const centerOffset = tr.height > 0 && tr.height < sr.height ? (sr.height - tr.height) / 2 : 0;
-        return Math.max(0, Math.round((scroller.scrollTop || 0) + (tr.top - sr.top) - centerOffset));
-      }
+  function computeSnapTop(scroller, slideEl, preSr = null, preTr = null) {
+    const sr = preSr || (isFn(scroller?.getBoundingClientRect) ? scroller.getBoundingClientRect() : null);
+    const tr = preTr || (isFn(slideEl?.getBoundingClientRect) ? slideEl.getBoundingClientRect() : null);
+    if (sr && tr && sr.height > 0) {
+      const centerOffset = tr.height > 0 && tr.height < sr.height ? (sr.height - tr.height) / 2 : 0;
+      return Math.max(0, Math.round((scroller.scrollTop || 0) + (tr.top - sr.top) - centerOffset));
     }
     return null;
   }
 
-  function snapScrollerToSlide(scroller, slideEl, onlyIfMisaligned = false) {
+  function snapScrollerToSlide(scroller, slideEl, onlyIfMisaligned = false, preSr = null, preTr = null) {
     if (!scroller || !slideEl) return false;
-    const nextTop = computeSnapTop(scroller, slideEl);
+    const nextTop = computeSnapTop(scroller, slideEl, preSr, preTr);
     if (nextTop !== null) {
       if (onlyIfMisaligned && Math.abs(nextTop - (scroller.scrollTop || 0)) <= SHORTS_SNAP_EPSILON_PX) {
         return false;
@@ -120,31 +137,54 @@ export function installDeferredShortsSnap(ctx) {
 
   function findNearestShortsSlide(shortsEl, scroller) {
     if (!isFn(scroller?.getBoundingClientRect)) return null;
-    const slides = shortsEl?.querySelectorAll?.('.reel-video-in-sequence-new');
-    if (!slides || slides.length === 0) return null;
     const sr = scroller.getBoundingClientRect();
     if (sr.height <= 0) return null;
     const mid = sr.top + sr.height / 2;
     let best = null;
+    let bestRect = null;
     let bestDist = Infinity;
-    const scanRange = (lo, hi) => {
-      for (let i = lo; i <= hi; i++) {
-        const tr = slides[i].getBoundingClientRect();
-        if (tr.height <= 0) continue;
-        const dist = Math.abs(tr.top + tr.height / 2 - mid);
-        if (dist < bestDist) {
-          bestDist = dist;
-          best = slides[i];
-        }
+
+    const consider = (el) => {
+      if (!el || !isFn(el.getBoundingClientRect)) return;
+      const tr = el.getBoundingClientRect();
+      if (tr.height <= 0) return;
+      const dist = Math.abs(tr.top + tr.height / 2 - mid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = el;
+        bestRect = tr;
       }
     };
+
     const rawIdx = Number(shortsEl?.index);
+    if (Number.isInteger(rawIdx) && rawIdx >= 0) {
+      const curSlide = getShortsSlideEl(shortsEl, rawIdx);
+      if (curSlide) {
+        consider(curSlide);
+        if (best && bestDist < sr.height * 0.45) {
+          return { slide: best, sr, tr: bestRect };
+        }
+        const prev = curSlide.previousElementSibling;
+        if (prev?.classList?.contains?.('reel-video-in-sequence-new')) consider(prev);
+        const next = curSlide.nextElementSibling;
+        if (next?.classList?.contains?.('reel-video-in-sequence-new')) consider(next);
+        if (best && bestDist < sr.height * 0.55) {
+          return { slide: best, sr, tr: bestRect };
+        }
+      }
+    }
+
+    const slides = shortsEl?.querySelectorAll?.('.reel-video-in-sequence-new');
+    if (!slides || slides.length === 0) return best ? { slide: best, sr, tr: bestRect } : null;
+    const scanRange = (lo, hi) => {
+      for (let i = lo; i <= hi; i++) consider(slides[i]);
+    };
     if (slides.length > 5 && Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < slides.length) {
       scanRange(Math.max(0, rawIdx - 1), Math.min(slides.length - 1, rawIdx + 1));
-      if (best && bestDist < sr.height * 0.6) return best;
+      if (best && bestDist < sr.height * 0.6) return { slide: best, sr, tr: bestRect };
     }
     scanRange(0, slides.length - 1);
-    return best;
+    return best ? { slide: best, sr, tr: bestRect } : null;
   }
 
   function attachShortsWheelSnap(shortsEl) {
@@ -265,7 +305,7 @@ export function installDeferredShortsSnap(ctx) {
         if (!config.enabled || !config.disableHeavyTransitions || shortsEl.cowCarousel) return;
         if (Date.now() < (ctx.fsTransitionUntil || 0) || shortsEl.shouldUpdateItemHeight) return;
         const nearest = findNearestShortsSlide(shortsEl, scroller);
-        if (nearest) snapScrollerToSlide(scroller, nearest, true);
+        if (nearest) snapScrollerToSlide(scroller, nearest.slide, true, nearest.sr, nearest.tr);
       },
       { passive: true }
     );

@@ -68,6 +68,16 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
   let lastPointerDownCard = null;
   let lastNonNavDownTarget = null;
   let lastNonNavDownTs = 0;
+  let shortsHoverTimer = null;
+  let shortsHoverAnchor = null;
+
+  const clearShortsHover = () => {
+    if (shortsHoverTimer !== null) {
+      try { (ctx.natives?.clearTimeout || clearTimeout)(shortsHoverTimer); } catch {}
+      shortsHoverTimer = null;
+    }
+    shortsHoverAnchor = null;
+  };
 
   onSharedEvent(doc, 'seeking', () => {
     if (config.enabled) rt.seekBoost(1500);
@@ -206,12 +216,15 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       } else {
         const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
         if (shortsTarget) {
+          clearShortsHover();
           beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true, markStart: false });
           rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
           if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
         } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
+          clearShortsHover();
           beginMediaNav(anchor.href, null, { clearPending: true, withBoost: true, markStart: false });
           rt.abortHover?.(null, { includeUrgent: true });
+          if (config.warpWatchPrefetch) rt.pfShortsSeq?.({ urgent: true });
         } else {
           const browseTarget = extractBrowseTargetFromAnchor(anchor, win.location?.origin);
           if (browseTarget) activateBrowseNav(browseTarget, anchor.href);
@@ -346,13 +359,58 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           }
           const shortsTarget = extractShortsTargetFromAnchor(anchor, win.location?.origin);
           if (shortsTarget) {
+            clearShortsHover();
             beginMediaNav(anchor.href, shortsTarget.videoId, { clearPending: true, withBoost: true });
             rt.navS = { videoId: shortsTarget.videoId, ts: Date.now() };
             if (config.warpWatchPrefetch) pf.shorts(shortsTarget, null, { urgent: true });
+          } else if (isSeedlessShortsHref(anchor.href, win.location?.origin)) {
+            clearShortsHover();
+            beginMediaNav(anchor.href, null, { clearPending: true, withBoost: true });
+            rt.abortHover?.(null, { includeUrgent: true });
+            if (config.warpWatchPrefetch) rt.pfShortsSeq?.({ urgent: true });
           }
         }
       }
     }, { passive: true, capture: true });
+
+    onSharedEvent(
+      doc,
+      'pointerover',
+      (ev) => {
+        if (!config.enabled || !config.warpWatchPrefetch || ev.pointerType === 'touch') return;
+        const anchor = wtClosestAnchor(ev.target, true);
+        if (!anchor || !anchor.href) return;
+        if (anchor === shortsHoverAnchor) return;
+        const origin = win.location?.origin;
+        const isSeedless = isSeedlessShortsHref(anchor.href, origin);
+        const shortsTarget = isSeedless ? null : extractShortsTargetFromAnchor(anchor, origin);
+        if (!isSeedless && !shortsTarget) return;
+        clearShortsHover();
+        shortsHoverAnchor = anchor;
+        const st = ctx.natives?.setTimeout || setTimeout;
+        shortsHoverTimer = st(() => {
+          shortsHoverTimer = null;
+          if (!config.enabled || !config.warpWatchPrefetch) return;
+          if (isSeedless) rt.pfShortsSeq?.({ lowPriority: true });
+          else if (shortsTarget) pf.shorts(shortsTarget, null, { lowPriority: true });
+        }, 65);
+      },
+      { passive: true, capture: true }
+    );
+
+    onSharedEvent(
+      doc,
+      'pointerout',
+      (ev) => {
+        if (!shortsHoverAnchor) return;
+        const rel = ev?.relatedTarget;
+        if (rel && isFn(shortsHoverAnchor.contains) && shortsHoverAnchor.contains(rel)) return;
+        clearShortsHover();
+      },
+      { passive: true, capture: true }
+    );
+
+    onSharedEvent(win, 'yt-navigate-start', clearShortsHover, { passive: true });
   };
 
   runWhenDomReady(ctx, attachDeferredInteractiveListeners);
