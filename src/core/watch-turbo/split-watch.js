@@ -351,6 +351,13 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
     abortController,
   };
   entry.splitState = splitState;
+  entry.countedPrefetch = false;
+  entry.markPrefetched = () => {
+    if (!entry.countedPrefetch) {
+      entry.countedPrefetch = true;
+      stats.getWatchPrefetched += 1;
+    }
+  };
 
   const playerPromise = rt
     .nf(playerUrl, playerOpts)
@@ -492,7 +499,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
           splitState.rec = rec;
           splitState.done = true;
           storeBoundedGetWatch(rt.gwC, key, rec);
-          stats.getWatchPrefetched += 1;
+          entry.markPrefetched();
           return rec;
         }
         return null;
@@ -532,6 +539,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         splitState.rec = rec;
         splitState.done = true;
         storeBoundedGetWatch(rt.gwC, key, rec);
+        entry.markPrefetched();
         return rec;
       }
       return null;
@@ -573,6 +581,7 @@ export function claimSplitWatch(
   if (st.failed || st.cancelled) return baseFetch.apply(thisArg, args);
 
   const serveSplit = (pRes) => {
+    entry.markPrefetched?.();
     stats.getWatchHits += 1;
     stats.getWatchSplitFastPaths = (stats.getWatchSplitFastPaths || 0) + 1;
     stats.getWatchSplitInFlightHits = (stats.getWatchSplitInFlightHits || 0) + 1;
@@ -719,6 +728,7 @@ export function claimSplitWatchPlayer(
     if (st.playerRes) {
       const pRes = st.playerRes;
       st.playerRes = null;
+      entry.markPrefetched?.();
       return Promise.resolve(servePayload(pRes, st.gvOrigins, st.shieldPatched));
     }
     return st.playerPromise.then((pRes) => {
@@ -726,6 +736,7 @@ export function claimSplitWatchPlayer(
         return baseFetch.apply(thisArg, args);
       }
       st.playerRes = null;
+      entry.markPrefetched?.();
       return servePayload(pRes, st.gvOrigins, st.shieldPatched);
     });
   }

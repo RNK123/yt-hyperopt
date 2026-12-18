@@ -144,6 +144,19 @@ export function installTelemetryCollector(ctx) {
     }
   }
 
+  // Hydrate cold-load timings captured at boot before this lazy collector was installed.
+  const bootCold = ctx.__ythoColdTiming;
+  if (bootCold && !coldLoadInvalidated) {
+    if (bootCold.finishMs !== null && !coldLoadFinishCaptured) {
+      coldLoadFinishCaptured = true;
+      tcRecordTiming(pendingTimings.coldLoadToFinishMs, 'coldLoadToFinishMs', bootCold.finishMs, TELEMETRY_MAX_COLD_LOAD_MS);
+    }
+    if (bootCold.playMs !== null && !coldLoadCaptured && !coldLoadPlayInvalidated) {
+      coldLoadCaptured = true;
+      tcRecordTiming(pendingTimings.coldLoadToPlayingMs, 'coldLoadToPlayingMs', bootCold.playMs, TELEMETRY_MAX_COLD_PLAY_MS);
+    }
+  }
+
   function finalizeColdLcp() {
     if (coldLoadLcpFinalized) return;
     coldLoadLcpFinalized = true;

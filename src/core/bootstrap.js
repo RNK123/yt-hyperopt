@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, onSharedEvent, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
+import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, monoNow, onSharedEvent, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
@@ -246,8 +246,23 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     win.addEventListener?.('script-load-dpj', idleBoost.wrapYt);
     onDomReady(idleBoost.wrapYt);
     if (doc) {
+      const coldTiming = (ctx.__ythoColdTiming = { finishMs: null, playMs: null, invalidated: Boolean(doc.hidden) });
+      let bootSawNavStart = false;
+      onSharedEvent(win, 'yt-navigate-start', () => {
+        bootSawNavStart = true;
+        coldTiming.invalidated = true;
+      }, { passive: true });
+      onSharedEvent(win, 'yt-navigate-finish', () => {
+        if (!bootSawNavStart && !coldTiming.invalidated && coldTiming.finishMs === null && !doc.hidden) {
+          coldTiming.finishMs = monoNow(win);
+        }
+      }, { passive: true });
       const onBootVideoReady = (ev) => {
         if (ev?.target?.tagName === 'VIDEO' && !ev.target.closest?.('#inline-preview-player')) {
+          if (ev.type === 'playing' && !bootSawNavStart && !coldTiming.invalidated && coldTiming.playMs === null && !doc.hidden) {
+            const p = win.location?.pathname || '';
+            if (p === '/watch' || p.startsWith('/shorts/')) coldTiming.playMs = monoNow(win);
+          }
           idleBoost.markNavPlaying(true);
         }
       };

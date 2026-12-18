@@ -235,6 +235,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
             ) {
               return null;
             }
+            stats.getWatchPrefetched += 1;
             return buildShortsRecord(res, bytes, bodyText, { playerParams: effectivePlayerParams }, preparse);
           }
         );
@@ -601,7 +602,6 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     onShortsNavStart(isShortsDest) {
       if (!isShortsDest) abortInFlight();
     },
-    onShortsPlaying() {},
     onShortsNavFinish(curVid) {
       if (curVid) markShortId(curVid);
     },

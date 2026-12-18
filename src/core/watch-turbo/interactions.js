@@ -86,7 +86,6 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     } else if (ev.type === 'playing' && (win.location?.pathname || '').startsWith('/shorts/')) {
       if (target.closest?.('#movie_player')) return;
       boost.markNavPlaying?.();
-      rt.onShortsPlaying?.();
     }
   };
   onSharedEvent(doc, 'playing', onWatchVideoReady, { passive: true, capture: true });

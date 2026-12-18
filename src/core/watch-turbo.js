@@ -192,7 +192,6 @@ export function installWatchTurbo(ctx) {
     setPend: setPendingNav,
     getPend: getActivePendingNav,
     clrNav: clearActiveNav,
-    onShortsPlaying: null,
     markShortId: null,
     bufferedGw: false,
     markBufferedGw: () => {
@@ -433,7 +432,6 @@ export function installWatchTurbo(ctx) {
   shorts = createShortsTurbo(ctx, rt, scannerApi, boost);
   pf.shorts = shorts.prefetch;
   rt.markShortId = shorts.markId;
-  rt.onShortsPlaying = () => shorts.onShortsPlaying?.();
   attachAutoplayPrefetch(ctx, rt, pf);
   const handleFetch = createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, shorts);
 

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createShortsTurbo } from '../src/core/watch-turbo/shorts-turbo.js';
 import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
+import { installDeferredShortsSnap } from '../src/core/polymer-optimizer/shorts-snap.js';
+import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 
@@ -86,4 +88,88 @@ test('polymer-optimizer: extra avatar image tags defined after the define hook i
   await flush(2);
   const proto = Avatar.prototype;
   assert.ok(proto.__ytHyperOptPatched || proto.updateImage_.name === 'hyperThumbHint', 'yt-avatar-shape must be patched');
+});
+
+test('shorts-snap: guards mismatched getActiveReelVideo IDs and ignores wheel inside yt-sheet-view-model', () => {
+  const wheelListeners = [];
+  const scrolled = [];
+  const slide0 = { id: '0', getBoundingClientRect: () => ({ top: 0, height: 600 }) };
+  const slide1 = { id: '1', getBoundingClientRect: () => ({ top: 600, height: 600 }) };
+  const scroller = {
+    scrollTop: 0,
+    getBoundingClientRect: () => ({ top: 0, height: 600 }),
+    scrollTo: (opts) => scrolled.push(opts.top),
+    addEventListener: (t, fn) => { if (t === 'wheel') wheelListeners.push(fn); },
+  };
+  const shortsEl = {
+    index: 0,
+    cowCarousel: false,
+    shortsContainer: scroller,
+    // Simulate a broken/changed getActiveReelVideo that ignores index and returns slide0
+    getActiveReelVideo: () => slide0,
+    querySelector: (sel) => (sel === '.reel-video-in-sequence-new[id="1"]' ? slide1 : null),
+  };
+  class FakeShorts {}
+  const ce = {
+    get: (n) => (n === 'ytd-shorts' ? FakeShorts : undefined),
+    define() {},
+    whenDefined: () => new Promise(() => {}),
+  };
+  const win = {
+    location: { pathname: '/shorts/t5uK5nuz2p0', href: 'https://www.youtube.com/shorts/t5uK5nuz2p0' },
+    customElements: ce,
+    addEventListener() {},
+  };
+  const doc = {
+    readyState: 'complete',
+    querySelector: (sel) => (sel === 'ytd-shorts' ? shortsEl : null),
+  };
+  installDeferredShortsSnap({ win, doc, config: { ...DEFAULT_CONFIG, enabled: true, disableHeavyTransitions: true } });
+  assert.equal(wheelListeners.length, 1);
+
+  // Wheel inside yt-sheet-view-model must NOT be prevented
+  let prevented = false;
+  wheelListeners[0]({
+    deltaY: 120,
+    deltaX: 0,
+    deltaMode: 0,
+    target: { closest: (sel) => (sel.includes('yt-sheet-view-model') ? {} : null) },
+    preventDefault: () => { prevented = true; },
+  });
+  assert.equal(prevented, false);
+  assert.equal(scrolled.length, 0);
+
+  // Wheel on player advances to slide1 despite getActiveReelVideo returning slide0
+  wheelListeners[0]({
+    deltaY: 120,
+    deltaX: 0,
+    deltaMode: 0,
+    target: { closest: (sel) => (sel.includes('#shorts-player') ? {} : null) },
+    preventDefault: () => { prevented = true; },
+  });
+  assert.equal(prevented, true);
+  assert.deepEqual(scrolled, [600]);
+});
+
+test('telemetry-collector: hydrates early boot cold-load timings when installed lazily', () => {
+  const win = {
+    location: { pathname: '/shorts/t5uK5nuz2p0', href: 'https://www.youtube.com/shorts/t5uK5nuz2p0' },
+    performance: { now: () => 5200 },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  win.top = win;
+  const doc = { hidden: false, readyState: 'complete', addEventListener() {}, removeEventListener() {} };
+  const tc = installTelemetryCollector({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG },
+    stats: createStats(),
+    natives: { setTimeout, clearTimeout, setInterval, clearInterval },
+    __ythoColdTiming: { finishMs: 1840.4, playMs: 2150.7, invalidated: false },
+  });
+  const metrics = tc.getSessionMetrics();
+  assert.equal(metrics.coldLoadToFinishMs, 1840);
+  assert.equal(metrics.coldLoadToPlayingMs, 2151);
+  tc.destroy();
 });
