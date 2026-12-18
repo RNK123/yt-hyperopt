@@ -144,59 +144,43 @@ export function installShieldRequestHooks(ctx, env) {
   psTryWrapProp(jsonObj, 'parse', () => {
     ctx.hasJsonParseHook = true;
     return function hyperShieldParse(text, reviver) {
+      if (!config.enabled || (typeof text === 'string' && text.length < 24)) {
+        return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
+      }
       const res = arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
-      if (res === null || typeof res !== 'object' || !config.enabled) return res;
-      if (typeof text === 'string' && text.length < 24) return res;
+      if (res === null || typeof res !== 'object') return res;
       if (Array.isArray(res)) {
         const len = res.length;
         if (len === 0) return res;
         const first = res[0];
         if (first === null || typeof first !== 'object') return res;
-        if (!config.proactiveAdShield && !(config.trimWatchPayload && ctx.onWatchNextParsed)) {
-          return res;
-        }
+        const wantPlayer = config.proactiveAdShield;
+        const wantWn = Boolean(config.trimWatchPayload && ctx.onWatchNextParsed);
+        if (!wantPlayer && !wantWn) return res;
         const lim = len < 8 ? len : 8;
         let hasPlayer = false;
         let hasWatchNext = false;
         for (let i = 0; i < lim; i++) {
           const item = res[i];
           if (item !== null && typeof item === 'object') {
-            if (item.playerResponse !== undefined) hasPlayer = true;
-            if (item.watchNextResponse !== undefined) hasWatchNext = true;
+            if (wantPlayer && item.playerResponse !== undefined) hasPlayer = true;
+            if (wantWn && item.watchNextResponse !== undefined) hasWatchNext = true;
           }
         }
-        if (hasPlayer && config.proactiveAdShield) handleParsedResponse(res);
-        if (hasWatchNext && config.trimWatchPayload && ctx.onWatchNextParsed) {
+        if (hasPlayer) handleParsedResponse(res);
+        if (hasWatchNext) {
           for (let i = 0; i < lim; i++) trimWnOnce(res[i]?.watchNextResponse);
         }
       } else {
-        if (res.responseContext === undefined && res.expiration !== undefined && res.playabilityStatus === undefined) {
+        if (res.expiration !== undefined && res.responseContext === undefined && res.playabilityStatus === undefined) {
           return res;
         }
-        const ps = res.playabilityStatus;
-        const pr = res.playerResponse;
-        const contents = res.contents;
-        const wnResp = res.watchNextResponse;
-        const actions = res.actions;
-        const items = res.items;
-        const rra = res.onResponseReceivedActions;
-        const overlay = res.overlay;
-        if (
-          ps === undefined &&
-          pr === undefined &&
-          contents === undefined &&
-          wnResp === undefined &&
-          actions === undefined &&
-          items === undefined &&
-          rra === undefined &&
-          overlay === undefined
-        ) {
-          return res;
-        }
-        if (config.proactiveAdShield && (ps !== undefined || pr !== undefined)) {
+        if (config.proactiveAdShield && (res.playabilityStatus !== undefined || res.playerResponse !== undefined)) {
           handleParsedResponse(res);
         }
-        if (config.trimWatchPayload) {
+        if (config.trimWatchPayload && (ctx.onWatchNextParsed || ctx.onFeedParsed)) {
+          const contents = res.contents;
+          const wnResp = res.watchNextResponse;
           if (
             ctx.onWatchNextParsed &&
             (wnResp !== undefined ||
@@ -208,18 +192,17 @@ export function installShieldRequestHooks(ctx, env) {
             if (!trimWnOnce(res)) trimWnOnce(wnResp);
           } else if (
             ctx.onFeedParsed &&
-            (contents !== undefined || rra !== undefined || overlay !== undefined)
+            (contents !== undefined || res.onResponseReceivedActions !== undefined || res.overlay !== undefined)
           ) {
             maybeTrimFeedInPlace(res, contents);
           }
         }
-        if (
-          config.cleanMenus &&
-          ctx.onMenuParsed &&
-          ((actions !== undefined && Array.isArray(actions)) ||
-            (items !== undefined && Array.isArray(items)))
-        ) {
-          ctx.onMenuParsed(res);
+        if (config.cleanMenus && ctx.onMenuParsed) {
+          const actions = res.actions;
+          const items = res.items;
+          if ((actions !== undefined && Array.isArray(actions)) || (items !== undefined && Array.isArray(items))) {
+            ctx.onMenuParsed(res);
+          }
         }
       }
       return res;

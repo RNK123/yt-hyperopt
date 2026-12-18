@@ -1,5 +1,5 @@
 import { trimGetWatchPayload, trimWatchNextPayload } from '../payload-trimmer.js';
-import { NATIVE_JSON_PARSE, extractCurrentVideoId, getYtcfgValue, isObj, isStr, setBounded } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, extractCurrentVideoId, getYtcfgValue, isFn, isObj, isStr, setBounded } from '../dom-helpers.js';
 import { MAX_GET_WATCH_CACHE_BYTES, MAX_GET_WATCH_SCAN_BYTES } from './constants.js';
 import { extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
 import {
@@ -18,7 +18,9 @@ import {
   toUint8Array,
   wtBuildWatchRequestPayloads,
   wtCreateAbortController,
+  wtIsJsonObjectBytes,
   wtIsJsonObjectText,
+  wtMakeBytesRecord,
   wtTrimPayloadAndCount,
   wtZeroBasedPlaylistIndex,
 } from './body-utils.js';
@@ -98,14 +100,26 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
           }
           return null;
         }
-        const rawText = await res.text();
-        if (abortController?.signal?.aborted || !rawText || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
-          return null;
+        let rec;
+        if (ctx.hasJsonParseHook && isFn(res.arrayBuffer)) {
+          const buf = await res.arrayBuffer();
+          if (abortController?.signal?.aborted || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
+            return null;
+          }
+          const bodyBytes = new Uint8Array(buf);
+          // Never cache an empty/non-object body: serving it would break YouTube's JSON parse.
+          if (!wtIsJsonObjectBytes(bodyBytes)) return null;
+          rec = wtMakeBytesRecord(res, bodyBytes, ttlMs);
+        } else {
+          const rawText = await res.text();
+          if (abortController?.signal?.aborted || !rawText || !config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
+            return null;
+          }
+          const bodyText = transformText ? transformText(rawText) : rawText;
+          // Never cache an empty/non-object body: serving it would break YouTube's JSON parse.
+          if (!wtIsJsonObjectText(bodyText)) return null;
+          rec = makeTextRecord(res, bodyText, ttlMs);
         }
-        const bodyText = transformText ? transformText(rawText) : rawText;
-        // Never cache an empty/non-object body: serving it would break YouTube's JSON parse.
-        if (!wtIsJsonObjectText(bodyText)) return null;
-        const rec = makeTextRecord(res, bodyText, ttlMs);
         setBounded(cacheMap, key, rec, maxEntries);
         onStored?.();
         return rec;

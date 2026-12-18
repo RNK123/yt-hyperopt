@@ -94,13 +94,13 @@ function ptJoinBounds(raw, bounds, extraBounds = null) {
   return out + ']';
 }
 
-function ptSpliceServiceTracking(raw, config, ranges) {
+function ptSpliceServiceTracking(raw, config, ranges, rangeStart = 0, rangeEnd = raw.length) {
   if (config?.silenceTelemetry === false) return 0;
-  const stpIdx = raw.indexOf('"serviceTrackingParams":[');
-  if (stpIdx === -1) return 0;
+  const stpIdx = raw.indexOf('"serviceTrackingParams":[', rangeStart);
+  if (stpIdx === -1 || stpIdx >= rangeEnd) return 0;
   const arrStart = stpIdx + 24;
   const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
-  if (arrEnd === -1 || arrEnd <= arrStart + 1) return 0;
+  if (arrEnd === -1 || arrEnd >= rangeEnd || arrEnd <= arrStart + 1) return 0;
   const exp = ptExpandCommaRange(raw, stpIdx, arrEnd + 1, 123, 125);
   if (!exp) return 0;
   ranges.push(exp);
@@ -259,9 +259,9 @@ function ptSkipWs(raw, i, limit) {
 
 const PT_OVERLAY_AD_RE = /"(?:mealbarPromoRenderer|bannerPromoRenderer|statementBannerRenderer|primetimePromoRenderer|adSlotRenderer|displayAdRenderer|inlineSurveyRenderer|feedNudgeRenderer|enforcementMessageViewModel|upsellDialogRenderer|promotedSparklesWebRenderer|brandVideoSingletonRenderer)"\s*:/;
 
-function ptTrySpliceWatchNext(raw, config) {
-  const len = raw.length;
-  if (len < 2 || raw.charCodeAt(0) !== 123 || raw.charCodeAt(1) !== 34) return null;
+function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length, outRanges = null) {
+  const len = rangeEnd;
+  if (len - rangeStart < 2 || raw.charCodeAt(rangeStart) !== 123 || raw.charCodeAt(rangeStart + 1) !== 34) return null;
   const stripMovingThumbs = (config?.maxInlinePreviewPlayers ?? 0) === 0;
   const stripAmbient = Boolean(config?.disableAmbientMode);
 
@@ -273,68 +273,69 @@ function ptTrySpliceWatchNext(raw, config) {
   let wnIdx = -1;
 
   // Single-pass SIMD scan on `":` to detect bail-out keys AND locate top-level sections
-  let pos = raw.indexOf('":');
-  while (pos !== -1) {
+  let pos = raw.indexOf('":', rangeStart);
+  while (pos !== -1 && pos < len) {
+    const rel = pos - rangeStart;
     const c1 = raw.charCodeAt(pos - 1);
     if (c1 === 115) { // 's'
       const c2 = raw.charCodeAt(pos - 2);
-      if (c2 === 110 && pos >= 26 && raw.startsWith('"onResponseReceivedActions', pos - 26)) return null;
+      if (c2 === 110 && rel >= 26 && raw.startsWith('"onResponseReceivedActions', pos - 26)) return null;
       if (c2 === 116) {
-        if (pos >= 28 && raw.startsWith('"onResponseReceivedEndpoints', pos - 28)) return null;
-        if (pos >= 8 && raw.startsWith('"adSlots', pos - 8)) {
+        if (rel >= 28 && raw.startsWith('"onResponseReceivedEndpoints', pos - 28)) return null;
+        if (rel >= 8 && raw.startsWith('"adSlots', pos - 8)) {
           if (adSlotsIdx !== -1) return null;
           adSlotsIdx = pos - 8;
-        } else if (pos >= 13 && raw.startsWith('"adPlacements', pos - 13)) {
+        } else if (rel >= 13 && raw.startsWith('"adPlacements', pos - 13)) {
           if (adPlacementsIdx !== -1) return null;
           adPlacementsIdx = pos - 13;
-        } else if (stripAmbient && pos >= 18 && raw.startsWith('"pageVisualEffects', pos - 18)) {
+        } else if (stripAmbient && rel >= 18 && raw.startsWith('"pageVisualEffects', pos - 18)) {
           if (pveIdx !== -1) return null;
           pveIdx = pos - 18;
         } else if (wnIdx === -1 && (
-          (pos >= 26 && raw.startsWith('"twoColumnWatchNextResults', pos - 26)) ||
-          (pos >= 29 && raw.startsWith('"singleColumnWatchNextResults', pos - 29))
+          (rel >= 26 && raw.startsWith('"twoColumnWatchNextResults', pos - 26)) ||
+          (rel >= 29 && raw.startsWith('"singleColumnWatchNextResults', pos - 29))
         )) {
           wnIdx = pos + 2;
         }
-      } else if (c2 === 100 && pos >= 10 && raw.startsWith('"playerAds', pos - 10)) {
+      } else if (c2 === 100 && rel >= 10 && raw.startsWith('"playerAds', pos - 10)) {
         if (playerAdsIdx !== -1) return null;
         playerAdsIdx = pos - 10;
-      } else if (c2 === 108 && pos >= 17 && raw.startsWith('"engagementPanels', pos - 17)) {
+      } else if (c2 === 108 && rel >= 17 && raw.startsWith('"engagementPanels', pos - 17)) {
         if (epIdx !== -1) return null;
         epIdx = pos - 17;
       }
     } else if (c1 === 114) { // 'r'
       if (
-        (pos >= 13 && raw.startsWith('"hintRenderer', pos - 13)) ||
-        (pos >= 31 && raw.startsWith('"productsInVideoOverlayRenderer', pos - 31))
+        (rel >= 13 && raw.startsWith('"hintRenderer', pos - 13)) ||
+        (rel >= 31 && raw.startsWith('"productsInVideoOverlayRenderer', pos - 31))
       ) {
         return null;
       }
     } else if (c1 === 121) { // 'y'
-      if (stripMovingThumbs && pos >= 13 && raw.startsWith('"hoverOverlay', pos - 13)) {
+      if (stripMovingThumbs && rel >= 13 && raw.startsWith('"hoverOverlay', pos - 13)) {
         return null;
       }
-      if (pos >= 8 && raw.startsWith('"overlay', pos - 8)) {
+      if (rel >= 8 && raw.startsWith('"overlay', pos - 8)) {
         const valStart = ptSkipWs(raw, pos + 2, len);
         if (raw.charCodeAt(valStart) === 123) {
           const valEnd = ptFindJsonClose(raw, valStart, 123, 125);
-          if (valEnd !== -1 && PT_OVERLAY_AD_RE.test(raw.slice(valStart, valEnd + 1))) return null;
+          if (valEnd !== -1 && valEnd < len && PT_OVERLAY_AD_RE.test(raw.slice(valStart, valEnd + 1))) return null;
         }
       }
     } else if (c1 === 116) { // 't'
-      if (pos >= 5 && raw.startsWith('"hint', pos - 5)) return null;
+      if (rel >= 5 && raw.startsWith('"hint', pos - 5)) return null;
     } else if (c1 === 97) { // 'a' -> animationData / likeAnimationData / lottieAnimationData
-      if (pos >= 14 && raw.charCodeAt(pos - 2) === 116 && raw.startsWith('Data', pos - 4)) {
+      if (rel >= 14 && raw.charCodeAt(pos - 2) === 116 && raw.startsWith('Data', pos - 4)) {
         if (
           raw.startsWith('"animationData', pos - 14) ||
-          (pos >= 18 && raw.startsWith('"likeAnimationData', pos - 18)) ||
-          (pos >= 20 && raw.startsWith('"lottieAnimationData', pos - 20))
+          (rel >= 18 && raw.startsWith('"likeAnimationData', pos - 18)) ||
+          (rel >= 20 && raw.startsWith('"lottieAnimationData', pos - 20))
         ) {
           return null;
         }
       }
     } else if (stripMovingThumbs && c1 === 108) { // 'l' -> richThumbnail
-      if (pos >= 14 && raw.startsWith('"richThumbnail', pos - 14)) return null;
+      if (rel >= 14 && raw.startsWith('"richThumbnail', pos - 14)) return null;
     }
     pos = raw.indexOf('":', pos + 2);
   }
@@ -397,7 +398,8 @@ function ptTrySpliceWatchNext(raw, config) {
   }
 
   if (wnIdx !== -1) {
-    const secOuter = raw.indexOf('"secondaryResults":', wnIdx);
+    const secOuterRaw = raw.indexOf('"secondaryResults":', wnIdx);
+    const secOuter = secOuterRaw !== -1 && secOuterRaw < len ? secOuterRaw : -1;
 
     // 4a. Primary results.results.contents commercial shelf stripping (zero-parse, zero-slice when clean)
     const primLimit = secOuter !== -1 ? secOuter : len;
@@ -456,9 +458,9 @@ function ptTrySpliceWatchNext(raw, config) {
     // 4b. secondaryResults.secondaryResults.results array trimming (zero-parse, offset-tracked)
     if (secOuter !== -1) {
       const secInner = raw.indexOf('"secondaryResults":', secOuter + 19);
-      if (secInner !== -1) {
+      if (secInner !== -1 && secInner < len) {
         const resKey = raw.indexOf('"results":', secInner + 19);
-        if (resKey !== -1) {
+        if (resKey !== -1 && resKey < len) {
           const arrStart = ptSkipWs(raw, resKey + 10, len);
           if (raw.charCodeAt(arrStart) === 91) {
             const maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
@@ -539,7 +541,11 @@ function ptTrySpliceWatchNext(raw, config) {
 
   if (uiTrimmed === 0) return { text: raw, trimmedItems: 0 };
 
-  const stpTrimmed = ptSpliceServiceTracking(raw, config, ranges);
+  const stpTrimmed = ptSpliceServiceTracking(raw, config, ranges, rangeStart, len);
+  if (outRanges !== null) {
+    for (let i = 0; i < ranges.length; i++) outRanges.push(ranges[i]);
+    return { text: null, trimmedItems: uiTrimmed + stpTrimmed };
+  }
   const out = ptApplyRanges(raw, ranges);
   return out === null ? null : { text: out, trimmedItems: uiTrimmed + stpTrimmed };
 }
@@ -554,7 +560,7 @@ export function trimWatchNextPayload(rawJsonText, config) {
     rawJsonText,
     config,
     'trimWatchPayload',
-    hasWatchNextMarker,
+    null,
     (data) => (isObj(data) ? trimWatchNextObject(data, config) : null)
   );
 }
@@ -615,14 +621,10 @@ function ptTrySpliceGetWatch(raw, config) {
           if (isWatchNextKey && raw.charCodeAt(valStart) === 123) {
             const valEnd = ptFindJsonClose(raw, valStart, 123, 125);
             if (valEnd === -1) return null;
-            const wnSlice = raw.slice(valStart, valEnd + 1);
-            if (hasWatchNextMarker(wnSlice)) {
-              const spliced = ptTrySpliceWatchNext(wnSlice, config);
-              if (spliced === null) return null;
-              if (spliced.trimmedItems > 0) {
-                totalTrimmed += spliced.trimmedItems;
-                ranges.push({ start: valStart, end: valEnd + 1, replacement: spliced.text });
-              }
+            const spliced = ptTrySpliceWatchNext(raw, config, valStart, valEnd + 1, ranges);
+            if (spliced === null) return null;
+            if (spliced.trimmedItems > 0) {
+              totalTrimmed += spliced.trimmedItems;
             }
             kp = ptSkipWs(raw, valEnd + 1, len);
           } else {
@@ -673,7 +675,7 @@ export function trimGetWatchPayload(rawJsonText, config) {
   }
   const spliced = ptTrySpliceGetWatch(rawJsonText, config);
   if (spliced !== null) return spliced;
-  return ptTrimJsonPayload(rawJsonText, config, 'trimWatchPayload', hasWatchNextMarker, (parsed) => {
+  return ptTrimJsonPayload(rawJsonText, config, 'trimWatchPayload', null, (parsed) => {
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
     let totalTrimmed = 0;
     let totalUiTrimmed = 0;
@@ -693,14 +695,17 @@ export function trimBrowseOrSearchPayload(rawJsonText, config) {
   if (!config?.enabled || !config.trimWatchPayload || !rawJsonText || !isStr(rawJsonText)) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
+  const re = config.disableAmbientMode ? FEED_AD_OR_AMBIENT_SUBSTRING_RE : FEED_AD_SUBSTRING_RE;
+  if (!re.test(rawJsonText)) {
+    return { text: rawJsonText, trimmedItems: 0 };
+  }
   const spliced = ptTrySpliceFeedAds(rawJsonText, config);
   if (spliced !== null) return spliced;
-  const re = config.disableAmbientMode ? FEED_AD_OR_AMBIENT_SUBSTRING_RE : FEED_AD_SUBSTRING_RE;
   return ptTrimJsonPayload(
     rawJsonText,
     config,
     'trimWatchPayload',
-    (s) => re.test(s),
+    null,
     (data) => (isObj(data) ? stripAdsFromFeedData(data, config) : null)
   );
 }

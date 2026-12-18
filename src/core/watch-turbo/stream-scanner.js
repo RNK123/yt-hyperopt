@@ -211,6 +211,8 @@ export function createStreamScanner(ctx, rt) {
   const { win, config } = ctx;
   const recentGvOrigins = [];
   let lastKnownGvWarmAt = 0;
+  let lastGvEmittedAt = 0;
+  let lastGvEmittedGen = -1;
   const getWarmOriginFn = () => ctx.onWarmMediaOrigin || ctx.onPreconnectOrigin || null;
 
   function rememberGvOrigin(origin) {
@@ -229,6 +231,7 @@ export function createStreamScanner(ctx, rt) {
     const now = Date.now();
     if (now - lastKnownGvWarmAt < 2_000) return false;
     lastKnownGvWarmAt = now;
+    lastGvEmittedAt = now;
     for (let i = 0; i < recentGvOrigins.length; i++) {
       warmOrigin(recentGvOrigins[i]);
     }
@@ -266,11 +269,19 @@ export function createStreamScanner(ctx, rt) {
   function emitGooglevideoOrigins(origins) {
     if (!origins) return;
     const warmOrigin = getWarmOriginFn();
+    let emitted = false;
     for (let i = 0; i < origins.length; i++) {
       const origin = origins[i];
       if (!origin) continue;
       rememberGvOrigin(origin);
-      if (warmOrigin) warmOrigin(origin);
+      if (warmOrigin) {
+        warmOrigin(origin);
+        emitted = true;
+      }
+    }
+    if (emitted) {
+      lastGvEmittedAt = Date.now();
+      lastGvEmittedGen = rt.wGen;
     }
   }
 
@@ -360,6 +371,12 @@ export function createStreamScanner(ctx, rt) {
     const warmOrigin = getWarmOriginFn();
     if (!res || !isFn(res.clone) || !config.cdnPreconnect || !warmOrigin) return;
     const startWatchGen = rt.wGen;
+    if (
+      lastGvEmittedGen === startWatchGen ||
+      (recentGvOrigins.length >= 2 && Date.now() - lastGvEmittedAt < 20_000)
+    ) {
+      return;
+    }
     let cloned;
     try {
       cloned = res.clone();
@@ -370,7 +387,11 @@ export function createStreamScanner(ctx, rt) {
       const reader = cloned.body.getReader();
       const scanner = createGetWatchScanner((origin) => {
         rememberGvOrigin(origin);
-        if (config.enabled && rt.wGen === startWatchGen) (getWarmOriginFn())?.(origin);
+        if (config.enabled && rt.wGen === startWatchGen) {
+          (getWarmOriginFn())?.(origin);
+          lastGvEmittedAt = Date.now();
+          lastGvEmittedGen = startWatchGen;
+        }
       }, 131_072);
       const shouldStop = () => !config.enabled || rt.wGen !== startWatchGen || scanner.isDone();
       if (shouldStop()) {
