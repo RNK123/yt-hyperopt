@@ -37,10 +37,12 @@ export const CORE_BOOT_FILES = [
   'src/core/player-shield/request-hooks.js',
   'src/core/player-shield.js',
   'src/core/payload-trimmer/feed-ads.js',
+  'src/core/payload-trimmer/menus.js',
   'src/core/payload-trimmer.js',
   'src/core/page-load-accelerator/cold-preload.js',
   'src/core/page-load-accelerator/warmups.js',
   'src/core/page-load-accelerator/font-defer.js',
+  'src/core/page-load-accelerator/menu-height.js',
   'src/core/page-load-accelerator.js',
   'src/core/net-pipeline.js',
   'src/core/timer-scheduler.js',
@@ -61,9 +63,7 @@ export const CORE_DEFERRED_FILES = [
   'src/core/player-shield/iframe-guard.js',
   'src/core/player-shield/dom-recovery.js',
   'src/core/payload-trimmer/raw-json.js',
-  'src/core/payload-trimmer/menus.js',
   'src/core/page-load-accelerator/deferred-warmups.js',
-  'src/core/page-load-accelerator/menu-height.js',
   'src/core/watch-turbo/constants.js',
   'src/core/watch-turbo/extractors.js',
   'src/core/watch-turbo/hover-dwell.js',
@@ -103,9 +103,7 @@ const ALLOWED_BOOT_TO_DEFERRED = new Set([
   'src/core/player-shield/iframe-guard.js',
   'src/core/player-shield/dom-recovery.js',
   'src/core/payload-trimmer/raw-json.js',
-  'src/core/payload-trimmer/menus.js',
   'src/core/page-load-accelerator/deferred-warmups.js',
-  'src/core/page-load-accelerator/menu-height.js',
 ]);
 
 export function stripModuleSyntax(source) {

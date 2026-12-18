@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   trimWatchNextPayload,
   trimAccountMenuPayload,
@@ -8,6 +9,7 @@ import {
 import { DEFAULT_CONFIG, sanitizeConfig } from '../src/core/config.js';
 import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
 import { createStats } from '../src/core/stats.js';
+import { CORE_BOOT_FILES, CORE_DEFERRED_FILES } from '../scripts/build.mjs';
 
 test('payload-trimmer removes ads/shopping panels and caps sidebar while preserving continuation', () => {
   const results = [];
@@ -300,12 +302,17 @@ test('trimGuidePayload removes Explore, More from YouTube, and Report history wh
     ],
   };
 
-  const raw = JSON.stringify(payload);
+  const raw = JSON.stringify({
+    ...payload,
+    footer: { guideFooterRenderer: { copyright: { simpleText: '© 2026 Google LLC' } } },
+  });
   assert.equal(trimGuidePayload(raw, { ...DEFAULT_CONFIG, cleanMenus: false }).trimmedItems, 0);
 
   const { text, trimmedItems } = trimGuidePayload(raw, DEFAULT_CONFIG);
-  assert.equal(trimmedItems, 10); // 4 Explore + 4 More from YT + 1 standalone Report + 1 mixed Report
-  const items = JSON.parse(text).items;
+  assert.equal(trimmedItems, 11); // 4 Explore + 4 More from YT + 1 standalone Report + 1 mixed Report + 1 footer
+  const parsed = JSON.parse(text);
+  assert.equal(parsed.footer, undefined);
+  const items = parsed.items;
   assert.equal(items.length, 5);
   assert.ok(items[0].guideSectionRenderer);
   assert.ok(items[1].guideSubscriptionsSectionRenderer);
@@ -313,6 +320,15 @@ test('trimGuidePayload removes Explore, More from YouTube, and Report history wh
   assert.equal(items[3].guideSectionRenderer.formattedTitle.simpleText, 'Vous');
   assert.equal(items[4].guideSectionRenderer.items.length, 1);
   assert.equal(items[4].guideSectionRenderer.items[0].guideEntryRenderer.formattedTitle.simpleText, 'Paramètres');
+});
+
+test('guide/menu trimming is bundled in Phase A boot and content.css hides ytd-guide-renderer #footer', () => {
+  assert.equal(CORE_BOOT_FILES.includes('src/core/payload-trimmer/menus.js'), true);
+  assert.equal(CORE_BOOT_FILES.includes('src/core/page-load-accelerator/menu-height.js'), true);
+  assert.equal(CORE_DEFERRED_FILES.includes('src/core/payload-trimmer/menus.js'), false);
+  assert.equal(CORE_DEFERRED_FILES.includes('src/core/page-load-accelerator/menu-height.js'), false);
+  const css = fs.readFileSync(new URL('../extension/content.css', import.meta.url), 'utf8');
+  assert.match(css, /html\[data-ytho-cleanmenus="1"\]\s+ytd-guide-renderer\s+#footer\s*\{\s*display:\s*none\s*!important;/);
 });
 
 test('page-load-accelerator trims menu JSON live, toggles cleanMenus cleanly, handles binary request bodies, and skips protobuf', async () => {

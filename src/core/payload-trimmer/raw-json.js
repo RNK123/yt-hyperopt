@@ -6,6 +6,7 @@ import {
   PROMOTED_ITEM_KEY_SET,
   SIDEBAR_STRUCTURAL_KEY_SET,
   getWatchNextContainer,
+  ptTrimJsonPayload,
   stripAdsFromFeedData,
   trimWatchNextObject,
 } from './feed-ads.js';
@@ -541,20 +542,6 @@ function ptTrySpliceWatchNext(raw, config) {
   const stpTrimmed = ptSpliceServiceTracking(raw, config, ranges);
   const out = ptApplyRanges(raw, ranges);
   return out === null ? null : { text: out, trimmedItems: uiTrimmed + stpTrimmed };
-}
-
-export function ptTrimJsonPayload(raw, cfg, flagKey, precheck, trimFn, emptyExtra = null) {
-  if (!cfg?.enabled || !cfg[flagKey] || !raw || !isStr(raw) || !precheck(raw)) {
-    return emptyExtra ? { text: raw, trimmedItems: 0, ...emptyExtra } : { text: raw, trimmedItems: 0 };
-  }
-  const data = parseJsonSafe(raw);
-  const res = trimFn(data);
-  const changed = Boolean(res && res.uiTrimmed > 0);
-  const text = changed ? NATIVE_JSON_STRINGIFY(data) : raw;
-  const trimmedItems = changed ? res.trimmedItems : 0;
-  return emptyExtra
-    ? { text, trimmedItems, menuStyle: res?.menuStyle ?? null, estimatedHeight: res?.estimatedHeight ?? null }
-    : { text, trimmedItems };
 }
 
 export function trimWatchNextPayload(rawJsonText, config) {

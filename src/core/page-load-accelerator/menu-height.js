@@ -215,7 +215,14 @@ export function plaCreateMenuHeightManager(ctx) {
         data.actions[0]?.updateMultiPageMenuAction?.menu?.multiPageMenuRenderer
       )) {
         key = 'account_menu';
-      } else if (Array.isArray(data.items) && data.items.length > 0 && data.items[0]?.guideSectionRenderer) {
+      } else if (
+        (Array.isArray(data.items) &&
+          data.items.length > 0 &&
+          (data.items[0]?.guideSectionRenderer ||
+            data.items[0]?.guideSubscriptionsSectionRenderer ||
+            data.items[0]?.guideSigninPromoRenderer)) ||
+        isObj(data.footer?.guideFooterRenderer)
+      ) {
         key = 'guide';
       } else {
         return;

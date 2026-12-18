@@ -1,6 +1,5 @@
 import { isObj, isStr } from '../dom-helpers.js';
-import { ptMkSet, stripServiceTrackingParams } from './feed-ads.js';
-import { ptTrimJsonPayload } from './raw-json.js';
+import { ptMkSet, ptTrimJsonPayload, stripServiceTrackingParams } from './feed-ads.js';
 
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
 
@@ -257,45 +256,56 @@ function isReportHistoryEntry(entry) {
 }
 
 export function trimGuideObject(data, config) {
-  if (!config?.enabled || !config.cleanMenus || !Array.isArray(data?.items)) {
+  if (!config?.enabled || !config.cleanMenus || !isObj(data)) {
+    return { trimmedItems: 0, uiTrimmed: 0 };
+  }
+  const hasItems = Array.isArray(data.items);
+  const hasFooter = isObj(data.footer);
+  if (!hasItems && !hasFooter) {
     return { trimmedItems: 0, uiTrimmed: 0 };
   }
 
   let uiTrimmed = 0;
-  let dw = 0;
-  const dLen = data.items.length;
-  for (let i = 0; i < dLen; i++) {
-    const item = data.items[i];
-    const sec = item?.guideSectionRenderer;
-    if (!sec || !Array.isArray(sec.items)) {
+  if (hasItems) {
+    let dw = 0;
+    const dLen = data.items.length;
+    for (let i = 0; i < dLen; i++) {
+      const item = data.items[i];
+      const sec = item?.guideSectionRenderer;
+      if (!sec || !Array.isArray(sec.items)) {
+        if (dw !== i) data.items[dw] = item;
+        dw += 1;
+        continue;
+      }
+      if (isHiddenGuideSection(sec)) {
+        uiTrimmed += sec.items.length;
+        continue;
+      }
+      const items = sec.items;
+      let iw = 0;
+      const iLen = items.length;
+      for (let k = 0; k < iLen; k++) {
+        const entry = items[k];
+        if (!(entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer))) {
+          if (iw !== k) items[iw] = entry;
+          iw += 1;
+        }
+      }
+      if (iw !== iLen) {
+        uiTrimmed += iLen - iw;
+        if (iw === 0) continue;
+        items.length = iw;
+      }
       if (dw !== i) data.items[dw] = item;
       dw += 1;
-      continue;
     }
-    if (isHiddenGuideSection(sec)) {
-      uiTrimmed += sec.items.length;
-      continue;
-    }
-    const items = sec.items;
-    let iw = 0;
-    const iLen = items.length;
-    for (let k = 0; k < iLen; k++) {
-      const entry = items[k];
-      if (!(entry?.guideEntryRenderer && isReportHistoryEntry(entry.guideEntryRenderer))) {
-        if (iw !== k) items[iw] = entry;
-        iw += 1;
-      }
-    }
-    if (iw !== iLen) {
-      uiTrimmed += iLen - iw;
-      if (iw === 0) continue;
-      items.length = iw;
-    }
-    if (dw !== i) data.items[dw] = item;
-    dw += 1;
-  }
 
-  if (dw !== dLen) data.items.length = dw;
+    if (dw !== dLen) data.items.length = dw;
+  }
+  if (hasFooter) {
+    delete data.footer;
+    uiTrimmed += 1;
+  }
   const stpTrimmed = stripServiceTrackingParams(data, config);
   return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed };
 }
@@ -305,7 +315,7 @@ export function trimGuidePayload(rawJsonText, config) {
     rawJsonText,
     config,
     'cleanMenus',
-    (s) => s.includes('guideSectionRenderer'),
+    (s) => s.includes('guideSectionRenderer') || s.includes('guideFooterRenderer'),
     (data) => trimGuideObject(data, config)
   );
 }

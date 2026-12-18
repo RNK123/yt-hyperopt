@@ -1,6 +1,21 @@
-import { isObj, isStr } from '../dom-helpers.js';
+import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, isObj, isStr } from '../dom-helpers.js';
 
 export const ptMkSet = (s) => new Set(s.split(' '));
+
+export function ptTrimJsonPayload(raw, cfg, flagKey, precheck, trimFn, emptyExtra = null) {
+  if (!cfg?.enabled || !cfg[flagKey] || !raw || !isStr(raw) || !precheck(raw)) {
+    return emptyExtra ? { text: raw, trimmedItems: 0, ...emptyExtra } : { text: raw, trimmedItems: 0 };
+  }
+  let data = null;
+  try { data = NATIVE_JSON_PARSE(raw); } catch { data = null; }
+  const res = trimFn(data);
+  const changed = Boolean(res && res.uiTrimmed > 0);
+  const text = changed ? NATIVE_JSON_STRINGIFY(data) : raw;
+  const trimmedItems = changed ? res.trimmedItems : 0;
+  return emptyExtra
+    ? { text, trimmedItems, menuStyle: res?.menuStyle ?? null, estimatedHeight: res?.estimatedHeight ?? null }
+    : { text, trimmedItems };
+}
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 export const PROMOTED_ITEM_KEY_SET = ptMkSet(

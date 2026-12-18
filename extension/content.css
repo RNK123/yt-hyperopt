@@ -311,12 +311,18 @@ html[data-ytho-noambient="1"] :is(ytd-reel-video-renderer, ytd-reel-video-render
   display: none !important;
 }
 
-/* 7. Clean Menus Account Spinner Sizing (cleanMenus) */
+/* 7. Clean Menus Account Spinner Sizing & Guide Footer Cleanup (cleanMenus) */
 html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-account"] #spinner.ytd-multi-page-menu-renderer {
   height: var(--ytho-account-menu-h, 592px) !important;
 }
 html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-system"] #spinner.ytd-multi-page-menu-renderer {
   height: var(--ytho-system-menu-h, 273px) !important;
+}
+html[data-ytho-cleanmenus="1"] ytd-guide-renderer #footer {
+  display: none !important;
+}
+html[data-ytho-cleanmenus="1"] ytd-guide-renderer #sections > :last-child {
+  border-bottom: none !important;
 }
 
 /* 8. Keep Shorts Fullscreen Button Visible Above 100% Browser Zoom (overrides YouTube's max-height: 723px / max-width: 552px hide rule) */
