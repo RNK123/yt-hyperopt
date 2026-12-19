@@ -268,10 +268,10 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       if (!anchor) return;
       if (!isNearOrAtThreshold()) return;
 
-      const targetUrl = parseNavigableSameOriginUrl(anchor, win);
-      if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;
       const reason = getResetTriggerReason();
       if (!reason) return;
+      const targetUrl = parseNavigableSameOriginUrl(anchor, win);
+      if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;
       const now = Date.now();
       if (now - lastHardResetAt < HARD_RESET_COOLDOWN_MS) {
         ev.preventDefault();

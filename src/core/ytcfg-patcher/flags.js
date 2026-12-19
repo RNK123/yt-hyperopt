@@ -181,7 +181,7 @@ function ytcfgFlagsSignature(c) {
     (c.silenceTelemetry ? 64 : 0) |
     (c.reduceBlurFilters ? 128 : 0) |
     (c.disableHeavyTransitions ? 256 : 0);
-  return `${b}|${c.maxInlinePreviewPlayers ?? 0}|${c.maxInitialSidebarItems ?? 10}`;
+  return `${b}|${c.maxInlinePreviewPlayers ?? 0}|${Math.max(6, Number(c.maxInitialSidebarItems) || 12)}`;
 }
 
 export function getCachedExperimentFlagEntries(c) {

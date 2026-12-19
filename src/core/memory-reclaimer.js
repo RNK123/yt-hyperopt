@@ -99,7 +99,9 @@ export function installMemoryReclaimer(ctx) {
   let lastScrollScanImgCount = -1;
   let lastScrollScanHeight = 0;
   const SCROLL_SCAN_COOLDOWN_MS = 8_000;
-  let seekPauseUntil = 0;
+  let seekOnlyPauseUntil = 0;
+  let navFsPauseUntil = 0;
+  const getPauseUntil = () => (seekOnlyPauseUntil > navFsPauseUntil ? seekOnlyPauseUntil : navFsPauseUntil);
   const chatEls = { items: null, scroller: null };
   let previewHostObserver = null;
 
@@ -206,7 +208,7 @@ export function installMemoryReclaimer(ctx) {
   function flushPendingOffloads() {
     pendingOffloadIdleId = null;
     if (pendingOffloadQueue.size === 0) return;
-    if (!config.enabled || !config.offloadOffscreenImages || Date.now() < seekPauseUntil || isDocumentFullscreen(doc)) {
+    if (!config.enabled || !config.offloadOffscreenImages || Date.now() < getPauseUntil() || isDocumentFullscreen(doc)) {
       pendingOffloadQueue.clear();
       return;
     }
@@ -230,7 +232,7 @@ export function installMemoryReclaimer(ctx) {
   function flushDeferredRestores() {
     deferredRestoreTimer = null;
     if (!config.enabled || !config.offloadOffscreenImages) { deferredRestoreQueue.clear(); return; }
-    const remaining = seekPauseUntil - Date.now();
+    const remaining = getPauseUntil() - Date.now();
     if (remaining > 0) { scheduleDeferredRestoreFlush(remaining + 250); return; }
     if (deferredRestoreQueue.size === 0) return;
     for (const img of deferredRestoreQueue) {
@@ -248,7 +250,7 @@ export function installMemoryReclaimer(ctx) {
   function queueDeferredRestore(img) {
     if (!img || (img.__ythoSaved === undefined && !savedImages.has(img))) return;
     deferredRestoreQueue.add(img);
-    scheduleDeferredRestoreFlush(Math.max(0, seekPauseUntil - Date.now()) + 250);
+    scheduleDeferredRestoreFlush(Math.max(0, getPauseUntil() - Date.now()) + 250);
   }
 
   function restoreAllOffloaded() {
@@ -272,7 +274,8 @@ export function installMemoryReclaimer(ctx) {
     if (!isFn(win.IntersectionObserver)) return;
     const hasRic = isFn(natives?.requestIdleCallback);
     io = new win.IntersectionObserver((entries) => {
-      const inTransition = seekPauseUntil > 0 && Date.now() < seekPauseUntil;
+      const pauseUntil = getPauseUntil();
+      const inTransition = pauseUntil > 0 && Date.now() < pauseUntil;
       const fs = isDocumentFullscreen(doc);
       for (let i = 0; i < entries.length; i++) {
         const entry = entries[i];
@@ -316,7 +319,7 @@ export function installMemoryReclaimer(ctx) {
     if (!config.enabled || !config.offloadOffscreenImages) return;
     if (!io) setupIntersectionObserver();
     if (!io) return;
-    if (!force && Date.now() < seekPauseUntil) return;
+    if (!force && Date.now() < getPauseUntil()) return;
     if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
     const usedTagName = Boolean(isFn(root?.getElementsByTagName));
     const imgs = getImgElements(root);
@@ -329,6 +332,7 @@ export function installMemoryReclaimer(ctx) {
           ? dom2IsExcludedImgAncestor(img)
           : Boolean(img.closest?.(PLAYER_EXCLUDE_SELECTOR));
         if (!excluded) img.decoding = 'async';
+        img.__ythoImgHinted = true;
       }
       observedImages.add(img);
       io.observe(img);
@@ -341,7 +345,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function pruneLiveChat() {
-    if (!config.enabled || !config.pruneLiveChat || Date.now() < seekPauseUntil) return;
+    if (!config.enabled || !config.pruneLiveChat || Date.now() < getPauseUntil()) return;
     const itemsContainer = getLiveChatEl('items', 'yt-live-chat-item-list-renderer #items');
     if (!itemsContainer?.children) return;
     const max = config.maxLiveChatMessages;
@@ -454,7 +458,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function cleanPreviewPlayers() {
-    if (!config.enabled || Date.now() < seekPauseUntil) return;
+    if (!config.enabled || Date.now() < getPauseUntil()) return;
     cleanupDetachedPreviewHost();
     attachPreviewHostObserver();
     if (isFn(doc.getElementById) && !doc.getElementById('inline-preview-player')) return;
@@ -565,9 +569,16 @@ export function installMemoryReclaimer(ctx) {
   let navStartPruneTimer = null;
   let navFinishPruneTimer = null;
   let postLoadGlobalsTimer = null;
-  const pauseReclaim = (ms) => { seekPauseUntil = bumpDeadline(seekPauseUntil, ms); };
-  onSharedEvent(doc, 'seeking', () => { pauseReclaim(1500); }, { passive: true, capture: true });
-  onSharedEvent(doc, 'seeked', () => { seekPauseUntil = 0; }, { passive: true, capture: true });
+  const pauseReclaim = (ms) => { navFsPauseUntil = bumpDeadline(navFsPauseUntil, ms); };
+  const isInlinePreviewVideo = (target) => Boolean(target?.closest?.('#inline-preview-player'));
+  onSharedEvent(doc, 'seeking', (ev) => {
+    if (isInlinePreviewVideo(ev?.target)) return;
+    seekOnlyPauseUntil = bumpDeadline(seekOnlyPauseUntil, 1500);
+  }, { passive: true, capture: true });
+  onSharedEvent(doc, 'seeked', (ev) => {
+    if (isInlinePreviewVideo(ev?.target)) return;
+    seekOnlyPauseUntil = 0;
+  }, { passive: true, capture: true });
   onSharedEvent(win, 'yt-navigate-start', (ev) => {
     if (config.enabled) {
       pauseReclaim(1500);
@@ -637,23 +648,28 @@ export function installMemoryReclaimer(ctx) {
     const activePage = doc.querySelector?.('ytd-page-manager > :not([hidden])') || doc;
     let shouldScan = lastScrollScanAt === 0;
     let pageHeight = lastScrollScanHeight;
-    const childCount = typeof activePage?.childElementCount === 'number' ? activePage.childElementCount : -1;
-    const contentsEl = isFn(activePage?.querySelector) ? activePage.querySelector('#contents') : null;
-    const contentsCount = typeof contentsEl?.childElementCount === 'number' ? contentsEl.childElementCount : -1;
-    const imgCount = isFn(activePage?.getElementsByTagName) ? activePage.getElementsByTagName('img').length : -1;
-    if (!shouldScan && now - lastScrollScanAt >= SCROLL_SCAN_COOLDOWN_MS) {
-      if (activePage !== lastScrollScanPage) {
-        shouldScan = true;
-        pageHeight = 0;
-      } else if (childCount >= 0 && lastScrollScanChildCount >= 0 && childCount !== lastScrollScanChildCount) {
-        shouldScan = true;
-      } else if (contentsCount >= 0 || imgCount >= 0) {
-        shouldScan =
-          (contentsCount >= 0 && contentsCount !== lastScrollScanContentsCount) ||
-          (imgCount >= 0 && imgCount !== lastScrollScanImgCount);
-      } else {
-        pageHeight = activePage?.scrollHeight || 0;
-        shouldScan = pageHeight === 0 || pageHeight !== lastScrollScanHeight;
+    let childCount = lastScrollScanChildCount;
+    let contentsCount = lastScrollScanContentsCount;
+    let imgCount = lastScrollScanImgCount;
+    if (shouldScan || activePage !== lastScrollScanPage || now - lastScrollScanAt >= SCROLL_SCAN_COOLDOWN_MS) {
+      childCount = typeof activePage?.childElementCount === 'number' ? activePage.childElementCount : -1;
+      const contentsEl = isFn(activePage?.querySelector) ? activePage.querySelector('#contents') : null;
+      contentsCount = typeof contentsEl?.childElementCount === 'number' ? contentsEl.childElementCount : -1;
+      imgCount = isFn(activePage?.getElementsByTagName) ? activePage.getElementsByTagName('img').length : -1;
+      if (!shouldScan) {
+        if (activePage !== lastScrollScanPage) {
+          shouldScan = true;
+          pageHeight = 0;
+        } else if (childCount >= 0 && lastScrollScanChildCount >= 0 && childCount !== lastScrollScanChildCount) {
+          shouldScan = true;
+        } else if (contentsCount >= 0 || imgCount >= 0) {
+          shouldScan =
+            (contentsCount >= 0 && contentsCount !== lastScrollScanContentsCount) ||
+            (imgCount >= 0 && imgCount !== lastScrollScanImgCount);
+        } else {
+          pageHeight = activePage?.scrollHeight || 0;
+          shouldScan = pageHeight === 0 || pageHeight !== lastScrollScanHeight;
+        }
       }
     }
     if (shouldScan) {
@@ -665,7 +681,7 @@ export function installMemoryReclaimer(ctx) {
       lastScrollScanHeight = pageHeight;
       scanImages(activePage);
     }
-    mrPruneActivePageDom(win, doc, stats, activePage, seekPauseUntil, Boolean(config.smartSpaHeapReset));
+    mrPruneActivePageDom(win, doc, stats, activePage, getPauseUntil(), Boolean(config.smartSpaHeapReset));
     if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) cleanPreviewPlayers();
   }
 
@@ -730,7 +746,7 @@ export function installMemoryReclaimer(ctx) {
           const visiblePages = doc.querySelectorAll?.('ytd-page-manager > :not([hidden])') || [];
           const imgsToOffload = [];
           for (let i = 0; i < visiblePages.length; i++) {
-            mrPruneActivePageDom(win, doc, stats, visiblePages[i], seekPauseUntil, Boolean(config.smartSpaHeapReset));
+            mrPruneActivePageDom(win, doc, stats, visiblePages[i], getPauseUntil(), Boolean(config.smartSpaHeapReset));
             if (config.offloadOffscreenImages) {
               const imgs = getImgElements(visiblePages[i]);
               for (let j = 0; j < imgs.length; j++) imgsToOffload.push(imgs[j]);

@@ -325,7 +325,11 @@ export function createWatchCommentsHelpers(ctx, deps) {
       const curVid = extractCurrentVideoId(win?.location?.href);
       return Boolean(activeSliceVideoId && curVid && activeSliceVideoId !== curVid);
     }
-    return isCommentsReloadTarget(host, cmd);
+    if (isCommentsTargetId(cmd.targetId)) return true;
+    if (Array.isArray(cmd.continuationItems) && cmd.continuationItems.some((it) => it?.commentThreadRenderer !== undefined)) {
+      return true;
+    }
+    return Boolean(isFn(host?.closest) && host.closest(WATCH_UI_COMMENTS_ANCESTOR));
   }
 
   function isCommentsContinuationCmd(host, cmd) {

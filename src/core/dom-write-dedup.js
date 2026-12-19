@@ -246,10 +246,17 @@ export function installDomWriteDedup(ctx) {
         const map = this._pendingEntries;
         const fb = this._pendingFallback;
         this._pendingFallback = null;
-        let pending = fb;
+        let pending = null;
         if (map && map.size > 0) {
           pending = Array.from(map.values());
           map.clear();
+        }
+        if (fb) {
+          if (pending) {
+            this._callback.call(this, fb, this);
+          } else {
+            pending = fb;
+          }
         }
         if (pending) this._callback.call(this, pending, this);
       }
@@ -258,6 +265,7 @@ export function installDomWriteDedup(ctx) {
       // otherwise _clearDebounce would silently drop their final resize.
       _deliverNow(entries) {
         const pendingMap = this._pendingEntries;
+        const pendingFallback = this._pendingFallback;
         if (pendingMap !== null && pendingMap.size > 0 && Array.isArray(entries)) {
           for (let i = 0; i < entries.length; i++) {
             if (entries[i]?.target) pendingMap.delete(entries[i].target);
@@ -265,6 +273,7 @@ export function installDomWriteDedup(ctx) {
           if (pendingMap.size > 0) entries = Array.from(pendingMap.values()).concat(entries);
         }
         this._clearDebounce();
+        if (pendingFallback) this._callback.call(this, pendingFallback, this);
         this._callback.call(this, entries, this);
       }
 

@@ -291,7 +291,15 @@ export function registerColdPagePatches(ctx, deps) {
   if (win) {
     onSharedEvent(win, 'yt-navigate-start', (ev) => {
       const destUrl = typeof ev?.detail?.url === 'string' ? ev.detail.url : '';
-      const isShortsDest = /(?:^|\/)shorts(?:\/|[?#]|$)/.test(destUrl);
+      let destPath = '';
+      if (destUrl) {
+        try {
+          destPath = new URL(destUrl, win.location?.origin || 'https://www.youtube.com').pathname;
+        } catch {
+          destPath = destUrl.split(/[?#]/, 1)[0];
+        }
+      }
+      const isShortsDest = cpIsShortsPath(destPath);
       if (isShortsDest) armSpaShortsDefer();
       else flushSpaShortsDeferred(false);
     }, { passive: true });

@@ -425,6 +425,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
 
     let localRaf = null;
     let localTimer = null;
+    let hiddenDrainTimer = null;
     let heroImgCleanup = null;
     const pumpRec = { self, queue };
     activePumps.add(pumpRec);
@@ -444,6 +445,10 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       if (localTimer !== null) {
         try { ct(localTimer); } catch {}
         localTimer = null;
+      }
+      if (hiddenDrainTimer !== null) {
+        try { ct(hiddenDrainTimer); } catch {}
+        hiddenDrainTimer = null;
       }
       activeCancelers.delete(cleanupPump);
       if (queue.length === 0) activePumps.delete(pumpRec);
@@ -522,7 +527,8 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
 
     // Background tabs throttle rAF: drain via timer so tail items and continuations are never lost.
     if (doc?.hidden === true && isFn(st)) {
-      st(() => {
+      hiddenDrainTimer = st(() => {
+        hiddenDrainTimer = null;
         if (doc.hidden !== true) return;
         while (myGen === coldFeedSliceGen && config.enabled && queue.length > 0 && (!host || host.isConnected !== false)) {
           appendChunk();

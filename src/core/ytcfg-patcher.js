@@ -240,7 +240,13 @@ export function installYtcfgPatcher(ctx) {
     if (!forced && doc?.readyState === 'loading' && !isMediaPath(win.location?.pathname || '') && isFn(doc.addEventListener)) {
       // Cold non-media page: defer the 1000+ flag string scan out of <head> boot.
       let run = false;
-      const go = () => { if (!run) { run = true; applyPlayerContextOverrides(wpcc, true); } };
+      const go = () => {
+        if (run) return;
+        run = true;
+        doc.removeEventListener?.('DOMContentLoaded', go);
+        win.removeEventListener?.('yt-navigate-start', go, true);
+        applyPlayerContextOverrides(wpcc, true);
+      };
       doc.addEventListener('DOMContentLoaded', go, { once: true });
       if (isFn(win.addEventListener)) win.addEventListener('yt-navigate-start', go, { once: true, capture: true });
       return;

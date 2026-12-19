@@ -252,7 +252,10 @@ export function installTimerScheduler(ctx) {
       const stillBucketEligible = isBucketEligible(entry);
 
       if (entry.bucketed && stillBucketEligible) {
-        entry.nextRun = now + effectiveIntervalDelay(entry);
+        const delay = effectiveIntervalDelay(entry);
+        const candidate = now + delay;
+        const newlyThrottling = isBackgroundThrottleActive() && entry.requestedDelay < getFloor() && !entry.throttled;
+        entry.nextRun = !newlyThrottling && entry.nextRun > now ? Math.min(entry.nextRun, candidate) : candidate;
       } else if (!entry.bucketed && !stillBucketEligible && entry.nativeId !== null) {
         const desiredDelay = effectiveIntervalDelay(entry);
         if (entry.activeDelay !== desiredDelay) {
