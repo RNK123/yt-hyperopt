@@ -1,7 +1,12 @@
-import { PLAYER_EXCLUDE_SELECTOR, attachFullscreenListeners, bumpDeadline, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
 import {
+  MR_IMG_EXCLUDE_SELECTOR,
+  dom2IsExcludedImgAncestor,
+  isOffloadableImage,
   mrCanReleaseHydratedInitialGlobals,
   mrDeleteChildRange,
+  mrGetImgElements,
+  mrGetPageManagerPartitions,
   mrPruneActivePageDom,
   mrPruneHiddenEngagementPanels,
   mrPruneHiddenPageDom,
@@ -9,58 +14,10 @@ import {
   mrReleaseInitialGlobals,
 } from './memory-reclaimer/dom-pruner.js';
 
+export { isOffloadableImage };
+
 export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-
-const IMG_SELECTOR = 'img[src]';
-const IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
-
-const MR_STOP_TAGS = new Set([
-  'YTD-RICH-ITEM-RENDERER', 'YTD-RICH-GRID-ROW', 'YTD-RICH-GRID-RENDERER',
-  'YTD-COMMENTS', 'YTD-APP', 'BODY', 'HTML',
-]);
-const MR_EXCLUDED_CLASSES = ['html5-video-player', 'ytp-tooltip-bg', 'ytp-cued-thumbnail-overlay-image', 'reel-video-in-sequence-new'];
-
-function dom2IsExcludedImgAncestor(img) {
-  let el = img;
-  let sawPlayerWrapper = false;
-  while (el) {
-    if (el.id === 'movie_player' || el.id === 'shorts-player' || el.tagName === 'YTD-MASTHEAD') return true;
-    if (MR_STOP_TAGS.has(el.tagName)) return false;
-    if (sawPlayerWrapper && (el.tagName === 'YTD-REEL-VIDEO-RENDERER' || el.tagName === 'YTD-REEL-VIDEO-RENDERER-COW')) return true;
-    const cls = el.className;
-    if (typeof cls === 'string' && cls.length > 0 && (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video'))) {
-      const cl = el.classList;
-      if (cl) {
-        for (let i = 0; i < MR_EXCLUDED_CLASSES.length; i++) if (cl.contains(MR_EXCLUDED_CLASSES[i])) return true;
-        if (cl.contains('player-wrapper')) sawPlayerWrapper = true;
-      }
-    }
-    el = el.parentElement;
-  }
-  return false;
-}
-
-// 0 = offloadable, 1 = temporarily not offloadable, 2 = permanently excluded
-function classifyOffloadableImage(img) {
-  if (!img || img.tagName !== 'IMG' || img.getAttribute?.('data-ytho-offloaded') === '1') return 1;
-  const src = img.getAttribute('src');
-  if (!src || src.startsWith('data:') || src.startsWith('blob:')) return 1;
-  const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
-  const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
-  if (w > 0 && w <= 24 && h > 0 && h <= 24) return 2;
-  if (img.parentElement !== undefined) return dom2IsExcludedImgAncestor(img) ? 2 : 0;
-  if (isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : IMG_EXCLUDE_SELECTOR)) return 2;
-  return 0;
-}
-
-export function isOffloadableImage(img) { return classifyOffloadableImage(img) === 0; }
-
-function getImgElements(root) {
-  if (!root) return [];
-  if (isFn(root.getElementsByTagName)) return root.getElementsByTagName('img');
-  return isFn(root.querySelectorAll) ? root.querySelectorAll(IMG_SELECTOR) : [];
-}
 
 
 
@@ -73,11 +30,14 @@ export function installMemoryReclaimer(ctx) {
 
   const savedImages = new WeakMap();
   const restoredAt = new WeakMap();
-  const POST_RESTORE_COOLDOWN_MS = 8_000;
+  const POST_RESTORE_COOLDOWN_MS = 15_000;
+  const OFFLOAD_SCROLL_QUIET_MS = 500;
+  const SCROLL_RECLAIM_QUIET_MS = 400;
   const deferredRestoreQueue = new Set();
   const pendingOffloadQueue = new Set();
   let deferredRestoreTimer = null;
   let pendingOffloadIdleId = null;
+  let pendingOffloadDelayTimer = null;
   let offloadedWhileTabHidden = false;
   const verifiedNonExcluded = new WeakSet();
   const purgedHiddenPages = new WeakSet();
@@ -148,7 +108,7 @@ export function installMemoryReclaimer(ctx) {
     const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
     const excluded = (w > 0 && w <= 24 && h > 0 && h <= 24) || (img.parentElement !== undefined
       ? dom2IsExcludedImgAncestor(img)
-      : Boolean(isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : IMG_EXCLUDE_SELECTOR)));
+      : Boolean(isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : MR_IMG_EXCLUDE_SELECTOR)));
     if (excluded) {
       io?.unobserve?.(img);
       return false;
@@ -202,17 +162,33 @@ export function installMemoryReclaimer(ctx) {
       natives.cancelIdleCallback?.call(win, pendingOffloadIdleId);
       pendingOffloadIdleId = null;
     }
+    pendingOffloadDelayTimer = clearTimer(natives, pendingOffloadDelayTimer, win);
     pendingOffloadQueue.clear();
   }
 
   function flushPendingOffloads() {
     pendingOffloadIdleId = null;
     if (pendingOffloadQueue.size === 0) return;
-    if (!config.enabled || !config.offloadOffscreenImages || Date.now() < getPauseUntil() || isDocumentFullscreen(doc)) {
+    const now = Date.now();
+    if (!config.enabled || !config.offloadOffscreenImages || now < getPauseUntil() || isDocumentFullscreen(doc)) {
       pendingOffloadQueue.clear();
       return;
     }
-    const now = Date.now();
+    if (!doc.hidden && lastScrollAt > 0 && now - lastScrollAt < OFFLOAD_SCROLL_QUIET_MS) {
+      const waitMs = Math.max(120, OFFLOAD_SCROLL_QUIET_MS - (now - lastScrollAt));
+      if (pendingOffloadDelayTimer === null && isFn(natives?.setTimeout)) {
+        pendingOffloadDelayTimer = natives.setTimeout.call(win, () => {
+          pendingOffloadDelayTimer = null;
+          if (pendingOffloadQueue.size === 0) return;
+          if (isFn(natives?.requestIdleCallback)) {
+            pendingOffloadIdleId = natives.requestIdleCallback(flushPendingOffloads, { timeout: 800 });
+          } else {
+            flushPendingOffloads();
+          }
+        }, waitMs);
+      }
+      return;
+    }
     for (const img of pendingOffloadQueue) {
       if (!img || img.isConnected === false) continue;
       if (!doc.hidden) {
@@ -301,8 +277,8 @@ export function installMemoryReclaimer(ctx) {
           }
         }
       }
-      if (hasRic && pendingOffloadQueue.size > 0 && pendingOffloadIdleId === null) {
-        pendingOffloadIdleId = natives.requestIdleCallback(flushPendingOffloads, { timeout: 250 });
+      if (hasRic && pendingOffloadQueue.size > 0 && pendingOffloadIdleId === null && pendingOffloadDelayTimer === null) {
+        pendingOffloadIdleId = natives.requestIdleCallback(flushPendingOffloads, { timeout: 800 });
       }
     }, { rootMargin: `${config.imageOffloadMarginPx}px 0px` });
   }
@@ -322,7 +298,7 @@ export function installMemoryReclaimer(ctx) {
     if (!force && Date.now() < getPauseUntil()) return;
     if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
     const usedTagName = Boolean(isFn(root?.getElementsByTagName));
-    const imgs = getImgElements(root);
+    const imgs = mrGetImgElements(root);
     for (let i = 0; i < imgs.length; i++) {
       const img = imgs[i];
       if (!img || observedImages.has(img)) continue;
@@ -330,7 +306,7 @@ export function installMemoryReclaimer(ctx) {
       if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto')) {
         const excluded = img.parentElement !== undefined
           ? dom2IsExcludedImgAncestor(img)
-          : Boolean(img.closest?.(PLAYER_EXCLUDE_SELECTOR));
+          : Boolean(img.closest?.(MR_IMG_EXCLUDE_SELECTOR));
         if (!excluded) img.decoding = 'async';
         img.__ythoImgHinted = true;
       }
@@ -478,9 +454,9 @@ export function installMemoryReclaimer(ctx) {
     }
   }
 
-  function restoreVisibleOffloaded(scanAfter = false, forceReobserve = false) {
-    if (!config.enabled || !isFn(doc.querySelectorAll)) return;
-    const visiblePages = doc.querySelectorAll('ytd-page-manager > :not([hidden])');
+  function restoreVisibleOffloaded(scanAfter = false, forceReobserve = false, preVisiblePages = null) {
+    if (!config.enabled || (!preVisiblePages && !isFn(doc.querySelectorAll))) return;
+    const visiblePages = preVisiblePages || doc.querySelectorAll('ytd-page-manager > :not([hidden])');
     const shouldOffload = Boolean(config.offloadOffscreenImages);
     for (let i = 0; i < visiblePages.length; i++) {
       purgedHiddenPages.delete(visiblePages[i]);
@@ -518,7 +494,7 @@ export function installMemoryReclaimer(ctx) {
     purgedHiddenPages.add(page);
     mrPruneHiddenPageDom(doc, stats, page);
     if (config.offloadOffscreenImages) {
-      const imgs = getImgElements(page);
+      const imgs = mrGetImgElements(page);
       for (let j = 0; j < imgs.length; j++) {
         offloadImage(imgs[j]);
       }
@@ -548,12 +524,12 @@ export function installMemoryReclaimer(ctx) {
   function purgeNow() {
     syncCssAttributes();
     if (config.enabled) {
-      const hiddenPages = doc.querySelectorAll('ytd-page-manager > [hidden]');
+      const { hiddenPages, visiblePages } = mrGetPageManagerPartitions(doc);
       for (let i = 0; i < hiddenPages.length; i++) {
         reclaimHiddenPageResources(hiddenPages[i]);
       }
       if (!doc.hidden) {
-        restoreVisibleOffloaded(Boolean(config.offloadOffscreenImages));
+        restoreVisibleOffloaded(Boolean(config.offloadOffscreenImages), false, visiblePages);
       } else {
         clearExcessResourceTimings(40);
       }
@@ -640,7 +616,13 @@ export function installMemoryReclaimer(ctx) {
     scrollIdleHandle = null;
     if (!config.enabled || doc.hidden) return;
     const now = Date.now();
-    if (deadline?.didTimeout === true && isFn(deadline.timeRemaining) && deadline.timeRemaining() < 8 && now - lastScrollAt < 250) {
+    if (lastScrollAt > 0 && now - lastScrollAt < SCROLL_RECLAIM_QUIET_MS) {
+      const waitMs = Math.max(120, SCROLL_RECLAIM_QUIET_MS - (now - lastScrollAt));
+      scrollReclaimDueAt = now + waitMs;
+      if (scrollReclaimTimer === null) scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, waitMs);
+      return;
+    }
+    if (deadline?.didTimeout === true && isFn(deadline.timeRemaining) && deadline.timeRemaining() < 8) {
       scrollReclaimDueAt = now + 500;
       if (scrollReclaimTimer === null) scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, 500);
       return;
@@ -748,7 +730,7 @@ export function installMemoryReclaimer(ctx) {
           for (let i = 0; i < visiblePages.length; i++) {
             mrPruneActivePageDom(win, doc, stats, visiblePages[i], getPauseUntil(), Boolean(config.smartSpaHeapReset));
             if (config.offloadOffscreenImages) {
-              const imgs = getImgElements(visiblePages[i]);
+              const imgs = mrGetImgElements(visiblePages[i]);
               for (let j = 0; j < imgs.length; j++) imgsToOffload.push(imgs[j]);
             }
           }

@@ -451,7 +451,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         hiddenDrainTimer = null;
       }
       activeCancelers.delete(cleanupPump);
-      if (queue.length === 0) activePumps.delete(pumpRec);
+      activePumps.delete(pumpRec);
     };
     activeCancelers.add(cleanupPump);
 
@@ -590,11 +590,32 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     };
 
     const startedAt = Date.now();
+    const hasMinHeroItems = () => {
+      const minItems = heroMeta.minItems;
+      if (minItems <= 1) return Boolean(host.querySelector(heroMeta.itemSelector));
+      const contents = host.querySelector('#contents');
+      const kids = contents?.children;
+      if (kids && kids.length > 0 && isFn(kids[0]?.matches)) {
+        let count = 0;
+        for (let i = 0; i < kids.length; i++) {
+          const child = kids[i];
+          if (!child) continue;
+          if (isFn(child.matches) && child.matches(heroMeta.itemSelector)) {
+            count += 1;
+          } else if (isFn(child.querySelectorAll)) {
+            count += child.querySelectorAll(heroMeta.itemSelector).length;
+          }
+          if (count >= minItems) return true;
+        }
+        return false;
+      }
+      return host.querySelectorAll(heroMeta.itemSelector).length >= minItems;
+    };
     const isHeroReady = () => {
       if ((Number(win?.scrollY) || 0) > 40) return true;
       if (Date.now() - startedAt >= COLD_FEED_HERO_CAP_MS) return true;
       try {
-        if (host.querySelectorAll(heroMeta.itemSelector).length < heroMeta.minItems) return false;
+        if (!hasMinHeroItems()) return false;
         const img = host.querySelector(heroMeta.imgSelector);
         return Boolean(img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
       } catch {

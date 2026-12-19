@@ -167,13 +167,8 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     if (url.searchParams.get('list')?.startsWith('TLPQ')) return true;
     const search = win.location?.search;
     if (isStr(search) && search.includes('list=TLPQ')) return true;
-    if (isStr(win.location?.href) && win.location.href.includes('list=TLPQ')) {
-      try {
-        if (new URL(win.location.href).searchParams.get('list')?.startsWith('TLPQ')) return true;
-      } catch {
-        // Ignore malformed location
-      }
-    }
+    const href = win.location?.href;
+    if (isStr(href) && /[?&]list=TLPQ/.test(href)) return true;
     return false;
   }
 
@@ -232,31 +227,6 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     return getResetTriggerReason() !== null;
   }
 
-  function isNearOrAtThreshold() {
-    const heapThresholdBytes = config.jsHeapResetMB > 0 ? config.jsHeapResetMB * 1048576 : 0;
-    const usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
-    if (heapThresholdBytes > 0) {
-      if (usedHeapBytes >= heapThresholdBytes) return true;
-      if (usedHeapBytes >= heapThresholdBytes * 0.7) scheduleSoftReclaim(1000);
-    }
-    if (config.domNodeResetThreshold > 0) {
-      if (cachedDomAt === 0) {
-        scheduleDomSample(1000);
-      } else {
-        if (Date.now() - cachedDomAt >= DOM_SAMPLE_MIN_INTERVAL_MS) scheduleDomSample(1000);
-        if (cachedDomCount >= config.domNodeResetThreshold) return true;
-        if (cachedDomCount >= config.domNodeResetThreshold * 0.7) scheduleSoftReclaim(1000);
-      }
-    }
-    if (
-      config.spaNavResetThreshold > 0 &&
-      Math.max(0, stats.spaNavCount - shortsSwipeNavs) >= config.spaNavResetThreshold
-    ) {
-      return true;
-    }
-    return false;
-  }
-
   doc.addEventListener(
     'click',
     (ev) => {
@@ -266,7 +236,6 @@ export function installSpaHeapGuard(ctx, reclaimer) {
 
       const anchor = ev.target?.closest?.('a[href]');
       if (!anchor) return;
-      if (!isNearOrAtThreshold()) return;
 
       const reason = getResetTriggerReason();
       if (!reason) return;

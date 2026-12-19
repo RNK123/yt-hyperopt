@@ -34,9 +34,17 @@ const TAT_CARD_CONTAINER_SELECTOR = [
 const TAT_MEDIA_WRAPPER_SELECTOR =
   'yt-image, ytd-thumbnail, yt-thumbnail-view-model, yt-img-shadow, picture, video, canvas';
 
+export function tatIsDirectIgnoredMutationNode(node) {
+  return Boolean(
+    node &&
+    node.nodeType === 1 &&
+    (node.id === 'movie_player' || node.id === 'shorts-player' || node.tagName === 'YTD-POPUP-CONTAINER' || node.tagName === 'YT-LIVE-CHAT-RENDERER')
+  );
+}
+
 export function tatIsIgnoredMutationTarget(node) {
   if (!node || node.nodeType !== 1) return false;
-  if (node.id === 'movie_player' || node.id === 'shorts-player' || node.tagName === 'YTD-POPUP-CONTAINER' || node.tagName === 'YT-LIVE-CHAT-RENDERER') return true;
+  if (tatIsDirectIgnoredMutationNode(node)) return true;
   try { return isFn(node.closest) && Boolean(node.closest(TAT_IGNORED_MUTATION_SELECTOR)); } catch { return false; }
 }
 

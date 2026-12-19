@@ -1,4 +1,78 @@
-import { isDocumentFullscreen, isFn } from '../dom-helpers.js';
+import { PLAYER_EXCLUDE_SELECTOR, isDocumentFullscreen, isFn } from '../dom-helpers.js';
+
+export const MR_IMG_SELECTOR = 'img[src]';
+export const MR_IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
+
+const MR_STOP_TAGS = new Set([
+  'YTD-RICH-ITEM-RENDERER', 'YTD-RICH-GRID-ROW', 'YTD-RICH-GRID-RENDERER',
+  'YTD-COMMENTS', 'YTD-APP', 'BODY', 'HTML',
+]);
+const MR_EXCLUDED_CLASSES = ['html5-video-player', 'ytp-tooltip-bg', 'ytp-cued-thumbnail-overlay-image', 'reel-video-in-sequence-new'];
+
+export function dom2IsExcludedImgAncestor(img) {
+  let el = img;
+  let sawPlayerWrapper = false;
+  while (el) {
+    if (el.id === 'movie_player' || el.id === 'shorts-player' || el.tagName === 'YTD-MASTHEAD') return true;
+    if (MR_STOP_TAGS.has(el.tagName)) return false;
+    if (sawPlayerWrapper && (el.tagName === 'YTD-REEL-VIDEO-RENDERER' || el.tagName === 'YTD-REEL-VIDEO-RENDERER-COW')) return true;
+    const cls = el.className;
+    if (typeof cls === 'string' && cls.length > 0 && (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video'))) {
+      const cl = el.classList;
+      if (cl) {
+        for (let i = 0; i < MR_EXCLUDED_CLASSES.length; i++) if (cl.contains(MR_EXCLUDED_CLASSES[i])) return true;
+        if (cl.contains('player-wrapper')) sawPlayerWrapper = true;
+      }
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
+// 0 = offloadable, 1 = temporarily not offloadable, 2 = permanently excluded
+function classifyOffloadableImage(img) {
+  if (!img || img.tagName !== 'IMG' || img.getAttribute?.('data-ytho-offloaded') === '1') return 1;
+  const src = img.getAttribute('src');
+  if (!src || src.startsWith('data:') || src.startsWith('blob:')) return 1;
+  const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
+  const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
+  if (w > 0 && w <= 24 && h > 0 && h <= 24) return 2;
+  if (img.parentElement !== undefined) return dom2IsExcludedImgAncestor(img) ? 2 : 0;
+  if (isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : MR_IMG_EXCLUDE_SELECTOR)) return 2;
+  return 0;
+}
+
+export function isOffloadableImage(img) { return classifyOffloadableImage(img) === 0; }
+
+export function mrGetImgElements(root) {
+  if (!root) return [];
+  if (isFn(root.getElementsByTagName)) return root.getElementsByTagName('img');
+  return isFn(root.querySelectorAll) ? root.querySelectorAll(MR_IMG_SELECTOR) : [];
+}
+
+export function mrGetPageManagerPartitions(doc) {
+  const pm = isFn(doc.getElementsByTagName)
+    ? doc.getElementsByTagName('ytd-page-manager')?.[0]
+    : doc.querySelector?.('ytd-page-manager');
+  const kids = pm?.children;
+  if (kids && typeof kids.length === 'number') {
+    const hiddenPages = [];
+    const visiblePages = [];
+    for (let i = 0; i < kids.length; i++) {
+      const child = kids[i];
+      if (!child) continue;
+      const isHidden = Boolean(child.hidden || (isFn(child.hasAttribute) && child.hasAttribute('hidden')));
+      if (isHidden) hiddenPages.push(child);
+      else visiblePages.push(child);
+    }
+    return { hiddenPages, visiblePages };
+  }
+  if (!isFn(doc.querySelectorAll)) return { hiddenPages: [], visiblePages: [] };
+  return {
+    hiddenPages: doc.querySelectorAll('ytd-page-manager > [hidden]'),
+    visiblePages: doc.querySelectorAll('ytd-page-manager > :not([hidden])'),
+  };
+}
 
 export function mrDeleteChildRange(doc, kids, startIdx, endIdx) {
   if (!isFn(doc?.createRange) || !kids[startIdx] || !kids[endIdx - 1]) return false;

@@ -7,6 +7,7 @@ import {
   tatFetchTitleDirect,
   tatFindTextTarget,
   tatIsActiveTitleMutation,
+  tatIsDirectIgnoredMutationNode,
   tatIsIgnoredMutationTarget,
   tatNormalizeDocTitleWs,
   tatRequestTitleViaBridge,
@@ -690,20 +691,54 @@ export function installTitleAntiTranslate(ctx) {
         }
         const onShorts = isShortsPathname();
         let sawAdded = false;
+        let ignoredTargets = null;
+        let nonIgnoredTargets = null;
+        let checkedActiveTargets = null;
         for (let i = 0; i < mutations.length; i++) {
           if (activeVideoScanNeeded && (onShorts || fullScanNeeded)) break;
           const m = mutations[i];
-          if (tatIsIgnoredMutationTarget(m.target)) continue;
           const added = m.addedNodes;
           if (!added || added.length === 0) continue;
-          if (!activeVideoScanNeeded && tatIsActiveTitleMutation(m.target, added)) {
-            activeVideoScanNeeded = true;
+          let hasElementAdded = false;
+          for (let j = 0; j < added.length; j++) {
+            if (added[j] && added[j].nodeType === 1) {
+              hasElementAdded = true;
+              break;
+            }
+          }
+          if (!hasElementAdded) continue;
+          const target = m.target;
+          let targetIgnored;
+          if (ignoredTargets && ignoredTargets.has(target)) {
+            targetIgnored = true;
+          } else if (nonIgnoredTargets && nonIgnoredTargets.has(target)) {
+            targetIgnored = false;
+          } else {
+            targetIgnored = tatIsIgnoredMutationTarget(target);
+            if (targetIgnored) {
+              if (!ignoredTargets) ignoredTargets = new Set();
+              ignoredTargets.add(target);
+            } else {
+              if (!nonIgnoredTargets) nonIgnoredTargets = new Set();
+              nonIgnoredTargets.add(target);
+            }
+          }
+          if (targetIgnored) continue;
+          if (!activeVideoScanNeeded) {
+            const targetForActive = checkedActiveTargets && checkedActiveTargets.has(target) ? null : target;
+            if (targetForActive) {
+              if (!checkedActiveTargets) checkedActiveTargets = new Set();
+              checkedActiveTargets.add(targetForActive);
+            }
+            if (tatIsActiveTitleMutation(targetForActive, added)) {
+              activeVideoScanNeeded = true;
+            }
           }
           if (onShorts) continue;
           for (let j = 0; j < added.length; j++) {
             const node = added[j];
             if (node && node.nodeType === 1) {
-              if (tatIsIgnoredMutationTarget(node)) continue;
+              if (tatIsDirectIgnoredMutationNode(node)) continue;
               sawAdded = true;
               if (fullScanNeeded) break;
               if (pendingRoots.size >= TAT_MAX_PENDING_ROOTS) {

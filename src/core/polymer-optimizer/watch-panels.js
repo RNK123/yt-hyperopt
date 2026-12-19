@@ -139,6 +139,7 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     const targetIdx = syncIdx !== null ? syncIdx : (typeof expectedIdx === 'number' ? expectedIdx : null);
 
     let targetItem = null;
+    let firstQueriedItem = null;
     if (sc?.activeItem && sc.activeItem.isConnected !== false && (!isFn(listEl?.contains) || listEl.contains(sc.activeItem))) {
       targetItem = sc.activeItem;
     } else if (targetIdx !== null && targetIdx >= 0) {
@@ -147,6 +148,7 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
       }
       if (!targetItem && isFn(listEl?.querySelectorAll)) {
         const items = listEl.querySelectorAll(WATCH_UI_MARKER_ITEM_SELECTOR);
+        if (items.length > 0) firstQueriedItem = items[0];
         if (items.length > targetIdx) targetItem = items[targetIdx];
       }
       if (targetItem && sc && !sc.activeItem) {
@@ -169,7 +171,7 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     if (ensureScroll && sc && !sc.browsingMode && sc.contentVisible !== false && isFn(sc.scrollToItem)) {
       const container = sc.containerElement;
       if (container && container.scrollTop === 0 && (typeof container.clientHeight !== 'number' || container.clientHeight > 0)) {
-        const firstItem = isFn(listEl?.querySelector) ? listEl.querySelector(WATCH_UI_MARKER_ITEM_SELECTOR) : null;
+        const firstItem = firstQueriedItem || (isFn(listEl?.querySelector) ? listEl.querySelector(WATCH_UI_MARKER_ITEM_SELECTOR) : null);
         if ((targetIdx !== null && targetIdx > 0) || (firstItem && firstItem !== targetItem)) {
           try { sc.scrollToItem(targetItem); } catch {}
         }

@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, bumpDeadline, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, enqueueMicrotask, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 import {
   poCollectWrappedMethods,
   poDeferAfterFsPolish,
@@ -282,25 +282,26 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       return origApply.apply(this, arguments);
     });
 
+    const flushDeferredFullBleed = (ctrl, host) =>
+      Boolean(ctrl.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(ctrl, host) && flexyFlushDeferredPanelsLocation(ctrl));
+
     wrapMethod(target, 'updateEngagementPanelExpanded_', (orig) => function hyperFlexyPanelExpanded() {
       activeFlexyCtrl = this;
       const origApply = this.__ythoOrigStamperApply;
       if (isFn(origApply)) watchUiFlushAllPending(this, origApply, ['panels', 'inline-panels']);
       const host = this.hostElement || this;
-      let flushedFs = false;
-      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flushedFs = flexyFlushDeferredPanelsLocation(this);
+      const flushedPre = flushDeferredFullBleed(this, host);
       const res = orig.apply(this, arguments);
-      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flushedFs = flexyFlushDeferredPanelsLocation(this) || flushedFs;
+      const flushedFs = flushedPre || flushDeferredFullBleed(this, host);
       panelSync.onPanelVisibilityOrExpand(host, flushedFs);
       return res;
     });
 
     wrapMethod(target, 'onYtEngagementPanelVisibleChanged', (orig) => function hyperFlexyPanelVisibleChanged() {
       const host = this.hostElement || this;
-      let flushedFs = false;
-      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flushedFs = flexyFlushDeferredPanelsLocation(this);
+      const flushedPre = flushDeferredFullBleed(this, host);
       const res = orig.apply(this, arguments);
-      if (this.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(this, host)) flushedFs = flexyFlushDeferredPanelsLocation(this) || flushedFs;
+      const flushedFs = flushedPre || flushDeferredFullBleed(this, host);
       panelSync.onPanelVisibilityOrExpand(host, flushedFs);
       return res;
     });
@@ -653,10 +654,39 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       }
 
       if (doc && doc.readyState !== 'loading' && isFn(doc.querySelectorAll)) {
-        if (mountedSyncBatch) mountedSyncBatch.set(tag, syncHostController);
-        else { const mounted = doc.querySelectorAll(tag); for (let i = 0; i < mounted.length; i++) syncHostController(mounted[i]); }
+        if (mountedSyncBatch) {
+          mountedSyncBatch.set(tag, syncHostController);
+        } else {
+          lateMountedSyncQueue.set(tag, syncHostController);
+          if (!lateMountedSyncScheduled) {
+            lateMountedSyncScheduled = true;
+            enqueueMicrotask(win, flushLateMountedSyncQueue);
+          }
+        }
       }
     };
+  }
+
+  const mountedSyncBatchState = { queue: new Map(), scheduled: false };
+  const lateMountedSyncQueue = mountedSyncBatchState.queue;
+  let lateMountedSyncScheduled = false;
+  function flushLateMountedSyncQueue() {
+    lateMountedSyncScheduled = false;
+    if (!doc || !isFn(doc.querySelectorAll) || lateMountedSyncQueue.size === 0) {
+      lateMountedSyncQueue.clear();
+      return;
+    }
+    if (lateMountedSyncQueue.size === 1) {
+      const [[tag, syncFn]] = lateMountedSyncQueue;
+      lateMountedSyncQueue.clear();
+      const mounted = doc.querySelectorAll(tag);
+      for (let i = 0; i < mounted.length; i++) syncFn(mounted[i]);
+      return;
+    }
+    const entries = new Map(lateMountedSyncQueue);
+    lateMountedSyncQueue.clear();
+    const mounted = doc.querySelectorAll(Array.from(entries.keys()).join(','));
+    for (let i = 0; i < mounted.length; i++) entries.get(mounted[i]?.tagName?.toLowerCase?.())?.(mounted[i]);
   }
 
   function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false, hookControllerDiscovery = false) {

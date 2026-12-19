@@ -46,6 +46,7 @@ export function installDeferredShortsSnap(ctx) {
 
   const boundShortsScrollers = new WeakSet();
   const scrollerSnapAlignStart = new WeakMap();
+  const scrollableNodeCache = new WeakMap();
   const navResetCallbacks = new Set();
   const initPath = win.location?.pathname;
   let shortsNavGen = 0;
@@ -82,30 +83,52 @@ export function installDeferredShortsSnap(ctx) {
     });
   }
 
-  function hasScrollableAncestor(node, boundary) {
+  function hasScrollableAncestor(node, boundary, now = Date.now()) {
     let el = unwrapTextNode(node);
     if (!el || el.tagName === 'VIDEO' || el.id === 'shorts-player') return false;
+    const cachedStart = scrollableNodeCache.get(el);
+    if (cachedStart && cachedStart.gen === shortsNavGen && now - cachedStart.at < SHORTS_SCROLLABLE_CACHE_MS) {
+      return cachedStart.result;
+    }
     if (isFn(el.closest) && el.closest('#shorts-player, video, .player-wrapper, .reel-video-in-sequence-new')) {
+      scrollableNodeCache.set(el, { result: false, at: now, gen: shortsNavGen });
       return false;
     }
+    const visited = [];
+    let result = false;
     for (; el && el !== boundary; el = el.parentElement) {
+      const cached = scrollableNodeCache.get(el);
+      if (cached && cached.gen === shortsNavGen && now - cached.at < SHORTS_SCROLLABLE_CACHE_MS) {
+        result = cached.result;
+        break;
+      }
       const tag = el.tagName;
       if (
         tag === 'YTD-SHORTS-CAROUSEL' ||
         el.id === 'shorts-player' ||
         el.classList?.contains?.('reel-video-in-sequence-new')
       ) {
-        return false;
+        visited.push(el);
+        result = false;
+        break;
       }
+      visited.push(el);
       if (SHORTS_NON_SCROLLABLE_TAGS.has(tag)) {
         continue;
       }
       if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {
         const oy = win.getComputedStyle?.(el)?.overflowY;
-        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') return true;
+        if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
+          result = true;
+          break;
+        }
       }
     }
-    return false;
+    const entry = { result, at: now, gen: shortsNavGen };
+    for (let i = 0; i < visited.length; i++) {
+      scrollableNodeCache.set(visited[i], entry);
+    }
+    return result;
   }
 
   function getShortsSlideEl(shortsEl, index) {
@@ -239,18 +262,12 @@ export function installDeferredShortsSnap(ctx) {
     let pendingNavGen = -1;
     let wheelAccum = 0;
     let lastDeltaAt = 0;
-    let lastScrollableTarget = null;
-    let lastScrollableAt = 0;
-    let lastScrollableResult = false;
-    let lastScrollableNavGen = -1;
 
     navResetCallbacks.add(() => {
       pendingFromIndex = null;
       pendingTargetIndex = null;
       pendingTargetTop = null;
       wheelAccum = 0;
-      lastScrollableTarget = null;
-      lastScrollableAt = 0;
     });
 
     scroller.addEventListener(
@@ -267,23 +284,7 @@ export function installDeferredShortsSnap(ctx) {
           return;
         }
         const now = Date.now();
-        if (rawTarget) {
-          let scrollable;
-          if (
-            rawTarget === lastScrollableTarget &&
-            lastScrollableNavGen === shortsNavGen &&
-            now - lastScrollableAt < SHORTS_SCROLLABLE_CACHE_MS
-          ) {
-            scrollable = lastScrollableResult;
-          } else {
-            scrollable = hasScrollableAncestor(rawTarget, scroller);
-            lastScrollableTarget = rawTarget;
-            lastScrollableAt = now;
-            lastScrollableResult = scrollable;
-            lastScrollableNavGen = shortsNavGen;
-          }
-          if (scrollable) return;
-        }
+        if (rawTarget && hasScrollableAncestor(rawTarget, scroller, now)) return;
         if (now - lastJumpAt < SHORTS_WHEEL_COOLDOWN_MS) {
           ev.preventDefault?.();
           return;
