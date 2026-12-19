@@ -699,14 +699,6 @@ export function installTitleAntiTranslate(ctx) {
           const m = mutations[i];
           const added = m.addedNodes;
           if (!added || added.length === 0) continue;
-          let hasElementAdded = false;
-          for (let j = 0; j < added.length; j++) {
-            if (added[j] && added[j].nodeType === 1) {
-              hasElementAdded = true;
-              break;
-            }
-          }
-          if (!hasElementAdded) continue;
           const target = m.target;
           let targetIgnored;
           if (ignoredTargets && ignoredTargets.has(target)) {
@@ -735,6 +727,14 @@ export function installTitleAntiTranslate(ctx) {
             }
           }
           if (onShorts) continue;
+          let hasElementAdded = false;
+          for (let j = 0; j < added.length; j++) {
+            if (added[j] && added[j].nodeType === 1) {
+              hasElementAdded = true;
+              break;
+            }
+          }
+          if (!hasElementAdded) continue;
           for (let j = 0; j < added.length; j++) {
             const node = added[j];
             if (node && node.nodeType === 1) {

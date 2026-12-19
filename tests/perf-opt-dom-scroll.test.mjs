@@ -150,18 +150,111 @@ test('title-antitranslate observer skips closest() for empty/text-only mutations
   installTitleAntiTranslate(ctx);
   assert.equal(typeof observerCb, 'function');
 
-  // Empty and text-only mutations should trigger 0 closest() calls.
+  // Empty mutation should trigger 0 closest() calls.
   observerCb([
     { target: sharedTarget, addedNodes: [] },
-    { target: sharedTarget, addedNodes: [addedText] },
   ]);
   assert.equal(closestCalls, 0);
 
-  // 10 mutations sharing the same target should only call closest() once for ignore check
-  // (plus at most once for active-title check = 2 total, never 20).
-  const batch = Array.from({ length: 10 }, () => ({ target: sharedTarget, addedNodes: [addedEl] }));
+  // Text-only mutation is still checked for active-title updates (cached per target),
+  // and 10 subsequent mutations sharing the same target reuse the cache (2 total, never 20).
+  const batch = [
+    { target: sharedTarget, addedNodes: [addedText] },
+    ...Array.from({ length: 10 }, () => ({ target: sharedTarget, addedNodes: [addedEl] })),
+  ];
   observerCb(batch);
   assert.ok(closestCalls <= 2, `expected <= 2 closest() calls for cached shared target, got ${closestCalls}`);
+});
+
+test('title-antitranslate restores active title on Text-node-only mutation inside active title container', async () => {
+  let observerCb = null;
+  let scheduledFn = null;
+  class FakeMO {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  }
+
+  const origText = 'Original Video Title';
+  const textChild = { nodeType: 3, nodeValue: 'Translated Video Title' };
+  const h1El = {
+    nodeType: 1,
+    tagName: 'YT-FORMATTED-STRING',
+    id: '',
+    isConnected: true,
+    childNodes: [textChild],
+    get textContent() { return this.childNodes[0].nodeValue; },
+    set textContent(v) { this.childNodes[0].nodeValue = v; },
+    closest(sel) {
+      if (sel.includes('ytd-watch-metadata') || sel.includes('yt-formatted-string')) return this;
+      return null;
+    },
+    hasAttribute: () => false,
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+  };
+  const pmTarget = {
+    nodeType: 1,
+    tagName: 'YTD-PAGE-MANAGER',
+    id: '',
+    closest: () => null,
+  };
+
+  const win = Object.assign(createEventTarget(), {
+    location: { href: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', pathname: '/watch', search: '?v=dQw4w9WgXcQ' },
+    MutationObserver: FakeMO,
+    setTimeout: (fn) => { scheduledFn = fn; return 1; },
+    clearTimeout: () => {},
+  });
+  const doc = Object.assign(createEventTarget(), {
+    readyState: 'complete',
+    hidden: false,
+    title: 'Translated Video Title - YouTube',
+    querySelector: (sel) => {
+      if (sel === 'ytd-page-manager') return pmTarget;
+      if (sel.includes('ytd-watch-metadata')) return h1El;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel.includes('ytd-watch-metadata') || sel.includes('yt-formatted-string')) return [h1El];
+      return [];
+    },
+  });
+  const ctx = {
+    win,
+    doc,
+    config: { enabled: true, disableAutoTranslateTitles: true },
+    stats: { titlesRestored: 0 },
+    natives: {
+      setTimeout: (fn) => { scheduledFn = fn; return 1; },
+      clearTimeout: () => {},
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ title: origText }),
+      }),
+    },
+  };
+
+  installTitleAntiTranslate(ctx);
+  assert.equal(typeof observerCb, 'function');
+
+  // Drain the initial scan so titleCache is warm and activeVideoScanNeeded is cleared.
+  if (typeof scheduledFn === 'function') {
+    const fn = scheduledFn;
+    scheduledFn = null;
+    fn();
+  }
+  await new Promise((r) => setImmediate(r));
+  assert.equal(textChild.nodeValue, origText);
+
+  // Simulate YouTube overwriting the active title with a Text-node-only mutation.
+  textChild.nodeValue = 'Translated Video Title';
+  observerCb([{ target: h1El, addedNodes: [{ nodeType: 3 }] }]);
+  assert.equal(typeof scheduledFn, 'function', 'text-node-only active title mutation must schedule a scan');
+  scheduledFn();
+  assert.equal(textChild.nodeValue, origText, 'active title text node should be restored to original title');
 });
 
 test('memory-reclaimer purgeNow uses single-pass partitions and respects 15s post-restore cooldown', () => {
