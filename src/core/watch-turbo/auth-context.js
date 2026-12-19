@@ -367,11 +367,9 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
   }
 
   function clearPoSeenHint() {
-    if (poSeenInStorage) {
+    if (poSeenInStorage !== false) {
       poSeenInStorage = false;
       try { win.localStorage?.removeItem?.(WT_PO_SEEN_STORAGE_KEY); } catch {}
-    } else {
-      poSeenInStorage = false;
     }
     ytcfgWebPo = false;
   }

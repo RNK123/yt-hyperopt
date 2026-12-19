@@ -319,11 +319,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       });
     }
 
-    const preloadedNextPromise =
+    const claimNext =
       !isSpeculative && opts?.parsedBody && canUseSplitWatch(win, rt)
-        ? rt.claimSpecNext?.(target, reqSignal) || wtClaimPrefetchedNext(rt, stats, target)
+        ? () => rt.claimSpecNext?.(target, reqSignal) || wtClaimPrefetchedNext(rt, stats, target)
         : null;
-    if (opts?.parsedBody && (shouldUseSplitWatch(win, rt) || preloadedNextPromise)) {
+    if (opts?.parsedBody && (shouldUseSplitWatch(win, rt) || claimNext)) {
       if (!isSpeculative && rt.navW?.target?.videoId === target.videoId) {
         rt.navW = null;
       }
@@ -340,7 +340,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         thisArg,
         args,
         isSpeculative,
-        preloadedNextPromise
+        claimNext
       );
     }
 

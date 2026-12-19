@@ -85,6 +85,7 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
 
   function prefetchSeededSequence({ videoId, cleanSeqParams, context, urgent, launchChannel, buildShortsRecord }) {
     if (!cleanSeqParams) return;
+    seedlessNavTs = 0;
     const cachedSeq = getFreshCache(seededSeqCache, videoId);
     const flightSeq = seededSeqFlight.get(videoId);
     const seqHit =
@@ -192,7 +193,11 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
           try {
             const dec = isFn(rt.dec) ? rt.dec() : rt.dec;
             const text = bodyText !== null ? bodyText : (bytes && dec ? dec.decode(bytes) : '');
-            if (text) prefetchUpcomingFromSequence(NATIVE_JSON_PARSE(text), startGen, startSeqGen, true);
+            if (text) {
+              const parsed = NATIVE_JSON_PARSE(text);
+              rec.parsedObj = parsed;
+              prefetchUpcomingFromSequence(parsed, startGen, startSeqGen, true);
+            }
           } catch {}
           return rec;
         });
@@ -261,6 +266,7 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
     if (cachedKey) {
       const cached = seededSeqCache.get(cachedKey);
       if (cached && (!reqSeqParams || cached.sequenceParams === reqSeqParams)) {
+        seedlessNavTs = 0;
         return Promise.resolve(serveSeededSequence(cachedKey, cached, startGen, startSeqGen));
       }
     }
@@ -270,6 +276,7 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
     if (flightKey) {
       const flight = seededSeqFlight.get(flightKey);
       if (flight && (!reqSeqParams || flight.sequenceParams === reqSeqParams)) {
+        seedlessNavTs = 0;
         flight.claimed = true;
         seededSeqFlight.delete(flightKey);
         return flight.promise.then((rec) => {
@@ -415,7 +422,11 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
   function reset(clearSeeded = true) {
     seqGen += 1;
     seqCache = null;
-    if (clearSeeded) seededSeqCache.clear();
+    if (clearSeeded) {
+      seededSeqCache.clear();
+      for (const f of seededSeqFlight.values()) wtSafeAbort(f?.abortController);
+      seededSeqFlight.clear();
+    }
     seedlessNavTs = 0;
   }
 

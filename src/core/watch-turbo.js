@@ -66,13 +66,7 @@ export function installWatchTurbo(ctx) {
 
   const auth = createWatchTurboAuthContext(ctx, () => {
     poTokenProbeMisses = 0;
-    for (const rec of historyCache.values()) wtCancelRecordPreparse(rec);
-    historyCache.clear();
-    for (const rec of searchPrefetchCache.values()) wtCancelRecordPreparse(rec);
-    searchPrefetchCache.clear();
-    wtCancelRecordPreparse(rt.homeRec);
-    rt.homeRec = null;
-    rt.homeWarmedAuth = '';
+    clearBrowseCaches();
   });
 
   function isStreamingWatchEnabled() {

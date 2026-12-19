@@ -760,6 +760,7 @@ export function synthesizeColdSplitWatch(
   preloadedNextPromise = null
 ) {
   const { win, config, stats } = ctx;
+  const isLazyClaim = typeof preloadedNextPromise === 'function';
   const splitAllowed = preloadedNextPromise ? canUseSplitWatch(win, rt) : shouldUseSplitWatch(win, rt);
   if (
     !splitAllowed ||
@@ -770,6 +771,11 @@ export function synthesizeColdSplitWatch(
     reqSignal?.aborted ||
     com.isLcFor(parsed.playerRequest.videoId)
   ) {
+    if (!isSpeculative) stats.getWatchMisses = (stats.getWatchMisses || 0) + 1;
+    return baseFetch.apply(thisArg, args);
+  }
+  const claimedNextPromise = isLazyClaim ? preloadedNextPromise() : preloadedNextPromise;
+  if (!claimedNextPromise && !shouldUseSplitWatch(win, rt)) {
     if (!isSpeculative) stats.getWatchMisses = (stats.getWatchMisses || 0) + 1;
     return baseFetch.apply(thisArg, args);
   }
@@ -815,7 +821,7 @@ export function synthesizeColdSplitWatch(
   };
 
   const playerPromise = rt.nf(playerUrl, playerOpts);
-  const nextPromise = preloadedNextPromise || fetchNext(nextPriority);
+  const nextPromise = claimedNextPromise || fetchNext(nextPriority);
 
   return playerPromise
     .then(async (pRes) => {
