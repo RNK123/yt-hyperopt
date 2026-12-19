@@ -168,3 +168,80 @@ export function dispatchJsonEvent(win, name, detail) {
     return false;
   }
 }
+
+export function extractQueryParamFast(searchStr, name) {
+  if (!searchStr || searchStr.length < name.length + 2) return undefined;
+  const start = searchStr.charCodeAt(0) === 63 ? 1 : 0;
+  return dom2ExtractQueryParamRange(searchStr, start, searchStr.length, name);
+}
+
+function dom2ExtractQueryParamRange(str, start, end, name) {
+  const nLen = name.length;
+  if (end - start < nLen + 1) return undefined;
+  let pos = start;
+  while (pos <= end) {
+    let amp = str.indexOf('&', pos);
+    if (amp === -1 || amp > end) amp = end;
+    if (amp - pos >= nLen) {
+      const eq = str.indexOf('=', pos);
+      const keyEnd = eq !== -1 && eq < amp ? eq : amp;
+      if (keyEnd - pos === nLen && str.startsWith(name, pos)) {
+        if (eq === -1 || eq >= amp) return '';
+        const raw = str.slice(eq + 1, amp);
+        if (raw.includes('%') || raw.includes('+')) return undefined;
+        return raw;
+      }
+    }
+    pos = amp + 1;
+  }
+  return null;
+}
+
+export function extractCurrentVideoId(href, baseOrigin) {
+  if (!href || !isStr(href)) return null;
+  const len = href.length;
+  const c0 = href.charCodeAt(0);
+
+  if ((c0 === 47 && href.charCodeAt(1) !== 47 && baseOrigin) || c0 === 104 || c0 === 72) {
+    let pathStart = 0;
+    if (c0 !== 47) {
+      const sep = href.indexOf('://');
+      pathStart = sep !== -1 ? href.indexOf('/', sep + 3) : -1;
+    }
+    if (pathStart !== -1 && !href.includes('/.', pathStart)) {
+      const c1 = href.charCodeAt(pathStart + 1);
+      if (c1 !== 119 && c1 !== 115 && c1 !== 108) return null; // not /w, /s, /l
+      const q = href.indexOf('?', pathStart);
+      const h = href.indexOf('#', pathStart);
+      const pathEnd = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
+      const pathLen = pathEnd - pathStart;
+      if (c1 === 119 && pathLen === 6 && href.startsWith('/watch', pathStart)) {
+        if (q === -1 || (h !== -1 && h < q)) return null;
+        const fastV = dom2ExtractQueryParamRange(href, q + 1, h !== -1 ? h : len, 'v');
+        if (fastV !== undefined) return fastV;
+      } else if (
+        (c1 === 115 && pathLen > 8 && href.startsWith('/shorts/', pathStart)) ||
+        (c1 === 108 && pathLen > 6 && href.startsWith('/live/', pathStart))
+      ) {
+        const idStart = pathStart + (c1 === 115 ? 8 : 6);
+        const slash = href.indexOf('/', idStart);
+        const id = href.slice(idStart, slash !== -1 && slash < pathEnd ? slash : pathEnd);
+        if (!id.includes('%')) return id || null;
+      } else if (pathLen > 0) {
+        return null;
+      }
+    }
+  }
+
+  const hasWatch = href.includes('/watch');
+  const hasShorts = !hasWatch && href.includes('/shorts/');
+  const hasLive = !hasWatch && !hasShorts && href.includes('/live/');
+  if (!hasWatch && !hasShorts && !hasLive) return null;
+
+  let u;
+  try { u = baseOrigin ? new URL(href, baseOrigin) : new URL(href); } catch { return null; }
+  if (u.pathname === '/watch') return u.searchParams.get('v');
+  if (u.pathname.startsWith('/shorts/')) return u.pathname.slice(8).split('/')[0] || null;
+  if (u.pathname.startsWith('/live/')) return u.pathname.slice(6).split('/')[0] || null;
+  return null;
+}

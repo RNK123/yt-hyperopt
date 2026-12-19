@@ -6,7 +6,7 @@ import {
   poMarkWrapped,
   poPatchPolymerTarget,
   poWrapMethod,
-} from '../polymer-optimizer.js';
+} from './patch-utils.js';
 import { createWatchCommentsHelpers } from './watch-comments.js';
 import { poEnsureWritableSlot, poHasOwn, poResetRenderJob, registerColdFeedPatches } from './cold-feed.js';
 import { WATCH_UI_EXPANDED_VIS, createActivePanelItemSync } from './watch-panels.js';

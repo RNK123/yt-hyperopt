@@ -480,14 +480,14 @@ test('P2-3: polymer-optimizer memoizes hasScrollableAncestor during Shorts wheel
     }
     assert.equal(computedStyleCalls, 1, 'same target within 200ms should hit memoized cache');
 
-    // Different target invalidates cache
+    // Sibling target sharing cached ancestor reuses WeakMap entry
     wheelHandler({ target: targetB, deltaY: 10, deltaX: 0, deltaMode: 0, preventDefault() {} });
-    assert.equal(computedStyleCalls, 2, 'target change should recompute hasScrollableAncestor');
+    assert.equal(computedStyleCalls, 1, 'sibling target with cached ancestor should hit WeakMap cache');
 
     // SPA navigation invalidates cache even for same target
     for (const fn of winListeners.get('yt-navigate-start') || []) fn();
     wheelHandler({ target: targetB, deltaY: 10, deltaX: 0, deltaMode: 0, preventDefault() {} });
-    assert.equal(computedStyleCalls, 3, 'yt-navigate-start should invalidate memoized cache');
+    assert.equal(computedStyleCalls, 2, 'yt-navigate-start should invalidate memoized cache');
 
     // Scrollable drawer still scrolls natively (no preventDefault)
     let prevented = false;

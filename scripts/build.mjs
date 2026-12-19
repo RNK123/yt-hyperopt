@@ -31,6 +31,7 @@ export const CORE_BOOT_FILES = [
   'src/core/dom-helpers.js',
   'src/core/ytcfg-patcher/flags.js',
   'src/core/ytcfg-patcher.js',
+  'src/core/polymer-optimizer/patch-utils.js',
   'src/core/polymer-optimizer.js',
   'src/core/telemetry-silencer.js',
   'src/core/player-shield/payload.js',

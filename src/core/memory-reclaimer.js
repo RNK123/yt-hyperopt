@@ -14,7 +14,7 @@ import {
   mrReleaseInitialGlobals,
 } from './memory-reclaimer/dom-pruner.js';
 
-export { isOffloadableImage };
+export * from './memory-reclaimer/dom-pruner.js';
 
 export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';

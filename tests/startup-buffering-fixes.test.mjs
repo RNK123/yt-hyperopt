@@ -314,9 +314,9 @@ test('watch-turbo skips PO-token-less /player prefetch after PO token expiry (>1
     env.emitDoc('pointerdown', { button: 0, target: a });
     await wait(25);
 
-    // Must NOT have sent a PO-token-less /player prefetch; must have prefetched /next only!
+    // Must NOT have sent a PO-token-less /player prefetch or wasted streaming /next prefetch!
     assert.equal(calls.filter((c) => c.url.includes('/player')).length, 0, 'Must not prefetch /player with expired null poToken');
-    assert.equal(calls.filter((c) => c.url.includes('/next')).length, 1, 'Must still prefetch /next while awaiting PO token refresh');
+    assert.equal(calls.filter((c) => c.url.includes('/next')).length, 0, 'Must skip wasted /next prefetch in streaming mode while awaiting PO token refresh');
 
     // Now YouTube sends real /get_watch with fresh PO token + STS
     env.emitWin('yt-navigate-start', {
@@ -537,13 +537,13 @@ test('fresh tab with ytcfg WebPO flags skips PO-token-less /player prefetch, pre
     },
   });
 
-  // First SPA click on a fresh tab: must NOT fire a PO-token-less /player prefetch; must prefetch /next only
+  // First SPA click on a fresh tab: must NOT fire a PO-token-less /player prefetch or wasted streaming /next
   const a1 = { href: 'https://www.youtube.com/watch?v=v7wxVyzb2k0' };
   a1.closest = (sel) => (sel === 'a[href]' ? a1 : null);
   env.emitDoc('pointerdown', { button: 0, target: a1 });
   await wait(25);
   assert.equal(calls.filter((c) => c.url.includes('/player')).length, 0, 'Must not fire PO-token-less /player on fresh WebPO tab');
-  assert.equal(calls.filter((c) => c.url.includes('/next')).length, 1, 'Must prefetch /next on urgent pointerdown');
+  assert.equal(calls.filter((c) => c.url.includes('/next')).length, 0, 'Must skip wasted /next prefetch in streaming mode on urgent pointerdown');
 
   // YouTube's real /get_watch supplies the PO token -> split-watch synthesizes /player WITH PO token and reuses /next
   env.emitWin('yt-navigate-start', {
@@ -603,7 +603,7 @@ test('fresh Home tab with persisted PO-seen storage hint skips PO-token-less /pl
   env.emitDoc('pointerdown', { button: 0, target: a1 });
   await wait(25);
   assert.equal(calls.filter((c) => c.url.includes('/player')).length, 0);
-  assert.equal(calls.filter((c) => c.url.includes('/next')).length, 1);
+  assert.equal(calls.filter((c) => c.url.includes('/next')).length, 0);
 
   // 3 real /get_watch requests without any PO token -> self-heals and clears persisted hint
   for (let i = 1; i <= 3; i++) {

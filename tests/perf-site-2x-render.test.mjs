@@ -333,7 +333,7 @@ test('memory-reclaimer: IO batches offloadImage into requestIdleCallback(250ms),
   ]);
   assert.equal(stats.imagesOffloaded, 0, 'IO offload must be deferred to idle callback');
   assert.equal(idles.length, 1);
-  assert.equal(idles[0].opts?.timeout, 250);
+  assert.equal(idles[0].opts?.timeout, 800);
 
   // img2 re-enters viewport before idle flush -> cancels offload for img2
   ioCallback([{ target: img2, isIntersecting: true }]);

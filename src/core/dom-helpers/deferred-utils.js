@@ -1,5 +1,4 @@
-import { isFn, isStr } from './primitives.js';
-import { extractCurrentVideoId } from '../dom-helpers.js';
+import { extractCurrentVideoId, isFn, isStr } from './primitives.js';
 
 export const SEEK_KEY_CODES = new Set([
   'ArrowLeft', 'ArrowRight', 'KeyJ', 'KeyL', 'Home', 'End',

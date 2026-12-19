@@ -267,7 +267,7 @@ test('prefetch: abortHover normalizes gw:<videoId> keep keys/prefixes so same-vi
     authKey: () => 'anon',
     canStart: () => true,
     curVid: () => 'curVid00001',
-    isStream: () => true,
+    isStream: () => false,
     isMob: () => false,
     dec: () => new TextDecoder(),
     enc: () => new TextEncoder(),

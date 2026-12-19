@@ -1,5 +1,5 @@
 import { isFn, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
-import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from '../polymer-optimizer.js';
+import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from './patch-utils.js';
 
 const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
 const SHORTS_WHEEL_EXCLUDE_SELECTOR =
