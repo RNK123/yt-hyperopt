@@ -11,7 +11,7 @@ const REGEX_PRECEDING_KEYWORDS = new Set([
 ]);
 
 const REGEX_BLOCKING_PUNCT = new Set([')', ']', '}', '++', '--']);
-const COND_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const COND_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch']);
 
 const FOUR_CHAR_PUNCT = new Set(['>>>=']);
 const THREE_CHAR_PUNCT = new Set([
@@ -95,6 +95,10 @@ export function tokenizeJs(source) {
       const prevPrev = tokens.length > 1 ? tokens[tokens.length - 2] : null;
       if (prevPrev?.type === 'punct' && (prevPrev.value === '.' || prevPrev.value === '?.')) {
         return false;
+      }
+      // After `return` with a line break (ASI), a following `/` starts a new statement regex literal.
+      if (prev.value === 'return' && nlBefore) {
+        return true;
       }
       return REGEX_PRECEDING_KEYWORDS.has(prev.value);
     }

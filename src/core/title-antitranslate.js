@@ -21,7 +21,9 @@ export * from './title-antitranslate/dom-utils.js';
 const TAT_CONFIG_KEYS = new Set(['enabled', 'disableAutoTranslateTitles']);
 const TAT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const TAT_NEG_TTL_MS = 10 * 60 * 1000;
+const TAT_FAIL_TTL_MS = 45 * 1000;
 const TAT_MAX_CACHE = 300;
+const TAT_MAX_FAIL_CACHE = 200;
 const TAT_MAX_CONCURRENT = 4;
 const TAT_SCAN_DEBOUNCE_MS = 120;
 const TAT_BRIDGE_TIMEOUT_MS = 5000;
@@ -92,11 +94,12 @@ export function installTitleAntiTranslate(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
   const titleCache = new Map(); // videoId -> { title: string|null, expiresAt: number }
+  const failCache = new Map(); // videoId -> expiresAt (short cooldown for transient fetch failures)
   const inFlight = new Map(); // videoId -> Promise<string|null>
   const waitQueue = []; // { videoId, priority, run }
   let activeFetches = 0;
 
-  const elementState = new WeakMap(); // textEl -> { videoId, originalTitle, savedText, attrEl, savedAttrTitle, countedKey }
+  const elementState = new WeakMap(); // textEl -> { videoId, originalTitle, savedText, lastWrittenTitle, attrEl, savedAttrTitle, ariaEl, savedAriaLabel, countedKey }
   let rejectedNodes = new WeakSet();
   const trackedElements = new Set(); // Set<textEl>
   const pendingRoots = new Set();
@@ -203,6 +206,11 @@ export function installTitleAntiTranslate(ctx) {
     }
     const cached = getCachedTitle(videoId);
     if (cached !== undefined) return Promise.resolve(cached);
+    const failUntil = failCache.get(videoId);
+    if (failUntil !== undefined) {
+      if (failUntil > Date.now()) return Promise.resolve(null);
+      failCache.delete(videoId);
+    }
     if (inFlight.has(videoId)) return inFlight.get(videoId);
 
     const p = enqueueFetch(videoId, priority, async () => {
@@ -216,11 +224,15 @@ export function installTitleAntiTranslate(ctx) {
         result = await tatFetchTitleDirect(win, natives, videoId);
       }
       if (result?.title) {
+        failCache.delete(videoId);
         cacheTitle(videoId, result.title);
         return result.title;
       }
       if (result?.notFound) {
+        failCache.delete(videoId);
         cacheTitle(videoId, null);
+      } else {
+        setBounded(failCache, videoId, Date.now() + TAT_FAIL_TTL_MS, TAT_MAX_FAIL_CACHE);
       }
       return null;
     }).finally(() => {
@@ -242,18 +254,29 @@ export function installTitleAntiTranslate(ctx) {
     let state = elementState.get(textEl);
 
     if (!state || state.videoId !== videoId) {
-      const savedAttrTitle =
+      const prevWritten = state?.lastWrittenTitle ?? null;
+      const isRecycledStaleText = prevWritten !== null && curText.trim() === prevWritten.trim();
+      const rawSavedAttrTitle =
         targetAttrEl && isFn(targetAttrEl.getAttribute) && targetAttrEl.hasAttribute?.('title')
           ? targetAttrEl.getAttribute('title')
           : null;
-      const savedAriaLabel =
+      const savedAttrTitle =
+        state && targetAttrEl === state.attrEl && prevWritten !== null && rawSavedAttrTitle === prevWritten
+          ? null
+          : rawSavedAttrTitle;
+      const rawSavedAriaLabel =
         ariaEl && isFn(ariaEl.getAttribute) && ariaEl.hasAttribute?.('aria-label')
           ? ariaEl.getAttribute('aria-label')
           : null;
+      const savedAriaLabel =
+        state && ariaEl === state.ariaEl && prevWritten !== null && rawSavedAriaLabel === prevWritten
+          ? null
+          : rawSavedAriaLabel;
       state = {
         videoId,
         originalTitle,
-        savedText: curText,
+        savedText: isRecycledStaleText ? null : curText,
+        lastWrittenTitle: null,
         attrEl: targetAttrEl,
         savedAttrTitle,
         ariaEl,
@@ -292,6 +315,7 @@ export function installTitleAntiTranslate(ctx) {
     try {
       if (changedText) {
         tatWriteText(textEl, originalTitle);
+        state.lastWrittenTitle = originalTitle;
       }
       if (changedAttr) {
         targetAttrEl.setAttribute('title', originalTitle);
@@ -305,7 +329,7 @@ export function installTitleAntiTranslate(ctx) {
     }
 
     const countKey = `${videoId}:${originalTitle}`;
-    if (state.countedKey !== countKey && state.savedText.trim() !== originalTitle.trim()) {
+    if (state.countedKey !== countKey && (state.savedText === null || state.savedText.trim() !== originalTitle.trim())) {
       state.countedKey = countKey;
       stats.titlesRestored = (stats.titlesRestored || 0) + 1;
     }

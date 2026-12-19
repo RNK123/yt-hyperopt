@@ -3,6 +3,93 @@
 
   const ext = globalThis.browser || globalThis.chrome;
   const CONFIG_STORAGE_KEY = 'ytHyperOptConfig';
+  const MAX_CONFIG_PAYLOAD_BYTES = 16384;
+  const MAX_CONFIG_KEYS = 80;
+  const CONFIG_BOOL_KEYS = new Set([
+    'enabled', 'patchYtcfg', 'disableAmbientMode', 'disableLottieAnimations', 'timerScheduler',
+    'resizeLoopGuard', 'cssContainment', 'reduceBlurFilters', 'offloadOffscreenImages', 'pruneLiveChat',
+    'silenceTelemetry', 'smartSpaHeapReset', 'trimMediaBuffer', 'autoDiscardBackgroundTabs', 'cdnPreconnect',
+    'disableRipples', 'disableHeavyTransitions', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'warpHydrationBoost',
+    'instantWatchPaint', 'predictiveWatchUi', 'trimWatchPayload', 'cleanMenus', 'proactiveAdShield',
+    'sponsorBlock', 'flashbangDefender', 'disableAutoTranslateTitles',
+  ]);
+  const CONFIG_INT_BOUNDS = Object.assign(Object.create(null), {
+    configVersion: [0, 1000],
+    backgroundIntervalFloorMs: [250, 10000],
+    imageOffloadMarginPx: [200, 4000],
+    maxLiveChatMessages: [30, 500],
+    spaNavResetThreshold: [0, 100],
+    domNodeResetThreshold: [0, 100000],
+    keepPastBufferSeconds: [10, 300],
+    autoDiscardMinutes: [2, 240],
+    maxInitialSidebarItems: [6, 40],
+    flashbangBrightness: [20, 95],
+    flashbangContrast: [80, 130],
+    jsHeapResetMB: [0, 4096],
+    elementPoolCap: [0, 75],
+    maxInlinePreviewPlayers: [0, 12],
+  });
+  const VALID_SB_CATS = new Set([
+    'sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic', 'preview', 'filler',
+  ]);
+  const VALID_CODEC_POLICIES = new Set(['auto', 'blockAV1', 'forceH264']);
+  const isPlainObject = (v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+    const proto = Object.getPrototypeOf(v);
+    if (proto === null || proto === Object.prototype) return true;
+    return Object.getPrototypeOf(proto) === null;
+  };
+  const clampInt = (val, min, max) => {
+    const n = typeof val === 'number' ? val : Number(val);
+    if (!Number.isFinite(n)) return null;
+    const r = Math.round(n);
+    return r < min ? min : r > max ? max : r;
+  };
+  const sanitizeConfigSubset = (raw) => {
+    if (!isPlainObject(raw)) return null;
+    const keys = Object.keys(raw);
+    if (keys.length === 0 || keys.length > MAX_CONFIG_KEYS) return null;
+    const out = {};
+    let count = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = raw[k];
+      if (CONFIG_BOOL_KEYS.has(k)) {
+        if (typeof v === 'boolean') {
+          out[k] = v;
+          count += 1;
+        }
+      } else if (CONFIG_INT_BOUNDS[k]) {
+        if (v !== undefined && v !== null) {
+          const clamped = clampInt(v, CONFIG_INT_BOUNDS[k][0], CONFIG_INT_BOUNDS[k][1]);
+          if (clamped !== null) {
+            out[k] = clamped;
+            count += 1;
+          }
+        }
+      } else if (k === 'codecPolicy') {
+        if (VALID_CODEC_POLICIES.has(v)) {
+          out[k] = v;
+          count += 1;
+        }
+      } else if (k === 'sponsorBlockCategories' && Array.isArray(v) && v.length <= 16) {
+        const seen = new Set();
+        const filtered = [];
+        for (let j = 0; j < v.length; j++) {
+          const c = v[j];
+          if (typeof c === 'string' && VALID_SB_CATS.has(c) && !seen.has(c)) {
+            seen.add(c);
+            filtered.push(c);
+          }
+        }
+        if (filtered.length > 0) {
+          out[k] = filtered;
+          count += 1;
+        }
+      }
+    }
+    return count > 0 ? out : null;
+  };
   const pending = new Map();
   let nextId = 1;
   let applyingDepth = 0;
@@ -102,25 +189,38 @@
 
   window.addEventListener('yt-hyperopt:config-updated', (ev) => {
     if (applyingDepth > 0) return;
+    if (typeof ev?.detail === 'string' && ev.detail.length > MAX_CONFIG_PAYLOAD_BYTES) return;
     const detail = parseDetail(ev?.detail);
-    if (!detail || typeof detail !== 'object') return;
+    if (!isPlainObject(detail)) return;
     if (!ext?.storage?.local?.set) return;
 
-    enqueueStorageMutation(async () => {
-      try {
-        if (detail.partial && typeof detail.partial === 'object') {
+    if (detail.partial !== undefined) {
+      const cleanPartial = sanitizeConfigSubset(detail.partial);
+      if (!cleanPartial) return;
+      const cleanFull = detail.full !== undefined ? sanitizeConfigSubset(detail.full) : null;
+      enqueueStorageMutation(async () => {
+        try {
           let latest = null;
           if (ext.storage.local.get) {
             const data = await ext.storage.local.get(CONFIG_STORAGE_KEY);
-            if (data?.[CONFIG_STORAGE_KEY] && typeof data[CONFIG_STORAGE_KEY] === 'object') {
+            if (isPlainObject(data?.[CONFIG_STORAGE_KEY])) {
               latest = data[CONFIG_STORAGE_KEY];
             }
           }
-          const base = latest || (detail.full && typeof detail.full === 'object' ? detail.full : {});
-          await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: { ...base, ...detail.partial } });
-        } else {
-          await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: detail });
+          const base = latest || cleanFull || {};
+          await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: { ...base, ...cleanPartial } });
+        } catch {
+          // Ignore storage write failures
         }
+      });
+      return;
+    }
+
+    const cleanFull = sanitizeConfigSubset(detail);
+    if (!cleanFull) return;
+    enqueueStorageMutation(async () => {
+      try {
+        await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: cleanFull });
       } catch {
         // Ignore storage write failures
       }

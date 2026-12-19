@@ -440,7 +440,7 @@ export function installSponsorBlock(ctx) {
     precisionTimer = natives.setTimeout(() => {
       precisionTimer = null;
       scheduledSegUUID = null;
-      if (!config.enabled || !config.sponsorBlock || video !== attachedVideo || video.paused) return;
+      if (!config.enabled || !config.sponsorBlock || video !== attachedVideo || video.isConnected === false || video.paused) return;
       if (isAdShowing()) return;
       const active = findActiveSegment(activeSegments, video.currentTime, userUnskipped, autoSkippedUUIDs);
       if (active) {

@@ -134,6 +134,18 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     }
     domReadyQueue.push(fn);
   }
+  const ctx = {
+    win,
+    doc,
+    config,
+    stats,
+    natives,
+    onDomReady,
+    useUnifiedFetch: !isSubFrame,
+    hasJsonParseHook: false,
+    trimmedFeedObjs: new WeakSet(),
+  };
+
   if (!domReadyFlushed) {
     doc.addEventListener(
       'DOMContentLoaded',
@@ -151,18 +163,6 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       { once: true }
     );
   }
-
-  const ctx = {
-    win,
-    doc,
-    config,
-    stats,
-    natives,
-    onDomReady,
-    useUnifiedFetch: !isSubFrame,
-    hasJsonParseHook: false,
-    trimmedFeedObjs: new WeakSet(),
-  };
 
   const timerHandle = installTimerScheduler(ctx);
   if (!isBlankSubFrame && typeof installDomWriteDedup === 'function') {

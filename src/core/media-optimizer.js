@@ -232,7 +232,11 @@ export function installMediaOptimizer(ctx) {
         const msUrl = msBlobUrls.get(ms);
         if (videoSrc && msUrl && msUrl !== videoSrc) continue;
       }
-      if (sb.updating || (errorCounts.get(sb) || 0) >= 3) continue;
+      if (sb.updating) continue;
+      if ((errorCounts.get(sb) || 0) >= 3) {
+        trackedBuffers.delete(item);
+        continue;
+      }
       if (ms && ms.readyState && ms.readyState !== 'open') continue;
       try {
         const buffered = sb.buffered;
@@ -256,7 +260,9 @@ export function installMediaOptimizer(ctx) {
           stats.mseSecondsFreed += Math.round(freedSec);
         }
       } catch {
-        errorCounts.set(sb, (errorCounts.get(sb) || 0) + 1);
+        const nextErrCount = (errorCounts.get(sb) || 0) + 1;
+        errorCounts.set(sb, nextErrCount);
+        if (nextErrCount >= 3) trackedBuffers.delete(item);
       }
     }
     if (trackedBuffers.size === 0) {

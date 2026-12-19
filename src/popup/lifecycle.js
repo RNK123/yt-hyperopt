@@ -515,12 +515,6 @@ async function triggerUpdateCheck(fromHeader = false) {
   }
   try {
     const typedSource = updateSourceInput ? String(updateSourceInput.value || '').trim() : '';
-    if (typedSource) {
-      await ext.runtime.sendMessage({
-        type: 'UPDATE_SET_CONFIG',
-        payload: { source: typedSource },
-      }).catch(() => {});
-    }
     const res = await ext.runtime.sendMessage({ type: 'UPDATE_CHECK_NOW', source: typedSource || undefined });
     if (res && res.state) renderUpdateState(res.state);
     if (res && res.ok) {
