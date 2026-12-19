@@ -163,7 +163,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           return (isBin ? res.arrayBuffer() : res.text()).then((raw) => {
             if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return null;
             const rec = handleBody(res, isBin ? (raw ? new Uint8Array(raw) : null) : null, isBin ? null : raw, !flightEntry.claimed);
-            if (rec) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
+            if (rec && !flightEntry.claimed) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
             return rec;
           });
         })

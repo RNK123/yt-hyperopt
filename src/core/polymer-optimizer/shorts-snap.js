@@ -46,14 +46,17 @@ export function installDeferredShortsSnap(ctx) {
 
   const boundShortsScrollers = new WeakSet();
   const scrollerSnapAlignStart = new WeakMap();
+  const navResetCallbacks = new Set();
   const initPath = win.location?.pathname;
   let shortsNavGen = 0;
 
+  const isShortsPath = (p) => isStr(p) && (p === '/shorts' || p.startsWith('/shorts/'));
   const getFsPolishUntil = () => ctx.fsPolishUntil || 0;
   const isInFsPolishWindow = () => getFsPolishUntil() > 0 && Date.now() < getFsPolishUntil();
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     shortsNavGen += 1;
+    for (const reset of navResetCallbacks) reset();
   }, { passive: true });
 
   function wrapShortsScrollThrottle(instance) {
@@ -140,6 +143,14 @@ export function installDeferredShortsSnap(ctx) {
     return null;
   }
 
+  function scrollScrollerInstant(scroller, top) {
+    if (isFn(scroller.scrollTo)) {
+      scroller.scrollTo({ top, behavior: 'instant' });
+    } else {
+      scroller.scrollTop = top;
+    }
+  }
+
   function snapScrollerToSlide(scroller, slideEl, onlyIfMisaligned = false, preSr = null, preTr = null) {
     if (!scroller || !slideEl) return false;
     const nextTop = computeSnapTop(scroller, slideEl, preSr, preTr);
@@ -147,11 +158,7 @@ export function installDeferredShortsSnap(ctx) {
       if (onlyIfMisaligned && Math.abs(nextTop - (scroller.scrollTop || 0)) <= SHORTS_SNAP_EPSILON_PX) {
         return false;
       }
-      if (isFn(scroller.scrollTo)) {
-        scroller.scrollTo({ top: nextTop, behavior: 'instant' });
-      } else {
-        scroller.scrollTop = nextTop;
-      }
+      scrollScrollerInstant(scroller, nextTop);
       return true;
     }
     if (!onlyIfMisaligned && isFn(slideEl.scrollIntoView)) {
@@ -236,6 +243,15 @@ export function installDeferredShortsSnap(ctx) {
     let lastScrollableAt = 0;
     let lastScrollableResult = false;
     let lastScrollableNavGen = -1;
+
+    navResetCallbacks.add(() => {
+      pendingFromIndex = null;
+      pendingTargetIndex = null;
+      pendingTargetTop = null;
+      wheelAccum = 0;
+      lastScrollableTarget = null;
+      lastScrollableAt = 0;
+    });
 
     scroller.addEventListener(
       'wheel',
@@ -356,11 +372,7 @@ export function installDeferredShortsSnap(ctx) {
         pendingNavGen = shortsNavGen;
         shortsEl.__ythoWheelJump = { fromIndex: rawIndex, targetIndex: nextIndex, at: now };
         if (targetTop !== null) {
-          if (isFn(scroller.scrollTo)) {
-            scroller.scrollTo({ top: targetTop, behavior: 'instant' });
-          } else {
-            scroller.scrollTop = targetTop;
-          }
+          scrollScrollerInstant(scroller, targetTop);
         } else {
           snapScrollerToSlide(scroller, targetSlide, false);
         }
@@ -441,11 +453,8 @@ export function installDeferredShortsSnap(ctx) {
 
   const ce = win.customElements;
   const hasWhenDefined = isFn(ce.whenDefined);
-  const isShortsNow = () => {
-    const p = win.location?.pathname;
-    return isStr(p) && (p === '/shorts' || p.startsWith('/shorts/'));
-  };
-  const isInitialShorts = (isStr(initPath) && (initPath === '/shorts' || initPath.startsWith('/shorts/'))) || isShortsNow();
+  const isShortsNow = () => isShortsPath(win.location?.pathname);
+  const isInitialShorts = isShortsPath(initPath) || isShortsNow();
   const bindMountedShorts = () => {
     if (!doc || doc.readyState === 'loading' || !isFn(doc.querySelector)) return;
     const mounted = doc.querySelector('ytd-shorts');

@@ -23,8 +23,6 @@ export function createWatchCommentsHelpers(ctx, deps) {
   const nativeRaf = ctx?.natives?.requestAnimationFrame || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
 
   const pendingExpanders = new Map();
-  let expanderRafScheduled = false;
-  let expanderScrollTimer = null;
   let commentsScrollActiveUntil = 0;
   let shortsPanelAnimUntil = 0;
   const patchedCtrlProtos = new WeakSet();
@@ -47,42 +45,64 @@ export function createWatchCommentsHelpers(ctx, deps) {
     return panelRem > scrollRem ? panelRem : scrollRem;
   };
 
-  function flushPendingExpanders() {
-    expanderRafScheduled = false;
-    if (pendingExpanders.size === 0) return;
-    const deferRem = getCommentsDeferRemMs();
-    const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
-    const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
-    if (deferRem > 0 && isFn(st) && rafFn) {
-      if (expanderScrollTimer === null) {
-        expanderScrollTimer = st(() => {
-          expanderScrollTimer = null;
-          if (pendingExpanders.size > 0 && !expanderRafScheduled) {
-            expanderRafScheduled = true;
-            rafFn.call(win, flushPendingExpanders);
-          }
-        }, Math.min(WATCH_SHORTS_PANEL_ANIM_MS, deferRem));
+  const getRaf = () => nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
+
+  function createDeferredBatchFlusher(map, maxBatch, budgetMs, runCalls) {
+    let rafId = null;
+    let deferTimer = null;
+
+    function flush() {
+      rafId = null;
+      if (map.size === 0) return;
+      const deferRem = getCommentsDeferRemMs();
+      const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
+      const rafFn = getRaf();
+      if (deferRem > 0 && isFn(st) && rafFn) {
+        if (deferTimer === null) {
+          deferTimer = st(() => {
+            deferTimer = null;
+            if (map.size > 0 && rafId === null) rafId = rafFn.call(win, flush);
+          }, Math.min(WATCH_SHORTS_PANEL_ANIM_MS, deferRem));
+        }
+        return;
       }
-      return;
-    }
-    const nowFn = isFn(win?.performance?.now) ? () => win.performance.now() : Date.now;
-    const startMs = nowFn();
-    let processed = 0;
-    for (const [inst, calls] of pendingExpanders) {
-      pendingExpanders.delete(inst);
-      const host = inst?.hostElement || inst;
-      if (host && host.isConnected === false) continue;
-      for (const m in calls) {
-        try { calls[m].call(inst); } catch {}
+      const nowFn = isFn(win?.performance?.now) ? () => win.performance.now() : Date.now;
+      const startMs = nowFn();
+      let processed = 0;
+      for (const [inst, calls] of map) {
+        map.delete(inst);
+        const host = inst?.hostElement || inst;
+        if (host && host.isConnected === false) continue;
+        runCalls(inst, calls);
+        processed += 1;
+        if (processed >= maxBatch || (processed >= 1 && nowFn() - startMs >= budgetMs)) break;
       }
-      processed += 1;
-      if (processed >= 2 || (processed >= 1 && nowFn() - startMs >= 1.5)) break;
+      if (map.size > 0 && rafFn) rafId = rafFn.call(win, flush);
     }
-    if (pendingExpanders.size > 0 && rafFn) {
-      expanderRafScheduled = true;
-      rafFn.call(win, flushPendingExpanders);
-    }
+
+    return {
+      schedule(rafFn) {
+        if (rafId === null) rafId = rafFn.call(win, flush);
+      },
+      clear() {
+        map.clear();
+        if (rafId !== null) {
+          try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(rafId); } catch {}
+          rafId = null;
+        }
+        if (deferTimer !== null) {
+          try { (ctx?.natives?.clearTimeout || clearTimeout)(deferTimer); } catch {}
+          deferTimer = null;
+        }
+      },
+    };
   }
+
+  const expanderBatch = createDeferredBatchFlusher(pendingExpanders, 2, 1.5, (inst, calls) => {
+    for (const m in calls) {
+      try { calls[m].call(inst); } catch {}
+    }
+  });
 
   function buildGhostCommentsWrapper(orig) {
     if (!isFn(orig) || orig.__ytHyperOptWrapped) return orig;
@@ -134,46 +154,12 @@ export function createWatchCommentsHelpers(ctx, deps) {
   const WATCH_EXPANDER_METHODS = ['calculateCanCollapse', 'calculateIsExpandable_', 'updateTruncation_', 'computeShouldTruncate_'];
   const WATCH_MENU_REFLOW_METHODS = ['onResize', 'recalculateFlexibleItems_', 'updateFlexibleItems_'];
   const pendingMenuReflows = new Map();
-  let menuReflowRafScheduled = false;
-  let menuReflowScrollTimer = null;
-
-  function flushPendingMenuReflows() {
-    menuReflowRafScheduled = false;
-    if (pendingMenuReflows.size === 0) return;
-    const deferRem = getCommentsDeferRemMs();
-    const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
-    const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
-    if (deferRem > 0 && isFn(st) && rafFn) {
-      if (menuReflowScrollTimer === null) {
-        menuReflowScrollTimer = st(() => {
-          menuReflowScrollTimer = null;
-          if (pendingMenuReflows.size > 0 && !menuReflowRafScheduled) {
-            menuReflowRafScheduled = true;
-            rafFn.call(win, flushPendingMenuReflows);
-          }
-        }, Math.min(WATCH_SHORTS_PANEL_ANIM_MS, deferRem));
-      }
-      return;
+  const menuReflowBatch = createDeferredBatchFlusher(pendingMenuReflows, 3, 2, (inst, calls) => {
+    for (const m in calls) {
+      const entry = calls[m];
+      try { entry.orig.apply(inst, entry.args); } catch {}
     }
-    const nowFn = isFn(win?.performance?.now) ? () => win.performance.now() : Date.now;
-    const startMs = nowFn();
-    let processed = 0;
-    for (const [inst, calls] of pendingMenuReflows) {
-      pendingMenuReflows.delete(inst);
-      const host = inst?.hostElement || inst;
-      if (host && host.isConnected === false) continue;
-      for (const m in calls) {
-        const entry = calls[m];
-        try { entry.orig.apply(inst, entry.args); } catch {}
-      }
-      processed += 1;
-      if (processed >= 3 || (processed >= 1 && nowFn() - startMs >= 2)) break;
-    }
-    if (pendingMenuReflows.size > 0 && rafFn) {
-      menuReflowRafScheduled = true;
-      rafFn.call(win, flushPendingMenuReflows);
-    }
-  }
+  });
 
   function applyExpanderProto(target) {
     for (let i = 0; i < WATCH_EXPANDER_METHODS.length; i++) {
@@ -182,7 +168,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
         if (!config.enabled || (!config.instantWatchPaint && !config.disableHeavyTransitions)) return orig.apply(this, arguments);
         const host = this?.hostElement || this;
         if (host && host.isConnected === false) return undefined;
-        const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
+        const rafFn = getRaf();
         if (!rafFn) return orig.apply(this, arguments);
         let calls = pendingExpanders.get(this);
         if (!calls) {
@@ -190,7 +176,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
           pendingExpanders.set(this, calls);
         }
         calls[method] = orig;
-        if (!expanderRafScheduled) { expanderRafScheduled = true; rafFn.call(win, flushPendingExpanders); }
+        expanderBatch.schedule(rafFn);
         return undefined;
       });
     }
@@ -203,7 +189,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
         if (!config.enabled || !config.instantWatchPaint) return orig.apply(this, arguments);
         const host = this?.hostElement || this;
         if (host && host.isConnected === false) return undefined;
-        const rafFn = nativeRaf || (isFn(win?.requestAnimationFrame) ? win.requestAnimationFrame : null);
+        const rafFn = getRaf();
         if (!rafFn) return orig.apply(this, arguments);
         let calls = pendingMenuReflows.get(this);
         if (!calls) {
@@ -211,10 +197,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
           pendingMenuReflows.set(this, calls);
         }
         calls[method] = { orig, args: arguments.length === 0 ? WATCH_COMMENTS_EMPTY_ARGS : Array.from(arguments) };
-        if (!menuReflowRafScheduled) {
-          menuReflowRafScheduled = true;
-          rafFn.call(win, flushPendingMenuReflows);
-        }
+        menuReflowBatch.schedule(rafFn);
         return undefined;
       });
     }
@@ -284,16 +267,8 @@ export function createWatchCommentsHelpers(ctx, deps) {
     onSharedEvent(win, 'yt-navigate-start', () => {
       cancelCommentsSlice();
       shortsPanelAnimUntil = 0;
-      pendingExpanders.clear();
-      pendingMenuReflows.clear();
-      if (expanderScrollTimer !== null) {
-        try { (ctx?.natives?.clearTimeout || clearTimeout)(expanderScrollTimer); } catch {}
-        expanderScrollTimer = null;
-      }
-      if (menuReflowScrollTimer !== null) {
-        try { (ctx?.natives?.clearTimeout || clearTimeout)(menuReflowScrollTimer); } catch {}
-        menuReflowScrollTimer = null;
-      }
+      expanderBatch.clear();
+      menuReflowBatch.clear();
     }, { passive: true });
     onSharedEvent(win, 'popstate', cancelCommentsSlice, { passive: true });
     onSharedEvent(win, 'scroll', onCommentsScrollBurst, { passive: true });
@@ -353,6 +328,21 @@ export function createWatchCommentsHelpers(ctx, deps) {
 
   function isShortsCommentsTarget(targetId) {
     return targetId === 'shorts-engagement-panel-comments-section' || isShortsRouteNow();
+  }
+
+  function sliceContinuationItems(items) {
+    const regular = [];
+    const contTail = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      (it?.continuationItemRenderer !== undefined ? contTail : regular).push(it);
+    }
+    if (regular.length <= WATCH_UI_COMMENTS_SLICE_SIZE) return null;
+    const head = regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
+    slicedItemArrays.add(head);
+    const queue = regular.slice(WATCH_UI_COMMENTS_SLICE_SIZE);
+    if (contTail.length > 0) queue.push(...contTail);
+    return { head, queue };
   }
 
   function scheduleCommentsSlicePump(queue, targetId, myGen, dispatchChunk, sliceSize = WATCH_UI_COMMENTS_SLICE_SIZE) {
@@ -416,23 +406,14 @@ export function createWatchCommentsHelpers(ctx, deps) {
       if (isShortsCommentsTarget(targetId)) return;
       const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
       if (!isFn(raf) || !isCommentsContinuationCmd(ev.target, cmd)) return;
-      const regular = [];
-      const contTail = [];
-      for (let i = 0; i < cmd.continuationItems.length; i++) {
-        const it = cmd.continuationItems[i];
-        (it?.continuationItemRenderer !== undefined ? contTail : regular).push(it);
-      }
-      if (regular.length <= WATCH_UI_COMMENTS_SLICE_SIZE) return;
-      const head = regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
-      slicedItemArrays.add(head);
+      const sliced = sliceContinuationItems(cmd.continuationItems);
+      if (!sliced) return;
       cmd.__ythoSliced = true;
       if (isObj(arg0) && arg0 !== cmd) arg0.__ythoSliced = true;
-      cmd.continuationItems = head;
-      const queue = regular.slice(WATCH_UI_COMMENTS_SLICE_SIZE);
-      if (contTail.length > 0) queue.push(...contTail);
+      cmd.continuationItems = sliced.head;
       const myGen = commentsSliceGen;
       const origTarget = ev.target;
-      scheduleCommentsSlicePump(queue, targetId, myGen, (appendCmd) => {
+      scheduleCommentsSlicePump(sliced.queue, targetId, myGen, (appendCmd) => {
         const dispatchTarget = resolveCommentsDispatchTarget(origTarget, targetId);
         if (dispatchTarget && isFn(dispatchTarget.dispatchEvent) && isFn(win?.CustomEvent)) {
           dispatchTarget.dispatchEvent(new win.CustomEvent('yt-action', {
@@ -483,27 +464,18 @@ export function createWatchCommentsHelpers(ctx, deps) {
       if (isShortsCommentsTarget(targetId)) return orig.apply(this, arguments);
       const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
       if (!isFn(raf) || !isCommentsContinuationCmd(host, cmd)) return orig.apply(this, arguments);
-      const regular = [];
-      const contTail = [];
-      for (let i = 0; i < cmd.continuationItems.length; i++) {
-        const it = cmd.continuationItems[i];
-        (it?.continuationItemRenderer !== undefined ? contTail : regular).push(it);
-      }
-      if (regular.length <= WATCH_UI_COMMENTS_SLICE_SIZE) return orig.apply(this, arguments);
-      const head = regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
-      slicedItemArrays.add(head);
-      const queue = regular.slice(WATCH_UI_COMMENTS_SLICE_SIZE);
-      if (contTail.length > 0) queue.push(...contTail);
+      const sliced = sliceContinuationItems(cmd.continuationItems);
+      if (!sliced) return orig.apply(this, arguments);
       const myGen = commentsSliceGen;
       const self = this;
-      const nextCmd = { ...cmd, continuationItems: head, __ythoSliced: true };
+      const nextCmd = { ...cmd, continuationItems: sliced.head, __ythoSliced: true };
       const callArg = rawCmd === cmd
         ? nextCmd
         : rawCmd.reloadContinuationItemsCommand
           ? { ...rawCmd, reloadContinuationItemsCommand: nextCmd, __ythoSliced: true }
           : { ...rawCmd, appendContinuationItemsAction: nextCmd, __ythoSliced: true };
       const res = orig.call(self, callArg);
-      scheduleCommentsSlicePump(queue, targetId, myGen, (appendCmd) => {
+      scheduleCommentsSlicePump(sliced.queue, targetId, myGen, (appendCmd) => {
         if (host?.isConnected === false) return;
         if (isFn(self.handleAppendContinuationItemsAction)) self.handleAppendContinuationItemsAction(appendCmd);
         else if (isFn(host?.dispatchEvent) && isFn(win?.CustomEvent)) {

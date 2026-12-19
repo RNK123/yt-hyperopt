@@ -133,9 +133,9 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
     if (!config.enabled || !config.warpWatchPrefetch) return false;
     const urgent = Boolean(opts?.urgent);
     const lowPriority = Boolean(opts?.lowPriority);
+    if (!opts?.force && win.location?.pathname?.startsWith('/shorts')) return false;
     if (!lowPriority) seedlessNavTs = 0;
     if (urgent) seedlessNavTs = Date.now();
-    if (!opts?.force && win.location?.pathname?.startsWith('/shorts')) return false;
     const now = Date.now();
     if (seqCache && seqCache.gen === rt.wGen && now - seqCache.ts < SHORTS_SEQ_CACHE_TTL_MS) return false;
     if (seqFlight && seqFlight.gen === rt.wGen) return false;
@@ -191,10 +191,8 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
             seqCache = { rec, gen: startGen, ts: Date.now() };
           }
           try {
-            const dec = isFn(rt.dec) ? rt.dec() : rt.dec;
-            const text = bodyText !== null ? bodyText : (bytes && dec ? dec.decode(bytes) : '');
-            if (text) {
-              const parsed = NATIVE_JSON_PARSE(text);
+            const parsed = decodeJsonPayload(bytes, bodyText);
+            if (parsed) {
               rec.parsedObj = parsed;
               prefetchUpcomingFromSequence(parsed, startGen, startSeqGen, true);
             }
@@ -225,16 +223,17 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
     }
   }
 
+  function decodeJsonPayload(bytes, bodyText) {
+    const dec = isFn(rt.dec) ? rt.dec() : rt.dec;
+    const text = isStr(bodyText) ? bodyText : (bytes && dec ? dec.decode(bytes) : '');
+    return text ? NATIVE_JSON_PARSE(text) : null;
+  }
+
   function scheduleRecordUpcomingPrefetch(rec, startGen, startSeqGen) {
     if (!rec) return;
     schedulePostSeqUpcomingPrefetch(() => {
       try {
-        let parsed = rec.parsedObj || null;
-        if (!parsed) {
-          const dec = isFn(rt.dec) ? rt.dec() : rt.dec;
-          const text = isStr(rec.bodyText) ? rec.bodyText : (rec.bytes && dec ? dec.decode(rec.bytes) : '');
-          if (text) parsed = NATIVE_JSON_PARSE(text);
-        }
+        const parsed = rec.parsedObj || decodeJsonPayload(rec.bytes, rec.bodyText);
         if (parsed) prefetchUpcomingFromSequence(parsed, startGen, startSeqGen, false);
       } catch {}
     }, startGen, startSeqGen);
@@ -260,21 +259,25 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
 
   function lookupSeededSequence(videoId, reqSeqParams, reqSignal, baseFetch, thisArg, args, startGen, startSeqGen) {
     if (reqSignal?.aborted) return null;
+    const directCached = videoId ? getFreshCache(seededSeqCache, videoId) : null;
     const cachedKey =
-      (videoId && getFreshCache(seededSeqCache, videoId) ? videoId : null) ||
-      findSeededSeqKeyByParams(seededSeqCache, reqSeqParams, true);
+      directCached && (!reqSeqParams || directCached.sequenceParams === reqSeqParams)
+        ? videoId
+        : findSeededSeqKeyByParams(seededSeqCache, reqSeqParams, true);
     if (cachedKey) {
-      const cached = seededSeqCache.get(cachedKey);
+      const cached = cachedKey === videoId ? directCached : seededSeqCache.get(cachedKey);
       if (cached && (!reqSeqParams || cached.sequenceParams === reqSeqParams)) {
         seedlessNavTs = 0;
         return Promise.resolve(serveSeededSequence(cachedKey, cached, startGen, startSeqGen));
       }
     }
+    const directFlight = videoId ? seededSeqFlight.get(videoId) : null;
     const flightKey =
-      (videoId && seededSeqFlight.has(videoId) ? videoId : null) ||
-      findSeededSeqKeyByParams(seededSeqFlight, reqSeqParams, false);
+      directFlight && (!reqSeqParams || directFlight.sequenceParams === reqSeqParams)
+        ? videoId
+        : findSeededSeqKeyByParams(seededSeqFlight, reqSeqParams, false);
     if (flightKey) {
-      const flight = seededSeqFlight.get(flightKey);
+      const flight = flightKey === videoId ? directFlight : seededSeqFlight.get(flightKey);
       if (flight && (!reqSeqParams || flight.sequenceParams === reqSeqParams)) {
         seedlessNavTs = 0;
         flight.claimed = true;
@@ -422,6 +425,7 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
   function reset(clearSeeded = true) {
     seqGen += 1;
     seqCache = null;
+    abortSeedlessFlight();
     if (clearSeeded) {
       seededSeqCache.clear();
       for (const f of seededSeqFlight.values()) wtSafeAbort(f?.abortController);
