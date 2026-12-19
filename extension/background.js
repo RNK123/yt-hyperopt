@@ -31,14 +31,13 @@ try {
     const CURRENT_CONFIG_VERSION = 17;
     const DEFAULT_CONFIG = Object.freeze({
       configVersion: CURRENT_CONFIG_VERSION, enabled: true, patchYtcfg: true, disableAmbientMode: true,
-      disableLottieAnimations: true, timerScheduler: true,
-      backgroundIntervalFloorMs: 1000, resizeLoopGuard: true, cssContainment: true, reduceBlurFilters: true,
-      offloadOffscreenImages: true, imageOffloadMarginPx: 1200, pruneLiveChat: true, maxLiveChatMessages: 80,
-      silenceTelemetry: true, smartSpaHeapReset: true, spaNavResetThreshold: 55, domNodeResetThreshold: 38000,
-      trimMediaBuffer: true, keepPastBufferSeconds: 15, codecPolicy: 'auto', autoDiscardBackgroundTabs: false,
-      autoDiscardMinutes: 20, cdnPreconnect: true,
-      disableRipples: true, disableHeavyTransitions: true, warpWatchPrefetch: true,
-      warpBrowsePrefetch: true, warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true,
+      disableLottieAnimations: true, timerScheduler: true, backgroundIntervalFloorMs: 1000, resizeLoopGuard: true,
+      cssContainment: true, reduceBlurFilters: true, offloadOffscreenImages: true, imageOffloadMarginPx: 1200,
+      pruneLiveChat: true, maxLiveChatMessages: 80, silenceTelemetry: true, smartSpaHeapReset: true,
+      spaNavResetThreshold: 55, domNodeResetThreshold: 38000, trimMediaBuffer: true, keepPastBufferSeconds: 15,
+      codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,
+      disableRipples: true, disableHeavyTransitions: true, warpWatchPrefetch: true, warpBrowsePrefetch: true,
+      warpHydrationBoost: true, instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true,
       cleanMenus: true, maxInitialSidebarItems: 10, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
       flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, disableAutoTranslateTitles: true,
@@ -53,16 +52,11 @@ try {
       ['flashbangBrightness', 20, 95], ['flashbangContrast', 80, 130], ['jsHeapResetMB', 0, 4096],
       ['elementPoolCap', 0, 75], ['maxInlinePreviewPlayers', 0, 12],
     ];
-    const clampInt = (val, min, max, fallback) => {
-      const n = Number(val);
-      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
-    };
+    const clampInt = (val, min, max, fb) => { const n = Number(val); return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fb; };
     const sanitizeConfig = (raw) => {
       const src = raw && typeof raw === 'object' ? raw : {};
       const out = { ...DEFAULT_CONFIG, sponsorBlockCategories: [...DEFAULT_CONFIG.sponsorBlockCategories] };
-      for (const k of Object.keys(DEFAULT_CONFIG)) {
-        if (typeof DEFAULT_CONFIG[k] === 'boolean' && typeof src[k] === 'boolean') out[k] = src[k];
-      }
+      for (const k of Object.keys(DEFAULT_CONFIG)) if (typeof DEFAULT_CONFIG[k] === 'boolean' && typeof src[k] === 'boolean') out[k] = src[k];
       for (const [k, min, max] of INT_BOUNDS) out[k] = clampInt(src[k], min, max, DEFAULT_CONFIG[k]);
       if (Array.isArray(src.sponsorBlockCategories)) {
         const f = src.sponsorBlockCategories.filter((c) => typeof c === 'string' && SB_CATEGORIES.has(c));
@@ -89,9 +83,7 @@ try {
       if (Number(next.maxLiveChatMessages) === 120) next.maxLiveChatMessages = DEFAULT_CONFIG.maxLiveChatMessages;
       if (Number(next.maxInitialSidebarItems) === 12) next.maxInitialSidebarItems = DEFAULT_CONFIG.maxInitialSidebarItems;
       if (Number(next.maxInlinePreviewPlayers) === 1) next.maxInlinePreviewPlayers = DEFAULT_CONFIG.maxInlinePreviewPlayers;
-      if (ver === 12 && next.warpHydrationBoost === false) {
-        next.warpHydrationBoost = true;
-      }
+      if (ver === 12 && next.warpHydrationBoost === false) next.warpHydrationBoost = true;
       if (ver < 17) {
         if (next.warpWatchPrefetch === false) next.warpWatchPrefetch = true;
         if (next.warpBrowsePrefetch === false) next.warpBrowsePrefetch = true;
@@ -115,21 +107,12 @@ try {
   }
 
   function makeThrottledWriter(delayMs, writeFn) {
-    let timer = null;
-    let lastWriteAt = 0;
-    let pending = null;
-    const clear = () => {
-      if (timer !== null && typeof globalThis.clearTimeout === 'function') {
-        globalThis.clearTimeout(timer);
-        timer = null;
-      }
-    };
+    let timer = null, lastWriteAt = 0, pending = null;
+    const clear = () => { if (timer !== null && typeof globalThis.clearTimeout === 'function') { globalThis.clearTimeout(timer); timer = null; } };
     const flush = (now = Date.now()) => {
       clear();
       if (pending === null) return Promise.resolve();
-      const val = pending;
-      pending = null;
-      lastWriteAt = now;
+      const val = pending; pending = null; lastWriteAt = now;
       return writeFn(val, now);
     };
     const schedule = (val, now = Date.now()) => {
@@ -243,13 +226,10 @@ try {
   function recordBackgroundError(code, err) {
     if (!telemetryStore) return;
     const now = Date.now();
-    const msg = String(err?.message || err || '').slice(0, 120);
-    telemetryStore
-      .ingest({
-        ts: now,
-        events: [{ ts: now, mod: 'background', code: String(code || 'error').slice(0, 48), msg }],
-      })
-      .catch(() => {});
+    telemetryStore.ingest({
+      ts: now,
+      events: [{ ts: now, mod: 'background', code: String(code || 'error').slice(0, 48), msg: String(err?.message || err || '').slice(0, 120) }],
+    }).catch(() => {});
   }
 
   try {
@@ -279,31 +259,17 @@ try {
 
   async function readStoredConfigRaw() {
     try {
-      if (!ext?.storage?.local?.get) return null;
-      const data = await ext.storage.local.get(CONFIG_STORAGE_KEY);
-      return data && typeof data[CONFIG_STORAGE_KEY] === 'object' && data[CONFIG_STORAGE_KEY]
-        ? data[CONFIG_STORAGE_KEY]
-        : null;
-    } catch {
-      return null;
-    }
+      const data = await ext?.storage?.local?.get?.(CONFIG_STORAGE_KEY);
+      return data?.[CONFIG_STORAGE_KEY] && typeof data[CONFIG_STORAGE_KEY] === 'object' ? data[CONFIG_STORAGE_KEY] : null;
+    } catch { return null; }
   }
 
   async function migrateStoredConfigIfNeeded() {
     const stored = await readStoredConfigRaw();
-    if (!stored) {
-      return sanitizeConfig(null);
-    }
-    const ver = Number(stored.configVersion) || 0;
-    if (ver < CURRENT_CONFIG_VERSION) {
+    if (!stored) return sanitizeConfig(null);
+    if ((Number(stored.configVersion) || 0) < CURRENT_CONFIG_VERSION) {
       const migrated = migrateConfig(stored);
-      try {
-        if (ext?.storage?.local?.set) {
-          await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: migrated });
-        }
-      } catch {
-        // Ignore storage migration write failure
-      }
+      try { if (ext?.storage?.local?.set) await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: migrated }); } catch {}
       return migrated;
     }
     return sanitizeConfig(stored);
@@ -361,32 +327,24 @@ try {
     } catch {}
   }
 
+  let lastInitSessionValue = null;
   function persistInitSessionMarker() {
+    if (lastInitSessionValue === autoDiscardEnabled) return;
     try {
       if (ext?.storage?.session?.set) {
-        Promise.resolve(
-          ext.storage.session.set({ [INIT_SESSION_KEY]: { autoDiscardEnabled } })
-        ).catch(() => {});
+        lastInitSessionValue = autoDiscardEnabled;
+        Promise.resolve(ext.storage.session.set({ [INIT_SESSION_KEY]: { autoDiscardEnabled } })).catch(() => {});
       }
-    } catch {
-      // Ignore session storage errors
-    }
+    } catch {}
   }
 
   async function syncAllFromConfig(cfg, force = false) {
     const clean = sanitizeConfig(cfg);
-    const prevAutoDiscard = autoDiscardEnabled;
     autoDiscardEnabled = Boolean(clean.enabled && clean.autoDiscardBackgroundTabs);
     hydrated = true;
     syncTabListeners();
-    await Promise.all([
-      syncDiscardAlarm(clean, force),
-      syncDnrRuleset(clean, force),
-      syncActionBadge(clean, force),
-    ]);
-    if (force || autoDiscardEnabled !== prevAutoDiscard) {
-      persistInitSessionMarker();
-    }
+    await Promise.all([syncDiscardAlarm(clean, force), syncDnrRuleset(clean, force), syncActionBadge(clean, force)]);
+    persistInitSessionMarker();
   }
 
   function initBackgroundState() {
@@ -418,13 +376,12 @@ try {
             const marker = data?.[INIT_SESSION_KEY];
             if (marker && typeof marker === 'object') {
               autoDiscardEnabled = Boolean(marker.autoDiscardEnabled);
+              lastInitSessionValue = autoDiscardEnabled;
               hydrated = true;
               syncTabListeners();
               return;
             }
-          } catch {
-            // Fall through to full initialization
-          }
+          } catch {}
         }
         await initBackgroundState();
       } finally {
@@ -438,23 +395,16 @@ try {
   function loadTabActivity() {
     if (tabActivityCache) return Promise.resolve(tabActivityCache);
     if (tabActivityLoadPromise) return tabActivityLoadPromise;
-    tabActivityLoadPromise = (async () => {
+    return (tabActivityLoadPromise = (async () => {
       let map = {};
       try {
-        if (ext?.storage?.session?.get) {
-          const data = await ext.storage.session.get(TAB_ACTIVITY_KEY);
-          if (data && typeof data[TAB_ACTIVITY_KEY] === 'object' && data[TAB_ACTIVITY_KEY]) {
-            map = { ...data[TAB_ACTIVITY_KEY] };
-          }
-        }
-      } catch {
-        // Ignore session storage read failure
-      }
+        const data = await ext?.storage?.session?.get?.(TAB_ACTIVITY_KEY);
+        if (data?.[TAB_ACTIVITY_KEY] && typeof data[TAB_ACTIVITY_KEY] === 'object') map = { ...data[TAB_ACTIVITY_KEY] };
+      } catch {}
       tabActivityCache = map;
       tabActivityLoadPromise = null;
       return tabActivityCache;
-    })();
-    return tabActivityLoadPromise;
+    })());
   }
 
   const tabActivityWriter = makeThrottledWriter(1500, (map) =>
@@ -468,7 +418,9 @@ try {
   async function markTabActivity(tabId, ts = Date.now()) {
     if (typeof tabId !== 'number') return;
     const map = await loadTabActivity();
-    map[String(tabId)] = ts;
+    const key = String(tabId);
+    if (ts - (Number(map[key]) || 0) < 1000) return;
+    map[key] = ts;
     await persistTabActivity(map);
   }
 
@@ -506,13 +458,11 @@ try {
   function onTabUpdated(tabId, changeInfo, tab) {
     if (hydrated && !autoDiscardEnabled) return;
     const isAudibleChange = typeof changeInfo?.audible === 'boolean';
-    const isComplete = changeInfo?.status === 'complete';
-    if (!isAudibleChange && !isComplete) return;
+    if (!isAudibleChange && changeInfo?.status !== 'complete') return;
     const tabUrl = tab?.url || changeInfo?.url;
-    if (tabUrl && !isSupportedYouTubeUrl(tabUrl)) return;
-    if (isAudibleChange || isSupportedYouTubeUrl(tabUrl)) {
-      onAutoDiscardTabEvent(tabId, () => markTabActivity(tabId));
-    }
+    const supported = Boolean(tabUrl) && isSupportedYouTubeUrl(tabUrl);
+    if (tabUrl && !supported) return;
+    if (isAudibleChange || supported) onAutoDiscardTabEvent(tabId, () => markTabActivity(tabId));
   }
 
   function onTabRemoved(tabId) {
@@ -540,26 +490,15 @@ try {
   function attachTabListeners() {
     if (tabListenersAttached) return;
     tabListenersAttached = true;
-    if (ext?.tabs?.onActivated?.addListener) {
-      ext.tabs.onActivated.addListener(onTabActivated);
-    }
+    ext?.tabs?.onActivated?.addListener?.(onTabActivated);
     if (ext?.tabs?.onUpdated?.addListener) {
       let attachedWithFilter = false;
       if (ext?.runtime?.getBrowserInfo) {
-        try {
-          ext.tabs.onUpdated.addListener(onTabUpdated, { properties: ['status', 'audible'] });
-          attachedWithFilter = true;
-        } catch {
-          attachedWithFilter = false;
-        }
+        try { ext.tabs.onUpdated.addListener(onTabUpdated, { properties: ['status', 'audible'] }); attachedWithFilter = true; } catch {}
       }
-      if (!attachedWithFilter) {
-        ext.tabs.onUpdated.addListener(onTabUpdated);
-      }
+      if (!attachedWithFilter) ext.tabs.onUpdated.addListener(onTabUpdated);
     }
-    if (ext?.tabs?.onRemoved?.addListener) {
-      ext.tabs.onRemoved.addListener(onTabRemoved);
-    }
+    ext?.tabs?.onRemoved?.addListener?.(onTabRemoved);
   }
 
   function detachTabListeners() {
@@ -597,8 +536,23 @@ try {
     return ((arr[0] << 8) | arr[1]).toString(16).padStart(4, '0');
   }
 
-  let cachedCatKey = '';
-  let cachedCatEncoded = '';
+  const CAT_CACHE_MAX = 8;
+  const encodedCatCache = new Map();
+  function getEncodedCategories(catsKey, cats) {
+    let encoded = encodedCatCache.get(catsKey);
+    if (encoded !== undefined) {
+      encodedCatCache.delete(catsKey);
+      encodedCatCache.set(catsKey, encoded);
+      return encoded;
+    }
+    encoded = encodeURIComponent(JSON.stringify(cats));
+    if (encodedCatCache.size >= CAT_CACHE_MAX) {
+      const oldest = encodedCatCache.keys().next().value;
+      if (oldest !== undefined) encodedCatCache.delete(oldest);
+    }
+    encodedCatCache.set(catsKey, encoded);
+    return encoded;
+  }
   function normalizeCategories(rawCats) {
     if (!Array.isArray(rawCats) || rawCats.length === 0) return [];
     const out = [];
@@ -630,11 +584,7 @@ try {
         }
         const prefix = await computeSha256Prefix4(videoId);
         if (!prefix || typeof globalThis.fetch !== 'function') return { ok: false };
-        if (catsKey !== cachedCatKey) {
-          cachedCatKey = catsKey;
-          cachedCatEncoded = encodeURIComponent(JSON.stringify(cats));
-        }
-        const res = await fetchWithTimeout(`https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${cachedCatEncoded}`, 8_000);
+        const res = await fetchWithTimeout(`https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${getEncodedCategories(catsKey, cats)}`, 8_000);
         const fetchedAt = Date.now();
         const cacheSegments = (segments) => {
           sbCache.put(cacheKey, { segments, expiresAt: fetchedAt + SB_TTL_MS }, fetchedAt);
@@ -712,39 +662,25 @@ try {
 
   // --- Lifecycle & Storage Listeners ---
   ext?.runtime?.onInstalled?.addListener?.((details) => {
-    if (details?.reason === 'update') {
-      updateChecker?.onExtensionUpdated?.().catch(() => {});
-    }
+    if (details?.reason === 'update') updateChecker?.onExtensionUpdated?.().catch(() => {});
     hydrateOnWakeup().catch(() => {});
   });
-  ext?.runtime?.onStartup?.addListener?.(() => {
-    hydrateOnWakeup().catch(() => {});
+  ext?.runtime?.onStartup?.addListener?.(() => { hydrateOnWakeup().catch(() => {}); });
+  ext?.runtime?.onSuspend?.addListener?.(() => {
+    if (typeof telemetryStore?.flush === 'function') Promise.resolve(telemetryStore.flush()).catch(() => {});
+    flushTabActivityPersist().catch(() => {});
+    sbCache.flush().catch(() => {});
+    titleCache.flush().catch(() => {});
   });
-
-  if (ext?.runtime?.onSuspend?.addListener) {
-    ext.runtime.onSuspend.addListener(() => {
-      if (typeof telemetryStore?.flush === 'function') Promise.resolve(telemetryStore.flush()).catch(() => {});
-      flushTabActivityPersist().catch(() => {});
-      sbCache.flush().catch(() => {});
-      titleCache.flush().catch(() => {});
-    });
-  }
-
-  if (ext?.storage?.onChanged?.addListener) {
-    ext.storage.onChanged.addListener((changes, areaName) => {
-      if (areaName !== 'local' || !changes?.[CONFIG_STORAGE_KEY]) return;
-      syncAllFromConfig(changes[CONFIG_STORAGE_KEY].newValue).catch(() => {});
-    });
-  }
+  ext?.storage?.onChanged?.addListener?.((changes, areaName) => {
+    if (areaName !== 'local' || !changes?.[CONFIG_STORAGE_KEY]) return;
+    syncAllFromConfig(changes[CONFIG_STORAGE_KEY].newValue).catch(() => {});
+  });
 
   function replyAsync(promise, sendResponse, fallback, wrapReport = false) {
     promise
-      .then((res) => {
-        if (typeof sendResponse === 'function') sendResponse(wrapReport ? { ok: true, report: res } : res);
-      })
-      .catch(() => {
-        if (typeof sendResponse === 'function') sendResponse(fallback);
-      });
+      .then((res) => { if (typeof sendResponse === 'function') sendResponse(wrapReport ? { ok: true, report: res } : res); })
+      .catch(() => { if (typeof sendResponse === 'function') sendResponse(fallback); });
     return true;
   }
 
@@ -780,33 +716,22 @@ try {
   }
 
   // --- Native Keyboard Commands ---
-  if (ext?.commands?.onCommand?.addListener) {
-    ext.commands.onCommand.addListener(async (command) => {
-      try {
-        if (command === 'toggle-enabled' || command === 'toggle-flashbang') {
-          const stored = await readStoredConfigRaw();
-          const current = migrateConfig(stored);
-          const next =
-            command === 'toggle-enabled'
-              ? { ...current, enabled: !current.enabled }
-              : { ...current, flashbangDefender: !current.flashbangDefender };
-          if (ext?.storage?.local?.set) {
-            await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: next });
-          }
-          await syncAllFromConfig(next);
-        } else if (command === 'purge-ram') {
-          if (!ext?.tabs?.query || !ext?.tabs?.sendMessage) return;
-          const tabs = await ext.tabs.query({ active: true, currentWindow: true });
-          const activeTab = Array.isArray(tabs) ? tabs[0] : null;
-          if (activeTab && typeof activeTab.id === 'number' && isSupportedYouTubeUrl(activeTab.url)) {
-            await Promise.resolve(ext.tabs.sendMessage(activeTab.id, { type: 'PURGE_NOW' })).catch(() => {});
-          }
+  ext?.commands?.onCommand?.addListener?.(async (command) => {
+    try {
+      if (command === 'toggle-enabled' || command === 'toggle-flashbang') {
+        const current = migrateConfig(await readStoredConfigRaw());
+        const next = command === 'toggle-enabled' ? { ...current, enabled: !current.enabled } : { ...current, flashbangDefender: !current.flashbangDefender };
+        await ext?.storage?.local?.set?.({ [CONFIG_STORAGE_KEY]: next });
+        await syncAllFromConfig(next);
+      } else if (command === 'purge-ram' && ext?.tabs?.query && ext?.tabs?.sendMessage) {
+        const tabs = await ext.tabs.query({ active: true, currentWindow: true });
+        const activeTab = Array.isArray(tabs) ? tabs[0] : null;
+        if (activeTab && typeof activeTab.id === 'number' && isSupportedYouTubeUrl(activeTab.url)) {
+          await Promise.resolve(ext.tabs.sendMessage(activeTab.id, { type: 'PURGE_NOW' })).catch(() => {});
         }
-      } catch {
-        // Ignore command handler errors
       }
-    });
-  }
+    } catch {}
+  });
 
   // --- On-Demand Auto-Discard & Auto-Update Alarms ---
   if (ext?.alarms?.onAlarm?.addListener) {

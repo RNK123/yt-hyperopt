@@ -257,7 +257,7 @@ test('P2-1c: memory-reclaimer prefers querySelectorAll(img[src]) and falls back 
   assert.equal(fbObserved[0], imgWithSrc);
 });
 
-test('P2-2: telemetry-store coalesces burst ingest() writes and flushes immediately on getReport()/flush()/reset()', async () => {
+test('P2-2: telemetry-store coalesces burst ingest() writes, serves in-memory getReport() without flushing, and persists on flush()/reset()', async () => {
   const mod = loadTelemetryStoreModule();
   const backing = {};
   let setCalls = 0;
@@ -286,12 +286,16 @@ test('P2-2: telemetry-store coalesces burst ingest() writes and flushes immediat
   }
   assert.equal(setCalls, 0, 'burst of 10 ingests should debounce storage.local.set');
 
-  // getReport() flushes dirty state immediately once
+  // getReport() returns live in-memory state without forcing storage.local.set
   const report = await store.getReport();
-  assert.equal(setCalls, 1, 'getReport() should flush dirty state in a single write');
+  assert.equal(setCalls, 0, 'getReport() should not force storage.local.set');
   assert.equal(report.totals.spaNavCount, 10);
 
-  // Subsequent getReport() when clean does not write again
+  // Explicit flush() persists dirty state in a single write
+  await store.flush();
+  assert.equal(setCalls, 1, 'flush() should persist dirty state in a single write');
+
+  // Subsequent getReport() and flush() when clean do not write again
   await store.getReport();
   assert.equal(setCalls, 1, 'clean getReport() should not write again');
 

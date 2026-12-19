@@ -335,12 +335,15 @@
       return buildState(cfg, rawStatus);
     }
 
+    let lastAlarmScheduled = null;
+
     async function syncAlarm(preloadedCfg = null) {
       try {
         if (!ext?.alarms) return;
         const cfg = preloadedCfg || (await readUpdateConfig());
         const hasSource = Boolean(parseUpdateSource(cfg.effectiveSource) || (cfg.hasNativeUpdateUrl && cfg.canRequestNativeCheck));
         const shouldSchedule = Boolean(cfg.autoCheck && hasSource);
+        if (lastAlarmScheduled === shouldSchedule) return;
         if (shouldSchedule) {
           const existing = ext.alarms.get ? await ext.alarms.get(UPDATE_ALARM_NAME) : null;
           if (!existing) {
@@ -350,6 +353,7 @@
           const existing = await ext.alarms.get(UPDATE_ALARM_NAME);
           if (existing) await ext.alarms.clear(UPDATE_ALARM_NAME);
         }
+        lastAlarmScheduled = shouldSchedule;
       } catch {}
     }
 

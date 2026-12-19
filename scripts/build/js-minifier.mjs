@@ -304,12 +304,11 @@ function stripDeadTopLevelIifeDecls(tokens) {
   if (!iife) return tokens;
 
   let current = tokens;
+  const bodyOpen = iife.bodyOpen;
+  let bodyClose = iife.bodyClose;
   let changed = true;
   while (changed) {
     changed = false;
-    const info = findOuterIifeBody(current);
-    if (!info) break;
-    const { bodyOpen, bodyClose } = info;
 
     // Collect top-level candidate declarations in [bodyOpen + 1, bodyClose)
     const candidates = [];
@@ -426,24 +425,34 @@ function stripDeadTopLevelIifeDecls(tokens) {
     if (toRemove.length === 0) break;
 
     const removeMask = new Uint8Array(current.length);
+    let removedCount = 0;
     for (const c of toRemove) {
-      for (let k = c.start; k < c.end; k += 1) removeMask[k] = 1;
+      for (let k = c.start; k < c.end; k += 1) {
+        if (!removeMask[k]) {
+          removeMask[k] = 1;
+          removedCount += 1;
+        }
+      }
     }
     const nextTokens = [];
     for (let k = 0; k < current.length; k += 1) {
       if (removeMask[k]) continue;
-      const tok = { ...current[k] };
-      if (k > 0 && removeMask[k - 1] && current[k - 1]) {
+      let tok = current[k];
+      if (k > 0 && removeMask[k - 1] && current[k - 1] && !tok.nlBefore) {
         // Preserve newline if removed chunk had a leading newline
         let r = k - 1;
         while (r >= 0 && removeMask[r]) {
-          if (current[r].nlBefore) tok.nlBefore = true;
+          if (current[r].nlBefore) {
+            tok = { ...tok, nlBefore: true };
+            break;
+          }
           r -= 1;
         }
       }
       nextTokens.push(tok);
     }
     current = nextTokens;
+    bodyClose -= removedCount;
     changed = true;
   }
 

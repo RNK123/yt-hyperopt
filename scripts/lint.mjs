@@ -37,9 +37,55 @@ let jsCount = 0;
 let jsonCount = 0;
 const CMP_OPS = new Set(['==', '===', '!=', '!==']);
 
+const importGraph = new Map();
+
 function checkImport(spec, full, rel) {
-  if (spec.startsWith('.') && !fs.existsSync(path.resolve(path.dirname(full), spec))) {
+  if (!spec.startsWith('.')) return;
+  const resolved = path.resolve(path.dirname(full), spec);
+  if (!fs.existsSync(resolved)) {
     errors.push(`${rel}: broken relative import "${spec}"`);
+    return;
+  }
+  const targetRel = path.relative(ROOT, resolved);
+  let edges = importGraph.get(rel);
+  if (!edges) {
+    edges = [];
+    importGraph.set(rel, edges);
+  }
+  edges.push(targetRel);
+}
+
+function detectImportCycles() {
+  const state = new Map(); // 0/undef=unvisited, 1=visiting, 2=done
+  const stack = [];
+  const reported = new Set();
+
+  function dfs(node) {
+    state.set(node, 1);
+    stack.push(node);
+    const deps = importGraph.get(node);
+    if (deps) {
+      for (const dep of deps) {
+        const s = state.get(dep) || 0;
+        if (s === 1) {
+          const idx = stack.indexOf(dep);
+          const cycle = stack.slice(idx).concat(dep);
+          const key = cycle.slice(0, -1).sort().join('|');
+          if (!reported.has(key)) {
+            reported.add(key);
+            warnings.push(`${node}: circular ESM import (${cycle.join(' -> ')})`);
+          }
+        } else if (s === 0) {
+          dfs(dep);
+        }
+      }
+    }
+    stack.pop();
+    state.set(node, 2);
+  }
+
+  for (const node of importGraph.keys()) {
+    if (!state.get(node)) dfs(node);
   }
 }
 
@@ -135,6 +181,8 @@ for (const rel of files) {
     }
   }
 }
+
+detectImportCycles();
 
 for (const w of warnings) console.warn(`WARN  ${w}`);
 for (const e of errors) console.error(`ERROR ${e}`);

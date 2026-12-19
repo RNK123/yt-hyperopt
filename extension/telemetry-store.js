@@ -644,7 +644,6 @@
         persistTimer = null;
         enqueue(() => flushDirty()).catch(() => {});
       }, PERSIST_DEBOUNCE_MS);
-      persistTimer?.unref?.();
       return Promise.resolve();
     }
 
@@ -683,7 +682,6 @@
       getReport() {
         return enqueue(async () => {
           const state = await ensureLoaded();
-          if (dirty) await flushDirty();
           return buildReport(state);
         });
       },

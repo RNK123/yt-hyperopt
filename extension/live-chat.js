@@ -298,7 +298,7 @@
       if (!enabled || !pruneEnabled || document.hidden) return stopPeriodicFallback();
       ensureObserved(8);
       pruneLiveChat();
-      if (domObserver) stopPeriodicFallback();
+      if (domObserver || retryTimer === null) stopPeriodicFallback();
     }, 25000);
   }
 

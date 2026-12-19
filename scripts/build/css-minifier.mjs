@@ -62,9 +62,6 @@ function minifyValue(propName, rawValue, inKeyframes) {
     .replace(/\(\s+/g, '(')
     .replace(/\s+\)/g, ')');
 
-  // Keep spaces around + and - inside calc()
-  val = val.replace(/\b(calc|min|max|clamp)\(([^)]*)\)/gi, (m) => m);
-
   val = shortenHexColors(val);
   val = stripLeadingZeroDecimals(val);
 
