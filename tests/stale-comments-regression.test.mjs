@@ -417,13 +417,13 @@ test('watch-comments: small or header-only comments reload cancels an active com
   assert.equal(appendEvents, 0, 'small body reload (<=4 items) must cancel stale slice pump');
 });
 
-test('watch-comments: wrapped/cloned handleReloadContinuationItemsCommand after yt-action does not cancel Shorts comments slice pump', () => {
+test('watch-comments: wrapped/cloned handleReloadContinuationItemsCommand after yt-action does not cancel comments slice pump', () => {
   const rafQueue = [];
   const listeners = new Map();
   const appendedItems = [];
 
   const win = {
-    location: { href: 'https://www.youtube.com/shorts/t5uK5nuz2p0' },
+    location: { href: 'https://www.youtube.com/watch?v=t5uK5nuz2p0', pathname: '/watch' },
     addEventListener: (type, fn) => {
       if (!listeners.has(type)) listeners.set(type, []);
       listeners.get(type).push(fn);
@@ -490,7 +490,7 @@ test('watch-comments: wrapped/cloned handleReloadContinuationItemsCommand after 
   const items = Array.from({ length: 20 }, (_, i) => ({ commentThreadRenderer: { id: i } }));
   items.push({ continuationItemRenderer: { token: 'next-page' } });
   const cmd = {
-    targetId: 'shorts-engagement-panel-comments-section',
+    targetId: 'engagement-panel-comments-section',
     slot: 'RELOAD_CONTINUATION_SLOT_BODY',
     continuationItems: items,
   };
@@ -769,13 +769,23 @@ test('interactions: unconfirmed pointerdown does not call boost.markNavStart; co
   assert.equal(rt.navW?.confirmed, true);
 });
 
-test('watch-comments + content.css: preserves Shorts panel slide animation and defers mid-slide comment slice pumping', async () => {
+test('watch-comments + content.css: uses compositor-only Shorts panel slide, defers mid-slide expander reflows, and skips Shorts comment slicing', async () => {
   const fs = await import('node:fs');
   const contentCss = fs.readFileSync(new URL('../extension/content.css', import.meta.url), 'utf8');
   assert.equal(
     /#anchored-panel[^{]*\{[^}]*transition-duration\s*:\s*0s/i.test(contentCss),
     false,
     'Shorts #anchored-panel slide animation must not be disabled'
+  );
+  assert.match(
+    contentCss,
+    /#anchored-panel\s*\{[^}]*translate\s*:\s*calc\(100%\s*\+\s*98px\)\s+0/i,
+    'Shorts #anchored-panel must slide using compositor-only translate'
+  );
+  assert.match(
+    contentCss,
+    /ytd-reel-video-renderer:not\(\[small-screen-squeezeback\]\)/i,
+    'Shorts squeezeback variant must not be translated off-center'
   );
   assert.equal(
     /ytd-shorts\)\s+ytd-engagement-panel-section-list-renderer\[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"\]/i.test(contentCss),
@@ -825,7 +835,7 @@ test('watch-comments + content.css: preserves Shorts panel slide animation and d
     querySelector: () => null,
   };
 
-  createWatchCommentsHelpers(
+  const helpers = createWatchCommentsHelpers(
     {
       win,
       doc,
@@ -849,20 +859,27 @@ test('watch-comments + content.css: preserves Shorts panel slide animation and d
     }
   );
 
-  // Trigger Shorts panel open animation
-  for (const fn of docListeners.get('yt-engagement-panel-visible-changed') || []) {
-    fn({ detail: {} });
+  // Trigger Shorts panel open animation via yt-action (not only DOM event)
+  for (const fn of winListeners.get('yt-action') || []) {
+    fn({
+      target: doc,
+      detail: { actionName: 'yt-engagement-panel-visible-changed', args: [{}] },
+    });
   }
 
-  const appended = [];
-  const section = {
-    isConnected: true,
-    closest: () => null,
-    dispatchEvent(ev) {
-      const items = ev?.detail?.args?.[0]?.appendContinuationItemsAction?.continuationItems || [];
-      appended.push(...items);
-    },
+  let expanderCalls = 0;
+  const expanderProto = {
+    calculateCanCollapse() { expanderCalls += 1; },
   };
+  helpers.applyExpanderProto(expanderProto);
+  const expanderInst = Object.create(expanderProto);
+  expanderInst.isConnected = true;
+  expanderInst.closest = (sel) => (sel.includes('ytd-comments') ? {} : null);
+  expanderInst.calculateCanCollapse();
+  // Drain the initial rAF so flushPendingExpanders sees the active slide window and defers via timer
+  while (rafQueue.length > 0) rafQueue.shift()(0);
+  assert.equal(expanderCalls, 0, 'Expander reflow must defer during Shorts panel slide animation');
+  assert.equal(timerQueue.length, 1, 'Deferred expander timer must be scheduled');
 
   const items = Array.from({ length: 10 }, (_, i) => ({ commentThreadRenderer: { id: `sc-${i}` } }));
   items.push({ continuationItemRenderer: { token: 'NEXT_SHORTS_C' } });
@@ -871,27 +888,26 @@ test('watch-comments + content.css: preserves Shorts panel slide animation and d
     slot: 'RELOAD_CONTINUATION_SLOT_BODY',
     continuationItems: items,
   };
-
   for (const fn of winListeners.get('yt-action') || []) {
     fn({
-      target: section,
+      target: { isConnected: true, closest: () => null },
       detail: {
         actionName: 'yt-reload-continuation-items-command',
         args: [{ reloadContinuationItemsCommand: cmd }],
       },
     });
   }
+  assert.equal(
+    cmd.continuationItems.length,
+    11,
+    'Shorts comments reload must pass through unsliced so YouTube native incremental renderer runs without append storms'
+  );
 
-  assert.equal(cmd.continuationItems.length, 2, 'Mid-slide Shorts comments reload keeps lean 2-comment head for 60fps animation');
-  assert.equal(rafQueue.length, 0, 'Remaining Shorts comment chunks must defer via timer until slide animation completes');
-  assert.equal(timerQueue.length, 1, 'Deferred Shorts comment slice pump timer must be scheduled');
-
-  // Simulate slide animation completion by waiting/advancing past animation window
+  // Simulate slide animation completion
   await new Promise((r) => setTimeout(r, 360));
   while (timerQueue.length > 0 || rafQueue.length > 0) {
     while (timerQueue.length > 0) timerQueue.shift().fn();
     while (rafQueue.length > 0) rafQueue.shift()(0);
   }
-  assert.equal(appended.length, 9, 'All remaining 8 comments + 1 continuation must flush after slide completes');
-  assert.equal(appended[appended.length - 1]?.continuationItemRenderer?.token, 'NEXT_SHORTS_C');
+  assert.equal(expanderCalls, 1, 'Deferred expander reflow must flush after slide completes');
 });

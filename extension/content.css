@@ -333,6 +333,42 @@ html[data-ytho-enabled="1"] :is(ytd-shorts-player-controls, desktop-shorts-playe
   display: block !important;
 }
 
+/* 8b. Compositor-only Shorts engagement panel slide (replaces layout-thrashing right/margin-left 0.3s transitions) */
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) #anchored-panel {
+  right: 96px !important;
+  translate: calc(100% + 98px) 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0.3s !important;
+  will-change: translate;
+}
+html[data-ytho-enabled="1"] ytd-shorts[is-watch-while-mode]:not([small-screen-persistent-panel]) #anchored-panel {
+  translate: 0 0;
+  visibility: visible;
+  pointer-events: all;
+  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0s !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow, #ads-overlay, .reel-video-in-sequence-thumbnail, #error-screen, shorts-non-video-content) {
+  right: 0 !important;
+  margin-left: 0 !important;
+  translate: 0 0;
+  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(#ads-overlay, .reel-video-in-sequence-thumbnail) {
+  transition-property: translate, opacity !important;
+  transition-duration: 0.3s, 0s !important;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1), ease-in !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) #ads-overlay {
+  transition-duration: 0.3s, 0.12s !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts[is-watch-while-mode]:not([small-screen-persistent-panel]) :is(ytd-reel-video-renderer:not([small-screen-squeezeback]), ytd-reel-video-renderer-cow:not([small-screen-squeezeback]), #ads-overlay, .reel-video-in-sequence-thumbnail, #error-screen, shorts-non-video-content) {
+  translate: calc(var(--anchored-panel-width, 0px) * -0.5 - 24px) 0;
+}
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(#sticker-layer, #cinematic-container) {
+  margin-right: 0 !important;
+}
+
 /* 9. SponsorBlock Progress Bar Alignment */
 .ytp-progress-bar > #yt-hyperopt-sb-bar {
   transform: scaleY(0.667);

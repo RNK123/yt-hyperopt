@@ -3,7 +3,6 @@ import { extractCurrentVideoId, isFn, isObj, onSharedEvent } from '../dom-helper
 const WATCH_UI_MAX_GHOST_COMMENTS = 0;
 const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
 const WATCH_UI_COMMENTS_SLICE_SIZE = 4;
-const WATCH_UI_SHORTS_COMMENTS_SLICE_SIZE = 2;
 const WATCH_COMMENTS_SCROLL_BURST_MS = 220;
 const WATCH_SHORTS_PANEL_ANIM_MS = 340;
 const WATCH_SHORTS_PANEL_OPEN_ACTIONS = new Set([
@@ -11,6 +10,7 @@ const WATCH_SHORTS_PANEL_OPEN_ACTIONS = new Set([
   'yt-toggle-engagement-panel',
   'yt-change-engagement-panel-visibility-action',
   'yt-activate-engagement-panel',
+  'yt-engagement-panel-visible-changed',
 ]);
 const WATCH_UI_SECONDARY_ANCESTOR = '#secondary, ytd-watch-next-secondary-results-renderer';
 const WATCH_UI_COMMENTS_ANCESTOR = 'ytd-comments, #comments';
@@ -351,10 +351,8 @@ export function createWatchCommentsHelpers(ctx, deps) {
     return doc?.querySelector?.('ytd-comments ytd-item-section-renderer#sections, ytd-comments') || null;
   }
 
-  function getCommentsSliceSize(targetId) {
-    return targetId === 'shorts-engagement-panel-comments-section' || isShortsRouteNow()
-      ? WATCH_UI_SHORTS_COMMENTS_SLICE_SIZE
-      : WATCH_UI_COMMENTS_SLICE_SIZE;
+  function isShortsCommentsTarget(targetId) {
+    return targetId === 'shorts-engagement-panel-comments-section' || isShortsRouteNow();
   }
 
   function scheduleCommentsSlicePump(queue, targetId, myGen, dispatchChunk, sliceSize = WATCH_UI_COMMENTS_SLICE_SIZE) {
@@ -412,6 +410,10 @@ export function createWatchCommentsHelpers(ctx, deps) {
       if (!cmd || cmd.__ythoSliced || arg0?.__ythoSliced || (Array.isArray(cmd.continuationItems) && slicedItemArrays.has(cmd.continuationItems))) return;
       const isReload = actionName === 'yt-reload-continuation-items-command';
       if (isReload && shouldCancelSliceOnReload(ev.target, cmd)) cancelCommentsSlice();
+      const targetId = cmd.targetId || 'comments-section';
+      // Shorts ytd-item-section-renderer already stamps items incrementally; slicing into
+      // yt-append-continuation-items-action re-dispatches triggers synchronous Polymer storms.
+      if (isShortsCommentsTarget(targetId)) return;
       const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
       if (!isFn(raf) || !isCommentsContinuationCmd(ev.target, cmd)) return;
       const regular = [];
@@ -420,18 +422,13 @@ export function createWatchCommentsHelpers(ctx, deps) {
         const it = cmd.continuationItems[i];
         (it?.continuationItemRenderer !== undefined ? contTail : regular).push(it);
       }
-      const targetId = cmd.targetId || 'comments-section';
-      const sliceSize = getCommentsSliceSize(targetId);
-      const headSize = sliceSize === WATCH_UI_SHORTS_COMMENTS_SLICE_SIZE && shortsPanelAnimUntil > Date.now()
-        ? WATCH_UI_SHORTS_COMMENTS_SLICE_SIZE
-        : WATCH_UI_COMMENTS_SLICE_SIZE;
-      if (regular.length <= headSize) return;
-      const head = regular.slice(0, headSize);
+      if (regular.length <= WATCH_UI_COMMENTS_SLICE_SIZE) return;
+      const head = regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
       slicedItemArrays.add(head);
       cmd.__ythoSliced = true;
       if (isObj(arg0) && arg0 !== cmd) arg0.__ythoSliced = true;
       cmd.continuationItems = head;
-      const queue = regular.slice(headSize);
+      const queue = regular.slice(WATCH_UI_COMMENTS_SLICE_SIZE);
       if (contTail.length > 0) queue.push(...contTail);
       const myGen = commentsSliceGen;
       const origTarget = ev.target;
@@ -449,7 +446,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
             },
           }));
         }
-      }, sliceSize);
+      });
     }, { capture: true });
   }
 
@@ -482,6 +479,8 @@ export function createWatchCommentsHelpers(ctx, deps) {
       }
       const host = this.hostElement || this;
       if (isReload && shouldCancelSliceOnReload(host, cmd)) cancelCommentsSlice();
+      const targetId = cmd.targetId || 'comments-section';
+      if (isShortsCommentsTarget(targetId)) return orig.apply(this, arguments);
       const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
       if (!isFn(raf) || !isCommentsContinuationCmd(host, cmd)) return orig.apply(this, arguments);
       const regular = [];
@@ -490,15 +489,10 @@ export function createWatchCommentsHelpers(ctx, deps) {
         const it = cmd.continuationItems[i];
         (it?.continuationItemRenderer !== undefined ? contTail : regular).push(it);
       }
-      const targetId = cmd.targetId || 'comments-section';
-      const sliceSize = getCommentsSliceSize(targetId);
-      const headSize = sliceSize === WATCH_UI_SHORTS_COMMENTS_SLICE_SIZE && shortsPanelAnimUntil > Date.now()
-        ? WATCH_UI_SHORTS_COMMENTS_SLICE_SIZE
-        : WATCH_UI_COMMENTS_SLICE_SIZE;
-      if (regular.length <= headSize) return orig.apply(this, arguments);
-      const head = regular.slice(0, headSize);
+      if (regular.length <= WATCH_UI_COMMENTS_SLICE_SIZE) return orig.apply(this, arguments);
+      const head = regular.slice(0, WATCH_UI_COMMENTS_SLICE_SIZE);
       slicedItemArrays.add(head);
-      const queue = regular.slice(headSize);
+      const queue = regular.slice(WATCH_UI_COMMENTS_SLICE_SIZE);
       if (contTail.length > 0) queue.push(...contTail);
       const myGen = commentsSliceGen;
       const self = this;
@@ -515,7 +509,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
         else if (isFn(host?.dispatchEvent) && isFn(win?.CustomEvent)) {
           host.dispatchEvent(new win.CustomEvent('yt-action', { bubbles: true, composed: true, detail: { actionName: 'yt-append-continuation-items-action', optionalAction: false, args: [{ appendContinuationItemsAction: appendCmd, __ythoSliced: true }, host, {}], returnValue: [] } }));
         }
-      }, sliceSize);
+      });
       return res;
     });
     wrapCont('handleReloadContinuationItemsCommand', true);
