@@ -132,12 +132,8 @@ export function extractGooglevideoOriginsFromBytes(bytes, limit = 2) {
                 (bytes[p - 3] | 32) === 112 &&
                 (bytes[p - 2] | 32) === 115
               ) {
-                let host = '';
                 const end = i + GV_BYTES_LEN;
-                for (let k = start; k < end; k++) {
-                  const c = bytes[k];
-                  host += String.fromCharCode(c >= 65 && c <= 90 ? c | 32 : c);
-                }
+                const host = String.fromCharCode.apply(null, bytes.subarray(start, end)).toLowerCase();
                 const origin = `https://${host}`;
                 if (first === null) {
                   first = origin;

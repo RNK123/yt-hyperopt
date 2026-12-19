@@ -280,6 +280,7 @@ function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length
   let pveIdx = -1;
   let epIdx = -1;
   let wnIdx = -1;
+  let inlineKeys = null;
 
   // Single-pass SIMD scan on `":` to detect bail-out keys AND locate top-level sections
   let pos = raw.indexOf('":', rangeStart);
@@ -314,15 +315,17 @@ function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length
         epIdx = pos - 17;
       }
     } else if (c1 === 114) { // 'r'
-      if (
-        (rel >= 13 && raw.startsWith('"hintRenderer', pos - 13)) ||
-        (rel >= 31 && raw.startsWith('"productsInVideoOverlayRenderer', pos - 31))
-      ) {
-        return null;
+      if (rel >= 13 && raw.startsWith('"hintRenderer', pos - 13)) {
+        if (!inlineKeys) inlineKeys = [];
+        inlineKeys.push(pos - 13, pos + 2);
+      } else if (rel >= 31 && raw.startsWith('"productsInVideoOverlayRenderer', pos - 31)) {
+        if (!inlineKeys) inlineKeys = [];
+        inlineKeys.push(pos - 31, pos + 2);
       }
     } else if (c1 === 121) { // 'y'
       if (stripMovingThumbs && rel >= 13 && raw.startsWith('"hoverOverlay', pos - 13)) {
-        return null;
+        if (!inlineKeys) inlineKeys = [];
+        inlineKeys.push(pos - 13, pos + 2);
       }
       if (rel >= 8 && raw.startsWith('"overlay', pos - 8)) {
         const valStart = ptSkipWs(raw, pos + 2, len);
@@ -545,6 +548,47 @@ function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length
           }
         }
       }
+    }
+  }
+
+  if (inlineKeys !== null) {
+    const baseRangeCount = ranges.length;
+    let lastInlineEnd = -1;
+    for (let i = 0; i < inlineKeys.length; i += 2) {
+      const keyStart = inlineKeys[i];
+      if (keyStart < lastInlineEnd) continue;
+      let covered = false;
+      for (let r = 0; r < baseRangeCount; r++) {
+        const rng = ranges[r];
+        if (keyStart >= rng.start && keyStart < rng.end) {
+          if (rng.replacement) return null;
+          covered = true;
+          break;
+        }
+      }
+      if (covered) continue;
+      const valStart = ptSkipWs(raw, inlineKeys[i + 1], len);
+      const ch = raw.charCodeAt(valStart);
+      if (ch !== 123 && ch !== 91) return null;
+      const valEnd = ptFindJsonClose(raw, valStart, ch, ch === 123 ? 125 : 93);
+      if (valEnd === -1 || valEnd >= len) return null;
+      let exp = ptExpandCommaRange(raw, keyStart, valEnd + 1, 123, 125);
+      if (!exp) return null;
+      if (exp.start < lastInlineEnd) {
+        if (exp.start === lastInlineEnd - 1 && raw.charCodeAt(exp.start) === 44) {
+          const afterVal = ptSkipWs(raw, valEnd + 1, len);
+          if (afterVal < len && raw.charCodeAt(afterVal) === 44) {
+            exp = { start: keyStart, end: afterVal + 1, emptied: false };
+          } else {
+            return null;
+          }
+        } else {
+          return null;
+        }
+      }
+      ranges.push(exp);
+      lastInlineEnd = exp.end;
+      uiTrimmed += 1;
     }
   }
 

@@ -351,7 +351,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     // into split-watch without triggering SABR throttling or startup buffering.
     const poToken = rt.getPoToken?.() || null;
     if (!poToken && (rt.expectsPoToken?.() || rt.hasSeenPoToken?.())) {
-      if (urgent) prefetchWatchNext(target, { urgent: true });
+      // Only fall back to /next in legacy non-streaming mode; in streaming /get_watch mode,
+      // YouTube requests /get_watch (not /next) and split-watch is disabled without a PO token,
+      // so prefetching /next here would miss ~84% of the time.
+      if (urgent && !rt.isStream?.()) prefetchWatchNext(target, { urgent: true });
       return false;
     }
 

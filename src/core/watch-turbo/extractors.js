@@ -18,11 +18,13 @@ const wtPathBounds = { pathStart: 0, pathEnd: 0, q: -1, h: -1, len: 0 };
 
 function parseWatchPathBounds(rawHref, origin) {
   const pathStart = wtFindSameOriginPathStart(rawHref, origin);
-  if (pathStart === -1 || rawHref.includes('/.', pathStart)) return null;
+  if (pathStart === -1) return null;
   const len = rawHref.length;
   const q = rawHref.indexOf('?', pathStart);
   const h = rawHref.indexOf('#', pathStart);
   const pathEnd = q !== -1 ? (h !== -1 && h < q ? h : q) : h !== -1 ? h : len;
+  const dotIdx = rawHref.indexOf('/.', pathStart);
+  if (dotIdx !== -1 && dotIdx < pathEnd) return null;
   wtPathBounds.pathStart = pathStart;
   wtPathBounds.pathEnd = pathEnd;
   wtPathBounds.q = q;
@@ -272,8 +274,11 @@ function extractBrowseTargetFromUrl(url) {
   if (url.search) return null;
   const staticId = BROWSE_STATIC_MAP.get(url.pathname);
   if (staticId) return { browseId: staticId };
-  const chMatch = url.pathname.match(BROWSE_CHANNEL_RE);
-  if (chMatch) return { browseId: chMatch[1] };
+  const pn = url.pathname;
+  if (pn.startsWith('/channel/')) {
+    const chMatch = pn.match(BROWSE_CHANNEL_RE);
+    if (chMatch) return { browseId: chMatch[1] };
+  }
   return null;
 }
 

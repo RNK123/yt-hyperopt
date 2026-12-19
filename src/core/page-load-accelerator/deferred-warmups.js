@@ -104,9 +104,9 @@ export function plaCreateDeferredWarmups(ctx, bootHelpers) {
     const head = doc.head || doc.documentElement;
     if (!head || !isFn(doc.createElement)) return false;
     if (!isSafePlayerAssetUrl(url, ext) || preloadedAssets.has(url) || preloadedUrls?.has?.(url)) return false;
+    if (isAssetAlreadyLoaded(url, ext, sharedScan)) return false;
     preloadedAssets.add(url);
     preloadedUrls?.add?.(url);
-    if (isAssetAlreadyLoaded(url, ext, sharedScan)) return false;
     plaAppendPreloadLink(doc, head, asType, url, highPriority);
     return true;
   }

@@ -66,7 +66,7 @@ function makePrefetchHarness({ fetchImpl, poToken = null, hasSeenPo = false } = 
   return { ctx, rt, pf, calls, stats, config, getOrigAbortCalls: () => origAbortCalls };
 }
 
-test('prefetch: expired PO token suppresses speculative hover /next but still allows urgent /next', async () => {
+test('prefetch: expired PO token suppresses speculative hover /next and streaming urgent /next, but allows legacy non-streaming urgent /next', async () => {
   const h = makePrefetchHarness({
     poToken: null,
     hasSeenPo: true,
@@ -82,11 +82,19 @@ test('prefetch: expired PO token suppresses speculative hover /next but still al
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(h.calls.length, 0, 'Expired PO token on speculative hover must fire 0 network requests');
 
-  // Urgent click (urgent: true) must fall back to /next
-  const urgentResult = h.pf.getWatch({ videoId: 'vidClick002' }, { urgent: true });
-  assert.equal(urgentResult, false);
+  // Urgent click (urgent: true) in streaming /get_watch mode must NOT fire wasted /next
+  const streamUrgentResult = h.pf.getWatch({ videoId: 'vidClick002' }, { urgent: true });
+  assert.equal(streamUrgentResult, false);
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(h.calls.length, 1, 'Expired PO token on urgent click must fire 1 /next request');
+  assert.equal(h.calls.length, 0, 'Expired PO token in streaming /get_watch mode must not fire wasted /next');
+  assert.equal(h.stats.watchNextPrefetched, 0);
+
+  // Urgent click (urgent: true) in legacy non-streaming mode must fall back to /next
+  h.rt.isStream = () => false;
+  const legacyUrgentResult = h.pf.getWatch({ videoId: 'vidClick003' }, { urgent: true });
+  assert.equal(legacyUrgentResult, false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(h.calls.length, 1, 'Expired PO token on legacy non-streaming urgent click must fire 1 /next request');
   assert.ok(h.calls[0].url.includes('/next'));
   assert.equal(h.stats.watchNextPrefetched, 1);
 });

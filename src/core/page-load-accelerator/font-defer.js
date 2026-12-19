@@ -86,7 +86,10 @@ export function createGoogleFontDeferrer(ctx) {
       obs.init();
     },
     inspectNode: deferGoogleFontLink,
-    stop: () => obs?.stop(),
+    stop: () => {
+      obs?.stop();
+      restoreAllPendingFonts();
+    },
     restore: restoreAllPendingFonts,
   };
 }

@@ -132,25 +132,42 @@ export function createColdLoadPreloader(ctx) {
     return plaAppendPreloadLink(doc, head, 'image', href, highPriority);
   }
 
+  let domAssetCache = null;
+  let domAssetScriptsLen = -1;
+  let domAssetHeadLen = -1;
+
   function hasDomStaticAsset(href, asType) {
     const pathOnly = plaStripQuery(href);
-    if (asType === 'script' && doc?.scripts && typeof doc.scripts.length === 'number') {
-      try {
-        for (let i = 0; i < doc.scripts.length; i++) {
-          const s = doc.scripts[i];
-          const src = s?.getAttribute?.('src') || s?.src || '';
-          if (src && plaStripQuery(src).endsWith(pathOnly)) return true;
-        }
-      } catch {}
-    }
+    const scripts = asType === 'script' ? doc?.scripts : null;
+    const scriptsLen = scripts && typeof scripts.length === 'number' ? scripts.length : 0;
     const children = doc?.head?.children || doc?.head?.childNodes;
-    if (children && typeof children.length === 'number') {
-      for (let i = 0; i < children.length; i++) {
-        const el = children[i];
-        if (!el) continue;
-        const raw = el.getAttribute?.('href') || el.getAttribute?.('src') || el.href || el.src || '';
-        if (raw && plaStripQuery(raw).endsWith(pathOnly)) return true;
+    const headLen = children && typeof children.length === 'number' ? children.length : 0;
+
+    if (!domAssetCache || scriptsLen !== domAssetScriptsLen || headLen !== domAssetHeadLen) {
+      domAssetCache = [];
+      domAssetScriptsLen = scriptsLen;
+      domAssetHeadLen = headLen;
+      if (scripts && scriptsLen > 0) {
+        try {
+          for (let i = 0; i < scriptsLen; i++) {
+            const s = scripts[i];
+            const src = s?.getAttribute?.('src') || s?.src || '';
+            if (src) domAssetCache.push(plaStripQuery(src));
+          }
+        } catch {}
       }
+      if (children && headLen > 0) {
+        for (let i = 0; i < headLen; i++) {
+          const el = children[i];
+          if (!el) continue;
+          const raw = el.getAttribute?.('href') || el.getAttribute?.('src') || el.href || el.src || '';
+          if (raw) domAssetCache.push(plaStripQuery(raw));
+        }
+      }
+    }
+
+    for (let i = 0; i < domAssetCache.length; i++) {
+      if (domAssetCache[i].endsWith(pathOnly)) return true;
     }
     return false;
   }
@@ -159,10 +176,7 @@ export function createColdLoadPreloader(ctx) {
     if (!canPreload() || !href || preloadedUrls.has(href)) return null;
     const head = doc?.head || doc?.documentElement;
     if (!head || !isFn(doc.createElement)) return null;
-    if (hasDomStaticAsset(href, asType)) {
-      preloadedUrls.add(href);
-      return null;
-    }
+    if (hasDomStaticAsset(href, asType)) return null;
     preloadedUrls.add(href);
     return plaAppendPreloadLink(doc, head, asType, href, highPriority);
   }

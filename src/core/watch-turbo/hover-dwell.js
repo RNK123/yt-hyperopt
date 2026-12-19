@@ -206,7 +206,7 @@ const wtHoverDispatchers = new WeakMap();
 function getSharedHoverDispatcher(doc) {
   let state = wtHoverDispatchers.get(doc);
   if (state) return state;
-  state = { entries: [], lastTarget: null };
+  state = { entries: [], lastTarget: null, lastEl: null, lastAnchor: null };
   wtHoverDispatchers.set(doc, state);
 
   doc.addEventListener(
@@ -216,6 +216,7 @@ function getSharedHoverDispatcher(doc) {
       const target = ev.target;
       if (target && target === state.lastTarget) return;
       const entries = state.entries;
+      if (entries.length === 0) return;
       const now = Date.now();
       let anyEligible = false;
       for (let i = 0; i < entries.length; i++) {
@@ -227,7 +228,17 @@ function getSharedHoverDispatcher(doc) {
       if (!anyEligible) return;
       state.lastTarget = target || null;
       const el = target && target.nodeType === 3 ? target.parentElement : target;
-      const directAnchor = el && isFn(el.closest) ? el.closest('a[href]') : null;
+      let directAnchor;
+      if (el && el === state.lastEl) {
+        directAnchor = state.lastAnchor;
+      } else if (el && state.lastAnchor && isFn(state.lastAnchor.contains) && state.lastAnchor.contains(el)) {
+        directAnchor = state.lastAnchor;
+        state.lastEl = el;
+      } else {
+        directAnchor = el && isFn(el.closest) ? el.closest('a[href]') : null;
+        state.lastEl = el || null;
+        state.lastAnchor = directAnchor;
+      }
       for (let i = 0; i < entries.length; i++) {
         entries[i].onOver(ev, now, el, directAnchor);
       }
@@ -239,6 +250,8 @@ function getSharedHoverDispatcher(doc) {
     'pointerout',
     (ev) => {
       state.lastTarget = null;
+      state.lastEl = null;
+      state.lastAnchor = null;
       const entries = state.entries;
       for (let i = 0; i < entries.length; i++) {
         entries[i].onOut(ev);
@@ -279,6 +292,7 @@ export function wtCreateHoverDwell(ctx, opts) {
   }
 
   let attached = false;
+  let dispatcherEntry = null;
   function attach() {
     if (attached || !doc || !isFn(doc.addEventListener)) return;
     attached = true;
@@ -295,7 +309,7 @@ export function wtCreateHoverDwell(ctx, opts) {
     }
 
     dispatcher = getSharedHoverDispatcher(doc);
-    dispatcher.entries.push({
+    dispatcherEntry = {
       isEligible(ev, now) {
         return now >= scrollCooldownUntil && opts.isEnabled() && opts.allowPointer(ev);
       },
@@ -322,10 +336,21 @@ export function wtCreateHoverDwell(ctx, opts) {
         clear();
         if (prevKey !== null) opts.onLeave?.(prevKey);
       },
-    });
+    };
+    dispatcher.entries.push(dispatcherEntry);
+  }
+
+  function detach() {
+    clear();
+    if (dispatcher && dispatcherEntry) {
+      const idx = dispatcher.entries.indexOf(dispatcherEntry);
+      if (idx !== -1) dispatcher.entries.splice(idx, 1);
+      dispatcherEntry = null;
+    }
+    attached = false;
   }
 
   runWhenDomReady(ctx, attach);
-  return { clear, bumpCooldown };
+  return { clear, bumpCooldown, detach, dispose: detach };
 }
 /* @ytho-strip-end */

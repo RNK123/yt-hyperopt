@@ -376,16 +376,24 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     return snapshot;
   }
 
+  let lastFallbackDomCount = 0;
+  let lastFallbackDomTs = 0;
+
   const api = {
     getStats() {
       const usedHeap = win.performance?.memory?.usedJSHeapSize;
       const cachedDom = ctx.getCachedDomCount?.();
-      const domNodes =
-        typeof cachedDom === 'number'
-          ? cachedDom
-          : doc
-            ? (doc.getElementsByTagName?.('*')?.length ?? doc.querySelectorAll?.('*')?.length ?? 0)
-            : 0;
+      let domNodes = 0;
+      if (typeof cachedDom === 'number') {
+        domNodes = cachedDom;
+      } else if (doc) {
+        const now = Date.now();
+        if (lastFallbackDomTs === 0 || now - lastFallbackDomTs >= 2000) {
+          lastFallbackDomCount = doc.getElementsByTagName?.('*')?.length ?? doc.querySelectorAll?.('*')?.length ?? 0;
+          lastFallbackDomTs = now;
+        }
+        domNodes = lastFallbackDomCount;
+      }
       return {
         ...stats,
         domNodes,

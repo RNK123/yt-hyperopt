@@ -234,7 +234,9 @@ export function installPageLoadAccelerator(ctx) {
   if (!ctx.useUnifiedFetch && isFn(win.fetch)) {
     const nativeFetch = win.fetch;
     win.fetch = function hyperMenuFetch(input, init) {
-      const handled = handleFetch(input, init, getRequestUrl(input), nativeFetch, this, arguments);
+      if (!config.enabled) return nativeFetch.apply(this, arguments);
+      const urlStr = getRequestUrl(input);
+      const handled = urlStr ? handleFetch(input, init, urlStr, nativeFetch, this, arguments) : null;
       return handled || nativeFetch.apply(this, arguments);
     };
   }

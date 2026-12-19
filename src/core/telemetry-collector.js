@@ -185,15 +185,27 @@ export function installTelemetryCollector(ctx) {
     return st;
   }
 
+  let lastCheckedVideo = null;
+  let lastCheckedPath = '';
+  let lastCheckedMain = false;
+
   function isMainVideoTarget(target) {
     if (!target || target.tagName !== 'VIDEO') return false;
+    const path = win.location?.pathname || '';
+    if (target === lastCheckedVideo && path === lastCheckedPath) return lastCheckedMain;
+    let ok = true;
     if (isFn(target.closest)) {
-      if (target.closest('#inline-preview-player')) return false;
-      const kind = telemetryClassifyPath(win.location?.pathname || '');
-      if (kind === 'shorts' && target.closest('#movie_player')) return false;
-      if (kind === 'watch' && target.closest('#shorts-player')) return false;
+      if (target.closest('#inline-preview-player')) ok = false;
+      else {
+        const kind = telemetryClassifyPath(path);
+        if (kind === 'shorts' && target.closest('#movie_player')) ok = false;
+        else if (kind === 'watch' && target.closest('#shorts-player')) ok = false;
+      }
     }
-    return true;
+    lastCheckedVideo = target;
+    lastCheckedPath = path;
+    lastCheckedMain = ok;
+    return ok;
   }
 
   function sampleVideoQuality(video) {
@@ -233,6 +245,8 @@ export function installTelemetryCollector(ctx) {
       st.seeking = false;
       if (lastTrackedVideo.isConnected === false) {
         lastTrackedVideo = null;
+    lastCheckedVideo = null;
+    lastCheckedPath = '';
       }
     }
     if (cachedMoviePlayer && cachedMoviePlayer.isConnected === false) {
@@ -750,43 +764,57 @@ export function installTelemetryCollector(ctx) {
     }
   });
 
-  eventTimingObserver = attachPerfObserver(
-    'event',
-    { type: 'event', durationThreshold: TELEMETRY_EVENT_TIMING_THRESHOLD_MS, buffered: true },
-    (entries) => {
-      for (let i = 0; i < entries.length; i += 1) {
-        const e = entries[i];
-        const iid = Number(e?.interactionId) || 0;
-        if (iid <= 0) continue;
-        const dur = Number(e?.duration);
-        if (!Number.isFinite(dur) || dur < TELEMETRY_EVENT_TIMING_THRESHOLD_MS || dur > TELEMETRY_MAX_INTERACTION_MS) continue;
-        const rounded = Math.round(dur);
-        if (iid === lastInteractionId) {
-          if (rounded > lastInteractionDur) {
+  function attachEventTimingObserver() {
+    if (destroyed || eventTimingObserver) return;
+    eventTimingObserver = attachPerfObserver(
+      'event',
+      { type: 'event', durationThreshold: TELEMETRY_EVENT_TIMING_THRESHOLD_MS, buffered: true },
+      (entries) => {
+        for (let i = 0; i < entries.length; i += 1) {
+          const e = entries[i];
+          const iid = Number(e?.interactionId) || 0;
+          if (iid <= 0) continue;
+          const dur = Number(e?.duration);
+          if (!Number.isFinite(dur) || dur < TELEMETRY_EVENT_TIMING_THRESHOLD_MS || dur > TELEMETRY_MAX_INTERACTION_MS) continue;
+          const rounded = Math.round(dur);
+          if (iid === lastInteractionId) {
+            if (rounded > lastInteractionDur) {
+              lastInteractionDur = rounded;
+              const arr = pendingTimings.interactionMs;
+              if (arr.length > 0) arr[arr.length - 1] = rounded;
+              if (!lastInteractionCountedSlow && rounded >= TELEMETRY_SLOW_INTERACTION_MS) {
+                lastInteractionCountedSlow = true;
+                pendingSlowInteractions += 1;
+                sessionSummary.slowInteractions += 1;
+              }
+            }
+          } else {
+            lastInteractionId = iid;
             lastInteractionDur = rounded;
-            const arr = pendingTimings.interactionMs;
-            if (arr.length > 0) arr[arr.length - 1] = rounded;
-            if (!lastInteractionCountedSlow && rounded >= TELEMETRY_SLOW_INTERACTION_MS) {
-              lastInteractionCountedSlow = true;
+            lastInteractionCountedSlow = rounded >= TELEMETRY_SLOW_INTERACTION_MS;
+            telemetryPushBounded(pendingTimings.interactionMs, rounded, TELEMETRY_MAX_PENDING_SAMPLES);
+            if (lastInteractionCountedSlow) {
               pendingSlowInteractions += 1;
               sessionSummary.slowInteractions += 1;
             }
           }
-        } else {
-          lastInteractionId = iid;
-          lastInteractionDur = rounded;
-          lastInteractionCountedSlow = rounded >= TELEMETRY_SLOW_INTERACTION_MS;
-          telemetryPushBounded(pendingTimings.interactionMs, rounded, TELEMETRY_MAX_PENDING_SAMPLES);
-          if (lastInteractionCountedSlow) {
-            pendingSlowInteractions += 1;
-            sessionSummary.slowInteractions += 1;
-          }
+          if (rounded > pendingMaxInteractionMs) pendingMaxInteractionMs = rounded;
+          if (rounded > sessionSummary.maxInteractionMs) sessionSummary.maxInteractionMs = rounded;
         }
-        if (rounded > pendingMaxInteractionMs) pendingMaxInteractionMs = rounded;
-        if (rounded > sessionSummary.maxInteractionMs) sessionSummary.maxInteractionMs = rounded;
       }
-    }
-  );
+    );
+  }
+
+  if (doc?.readyState === 'loading' && isFn(doc?.addEventListener)) {
+    const onFirstTrigger = () => {
+      attachEventTimingObserver();
+    };
+    addTrackedListener(doc, 'pointerdown', onFirstTrigger, { passive: true, capture: true, once: true });
+    addTrackedListener(doc, 'keydown', onFirstTrigger, { passive: true, capture: true, once: true });
+    addTrackedListener(doc, 'DOMContentLoaded', onFirstTrigger, { once: true });
+  } else {
+    attachEventTimingObserver();
+  }
 
   startFlushTimer();
 
@@ -809,6 +837,8 @@ export function installTelemetryCollector(ctx) {
     lcpObserver = null;
     eventTimingObserver = null;
     lastTrackedVideo = null;
+    lastCheckedVideo = null;
+    lastCheckedPath = '';
     for (const [target, ev, fn, opts] of listeners) {
       try { target.removeEventListener?.(ev, fn, opts?.capture ? { capture: true } : undefined); } catch {}
     }

@@ -13,6 +13,8 @@ import {
 } from './body-utils.js';
 import { hasFreshHomeRec } from './predictive-browse.js';
 
+const WT_BROWSE_EXCLUDE_RE = /"(?:continuation|params|subscriptionSettingsState)"/;
+
 export function createBrowseSearchHandlers(ctx, rt, hist) {
   const { win, config, stats } = ctx;
   const toBrowseResp = (rec) => wtMakeFastCachedResponse(win, rec);
@@ -116,13 +118,14 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     const curPath = win.location?.pathname || '';
-    const needNow = rt.popUntil > 0 || rt.hiC.size > 0;
+    const hasHiC = rt.hiC.size > 0;
+    const needNow = rt.popUntil > 0 || hasHiC;
     const now = needNow ? Date.now() : 0;
     const isPopstate = rt.popUntil > 0 && now < rt.popUntil;
     const authKey = rt.authKey();
-    const histKey = `browse:${browseId}::${authKey}`;
+    const histKey = hasHiC ? `browse:${browseId}::${authKey}` : null;
     if (!isPopstate && wtIsHomeOrSubsPath(browseId, curPath)) {
-      if (rt.hiC.size > 0) rt.hiC.delete(histKey);
+      if (hasHiC) rt.hiC.delete(histKey);
       if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
       // Claim an in-flight pointerdown prefetch (e.g. Watch->Home where pushState
       // updates pathname to '/' before fetch('/browse')), but never reuse a stale
@@ -155,12 +158,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     }
     if (init && isStr(init.body)) {
       const body = init.body;
-      if (
-        rt.cap.context &&
-        !body.includes('"continuation"') &&
-        !body.includes('"params"') &&
-        !body.includes('"subscriptionSettingsState"')
-      ) {
+      if (rt.cap.context && !WT_BROWSE_EXCLUDE_RE.test(body)) {
         const browseId = wt2ReadJsonStr(body, '"browseId"');
         if (browseId) {
           if (browseId === 'FEsubscriptions') rt.cap.subsSettingsState = null;
@@ -175,12 +173,13 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       return baseFetch.apply(thisArg, args);
     }
     const now = Date.now();
-    const canUseHist = rt.hiC.size > 0 && now < rt.popUntil;
+    const hasHiC = rt.hiC.size > 0;
+    const canUseHist = hasHiC && now < rt.popUntil;
     const freshNavB = rt.navB && now - rt.navB.ts < 1500 ? rt.navB : null;
-    const canUseHomeRec = Boolean(rt.homeRec && (freshNavB || now < rt.popUntil));
+    const authKey = rt.authKey();
+    const canUseHomeRec = Boolean((freshNavB || now < rt.popUntil) && hasFreshHomeRec(rt, authKey));
     if ((rt.brC.size > 0 || rt.brF.size > 0 || canUseHist || canUseHomeRec) && canInspectOpaqueBody(input, init)) {
-      const authKey = rt.authKey();
-      const navHistKey = freshNavB?.key ? `browse:${freshNavB.key}::${authKey}` : null;
+      const navHistKey = hasHiC && freshNavB?.key ? `browse:${freshNavB.key}::${authKey}` : null;
       if (
         freshNavB &&
         freshNavB.key &&
@@ -188,7 +187,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
           rt.brF.has(freshNavB.key) ||
           (freshNavB.key === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) ||
           (canUseHist && getFreshCache(rt.hiC, navHistKey)) ||
-          wtHasFreshExplicitBrowseHist(config, rt, freshNavB.key, navHistKey, now))
+          (hasHiC && wtHasFreshExplicitBrowseHist(config, rt, freshNavB.key, navHistKey, now)))
       ) {
         rt.navB = null;
         return serveOrLookupBrowse(freshNavB.key, baseFetch, thisArg, args);
