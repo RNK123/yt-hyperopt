@@ -515,6 +515,11 @@ test('flashbang-defender mounts interactive Shorts button with wheel control and
   assert.equal(pop.parentNode, shortsPlayer);
 
   // Navigating to next Short relocates the same wrapper to the new active action bar
+  // even when slide 0 still exists in DOM with duplicate id="reel-video-renderer" (without is-active)
+  const staleSlide0 = makeNode('ytd-reel-video-renderer');
+  staleSlide0.id = 'reel-video-renderer';
+  staleSlide0.hasAttribute = () => false;
+  staleSlide0.querySelector = () => actions1;
   activeActions = actions2;
   win.location.href = 'https://www.youtube.com/shorts/short2';
   win.location.pathname = '/shorts/short2';

@@ -508,22 +508,32 @@ export function installFlashbangDefender(ctx) {
   }
 
   function findShortsActionsContainer() {
-    const activeReelById = doc.getElementById?.('reel-video-renderer');
-    if (activeReelById && isFn(activeReelById.querySelector)) {
-      const hit = activeReelById.querySelector(SHORTS_BAR_SELECTOR);
+    const firstReelById = doc.getElementById?.('reel-video-renderer');
+    if (
+      firstReelById &&
+      isFn(firstReelById.hasAttribute) &&
+      firstReelById.hasAttribute('is-active') &&
+      isFn(firstReelById.querySelector)
+    ) {
+      const hit = firstReelById.querySelector(SHORTS_BAR_SELECTOR);
       if (hit) return hit;
     }
-    if (!isFn(doc.querySelector)) return null;
-    const fast = doc.querySelector('ytd-reel-video-renderer[is-active] reel-action-bar-view-model');
-    if (fast) return fast;
-    const shortsRoot = doc.querySelector('ytd-shorts');
-    if (shortsRoot && isFn(shortsRoot.querySelector)) {
-      const activeReel = shortsRoot.querySelector('ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active]');
-      return (activeReel?.querySelector?.(SHORTS_BAR_SELECTOR) || shortsRoot.querySelector(SHORTS_BAR_SELECTOR)) || null;
+    if (isFn(doc.querySelector)) {
+      const fast = doc.querySelector('ytd-reel-video-renderer[is-active] reel-action-bar-view-model');
+      if (fast) return fast;
+      const shortsRoot = doc.querySelector('ytd-shorts');
+      if (shortsRoot && isFn(shortsRoot.querySelector)) {
+        const activeReel = shortsRoot.querySelector('ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active]');
+        const hit = activeReel?.querySelector?.(SHORTS_BAR_SELECTOR) || shortsRoot.querySelector(SHORTS_BAR_SELECTOR);
+        if (hit) return hit;
+      }
+      for (let i = 0; i < SHORTS_ACTIONS_FALLBACK_SELECTORS.length; i++) {
+        const el = doc.querySelector(SHORTS_ACTIONS_FALLBACK_SELECTORS[i]);
+        if (el) return el;
+      }
     }
-    for (let i = 0; i < SHORTS_ACTIONS_FALLBACK_SELECTORS.length; i++) {
-      const el = doc.querySelector(SHORTS_ACTIONS_FALLBACK_SELECTORS[i]);
-      if (el) return el;
+    if (firstReelById && isFn(firstReelById.querySelector)) {
+      return firstReelById.querySelector(SHORTS_BAR_SELECTOR) || null;
     }
     return null;
   }

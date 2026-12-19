@@ -340,27 +340,39 @@ html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) #anc
   visibility: hidden;
   pointer-events: none;
   transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0.3s !important;
-  will-change: translate;
 }
 html[data-ytho-enabled="1"] ytd-shorts[is-watch-while-mode]:not([small-screen-persistent-panel]) #anchored-panel {
   translate: 0 0;
   visibility: visible;
   pointer-events: all;
+  will-change: translate;
   transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0s !important;
 }
-html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow, #ads-overlay, .reel-video-in-sequence-thumbnail, #error-screen, shorts-non-video-content) {
+/* Pin layout properties ONLY per element's actual YouTube animation axis so [extract-overlay] centering (margin: auto on thumbnail, right: calc(50% - W/2) on #error-screen) is never clobbered */
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow, .reel-video-in-sequence-thumbnail, shorts-non-video-content) {
   right: 0 !important;
-  margin-left: 0 !important;
-  translate: 0 0;
-  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1) !important;
 }
-html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(#ads-overlay, .reel-video-in-sequence-thumbnail) {
-  transition-property: translate, opacity !important;
-  transition-duration: 0.3s, 0s !important;
-  transition-timing-function: cubic-bezier(0.2, 0, 0, 1), ease-in !important;
+html[data-ytho-enabled="1"] ytd-shorts:not([extract-overlay]):not([small-screen-persistent-panel]) #error-screen {
+  right: 0 !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts[extract-overlay]:not([small-screen-persistent-panel]) #error-screen {
+  right: calc(50% - var(--ytd-shorts-player-width) / 2) !important;
 }
 html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) #ads-overlay {
-  transition-duration: 0.3s, 0.12s !important;
+  margin-left: 0 !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :where(ytd-reel-video-renderer, ytd-reel-video-renderer-cow, #ads-overlay, .reel-video-in-sequence-thumbnail, #error-screen, shorts-non-video-content) {
+  translate: none;
+  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) .reel-video-in-sequence-thumbnail {
+  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), opacity 0s linear 0.3s !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts[is-watch-while-mode]:not([small-screen-persistent-panel]) .reel-video-in-sequence-thumbnail {
+  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), opacity 0s linear 0s !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) #ads-overlay {
+  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), opacity 0.12s ease-in !important;
 }
 html[data-ytho-enabled="1"] ytd-shorts[is-watch-while-mode]:not([small-screen-persistent-panel]) :is(ytd-reel-video-renderer:not([small-screen-squeezeback]), ytd-reel-video-renderer-cow:not([small-screen-squeezeback]), #ads-overlay, .reel-video-in-sequence-thumbnail, #error-screen, shorts-non-video-content) {
   translate: calc(var(--anchored-panel-width, 0px) * -0.5 - 24px) 0;

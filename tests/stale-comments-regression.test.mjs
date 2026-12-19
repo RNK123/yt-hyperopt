@@ -792,6 +792,23 @@ test('watch-comments + content.css: uses compositor-only Shorts panel slide, def
     false,
     'ytd-shorts engagement panels must not get content-visibility: hidden (causes blanking/reflow on slide)'
   );
+  // Regression guard: [extract-overlay] centers .reel-video-in-sequence-thumbnail with margin: auto
+  // and #error-screen with right: calc(50% - var(--ytd-shorts-player-width) / 2).
+  assert.equal(
+    /\.reel-video-in-sequence-thumbnail[^{]*\{[^}]*margin-left\s*:\s*0/i.test(contentCss),
+    false,
+    '.reel-video-in-sequence-thumbnail must NOT override margin-left: auto (breaks [extract-overlay] centering and shows duplicate video on left)'
+  );
+  assert.match(
+    contentCss,
+    /ytd-shorts\[extract-overlay\]:not\(\[small-screen-persistent-panel\]\)\s+#error-screen\s*\{[^}]*right\s*:\s*calc\(50%\s*-\s*var\(--ytd-shorts-player-width\)\s*\/\s*2\)/i,
+    '#error-screen must preserve [extract-overlay] horizontal centering'
+  );
+  assert.equal(
+    /ytd-shorts:not\(\[small-screen-persistent-panel\]\)\s+#anchored-panel\s*\{[^}]*will-change\s*:\s*translate/i.test(contentCss),
+    false,
+    'Hidden #anchored-panel must not permanently promote a GPU layer via will-change: translate'
+  );
 
   const winListeners = new Map();
   const docListeners = new Map();
