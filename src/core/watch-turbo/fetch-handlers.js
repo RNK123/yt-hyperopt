@@ -529,7 +529,62 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       }
     }
 
+    if (parsed && parsed.continuation) {
+      const curVid = extractCurrentVideoId(win.location?.href);
+      if (curVid) return guardWatchNextContinuation(baseFetch.apply(thisArg, args), curVid);
+    }
+
     return baseFetch.apply(thisArg, args);
+  }
+
+  function guardWatchNextContinuation(fetchPromise, startVid) {
+    if (!startVid || !fetchPromise || !isFn(fetchPromise.then)) return fetchPromise;
+    const aborters = rt.watchNextContAborters;
+    let aborted = false;
+    const isStale = () => aborted || extractCurrentVideoId(win.location?.href) !== startVid;
+    if (isStale()) return Promise.reject(makeAbortError());
+    let settled = false;
+    let entry = null;
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        if (entry && aborters) aborters.delete(entry);
+        entry = null;
+      };
+      entry = {
+        startVid,
+        abort: () => {
+          aborted = true;
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(makeAbortError());
+        },
+      };
+      if (aborters) aborters.add(entry);
+      fetchPromise.then(
+        (res) => {
+          if (settled) {
+            try { res?.body?.cancel?.().catch?.(() => {}); } catch {}
+            return;
+          }
+          cleanup();
+          if (isStale()) {
+            settled = true;
+            try { res?.body?.cancel?.().catch?.(() => {}); } catch {}
+            reject(makeAbortError());
+            return;
+          }
+          settled = true;
+          resolve(res);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      );
+    });
   }
 
   function handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, args) {
@@ -538,7 +593,10 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       const body = init.body;
       if (rt.cap.context) {
         if (body.includes('"continuation"')) {
-          return baseFetch.call(thisArg, input, init);
+          const curVid = extractCurrentVideoId(win.location?.href);
+          return curVid
+            ? guardWatchNextContinuation(baseFetch.call(thisArg, input, init), curVid)
+            : baseFetch.call(thisArg, input, init);
         } else if (!body.includes('"playlist')) {
           const videoId = wt2ReadJsonStr(body, '"videoId"');
           if (videoId) {
@@ -572,6 +630,16 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
         processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args)
       );
+    }
+
+    const curVid = extractCurrentVideoId(win.location?.href);
+    const navigatingAway = Boolean(
+      rt.navPending ||
+      (rt.navW && Date.now() - rt.navW.ts < 2000 && rt.navW.target?.videoId && rt.navW.target.videoId !== curVid) ||
+      Date.now() < rt.popUntil
+    );
+    if (curVid && !navigatingAway) {
+      return guardWatchNextContinuation(baseFetch.apply(thisArg, args), curVid);
     }
 
     return baseFetch.apply(thisArg, args);

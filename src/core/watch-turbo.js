@@ -213,6 +213,17 @@ export function installWatchTurbo(ctx) {
         if (poTokenProbeMisses >= 3) auth.clearPoSeenHint();
       }
     },
+    watchNextContAborters: new Set(),
+    abortWatchNextConts: (keepVid = null) => {
+      if (rt.watchNextContAborters.size === 0) return;
+      const entries = Array.from(rt.watchNextContAborters);
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (keepVid && entry.startVid === keepVid) continue;
+        rt.watchNextContAborters.delete(entry);
+        try { entry.abort(); } catch {}
+      }
+    },
   };
 
   function setPendingNav(url, videoId = null, ttlMs = 10_000, hasLcOverride = null) {
@@ -448,6 +459,11 @@ export function installWatchTurbo(ctx) {
     const prevNavB = rt.navB;
     const prevNavS = rt.navS;
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
+    const curWatchVid = extractCurrentVideoId(win.location?.href);
+    const destWatchVid = rt.navW?.target?.videoId || extractCurrentVideoId(navUrl);
+    if (!curWatchVid || !destWatchVid || destWatchVid !== curWatchVid) {
+      rt.abortWatchNextConts(destWatchVid || null);
+    }
     if (
       rt.navS &&
       !rt.navS.sequenceParams &&
@@ -528,6 +544,7 @@ export function installWatchTurbo(ctx) {
     rt.navW = null;
     rt.navB = null;
     rt.navS = null;
+    rt.abortWatchNextConts(extractCurrentVideoId(win.location?.href));
     if (config.warpWatchPrefetch || config.warpBrowsePrefetch) {
       if (auth.isLoggedIn() && (!auth.captured.hasAuth || auth.getAuthAgeMs() > 180_000)) {
         auth.refreshSapisidAuth({ force: true });
@@ -548,6 +565,7 @@ export function installWatchTurbo(ctx) {
   }, { passive: true });
 
   onSharedEvent(win, 'popstate', () => {
+    rt.abortWatchNextConts(extractCurrentVideoId(win.location?.href));
     clearActiveNav(true);
     const now = Date.now();
     rt.popUntil = now + 2500;
