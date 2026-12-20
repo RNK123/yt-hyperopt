@@ -120,8 +120,11 @@ export function installShieldRequestHooks(ctx, env) {
       (isObj(contents) &&
         (contents.twoColumnBrowseResultsRenderer !== undefined ||
           contents.singleColumnBrowseResultsRenderer !== undefined ||
-          contents.twoColumnSearchResultsRenderer !== undefined)) ||
+          contents.twoColumnSearchResultsRenderer !== undefined ||
+          contents.sectionListRenderer !== undefined)) ||
       res.onResponseReceivedActions !== undefined ||
+      res.onResponseReceivedCommands !== undefined ||
+      res.onResponseReceivedEndpoints !== undefined ||
       res.overlay?.reelPlayerOverlayRenderer !== undefined
     ) {
       if (trimmedFeedObjs.has(res)) return;
@@ -192,7 +195,11 @@ export function installShieldRequestHooks(ctx, env) {
             if (!trimWnOnce(res)) trimWnOnce(wnResp);
           } else if (
             ctx.onFeedParsed &&
-            (contents !== undefined || res.onResponseReceivedActions !== undefined || res.overlay !== undefined)
+            (contents !== undefined ||
+              res.onResponseReceivedActions !== undefined ||
+              res.onResponseReceivedCommands !== undefined ||
+              res.onResponseReceivedEndpoints !== undefined ||
+              res.overlay !== undefined)
           ) {
             maybeTrimFeedInPlace(res, contents);
           }

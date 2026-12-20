@@ -679,3 +679,114 @@ test('payload-trimmer & content.css: strips Home promo/spotlight banners across 
   assert.ok(CONTENT_CSS.includes('html[data-ytho-trim="1"] :is(ytd-statement-banner-renderer'));
   assert.ok(CONTENT_CSS.includes('ytd-rich-section-renderer:has(> #content > :is(ytd-statement-banner-renderer'));
 });
+
+test('payload-trimmer, request-hooks & content.css: strips Search continuation commands/endpoints ads, ad-only sections, ViewModel ad slots, and mobile sectionListRenderer', async () => {
+  const { installShieldRequestHooks } = await import('../src/core/player-shield/request-hooks.js');
+  const { stripAdsFromFeedData, PROMOTED_ITEM_KEY_SET } = await import('../src/core/payload-trimmer/feed-ads.js');
+
+  assert.equal(PROMOTED_ITEM_KEY_SET.has('adSlotViewModel'), true);
+  assert.equal(PROMOTED_ITEM_KEY_SET.has('inFeedAdLayoutViewModel'), true);
+
+  const jsonObj = { parse: JSON.parse };
+  const fakeWin = { JSON: jsonObj, location: { pathname: '/results' } };
+  const ctx = {
+    win: fakeWin,
+    config: { ...DEFAULT_CONFIG, enabled: true, trimWatchPayload: true, proactiveAdShield: false, cleanMenus: false },
+    onFeedParsed: (res) => stripAdsFromFeedData(res, ctx.config),
+  };
+  installShieldRequestHooks(ctx, {
+    win: fakeWin,
+    jsonObj,
+    nativeParse: JSON.parse,
+    winTeProto: null,
+    config: ctx.config,
+    isActiveForCurrentPage: () => true,
+    handleParsedResponse: () => {},
+  });
+
+  // 1. Search continuation via onResponseReceivedCommands (mixed section + multi-ad-only section + richGridRow)
+  const searchCont = jsonObj.parse(
+    JSON.stringify({
+      onResponseReceivedCommands: [
+        {
+          appendContinuationItemsAction: {
+            continuationItems: [
+              {
+                itemSectionRenderer: {
+                  contents: [
+                    { adSlotRenderer: { adSlotMetadata: { slotId: 'ad1' } } },
+                    { videoRenderer: { videoId: 'keepSearch1' } },
+                    { adSlotViewModel: { slotId: 'ad2' } },
+                    { inFeedAdLayoutViewModel: { slotId: 'ad3' } },
+                  ],
+                },
+              },
+              {
+                itemSectionRenderer: {
+                  contents: [
+                    { adSlotRenderer: { adSlotMetadata: { slotId: 'onlyAd1' } } },
+                    { promotedSparklesTextSearchRenderer: { id: 'onlyAd2' } },
+                  ],
+                },
+              },
+              {
+                richGridRow: {
+                  contents: [
+                    { richItemRenderer: { content: { adSlotRenderer: { id: 'rowAd' } } } },
+                    { richItemRenderer: { content: { videoRenderer: { videoId: 'keepRowVid' } } } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    })
+  );
+  const contItems = searchCont.onResponseReceivedCommands[0].appendContinuationItemsAction.continuationItems;
+  assert.equal(contItems.length, 2, 'Ad-only itemSectionRenderer must be dropped completely');
+  assert.equal(contItems[0].itemSectionRenderer.contents.length, 1);
+  assert.equal(contItems[0].itemSectionRenderer.contents[0].videoRenderer.videoId, 'keepSearch1');
+  assert.equal(contItems[1].richGridRow.contents.length, 1);
+  assert.equal(contItems[1].richGridRow.contents[0].richItemRenderer.content.videoRenderer.videoId, 'keepRowVid');
+
+  // 2. onResponseReceivedEndpoints reload continuation
+  const endpointCont = jsonObj.parse(
+    JSON.stringify({
+      onResponseReceivedEndpoints: [
+        {
+          reloadContinuationItemsCommand: {
+            continuationItems: [
+              { itemSectionRenderer: { contents: [{ adSlotRenderer: { id: 'epAd' } }, { videoRenderer: { videoId: 'keepEp' } }] } },
+            ],
+          },
+        },
+      ],
+    })
+  );
+  const epContents = endpointCont.onResponseReceivedEndpoints[0].reloadContinuationItemsCommand.continuationItems[0].itemSectionRenderer.contents;
+  assert.equal(epContents.length, 1);
+  assert.equal(epContents[0].videoRenderer.videoId, 'keepEp');
+
+  // 3. Mobile Search top-level contents.sectionListRenderer
+  const mobileSearch = jsonObj.parse(
+    JSON.stringify({
+      contents: {
+        sectionListRenderer: {
+          contents: [
+            { itemSectionRenderer: { contents: [{ adSlotRenderer: { id: 'mAd' } }, { videoRenderer: { videoId: 'keepMobile' } }] } },
+          ],
+        },
+      },
+    })
+  );
+  const mContents = mobileSearch.contents.sectionListRenderer.contents[0].itemSectionRenderer.contents;
+  assert.equal(mContents.length, 1);
+  assert.equal(mContents[0].videoRenderer.videoId, 'keepMobile');
+
+  // 4. CSS defense-in-depth selectors
+  assert.ok(CONTENT_CSS.includes('ytd-ad-slot-renderer'));
+  assert.ok(CONTENT_CSS.includes('ytd-in-feed-ad-layout-renderer'));
+  assert.ok(CONTENT_CSS.includes('ytd-promoted-sparkles-text-search-renderer'));
+  assert.ok(CONTENT_CSS.includes('ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)'));
+});
