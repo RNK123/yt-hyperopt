@@ -283,3 +283,46 @@ test('request-hooks: TextEncoder.encode and JSON.parse fast-exit for non-player 
   assert.equal(wnCalls, 0);
   assert.equal(menuCalls, 0);
 });
+
+test('cold-watch stall watchdog: yt-navigate-finish after load re-arms active buffering video and recovers unstarted spinner stall without reloading user-paused video', () => {
+  const video = { tagName: 'VIDEO', seeking: false, paused: false, ended: false, readyState: 0, isConnected: true, closest: () => null };
+  let pso = { isBuffering: true, isPaused: false, isUnstarted: true, isOrWillBePlaying: true };
+  const reloads = [];
+  const env = makeColdWatchEnv({
+    hidden: false,
+    readyState: 'loading',
+    player: {
+      getCurrentTime: () => 0,
+      getPlayerStateObject: () => pso,
+      getStatsForNerds: () => ({ buffer_health_seconds: '0.00 s', resolution: '0x0' }),
+      getPlayerResponse: () => ({ videoDetails: { videoId: 'coldVid01' }, playabilityStatus: { status: 'OK' } }),
+      querySelector: (sel) => (sel === 'video' ? video : null),
+      loadVideoById: (id, t) => reloads.push({ id, t }),
+    },
+  });
+  installPlayerShield(env.ctx);
+
+  // Real YouTube cold-load order: waiting (loading) -> load (complete) -> yt-navigate-finish (72ms later)
+  env.emitDoc('waiting', { target: video });
+  assert.equal(env.timers.filter((t) => !t.cleared).length, 0);
+
+  env.doc.readyState = 'complete';
+  env.emitWin('load');
+  assert.equal(env.timers.filter((t) => !t.cleared).length, 1);
+
+  env.emitWin('yt-navigate-finish');
+  const activeTimers = env.timers.filter((t) => !t.cleared && t.ms === SHIELD_STALL_UNPATCHED_MS);
+  assert.equal(activeTimers.length, 1, 'yt-navigate-finish must re-arm watchdog for actively buffering video');
+
+  // Even if <video>.paused is still true while YouTube shows an unstarted buffering spinner, recovery must fire
+  video.paused = true;
+  activeTimers[0].fn();
+  assert.equal(reloads.length, 1);
+  assert.equal(reloads[0].id, 'coldVid01');
+
+  // Genuinely user-paused video must never arm or reload
+  pso = { isBuffering: false, isPaused: true, isUnstarted: false, isOrWillBePlaying: false };
+  const timersBeforePaused = env.timers.length;
+  env.emitWin('yt-navigate-finish');
+  assert.equal(env.timers.length, timersBeforePaused, 'user-paused video must not arm stall watchdog');
+});

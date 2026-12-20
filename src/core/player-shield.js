@@ -463,6 +463,23 @@ export function installPlayerShield(ctx) {
     recovery.showErr();
   }, { passive: true });
 
+  function armLiveBufferingVideo() {
+    if (!doc || !isActiveForCurrentPage() || !getHrefState().watch) return;
+    const mp = doc.getElementById?.('movie_player');
+    const liveVideo = mp?.querySelector?.('video');
+    if (!liveVideo || liveVideo.ended || liveVideo.readyState >= 3) return;
+    const pso = mp?.getPlayerStateObject?.();
+    const wantsPlay =
+      !liveVideo.paused || Boolean(pso && !pso.isPaused && pso.isBuffering && (pso.isOrWillBePlaying || pso.isUnstarted));
+    if (!wantsPlay || !pso?.isBuffering) return;
+    if (!domRecoveryAttached) {
+      pendingWaitingVideo = liveVideo;
+      ctx.onShieldWaiting?.(liveVideo);
+    } else {
+      watchdog.armWait(liveVideo);
+    }
+  }
+
   onSharedEvent(win, 'yt-navigate-finish', () => {
     hasSpaNavigated = true;
     pendingWaitingVideo = null;
@@ -471,10 +488,13 @@ export function installPlayerShield(ctx) {
     recovery.scrubUa();
     recovery.attachObs();
     recovery.checkErr();
+    armLiveBufferingVideo();
   }, { passive: true });
 
   onSharedEvent(win, 'yt-page-data-updated', () => {
-    if (isActiveForCurrentPage()) recovery.checkErr();
+    if (!isActiveForCurrentPage()) return;
+    recovery.checkErr();
+    armLiveBufferingVideo();
   }, { passive: true });
 
   function updateConfig() {
@@ -517,12 +537,8 @@ export function installPlayerShield(ctx) {
       const snack = doc?.querySelector?.('snackbar-container');
       if (snack) recovery.scanSnack(snack);
       watchdog.armWait(queuedWaiting);
-    } else if (doc && isActiveForCurrentPage() && getHrefState().watch) {
-      const mp = doc.getElementById?.('movie_player');
-      const liveVideo = mp?.querySelector?.('video');
-      if (liveVideo && !liveVideo.paused && !liveVideo.ended && liveVideo.readyState < 3 && mp?.getPlayerStateObject?.()?.isBuffering) {
-        watchdog.armWait(liveVideo);
-      }
+    } else {
+      armLiveBufferingVideo();
     }
   }
 
