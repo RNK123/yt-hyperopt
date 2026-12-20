@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, bumpDeadline, clearTimer, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, clearTimer, extractCurrentVideoId, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
 import {
   MR_IMG_EXCLUDE_SELECTOR,
   dom2IsExcludedImgAncestor,
@@ -478,13 +478,18 @@ export function installMemoryReclaimer(ctx) {
     if (shouldOffload && scanAfter && visiblePages.length === 0) scanImages(doc);
   }
 
-  function pruneStaleWatchOnNavStart() {
+  function pruneStaleWatchOnNavStart(sameVideo = false) {
     if (!config.enabled || !isFn(doc.querySelector)) return;
     const watchPage =
       doc.querySelector('ytd-page-manager > ytd-watch-flexy:not([hidden]), ytd-page-manager > ytd-watch-grid:not([hidden])') ||
       doc.querySelector('ytd-watch-flexy:not([hidden]), ytd-watch-grid:not([hidden])');
     if (watchPage) {
-      mrPruneWatchSections(doc, stats, watchPage, 2, 4, 2, 4);
+      // Same-video navigations (playlist item switch, ?t= / &list= param change, reload of the
+      // same watch URL) keep the previous comments list mounted until YouTube's own comments
+      // reload lands. Splicing it then drops threads the user already sees and desyncs the
+      // continuation sentinel, so the next append shows the wrong threads. Only prune the
+      // comments list on a real cross-video navigation.
+      mrPruneWatchSections(doc, stats, watchPage, 2, 4, 2, 4, { allowComments: !sameVideo });
       mrPruneHiddenEngagementPanels(doc, stats, watchPage);
     }
   }
@@ -572,10 +577,15 @@ export function installMemoryReclaimer(ctx) {
             ep?.reelWatchEndpoint)
       );
       if (isNonWatchDest) return;
+      const curVid = extractCurrentVideoId(win?.location?.href);
+      const destVid =
+        (typeof ep?.watchEndpoint?.videoId === 'string' && ep.watchEndpoint.videoId) ||
+        extractCurrentVideoId(destUrl);
+      const sameVideo = Boolean(curVid && destVid && destVid === curVid);
       const sched = isFn(natives?.setTimeout) ? (fn, ms) => natives.setTimeout.call(win, fn, ms) : setTimeout;
       navStartPruneTimer = sched(() => {
         navStartPruneTimer = null;
-        pruneStaleWatchOnNavStart();
+        pruneStaleWatchOnNavStart(sameVideo);
       }, 0);
     }
   }, { passive: true });

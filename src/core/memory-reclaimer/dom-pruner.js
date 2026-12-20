@@ -242,10 +242,13 @@ export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil, allo
   }
 }
 
-export function mrPruneWatchSections(_doc, _stats, page, cKeep, cMin, sKeep, sMin) {
+export function mrPruneWatchSections(_doc, _stats, page, cKeep, cMin, sKeep, sMin, opts) {
   // YouTube reuses the single <ytd-watch-flexy> element across SPA navigations:
   // only trim via Polymer's splice() so DOM children never desync from Polymer's stamper.
-  mrSplicePolymerContents(page.querySelector?.('ytd-comments ytd-item-section-renderer'), cKeep, cMin);
+  // Skip splicing the comments section when the caller marks a same-video navigation.
+  if (opts?.allowComments !== false) {
+    mrSplicePolymerContents(page.querySelector?.('ytd-comments ytd-item-section-renderer'), cKeep, cMin);
+  }
   const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
   const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
   mrSplicePolymerContents(secItem, sKeep, sMin);

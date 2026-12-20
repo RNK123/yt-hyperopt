@@ -300,10 +300,16 @@ export function createWatchCommentsHelpers(ctx, deps) {
       const curVid = extractCurrentVideoId(win?.location?.href);
       return Boolean(activeSliceVideoId && curVid && activeSliceVideoId !== curVid);
     }
+    // Only a reload that actually REPLACES the comment list may cancel the in-flight pump.
+    // A same-video reload that carries no comment threads (header-only, empty body, spinner
+    // placeholder) leaves the list we are still filling in place, so cancelling here would
+    // silently drop the remaining queued threads — the user then sees a truncated list that
+    // no longer matches the video's real comments.
+    const items = Array.isArray(cmd.continuationItems) ? cmd.continuationItems : null;
+    if (!items) return false;
+    const hasThreads = items.some((it) => it?.commentThreadRenderer !== undefined);
+    if (!hasThreads) return false;
     if (isCommentsTargetId(cmd.targetId)) return true;
-    if (Array.isArray(cmd.continuationItems) && cmd.continuationItems.some((it) => it?.commentThreadRenderer !== undefined)) {
-      return true;
-    }
     return Boolean(isFn(host?.closest) && host.closest(WATCH_UI_COMMENTS_ANCESTOR));
   }
 

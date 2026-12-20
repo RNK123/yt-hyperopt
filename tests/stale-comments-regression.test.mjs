@@ -6,7 +6,7 @@ import { createWatchTurboFetchHandlers } from '../src/core/watch-turbo/fetch-han
 import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
 import { attachWatchTurboInteractions } from '../src/core/watch-turbo/interactions.js';
 import { createWatchCommentsHelpers } from '../src/core/polymer-optimizer/watch-comments.js';
-import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
+import { installMemoryReclaimer, mrPruneWatchSections } from '../src/core/memory-reclaimer.js';
 
 const nextKey = (videoId) => `next:${videoId}::`;
 
@@ -518,6 +518,136 @@ test('watch-comments: wrapped/cloned handleReloadContinuationItemsCommand after 
   }
   assert.equal(appendedItems.length, 17, 'all 16 remaining comments + 1 continuationItemRenderer must be pumped');
   assert.ok(appendedItems[appendedItems.length - 1]?.continuationItemRenderer, 'trailing continuationItemRenderer must be preserved');
+});
+
+test('watch-comments: same-video reload without comment threads must not cancel an active comments slice pump', () => {
+  const rafQueue = [];
+  const listeners = new Map();
+  const appendedItems = [];
+
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=sameVid0001', pathname: '/watch' },
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    CustomEvent: class {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+  };
+
+  const emit = (type, detail, target) => {
+    const ev = { type, detail, target: target || win };
+    for (const fn of listeners.get(type) || []) fn(ev);
+  };
+
+  const doc = { querySelector: () => null, querySelectorAll: () => [] };
+  const ctx = makeCtx(win, {
+    doc,
+    natives: {
+      requestAnimationFrame: (fn) => {
+        rafQueue.push(fn);
+        return rafQueue.length;
+      },
+      cancelAnimationFrame: () => {},
+      setTimeout: (fn) => { fn(); return 1; },
+      clearTimeout: () => {},
+    },
+  });
+
+  const deps = {
+    wrapMethod: (target, method, factory) => {
+      if (typeof target[method] === 'function') target[method] = factory(target[method]);
+    },
+    markWrapped: (fn) => fn,
+    markOwn: () => {},
+    hasOwnMarker: () => false,
+    setSidebarInitialCount: () => {},
+  };
+
+  const helpers = createWatchCommentsHelpers(ctx, deps);
+  const proto = {
+    handleReloadContinuationItemsCommand(arg) { return arg; },
+    handleAppendContinuationItemsAction(arg) { return arg; },
+    setInitialItemsOnDataChanged() {},
+    numberOfGhostCommentsChanged() {},
+  };
+  helpers.applyItemSectionProto(proto);
+
+  const section = Object.create(proto);
+  section.isConnected = true;
+  section.closest = (sel) => (sel.includes('ytd-comments') ? {} : null);
+  section.dispatchEvent = (ev) => {
+    if (ev.type === 'yt-action' && ev.detail?.actionName === 'yt-append-continuation-items-action') {
+      appendedItems.push(...(ev.detail.args?.[0]?.appendContinuationItemsAction?.continuationItems || []));
+    }
+    return true;
+  };
+
+  const items = Array.from({ length: 12 }, (_, i) => ({ commentThreadRenderer: { id: i } }));
+  const cmd = { targetId: 'comments-section', slot: 'RELOAD_CONTINUATION_SLOT_BODY', continuationItems: items };
+  emit('yt-action', { actionName: 'yt-reload-continuation-items-command', args: [{ reloadContinuationItemsCommand: cmd }] }, section);
+  assert.equal(cmd.continuationItems.length, 4);
+  assert.ok(rafQueue.length > 0, 'slice pump must be queued');
+
+  // Same-video reload carrying only a spinner placeholder (no comment threads): the list we
+  // are still filling stays mounted, so the pump must survive and deliver every queued thread.
+  emit(
+    'yt-action',
+    {
+      actionName: 'yt-reload-continuation-items-command',
+      args: [{ reloadContinuationItemsCommand: { targetId: 'comments-section', slot: 'RELOAD_CONTINUATION_SLOT_BODY', continuationItems: [{ continuationItemRenderer: { token: 'spinner' } }] } }],
+    },
+    section
+  );
+  while (rafQueue.length > 0) rafQueue.shift()(0);
+  assert.equal(appendedItems.length, 8, 'all 8 queued threads must still be pumped after a thread-less same-video reload');
+
+  // A same-video reload that DOES carry comment threads replaces the list and must cancel.
+  appendedItems.length = 0;
+  const cmd2 = { targetId: 'comments-section', slot: 'RELOAD_CONTINUATION_SLOT_BODY', continuationItems: Array.from({ length: 12 }, (_, i) => ({ commentThreadRenderer: { id: 100 + i } })) };
+  emit('yt-action', { actionName: 'yt-reload-continuation-items-command', args: [{ reloadContinuationItemsCommand: cmd2 }] }, section);
+  assert.ok(rafQueue.length > 0);
+  emit(
+    'yt-action',
+    {
+      actionName: 'yt-reload-continuation-items-command',
+      args: [{ reloadContinuationItemsCommand: { targetId: 'comments-section', slot: 'RELOAD_CONTINUATION_SLOT_BODY', continuationItems: [{ commentThreadRenderer: { id: 'replacement' } }] } }],
+    },
+    section
+  );
+  while (rafQueue.length > 0) rafQueue.shift()(0);
+  assert.equal(appendedItems.length, 0, 'a reload carrying comment threads replaces the list and must cancel the stale pump');
+});
+
+test('memory-reclaimer: same-video nav-start never splices the live comments list, cross-video still trims it', () => {
+  const makeSection = () => {
+    const el = {
+      data: { contents: Array.from({ length: 8 }, (_, i) => ({ commentThreadRenderer: { id: i } })) },
+      spliceCalls: [],
+      splice(path, start, count) {
+        this.spliceCalls.push([path, start, count]);
+        this.data.contents.splice(start, count);
+      },
+    };
+    return el;
+  };
+
+  const commentsSection = makeSection();
+  const page = {
+    querySelector: (sel) => (sel === 'ytd-comments ytd-item-section-renderer' ? commentsSection : null),
+  };
+
+  mrPruneWatchSections({}, {}, page, 2, 4, 2, 4, { allowComments: false });
+  assert.equal(commentsSection.spliceCalls.length, 0, 'live comments list must never be spliced on a same-video nav start');
+  assert.equal(commentsSection.data.contents.length, 8);
+
+  mrPruneWatchSections({}, {}, page, 2, 4, 2, 4, { allowComments: true });
+  assert.equal(commentsSection.spliceCalls.length, 1, 'cross-video nav start may trim the stale comments list');
+  assert.equal(commentsSection.data.contents.length, 2);
 });
 
 test('watch-comments: comment slice pump aborts if videoId in win.location.href changes before pump fires (even without yt-navigate-start) and cancels on popstate', () => {
