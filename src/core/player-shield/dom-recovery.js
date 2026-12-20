@@ -82,12 +82,23 @@ function isPlayerStalledAtStart(player) {
   }
 }
 
+function isVideoActivelyPaused(video, player) {
+  if (!video?.paused) return false;
+  try {
+    const pso = player?.getPlayerStateObject?.();
+    if (pso && !pso.isPaused && pso.isBuffering && (pso.isOrWillBePlaying || pso.isUnstarted)) {
+      return false;
+    }
+  } catch {}
+  return true;
+}
+
 function isPlayerEarlyStartStall(player, startSeconds = 0) {
   if (!player) return false;
   try {
     if (!isPlayerBufferingEmpty(player, false)) return false;
     const v = player.querySelector?.('video');
-    if (v?.paused) return false;
+    if (isVideoActivelyPaused(v, player)) return false;
     if (v && v.readyState >= 2 && hasHealthyForwardBuffer(v)) return false;
     const rawCur = isFn(player.getCurrentTime) ? player.getCurrentTime() : v?.currentTime;
     const cur = Number.isFinite(rawCur) ? rawCur : 0;
@@ -566,9 +577,9 @@ export function psCreateStallWatchdog(ctx, env) {
 
   function armWait(video) {
     if (!env.isActive() || stallTimer !== null) return;
-    if (!env.href().watch || video.paused || video.ended || video.closest?.('#inline-preview-player')) return;
+    if (!env.href().watch || video.ended || video.closest?.('#inline-preview-player')) return;
     const { player, videoId, startSeconds } = env.watch();
-    if (!videoId) return;
+    if (!videoId || isVideoActivelyPaused(video, player)) return;
     const st = env.vidState(videoId);
     if (st.exhausted) return;
 
@@ -599,9 +610,9 @@ export function psCreateStallWatchdog(ctx, env) {
     const myTimerId = natives.setTimeout(() => {
       if (stallTimer !== myTimerId) return;
       stallTimer = null;
-      if (!env.isActive() || video.paused || video.ended) return;
+      if (!env.isActive() || video.ended) return;
       const cur = env.watch();
-      if (!cur.videoId || cur.videoId !== videoId || !cur.player) return;
+      if (!cur.videoId || cur.videoId !== videoId || !cur.player || isVideoActivelyPaused(video, cur.player)) return;
       const curSt = env.vidState(videoId);
       if (isPlayerStalledAtStart(cur.player)) {
         if (isColdInitialBlocked(curSt, video)) return;

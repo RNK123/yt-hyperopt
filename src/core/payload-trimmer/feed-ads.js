@@ -25,7 +25,7 @@ export function ptTrimJsonPayload(raw, cfg, flagKey, precheck, trimFn, emptyExtr
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 export const PROMOTED_ITEM_KEY_SET = ptMkSet(
-  'adSlotRenderer promotedSparklesWebRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer statementBannerRenderer merchandiseShelfRenderer ticketShelfRenderer brandVideoShelfRenderer feedNudgeRenderer inlineSurveyRenderer actionCompanionAdRenderer imageCompanionAdRenderer'
+  'adSlotRenderer adSlotViewModel promotedSparklesWebRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inFeedAdLayoutViewModel statementBannerRenderer merchandiseShelfRenderer ticketShelfRenderer brandVideoShelfRenderer feedNudgeRenderer inlineSurveyRenderer actionCompanionAdRenderer imageCompanionAdRenderer'
 );
 export const COMMERCIAL_SHELF_KEY_SET = ptMkSet(
   'merchandiseShelfRenderer ticketShelfRenderer brandVideoShelfRenderer mealbarPromoRenderer inlineSurveyRenderer feedNudgeRenderer'
@@ -36,7 +36,7 @@ export const SIDEBAR_STRUCTURAL_KEY_SET = ptMkSet(
 export const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise|promoted-sparkles|offers-panel/i;
 
 export const FEED_AD_KEY_SET = ptMkSet(
-  'adSlotRenderer promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer defaultPromoPanelRenderer compactTextPromoRenderer imageBannerViewModel statementBannerViewModel bannerPromoViewModel feedNudgeViewModel promoBannerViewModel brandVideoSingletonViewModel'
+  'adSlotRenderer adSlotViewModel promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inFeedAdLayoutViewModel inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer defaultPromoPanelRenderer compactTextPromoRenderer imageBannerViewModel statementBannerViewModel bannerPromoViewModel feedNudgeViewModel promoBannerViewModel brandVideoSingletonViewModel'
 );
 
 function hasKeyInSet(obj, keySet) {
@@ -132,7 +132,19 @@ function stripAdsFromSectionListInPlace(sections) {
     }
     const sec = item?.itemSectionRenderer;
     if (sec && Array.isArray(sec.contents)) {
-      totalRemoved += stripAdsFromArrayInPlace(sec.contents);
+      const secRemoved = stripAdsFromArrayInPlace(sec.contents);
+      if (secRemoved > 0) {
+        totalRemoved += secRemoved;
+        if (sec.contents.length === 0) continue;
+      }
+    }
+    const row = item?.richGridRow;
+    if (row && Array.isArray(row.contents)) {
+      const rowRemoved = stripAdsFromArrayInPlace(row.contents);
+      if (rowRemoved > 0) {
+        totalRemoved += rowRemoved;
+        if (row.contents.length === 0) continue;
+      }
     }
     if (w !== i) sections[w] = item;
     w += 1;
@@ -271,11 +283,11 @@ function stripPromoActionsInPlace(actions) {
     }
     const contItems = act?.appendContinuationItemsAction?.continuationItems;
     if (Array.isArray(contItems)) {
-      removed += stripAdsFromArrayInPlace(contItems);
+      removed += stripAdsFromSectionListInPlace(contItems);
     }
     const reloadItems = act?.reloadContinuationItemsCommand?.continuationItems;
     if (Array.isArray(reloadItems)) {
-      removed += stripAdsFromArrayInPlace(reloadItems);
+      removed += stripAdsFromSectionListInPlace(reloadItems);
     }
     if (w !== i) actions[w] = act;
     w += 1;
@@ -289,6 +301,9 @@ export function stripAdsFromFeedData(data, config) {
 
   if (Array.isArray(data.onResponseReceivedActions)) {
     uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedActions);
+  }
+  if (Array.isArray(data.onResponseReceivedCommands)) {
+    uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedCommands);
   }
   if (Array.isArray(data.onResponseReceivedEndpoints)) {
     uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedEndpoints);

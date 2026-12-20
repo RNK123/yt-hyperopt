@@ -928,3 +928,91 @@ test('watch-comments + content.css: uses compositor-only Shorts panel slide, def
   }
   assert.equal(expanderCalls, 1, 'Deferred expander reflow must flush after slide completes');
 });
+
+test('fetch-handlers: in-flight /youtubei/v1/next comments continuation from Video A is aborted when navigating to Video B without aborting Video B', async () => {
+  let resolveFetchA = null;
+  let resolveFetchB = null;
+  let bodyCancelledA = false;
+  const win = {
+    location: {
+      origin: 'https://www.youtube.com',
+      pathname: '/watch',
+      href: 'https://www.youtube.com/watch?v=vidOldAAAAA',
+    },
+    Response,
+    Request,
+    Headers,
+    AbortController,
+    DOMException,
+    TextDecoder,
+  };
+  const rt = {
+    cap: { context: { client: { clientName: 'WEB' } }, apiUrl: null },
+    nextC: new Map(),
+    nextF: new Map(),
+    gwC: new Map(),
+    gwF: new Map(),
+    hiC: new Map(),
+    navW: null,
+    navPending: false,
+    popUntil: 0,
+    watchNextContAborters: new Set(),
+    abortWatchNextConts(keepVid = null) {
+      const entries = Array.from(rt.watchNextContAborters);
+      for (const entry of entries) {
+        if (keepVid && entry.startVid === keepVid) continue;
+        rt.watchNextContAborters.delete(entry);
+        entry.abort();
+      }
+    },
+    capCtx() {},
+    capFetch() {},
+    dec: () => new TextDecoder(),
+  };
+  const handleFetch = createWatchTurboFetchHandlers(
+    makeCtx(win),
+    rt,
+    { isLcFor: () => false },
+    { invFeed() {} },
+    { boost() {} },
+    {}
+  );
+
+  const baseFetchA = () =>
+    new Promise((resolve) => {
+      resolveFetchA = () =>
+        resolve({
+          status: 200,
+          body: {
+            cancel: () => {
+              bodyCancelledA = true;
+              return Promise.resolve();
+            },
+          },
+        });
+    });
+
+  const baseFetchB = () =>
+    new Promise((resolve) => {
+      resolveFetchB = () => resolve({ status: 200, ok: true });
+    });
+
+  const url = 'https://www.youtube.com/youtubei/v1/next?prettyPrint=false';
+  const initA = { method: 'POST', body: JSON.stringify({ continuation: 'COMMENTS_TOKEN_VIDEO_A' }) };
+  const pendingA = handleFetch(url, initA, url, baseFetchA, win, [url, initA]);
+
+  // Simulate navigating from Video A to Video B, starting Video B's continuation, then firing selective abort
+  win.location.href = 'https://www.youtube.com/watch?v=vidNewBBBBB';
+  const initB = { method: 'POST', body: JSON.stringify({ continuation: 'COMMENTS_TOKEN_VIDEO_B' }) };
+  const pendingB = handleFetch(url, initB, url, baseFetchB, win, [url, initB]);
+
+  rt.abortWatchNextConts('vidNewBBBBB');
+
+  await assert.rejects(pendingA, (err) => err && err.name === 'AbortError');
+  resolveFetchA?.();
+  resolveFetchB?.();
+  const resB = await pendingB;
+  assert.equal(resB.status, 200, 'Video B continuation must survive selective abort for Video B');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(bodyCancelledA, true, 'late stale /next response stream must be cancelled');
+});
