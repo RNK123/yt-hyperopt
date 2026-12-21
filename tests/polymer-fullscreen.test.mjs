@@ -519,3 +519,171 @@ test('ytd-app updateNetworkStatusBannerDisplayStatus defers and coalesces during
     env.cleanup();
   }
 });
+
+test('installDeferredFullscreen reconciles cold-load fullscreen entered before ytd-watch-flexy mounts and syncs exit', () => {
+  const timers = [];
+  let nextTid = 1;
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const docEl = { tagName: 'HTML' };
+  let flexy = null;
+  let mpMounted = false;
+  let fauxFs = false;
+  let sizeCalls = 0;
+  let reduxUpdates = [];
+
+  const mp = {
+    isFullscreen: () => fauxFs,
+    setFauxFullscreen: (v) => { fauxFs = Boolean(v); },
+    setSize: () => { sizeCalls += 1; },
+  };
+  const doc = {
+    documentElement: docEl,
+    fullscreenElement: null,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
+    querySelector(sel) {
+      if (sel.includes('ytd-watch-flexy')) return flexy;
+      return null;
+    },
+    getElementById(id) { return id === 'movie_player' ? mp : null; },
+  };
+  const win = {
+    location: { pathname: '/watch' },
+    scrollY: 0,
+    setTimeout(fn, ms) {
+      const id = nextTid++;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { winListeners.get(type)?.delete(fn); },
+  };
+  const flushTimers = () => {
+    const batch = timers.splice(0, timers.length);
+    for (const t of batch) if (!t.cleared) t.fn();
+  };
+  const fireFs = () => {
+    for (const fn of docListeners.get('fullscreenchange') || []) fn({});
+  };
+
+  installDeferredFullscreen({ win, doc, config: { enabled: true, cssContainment: true, disableHeavyTransitions: true } });
+
+  // 1. User enters fullscreen while ytd-watch-flexy does not exist yet
+  doc.fullscreenElement = docEl;
+  fireFs();
+  assert.equal(timers.length, 1, 'schedules cold-load reconcile timer when host is missing');
+
+  // Tick 1: host still missing -> re-schedules
+  flushTimers();
+  assert.equal(timers.length, 1);
+
+  // 2. ytd-watch-flexy mounts and adopts #movie_player
+  const attrs = new Map();
+  let normalSizeCalls = 0;
+  flexy = {
+    isConnected: true,
+    active: true,
+    contains: (node) => mpMounted && node === mp,
+    hasAttribute: (k) => attrs.has(k),
+    getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    removeAttribute: (k) => attrs.delete(k),
+    onFullscreenReduxValueUpdate(v) {
+      reduxUpdates.push(v);
+      if (v) attrs.set('fullscreen', '');
+      else attrs.delete('fullscreen');
+    },
+    calculateNormalPlayerSize_() { normalSizeCalls += 1; },
+  };
+  mpMounted = true;
+  flushTimers();
+
+  assert.deepEqual(reduxUpdates, [true], 'reconciles flexy fullscreen state via onFullscreenReduxValueUpdate(true)');
+  assert.equal(flexy.hasAttribute('fullscreen'), true);
+  assert.equal(fauxFs, true, 'syncs movie_player fullscreen state via setFauxFullscreen(true)');
+  assert.equal(sizeCalls, 1, 'triggers movie_player.setSize() after reconcile');
+  assert.equal(timers.length, 0, 'stops polling once reconciled');
+
+  // 3. User exits fullscreen -> cleanly tears down reconciled state
+  doc.fullscreenElement = null;
+  fireFs();
+  flushTimers();
+  assert.deepEqual(reduxUpdates, [true, false], 'resets flexy fullscreen state on exit');
+  assert.equal(flexy.hasAttribute('fullscreen'), false);
+  assert.equal(fauxFs, false, 'resets movie_player faux fullscreen on exit');
+  assert.ok(normalSizeCalls >= 1, 'recalculates normal player size on exit');
+});
+
+test('installDeferredFullscreen reconciles when document is already fullscreen at deferred boot, and skips normal fullscreen', () => {
+  const timers = [];
+  let nextTid = 1;
+  const attrs = new Map();
+  const docEl = { tagName: 'HTML' };
+  let fauxFs = false;
+  let reduxCalls = 0;
+  const mp = {
+    isFullscreen: () => fauxFs,
+    setFauxFullscreen: (v) => { fauxFs = Boolean(v); },
+    setSize: () => {},
+  };
+  const flexy = {
+    isConnected: true,
+    active: true,
+    contains: (node) => node === mp,
+    hasAttribute: (k) => attrs.has(k),
+    getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    removeAttribute: (k) => attrs.delete(k),
+    onFullscreenReduxValueUpdate(v) {
+      reduxCalls += 1;
+      if (v) attrs.set('fullscreen', '');
+      else attrs.delete('fullscreen');
+    },
+  };
+  const doc = {
+    documentElement: docEl,
+    fullscreenElement: docEl,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: (sel) => (sel.includes('ytd-watch-flexy') ? flexy : null),
+    getElementById: (id) => (id === 'movie_player' ? mp : null),
+  };
+  const win = {
+    location: { pathname: '/watch' },
+    scrollY: 0,
+    setTimeout(fn, ms) { const id = nextTid++; timers.push({ id, fn, ms, cleared: false }); return id; },
+    clearTimeout(id) { const t = timers.find((x) => x.id === id); if (t) t.cleared = true; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  // Case A: already fullscreen at boot without flexy[fullscreen] -> reconciles
+  installDeferredFullscreen({ win, doc, config: { enabled: true } });
+  assert.equal(timers.length, 1);
+  timers.splice(0).forEach((t) => { if (!t.cleared) t.fn(); });
+  assert.equal(reduxCalls, 1);
+  assert.equal(fauxFs, true);
+
+  // Case B: already fullscreen at boot WITH flexy[fullscreen] already set -> no-op
+  let reduxCalls2 = 0;
+  const timers2 = [];
+  attrs.set('fullscreen', '');
+  installDeferredFullscreen({
+    win: { ...win, setTimeout: (fn, ms) => { timers2.push({ fn, ms }); return 1; } },
+    doc: { ...doc, querySelector: () => ({ ...flexy, onFullscreenReduxValueUpdate: () => { reduxCalls2 += 1; } }) },
+    config: { enabled: true },
+  });
+  assert.equal(timers2.length, 0, 'does not schedule reconcile when host already has fullscreen attribute');
+  assert.equal(reduxCalls2, 0);
+});

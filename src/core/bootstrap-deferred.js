@@ -245,6 +245,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     if (eager) {
       ensureInteractionPhaseA();
     } else {
+      if ((doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement) && typeof installDeferredFullscreen === 'function') {
+        installDeferredFullscreen(ctx);
+      }
       if (isMediaRoute && !isShortsRoute && !watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
         if (ctx.fsPolishUntil === undefined) ctx.fsPolishUntil = 0;
         installWatchUiNow();

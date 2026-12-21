@@ -37,8 +37,12 @@ export function installDeferredFullscreen(ctx) {
   let exitDriverRafId = null;
   let exitCleanupTimer = null;
   let exitNudged = false;
+  let coldFsReconcileTimer = null;
+  let coldFsReconciled = false;
 
   const hasHostFullscreenAttr = (h) => Boolean(h && (h.hasAttribute?.('fullscreen') || (isFn(h.getAttribute) && h.getAttribute('fullscreen') !== null)));
+  const getDocFsEl = () => doc && (doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement || null);
+  const isWatchPathname = () => win.location?.pathname === '/watch';
 
   const scheduleTimeout = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
   const cancelTimeout = isFn(win.clearTimeout) ? win.clearTimeout.bind(win) : clearTimeout;
@@ -46,6 +50,58 @@ export function installDeferredFullscreen(ctx) {
   const getWatchHost = () => (cachedWatchHost && cachedWatchHost.isConnected !== false)
     ? cachedWatchHost
     : (cachedWatchHost = doc?.querySelector?.('ytd-watch-flexy, ytd-watch-grid') || null);
+
+  const cleanupColdFsReconcile = () => {
+    if (coldFsReconcileTimer !== null) {
+      try { cancelTimeout(coldFsReconcileTimer); } catch {}
+      coldFsReconcileTimer = null;
+    }
+  };
+
+  const applyFsRevealAttr = (host) => {
+    const ctrl = host.polymerController || host.inst || host;
+    const ctrlHasExpandedFlag = typeof ctrl?.engagementPanelExpanded === 'boolean';
+    const hasExpandedPanel = ctrl?.engagementPanelExpanded || ctrl?.fixedPanelExpanded || ctrl?.liveChatPresentAndExpanded || ctrl?.panelExpanded ||
+      (!ctrlHasExpandedFlag && Boolean(host.querySelector?.(`ytd-engagement-panel-section-list-renderer[visibility="${PO_FS_EXPANDED_VIS}"]`)));
+    const shouldReveal = (win.scrollY || 0) > 20 || Boolean(hasExpandedPanel);
+    if (shouldReveal) host.setAttribute?.('data-ytho-fs-reveal', '1');
+    else host.removeAttribute?.('data-ytho-fs-reveal');
+  };
+
+  const scheduleColdFsReconcile = (initialDelayMs = 100) => {
+    if (!config.enabled || !isWatchPathname() || coldFsReconcileTimer !== null) return;
+    if (getDocFsEl() !== doc.documentElement) return;
+    let attempts = 0;
+    const maxAttempts = 80;
+    const tick = () => {
+      coldFsReconcileTimer = null;
+      attempts += 1;
+      if (!config.enabled || !isWatchPathname() || getDocFsEl() !== doc.documentElement) return;
+      const host = getWatchHost();
+      if (host && hasHostFullscreenAttr(host)) return;
+      const mp = doc?.getElementById?.('movie_player') || null;
+      const ready = Boolean(host && mp && isFn(host.contains) && host.contains(mp));
+      if (ready) {
+        const ctrl = host.polymerController || host.inst || host;
+        if (ctrl && ctrl.active !== undefined && isFn(ctrl.onFullscreenReduxValueUpdate)) {
+          try { ctrl.onFullscreenReduxValueUpdate(true); } catch {}
+          if (hasHostFullscreenAttr(host)) {
+            coldFsReconciled = true;
+            if (isFn(mp.setFauxFullscreen) && !(isFn(mp.isFullscreen) && mp.isFullscreen())) {
+              try { mp.setFauxFullscreen(true); } catch {}
+            }
+            try { mp.setSize?.(); } catch {}
+            applyFsRevealAttr(host);
+            return;
+          }
+        }
+      }
+      if (attempts < maxAttempts) {
+        coldFsReconcileTimer = scheduleTimeout(tick, 100);
+      }
+    };
+    coldFsReconcileTimer = scheduleTimeout(tick, initialDelayMs);
+  };
 
   const cleanupExitDriver = () => {
     if (exitAttrObserver) {
@@ -169,19 +225,37 @@ export function installDeferredFullscreen(ctx) {
     markFsTransition(ms);
     ctx.fsPolishUntil = bumpDeadline(ctx.fsPolishUntil || 0, PO_FS_POLISH_WINDOW_MS);
     const host = getWatchHost();
-    if (!host) return;
     if (isDocumentFullscreen(doc)) {
       exitNudged = false;
       cleanupExitDriver();
       clearFsExiting();
-      const ctrl = host.polymerController || host.inst || host;
-      const ctrlHasExpandedFlag = typeof ctrl?.engagementPanelExpanded === 'boolean';
-      const hasExpandedPanel = ctrl?.engagementPanelExpanded || ctrl?.fixedPanelExpanded || ctrl?.liveChatPresentAndExpanded || ctrl?.panelExpanded ||
-        (!ctrlHasExpandedFlag && Boolean(host.querySelector?.(`ytd-engagement-panel-section-list-renderer[visibility="${PO_FS_EXPANDED_VIS}"]`)));
-      const shouldReveal = (win.scrollY || 0) > 20 || Boolean(hasExpandedPanel);
-      if (shouldReveal) host.setAttribute?.('data-ytho-fs-reveal', '1');
-      else host.removeAttribute?.('data-ytho-fs-reveal');
+      if (!host) {
+        scheduleColdFsReconcile(100);
+        return;
+      }
+      applyFsRevealAttr(host);
+      if (!hasHostFullscreenAttr(host) && getDocFsEl() === doc.documentElement) {
+        const mp = doc?.getElementById?.('movie_player') || null;
+        const mounted = Boolean(mp && isFn(host.contains) && host.contains(mp));
+        scheduleColdFsReconcile(mounted ? 250 : 100);
+      }
       return;
+    }
+    cleanupColdFsReconcile();
+    if (!host) {
+      coldFsReconciled = false;
+      return;
+    }
+    if (coldFsReconciled) {
+      coldFsReconciled = false;
+      const ctrl = host.polymerController || host.inst || host;
+      if (hasHostFullscreenAttr(host) && isFn(ctrl?.onFullscreenReduxValueUpdate)) {
+        try { ctrl.onFullscreenReduxValueUpdate(false); } catch {}
+      }
+      const mp = doc?.getElementById?.('movie_player') || null;
+      if (isFn(mp?.setFauxFullscreen)) {
+        try { mp.setFauxFullscreen(false); } catch {}
+      }
     }
     if (Date.now() >= (ctx.fsExitUntil || 0)) exitNudged = false;
     ctx.fsExitUntil = bumpDeadline(ctx.fsExitUntil || 0, PO_FS_EXIT_BOOST_MS);
@@ -204,6 +278,12 @@ export function installDeferredFullscreen(ctx) {
   };
 
   attachFullscreenListeners(doc, config, onFsChange, markFsTransition);
+  if (isDocumentFullscreen(doc) && isWatchPathname() && getDocFsEl() === doc.documentElement) {
+    const initHost = getWatchHost();
+    if (!initHost || !hasHostFullscreenAttr(initHost)) {
+      scheduleColdFsReconcile(initHost ? 250 : 100);
+    }
+  }
 
   onSharedEvent(win, 'scroll', () => {
     if (fsExitingActive) clearFsExiting();
@@ -282,6 +362,8 @@ export function installDeferredFullscreen(ctx) {
     const p = win.location?.pathname;
     cachedIsShortsRoute = !isStr(p) || p.startsWith('/shorts/');
     exitNudged = false;
+    coldFsReconciled = false;
+    cleanupColdFsReconcile();
     cleanupExitDriver();
     clearFsExiting();
     cachedWatchHost = null;
