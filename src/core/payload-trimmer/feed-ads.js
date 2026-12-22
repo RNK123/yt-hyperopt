@@ -170,11 +170,18 @@ function stripAdsFromRichGrid(richGrid) {
   }
   const contents = richGrid.contents;
   if (Array.isArray(contents) && contents.length > 0) {
+    // A feed nudge may be YouTube's only explanation for an empty home feed.
+    // Keep it when no other non-promotional content is available.
+    const hasNudge = contents.some((item) => item?.richSectionRenderer?.content?.feedNudgeRenderer !== undefined);
+    const preserveNudge = hasNudge && !contents.some((item) =>
+      item?.continuationItemRenderer === undefined && !isFeedAdItem(item)
+    );
     let w = 0;
     const len = contents.length;
     for (let i = 0; i < len; i++) {
       const entry = contents[i];
-      if (isFeedAdItem(entry)) {
+      const isEmptyFeedNudge = preserveNudge && entry?.richSectionRenderer?.content?.feedNudgeRenderer !== undefined;
+      if (!isEmptyFeedNudge && isFeedAdItem(entry)) {
         removed += 1;
         continue;
       }

@@ -49,6 +49,30 @@ function makeSandbox() {
   return ctx;
 }
 
+test('bundled guide filtering activates on the first response without waiting for interaction', async () => {
+  const entry = (icon, browseId) => ({ guideEntryRenderer: {
+    icon: { iconType: icon },
+    ...(browseId ? { navigationEndpoint: { browseEndpoint: { browseId } } } : {}),
+  } });
+  const raw = JSON.stringify({ items: [{ guideSectionRenderer: { items: [
+    entry('TAB_HOME_CAIRO', 'FEwhat_to_watch'),
+    { guideCollapsibleSectionEntryRenderer: {
+      headerEntry: entry('MORE_HORIZ'), sectionItems: [entry('YOUTUBE_ROUND', 'SPunlimited'), entry('MUSIC_CAIRO')],
+    } },
+  ] } }] });
+  const sandbox = makeSandbox();
+  sandbox.Response = Response;
+  sandbox.fetch = async () => new Response(raw, { headers: { 'Content-Type': 'application/json' } });
+  sandbox.setTimeout = () => 1;
+  const context = vm.createContext(sandbox);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'dist/chromium-extension/core.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'dist/chromium-extension/core-deferred.js'), 'utf8'), context);
+  const res = await context.fetch('https://www.youtube.com/youtubei/v1/guide', { method: 'POST', body: '{}' });
+  const items = (await res.json()).items[0].guideSectionRenderer.items;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].guideEntryRenderer.navigationEndpoint.browseEndpoint.browseId, 'FEwhat_to_watch');
+});
+
 test('built Firefox and Chromium MV3 extensions boot cleanly, have valid manifests, and package cleanly', () => {
   const ffCore = fs.readFileSync(path.join(ROOT, 'dist/firefox-extension/core.js'), 'utf8');
   const crCore = fs.readFileSync(path.join(ROOT, 'dist/chromium-extension/core.js'), 'utf8');

@@ -10,10 +10,10 @@ const GUIDE_CORE_BROWSE_IDS = ptMkSet(
   'FEwhat_to_watch FEsubscriptions FElibrary FEhistory FEplaylist_aggregation FEchannels FEclips FEdownloads FEmy_videos SPaccount_overview VLWL VLLL'
 );
 const GUIDE_EXPLORE_BROWSE_IDS = ptMkSet(
-  'FEtrending FEexplore FEstorefront FEpodcasts_destination FEmini_app_destination FEchannel_memberships FEcourses_destination FEshopping FEnews FEgaming UC-9-kyTW8ZkZNDHQJ6FgpwQ UC4R8DWoMoI7CAwX8_LjQHig UCOpNcN46UbXVtpKMrmU4Abg UCEgdi0XIXXZ-qJOFPf4JSKw UCYfdidRxbB8Qhf0Nx7ioOYw UCtFRv9O2AHqOZjjynzrv-xg UCrpQ4p1Ql_hG8rKXIKM1MOQ'
+  'FEtrending FEexplore FEstorefront FEpodcasts_destination FEmini_app_destination FEchannel_memberships FEcourses_destination FEshopping FEnews FEgaming FEhype_leaderboard UC-9-kyTW8ZkZNDHQJ6FgpwQ UC4R8DWoMoI7CAwX8_LjQHig UCOpNcN46UbXVtpKMrmU4Abg UCEgdi0XIXXZ-qJOFPf4JSKw UCYfdidRxbB8Qhf0Nx7ioOYw UCtFRv9O2AHqOZjjynzrv-xg UCrpQ4p1Ql_hG8rKXIKM1MOQ'
 );
 const GUIDE_EXPLORE_ICONS = ptMkSet(
-  'WHAT_TO_WATCH_TRENDING TRENDING EXPLORE_DESTINATION MUSIC CLAPPERBOARD MOVIES LIVE GAMING GAMING_LOGO BROADCAST PODCASTS PLAYABLES_LOGO PLAYABLES SPONSORSHIP_STAR NEWS TROPHY SPORTS LIGHTBULB FASHION SHOPPING_BAG'
+  'WHAT_TO_WATCH_TRENDING TRENDING TRENDING_UP EXPLORE_DESTINATION MUSIC CLAPPERBOARD MOVIES LIVE GAMING GAMING_LOGO BROADCAST PODCASTS PLAYABLES_LOGO PLAYABLES SPONSORSHIP_STAR NEWS TROPHY SPORTS LIGHTBULB FASHION SHOPPING_BAG'
 );
 const GUIDE_MORE_YT_BROWSE_IDS = ptMkSet('SPunlimited SPyoutube_labs');
 const GUIDE_MORE_YT_ICONS = ptMkSet(
@@ -273,6 +273,25 @@ function isHiddenGuideEntry(entry) {
   return hasHiddenGuideEntryUrl(nav);
 }
 
+function isHiddenMoreGuideGroup(group) {
+  if (normalizeIconType(group?.headerEntry?.guideEntryRenderer?.icon?.iconType) !== 'MORE_HORIZ') return false;
+  const entries = group.sectionItems;
+  if (!Array.isArray(entries) || entries.length < 2) return false;
+  let matches = 0;
+  for (const item of entries) {
+    const entry = item?.guideEntryRenderer;
+    if (!isObj(entry) || entry.thumbnail) return false;
+    const nav = entry.navigationEndpoint;
+    const bid = getCommandBrowseId(nav);
+    const icon = normalizeIconType(entry.icon?.iconType);
+    if ((bid && (GUIDE_CORE_BROWSE_IDS.has(bid) || bid.startsWith('VL'))) ||
+        icon === 'TAB_HOME' || icon === 'TAB_SHORTS' || icon === 'TAB_SUBSCRIPTIONS') return false;
+    if (GUIDE_EXPLORE_BROWSE_IDS.has(bid) || GUIDE_EXPLORE_ICONS.has(icon) ||
+        GUIDE_MORE_YT_BROWSE_IDS.has(bid) || GUIDE_MORE_YT_ICONS.has(icon) || hasMoreYtHostUrl(nav)) matches += 1;
+  }
+  return matches >= 2 && matches * 2 > entries.length;
+}
+
 function trimGuideItemList(items) {
   if (!Array.isArray(items) || items.length === 0) return 0;
   let removed = 0;
@@ -285,6 +304,10 @@ function trimGuideItemList(items) {
       continue;
     }
     const collapsibleSec = entry?.guideCollapsibleSectionEntryRenderer;
+    if (isHiddenMoreGuideGroup(collapsibleSec)) {
+      removed += 1;
+      continue;
+    }
     if (collapsibleSec && Array.isArray(collapsibleSec.sectionItems)) {
       removed += trimGuideItemList(collapsibleSec.sectionItems);
     }

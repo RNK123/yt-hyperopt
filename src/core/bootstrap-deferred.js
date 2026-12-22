@@ -57,6 +57,8 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
 
   // Lightweight factory attach (zero DOM work at document_idle)
   pageLoad?.attachDeferredWarmups?.(plaCreateDeferredWarmups);
+  // A guide response may arrive before Phase B is awakened by user input.
+  ctx.onMenuRequired = () => pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
   playerShield?.attachIframeGuard?.(installShieldIframeGuard);
   if (!isSubFrame && playerShield) {
     const ensureShieldDomRecovery = () => {

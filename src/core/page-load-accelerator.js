@@ -135,8 +135,10 @@ export function installPageLoadAccelerator(ctx) {
 
   let menuHeightFactory = typeof plaCreateMenuHeightManager === 'function' ? plaCreateMenuHeightManager : null;
   let menuHeightsInst = null;
-  const getMenuHeights = () =>
-    menuHeightsInst || (menuHeightFactory ? (menuHeightsInst = menuHeightFactory(ctx)) : PLA_NOOP_MENUS);
+  const getMenuHeights = (required = false) => {
+    if (required && !menuHeightFactory) ctx.onMenuRequired?.();
+    return menuHeightsInst || (menuHeightFactory ? (menuHeightsInst = menuHeightFactory(ctx)) : PLA_NOOP_MENUS);
+  };
   function attachMenuHeightManager(factory) {
     if (menuHeightFactory || !isFn(factory)) return;
     menuHeightFactory = factory;
@@ -208,7 +210,7 @@ export function installPageLoadAccelerator(ctx) {
         try {
           res.json = function hyperTrimmedMenuJson() {
             return origJson().then((obj) => {
-              if (isObj(obj)) getMenuHeights().trimObj(obj, menuKey);
+              if (isObj(obj)) getMenuHeights(true).trimObj(obj, menuKey);
               return obj;
             });
           };
@@ -219,7 +221,7 @@ export function installPageLoadAccelerator(ctx) {
       if (isFn(res.text) && isFn(win.Response)) {
         return res.text().then((bodyText) =>
           makeJsonResponse(win, {
-            bodyText: getMenuHeights().trim(menuKey, bodyText),
+            bodyText: getMenuHeights(true).trim(menuKey, bodyText),
             status: res.status,
             statusText: res.statusText || 'OK',
             contentType,
@@ -283,7 +285,7 @@ export function installPageLoadAccelerator(ctx) {
     preloadSpaThumbs: () => 0,
     preloadWatchHero: () => 0,
     preloadWatchPoster: (pr) => getColdPreload().preloadWatchPoster(pr),
-    trimMenuObject: (obj, key) => getMenuHeights().trimObj(obj, key),
+    trimMenuObject: (obj, key) => getMenuHeights(true).trimObj(obj, key),
     attachMenuHeightManager,
     attachDeferredWarmups,
     updateConfig(changedKeys) {

@@ -175,6 +175,8 @@ function ptTrySpliceFeedAds(raw, config) {
           if (keyStart >= minQ && raw.charCodeAt(keyStart) === 34 && (keyStart === 0 || raw.charCodeAt(keyStart - 1) !== 92)) {
             const keyName = raw.slice(keyStart + 1, pos);
             if (FEED_AD_KEY_SET.has(keyName)) {
+              // Whether a feed nudge is the empty-state message depends on its siblings.
+              if (keyName === 'feedNudgeRenderer') return null;
               if (keyStart >= 32 && raw.startsWith('{"richItemRenderer":{"content":{', keyStart - 32)) {
                 const objStart = keyStart - 32;
                 const objEnd = ptFindJsonClose(raw, objStart, 123, 125);
