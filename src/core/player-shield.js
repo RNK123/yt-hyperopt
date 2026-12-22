@@ -446,7 +446,7 @@ export function installPlayerShield(ctx) {
           return;
         }
         recovery.attachObs();
-        const snack = doc.querySelector?.('snackbar-container');
+        const snack = doc.querySelector?.('snackbar-container') || doc.querySelector?.('yt-snackbar-container');
         if (snack) recovery.scanSnack(snack);
         watchdog.armWait(ev.target);
       },
@@ -493,6 +493,7 @@ export function installPlayerShield(ctx) {
 
   onSharedEvent(win, 'yt-page-data-updated', () => {
     if (!isActiveForCurrentPage()) return;
+    recovery.attachObs();
     recovery.checkErr();
     armLiveBufferingVideo();
   }, { passive: true });
@@ -534,7 +535,7 @@ export function installPlayerShield(ctx) {
     const queuedWaiting = pendingWaitingVideo;
     pendingWaitingVideo = null;
     if (queuedWaiting && queuedWaiting.isConnected !== false && isActiveForCurrentPage()) {
-      const snack = doc?.querySelector?.('snackbar-container');
+      const snack = doc?.querySelector?.('snackbar-container') || doc?.querySelector?.('yt-snackbar-container');
       if (snack) recovery.scanSnack(snack);
       watchdog.armWait(queuedWaiting);
     } else {

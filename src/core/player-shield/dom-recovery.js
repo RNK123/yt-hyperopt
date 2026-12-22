@@ -16,9 +16,19 @@ import {
 
 const PS_TOAST_RE = /snackbar|toast|notification/i;
 const PS_TOAST_TITLE_SEL =
-  '.snackbarViewModelTitle, .ytSnackbarViewModelText, yt-formatted-string#text.yt-notification-action-renderer, yt-notification-action-renderer #text';
-const PS_TOAST_HOST_SEL = 'snackbar-container, tp-yt-paper-toast, yt-notification-action-renderer, #toast';
+  '.snackbarViewModelTitle, .ytSnackbarViewModelTitle, .ytSnackbarViewModelText, snackbar-container .yt-core-attributed-string, yt-snackbar-container .yt-core-attributed-string, yt-snackbar-view-model .yt-core-attributed-string, snackbar-view-model .yt-core-attributed-string, yt-formatted-string#text.yt-notification-action-renderer, yt-notification-action-renderer #text, tp-yt-paper-toast #label, tp-yt-paper-toast #text';
+const PS_TOAST_HOST_SEL =
+  'snackbar-container, yt-snackbar-container, yt-snackbar-view-model, snackbar-view-model, tp-yt-paper-toast, yt-notification-action-renderer, #toast';
 const PS_TOAST_SUBTREE_SEL = `${PS_TOAST_HOST_SEL}, ${PS_TOAST_TITLE_SEL}`;
+const PS_TOAST_CONTAINER_SEL = '.ytSnackbarContainerOpened, snackbar-view-model, yt-snackbar-view-model, tp-yt-paper-toast, #toast';
+const PS_TOAST_CONTAINER_FALLBACKS = [
+  '.ytSnackbarContainerOpened',
+  'snackbar-view-model',
+  'yt-snackbar-view-model',
+  'tp-yt-paper-toast',
+  '#toast',
+  'yt-notification-action-renderer',
+];
 const PS_RESUME_VERIFY_TTL_MS = 20000;
 
 function psReadCurrentTime(player, video = null) {
@@ -116,6 +126,7 @@ export function createShieldDomRecovery(ctx, env) {
   let popupObserver = null;
   let observedPopupHost = null;
   const popupToastObservers = new Map();
+  const lazyHostObservers = new Map();
   let flexyObserver = null;
   let observedFlexy = null;
   let errorScreenHidden = false;
@@ -293,8 +304,20 @@ export function createShieldDomRecovery(ctx, env) {
     } catch {}
   }
 
-  const PS_TOAST_CONTAINER_SEL = '.ytSnackbarContainerOpened, snackbar-view-model, yt-snackbar-view-model, tp-yt-paper-toast, #toast';
   const hiddenToastEls = new Set();
+
+  function findToastContainer(titleEl) {
+    let hit = titleEl.closest?.(PS_TOAST_CONTAINER_SEL) || null;
+    if (!hit && isFn(titleEl.closest)) {
+      for (let i = 0; i < PS_TOAST_CONTAINER_FALLBACKS.length; i++) {
+        hit = titleEl.closest(PS_TOAST_CONTAINER_FALLBACKS[i]);
+        if (hit) break;
+      }
+    }
+    if (!hit) return titleEl;
+    if (hit.parentElement?.classList?.contains?.('ytSnackbarContainerOpened')) return hit.parentElement;
+    return hit.closest?.('.ytSnackbarContainerOpened, tp-yt-paper-toast') || hit;
+  }
 
   function unhideToastEl(el) {
     el?.style?.removeProperty?.('display');
@@ -332,17 +355,7 @@ export function createShieldDomRecovery(ctx, env) {
       const activeHiddenContainers = hadHiddenBefore ? new Set() : null;
       for (let i = 0; i < titles.length; i++) {
         const titleEl = titles[i];
-        const hit = titleEl.closest?.(PS_TOAST_CONTAINER_SEL) || null;
-        const container = hit
-          ? (hit.parentElement?.classList?.contains?.('ytSnackbarContainerOpened') ? hit.parentElement : hit)
-          : (
-            titleEl.closest?.('.ytSnackbarContainerOpened') ||
-            titleEl.closest?.('snackbar-view-model') ||
-            titleEl.closest?.('yt-snackbar-view-model') ||
-            titleEl.closest?.('tp-yt-paper-toast') ||
-            titleEl.closest?.('#toast') ||
-            titleEl
-          );
+        const container = findToastContainer(titleEl);
         if (!isInterruptionSnackbarText(titleEl?.textContent || '')) {
           if (container?.getAttribute?.('data-ytho-toast-hidden') === '1' || hiddenToastEls.has(container)) {
             unhideToastEl(container);
@@ -360,7 +373,7 @@ export function createShieldDomRecovery(ctx, env) {
         }
 
         // If player is actively stuck at 0.00s / 0x0, recover immediately
-        const { player, videoId, startSeconds } = env.watch();
+        const { player, videoId } = env.watch();
         if (videoId && isPlayerStalledAtStart(player)) {
           const st = env.vidState(videoId);
           triggerPlayerReload(videoId, st.patchedOnce && st.idx === st.lastPatchedIdx, 'snackbar');
@@ -384,22 +397,6 @@ export function createShieldDomRecovery(ctx, env) {
     return Boolean((isStr(n.tagName) && PS_TOAST_RE.test(n.tagName)) || (isStr(n.className) && PS_TOAST_RE.test(n.className)));
   }
 
-  function isToastRelevantMutation(m, host) {
-    if (isToastNode(m.target)) return true;
-    const added = m.addedNodes;
-    if (!added || added.length === 0) return false;
-    const isDirectHostInsert = m.target === host;
-    for (let i = 0; i < added.length; i++) {
-      const n = added[i];
-      if (isToastNode(n)) return true;
-      if (isDirectHostInsert) {
-        if (!n || (!isStr(n.tagName) && !isStr(n.className))) return true;
-        if (n.querySelector?.(PS_TOAST_TITLE_SEL)) return true;
-      }
-    }
-    return false;
-  }
-
   function makeQueuedScan(host) {
     let queued = false;
     const run = () => {
@@ -417,14 +414,55 @@ export function createShieldDomRecovery(ctx, env) {
   function observeToastContainer(host, prevObs, setObs) {
     prevObs?.disconnect?.();
     const queueScan = makeQueuedScan(host);
-    const obs = new win.MutationObserver((mutations) => {
+    const obs = new win.MutationObserver(() => {
       if (!env.isActive()) return;
-      if (Array.isArray(mutations) && mutations.length > 0 && !mutations.some((m) => isToastRelevantMutation(m, host))) return;
       queueScan();
     });
-    obs.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+    obs.observe(host, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['class', 'opened', 'hidden', 'aria-hidden'],
+    });
     setObs(obs);
     scanSnackbars(host);
+  }
+
+  function clearLazyHostObservers() {
+    for (const obs of lazyHostObservers.values()) {
+      try { obs?.disconnect?.(); } catch {}
+    }
+    lazyHostObservers.clear();
+  }
+
+  function watchLazyHostRoot(root) {
+    if (!root || lazyHostObservers.has(root)) return;
+    const obs = new win.MutationObserver((mutations) => {
+      if (!env.isActive()) return;
+      for (let i = 0; i < mutations.length; i++) {
+        const added = mutations[i]?.addedNodes;
+        if (!added || added.length === 0) continue;
+        for (let j = 0; j < added.length; j++) {
+          const n = added[j];
+          const tag = isStr(n?.tagName) ? n.tagName.toUpperCase() : '';
+          if (tag === 'YTD-POPUP-CONTAINER' || tag === 'SNACKBAR-CONTAINER' || tag === 'YT-SNACKBAR-CONTAINER') {
+            attachScopedObservers();
+            return;
+          }
+          if (isToastNode(n)) {
+            ensurePopupToastObserved(n);
+            return;
+          }
+          if (n?.querySelector?.('ytd-popup-container, snackbar-container, yt-snackbar-container')) {
+            attachScopedObservers();
+            return;
+          }
+        }
+      }
+    });
+    obs.observe(root, { childList: true });
+    lazyHostObservers.set(root, obs);
   }
 
   function clearPopupToastObservers() {
@@ -519,7 +557,7 @@ export function createShieldDomRecovery(ctx, env) {
         observedPopupHost = popupHost;
       }
 
-      const snackHost = doc.querySelector?.('snackbar-container') || null;
+      const snackHost = doc.querySelector?.('snackbar-container') || doc.querySelector?.('yt-snackbar-container') || null;
       const insidePopup = Boolean(snackHost && popupHost && popupHost.contains?.(snackHost));
       if (snackHost && !insidePopup && snackHost !== observedSnackbarHost) {
         observeToastContainer(snackHost, snackbarObserver, (o) => { snackbarObserver = o; });
@@ -530,6 +568,14 @@ export function createShieldDomRecovery(ctx, env) {
         observedSnackbarHost = null;
       }
       if (snackHost && insidePopup) ensurePopupToastObserved(snackHost);
+
+      if (observedPopupHost && (observedSnackbarHost || insidePopup)) {
+        clearLazyHostObservers();
+      } else {
+        if (doc.body) watchLazyHostRoot(doc.body);
+        const appHost = doc.querySelector?.('ytd-app') || null;
+        if (appHost && appHost !== doc.body) watchLazyHostRoot(appHost);
+      }
 
       const flexy = doc.querySelector?.('ytd-watch-flexy') || null;
       if (flexy && flexy !== observedFlexy) {
@@ -547,6 +593,7 @@ export function createShieldDomRecovery(ctx, env) {
     try {
       for (const obs of [snackbarObserver, popupObserver, flexyObserver]) obs?.disconnect?.();
       clearPopupToastObservers();
+      clearLazyHostObservers();
     } catch {}
     restoreHiddenSnackbars(doc);
     toggleErrorScreenVisibility(false);

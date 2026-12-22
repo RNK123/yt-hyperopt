@@ -1,4 +1,4 @@
-import { extractCurrentVideoId, hasAnyKey, isFn, onSharedEvent } from './dom-helpers.js';
+import { extractCurrentVideoId, hasAnyKey, isFn, isShortsPath, onSharedEvent } from './dom-helpers.js';
 import { installDomWriteDedup } from './dom-write-dedup.js';
 import { installDeferredWatchComments } from './polymer-optimizer/watch-comments.js';
 import { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
@@ -60,10 +60,12 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
   // A guide response may arrive before Phase B is awakened by user input.
   ctx.onMenuRequired = () => pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
   playerShield?.attachIframeGuard?.(installShieldIframeGuard);
-  if (!isSubFrame && playerShield) {
-    const ensureShieldDomRecovery = () => {
-      playerShield.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
-    };
+  const ensureShieldDomRecovery = !isSubFrame && playerShield
+    ? () => {
+        playerShield.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
+      }
+    : null;
+  if (ensureShieldDomRecovery) {
     ctx.onShieldWaiting = ensureShieldDomRecovery;
     if (playerShield.hasPendingWaiting?.()) {
       ensureShieldDomRecovery();
@@ -178,6 +180,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
 
       ensureWatchTurbo();
+      if (ensureShieldDomRecovery && ctx.config?.enabled && ctx.config?.proactiveAdShield) {
+        ensureShieldDomRecovery();
+      }
       if (isMediaPathname(win.location?.pathname || '')) {
         ensureMediaOptimizer();
       }
@@ -224,9 +229,12 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     };
 
     const pathname = win.location?.pathname || '';
-    const isShortsRoute = pathname === '/shorts' || pathname.startsWith('/shorts/');
+    const isShortsRoute = isShortsPath(pathname);
     const isMediaRoute =
       Boolean(extractCurrentVideoId(win.location?.href)) || isMediaPathname(pathname);
+    if (ensureShieldDomRecovery && isMediaRoute && !isShortsRoute && ctx.config?.enabled && ctx.config?.proactiveAdShield) {
+      ensureShieldDomRecovery();
+    }
     if (isMediaRoute || eager) {
       if (domReadyFlushed() || isMediaRoute) {
         ensureMediaOptimizer();

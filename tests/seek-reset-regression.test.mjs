@@ -9,6 +9,7 @@ import {
 } from '../src/core/player-shield.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
+import { bootHyperOptDeferred } from '../src/core/bootstrap-deferred.js';
 
 function makeEnv({
   href = 'https://www.youtube.com/watch?v=0Nn6li9XJ_E',
@@ -291,10 +292,13 @@ test('mode=none is retried at most once before cleanly exhausting instead of loo
   }
 });
 
-test('French interruption toast "La lecture de la vidéo se bloque ?" is matched and hidden', () => {
+test('French interruption toast "La lecture de la/votre vidéo se bloque ?" is matched and hidden', () => {
   assert.equal(isInterruptionSnackbarText('La lecture de la vidéo se bloque ?'), true);
+  assert.equal(isInterruptionSnackbarText('La lecture de votre vidéo se bloque ?'), true);
+  assert.equal(isInterruptionSnackbarText('La lecture de cette vidéo se bloque ?'), true);
   assert.equal(isInterruptionSnackbarText('La lecture de la video se bloque ?'), true);
   assert.equal(isInterruptionSnackbarText('La lecture se bloque ?'), true);
+  assert.equal(isInterruptionSnackbarText('Vous rencontrez des interruptions ?'), true);
   assert.equal(isInterruptionSnackbarText('Ajouté à la file d’attente'), false);
 
   const env = makeEnv();
@@ -318,7 +322,7 @@ test('French interruption toast "La lecture de la vidéo se bloque ?" is matched
     removeAttribute: (k) => attrs.delete(k),
   };
   const titleEl = {
-    textContent: 'La lecture de la vidéo se bloque ?',
+    textContent: 'La lecture de votre vidéo se bloque ?',
     closest: (sel) => (sel === 'yt-snackbar-view-model' ? container : null),
   };
   const root = {
@@ -329,4 +333,123 @@ test('French interruption toast "La lecture de la vidéo se bloque ?" is matched
   assert.equal(styleProps.get('display'), 'none');
   assert.equal(attrs.get('data-ytho-toast-hidden'), '1');
   assert.equal(env.ctx.stats.playerShieldToastsHidden, 1);
+});
+
+test('lazily mounted snackbar-container and characterData updates hide interruption toast', async () => {
+  const obsList = [];
+  class MockMO {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = [];
+      this.disconnected = false;
+      obsList.push(this);
+    }
+    observe(target, opts) { this.observed.push({ target, opts }); }
+    disconnect() { this.disconnected = true; }
+  }
+  let snackMounted = false;
+  const styleProps = new Map();
+  const attrs = new Map();
+  const toastBox = {
+    style: {
+      display: '',
+      setProperty(k, v) { styleProps.set(k, v); if (k === 'display') this.display = v; },
+      removeProperty(k) { styleProps.delete(k); if (k === 'display') this.display = ''; },
+    },
+    getAttribute: (k) => attrs.get(k) ?? null,
+    setAttribute: (k, v) => attrs.set(k, String(v)),
+    removeAttribute: (k) => attrs.delete(k),
+  };
+  const titleEl = {
+    textContent: '',
+    closest: (sel) => (sel.includes('yt-snackbar-view-model') ? toastBox : null),
+  };
+  const snackHost = {
+    tagName: 'SNACKBAR-CONTAINER',
+    querySelectorAll: (sel) => (sel.includes('yt-core-attributed-string') ? [titleEl] : []),
+  };
+  const body = { tagName: 'BODY' };
+  const env = makeEnv();
+  env.win.MutationObserver = MockMO;
+  env.doc.body = body;
+  env.doc.readyState = 'complete';
+  env.doc.querySelector = (sel) => (sel === 'snackbar-container' && snackMounted ? snackHost : null);
+  env.doc.querySelectorAll = () => [];
+
+  installPlayerShield(env.ctx);
+  assert.equal(obsList.length, 1);
+  assert.equal(obsList[0].observed[0].target, body);
+  assert.deepEqual(obsList[0].observed[0].opts, { childList: true });
+
+  // Simulate YouTube lazily appending snackbar-container at 0:03 and mutating text in place
+  snackMounted = true;
+  obsList[0].cb([{ target: body, addedNodes: [snackHost], removedNodes: [] }]);
+  const snackObs = obsList.find((o) => o.observed.some((x) => x.target === snackHost));
+  assert.ok(snackObs, 'lazy snackbar-container should immediately attach scoped observer');
+  assert.equal(snackObs.observed[0].opts.characterData, true);
+
+  titleEl.textContent = 'La lecture de votre vidéo se bloque ?';
+  snackObs.cb([{ type: 'characterData', target: { nodeType: 3 }, addedNodes: [] }]);
+  await Promise.resolve();
+  assert.equal(styleProps.get('display'), 'none');
+  assert.equal(env.ctx.stats.playerShieldToastsHidden, 1);
+});
+
+test('cold /watch deferred boot attaches player-shield domRecovery immediately without waiting/Phase B', () => {
+  let domRecoveryAttached = 0;
+  const win = {
+    location: { href: 'https://www.youtube.com/watch?v=0Nn6li9XJ_E', pathname: '/watch', search: '?v=0Nn6li9XJ_E' },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const doc = {
+    readyState: 'interactive',
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  win[Symbol.for('ytho.boot.v1')] = {
+    deferredBooted: false,
+    wasCompleteAtBoot: false,
+    isSubFrame: false,
+    isBlankSubFrame: false,
+    domReadyFlushed: () => true,
+    ctx: {
+      win,
+      doc,
+      config: { ...DEFAULT_CONFIG },
+      stats: createStats(),
+      natives: { setTimeout: () => 1, clearTimeout() {}, requestIdleCallback: () => 1 },
+      onDomReady: (fn) => fn(),
+    },
+    playerShield: {
+      attachIframeGuard() {},
+      hasPendingWaiting: () => false,
+      attachDomRecovery() { domRecoveryAttached += 1; },
+    },
+    pageLoad: { attachDeferredWarmups() {}, attachMenuHeightManager() {} },
+    netPipeline: {},
+    registerDeferred() {},
+    drainEarlyDiagEvents: () => null,
+    bufferEarlyDiagEvent() {},
+    drainEarlyHints: () => null,
+  };
+
+  bootHyperOptDeferred(win, { eager: false });
+  assert.equal(domRecoveryAttached, 1, 'cold /watch must attach domRecovery immediately so early snackbars never flash');
+});
+
+test('interruption snackbar matcher covers French playback phrasing variants and wrapped yt-snackbar-container', () => {
+  for (const sample of [
+    'La vidéo se bloque ? Découvrez pourquoi',
+    'Des problèmes de lecture ? Découvrez pourquoi',
+    'Vous rencontrez des interruptions ?',
+    'La lecture est interrompue ? Découvrez pourquoi',
+    'Interruption de la lecture',
+  ]) {
+    assert.equal(isInterruptionSnackbarText(sample), true, `should match: ${sample}`);
+  }
+  assert.equal(isInterruptionSnackbarText('Ajouté à Regarder plus tard'), false);
 });
