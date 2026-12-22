@@ -687,3 +687,178 @@ test('installDeferredFullscreen reconciles when document is already fullscreen a
   assert.equal(timers2.length, 0, 'does not schedule reconcile when host already has fullscreen attribute');
   assert.equal(reduxCalls2, 0);
 });
+
+test('fullscreenchange dismisses stale progress-bar preview tooltips without interrupting active hover or scrubbing', () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const timers = [];
+  let nextTid = 1;
+  let now = 50_000;
+
+  function makeClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+      contains: (c) => set.has(c),
+      add: (c) => set.add(c),
+      remove: (c) => set.delete(c),
+    };
+  }
+
+  function FakeMouseEvent(type, init = {}) {
+    this.type = type;
+    this.bubbles = Boolean(init.bubbles);
+    this.cancelable = Boolean(init.cancelable);
+    this.relatedTarget = init.relatedTarget ?? null;
+  }
+
+  const dispatched = [];
+  let pbHovered = false;
+  let pbRect = { top: 995, bottom: 1001, height: 6 };
+  let ttRect = { top: 508, bottom: 767, height: 259 };
+  const tt = {
+    style: { display: 'none' },
+    getBoundingClientRect: () => ttRect,
+  };
+  const pb = {
+    matches: (sel) => (sel === ':hover' ? pbHovered : false),
+    getBoundingClientRect: () => pbRect,
+    dispatchEvent(ev) {
+      dispatched.push({ target: 'pb', type: ev.type, relatedTarget: ev.relatedTarget });
+      if (ev.type === 'mouseout' && ev.relatedTarget === mp) {
+        mp.classList.remove('ytp-progress-bar-hover');
+        tt.style.display = 'none';
+      }
+      return true;
+    },
+  };
+  const pbContainer = {
+    classList: makeClassList(),
+    matches: (sel) => (sel === ':hover' ? pbHovered : false),
+    querySelector: (sel) => (sel === '.ytp-progress-bar' ? pb : null),
+    dispatchEvent(ev) {
+      dispatched.push({ target: 'pbContainer', type: ev.type, relatedTarget: ev.relatedTarget });
+      return true;
+    },
+  };
+  const mp = {
+    isConnected: true,
+    classList: makeClassList(['ytp-progress-bar-hover']),
+    querySelector(sel) {
+      if (sel === '.ytp-progress-bar-container') return pbContainer;
+      if (sel === '.ytp-progress-bar') return pb;
+      if (sel === '.ytp-tooltip.ytp-preview') return tt;
+      return null;
+    },
+  };
+
+  const docEl = { tagName: 'HTML' };
+  const doc = {
+    documentElement: docEl,
+    fullscreenElement: docEl,
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      docListeners.get(type)?.delete(fn);
+    },
+    querySelector: () => null,
+    getElementById: (id) => (id === 'movie_player' ? mp : null),
+  };
+  const win = {
+    location: { pathname: '/watch' },
+    MouseEvent: FakeMouseEvent,
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      winListeners.get(type)?.delete(fn);
+    },
+    setTimeout(fn, ms = 0) {
+      const id = nextTid++;
+      timers.push({ id, fn, at: now + ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    },
+  };
+
+  const fireDoc = (type, ev = {}) => {
+    for (const fn of [...(docListeners.get(type) || [])]) fn(ev);
+  };
+  const fireWin = (type, ev = {}) => {
+    for (const fn of [...(winListeners.get(type) || [])]) fn(ev);
+  };
+  const advance = (ms) => {
+    now += ms;
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (let i = 0; i < timers.length; i++) {
+        const t = timers[i];
+        if (!t.cleared && t.at <= now) {
+          timers.splice(i, 1);
+          i -= 1;
+          progressed = true;
+          t.fn();
+        }
+      }
+    }
+  };
+
+  installDeferredFullscreen({ win, doc, config: { enabled: true } });
+
+  // 1. Immediate dismissal at fullscreenchange when tooltip is already showing
+  tt.style.display = 'block';
+  fireDoc('fullscreenchange');
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].target, 'pb');
+  assert.equal(dispatched[0].type, 'mouseout');
+  assert.equal(dispatched[0].relatedTarget, mp);
+  assert.equal(mp.classList.contains('ytp-progress-bar-hover'), false);
+  assert.equal(tt.style.display, 'none');
+
+  // 2. Layout-shift hover firing 40ms later with stationary pointer -> dismissed at 80ms sweep
+  mp.classList.add('ytp-progress-bar-hover');
+  tt.style.display = 'block';
+  fireDoc('pointermove', { clientX: 1135, clientY: 915 });
+  fireDoc('pointermove', { clientX: 1135, clientY: 915 });
+  advance(80);
+  assert.equal(dispatched.length, 2);
+  assert.equal(mp.classList.contains('ytp-progress-bar-hover'), false);
+  assert.equal(tt.style.display, 'none');
+
+  // 3. Genuine user movement onto progress bar with normal tooltip geometry -> NOT dismissed
+  pbHovered = true;
+  ttRect = { top: 810, bottom: 950, height: 140 }; // 45px above pb.top=995 (normal)
+  mp.classList.add('ytp-progress-bar-hover');
+  tt.style.display = 'block';
+  fireDoc('pointermove', { clientX: 1135, clientY: 915 });
+  fireDoc('pointermove', { clientX: 900, clientY: 998 });
+  advance(150);
+  assert.equal(dispatched.length, 2, 'preserves genuine hover after real pointer movement');
+  assert.equal(mp.classList.contains('ytp-progress-bar-hover'), true);
+
+  // 4. Detached tooltip geometry (> 110px above progress bar) IS dismissed even after pointer movement
+  ttRect = { top: 508, bottom: 767, height: 259 }; // 228px gap above pb.top=995 (stale!)
+  advance(250);
+  assert.equal(dispatched.length, 3, 'dismisses detached stale tooltip coordinates');
+  assert.equal(tt.style.display, 'none');
+  assert.equal(docListeners.get('pointermove')?.size || 0, 0, 'removes temporary pointermove listener after final sweep');
+
+  // 5. Active scrubbing/dragging is never interrupted
+  mp.classList.add('ytp-scrubbing');
+  mp.classList.add('ytp-progress-bar-hover');
+  tt.style.display = 'block';
+  fireDoc('fullscreenchange');
+  assert.equal(dispatched.length, 3, 'does not dismiss while actively scrubbing');
+
+  // 6. yt-navigate-start cleans up pending settle timers and pointermove listener
+  mp.classList.remove('ytp-scrubbing');
+  fireWin('yt-navigate-start');
+  assert.equal(docListeners.get('pointermove')?.size || 0, 0);
+  assert.equal(timers.every((t) => t.cleared), true);
+});
