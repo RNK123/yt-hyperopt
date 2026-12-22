@@ -48,16 +48,27 @@ export function tatIsIgnoredMutationTarget(node) {
   try { return isFn(node.closest) && Boolean(node.closest(TAT_IGNORED_MUTATION_SELECTOR)); } catch { return false; }
 }
 
+const TAT_NON_TITLE_PARENT_TAGS = new Set([
+  'YTD-PAGE-MANAGER', 'YTD-BROWSE', 'YTD-RICH-GRID-RENDERER', 'YTD-RICH-GRID-ROW',
+  'YTD-RICH-ITEM-RENDERER', 'YTD-VIDEO-RENDERER', 'YTD-COMPACT-VIDEO-RENDERER',
+  'YTD-GRID-VIDEO-RENDERER', 'YTD-COMMENT-THREAD-RENDERER', 'YTD-COMMENTS',
+  'YTD-WATCH-NEXT-SECONDARY-RESULTS-RENDERER', 'YT-LOCKUP-VIEW-MODEL', 'YTD-SEARCH',
+]);
+
 export function tatIsActiveTitleMutation(target, addedNodes) {
   if (target?.nodeType === 1) {
     if (TAT_ACTIVE_TITLE_TAGS.has(target.tagName)) return true;
-    try { if (isFn(target.closest) && target.closest(TAT_ACTIVE_TITLE_CONTAINER_SELECTOR)) return true; } catch {}
+    if (!TAT_NON_TITLE_PARENT_TAGS.has(target.tagName)) {
+      try { if (isFn(target.closest) && target.closest(TAT_ACTIVE_TITLE_CONTAINER_SELECTOR)) return true; } catch {}
+    }
   }
   for (let i = 0; addedNodes && i < addedNodes.length; i++) {
     const n = addedNodes[i];
     if (!n || n.nodeType !== 1) continue;
     if (TAT_ACTIVE_TITLE_TAGS.has(n.tagName)) return true;
-    try { if (isFn(n.matches) && n.matches(TAT_ACTIVE_TITLE_CONTAINER_SELECTOR)) return true; } catch {}
+    if (!TAT_NON_TITLE_PARENT_TAGS.has(n.tagName)) {
+      try { if (isFn(n.matches) && n.matches(TAT_ACTIVE_TITLE_CONTAINER_SELECTOR)) return true; } catch {}
+    }
   }
   return false;
 }

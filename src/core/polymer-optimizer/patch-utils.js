@@ -41,7 +41,10 @@ export function poPatchPolymerTarget(ctor, applyToTarget, markerKey = '__ytHyper
       try { Object.defineProperty(proto, '__ythoRegCbs', { value: cbs, configurable: true }); } catch {}
       poWrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
         const res = origRegistered.apply(this, arguments);
-        for (let i = 0; i < cbs.length; i++) cbs[i](proto);
+        if (!proto.__ythoRegDone) {
+          try { Object.defineProperty(proto, '__ythoRegDone', { value: true, configurable: true }); } catch { proto.__ythoRegDone = true; }
+          for (let i = 0; i < cbs.length; i++) cbs[i](proto);
+        }
         return res;
       });
     } else proto.__ythoRegCbs.push(applyToTarget);

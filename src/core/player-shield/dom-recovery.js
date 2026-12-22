@@ -293,12 +293,27 @@ export function createShieldDomRecovery(ctx, env) {
     } catch {}
   }
 
+  const PS_TOAST_CONTAINER_SEL = '.ytSnackbarContainerOpened, snackbar-view-model, yt-snackbar-view-model, tp-yt-paper-toast, #toast';
+  const hiddenToastEls = new Set();
+
   function unhideToastEl(el) {
     el?.style?.removeProperty?.('display');
     el?.removeAttribute?.('data-ytho-toast-hidden');
+    hiddenToastEls.delete(el);
   }
 
   function restoreHiddenSnackbars(root) {
+    if (hiddenToastEls.size > 0) {
+      const canCheckContains = root !== doc && isFn(root?.contains);
+      for (const el of Array.from(hiddenToastEls)) {
+        if (!el || el.isConnected === false || !canCheckContains || root.contains(el)) {
+          unhideToastEl(el);
+        }
+      }
+      if (root === doc) hiddenToastCount = 0;
+      else hiddenToastCount = hiddenToastEls.size;
+      return;
+    }
     if (!isFn(root?.querySelectorAll)) return;
     try {
       const hidden = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
@@ -312,22 +327,19 @@ export function createShieldDomRecovery(ctx, env) {
     if (!root || !env.isOn()) return;
     try {
       const titles = isFn(root.querySelectorAll) ? root.querySelectorAll(PS_TOAST_TITLE_SEL) : [];
-      const hadHiddenBefore = hiddenToastCount > 0;
+      const hadHiddenBefore = hiddenToastCount > 0 || hiddenToastEls.size > 0;
       if (titles.length === 0 && !hadHiddenBefore) return;
       const activeHiddenContainers = hadHiddenBefore ? new Set() : null;
       for (let i = 0; i < titles.length; i++) {
         const titleEl = titles[i];
-        const container =
-          titleEl.closest?.('.ytSnackbarContainerOpened') ||
-          titleEl.closest?.('snackbar-view-model') ||
-          titleEl.closest?.('yt-snackbar-view-model') ||
-          titleEl.closest?.('tp-yt-paper-toast') ||
-          titleEl.closest?.('#toast') ||
-          titleEl;
+        const hit = titleEl.closest?.(PS_TOAST_CONTAINER_SEL) || null;
+        const container = hit
+          ? (hit.parentElement?.classList?.contains?.('ytSnackbarContainerOpened') ? hit.parentElement : hit)
+          : (titleEl.closest?.('.ytSnackbarContainerOpened') || titleEl);
         if (!isInterruptionSnackbarText(titleEl?.textContent || '')) {
-          if (container?.getAttribute?.('data-ytho-toast-hidden') === '1') {
+          if (container?.getAttribute?.('data-ytho-toast-hidden') === '1' || hiddenToastEls.has(container)) {
             unhideToastEl(container);
-            if (hiddenToastCount > 0) hiddenToastCount -= 1;
+            hiddenToastCount = hiddenToastEls.size;
           }
           continue;
         }
@@ -335,7 +347,8 @@ export function createShieldDomRecovery(ctx, env) {
         if (container && container.style?.display !== 'none') {
           container.style?.setProperty?.('display', 'none', 'important');
           container.setAttribute?.('data-ytho-toast-hidden', '1');
-          hiddenToastCount += 1;
+          hiddenToastEls.add(container);
+          hiddenToastCount = hiddenToastEls.size;
           stats.playerShieldToastsHidden += 1;
         }
 
@@ -346,14 +359,14 @@ export function createShieldDomRecovery(ctx, env) {
           triggerPlayerReload(videoId, st.patchedOnce && st.idx === st.lastPatchedIdx, 'snackbar');
         }
       }
-      if (hadHiddenBefore && hiddenToastCount > 0 && isFn(root.querySelectorAll)) {
-        const tagged = root.querySelectorAll('[data-ytho-toast-hidden="1"]');
-        for (let i = 0; i < tagged.length; i++) {
-          if (!activeHiddenContainers.has(tagged[i])) {
-            unhideToastEl(tagged[i]);
-            if (hiddenToastCount > 0) hiddenToastCount -= 1;
+      if (hadHiddenBefore && hiddenToastEls.size > 0) {
+        const canCheckContains = root !== doc && isFn(root?.contains);
+        for (const el of Array.from(hiddenToastEls)) {
+          if (!el || el.isConnected === false || (!activeHiddenContainers.has(el) && (!canCheckContains || root.contains(el)))) {
+            unhideToastEl(el);
           }
         }
+        hiddenToastCount = hiddenToastEls.size;
       }
     } catch {}
   }

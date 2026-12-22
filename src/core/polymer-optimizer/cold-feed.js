@@ -567,10 +567,23 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       localRaf = raf(pumpNext);
     };
 
-    const bindHeroImgListener = () => {
+    let heroObserver = null;
+    const clearHeroObserver = () => {
+      if (heroObserver) {
+        try { heroObserver.disconnect(); } catch {}
+        heroObserver = null;
+      }
+    };
+    const origClearHeroImg = clearHeroImgListener;
+    const cleanupHeroWaits = () => {
+      clearHeroObserver();
+      origClearHeroImg();
+    };
+
+    const bindHeroImgListener = (knownImg = undefined) => {
       if (pumpStarted) return;
       try {
-        const img = host.querySelector(heroMeta.imgSelector);
+        const img = knownImg !== undefined ? knownImg : host.querySelector(heroMeta.imgSelector);
         if (!img || img === boundHeroImg) return;
         if (img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0)) {
           startPump();
@@ -590,6 +603,8 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     };
 
     const startedAt = Date.now();
+    let cachedHeroReady = false;
+    let cachedHeroImg = null;
     const hasMinHeroItems = () => {
       const minItems = heroMeta.minItems;
       if (minItems <= 1) return Boolean(host.querySelector(heroMeta.itemSelector));
@@ -612,39 +627,66 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       return host.querySelectorAll(heroMeta.itemSelector).length >= minItems;
     };
     const isHeroReady = () => {
+      if (cachedHeroReady) return true;
       if ((Number(win?.scrollY) || 0) > 40) return true;
       if (Date.now() - startedAt >= COLD_FEED_HERO_CAP_MS) return true;
       try {
-        if (!hasMinHeroItems()) return false;
+        if (!hasMinHeroItems()) { cachedHeroImg = null; return false; }
         const img = host.querySelector(heroMeta.imgSelector);
-        return Boolean(img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0));
+        cachedHeroImg = img || null;
+        if (img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0)) {
+          cachedHeroReady = true;
+          return true;
+        }
+        return false;
       } catch {
         return true;
       }
     };
-    const waitHeroOrCap = () => {
-      localTimer = null;
-      if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
-      if (host && host.isConnected === false) return;
+    const tryStartOrObserve = () => {
+      if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) {
+        cleanupHeroWaits();
+        return;
+      }
+      if (host && host.isConnected === false) {
+        cleanupHeroWaits();
+        return;
+      }
       if (isHeroReady()) {
+        cleanupHeroWaits();
         startPump();
         return;
       }
-      bindHeroImgListener();
-      if (pumpStarted) return;
-      const rem = COLD_FEED_HERO_CAP_MS - (Date.now() - startedAt);
-      localTimer = st(waitHeroOrCap, Math.max(16, Math.min(COLD_FEED_HERO_POLL_MS, rem)));
+      bindHeroImgListener(cachedHeroImg);
+      if (pumpStarted) {
+        cleanupHeroWaits();
+        return;
+      }
+      if (!heroObserver && isFn(win?.MutationObserver)) {
+        const obsTarget = host.querySelector?.('#contents') || host;
+        if (obsTarget) {
+          try {
+            heroObserver = new win.MutationObserver(() => {
+              if (pumpStarted || myGen !== coldFeedSliceGen) { cleanupHeroWaits(); return; }
+              if (isHeroReady()) { cleanupHeroWaits(); startPump(); }
+              else bindHeroImgListener(cachedHeroImg);
+            });
+            heroObserver.observe(obsTarget, { childList: true, subtree: true });
+          } catch { heroObserver = null; }
+        }
+      }
+      if (localTimer === null) {
+        const rem = COLD_FEED_HERO_CAP_MS - (Date.now() - startedAt);
+        localTimer = st(waitHeroOrCap, Math.max(16, heroObserver ? rem : Math.min(COLD_FEED_HERO_POLL_MS, rem)));
+      }
+    };
+    const waitHeroOrCap = () => {
+      localTimer = null;
+      tryStartOrObserve();
     };
     localRaf = raf(() => {
       localRaf = null;
-      if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
-      if (host && host.isConnected === false) return;
-      if (isHeroReady()) {
-        startPump();
-      } else {
-        bindHeroImgListener();
-        if (!pumpStarted) localTimer = st(waitHeroOrCap, COLD_FEED_HERO_POLL_MS);
-      }
+      tryStartOrObserve();
     });
   }
 

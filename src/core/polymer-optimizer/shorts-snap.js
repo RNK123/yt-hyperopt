@@ -235,11 +235,11 @@ export function installDeferredShortsSnap(ctx) {
     const scanRange = (lo, hi) => {
       for (let i = lo; i <= hi; i++) consider(slides[i]);
     };
-    if (slides.length > 5 && Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < slides.length) {
-      scanRange(Math.max(0, rawIdx - 1), Math.min(slides.length - 1, rawIdx + 1));
-      if (best && bestDist < sr.height * 0.6) return { slide: best, sr, tr: bestRect };
+    if (Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < slides.length) {
+      scanRange(Math.max(0, rawIdx - 4), Math.min(slides.length - 1, rawIdx + 4));
+      return best ? { slide: best, sr, tr: bestRect } : null;
     }
-    scanRange(0, slides.length - 1);
+    scanRange(0, Math.min(slides.length - 1, 8));
     return best ? { slide: best, sr, tr: bestRect } : null;
   }
 

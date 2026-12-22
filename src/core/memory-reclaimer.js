@@ -31,8 +31,12 @@ export function installMemoryReclaimer(ctx) {
   const savedImages = new WeakMap();
   const restoredAt = new WeakMap();
   const POST_RESTORE_COOLDOWN_MS = 15_000;
-  const OFFLOAD_SCROLL_QUIET_MS = 500;
+  const OFFLOAD_SCROLL_QUIET_MS = 2000;
   const SCROLL_RECLAIM_QUIET_MS = 400;
+  const IO_RESTORE_BATCH_SIZE = 16;
+  const offloadedImages = new Set();
+  const pendingRestoreQueue = new Set();
+  let pendingRestoreRafId = null;
   const deferredRestoreQueue = new Set();
   const pendingOffloadQueue = new Set();
   let deferredRestoreTimer = null;
@@ -129,6 +133,7 @@ export function installMemoryReclaimer(ctx) {
     img.setAttribute('data-ytho-offloaded', '1');
     img.setAttribute('src', TRANSPARENT_1X1_GIF);
     if (srcset) img.removeAttribute('srcset');
+    offloadedImages.add(img);
     stats.imagesOffloaded += 1;
     stats.currentlyOffloadedImages += 1;
   }
@@ -153,6 +158,7 @@ export function installMemoryReclaimer(ctx) {
       restoredAt.set(img, Date.now());
     }
     deleteSavedImage(img);
+    offloadedImages.delete(img);
     img.removeAttribute('data-ytho-offloaded');
     if (stats.currentlyOffloadedImages > 0) stats.currentlyOffloadedImages -= 1;
   }
@@ -229,10 +235,58 @@ export function installMemoryReclaimer(ctx) {
     scheduleDeferredRestoreFlush(Math.max(0, getPauseUntil() - Date.now()) + 250);
   }
 
+  function clearPendingRestores() {
+    if (pendingRestoreRafId !== null && isFn(win?.cancelAnimationFrame)) {
+      try { win.cancelAnimationFrame(pendingRestoreRafId); } catch {}
+    }
+    pendingRestoreRafId = null;
+    pendingRestoreQueue.clear();
+  }
+
+  function flushPendingRestores() {
+    pendingRestoreRafId = null;
+    if (!config.enabled || !config.offloadOffscreenImages) {
+      pendingRestoreQueue.clear();
+      return;
+    }
+    let processed = 0;
+    for (const img of pendingRestoreQueue) {
+      pendingRestoreQueue.delete(img);
+      if (!img || img.isConnected === false) continue;
+      restoreImage(img);
+      processed += 1;
+      if (processed >= IO_RESTORE_BATCH_SIZE) break;
+    }
+    if (pendingRestoreQueue.size > 0 && isFn(win?.requestAnimationFrame)) {
+      pendingRestoreRafId = win.requestAnimationFrame(flushPendingRestores);
+    }
+  }
+
+  function scheduleBatchedRestore(img) {
+    if (!img || (img.__ythoSaved === undefined && !savedImages.has(img))) return;
+    if (!isFn(win?.requestAnimationFrame)) {
+      restoreImage(img);
+      return;
+    }
+    pendingRestoreQueue.add(img);
+    if (pendingRestoreRafId === null) {
+      pendingRestoreRafId = win.requestAnimationFrame(flushPendingRestores);
+    }
+  }
+
   function restoreAllOffloaded() {
+    clearPendingRestores();
     clearDeferredRestores();
     clearPendingOffloads();
     cancelHiddenOffloadSlices();
+    if (offloadedImages.size > 0) {
+      for (const img of Array.from(offloadedImages)) {
+        if (img && img.isConnected !== false) restoreImage(img);
+        else offloadedImages.delete(img);
+      }
+      stats.currentlyOffloadedImages = 0;
+      return;
+    }
     if (!isFn(doc.querySelectorAll)) return;
     const imgs = doc.querySelectorAll('img[data-ytho-offloaded="1"]');
     for (let i = 0; i < imgs.length; i++) restoreImage(imgs[i]);
@@ -240,6 +294,7 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function setupIntersectionObserver() {
+    clearPendingRestores();
     clearDeferredRestores();
     clearPendingOffloads();
     cancelHiddenOffloadSlices();
@@ -259,9 +314,10 @@ export function installMemoryReclaimer(ctx) {
         if (entry.isIntersecting) {
           if (pendingOffloadQueue.size > 0) pendingOffloadQueue.delete(target);
           if (inTransition) queueDeferredRestore(target);
-          else restoreImage(target);
+          else scheduleBatchedRestore(target);
         } else if (!inTransition && !fs) {
           if (deferredRestoreQueue.size > 0) deferredRestoreQueue.delete(target);
+          if (pendingRestoreQueue.size > 0) pendingRestoreQueue.delete(target);
           if (hasRic) {
             const lastRestored = !doc.hidden ? restoredAt.get(target) : undefined;
             if (
@@ -461,10 +517,16 @@ export function installMemoryReclaimer(ctx) {
     for (let i = 0; i < visiblePages.length; i++) {
       purgedHiddenPages.delete(visiblePages[i]);
       if (!shouldOffload) continue;
-      if (stats.currentlyOffloadedImages > 0) {
-        const imgs = visiblePages[i].querySelectorAll('img[data-ytho-offloaded="1"]');
-        for (let j = 0; j < imgs.length; j++) {
-          const img = imgs[j];
+      if (stats.currentlyOffloadedImages > 0 && offloadedImages.size > 0) {
+        const page = visiblePages[i];
+        const canCheckContains = isFn(page?.contains);
+        for (const img of Array.from(offloadedImages)) {
+          if (!img || img.isConnected === false) {
+            offloadedImages.delete(img);
+            if (stats.currentlyOffloadedImages > 0) stats.currentlyOffloadedImages -= 1;
+            continue;
+          }
+          if (canCheckContains && visiblePages.length > 1 && !page.contains(img)) continue;
           if (!io) { restoreImage(img); continue; }
           if (forceReobserve || !observedImages.has(img)) {
             if (forceReobserve) io.unobserve?.(img);
@@ -632,7 +694,7 @@ export function installMemoryReclaimer(ctx) {
       if (scrollReclaimTimer === null) scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, waitMs);
       return;
     }
-    if (deadline?.didTimeout === true && isFn(deadline.timeRemaining) && deadline.timeRemaining() < 8) {
+    if (isFn(deadline?.timeRemaining) && deadline.timeRemaining() < 12) {
       scrollReclaimDueAt = now + 500;
       if (scrollReclaimTimer === null) scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, 500);
       return;
@@ -799,6 +861,7 @@ export function installMemoryReclaimer(ctx) {
     navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
     navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
     cleanupDetachedPreviewHost();
+    clearPendingRestores();
     clearDeferredRestores();
     clearPendingOffloads();
     cancelHiddenOffloadSlices();

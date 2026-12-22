@@ -65,7 +65,12 @@ export function installDeferredFullscreen(ctx) {
     }
   };
 
+  let fsTooltipInitRafId = null;
   const cleanupFsTooltipSweep = () => {
+    if (fsTooltipInitRafId !== null) {
+      if (isFn(win.cancelAnimationFrame)) { try { win.cancelAnimationFrame(fsTooltipInitRafId); } catch {} }
+      fsTooltipInitRafId = null;
+    }
     for (let i = 0; i < fsTooltipTimers.length; i++) {
       try { cancelTimeout(fsTooltipTimers[i]); } catch {}
     }
@@ -79,27 +84,37 @@ export function installDeferredFullscreen(ctx) {
     fsTooltipUserMoved = false;
   };
 
-  const dismissStaleProgressTooltip = (mp, forceIfActive = false) => {
+  const dismissStaleProgressTooltip = (mp, forceIfActive = false, cached = null) => {
     if (!config.enabled || !mp || mp.isConnected === false || !isFn(mp.querySelector)) return false;
-    const pbContainer = mp.querySelector('.ytp-progress-bar-container') || null;
+    const pbContainer = cached && cached.pbContainer !== undefined && (!cached.pbContainer || cached.pbContainer.isConnected !== false)
+      ? cached.pbContainer
+      : (mp.querySelector('.ytp-progress-bar-container') || null);
+    if (cached) cached.pbContainer = pbContainer;
     if (mp.classList?.contains?.('ytp-scrubbing') || pbContainer?.classList?.contains?.('ytp-drag')) {
       return false;
     }
     const hasHoverCls = Boolean(mp.classList?.contains?.('ytp-progress-bar-hover'));
-    const tt = mp.querySelector('.ytp-tooltip.ytp-preview') || null;
+    const tt = cached && cached.tt !== undefined && (!cached.tt || cached.tt.isConnected !== false)
+      ? cached.tt
+      : (mp.querySelector('.ytp-tooltip.ytp-preview') || null);
+    if (cached) cached.tt = tt;
     const ttVisible = Boolean(tt && tt.style?.display !== 'none');
     if (!hasHoverCls && !ttVisible) return false;
 
-    const pb = pbContainer?.querySelector?.('.ytp-progress-bar') || mp.querySelector('.ytp-progress-bar') || null;
+    const pb = cached && cached.pb !== undefined && (!cached.pb || cached.pb.isConnected !== false)
+      ? cached.pb
+      : (pbContainer?.querySelector?.('.ytp-progress-bar') || mp.querySelector('.ytp-progress-bar') || null);
+    if (cached) cached.pb = pb;
     if (!forceIfActive) {
       let isStale = !fsTooltipUserMoved;
+      let hovered = false;
       if (!isStale && pb && isFn(pb.matches)) {
         try {
-          const hovered = pb.matches(':hover') || Boolean(pbContainer && isFn(pbContainer.matches) && pbContainer.matches(':hover'));
+          hovered = pb.matches(':hover') || Boolean(pbContainer && isFn(pbContainer.matches) && pbContainer.matches(':hover'));
           if (!hovered) isStale = true;
         } catch {}
       }
-      if (!isStale && ttVisible && pb && isFn(tt.getBoundingClientRect) && isFn(pb.getBoundingClientRect)) {
+      if (!isStale && hovered && ttVisible && pb && isFn(tt.getBoundingClientRect) && isFn(pb.getBoundingClientRect)) {
         try {
           const ttRect = tt.getBoundingClientRect();
           const pbRect = pb.getBoundingClientRect();
@@ -143,9 +158,24 @@ export function installDeferredFullscreen(ctx) {
     cleanupFsTooltipSweep();
     if (!config.enabled) return;
     const mp = doc?.getElementById?.('movie_player') || null;
-    if (!mp || mp.isConnected === false || !isFn(mp.querySelector) || !mp.querySelector('.ytp-progress-bar')) return;
-
-    dismissStaleProgressTooltip(mp, true);
+    if (!mp || mp.isConnected === false || !isFn(mp.querySelector)) return;
+    const sweepCache = { mp, pbContainer: undefined, pb: undefined, tt: undefined };
+    const runInitialDismiss = () => {
+      fsTooltipInitRafId = null;
+      if (!config.enabled) return;
+      const curMp = (sweepCache.mp && sweepCache.mp.isConnected !== false) ? sweepCache.mp : (sweepCache.mp = doc?.getElementById?.('movie_player') || null);
+      if (!curMp || !isFn(curMp.querySelector)) return;
+      if (!sweepCache.pb) {
+        sweepCache.pb = curMp.querySelector('.ytp-progress-bar') || null;
+        if (!sweepCache.pb) return;
+      }
+      dismissStaleProgressTooltip(curMp, true, sweepCache);
+    };
+    if (isFn(win.requestAnimationFrame)) {
+      fsTooltipInitRafId = win.requestAnimationFrame(runInitialDismiss);
+    } else {
+      runInitialDismiss();
+    }
 
     if (isFn(doc?.addEventListener)) {
       fsTooltipMoveListener = (ev) => {
@@ -173,8 +203,8 @@ export function installDeferredFullscreen(ctx) {
       const tid = scheduleTimeout(() => {
         const idx = fsTooltipTimers.indexOf(tid);
         if (idx !== -1) fsTooltipTimers.splice(idx, 1);
-        const curMp = doc?.getElementById?.('movie_player') || mp;
-        dismissStaleProgressTooltip(curMp, false);
+        const curMp = (sweepCache.mp && sweepCache.mp.isConnected !== false) ? sweepCache.mp : (sweepCache.mp = doc?.getElementById?.('movie_player') || mp);
+        dismissStaleProgressTooltip(curMp, false, sweepCache);
         if (isLast) cleanupFsTooltipSweep();
       }, PO_FS_TOOLTIP_SETTLE_DELAYS_MS[i]);
       fsTooltipTimers.push(tid);

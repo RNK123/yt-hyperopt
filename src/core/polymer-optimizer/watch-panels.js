@@ -38,11 +38,36 @@ export function watchUiFindPanelByTargetId(host, doc, targetId) {
 export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, onNavigateReset) {
   const pendingActivePanelItems = new Map();
   const lastActivePanelItems = new Map();
+  const panelByTargetId = new Map();
+  let panelIndexHost = null;
   let awaitingPanelsStamp = false;
   let replayingActivePanelItem = false;
   let replayScheduled = false;
+  let resyncRafPending = false;
+  let resyncPendingHost = null;
+  let resyncPendingIncludeAll = false;
   let replayRetryTimer = null;
   let replayRetryCount = 0;
+
+  const invalidatePanelIndex = () => {
+    panelByTargetId.clear();
+    panelIndexHost = null;
+  };
+
+  function getIndexedPanel(host, targetId) {
+    if (!targetId) return null;
+    if (panelIndexHost !== host) invalidatePanelIndex();
+    const cached = panelByTargetId.get(targetId);
+    if (cached && cached.isConnected !== false) return cached;
+    const found = watchUiFindPanelByTargetId(host, doc, targetId);
+    if (found) {
+      panelIndexHost = host;
+      panelByTargetId.set(targetId, found);
+    } else if (cached) {
+      panelByTargetId.delete(targetId);
+    }
+    return found;
+  }
 
   const clearReplayRetry = () => {
     if (replayRetryTimer !== null) {
@@ -99,7 +124,7 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     if (pendingActivePanelItems.size === 0 || !config.enabled || !config.instantWatchPaint) return;
     if (!isFn(win?.CustomEvent)) return;
     for (const [panelTargetId, entry] of Array.from(pendingActivePanelItems.entries())) {
-      const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
+      const panel = getIndexedPanel(host, panelTargetId);
       if (!isPanelContentReady(panel)) continue;
       pendingActivePanelItems.delete(panelTargetId);
       dispatchActivePanelItem(host, panel, entry);
@@ -157,6 +182,14 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     }
     if (!targetItem) return false;
 
+    // Read scrollTop/clientHeight BEFORE dispatchSyncedItemUpdate to avoid read-after-write layout flush.
+    const container = (ensureScroll && sc && !sc.browsingMode && sc.contentVisible !== false && isFn(sc.scrollToItem))
+      ? sc.containerElement
+      : null;
+    const canScrollContainer = Boolean(
+      container && container.scrollTop === 0 && (typeof container.clientHeight !== 'number' || container.clientHeight > 0)
+    );
+
     if (!isMarkerItemActive(targetItem)) {
       if (isFn(listEl?.querySelectorAll)) {
         const stale = listEl.querySelectorAll('ytd-macro-markers-list-item-renderer[active], macro-markers-panel-item-view-model[active]');
@@ -168,13 +201,10 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     }
 
     const synced = isMarkerItemActive(targetItem);
-    if (ensureScroll && sc && !sc.browsingMode && sc.contentVisible !== false && isFn(sc.scrollToItem)) {
-      const container = sc.containerElement;
-      if (container && container.scrollTop === 0 && (typeof container.clientHeight !== 'number' || container.clientHeight > 0)) {
-        const firstItem = firstQueriedItem || (isFn(listEl?.querySelector) ? listEl.querySelector(WATCH_UI_MARKER_ITEM_SELECTOR) : null);
-        if ((targetIdx !== null && targetIdx > 0) || (firstItem && firstItem !== targetItem)) {
-          try { sc.scrollToItem(targetItem); } catch {}
-        }
+    if (canScrollContainer) {
+      const firstItem = firstQueriedItem || (isFn(listEl?.querySelector) ? listEl.querySelector(WATCH_UI_MARKER_ITEM_SELECTOR) : null);
+      if ((targetIdx !== null && targetIdx > 0) || (firstItem && firstItem !== targetItem)) {
+        try { sc.scrollToItem(targetItem); } catch {}
       }
     }
     return synced;
@@ -201,7 +231,7 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     if (!config.enabled) return;
     const reconciledLists = new Set();
     for (const [panelTargetId, entry] of lastActivePanelItems.entries()) {
-      const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
+      const panel = getIndexedPanel(host, panelTargetId);
       if (!panel) continue;
       const vis = panel.getAttribute?.('visibility') || panel.visibility;
       if (vis !== WATCH_UI_EXPANDED_VIS) continue;
@@ -248,27 +278,46 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
       if (!config.instantWatchPaint) return;
       const flexy = getActiveFlexyCtrl();
       const host = flexy?.hostElement || flexy;
-      const panel = watchUiFindPanelByTargetId(host, doc, panelTargetId);
+      const panel = getIndexedPanel(host, panelTargetId);
       if (awaitingPanelsStamp || hasPendingDeferredPanels() || !isPanelContentReady(panel)) pendingActivePanelItems.set(panelTargetId, entry);
       else pendingActivePanelItems.delete(panelTargetId);
     }, { capture: true, passive: true });
     onSharedEvent(win, 'yt-navigate-start', () => {
       pendingActivePanelItems.clear();
       lastActivePanelItems.clear();
+      invalidatePanelIndex();
+      resyncPendingHost = null;
+      resyncPendingIncludeAll = false;
       clearReplayRetry();
       awaitingPanelsStamp = true;
       onNavigateReset?.();
     }, { passive: true });
   }
 
+  function scheduleCoalescedResync(host, forceResync = false) {
+    resyncPendingHost = host;
+    if (forceResync) resyncPendingIncludeAll = true;
+    if (resyncRafPending) return;
+    resyncRafPending = true;
+    enqueueMicrotask(win, () => {
+      resyncRafPending = false;
+      const h = resyncPendingHost;
+      const incAll = resyncPendingIncludeAll;
+      resyncPendingHost = null;
+      resyncPendingIncludeAll = false;
+      if (h) resyncExpanded(h, incAll);
+    });
+  }
+
   return {
     onPanelsStamped(host) {
       awaitingPanelsStamp = false;
+      invalidatePanelIndex();
       if (pendingActivePanelItems.size > 0) scheduleReplay(host);
     },
     onPanelVisibilityOrExpand(host, forceResync = false) {
       if (pendingActivePanelItems.size > 0) scheduleReplay(host);
-      enqueueMicrotask(win, () => resyncExpanded(host, forceResync));
+      scheduleCoalescedResync(host, forceResync);
     },
     reconcileMarkerList(list, ensureScroll = false) {
       scheduleReconcileMarkerList(list, null, ensureScroll);
