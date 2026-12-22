@@ -428,17 +428,28 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     let localTimer = null;
     let hiddenDrainTimer = null;
     let heroImgCleanup = null;
+    let heroObserver = null;
     const pumpRec = { self, queue };
     activePumps.add(pumpRec);
 
+    const clearHeroObserver = () => {
+      if (heroObserver) {
+        try { heroObserver.disconnect(); } catch {}
+        heroObserver = null;
+      }
+    };
     const clearHeroImgListener = () => {
       if (heroImgCleanup) {
         heroImgCleanup();
         heroImgCleanup = null;
       }
     };
-    const cleanupPump = () => {
+    const cleanupHeroWaits = () => {
+      clearHeroObserver();
       clearHeroImgListener();
+    };
+    const cleanupPump = () => {
+      cleanupHeroWaits();
       if (localRaf !== null) {
         try { caf?.(localRaf); } catch {}
         localRaf = null;
@@ -558,7 +569,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
       if (host && host.isConnected === false) return;
       pumpStarted = true;
-      clearHeroImgListener();
+      cleanupHeroWaits();
       boundHeroImg = null;
       if (localTimer !== null) {
         try { ct(localTimer); } catch {}
@@ -566,19 +577,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       }
       onHeroDone();
       localRaf = raf(pumpNext);
-    };
-
-    let heroObserver = null;
-    const clearHeroObserver = () => {
-      if (heroObserver) {
-        try { heroObserver.disconnect(); } catch {}
-        heroObserver = null;
-      }
-    };
-    const origClearHeroImg = clearHeroImgListener;
-    const cleanupHeroWaits = () => {
-      clearHeroObserver();
-      origClearHeroImg();
     };
 
     const bindHeroImgListener = (knownImg = undefined) => {

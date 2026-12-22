@@ -479,16 +479,15 @@ export function installMemoryReclaimer(ctx) {
     for (let i = 0; i < visiblePages.length; i++) {
       purgedHiddenPages.delete(visiblePages[i]);
       if (!shouldOffload) continue;
-      if (stats.currentlyOffloadedImages > 0 && offloadedImages.size > 0) {
+      if (offloadedImages.size > 0) {
         const page = visiblePages[i];
         const canCheckContains = isFn(page?.contains);
         for (const img of Array.from(offloadedImages)) {
           if (!img || img.isConnected === false) {
             offloadedImages.delete(img);
-            if (stats.currentlyOffloadedImages > 0) stats.currentlyOffloadedImages -= 1;
             continue;
           }
-          if (canCheckContains && visiblePages.length > 1 && !page.contains(img)) continue;
+          if (canCheckContains && !page.contains(img)) continue;
           if (!io) { restoreImage(img); continue; }
           if (forceReobserve || !observedImages.has(img)) {
             if (forceReobserve) io.unobserve?.(img);

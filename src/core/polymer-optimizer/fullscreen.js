@@ -94,10 +94,12 @@ export function installDeferredFullscreen(ctx) {
       return false;
     }
     const hasHoverCls = Boolean(mp.classList?.contains?.('ytp-progress-bar-hover'));
-    const tt = cached && cached.tt !== undefined && (!cached.tt || cached.tt.isConnected !== false)
+    const tt = cached && cached.tt && cached.tt.isConnected !== false
       ? cached.tt
-      : (mp.querySelector('.ytp-tooltip.ytp-preview') || null);
-    if (cached) cached.tt = tt;
+      : (cached && cached.tt === null && !hasHoverCls
+        ? null
+        : (mp.querySelector('.ytp-tooltip.ytp-preview') || null));
+    if (cached && (tt || !hasHoverCls)) cached.tt = tt;
     const ttVisible = Boolean(tt && tt.style?.display !== 'none');
     if (!hasHoverCls && !ttVisible) return false;
 
@@ -163,7 +165,14 @@ export function installDeferredFullscreen(ctx) {
     const runInitialDismiss = () => {
       fsTooltipInitRafId = null;
       if (!config.enabled) return;
-      const curMp = (sweepCache.mp && sweepCache.mp.isConnected !== false) ? sweepCache.mp : (sweepCache.mp = doc?.getElementById?.('movie_player') || null);
+      let curMp = sweepCache.mp;
+      if (!curMp || curMp.isConnected === false) {
+        curMp = doc?.getElementById?.('movie_player') || null;
+        sweepCache.mp = curMp;
+        sweepCache.pbContainer = undefined;
+        sweepCache.pb = undefined;
+        sweepCache.tt = undefined;
+      }
       if (!curMp || !isFn(curMp.querySelector)) return;
       if (!sweepCache.pb) {
         sweepCache.pb = curMp.querySelector('.ytp-progress-bar') || null;
@@ -203,7 +212,14 @@ export function installDeferredFullscreen(ctx) {
       const tid = scheduleTimeout(() => {
         const idx = fsTooltipTimers.indexOf(tid);
         if (idx !== -1) fsTooltipTimers.splice(idx, 1);
-        const curMp = (sweepCache.mp && sweepCache.mp.isConnected !== false) ? sweepCache.mp : (sweepCache.mp = doc?.getElementById?.('movie_player') || mp);
+        let curMp = sweepCache.mp;
+        if (!curMp || curMp.isConnected === false) {
+          curMp = doc?.getElementById?.('movie_player') || mp;
+          sweepCache.mp = curMp;
+          sweepCache.pbContainer = undefined;
+          sweepCache.pb = undefined;
+          sweepCache.tt = undefined;
+        }
         dismissStaleProgressTooltip(curMp, false, sweepCache);
         if (isLast) cleanupFsTooltipSweep();
       }, PO_FS_TOOLTIP_SETTLE_DELAYS_MS[i]);

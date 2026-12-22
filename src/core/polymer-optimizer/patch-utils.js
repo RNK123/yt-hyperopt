@@ -36,12 +36,12 @@ export function poPatchPolymerTarget(ctor, applyToTarget, markerKey = '__ytHyper
   if (isObj(ctor.generatedFrom)) applyToTarget(ctor.generatedFrom);
   applyToTarget(proto);
   if (isFn(proto._registered)) {
-    if (!Array.isArray(proto.__ythoRegCbs)) {
+    if (!Object.hasOwn(proto, '__ythoRegCbs') || !Array.isArray(proto.__ythoRegCbs)) {
       const cbs = [applyToTarget];
       try { Object.defineProperty(proto, '__ythoRegCbs', { value: cbs, configurable: true }); } catch {}
       poWrapMethod(proto, '_registered', (origRegistered) => function hyperAfterRegistered() {
         const res = origRegistered.apply(this, arguments);
-        if (!proto.__ythoRegDone) {
+        if (!Object.hasOwn(proto, '__ythoRegDone') || !proto.__ythoRegDone) {
           try { Object.defineProperty(proto, '__ythoRegDone', { value: true, configurable: true }); } catch { proto.__ythoRegDone = true; }
           for (let i = 0; i < cbs.length; i++) cbs[i](proto);
         }

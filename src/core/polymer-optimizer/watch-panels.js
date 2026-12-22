@@ -316,6 +316,7 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
       if (pendingActivePanelItems.size > 0) scheduleReplay(host);
     },
     onPanelVisibilityOrExpand(host, forceResync = false) {
+      if (forceResync) invalidatePanelIndex();
       if (pendingActivePanelItems.size > 0) scheduleReplay(host);
       scheduleCoalescedResync(host, forceResync);
     },

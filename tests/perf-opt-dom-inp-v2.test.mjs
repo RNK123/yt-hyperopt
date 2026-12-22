@@ -105,6 +105,7 @@ test('watch-panels: reads scrollTop/clientHeight before dispatch, indexes panels
 test('fullscreen: defers initial tooltip dismissal to rAF and caches progress bar across sweep ticks', () => {
   let fsEl = {};
   let mpQsCalls = 0;
+  let pbQsCalls = 0;
   const rafs = [];
   const timers = [];
   const docListeners = new Map();
@@ -114,7 +115,10 @@ test('fullscreen: defers initial tooltip dismissal to rAF and caches progress ba
     classList: { contains: (c) => c === 'ytp-progress-bar-hover' },
     querySelector(sel) {
       mpQsCalls += 1;
-      if (sel === '.ytp-progress-bar') return pb;
+      if (sel === '.ytp-progress-bar') {
+        pbQsCalls += 1;
+        return pb;
+      }
       return null;
     },
   };
@@ -139,11 +143,11 @@ test('fullscreen: defers initial tooltip dismissal to rAF and caches progress ba
   for (const fn of docListeners.get('fullscreenchange') || []) fn();
   assert.equal(mpQsCalls, 0, 'no synchronous mp.querySelector inside fullscreenchange');
   rafs.shift()();
-  const afterRaf = mpQsCalls;
-  assert.ok(afterRaf >= 1);
+  const afterRafPb = pbQsCalls;
+  assert.ok(afterRafPb >= 1);
   // Subsequent sweep tick should reuse cached pb instead of re-querying .ytp-progress-bar
   timers[0]?.();
-  assert.equal(mpQsCalls, afterRaf, 'cached progress bar reused on sweep tick');
+  assert.equal(pbQsCalls, afterRafPb, 'cached progress bar reused on sweep tick');
 });
 
 test('patch-utils: poPatchPolymerTarget invokes _registered callbacks only once per proto', () => {
@@ -232,4 +236,33 @@ test('player-shield/dom-recovery: uses combined closest selector and hiddenToast
   const src = fs.readFileSync('src/core/player-shield/dom-recovery.js', 'utf8');
   assert.ok(src.includes('PS_TOAST_CONTAINER_SEL'));
   assert.ok(src.includes('hiddenToastEls = new Set()'));
+});
+
+test('Phase 4 P1 regressions: patch-utils Object.hasOwn, cold-feed MO cleanup, memory-reclaimer hidden-page filter, fullscreen sweepCache reset', () => {
+  // 1. patch-utils: subclass prototype inheriting __ythoRegDone / __ythoRegCbs must still run its own post-_registered cb
+  let baseCalls = 0;
+  let subCalls = 0;
+  class BaseEl { _registered() {} }
+  class SubEl extends BaseEl { _registered() {} }
+  poPatchPolymerTarget(BaseEl, () => { baseCalls += 1; }, '__ythoTestBase');
+  new BaseEl()._registered();
+  assert.equal(baseCalls, 2, 'base patch runs on target and once after _registered');
+  poPatchPolymerTarget(SubEl, () => { subCalls += 1; }, '__ythoTestSub');
+  new SubEl()._registered();
+  assert.equal(subCalls, 2, 'subclass patch must not be shadowed by inherited __ythoRegDone');
+
+  // 2. cold-feed: cleanupPump and startPump both invoke cleanupHeroWaits (disconnecting heroObserver)
+  const coldSrc = fs.readFileSync('src/core/polymer-optimizer/cold-feed.js', 'utf8');
+  assert.ok(/const cleanupPump = \(\) => \{\s*cleanupHeroWaits\(\);/.test(coldSrc), 'cleanupPump must disconnect heroObserver');
+  assert.ok(/pumpStarted = true;\s*cleanupHeroWaits\(\);/.test(coldSrc), 'startPump must disconnect heroObserver');
+
+  // 3. memory-reclaimer: always checks page.contains(img) regardless of visiblePages.length
+  const mrSrc = fs.readFileSync('src/core/memory-reclaimer.js', 'utf8');
+  assert.equal(mrSrc.includes('visiblePages.length > 1 && !page.contains(img)'), false);
+  assert.ok(mrSrc.includes('if (canCheckContains && !page.contains(img)) continue;'));
+
+  // 4. fullscreen: resets cached refs on movie_player replacement and re-queries null tt while hovered
+  const fsSrc = fs.readFileSync('src/core/polymer-optimizer/fullscreen.js', 'utf8');
+  assert.ok(fsSrc.includes('sweepCache.pbContainer = undefined;\n        sweepCache.pb = undefined;\n        sweepCache.tt = undefined;'));
+  assert.ok(fsSrc.includes('cached && cached.tt === null && !hasHoverCls'));
 });
