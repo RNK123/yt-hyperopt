@@ -156,8 +156,6 @@ export function hookWindowObjectProp(win, prop, callback, options = {}) {
   } catch {}
 }
 
-export { attachFullscreenListeners } from './deferred-utils.js';
-
 const docRootWaiters = new WeakMap();
 
 export function whenDocRootReady(doc, win, cb) {

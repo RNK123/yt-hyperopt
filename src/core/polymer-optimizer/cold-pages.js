@@ -462,3 +462,52 @@ export function registerColdPagePatches(ctx, deps) {
     primeColdItemSectionInstance: primeHeroContainerInstance,
   };
 }
+
+export function cpCreateHeroGate(win, host, heroMeta, heroCapMs) {
+  const startedAt = Date.now();
+  let cachedReady = false;
+  let cachedImg = null;
+  const hasMinHeroItems = () => {
+    const minItems = heroMeta.minItems;
+    if (minItems <= 1) return Boolean(host.querySelector(heroMeta.itemSelector));
+    const contents = host.querySelector('#contents');
+    const kids = contents?.children;
+    if (kids && kids.length > 0 && isFn(kids[0]?.matches)) {
+      let count = 0;
+      for (let i = 0; i < kids.length; i++) {
+        const child = kids[i];
+        if (!child) continue;
+        if (isFn(child.matches) && child.matches(heroMeta.itemSelector)) {
+          count += 1;
+        } else if (isFn(child.querySelectorAll)) {
+          count += child.querySelectorAll(heroMeta.itemSelector).length;
+        }
+        if (count >= minItems) return true;
+      }
+      return false;
+    }
+    return host.querySelectorAll(heroMeta.itemSelector).length >= minItems;
+  };
+  const isHeroReady = () => {
+    if (cachedReady) return true;
+    if ((Number(win?.scrollY) || 0) > 40) return true;
+    if (Date.now() - startedAt >= heroCapMs) return true;
+    try {
+      if (!hasMinHeroItems()) { cachedImg = null; return false; }
+      const img = host.querySelector(heroMeta.imgSelector);
+      cachedImg = img || null;
+      if (img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0)) {
+        cachedReady = true;
+        return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  return {
+    isHeroReady,
+    getCachedHeroImg: () => cachedImg,
+    getRemainingMs: () => heroCapMs - (Date.now() - startedAt),
+  };
+}

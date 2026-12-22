@@ -4,6 +4,7 @@ import {
   dom2IsExcludedImgAncestor,
   isOffloadableImage,
   mrCanReleaseHydratedInitialGlobals,
+  mrCreateBatchedRestoreScheduler,
   mrDeleteChildRange,
   mrGetImgElements,
   mrGetPageManagerPartitions,
@@ -33,10 +34,7 @@ export function installMemoryReclaimer(ctx) {
   const POST_RESTORE_COOLDOWN_MS = 15_000;
   const OFFLOAD_SCROLL_QUIET_MS = 2000;
   const SCROLL_RECLAIM_QUIET_MS = 400;
-  const IO_RESTORE_BATCH_SIZE = 16;
   const offloadedImages = new Set();
-  const pendingRestoreQueue = new Set();
-  let pendingRestoreRafId = null;
   const deferredRestoreQueue = new Set();
   const pendingOffloadQueue = new Set();
   let deferredRestoreTimer = null;
@@ -235,44 +233,8 @@ export function installMemoryReclaimer(ctx) {
     scheduleDeferredRestoreFlush(Math.max(0, getPauseUntil() - Date.now()) + 250);
   }
 
-  function clearPendingRestores() {
-    if (pendingRestoreRafId !== null && isFn(win?.cancelAnimationFrame)) {
-      try { win.cancelAnimationFrame(pendingRestoreRafId); } catch {}
-    }
-    pendingRestoreRafId = null;
-    pendingRestoreQueue.clear();
-  }
-
-  function flushPendingRestores() {
-    pendingRestoreRafId = null;
-    if (!config.enabled || !config.offloadOffscreenImages) {
-      pendingRestoreQueue.clear();
-      return;
-    }
-    let processed = 0;
-    for (const img of pendingRestoreQueue) {
-      pendingRestoreQueue.delete(img);
-      if (!img || img.isConnected === false) continue;
-      restoreImage(img);
-      processed += 1;
-      if (processed >= IO_RESTORE_BATCH_SIZE) break;
-    }
-    if (pendingRestoreQueue.size > 0 && isFn(win?.requestAnimationFrame)) {
-      pendingRestoreRafId = win.requestAnimationFrame(flushPendingRestores);
-    }
-  }
-
-  function scheduleBatchedRestore(img) {
-    if (!img || (img.__ythoSaved === undefined && !savedImages.has(img))) return;
-    if (!isFn(win?.requestAnimationFrame)) {
-      restoreImage(img);
-      return;
-    }
-    pendingRestoreQueue.add(img);
-    if (pendingRestoreRafId === null) {
-      pendingRestoreRafId = win.requestAnimationFrame(flushPendingRestores);
-    }
-  }
+  const { clearPendingRestores, scheduleBatchedRestore, deletePendingRestore } =
+    mrCreateBatchedRestoreScheduler(win, config, savedImages, restoreImage);
 
   function restoreAllOffloaded() {
     clearPendingRestores();
@@ -317,7 +279,7 @@ export function installMemoryReclaimer(ctx) {
           else scheduleBatchedRestore(target);
         } else if (!inTransition && !fs) {
           if (deferredRestoreQueue.size > 0) deferredRestoreQueue.delete(target);
-          if (pendingRestoreQueue.size > 0) pendingRestoreQueue.delete(target);
+          deletePendingRestore(target);
           if (hasRic) {
             const lastRestored = !doc.hidden ? restoredAt.get(target) : undefined;
             if (

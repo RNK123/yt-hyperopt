@@ -338,3 +338,48 @@ export function mrCanReleaseHydratedInitialGlobals(win, doc) {
   const activeRoot = doc.querySelector('ytd-browse:not([hidden]), ytd-search:not([hidden]), ytd-page-manager > :not([hidden])');
   return Boolean(activeRoot);
 }
+
+const MR_IO_RESTORE_BATCH_SIZE = 16;
+
+export function mrCreateBatchedRestoreScheduler(win, config, savedImages, restoreImage) {
+  const queue = new Set();
+  let rafId = null;
+  function clear() {
+    if (rafId !== null && isFn(win?.cancelAnimationFrame)) {
+      try { win.cancelAnimationFrame(rafId); } catch {}
+    }
+    rafId = null;
+    queue.clear();
+  }
+  function flush() {
+    rafId = null;
+    if (!config.enabled || !config.offloadOffscreenImages) {
+      queue.clear();
+      return;
+    }
+    let processed = 0;
+    for (const img of queue) {
+      queue.delete(img);
+      if (!img || img.isConnected === false) continue;
+      restoreImage(img);
+      processed += 1;
+      if (processed >= MR_IO_RESTORE_BATCH_SIZE) break;
+    }
+    if (queue.size > 0 && isFn(win?.requestAnimationFrame)) {
+      rafId = win.requestAnimationFrame(flush);
+    }
+  }
+  function schedule(img) {
+    if (!img || (img.__ythoSaved === undefined && !savedImages.has(img))) return;
+    if (!isFn(win?.requestAnimationFrame)) {
+      restoreImage(img);
+      return;
+    }
+    queue.add(img);
+    if (rafId === null) rafId = win.requestAnimationFrame(flush);
+  }
+  function remove(img) {
+    if (queue.size > 0) queue.delete(img);
+  }
+  return { clearPendingRestores: clear, scheduleBatchedRestore: schedule, deletePendingRestore: remove };
+}

@@ -2,6 +2,7 @@ import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 import { extractDeferredColdPageItems } from '../payload-trimmer/feed-ads.js';
 import {
   COLD_PAGES_INITIAL_ITEMS,
+  cpCreateHeroGate,
   cpGetHeroMetaForKind,
   cpIsAppRoutePath,
   cpIsColdNonMediaPath,
@@ -602,47 +603,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       } catch {}
     };
 
-    const startedAt = Date.now();
-    let cachedHeroReady = false;
-    let cachedHeroImg = null;
-    const hasMinHeroItems = () => {
-      const minItems = heroMeta.minItems;
-      if (minItems <= 1) return Boolean(host.querySelector(heroMeta.itemSelector));
-      const contents = host.querySelector('#contents');
-      const kids = contents?.children;
-      if (kids && kids.length > 0 && isFn(kids[0]?.matches)) {
-        let count = 0;
-        for (let i = 0; i < kids.length; i++) {
-          const child = kids[i];
-          if (!child) continue;
-          if (isFn(child.matches) && child.matches(heroMeta.itemSelector)) {
-            count += 1;
-          } else if (isFn(child.querySelectorAll)) {
-            count += child.querySelectorAll(heroMeta.itemSelector).length;
-          }
-          if (count >= minItems) return true;
-        }
-        return false;
-      }
-      return host.querySelectorAll(heroMeta.itemSelector).length >= minItems;
-    };
-    const isHeroReady = () => {
-      if (cachedHeroReady) return true;
-      if ((Number(win?.scrollY) || 0) > 40) return true;
-      if (Date.now() - startedAt >= COLD_FEED_HERO_CAP_MS) return true;
-      try {
-        if (!hasMinHeroItems()) { cachedHeroImg = null; return false; }
-        const img = host.querySelector(heroMeta.imgSelector);
-        cachedHeroImg = img || null;
-        if (img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0)) {
-          cachedHeroReady = true;
-          return true;
-        }
-        return false;
-      } catch {
-        return true;
-      }
-    };
+    const heroGate = cpCreateHeroGate(win, host, heroMeta, COLD_FEED_HERO_CAP_MS);
     const tryStartOrObserve = () => {
       if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) {
         cleanupHeroWaits();
@@ -652,12 +613,12 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         cleanupHeroWaits();
         return;
       }
-      if (isHeroReady()) {
+      if (heroGate.isHeroReady()) {
         cleanupHeroWaits();
         startPump();
         return;
       }
-      bindHeroImgListener(cachedHeroImg);
+      bindHeroImgListener(heroGate.getCachedHeroImg());
       if (pumpStarted) {
         cleanupHeroWaits();
         return;
@@ -668,15 +629,15 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
           try {
             heroObserver = new win.MutationObserver(() => {
               if (pumpStarted || myGen !== coldFeedSliceGen) { cleanupHeroWaits(); return; }
-              if (isHeroReady()) { cleanupHeroWaits(); startPump(); }
-              else bindHeroImgListener(cachedHeroImg);
+              if (heroGate.isHeroReady()) { cleanupHeroWaits(); startPump(); }
+              else bindHeroImgListener(heroGate.getCachedHeroImg());
             });
             heroObserver.observe(obsTarget, { childList: true, subtree: true });
           } catch { heroObserver = null; }
         }
       }
       if (localTimer === null) {
-        const rem = COLD_FEED_HERO_CAP_MS - (Date.now() - startedAt);
+        const rem = heroGate.getRemainingMs();
         localTimer = st(waitHeroOrCap, Math.max(16, heroObserver ? rem : Math.min(COLD_FEED_HERO_POLL_MS, rem)));
       }
     };

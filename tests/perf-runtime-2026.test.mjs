@@ -11,7 +11,7 @@ import { installShieldIframeGuard } from '../src/core/player-shield/iframe-guard
 import { installShieldRequestHooks } from '../src/core/player-shield/request-hooks.js';
 import { stripAdsFromFeedData } from '../src/core/payload-trimmer/feed-ads.js';
 import { installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
-import { attachFullscreenListeners } from '../src/core/dom-helpers/events.js';
+import { attachFullscreenListeners } from '../src/core/dom-helpers/deferred-utils.js';
 import { installMediaOptimizer } from '../src/core/media-optimizer.js';
 import { installFlashbangDefender } from '../src/core/flashbang-defender.js';
 import { installTimerScheduler } from '../src/core/timer-scheduler.js';
