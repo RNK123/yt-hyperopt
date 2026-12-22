@@ -335,7 +335,14 @@ export function createShieldDomRecovery(ctx, env) {
         const hit = titleEl.closest?.(PS_TOAST_CONTAINER_SEL) || null;
         const container = hit
           ? (hit.parentElement?.classList?.contains?.('ytSnackbarContainerOpened') ? hit.parentElement : hit)
-          : (titleEl.closest?.('.ytSnackbarContainerOpened') || titleEl);
+          : (
+            titleEl.closest?.('.ytSnackbarContainerOpened') ||
+            titleEl.closest?.('snackbar-view-model') ||
+            titleEl.closest?.('yt-snackbar-view-model') ||
+            titleEl.closest?.('tp-yt-paper-toast') ||
+            titleEl.closest?.('#toast') ||
+            titleEl
+          );
         if (!isInterruptionSnackbarText(titleEl?.textContent || '')) {
           if (container?.getAttribute?.('data-ytho-toast-hidden') === '1' || hiddenToastEls.has(container)) {
             unhideToastEl(container);

@@ -1,13 +1,7 @@
 import { isObj, isStr } from '../dom-helpers.js';
 
 export const ptMkSet = (s) => new Set(s.split(' '));
-export {
-  COMMERCIAL_SHELF_KEY_SET,
-  SIDEBAR_STRUCTURAL_KEY_SET,
-  extractDeferredColdPageItems,
-  extractDeferredHomeRichGridItems,
-  ptTrimJsonPayload,
-} from './deferred-feed.js';
+export * from './deferred-feed.js';
 
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 export const PROMOTED_ITEM_KEY_SET = ptMkSet(

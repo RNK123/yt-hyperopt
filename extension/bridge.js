@@ -281,24 +281,11 @@
 
     const cleanFull = sanitizeConfigSubset(detail);
     if (!cleanFull) return;
-    if (coalesceTimer === null) {
-      pendingConfigWrite = cleanFull;
-      pendingConfigFullFallback = null;
-      pendingConfigIsPartial = false;
-      pendingConfigNeedsRead = false;
-      flushPendingConfigWrite();
-      if (typeof setTimeout === 'function') {
-        coalesceTimer = setTimeout(() => {
-          coalesceTimer = null;
-          if (pendingConfigWrite) flushPendingConfigWrite();
-        }, CONFIG_WRITE_COALESCE_MS);
-      }
-    } else {
-      pendingConfigWrite = cleanFull;
-      pendingConfigFullFallback = null;
-      pendingConfigIsPartial = false;
-      pendingConfigNeedsRead = false;
-    }
+    pendingConfigWrite = cleanFull;
+    pendingConfigFullFallback = null;
+    pendingConfigIsPartial = false;
+    pendingConfigNeedsRead = false;
+    flushPendingConfigWrite();
   });
 
   window.addEventListener('yt-hyperopt:telemetry-flush', (ev) => {

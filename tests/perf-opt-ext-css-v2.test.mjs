@@ -268,7 +268,7 @@ test('src/core/telemetry-collector.js & src/popup/{render,lifecycle}.js: hot-pat
 
   const pageHideMatch = tc.match(/function onPageHide\(\) \{([\s\S]*?)\n  \}/);
   assert.ok(pageHideMatch, 'Expected onPageHide');
-  assert.ok(pageHideMatch[1].includes('lastFlushAt') && pageHideMatch[1].includes('shouldFlushOnVisibilityHide()'));
+  assert.ok(pageHideMatch[1].includes('finalizeColdLcp()') && pageHideMatch[1].includes('flushNow()'));
 
   const renderSrc = readText('src/popup/render.js');
   const eqMatch = renderSrc.match(/function isConfigShallowEqual\(a, b\) \{([\s\S]*?)\n\}/);

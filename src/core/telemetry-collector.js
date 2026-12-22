@@ -556,13 +556,10 @@ export function installTelemetryCollector(ctx) {
     return batch;
   }
 
-  let lastFlushAt = 0;
-
   function flushNow() {
     if (destroyed) return false;
     const batch = buildAndDrainBatch();
     if (!batch || !dispatchJsonEvent(win, 'yt-hyperopt:telemetry-flush', batch)) return false;
-    lastFlushAt = monoNow(win);
     sessionSummary.flushesSent += 1;
     return true;
   }
@@ -669,7 +666,6 @@ export function installTelemetryCollector(ctx) {
 
   function onPageHide() {
     finalizeColdLcp();
-    if (lastFlushAt > 0 && monoNow(win) - lastFlushAt < 250 && !shouldFlushOnVisibilityHide()) return;
     flushNow();
   }
 
