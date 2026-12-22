@@ -2,6 +2,8 @@ import { attachFullscreenListeners, bumpDeadline, isDocumentFullscreen, isFn, is
 
 const PO_FS_POLISH_WINDOW_MS = 32;
 const PO_FS_EXIT_BOOST_MS = 220;
+const PO_FS_TOOLTIP_SETTLE_DELAYS_MS = [80, 220, 420];
+const PO_FS_TOOLTIP_DETACH_GAP_PX = 110;
 const PO_FS_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
 const PO_FS_PANEL_OPEN_ACTIONS = new Set([
   'changeEngagementPanelVisibilityAction', 'showEngagementPanelEndpoint', 'scrollToEngagementPanelCommand',
@@ -39,6 +41,11 @@ export function installDeferredFullscreen(ctx) {
   let exitNudged = false;
   let coldFsReconcileTimer = null;
   let coldFsReconciled = false;
+  let fsTooltipTimers = [];
+  let fsTooltipMoveListener = null;
+  let fsTooltipMoveX = null;
+  let fsTooltipMoveY = null;
+  let fsTooltipUserMoved = false;
 
   const hasHostFullscreenAttr = (h) => Boolean(h && (h.hasAttribute?.('fullscreen') || (isFn(h.getAttribute) && h.getAttribute('fullscreen') !== null)));
   const getDocFsEl = () => doc && (doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement || null);
@@ -55,6 +62,122 @@ export function installDeferredFullscreen(ctx) {
     if (coldFsReconcileTimer !== null) {
       try { cancelTimeout(coldFsReconcileTimer); } catch {}
       coldFsReconcileTimer = null;
+    }
+  };
+
+  const cleanupFsTooltipSweep = () => {
+    for (let i = 0; i < fsTooltipTimers.length; i++) {
+      try { cancelTimeout(fsTooltipTimers[i]); } catch {}
+    }
+    fsTooltipTimers = [];
+    if (fsTooltipMoveListener && isFn(doc?.removeEventListener)) {
+      try { doc.removeEventListener('pointermove', fsTooltipMoveListener, true); } catch {}
+      fsTooltipMoveListener = null;
+    }
+    fsTooltipMoveX = null;
+    fsTooltipMoveY = null;
+    fsTooltipUserMoved = false;
+  };
+
+  const dismissStaleProgressTooltip = (mp, forceIfActive = false) => {
+    if (!config.enabled || !mp || mp.isConnected === false || !isFn(mp.querySelector)) return false;
+    const pbContainer = mp.querySelector('.ytp-progress-bar-container') || null;
+    if (mp.classList?.contains?.('ytp-scrubbing') || pbContainer?.classList?.contains?.('ytp-drag')) {
+      return false;
+    }
+    const hasHoverCls = Boolean(mp.classList?.contains?.('ytp-progress-bar-hover'));
+    const tt = mp.querySelector('.ytp-tooltip.ytp-preview') || null;
+    const ttVisible = Boolean(tt && tt.style?.display !== 'none');
+    if (!hasHoverCls && !ttVisible) return false;
+
+    const pb = pbContainer?.querySelector?.('.ytp-progress-bar') || mp.querySelector('.ytp-progress-bar') || null;
+    if (!forceIfActive) {
+      let isStale = !fsTooltipUserMoved;
+      if (!isStale && pb && isFn(pb.matches)) {
+        try {
+          const hovered = pb.matches(':hover') || Boolean(pbContainer && isFn(pbContainer.matches) && pbContainer.matches(':hover'));
+          if (!hovered) isStale = true;
+        } catch {}
+      }
+      if (!isStale && ttVisible && pb && isFn(tt.getBoundingClientRect) && isFn(pb.getBoundingClientRect)) {
+        try {
+          const ttRect = tt.getBoundingClientRect();
+          const pbRect = pb.getBoundingClientRect();
+          if (
+            ttRect && pbRect && ttRect.height > 0 && pbRect.height > 0 &&
+            (pbRect.top - ttRect.bottom > PO_FS_TOOLTIP_DETACH_GAP_PX || ttRect.top > pbRect.bottom)
+          ) {
+            isStale = true;
+          }
+        } catch {}
+      }
+      if (!isStale) return false;
+    }
+
+    const MouseEv = win.MouseEvent || (typeof MouseEvent === 'function' ? MouseEvent : null);
+    const PointerEv = win.PointerEvent || (typeof PointerEvent === 'function' ? PointerEvent : null);
+    const isStillActive = () =>
+      (hasHoverCls
+        ? Boolean(mp.classList?.contains?.('ytp-progress-bar-hover'))
+        : Boolean(tt && tt.style?.display !== 'none'));
+
+    if (MouseEv && pb && isFn(pb.dispatchEvent)) {
+      try {
+        pb.dispatchEvent(new MouseEv('mouseout', { bubbles: true, cancelable: true, relatedTarget: mp }));
+      } catch {}
+    }
+    if (isStillActive() && PointerEv && pb && isFn(pb.dispatchEvent)) {
+      try {
+        pb.dispatchEvent(new PointerEv('pointerout', { bubbles: true, cancelable: true, relatedTarget: mp }));
+      } catch {}
+    }
+    if (isStillActive() && MouseEv && pbContainer && pbContainer !== pb && isFn(pbContainer.dispatchEvent)) {
+      try {
+        pbContainer.dispatchEvent(new MouseEv('mouseout', { bubbles: true, cancelable: true, relatedTarget: mp }));
+      } catch {}
+    }
+    return true;
+  };
+
+  const scheduleFsTooltipSweep = () => {
+    cleanupFsTooltipSweep();
+    if (!config.enabled) return;
+    const mp = doc?.getElementById?.('movie_player') || null;
+    if (!mp || mp.isConnected === false || !isFn(mp.querySelector) || !mp.querySelector('.ytp-progress-bar')) return;
+
+    dismissStaleProgressTooltip(mp, true);
+
+    if (isFn(doc?.addEventListener)) {
+      fsTooltipMoveListener = (ev) => {
+        const cx = ev?.clientX;
+        const cy = ev?.clientY;
+        if (typeof cx !== 'number' || typeof cy !== 'number') return;
+        if (fsTooltipMoveX === null) {
+          fsTooltipMoveX = cx;
+          fsTooltipMoveY = cy;
+          return;
+        }
+        if (Math.abs(cx - fsTooltipMoveX) > 2 || Math.abs(cy - fsTooltipMoveY) > 2) {
+          fsTooltipUserMoved = true;
+        }
+      };
+      try {
+        doc.addEventListener('pointermove', fsTooltipMoveListener, { capture: true, passive: true });
+      } catch {
+        fsTooltipMoveListener = null;
+      }
+    }
+
+    for (let i = 0; i < PO_FS_TOOLTIP_SETTLE_DELAYS_MS.length; i++) {
+      const isLast = i === PO_FS_TOOLTIP_SETTLE_DELAYS_MS.length - 1;
+      const tid = scheduleTimeout(() => {
+        const idx = fsTooltipTimers.indexOf(tid);
+        if (idx !== -1) fsTooltipTimers.splice(idx, 1);
+        const curMp = doc?.getElementById?.('movie_player') || mp;
+        dismissStaleProgressTooltip(curMp, false);
+        if (isLast) cleanupFsTooltipSweep();
+      }, PO_FS_TOOLTIP_SETTLE_DELAYS_MS[i]);
+      fsTooltipTimers.push(tid);
     }
   };
 
@@ -224,6 +347,7 @@ export function installDeferredFullscreen(ctx) {
   const onFsChange = (ms) => {
     markFsTransition(ms);
     ctx.fsPolishUntil = bumpDeadline(ctx.fsPolishUntil || 0, PO_FS_POLISH_WINDOW_MS);
+    scheduleFsTooltipSweep();
     const host = getWatchHost();
     if (isDocumentFullscreen(doc)) {
       exitNudged = false;
@@ -364,6 +488,7 @@ export function installDeferredFullscreen(ctx) {
     exitNudged = false;
     coldFsReconciled = false;
     cleanupColdFsReconcile();
+    cleanupFsTooltipSweep();
     cleanupExitDriver();
     clearFsExiting();
     cachedWatchHost = null;
