@@ -445,6 +445,7 @@
       verEntry = createEmptyVersionEntry(ts);
       state.byVersion[ver] = verEntry;
     }
+    let changed = Boolean(batch.newSession);
     if (verEntry) {
       verEntry.lastSeen = ts;
       if (batch.newSession) verEntry.sessions += 1;
@@ -459,6 +460,7 @@
         const rounded = Math.round(val);
         const prev = Object.hasOwn(state.totals, key) ? state.totals[key] : 0;
         state.totals[key] = prev + rounded;
+        changed = true;
       }
       const spaDelta = posInt('spaNavCount');
       const recDelta = posInt('playerShieldRecoveries');
@@ -490,6 +492,7 @@
             const rounded = Math.round(v);
             target.push(rounded);
             if (verTarget) verTarget.push(rounded);
+            changed = true;
           }
         }
         capArray(target, MAX_TIMING_SAMPLES);
@@ -513,50 +516,74 @@
       const r = batch.resources;
       if (isPosNum(r.jsHeapMB)) {
         const heap = Math.round(r.jsHeapMB);
+        if (state.resources.lastJsHeapMB !== heap) changed = true;
         state.resources.lastJsHeapMB = heap;
-        if (state.resources.peakJsHeapMB === null || heap > state.resources.peakJsHeapMB) state.resources.peakJsHeapMB = heap;
-        if (verEntry && (verEntry.peakJsHeapMB === null || heap > verEntry.peakJsHeapMB)) verEntry.peakJsHeapMB = heap;
+        if (state.resources.peakJsHeapMB === null || heap > state.resources.peakJsHeapMB) {
+          state.resources.peakJsHeapMB = heap;
+          changed = true;
+        }
+        if (verEntry && (verEntry.peakJsHeapMB === null || heap > verEntry.peakJsHeapMB)) {
+          verEntry.peakJsHeapMB = heap;
+          changed = true;
+        }
       }
       if (isPosNum(r.domNodes)) {
         const dom = Math.round(r.domNodes);
+        if (state.resources.lastDomNodes !== dom) changed = true;
         state.resources.lastDomNodes = dom;
-        if (dom > state.resources.peakDomNodes) state.resources.peakDomNodes = dom;
-        if (dom > (day.peakDomNodes || 0)) day.peakDomNodes = dom;
-        if (verEntry && dom > (verEntry.peakDomNodes || 0)) verEntry.peakDomNodes = dom;
+        if (dom > state.resources.peakDomNodes) {
+          state.resources.peakDomNodes = dom;
+          changed = true;
+        }
+        if (dom > (day.peakDomNodes || 0)) {
+          day.peakDomNodes = dom;
+          changed = true;
+        }
+        if (verEntry && dom > (verEntry.peakDomNodes || 0)) {
+          verEntry.peakDomNodes = dom;
+          changed = true;
+        }
       }
       if (isPosNum(r.longTasks)) {
         const lt = Math.round(r.longTasks);
         state.totals.longTasks = (state.totals.longTasks || 0) + lt;
         day.longTasks += lt;
         if (verEntry) verEntry.longTasks = (verEntry.longTasks || 0) + lt;
+        changed = true;
       }
       if (isPosNum(r.maxLongTaskMs) && r.maxLongTaskMs > state.resources.maxLongTaskMs) {
         state.resources.maxLongTaskMs = Math.round(r.maxLongTaskMs);
+        changed = true;
       }
       if (isPosNum(r.slowInteractions)) {
         const si = Math.round(r.slowInteractions);
         state.totals.slowInteractions = (state.totals.slowInteractions || 0) + si;
         day.slowInteractions = (day.slowInteractions || 0) + si;
         if (verEntry) verEntry.slowInteractions += si;
+        changed = true;
       }
       if (isPosNum(r.maxInteractionMs) && r.maxInteractionMs > state.resources.maxInteractionMs) {
         state.resources.maxInteractionMs = Math.round(r.maxInteractionMs);
+        changed = true;
       }
       if (isPosNum(r.rebuffers)) {
         const rb = Math.round(r.rebuffers);
         state.totals.rebuffers = (state.totals.rebuffers || 0) + rb;
         day.rebuffers = (day.rebuffers || 0) + rb;
         if (verEntry) verEntry.rebuffers += rb;
+        changed = true;
       }
       if (isPosNum(r.totalVideoFrames)) {
         const tf = Math.round(r.totalVideoFrames);
         state.totals.totalVideoFrames = (state.totals.totalVideoFrames || 0) + tf;
         if (verEntry) verEntry.totalVideoFrames += tf;
+        changed = true;
       }
       if (isPosNum(r.droppedVideoFrames)) {
         const df = Math.round(r.droppedVideoFrames);
         state.totals.droppedVideoFrames = (state.totals.droppedVideoFrames || 0) + df;
         if (verEntry) verEntry.droppedVideoFrames += df;
+        changed = true;
       }
     }
 
@@ -571,10 +598,12 @@
           msg: typeof ev.msg === 'string' ? ev.msg.slice(0, 120) : '',
           ver,
         });
+        changed = true;
       }
       capArray(state.recentEvents, MAX_RECENT_EVENTS);
     }
 
+    if (!changed) return false;
     pruneDailyMap(state.daily);
     pruneVersionMap(state.byVersion);
     return true;

@@ -96,11 +96,14 @@ function replaceConfig(fullConfig) {
   return commitConfig(payload, payload, writeSeq);
 }
 
+let skipNextSbUiSync = false;
+
 function handleToggleChange(key, checked) {
   currentConfig[key] = Boolean(checked);
   if (key === 'enabled') updateHeaderAndDisabledState();
   else if (key === 'sponsorBlock') {
     updateSponsorBlockCategoriesUI();
+    skipNextSbUiSync = true;
     if (hasLiveSnapshot && lastStats) renderKpis(lastStats, currentConfig);
   } else if (key === 'proactiveAdShield') {
     if (hasLiveSnapshot && lastStats) renderKpis(lastStats, currentConfig);

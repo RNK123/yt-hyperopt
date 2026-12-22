@@ -95,6 +95,13 @@
   let applyingDepth = 0;
   let storageWriteChain = Promise.resolve();
   let lastAppliedConfig = null;
+  let cachedStoredConfig = null;
+  const CONFIG_WRITE_COALESCE_MS = 100;
+  let coalesceTimer = null;
+  let pendingConfigWrite = null;
+  let pendingConfigFullFallback = null;
+  let pendingConfigIsPartial = false;
+  let pendingConfigNeedsRead = false;
   const cloneCfg = (c) => (Array.isArray(c.sponsorBlockCategories) ? { ...c, sponsorBlockCategories: [...c.sponsorBlockCategories] } : { ...c });
 
   let cachedDigestKeys = null;
@@ -178,6 +185,50 @@
   const emitEvent = (name, payload) => window.dispatchEvent(new CustomEvent(name, { detail: JSON.stringify(payload) }));
   const enqueueStorageMutation = (task) => (storageWriteChain = storageWriteChain.then(task, task));
 
+  function flushPendingConfigWrite() {
+    if (coalesceTimer !== null) {
+      clearTimeout(coalesceTimer);
+      coalesceTimer = null;
+    }
+    if (!pendingConfigWrite || !ext?.storage?.local?.set) return;
+    const patch = pendingConfigWrite;
+    const fallback = pendingConfigFullFallback;
+    const isPartial = pendingConfigIsPartial;
+    const needsRead = pendingConfigNeedsRead;
+    pendingConfigWrite = null;
+    pendingConfigFullFallback = null;
+    pendingConfigIsPartial = false;
+    pendingConfigNeedsRead = false;
+
+    enqueueStorageMutation(async () => {
+      try {
+        if (isPartial) {
+          let latest = cachedStoredConfig;
+          if (needsRead && ext.storage.local.get) {
+            const data = await ext.storage.local.get(CONFIG_STORAGE_KEY);
+            if (isPlainObject(data?.[CONFIG_STORAGE_KEY])) {
+              latest = data[CONFIG_STORAGE_KEY];
+              cachedStoredConfig = cloneCfg(latest);
+            }
+          }
+          const base = latest || fallback || {};
+          const merged = { ...base, ...patch };
+          cachedStoredConfig = cloneCfg(merged);
+          await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: merged });
+        } else {
+          cachedStoredConfig = cloneCfg(patch);
+          await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: patch });
+        }
+      } catch {
+        // Ignore storage write failures
+      }
+    });
+  }
+
+  window.addEventListener('pagehide', () => {
+    if (pendingConfigWrite) flushPendingConfigWrite();
+  }, { passive: true });
+
   window.addEventListener('yt-hyperopt:res', (ev) => {
     const msg = parseDetail(ev?.detail);
     const resolve = msg?.id && pending.get(msg.id);
@@ -198,33 +249,56 @@
       const cleanPartial = sanitizeConfigSubset(detail.partial);
       if (!cleanPartial) return;
       const cleanFull = detail.full !== undefined ? sanitizeConfigSubset(detail.full) : null;
-      enqueueStorageMutation(async () => {
-        try {
-          let latest = null;
-          if (ext.storage.local.get) {
-            const data = await ext.storage.local.get(CONFIG_STORAGE_KEY);
-            if (isPlainObject(data?.[CONFIG_STORAGE_KEY])) {
-              latest = data[CONFIG_STORAGE_KEY];
-            }
-          }
-          const base = latest || cleanFull || {};
-          await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: { ...base, ...cleanPartial } });
-        } catch {
-          // Ignore storage write failures
+      if (coalesceTimer === null) {
+        // Leading edge: write immediately (preserving concurrent read-before-write safety), then coalesce burst updates
+        pendingConfigWrite = cleanPartial;
+        pendingConfigFullFallback = cleanFull;
+        pendingConfigIsPartial = true;
+        pendingConfigNeedsRead = Boolean(ext.storage.local.get);
+        flushPendingConfigWrite();
+        if (typeof setTimeout === 'function') {
+          coalesceTimer = setTimeout(() => {
+            coalesceTimer = null;
+            if (pendingConfigWrite) flushPendingConfigWrite();
+          }, CONFIG_WRITE_COALESCE_MS);
         }
-      });
+      } else {
+        // Trailing burst: coalesce in memory against cachedStoredConfig with zero extra storage.local.get round-trips
+        if (pendingConfigIsPartial && pendingConfigWrite) {
+          pendingConfigWrite = { ...pendingConfigWrite, ...cleanPartial };
+          if (cleanFull) pendingConfigFullFallback = cleanFull;
+        } else if (pendingConfigWrite) {
+          pendingConfigWrite = { ...pendingConfigWrite, ...cleanPartial };
+        } else {
+          pendingConfigWrite = cleanPartial;
+          pendingConfigFullFallback = cleanFull;
+          pendingConfigIsPartial = true;
+          pendingConfigNeedsRead = false;
+        }
+      }
       return;
     }
 
     const cleanFull = sanitizeConfigSubset(detail);
     if (!cleanFull) return;
-    enqueueStorageMutation(async () => {
-      try {
-        await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: cleanFull });
-      } catch {
-        // Ignore storage write failures
+    if (coalesceTimer === null) {
+      pendingConfigWrite = cleanFull;
+      pendingConfigFullFallback = null;
+      pendingConfigIsPartial = false;
+      pendingConfigNeedsRead = false;
+      flushPendingConfigWrite();
+      if (typeof setTimeout === 'function') {
+        coalesceTimer = setTimeout(() => {
+          coalesceTimer = null;
+          if (pendingConfigWrite) flushPendingConfigWrite();
+        }, CONFIG_WRITE_COALESCE_MS);
       }
-    });
+    } else {
+      pendingConfigWrite = cleanFull;
+      pendingConfigFullFallback = null;
+      pendingConfigIsPartial = false;
+      pendingConfigNeedsRead = false;
+    }
   });
 
   window.addEventListener('yt-hyperopt:telemetry-flush', (ev) => {
@@ -328,6 +402,7 @@
       .then(async ([data]) => {
         const storedCfg = data?.[CONFIG_STORAGE_KEY];
         if (storedCfg && typeof storedCfg === 'object') {
+          cachedStoredConfig = cloneCfg(storedCfg);
           const mainDigest = document.documentElement?.getAttribute?.('data-ytho-cfg');
           if (mainDigest && mainDigest === computeCfgDigest(storedCfg)) {
             lastAppliedConfig = cloneCfg(storedCfg);
@@ -345,6 +420,7 @@
       if (areaName !== 'local' || !changes?.[CONFIG_STORAGE_KEY]) return;
       const nextCfg = changes[CONFIG_STORAGE_KEY].newValue;
       if (nextCfg && typeof nextCfg === 'object') {
+        cachedStoredConfig = cloneCfg(nextCfg);
         applyStoredConfigToMain(nextCfg).catch(() => {});
       }
     });

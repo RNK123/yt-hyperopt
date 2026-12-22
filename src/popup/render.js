@@ -8,15 +8,15 @@ function updateHeaderAndDisabledState() {
     setClass(statusPill, 'is-inactive', isEnabled && !hasLiveSnapshot);
   }
   if (statusText) {
+    let nextStatus = 'Hors YouTube';
     if (!isEnabled) {
-      statusText.textContent = 'En pause';
+      nextStatus = 'En pause';
     } else if (hasLiveSnapshot) {
-      statusText.textContent = 'Actif';
+      nextStatus = 'Actif';
     } else if (activeTabId !== null) {
-      statusText.textContent = 'Inactif';
-    } else {
-      statusText.textContent = 'Hors YouTube';
+      nextStatus = 'Inactif';
     }
+    setTextIfChanged(statusText, 'statusText', nextStatus);
   }
 }
 
@@ -36,7 +36,12 @@ function isConfigShallowEqual(a, b) {
     const va = a[k];
     const vb = b[k];
     if (k === 'sponsorBlockCategories') {
-      if (normalizeCategories(va).join(',') !== normalizeCategories(vb).join(',')) return false;
+      const ca = normalizeCategories(va);
+      const cb = normalizeCategories(vb);
+      if (ca.length !== cb.length) return false;
+      for (let j = 0; j < ca.length; j += 1) {
+        if (ca[j] !== cb[j]) return false;
+      }
       continue;
     }
     if (k === 'autoDiscardMinutes') {
@@ -200,7 +205,11 @@ function renderUpdateState(state) {
     setTextIfChanged(updateBannerText, 'updateBannerText', bannerMsg);
   }
   if (btnUpdateInstall) {
-    btnUpdateInstall.textContent = isNativeReady ? 'Appliquer' : isFirefox ? 'Installer' : 'Télécharger';
+    setTextIfChanged(
+      btnUpdateInstall,
+      'btnUpdateInstall',
+      isNativeReady ? 'Appliquer' : isFirefox ? 'Installer' : 'Télécharger'
+    );
     btnUpdateInstall.disabled = isNativeDownloading || !canAct;
   }
 
@@ -214,11 +223,15 @@ function renderUpdateState(state) {
 
   if (btnUpdateDownload) {
     setClass(btnUpdateDownload, 'hidden', !hasUpdate || isNativeDownloading);
-    btnUpdateDownload.textContent = isNativeReady
-      ? `Appliquer v${state.latestVersion}`
-      : isFirefox
-        ? `Installer v${state.latestVersion}`
-        : `Télécharger v${state.latestVersion}`;
+    setTextIfChanged(
+      btnUpdateDownload,
+      'btnUpdateDownload',
+      isNativeReady
+        ? `Appliquer v${state.latestVersion}`
+        : isFirefox
+          ? `Installer v${state.latestVersion}`
+          : `Télécharger v${state.latestVersion}`
+    );
     btnUpdateDownload.disabled = !canAct;
   }
 
@@ -244,7 +257,7 @@ function renderUpdateState(state) {
   }
 }
 
-function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
+function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false, skipSbUiUpdate = false) {
   const source = cfg && typeof cfg === 'object' ? cfg : {};
   const merged = mergeWithDefaults
     ? { ...cloneDefaultConfig(), ...source }
@@ -264,7 +277,7 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false) {
   }
 
   updateGroupCounts();
-  updateSponsorBlockCategoriesUI();
+  if (!skipSbUiUpdate) updateSponsorBlockCategoriesUI();
   updateAutoDiscardDelayUI();
   updateHeaderAndDisabledState();
   if (!skipKpis && hasLiveSnapshot && lastStats) {
@@ -299,8 +312,10 @@ function renderSnapshot(snap, options) {
   const canSyncConfig = !ignoreConfig && (fromPoll ? pendingConfigWrites === 0 : pendingConfigWrites <= 1);
   if (snap.config && typeof snap.config === 'object' && canSyncConfig) {
     if (!configHydrated || !isConfigShallowEqual(currentConfig, snap.config)) {
-      applyConfigToControls(snap.config, false, true);
+      applyConfigToControls(snap.config, false, true, skipNextSbUiSync && snap.config.sponsorBlock === currentConfig.sponsorBlock);
+      skipNextSbUiSync = false;
     } else {
+      skipNextSbUiSync = false;
       updateHeaderAndDisabledState();
     }
   } else {

@@ -218,7 +218,7 @@ try {
       ? globalThis.__YTHO_UPDATER__.createUpdateChecker(ext, {
           onStatusChange: async () => {
             const cfg = sanitizeConfig(await readStoredConfigRaw());
-            await syncActionBadge(cfg, true);
+            await syncActionBadge(cfg);
           },
         })
       : null;
@@ -343,7 +343,21 @@ try {
     autoDiscardEnabled = Boolean(clean.enabled && clean.autoDiscardBackgroundTabs);
     hydrated = true;
     syncTabListeners();
-    await Promise.all([syncDiscardAlarm(clean, force), syncDnrRuleset(clean, force), syncActionBadge(clean, force)]);
+    const alarmActive = autoDiscardEnabled;
+    const alarmPeriod = alarmActive ? Math.max(1, Math.min(5, Math.floor((Number(clean?.autoDiscardMinutes) || 20) / 4))) : null;
+    const dnrEnable = Boolean(clean?.enabled && clean.silenceTelemetry);
+    const disabled = clean?.enabled === false;
+    const badgeMode = disabled ? 'off' : Boolean(updateChecker?.hasUpdateAvailable?.()) ? 'update' : 'clear';
+    if (
+      force ||
+      lastAlarmActive !== alarmActive ||
+      (alarmActive && lastAlarmPeriod !== alarmPeriod) ||
+      lastDnrEnabled !== dnrEnable ||
+      lastBadgeDisabled !== disabled ||
+      lastBadgeMode !== badgeMode
+    ) {
+      await Promise.all([syncDiscardAlarm(clean, force), syncDnrRuleset(clean, force), syncActionBadge(clean, force)]);
+    }
     persistInitSessionMarker();
   }
 

@@ -376,32 +376,37 @@ export function installTelemetryCollector(ctx) {
 
   function onFsPointerIntent(ev) {
     if (!ev?.isTrusted) return;
-    finalizeColdLcp();
-    const pathname = win.location?.pathname;
-    if (isStr(pathname) && !isMediaPath(pathname) && !isDocumentFullscreen(doc)) return;
+    if (!coldLoadLcpFinalized) finalizeColdLcp();
     const target = ev.target;
     if (!target) return;
+    const pathname = win.location?.pathname;
+    if (isStr(pathname) && !isMediaPath(pathname) && !isDocumentFullscreen(doc)) return;
     const mp = getCachedMoviePlayer();
     if (mp && isFn(mp.contains)) {
       if (!mp.contains(target)) return;
     } else if (!isFn(target.closest) || !target.closest('#movie_player')) {
       return;
     }
-    if (!coldLoadCaptured && !coldLoadPlayInvalidated && monoNow(win) > TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS) {
+    const now = monoNow(win);
+    if (!coldLoadCaptured && !coldLoadPlayInvalidated && now > TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS) {
       coldLoadPlayInvalidated = true;
     }
-    lastFsIntentAt = monoNow(win);
+    lastFsIntentAt = now;
   }
 
   function onFsKeyIntent(ev) {
     if (!ev?.isTrusted) return;
-    finalizeColdLcp();
+    if (!coldLoadLcpFinalized) finalizeColdLcp();
     const key = ev.key;
-    if (!coldLoadCaptured && !coldLoadPlayInvalidated && (key === ' ' || key === 'k' || key === 'K') && monoNow(win) > TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS) {
+    const isFsKey = key === 'f' || key === 'F' || key === 'Escape';
+    const isPlayKey = key === ' ' || key === 'k' || key === 'K';
+    if (!isFsKey && !isPlayKey) return;
+    const now = monoNow(win);
+    if (!coldLoadCaptured && !coldLoadPlayInvalidated && isPlayKey && now > TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS) {
       coldLoadPlayInvalidated = true;
     }
-    if (key === 'f' || key === 'F' || key === 'Escape') {
-      lastFsIntentAt = monoNow(win);
+    if (isFsKey) {
+      lastFsIntentAt = now;
     }
   }
 
@@ -551,10 +556,13 @@ export function installTelemetryCollector(ctx) {
     return batch;
   }
 
+  let lastFlushAt = 0;
+
   function flushNow() {
     if (destroyed) return false;
     const batch = buildAndDrainBatch();
     if (!batch || !dispatchJsonEvent(win, 'yt-hyperopt:telemetry-flush', batch)) return false;
+    lastFlushAt = monoNow(win);
     sessionSummary.flushesSent += 1;
     return true;
   }
@@ -661,6 +669,7 @@ export function installTelemetryCollector(ctx) {
 
   function onPageHide() {
     finalizeColdLcp();
+    if (lastFlushAt > 0 && monoNow(win) - lastFlushAt < 250 && !shouldFlushOnVisibilityHide()) return;
     flushNow();
   }
 
