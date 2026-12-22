@@ -17,19 +17,6 @@ export const SAFE_YTI_HEADERS = new Set([
   'x-origin',
 ]);
 
-export function forEachHeader(headers, fn) {
-  if (!headers) return;
-  if (Array.isArray(headers)) {
-    for (let i = 0; i < headers.length; i++) if (headers[i]) fn(headers[i][0], headers[i][1]);
-  } else if (isFn(headers.forEach)) {
-    headers.forEach((v, k) => fn(k, v));
-  } else if (isObj(headers)) {
-    for (const k in headers) {
-      if (Object.hasOwn(headers, k)) fn(k, headers[k]);
-    }
-  }
-}
-
 export function monoNow(win) {
   try { if (isFn(win?.performance?.now)) return win.performance.now(); } catch {}
   return Date.now();
@@ -51,41 +38,12 @@ export function clearTimer(natives, id, win) {
   return null;
 }
 
-export function scheduleIdle(natives, fn, timeout = 1000, fallbackMs = 0, win = null) {
-  if (isFn(natives?.requestIdleCallback)) return natives.requestIdleCallback(fn, { timeout });
-  if (fallbackMs === null) { fn(); return null; }
-  return win ? natives.setTimeout.call(win, fn, fallbackMs) : natives.setTimeout(fn, fallbackMs);
-}
-
-export function addBoundedSet(set, val, max) {
-  if (set.size >= max) set.clear();
-  set.add(val);
-}
-
 export function setBounded(map, key, val, max) {
   if (map.size >= max) {
     const firstKey = map.keys().next().value;
     map.delete(firstKey);
   }
   map.set(key, val);
-}
-
-export function getSafeStorage(win, prop) {
-  try { return win?.[prop] || null; } catch { return null; }
-}
-
-export function readJsonStorage(storage, key) {
-  try { const raw = storage?.getItem?.(key); return raw ? NATIVE_JSON_PARSE(raw) : null; } catch { return null; }
-}
-
-export function writeJsonStorage(storage, key, val) {
-  try { storage?.setItem?.(key, NATIVE_JSON_STRINGIFY(val)); } catch {}
-}
-
-export function makeAbortError(win) {
-  return isFn(win?.DOMException)
-    ? new win.DOMException('The operation was aborted.', 'AbortError')
-    : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
 }
 
 export function callFetch(baseFetch, thisArg, input, init, args) {
@@ -150,11 +108,6 @@ export function hasAnyKey(changedKeys, targetSet) {
     if (targetSet.has(k)) return true;
   }
   return false;
-}
-
-export function bumpDeadline(currentUntil, ms, now = Date.now()) {
-  const until = now + ms;
-  return until > currentUntil ? until : currentUntil;
 }
 
 export function dispatchJsonEvent(win, name, detail) {

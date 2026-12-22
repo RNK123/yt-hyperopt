@@ -1,4 +1,231 @@
-import { extractCurrentVideoId, isFn, isStr } from './primitives.js';
+import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, extractCurrentVideoId, isFn, isObj, isStr } from './primitives.js';
+import { isDocumentFullscreen, isEditableTarget, onSharedEvent } from './events.js';
+
+export function forEachHeader(headers, fn) {
+  if (!headers) return;
+  if (Array.isArray(headers)) {
+    for (let i = 0; i < headers.length; i++) if (headers[i]) fn(headers[i][0], headers[i][1]);
+  } else if (isFn(headers.forEach)) {
+    headers.forEach((v, k) => fn(k, v));
+  } else if (isObj(headers)) {
+    for (const k in headers) {
+      if (Object.hasOwn(headers, k)) fn(k, headers[k]);
+    }
+  }
+}
+
+export function scheduleIdle(natives, fn, timeout = 1000, fallbackMs = 0, win = null) {
+  if (isFn(natives?.requestIdleCallback)) return natives.requestIdleCallback(fn, { timeout });
+  if (fallbackMs === null) { fn(); return null; }
+  return win ? natives.setTimeout.call(win, fn, fallbackMs) : natives.setTimeout(fn, fallbackMs);
+}
+
+export function addBoundedSet(set, val, max) {
+  if (set.size >= max) set.clear();
+  set.add(val);
+}
+
+export function getSafeStorage(win, prop) {
+  try { return win?.[prop] || null; } catch { return null; }
+}
+
+export function readJsonStorage(storage, key) {
+  try { const raw = storage?.getItem?.(key); return raw ? NATIVE_JSON_PARSE(raw) : null; } catch { return null; }
+}
+
+export function writeJsonStorage(storage, key, val) {
+  try { storage?.setItem?.(key, NATIVE_JSON_STRINGIFY(val)); } catch {}
+}
+
+export function makeAbortError(win) {
+  return isFn(win?.DOMException)
+    ? new win.DOMException('The operation was aborted.', 'AbortError')
+    : Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+}
+
+export function bumpDeadline(currentUntil, ms, now = Date.now()) {
+  const until = now + ms;
+  return until > currentUntil ? until : currentUntil;
+}
+
+const fullscreenHubs = new WeakMap();
+const BASE_FS_POINTER_SELECTOR =
+  '.ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape';
+
+function evIsFsRoutePath(p) {
+  return p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/');
+}
+
+function evCanTriggerFullscreen(doc) {
+  if (isDocumentFullscreen(doc)) return true;
+  const pathname = doc?.defaultView?.location?.pathname ?? doc?.location?.pathname;
+  return typeof pathname !== 'string' || evIsFsRoutePath(pathname);
+}
+
+export function attachFullscreenListeners(doc, config, onChange, onIntent = null, extra = null) {
+  if (!doc?.addEventListener) return () => {};
+  const sub = {
+    config,
+    onChange,
+    onIntent,
+    skipPointer: Boolean(extra?.skipPointer || !isFn(onIntent)),
+    extraPointerSelector: extra?.pointerSelector || null,
+    extraKeyMatch: extra?.keyMatch || null,
+  };
+
+  let hub = fullscreenHubs.get(doc);
+  if (!hub) {
+    const opts = { capture: true, passive: true };
+    const subscribers = new Set();
+    let cachedMoviePlayer = null;
+
+    const getCachedMoviePlayer = () => {
+      if (cachedMoviePlayer && cachedMoviePlayer.isConnected !== false) return cachedMoviePlayer;
+      cachedMoviePlayer = doc?.getElementById?.('movie_player') || null;
+      return cachedMoviePlayer;
+    };
+
+    const isShortsPathname = () => {
+      const p = doc?.defaultView?.location?.pathname ?? doc?.location?.pathname;
+      return typeof p === 'string' && p.startsWith('/shorts/');
+    };
+
+    const rebuildPointerSelector = () => {
+      const parts = [BASE_FS_POINTER_SELECTOR];
+      for (const s of subscribers) {
+        if (!s.skipPointer && s.extraPointerSelector && !parts.includes(s.extraPointerSelector)) {
+          parts.push(s.extraPointerSelector);
+        }
+      }
+      hub.hasExtraPointerSelector = parts.length > 1;
+      hub.combinedPointerSelector = parts.join(', ');
+    };
+
+    const handleFsChange = () => {
+      for (const s of subscribers) {
+        if (s.config.enabled) s.onChange?.(1000);
+      }
+    };
+
+    const handlePointerDown = (ev) => {
+      if (!evCanTriggerFullscreen(doc)) return;
+      const target = ev?.target;
+      if (!target?.closest) return;
+      let hasPointerSub = false;
+      for (const s of subscribers) {
+        if (s.config.enabled && !s.skipPointer) {
+          hasPointerSub = true;
+          break;
+        }
+      }
+      if (!hasPointerSub) return;
+      if (!hub.hasExtraPointerSelector && !isShortsPathname()) {
+        const mp = getCachedMoviePlayer();
+        if (mp && isFn(mp.contains) && !mp.contains(target)) return;
+      }
+      if (!target.closest(hub.combinedPointerSelector)) return;
+      let fsMatch = hub.hasExtraPointerSelector ? undefined : true;
+      let lastExtraSel = null;
+      let lastExtraMatch = false;
+      for (const s of subscribers) {
+        if (!s.config.enabled || s.skipPointer) continue;
+        if (fsMatch === undefined) {
+          fsMatch = Boolean(target.closest(BASE_FS_POINTER_SELECTOR));
+        }
+        if (fsMatch) {
+          s.onIntent?.(1500);
+          continue;
+        }
+        const extraSel = s.extraPointerSelector;
+        if (extraSel) {
+          if (extraSel !== lastExtraSel) {
+            lastExtraSel = extraSel;
+            lastExtraMatch = Boolean(target.closest(extraSel));
+          }
+          if (lastExtraMatch) s.onIntent?.(1500);
+        }
+      }
+    };
+
+    const handleKeyDown = (ev) => {
+      if (!ev || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      let isBaseFsKey;
+      let editable;
+      for (const s of subscribers) {
+        if (!s.config.enabled || !s.onIntent) continue;
+        if (isBaseFsKey === undefined) {
+          isBaseFsKey =
+            ev.code === 'KeyF' ||
+            ev.key === 'f' ||
+            ev.key === 'F' ||
+            ((ev.code === 'Escape' || ev.key === 'Escape') && isDocumentFullscreen(doc));
+        }
+        if (isBaseFsKey || s.extraKeyMatch?.(ev)) {
+          if (editable === undefined) editable = isEditableTarget(ev.target);
+          if (editable) return;
+          s.onIntent(1500);
+        }
+      }
+    };
+
+    const handleDblClick = (ev) => {
+      if (!evCanTriggerFullscreen(doc)) return;
+      const t = ev?.target;
+      if (!t?.closest) return;
+      if (!isShortsPathname()) {
+        const mp = getCachedMoviePlayer();
+        if (mp && isFn(mp.contains) && !mp.contains(t)) return;
+      }
+      let matched;
+      for (const s of subscribers) {
+        if (!s.config.enabled || !s.onIntent) continue;
+        if (matched === undefined) {
+          matched = Boolean(
+            t.closest('.html5-video-player') &&
+            !t.closest('.ytp-chrome-bottom, .ytp-chrome-top, .ytp-popup')
+          );
+        }
+        if (matched) s.onIntent(1500);
+      }
+    };
+
+    const disposers = [
+      onSharedEvent(doc, 'fullscreenchange', handleFsChange, opts),
+      onSharedEvent(doc, 'webkitfullscreenchange', handleFsChange, opts),
+      onSharedEvent(doc, 'mozfullscreenchange', handleFsChange, opts),
+      onSharedEvent(doc, 'pointerdown', handlePointerDown, opts),
+      onSharedEvent(doc, 'keydown', handleKeyDown, opts),
+      onSharedEvent(doc, 'dblclick', handleDblClick, opts),
+    ];
+
+    hub = {
+      subscribers,
+      disposers,
+      hasExtraPointerSelector: false,
+      combinedPointerSelector: BASE_FS_POINTER_SELECTOR,
+      rebuildPointerSelector,
+    };
+    fullscreenHubs.set(doc, hub);
+  }
+
+  hub.subscribers.add(sub);
+  hub.rebuildPointerSelector();
+
+  let disposed = false;
+  return function disposeFullscreenListeners() {
+    if (disposed) return;
+    disposed = true;
+    hub.subscribers.delete(sub);
+    if (hub.subscribers.size === 0 && fullscreenHubs.get(doc) === hub) {
+      fullscreenHubs.delete(doc);
+      for (let i = 0; i < hub.disposers.length; i++) {
+        hub.disposers[i]();
+      }
+    } else if (hub.subscribers.size > 0) {
+      hub.rebuildPointerSelector();
+    }
+  };
+}
 
 export const SEEK_KEY_CODES = new Set([
   'ArrowLeft', 'ArrowRight', 'KeyJ', 'KeyL', 'Home', 'End',

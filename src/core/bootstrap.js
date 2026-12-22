@@ -43,21 +43,23 @@ function fnvMixVal(h, v) {
   return fnvMixStr(h, String(v));
 }
 
-function bootComputeCfgDigest(cfg) {
+function bootComputeCfgDigest(cfg, useDefaultKeys = false) {
   if (!cfg || typeof cfg !== 'object') return '';
   const sortedDefault = getBootConfigKeys();
   let keys = sortedDefault;
-  let ownCount = 0;
-  for (const k in cfg) {
-    if (Object.hasOwn(cfg, k)) ownCount += 1;
-  }
-  if (ownCount !== sortedDefault.length) {
-    keys = Object.keys(cfg).sort();
-  } else {
-    for (let i = 0; i < sortedDefault.length; i++) {
-      if (!Object.hasOwn(cfg, sortedDefault[i])) {
-        keys = Object.keys(cfg).sort();
-        break;
+  if (!useDefaultKeys) {
+    let ownCount = 0;
+    for (const k in cfg) {
+      if (Object.hasOwn(cfg, k)) ownCount += 1;
+    }
+    if (ownCount !== sortedDefault.length) {
+      keys = Object.keys(cfg).sort();
+    } else {
+      for (let i = 0; i < sortedDefault.length; i++) {
+        if (!Object.hasOwn(cfg, sortedDefault[i])) {
+          keys = Object.keys(cfg).sort();
+          break;
+        }
       }
     }
   }
@@ -187,6 +189,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   }
 
   let earlyFbPropsWritten = false;
+  let earlyFbApplied = false;
   function syncEarlyFlashbang() {
     if (doc && !doc.head && !doc.documentElement) {
       whenDocRootReady(doc, win, syncEarlyFlashbang);
@@ -197,7 +200,10 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     const contrastPct = config.flashbangContrast || 100;
     if (root) {
       if (isEnabled) {
-        root.setAttribute?.('data-ytho-fb', '1');
+        if (!earlyFbApplied) {
+          root.setAttribute?.('data-ytho-fb', '1');
+          earlyFbApplied = true;
+        }
         // content.css provides default var(--ytho-fb-bright, 0.55) / var(--ytho-fb-contrast, 1) fallbacks,
         // so skip 3 inline style.setProperty DOM mutations on default document_start boot.
         if (brightPct !== 55 || contrastPct !== 100 || earlyFbPropsWritten) {
@@ -220,7 +226,8 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
             }
           }
         }
-      } else {
+      } else if (earlyFbApplied || earlyFbPropsWritten) {
+        earlyFbApplied = false;
         root.removeAttribute?.('data-ytho-fb');
         root.removeAttribute?.('data-ytho-fb-contrast');
       }
@@ -326,6 +333,8 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   }
 
   const snapshotConfig = () => ({ ...config, sponsorBlockCategories: [...config.sponsorBlockCategories] });
+  let cachedCfgDigest = null;
+  const getBootCfgDigest = () => cachedCfgDigest || (cachedCfgDigest = bootComputeCfgDigest(config, true));
 
   function applyConfigUpdate(partial, { fromBridge = false } = {}) {
     const next = sanitizeConfig({ ...config, ...(partial || {}) });
@@ -352,9 +361,10 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     }
 
     Object.assign(config, next);
+    cachedCfgDigest = null;
     saveConfig(config, storage);
     try {
-      doc?.documentElement?.setAttribute?.('data-ytho-cfg', bootComputeCfgDigest(config));
+      doc?.documentElement?.setAttribute?.('data-ytho-cfg', getBootCfgDigest());
     } catch {}
 
     if (hasAnyKey(changedKeys, keySets.ytcfg)) ytcfgHandle?.updateConfig();
@@ -512,7 +522,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
 
   const markReady = () => {
     try {
-      doc?.documentElement?.setAttribute?.('data-ytho-cfg', bootComputeCfgDigest(config));
+      doc?.documentElement?.setAttribute?.('data-ytho-cfg', getBootCfgDigest());
       doc?.documentElement?.setAttribute?.('data-ytho-ready', '1');
     } catch {
       // Ignore in minimal test sandboxes

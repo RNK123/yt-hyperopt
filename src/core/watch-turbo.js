@@ -14,6 +14,7 @@ import {
 } from './watch-turbo/extractors.js';
 import {
   cancelStreamState,
+  createIndexedWatchMap,
   getWatchLookupKeys,
   hasLinkedCommentParam,
   wtSafeAbort,
@@ -43,8 +44,8 @@ export function installWatchTurbo(ctx) {
 
   const nextCache = new Map();
   const nextInFlight = new Map();
-  const getWatchCache = new Map();
-  const getWatchInFlight = new Map();
+  const getWatchCache = createIndexedWatchMap();
+  const getWatchInFlight = createIndexedWatchMap();
   const ytSpecGetWatch = new Map();
   const shortsCache = new Map();
   const shortsInFlight = new Map();
@@ -508,7 +509,9 @@ export function installWatchTurbo(ctx) {
         const keepKeys = rt.navW?.target ? getWatchLookupKeys(rt.navW.target, hintT) : null;
         const keepPrefix = rt.navW?.target?.videoId
           ? `gw:${rt.navW.target.videoId}:${rt.navW.target.playlistId || ''}:`
-          : null;
+          : destWatchVid
+            ? `gw:${destWatchVid}:`
+            : null;
         abortUnclaimedGetWatchStreams(keepKeys, { includeUrgent: false, keepPrefix });
       }
       hist.invFeed();
@@ -544,13 +547,17 @@ export function installWatchTurbo(ctx) {
     rt.navW = null;
     rt.navB = null;
     rt.navS = null;
-    rt.abortWatchNextConts(extractCurrentVideoId(win.location?.href));
+    const curVid = extractCurrentVideoId(win.location?.href);
+    rt.abortWatchNextConts(curVid);
     if (config.warpWatchPrefetch || config.warpBrowsePrefetch) {
       if (auth.isLoggedIn() && (!auth.captured.hasAuth || auth.getAuthAgeMs() > 180_000)) {
         auth.refreshSapisidAuth({ force: true });
       }
     }
-    abortUnclaimedGetWatchStreams(null, { includeUrgent: true });
+    abortUnclaimedGetWatchStreams(null, {
+      includeUrgent: true,
+      keepPrefix: curVid ? `gw:${curVid}:` : null,
+    });
     if (wtIsWatchOrLivePath(win)) {
       boost.boost(2500);
       hist.invFeed();
@@ -632,7 +639,7 @@ export function installWatchTurbo(ctx) {
       if (hiddenPurgeTimer === null && isFn(natives.setTimeout)) {
         hiddenPurgeTimer = natives.setTimeout(() => {
           hiddenPurgeTimer = null;
-          if (doc.hidden) pruneExpiredCaches(true);
+          if (doc.hidden) pruneExpiredCaches(false);
         }, 1_500);
       }
     } else {

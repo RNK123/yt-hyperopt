@@ -432,15 +432,23 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         if (!pText || !nRes) return null;
         const { prefix: pPrefix, suffix: pSuffix } = getSplitFramingBytes(encoder, false);
         const { prefix: nPrefix, suffix: nSuffix } = getSplitFramingBytes(encoder, true);
-        const pBytes =
-          pText instanceof Uint8Array
-            ? pText
-            : encoder.encode(isStr(pText) ? pText : pText?.bodyText || '');
-        const nBytes =
-          nRes.bodyBytes instanceof Uint8Array
-            ? nRes.bodyBytes
-            : encoder.encode(nRes.bodyText || '');
+        const framingLen =
+          pPrefix.byteLength + pSuffix.byteLength + nPrefix.byteLength + nSuffix.byteLength;
+        const pIsBytes = pText instanceof Uint8Array;
+        const pStr = pIsBytes ? null : isStr(pText) ? pText : pText?.bodyText || '';
+        const nIsBytes = nRes.bodyBytes instanceof Uint8Array;
+        const nStr = nIsBytes ? null : nRes.bodyText || '';
+        const pMinLen = pIsBytes ? pText.byteLength : pStr.length;
+        const nMinLen = nIsBytes ? nRes.bodyBytes.byteLength : nStr.length;
+        if (framingLen + pMinLen + nMinLen > MAX_GET_WATCH_CACHE_BYTES) {
+          return null;
+        }
+        const pBytes = pIsBytes ? pText : encoder.encode(pStr);
         const c1Len = pPrefix.byteLength + pBytes.byteLength + pSuffix.byteLength;
+        if (c1Len + nPrefix.byteLength + nMinLen + nSuffix.byteLength > MAX_GET_WATCH_CACHE_BYTES) {
+          return null;
+        }
+        const nBytes = nIsBytes ? nRes.bodyBytes : encoder.encode(nStr);
         const totalLen = c1Len + nPrefix.byteLength + nBytes.byteLength + nSuffix.byteLength;
         if (totalLen <= MAX_GET_WATCH_CACHE_BYTES) {
           const skipStreamPreparse = Boolean(rt.isStream?.());

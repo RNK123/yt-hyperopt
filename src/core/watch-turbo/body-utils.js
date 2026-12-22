@@ -47,6 +47,53 @@ export function findMatchingKey(map, keys, freshOnly = false, now = Date.now()) 
   return null;
 }
 
+export function wtExtractGwVideoId(key) {
+  if (!isStr(key) || !key.startsWith('gw:')) return null;
+  const sep = key.indexOf(':', 3);
+  return sep > 3 ? key.slice(3, sep) : key.length > 3 ? key.slice(3) : null;
+}
+
+class WtIndexedWatchMap extends Map {
+  constructor() {
+    super();
+    this._byVid = new Map();
+  }
+  set(key, val) {
+    const vid = wtExtractGwVideoId(key);
+    if (vid) {
+      let bucket = this._byVid.get(vid);
+      if (!bucket) {
+        bucket = new Set();
+        this._byVid.set(vid, bucket);
+      }
+      bucket.add(key);
+    }
+    return super.set(key, val);
+  }
+  delete(key) {
+    const removed = super.delete(key);
+    if (removed) {
+      const vid = wtExtractGwVideoId(key);
+      if (vid) {
+        const bucket = this._byVid.get(vid);
+        if (bucket) {
+          bucket.delete(key);
+          if (bucket.size === 0) this._byVid.delete(vid);
+        }
+      }
+    }
+    return removed;
+  }
+  clear() {
+    this._byVid.clear();
+    return super.clear();
+  }
+}
+
+export function createIndexedWatchMap() {
+  return new WtIndexedWatchMap();
+}
+
 export function findMatchingWatchKey(
   map,
   target,
@@ -56,6 +103,8 @@ export function findMatchingWatchKey(
   predicate = null
 ) {
   if (!map || map.size === 0 || !target || !target.videoId) return null;
+  const vidBucket = map._byVid ? map._byVid.get(target.videoId) : null;
+  if (map._byVid && (!vidBucket || vidBucket.size === 0)) return null;
   const matches = (k) => {
     const val = freshOnly ? getFreshCache(map, k, now) : map.get(k);
     if (!val) return false;
@@ -82,7 +131,8 @@ export function findMatchingWatchKey(
   const prefix = `gw:${target.videoId}:${pl}:`;
   const idx = target.playlistIndex;
   const hasIdx = idx !== null && idx !== undefined;
-  for (const k of map.keys()) {
+  const candidateKeys = vidBucket || map.keys();
+  for (const k of candidateKeys) {
     if (!isStr(k) || !k.startsWith(prefix)) continue;
     if (hasIdx && pl) {
       const rest = k.slice(prefix.length);
@@ -160,6 +210,7 @@ export function storeBoundedGetWatch(
 
 export function hasAnyKeyForVideoId(map, videoId) {
   if (!map || map.size === 0 || !videoId) return false;
+  if (map._byVid) return Boolean(map._byVid.get(videoId)?.size);
   const prefix = `gw:${videoId}:`;
   for (const k of map.keys()) {
     if (isStr(k) && k.startsWith(prefix)) return true;

@@ -18,6 +18,7 @@ import {
   toUint8Array,
   wtBuildWatchRequestPayloads,
   wtCreateAbortController,
+  wtExtractGwVideoId,
   wtIsJsonObjectBytes,
   wtIsJsonObjectText,
   wtMakeBytesRecord,
@@ -40,24 +41,33 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (lowPriorityOnly) return;
     const isKeepStr = isStr(keep);
     const isKeepArr = !isKeepStr && Array.isArray(keep);
-    const extractGwVid = (raw) => {
-      if (!isStr(raw) || !raw.startsWith('gw:')) return null;
-      const rest = raw.slice(3);
-      const sep = rest.indexOf(':');
-      return sep > 0 ? rest.slice(0, sep) : rest || null;
-    };
     const matchesVid = (k, vid) => Boolean(vid && (k === vid || k.startsWith(`${vid}:`) || k.startsWith(`next:${vid}:`)));
-    const keepPrefixVid = extractGwVid(keepPrefix);
+    const keepPrefixVid = wtExtractGwVideoId(keepPrefix);
+    const keepStrVid = isKeepStr ? wtExtractGwVideoId(keep) : null;
+    let keepArrVids = null;
+    if (isKeepArr) {
+      for (let i = 0; i < keep.length; i++) {
+        const vid = wtExtractGwVideoId(keep[i]);
+        if (vid) {
+          if (!keepArrVids) keepArrVids = [vid];
+          else if (!keepArrVids.includes(vid)) keepArrVids.push(vid);
+        }
+      }
+    }
     const matchesKeepKey = (k) => {
       if (keepPrefix && isStr(k) && (k.startsWith(keepPrefix) || matchesVid(k, keepPrefixVid))) return true;
       if (keep === null) return false;
       if (isKeepStr) {
-        return k === keep || matchesVid(k, extractGwVid(keep));
+        return k === keep || matchesVid(k, keepStrVid);
       }
       if (isKeepArr) {
         for (let i = 0; i < keep.length; i++) {
-          const entryKey = keep[i];
-          if (entryKey === k || matchesVid(k, extractGwVid(entryKey))) return true;
+          if (keep[i] === k) return true;
+        }
+        if (keepArrVids) {
+          for (let i = 0; i < keepArrVids.length; i++) {
+            if (matchesVid(k, keepArrVids[i])) return true;
+          }
         }
       }
       return false;
