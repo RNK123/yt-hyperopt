@@ -36,7 +36,7 @@ export const SIDEBAR_STRUCTURAL_KEY_SET = ptMkSet(
 export const AD_PANEL_RE = /shopping_panel|product-item|engagement-panel-ads|ad-slot|PAproduct_list|merchandise|promoted-sparkles|offers-panel/i;
 
 export const FEED_AD_KEY_SET = ptMkSet(
-  'adSlotRenderer adSlotViewModel promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inFeedAdLayoutViewModel inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer defaultPromoPanelRenderer compactTextPromoRenderer imageBannerViewModel statementBannerViewModel bannerPromoViewModel feedNudgeViewModel promoBannerViewModel brandVideoSingletonViewModel'
+  'adSlotRenderer adSlotViewModel promotedSparklesWebRenderer displayAdRenderer bannerPromoRenderer statementBannerRenderer brandVideoSingletonRenderer primetimePromoRenderer mealbarPromoRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inFeedAdLayoutViewModel adInlinePlaybackMetaBlock pageTopAdLayoutRenderer carouselAdRenderer videoMastheadAdV3Renderer premiumSpotlightBannerRenderer adBadgeViewModel adButtonViewModel adDisclosureBannerViewModel inlineSurveyRenderer searchPyvRenderer promotedVideoRenderer promotedSparklesTextSearchRenderer brandVideoShelfRenderer merchandiseShelfRenderer ticketShelfRenderer actionCompanionAdRenderer imageCompanionAdRenderer feedNudgeRenderer defaultPromoPanelRenderer compactTextPromoRenderer imageBannerViewModel statementBannerViewModel bannerPromoViewModel feedNudgeViewModel promoBannerViewModel brandVideoSingletonViewModel'
 );
 
 function hasKeyInSet(obj, keySet) {
@@ -95,7 +95,10 @@ function hasFeedAdKey(obj) {
 function isFeedAdItem(item) {
   if (!isObj(item)) return false;
   const rich = item.richItemRenderer;
-  if (rich !== undefined) return Boolean(rich?.content && hasFeedAdKey(rich.content));
+  if (rich !== undefined) {
+    const c = rich?.content;
+    return Boolean(c && (hasFeedAdKey(c) || (c.feedEntryRenderer?.item && hasFeedAdKey(c.feedEntryRenderer.item))));
+  }
   if (hasFeedAdKey(item)) return true;
   const sec = item.richSectionRenderer;
   if (sec !== undefined) return Boolean(sec?.content && hasFeedAdKey(sec.content));

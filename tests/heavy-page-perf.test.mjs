@@ -789,4 +789,67 @@ test('payload-trimmer, request-hooks & content.css: strips Search continuation c
   assert.ok(CONTENT_CSS.includes('ytd-in-feed-ad-layout-renderer'));
   assert.ok(CONTENT_CSS.includes('ytd-promoted-sparkles-text-search-renderer'));
   assert.ok(CONTENT_CSS.includes('ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)'));
+  assert.ok(CONTENT_CSS.includes('ytd-rich-grid-row > #contents > ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)'));
+  assert.ok(CONTENT_CSS.includes('ytd-ad-inline-playback-meta-block'));
+  assert.ok(CONTENT_CSS.includes('ad-badge-view-model'));
+});
+
+test('net-pipeline: trims cold-launch /youtubei/v1/browse & /search res.json() feeds before watch-turbo installs (including feedEntryRenderer & 2026 Home ad keys)', async () => {
+  const { installNetPipeline } = await import('../src/core/net-pipeline.js');
+  const { stripAdsFromFeedData } = await import('../src/core/payload-trimmer/feed-ads.js');
+
+  const homeBrowsePayload = {
+    contents: {
+      twoColumnBrowseResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              selected: true,
+              content: {
+                richGridRenderer: {
+                  contents: [
+                    { richItemRenderer: { content: { adSlotRenderer: { slotId: 'shopifyHomeAd' } } } },
+                    { richItemRenderer: { content: { feedEntryRenderer: { item: { adSlotRenderer: { slotId: 'wrappedAd' } } } } } },
+                    { richItemRenderer: { content: { adInlinePlaybackMetaBlock: { title: 'Sponsorisé' } } } },
+                    { richItemRenderer: { content: { videoRenderer: { videoId: 'keepHomeVid1' } } } },
+                    { richSectionRenderer: { content: { pageTopAdLayoutRenderer: { id: 'topAd' } } } },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+
+  let feedTrimCalls = 0;
+  const nativeFetch = async () => ({
+    status: 200,
+    json: async () => structuredClone(homeBrowsePayload),
+  });
+  const win = { fetch: nativeFetch };
+  const config = { ...DEFAULT_CONFIG, enabled: true, trimWatchPayload: true };
+  const ctx = {
+    win,
+    config,
+    natives: { fetch: nativeFetch },
+    onFeedParsed: (data) => {
+      feedTrimCalls += 1;
+      stripAdsFromFeedData(data, config);
+    },
+  };
+
+  // watchTurbo is null (simulates cold Home launch before core-deferred installs watch-turbo)
+  installNetPipeline(ctx, { telemetry: null, pageLoad: null, watchTurbo: null, playerShield: null });
+
+  const res = await win.fetch('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false', {
+    method: 'POST',
+    body: JSON.stringify({ browseId: 'FEwhat_to_watch' }),
+  });
+  const parsed = await res.json();
+  const gridItems = parsed.contents.twoColumnBrowseResultsRenderer.tabs[0].tabRenderer.content.richGridRenderer.contents;
+  assert.equal(feedTrimCalls, 1, 'cold-launch /browse res.json() must invoke onFeedParsed');
+  assert.equal(gridItems.length, 1, 'All Home ad slots, feedEntryRenderer ads, adInlinePlaybackMetaBlock, and pageTopAdLayoutRenderer must be stripped');
+  assert.equal(gridItems[0].richItemRenderer.content.videoRenderer.videoId, 'keepHomeVid1');
 });
