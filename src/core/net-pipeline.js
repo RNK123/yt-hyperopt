@@ -38,6 +38,30 @@ export function installNetPipeline(ctx, handlers) {
   const onShieldOut = isFn(playerShield?.handleOutboundFetch) ? playerShield.handleOutboundFetch : null;
   const onShieldRes = isFn(playerShield?.handleFetchResponse) ? playerShield.handleFetchResponse : null;
 
+  function wrapFeedResponseJson(promise) {
+    if (!isFn(promise?.then)) return promise;
+    const { config } = ctx;
+    if (!config?.enabled || !config?.trimWatchPayload || !isFn(ctx.onFeedParsed)) return promise;
+    const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
+    return promise.then((res) => {
+      if (!res || res.status !== 200 || !isFn(res.json) || res.__ytHyperOptFeedTrimmed) return res;
+      const origJson = res.json.bind(res);
+      try {
+        Object.defineProperty(res, '__ytHyperOptFeedTrimmed', { value: true });
+        res.json = function hyperTrimmedFeedJson() {
+          return origJson().then((data) => {
+            if (data && typeof data === 'object' && !trimmedFeeds.has(data)) {
+              trimmedFeeds.add(data);
+              try { ctx.onFeedParsed(data); } catch {}
+            }
+            return data;
+          });
+        };
+      } catch {}
+      return res;
+    });
+  }
+
   // Keep hyperUnifiedFetch outermost even if another extension (e.g. uBlock Origin's
   // json-prune-fetch-response) wraps window.fetch later at document_start, while still
   // running downstream wrappers on non-intercepted requests without buffering split /get_watch streams.
@@ -143,6 +167,7 @@ export function installNetPipeline(ctx, handlers) {
     if (!endpoint) return callDownstream(this, input, init, arguments);
 
     const isPlayerEp = endpoint === 'player' || endpoint === 'get_watch';
+    const isFeedEp = endpoint === 'browse' || endpoint === 'search';
     let effInput = input;
     let effInit = init;
     if (onShieldOut && isPlayerEp) {
@@ -159,13 +184,17 @@ export function installNetPipeline(ctx, handlers) {
 
     if (onPageLoad) {
       const cached = onPageLoad(effInput, effInit, urlStr, baseFetch, this, null, endpoint);
-      if (cached) return onShieldRes && isPlayerEp ? onShieldRes(urlStr, cached, endpoint) : cached;
+      if (cached) {
+        if (onShieldRes && isPlayerEp) return onShieldRes(urlStr, cached, endpoint);
+        return isFeedEp ? wrapFeedResponseJson(cached) : cached;
+      }
     }
 
     const res = onWatchTurbo
       ? onWatchTurbo(effInput, effInit, urlStr, baseFetch, this, null, endpoint)
       : callFetch(baseFetch, this, effInput, effInit);
-    return onShieldRes && isPlayerEp ? onShieldRes(urlStr, res, endpoint) : res;
+    if (onShieldRes && isPlayerEp) return onShieldRes(urlStr, res, endpoint);
+    return isFeedEp ? wrapFeedResponseJson(res) : res;
   }
 
   let installedViaAccessor = false;
