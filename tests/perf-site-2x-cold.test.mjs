@@ -12,8 +12,6 @@ import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js
 import { createGoogleFontDeferrer } from '../src/core/page-load-accelerator/font-defer.js';
 import { buildExperimentFlags, buildPlayerFlagOverrideMap } from '../src/core/ytcfg-patcher/flags.js';
 import {
-  extractCommentsTokenFromWatchNext,
-  getWatchNextCachedMeta,
   stripAdsFromFeedData,
   trimWatchNextObject,
 } from '../src/core/payload-trimmer/feed-ads.js';
@@ -383,7 +381,7 @@ test('dnr-telemetry.json: valid 32-rule schema with unique IDs, blocks play.goog
   }
 });
 
-test('payload-trimmer: fused trimWatchNextObject extracts avatarList, thumbLists, and commentsToken in a single pass', () => {
+test('payload-trimmer: trimWatchNextObject strips commercial shelves and promoted sidebar items while preserving watch metadata and comments', () => {
   const wnData = {
     contents: {
       twoColumnWatchNextResults: {
@@ -424,11 +422,8 @@ test('payload-trimmer: fused trimWatchNextObject extracts avatarList, thumbLists
   };
   const res = trimWatchNextObject(wnData, { ...DEFAULT_CONFIG });
   assert.equal(res.uiTrimmed, 2);
-  assert.equal(res.avatarList?.[0]?.url, 'https://yt3.ggpht.com/av48.jpg');
-  assert.equal(res.thumbLists.length, 1);
-  assert.equal(res.commentsToken, 'comments_tok_123456');
-  assert.equal(getWatchNextCachedMeta(wnData)?.commentsToken, 'comments_tok_123456');
-  assert.equal(extractCommentsTokenFromWatchNext(wnData), 'comments_tok_123456');
+  assert.equal(wnData.contents.twoColumnWatchNextResults.results.results.contents.length, 2);
+  assert.equal(wnData.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results.length, 1);
 });
 
 test('ytcfg-patcher/flags: preserves web_watch_dom_mutation_optimization, web_player_defer_modules, and web_prefetch_preload_video', () => {

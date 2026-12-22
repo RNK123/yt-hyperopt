@@ -658,7 +658,7 @@ export function wtHasFreshExplicitBrowseHist(config, rt, browseKey, histKey, now
   return Boolean(rec && rec.expiresAt > now && typeof rec.storedAt === 'number' && now - rec.storedAt < explicitTtl);
 }
 
-export function wtBuildWatchContext(baseCtx, videoId) {
+function wtBuildWatchContext(baseCtx, videoId) {
   const client = baseCtx?.client;
   const rawGraft = client?.mainAppWebInfo?.graftUrl;
   const cs = client?.clientScreen;

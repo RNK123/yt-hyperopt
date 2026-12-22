@@ -1,7 +1,6 @@
-import { isFn, isMediaPath, onSharedEvent } from '../dom-helpers.js';
+import { isFn, isMediaPath, isShortsPath, onSharedEvent } from '../dom-helpers.js';
 
 const COLD_FEED_POST_DCL_CAP_MS = 1000;
-const isShortsPathname = (p) => p === '/shorts' || p.startsWith('/shorts/');
 
 function isColdNonMediaBootPath(pathname) {
   return Boolean(
@@ -34,7 +33,7 @@ export function createIdleSchedulerBoost(ctx) {
   let watchPageDataUpdateDepth = 0;
   let watchUiUpdateDepth = 0;
   let watchUiWindowUntil = 0;
-  let shortsUiWindowUntil = isShortsPathname(initPath) ? Date.now() + 3500 : 0;
+  let shortsUiWindowUntil = isShortsPath(initPath) ? Date.now() + 3500 : 0;
   let watchUiPaintedAt = 0;
   let schedThreshold = 0;
   let syntheticJobSeq = -900_000_000;
@@ -287,7 +286,7 @@ export function createIdleSchedulerBoost(ctx) {
     return p === '/watch' || p.startsWith('/live/');
   };
 
-  const isShortsPath = () => isShortsPathname(win.location?.pathname || '');
+  const isCurrentShortsPath = () => isShortsPath(win.location?.pathname || '');
 
   function openWatchUiWindow(ms = 900) {
     if (!config.enabled || (!config.instantWatchPaint && !config.warpHydrationBoost)) return;
@@ -311,14 +310,14 @@ export function createIdleSchedulerBoost(ctx) {
 
   function openShortsUiWindow(ms = 2500) {
     if (!config.enabled || (!config.instantWatchPaint && !config.warpHydrationBoost)) return;
-    if (!isShortsPath() && !ctx.isShortsNavActive?.()) return;
+    if (!isCurrentShortsPath() && !ctx.isShortsNavActive?.()) return;
     const until = Date.now() + ms;
     if (until > shortsUiWindowUntil) shortsUiWindowUntil = until;
   }
 
   function isShortsUiWindowActive() {
     if (shortsUiWindowUntil === 0) return false;
-    if (!isShortsPath() && !ctx.isShortsNavActive?.()) {
+    if (!isCurrentShortsPath() && !ctx.isShortsNavActive?.()) {
       shortsUiWindowUntil = 0;
       return false;
     }
@@ -332,7 +331,7 @@ export function createIdleSchedulerBoost(ctx) {
   if (isFn(win?.addEventListener)) {
     onSharedEvent(win, 'yt-page-data-fetched', () => {
       if (isWatchOrLivePath()) openWatchUiWindow(450);
-      else if (isShortsPath() || ctx.isShortsNavActive?.()) openShortsUiWindow(2500);
+      else if (isCurrentShortsPath() || ctx.isShortsNavActive?.()) openShortsUiWindow(2500);
     }, { passive: true });
     onSharedEvent(win, 'yt-page-data-updated', () => {
       if (isWatchOrLivePath()) {
@@ -340,7 +339,7 @@ export function createIdleSchedulerBoost(ctx) {
         const cap = watchUiPaintedAt + 150;
         if (watchUiWindowUntil > cap) watchUiWindowUntil = cap;
         else if (watchUiWindowUntil === 0) openWatchUiWindow(150);
-      } else if (isShortsPath()) {
+      } else if (isCurrentShortsPath()) {
         const now = Date.now();
         const cap = now + 600;
         if (shortsUiWindowUntil > cap) shortsUiWindowUntil = cap;
@@ -360,7 +359,7 @@ export function createIdleSchedulerBoost(ctx) {
     navVideoReady = false;
     navStartedAt = Date.now();
     watchUiWindowUntil = 0;
-    shortsUiWindowUntil = (isShortsPath() || ctx.isShortsNavActive?.()) ? navStartedAt + 2500 : 0;
+    shortsUiWindowUntil = (isCurrentShortsPath() || ctx.isShortsNavActive?.()) ? navStartedAt + 2500 : 0;
     watchUiPaintedAt = 0;
     cachedActiveVideo = null;
   }
@@ -375,18 +374,13 @@ export function createIdleSchedulerBoost(ctx) {
       const p = win.location?.pathname || '';
       if (p === '/watch' || p.startsWith('/live') || p.startsWith('/shorts/') || navStartedAt > 0 || Boolean(ctx.isWatchNavActive?.())) {
         if (p === '/watch' || p.startsWith('/live')) activateBoost(2500);
-        if (isShortsPathname(p)) openShortsUiWindow(1200);
+        if (isShortsPath(p)) openShortsUiWindow(1200);
         try {
           win.yt?.scheduler?.instance?.clearPriorityThreshold?.();
         } catch {
           // Ignore scheduler clear errors
         }
       }
-    }
-    if (fromVideoPlaying) {
-      try {
-        ctx.onWatchVideoReady?.();
-      } catch {}
     }
   }
 

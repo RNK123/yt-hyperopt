@@ -236,18 +236,3 @@ export function createBrowsePrefetcher(ctx, rt) {
     search: prefetchSearch,
   };
 }
-
-const PRED_BROWSE_NOOP = Object.freeze({
-  hasFreshExplicitCache: () => false,
-  snapshotInitialHome: () => false,
-  onPointerDown() {},
-  onNavStart() {},
-  onPageDataUpdated() {},
-  onVideoPlaying() {},
-  onHidden() {},
-  clearAll() {},
-});
-
-export function createPredictiveBrowsePrefetcher() {
-  return PRED_BROWSE_NOOP;
-}

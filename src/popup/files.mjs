@@ -8,13 +8,13 @@ export const POPUP_JS_FILES = [
   'src/popup/lifecycle.js',
 ];
 
-export const POPUP_CSS_FILES = [
+const POPUP_CSS_FILES = [
   'src/popup/styles/base.css',
   'src/popup/styles/controls.css',
   'src/popup/styles/advanced.css',
 ];
 
-export function concatPopupFiles(rootDir, files) {
+function concatPopupFiles(rootDir, files) {
   return files
     .map((rel) => fs.readFileSync(path.join(rootDir, rel), 'utf8').trimEnd())
     .join('\n\n') + '\n';

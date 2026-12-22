@@ -5,7 +5,6 @@ import {
   trimBrowseOrSearchPayload,
   trimWatchNextPayload,
   trimAccountMenuObject,
-  extractCommentsTokenFromWatchNext,
 } from '../src/core/payload-trimmer.js';
 import { classifyTelemetryUrl } from '../src/core/telemetry-silencer.js';
 import {
@@ -209,7 +208,6 @@ test('trimBrowseOrSearchPayload and trimWatchNextPayload preserve expected trimm
       },
     },
   };
-  assert.equal(extractCommentsTokenFromWatchNext(wnObj), 'Eg0SC3ZpZGVv_123456789');
   const wnRes = trimWatchNextPayload(JSON.stringify(wnObj), CFG);
   assert.equal(wnRes.trimmedItems, 1);
   assert.equal(wnRes.text.includes('playerAds'), false);

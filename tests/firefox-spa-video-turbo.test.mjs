@@ -4,11 +4,8 @@ import assert from 'node:assert/strict';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
-import { createOptimisticWatchUi } from '../src/core/watch-turbo/optimistic-ui.js';
 import { wtPreparseJson, wtScheduleIdlePreparse, wtMakeFastCachedResponse } from '../src/core/watch-turbo/constants.js';
 import { findMatchingWatchKey } from '../src/core/watch-turbo/body-utils.js';
-import { createPredictiveNextPrefetcher } from '../src/core/watch-turbo/predictive-next.js';
-import { createPredictiveBrowsePrefetcher } from '../src/core/watch-turbo/predictive-browse.js';
 import { createStreamScanner, extractOriginsFromPlayerObj } from '../src/core/watch-turbo/stream-scanner.js';
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { installMediaOptimizer } from '../src/core/media-optimizer.js';
@@ -75,63 +72,6 @@ test('1. idle-scheduler: nested priority-2 jobs inside flushMicroJobs are promot
   await Promise.resolve();
   assert.equal(promotedRuns, 96);
   assert.equal(nativeCalls.length, 1); // 97th fell through to native addJob
-});
-
-test('2a & 2b. optimistic-ui: strict zero-cheat no-op — never injects fake title overlays or mutates documentElement attributes', () => {
-  const attrs = new Map();
-  const nodesById = new Map();
-  let moConstructed = 0;
-  class FakeMutationObserver {
-    constructor() { moConstructed += 1; }
-    observe() {}
-    disconnect() {}
-  }
-
-  const h1 = {
-    isConnected: true,
-    children: [],
-    querySelector: () => ({ textContent: 'Old Video Title' }),
-    appendChild(el) {
-      this.children.push(el);
-      nodesById.set(el.id, el);
-    },
-  };
-  const doc = {
-    documentElement: {
-      setAttribute: (k, v) => attrs.set(k, v),
-      removeAttribute: (k) => attrs.delete(k),
-    },
-    getElementById: (id) => nodesById.get(id) || null,
-    createElement: () => ({ id: '', textContent: '', setAttribute() {}, remove() {} }),
-    querySelector: (sel) => (sel.includes('#title h1') ? h1 : null),
-  };
-  const win = {
-    location: { pathname: '/watch' },
-    MutationObserver: FakeMutationObserver,
-  };
-
-  const optUi = createOptimisticWatchUi({
-    win,
-    doc,
-    config: { ...DEFAULT_CONFIG, predictiveWatchUi: true },
-    natives: { setTimeout, clearTimeout },
-  });
-
-  const thumbAnchor = {
-    className: 'ytLockupViewModelContentImage',
-    getAttribute: () => 'Fake Title',
-    textContent: '',
-    closest: () => null,
-  };
-
-  optUi.captureFromCard(thumbAnchor, { videoId: 'vidNew00001' });
-  assert.equal(optUi.activate('vidNew00001'), false);
-  optUi.onNavReady();
-  assert.equal(optUi.isActive(), false);
-  assert.equal(h1.children.length, 0);
-  assert.equal(nodesById.size, 0);
-  assert.equal(attrs.size, 0);
-  assert.equal(moConstructed, 0);
 });
 
 test('3. zero-parse Response.json() fast-path: returns pre-parsed object, preserves .text()/.clone(), never double-trims', async () => {
@@ -231,89 +171,6 @@ test('4a. bootstrap-deferred: arms card-aware watch-turbo at 100ms post-DCL with
   idleCalls[0].fn();
   assert.equal(wtInstalled, true);
   assert.equal(watchUiBridgeCalled, 1, 'Home -> Watch SPA must install watch-ui via ctx.installWatchUi bridge');
-});
-
-test('4b. predictive-next: schedules zero background feed or sidebar prewarm timers and zero speculative requests', async () => {
-  const timers = [];
-  const gwCalls = [];
-  const nfCalls = [];
-  const win = {
-    location: { pathname: '/', href: 'https://www.youtube.com/', origin: 'https://www.youtube.com' },
-    innerHeight: 900,
-    ReadableStream,
-    Response,
-    addEventListener() {},
-    removeEventListener() {},
-  };
-  const makeLink = (vid) => ({
-    href: `https://www.youtube.com/watch?v=${vid}`,
-    getBoundingClientRect: () => ({ width: 200, top: 100 }),
-  });
-  const feedLinks = ['vidFeed0001', 'vidFeed0002'].map(makeLink);
-  const sidebarLinks = ['vidSide0001', 'vidSide0002'].map(makeLink);
-  const doc = {
-    readyState: 'complete',
-    hidden: false,
-    querySelector: (sel) => (sel.includes('#secondary') ? sidebarLinks[0] : null),
-    querySelectorAll(sel) {
-      if (sel.includes('#secondary')) return sidebarLinks;
-      return feedLinks;
-    },
-    addEventListener() {},
-  };
-  const rt = {
-    nf: async (_url, opts) => {
-      nfCalls.push(JSON.parse(opts.body).videoId);
-      return new Response(JSON.stringify({ contents: {} }), { status: 200 });
-    },
-    gwC: new Map(),
-    gwF: new Map(),
-    nextC: new Map(),
-    nextF: new Map(),
-    cap: {},
-    wGen: 0,
-    actPf: 0,
-    navPending: false,
-    ctx: () => ({ client: { clientName: 'WEB' } }),
-    apiUrl: (ep) => `https://www.youtube.com/youtubei/v1/${ep}`,
-    authHdr: () => ({}),
-    canPf: () => true,
-    isStream: () => true,
-    isMob: () => false,
-    enc: () => new TextEncoder(),
-    dec: () => new TextDecoder(),
-  };
-  const pf = {
-    getWatch(target) {
-      gwCalls.push(target.videoId);
-      return true;
-    },
-  };
-  const pred = createPredictiveNextPrefetcher(
-    {
-      win,
-      doc,
-      config: { ...DEFAULT_CONFIG, warpWatchPrefetch: true },
-      stats: createStats(),
-      natives: { setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {} },
-    },
-    rt,
-    { isLcFor: () => false, warmKnownGv: () => {} },
-    pf
-  );
-
-  assert.equal(timers.length, 0);
-  assert.deepEqual(gwCalls, []);
-  assert.deepEqual(nfCalls, []);
-
-  win.location.pathname = '/watch';
-  win.location.href = 'https://www.youtube.com/watch?v=vidCur00000';
-  pred.onNavStart(null);
-  pred.onPageDataUpdated();
-  pred.onVideoPlaying();
-  assert.equal(timers.length, 0);
-  assert.deepEqual(gwCalls, []);
-  assert.deepEqual(nfCalls, []);
 });
 
 test('5. leaving Home does NOT JSON.stringify snapshot multi-MB ytInitialData in RAM and fetches fresh Home data', async () => {

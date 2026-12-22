@@ -5,7 +5,6 @@ import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
-import { createPredictiveNextPrefetcher } from '../src/core/watch-turbo/predictive-next.js';
 
 function makeCommentsWatchNext(token) {
   return {
@@ -183,77 +182,4 @@ test('idle-scheduler treats missing activeVideo on cold /watch as loading and pr
   win.yt.scheduler.instance.addJob(() => {}, 0, 1000);
   assert.deepEqual(scheduled[2], { priority: 3, delayMs: 30 });
   assert.equal(stats.schedulerJobsPromoted, 1);
-});
-
-test('predictive-next does not treat paused cold video as played and uses longer settle delay on cold /watch', () => {
-  const timeouts = [];
-  let nextTimerId = 1;
-  let videoEl = { paused: true, readyState: 4 };
-  const sidebarLink = { href: 'https://www.youtube.com/watch?v=SideVid0001' };
-
-  const win = {
-    location: {
-      href: 'https://www.youtube.com/watch?v=ColdVid0001',
-      origin: 'https://www.youtube.com',
-      pathname: '/watch',
-    },
-    navigator: { connection: { saveData: false } },
-  };
-  const doc = {
-    hidden: false,
-    querySelector: (sel) => {
-      if (sel.includes('#movie_player video')) return videoEl;
-      if (sel.includes('#secondary')) return sidebarLink;
-      return null;
-    },
-    querySelectorAll: () => [sidebarLink],
-    addEventListener() {},
-  };
-  const rt = {
-    wGen: 1,
-    navPending: false,
-    gwF: new Map(),
-    actPf: 0,
-    nextC: new Map(),
-    nextF: new Map(),
-    cap: { apiUrl: 'https://www.youtube.com/youtubei/v1/next' },
-    nf: async () => ({ status: 200, text: async () => '{}' }),
-    ctx: () => ({ client: { clientName: 'WEB' } }),
-    apiUrl: () => 'https://www.youtube.com/youtubei/v1/next',
-    authHdr: () => ({}),
-    canPf: () => true,
-    isVideoLoading: () => false,
-  };
-  const scannerApi = { isLcFor: () => false };
-
-  const pred = createPredictiveNextPrefetcher(
-    {
-      win,
-      doc,
-      config: { ...DEFAULT_CONFIG, predictiveWatchUi: true },
-      stats: createStats(),
-      natives: {
-        setTimeout: (fn, ms) => {
-          const id = nextTimerId++;
-          timeouts.push({ id, fn, ms });
-          return id;
-        },
-        clearTimeout: () => {},
-      },
-    },
-    rt,
-    scannerApi
-  );
-
-  // predictive-next never schedules background sidebar timers in any playback state
-  pred.onPageDataUpdated();
-  assert.equal(timeouts.length, 0);
-
-  videoEl = { paused: false, readyState: 3 };
-  pred.onPageDataUpdated();
-  assert.equal(timeouts.length, 0);
-
-  pred.onNavStart(null);
-  pred.onPageDataUpdated();
-  assert.equal(timeouts.length, 0);
 });

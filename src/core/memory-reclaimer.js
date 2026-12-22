@@ -2,7 +2,6 @@ import { attachFullscreenListeners, bumpDeadline, clearTimer, extractCurrentVide
 import {
   MR_IMG_EXCLUDE_SELECTOR,
   dom2IsExcludedImgAncestor,
-  isOffloadableImage,
   mrCanReleaseHydratedInitialGlobals,
   mrCreateBatchedRestoreScheduler,
   mrDeleteChildRange,
@@ -19,8 +18,6 @@ export * from './memory-reclaimer/dom-pruner.js';
 
 export const TRANSPARENT_1X1_GIF =
   'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-
-
 
 const STYLE_KEYS = new Set(['enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions', 'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus']);
 const IO_KEYS = new Set(['enabled', 'offloadOffscreenImages', 'imageOffloadMarginPx']);

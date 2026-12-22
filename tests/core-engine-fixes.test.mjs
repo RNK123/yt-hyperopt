@@ -6,7 +6,6 @@ import {
   wtWaitFlightWithAbort,
   wtClosestAnchor,
   wtExtractPreviewWatchTarget,
-  wtCreateHoverDwell,
 } from '../src/core/watch-turbo/body-utils.js';
 import { installMediaOptimizer } from '../src/core/media-optimizer.js';
 import { installNetPipeline } from '../src/core/net-pipeline.js';
@@ -147,5 +146,4 @@ test('installNetPipeline allows concurrent requests through async downstream fet
 test('body-utils.js re-exports hover-dwell helpers cleanly', () => {
   assert.equal(typeof wtClosestAnchor, 'function');
   assert.equal(typeof wtExtractPreviewWatchTarget, 'function');
-  assert.equal(typeof wtCreateHoverDwell, 'function');
 });

@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
-import { extractCommentsTokenFromWatchNext } from '../src/core/payload-trimmer.js';
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
 import { startSplitWatchPrefetch, synthesizeColdSplitWatch } from '../src/core/watch-turbo/split-watch.js';
@@ -188,7 +187,6 @@ test('watch-ui-load: split-watch dispatches /player before /next and uses auto p
 test('watch-ui-load: zero-prefetch comments policy fires 0 speculative /next continuation prefetches', async () => {
   const token = 'Eg0SC1doV2MzYjNLaG5ZGAYyJSIRIgtXaFdjM2IzS2huWTAAeAJCEGNvbW1lbnRzLXNlY3Rpb24%3D';
   const wn = makeWatchNextFixture(token);
-  assert.equal(extractCommentsTokenFromWatchNext(wn), token);
 
   const networkCalls = [];
   const winListeners = new Map();

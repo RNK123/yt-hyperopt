@@ -1,4 +1,4 @@
-import { isFn, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
+import { isFn, isShortsPath, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
 import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from './patch-utils.js';
 
 const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
@@ -51,7 +51,6 @@ export function installDeferredShortsSnap(ctx) {
   const initPath = win.location?.pathname;
   let shortsNavGen = 0;
 
-  const isShortsPath = (p) => isStr(p) && (p === '/shorts' || p.startsWith('/shorts/'));
   const getFsPolishUntil = () => ctx.fsPolishUntil || 0;
   const isInFsPolishWindow = () => getFsPolishUntil() > 0 && Date.now() < getFsPolishUntil();
 

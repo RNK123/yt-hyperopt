@@ -1,6 +1,6 @@
 import { PLAYER_EXCLUDE_SELECTOR, isDocumentFullscreen, isFn } from '../dom-helpers.js';
 
-export const MR_IMG_SELECTOR = 'img[src]';
+const MR_IMG_SELECTOR = 'img[src]';
 export const MR_IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
 
 const MR_STOP_TAGS = new Set([
@@ -87,7 +87,7 @@ export function mrDeleteChildRange(doc, kids, startIdx, endIdx) {
   }
 }
 
-export function mrSplicePolymerContents(el, keepCount, minThreshold) {
+function mrSplicePolymerContents(el, keepCount, minThreshold) {
   const contents = el?.data?.contents;
   if (!Array.isArray(contents) || contents.length <= minThreshold || !isFn(el.splice)) return 0;
   const removeCount = contents.length - keepCount - (contents[contents.length - 1]?.continuationItemRenderer ? 1 : 0);
@@ -100,20 +100,20 @@ export function mrSplicePolymerContents(el, keepCount, minThreshold) {
   }
 }
 
-export function mrCountOffloadedInSubtree(node) {
+function mrCountOffloadedInSubtree(node) {
   if (!node) return 0;
   let n = node.getAttribute?.('data-ytho-offloaded') === '1' ? 1 : 0;
   if (isFn(node.querySelectorAll)) n += node.querySelectorAll('img[data-ytho-offloaded="1"]').length;
   return n;
 }
 
-export function mrTrimTrailingContinuations(kids, minIdx) {
+function mrTrimTrailingContinuations(kids, minIdx) {
   let endIdx = kids.length;
   while (endIdx > minIdx && kids[endIdx - 1]?.tagName === 'YTD-CONTINUATION-ITEM-RENDERER') endIdx -= 1;
   return endIdx;
 }
 
-export function mrPruneHiddenContainerChildren(doc, stats, container, keepCount, minThreshold) {
+function mrPruneHiddenContainerChildren(doc, stats, container, keepCount, minThreshold) {
   if (!container || !container.children) return 0;
   const kids = container.children;
   if (kids.length <= minThreshold) return 0;
@@ -134,7 +134,7 @@ export function mrPruneHiddenContainerChildren(doc, stats, container, keepCount,
   return removeCount;
 }
 
-export function mrQueryAllOrOne(root, sel) {
+function mrQueryAllOrOne(root, sel) {
   if (isFn(root?.querySelectorAll)) {
     const list = root.querySelectorAll(sel);
     if (list && list.length > 0) return list;
@@ -146,14 +146,14 @@ export function mrQueryAllOrOne(root, sel) {
   return [];
 }
 
-export function mrSpliceOrPrune(doc, stats, el, keep, min, getFallback, spliceKeep = keep, spliceMin = min) {
+function mrSpliceOrPrune(doc, stats, el, keep, min, getFallback, spliceKeep = keep, spliceMin = min) {
   if (!el || mrSplicePolymerContents(el, spliceKeep, spliceMin) === 0) {
     const fb = getFallback();
     if (fb) mrPruneHiddenContainerChildren(doc, stats, fb, keep, min);
   }
 }
 
-export function mrRemoveActiveRange(doc, stats, el, kids, startIdx, endIdx) {
+function mrRemoveActiveRange(doc, stats, el, kids, startIdx, endIdx) {
   const count = endIdx - startIdx;
   if (count <= 0) return 0;
   // Active Polymer-managed containers must only be mutated via Polymer's splice()

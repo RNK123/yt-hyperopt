@@ -4,6 +4,7 @@ export * from './dom-helpers/primitives.js';
 export * from './dom-helpers/events.js';
 export * from './dom-helpers/deferred-utils.js';
 
+export const isShortsPath = (p) => isStr(p) && (p === '/shorts' || p.startsWith('/shorts/'));
 export const isMediaPath = (p) => p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/');
 export const isChannelPath = (p) => p.startsWith('/@') || p.startsWith('/channel/') || p.startsWith('/c/') || p.startsWith('/user/');
 

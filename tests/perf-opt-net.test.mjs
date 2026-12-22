@@ -14,7 +14,7 @@ import {
 import { installShieldIframeGuard } from '../src/core/player-shield/iframe-guard.js';
 import { patchPlaybackPayload } from '../src/core/player-shield/payload.js';
 import { classifyTelemetryUrl, installTelemetrySilencer } from '../src/core/telemetry-silencer.js';
-import { hasLinkedCommentParam, storeBoundedGetWatch, wtCreateHoverDwell } from '../src/core/watch-turbo/body-utils.js';
+import { hasLinkedCommentParam, storeBoundedGetWatch } from '../src/core/watch-turbo/body-utils.js';
 import { extractBrowseTargetFromAnchor } from '../src/core/watch-turbo/extractors.js';
 import { createWatchTurboFetchHandlers } from '../src/core/watch-turbo/fetch-handlers.js';
 import { attachWatchTurboInteractions } from '../src/core/watch-turbo/interactions.js';
@@ -355,78 +355,6 @@ test('split-watch: shouldUseSplitWatch caches Firefox UA per win in WeakMap', ()
   assert.equal(shouldUseSplitWatch(chWin, rt), false);
   // Cached result on same win
   assert.equal(shouldUseSplitWatch(ffWin, rt), true);
-});
-
-test('hover & extractors: shared pointerover/pointerout dispatcher, fast-exit /watch & /shorts/, and hasLinkedCommentParam', () => {
-  // 1. hasLinkedCommentParam boundary checks
-  const fakeWin = { location: { origin: 'https://www.youtube.com' } };
-  assert.equal(hasLinkedCommentParam(fakeWin, 'https://www.youtube.com/watch?v=abclc123456'), false);
-  assert.equal(hasLinkedCommentParam(fakeWin, 'https://www.youtube.com/watch?v=abc&lc=Ugx123'), true);
-  assert.equal(hasLinkedCommentParam(fakeWin, 'https://www.youtube.com/watch?v=abc&lc'), true);
-  assert.equal(hasLinkedCommentParam(fakeWin, 'https://www.youtube.com/watch?lc=Ugx123'), true);
-  assert.equal(hasLinkedCommentParam(fakeWin, 'https://www.youtube.com/watch?v=abc&lcx=1'), false);
-  assert.equal(hasLinkedCommentParam(fakeWin, 'https://www.youtube.com/watch?v=abc#lc=1'), false);
-  assert.equal(hasLinkedCommentParam(fakeWin, 'https://www.youtube.com/watch?v=abc&%6cc=1'), true);
-
-  // 2. extractBrowseTargetFromAnchor fast-exits on /watch and /shorts/ before closest()
-  let closestCalls = 0;
-  const watchAnchor = {
-    href: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-    closest() { closestCalls += 1; return null; },
-  };
-  const shortsAnchor = {
-    href: 'https://www.youtube.com/shorts/abcdefghijk',
-    closest() { closestCalls += 1; return null; },
-  };
-  assert.equal(extractBrowseTargetFromAnchor(watchAnchor, 'https://www.youtube.com'), null);
-  assert.equal(extractBrowseTargetFromAnchor(shortsAnchor, 'https://www.youtube.com'), null);
-  assert.equal(closestCalls, 0);
-
-  // 3. Shared pointerover/pointerout dispatcher attaches only 1 listener pair per doc
-  const listeners = new Map();
-  const doc = {
-    readyState: 'complete',
-    hidden: false,
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-  };
-  const ctx = { doc, natives: { setTimeout, clearTimeout } };
-  let resolvedA = 0;
-  let resolvedB = 0;
-  wtCreateHoverDwell(ctx, {
-    isEnabled: () => true,
-    allowPointer: () => true,
-    resolve(_ev, _el, direct) { resolvedA += 1; return direct ? { key: 'a', host: direct } : null; },
-    onDwell() {},
-  });
-  wtCreateHoverDwell(ctx, {
-    isEnabled: () => true,
-    allowPointer: () => true,
-    resolve(_ev, _el, direct) { resolvedB += 1; return direct ? { key: 'b', host: direct } : null; },
-    onDwell() {},
-  });
-  assert.equal(listeners.get('pointerover').length, 1);
-  assert.equal(listeners.get('pointerout').length, 1);
-
-  let anchorClosestCount = 0;
-  const target = {
-    nodeType: 1,
-    closest(sel) {
-      anchorClosestCount += 1;
-      return sel === 'a[href]' ? { href: '/watch?v=1' } : null;
-    },
-  };
-  listeners.get('pointerover')[0]({ target, pointerType: 'mouse' });
-  assert.equal(anchorClosestCount, 1, 'directAnchor should be resolved once across both hover dwell consumers');
-  assert.equal(resolvedA, 1);
-  assert.equal(resolvedB, 1);
-  // Same target repeated without pointerout is skipped
-  listeners.get('pointerover')[0]({ target, pointerType: 'mouse' });
-  assert.equal(anchorClosestCount, 1);
-  assert.equal(resolvedA, 1);
-  assert.equal(resolvedB, 1);
 });
 
 test('interactions: pointerdown does not duplicate wtClosestAnchor walks on non-anchor targets', () => {

@@ -1,6 +1,6 @@
 import { isFn, isObj, isStr, whenDocRootReady } from '../dom-helpers.js';
 
-export const plaIsYtimg = (u) => u.startsWith('https://i.ytimg.com/');
+const plaIsYtimg = (u) => u.startsWith('https://i.ytimg.com/');
 
 const SAFE_STATIC_ASSET_RE = /^\/s\/(?:player|desktop)\/[A-Za-z0-9._/@~-]+(?:\?[A-Za-z0-9._=&%-]*)?$/;
 
@@ -28,7 +28,7 @@ export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
   return link;
 }
 
-export function plaPickBestUrl(list, wantW, match) {
+function plaPickBestUrl(list, wantW, match) {
   if (!Array.isArray(list) || list.length === 0) return null;
   let fallback = null;
   for (let i = 0; i < list.length; i++) {

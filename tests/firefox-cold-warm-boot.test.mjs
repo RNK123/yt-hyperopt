@@ -9,7 +9,6 @@ import { createStats } from '../src/core/stats.js';
 import { enqueueMicrotask, forEachHeader } from '../src/core/dom-helpers.js';
 import {
   extractDeferredHomeRichGridItems,
-  ptExtractThumbListFromItem,
   stripAdsFromFeedData,
   trimInitialDataObject,
 } from '../src/core/payload-trimmer/feed-ads.js';
@@ -313,38 +312,6 @@ test('D5: font-defer never touches localStorage and defers warm Google Fonts unl
   assert.equal(deferrer.inspectNode(link), true);
   assert.equal(link.media, 'print');
   assert.equal(lsCalled, false);
-});
-
-test('D6: ptExtractThumbListFromItem extracts 2026 collectionThumbnailViewModel and shortsLockupViewModel sources', () => {
-  const collectionItem = {
-    richItemRenderer: {
-      content: {
-        lockupViewModel: {
-          contentImage: {
-            collectionThumbnailViewModel: {
-              primaryThumbnail: {
-                thumbnailViewModel: {
-                  image: { sources: [{ url: 'https://i.ytimg.com/vi/pl1/hqdefault.jpg', width: 480 }] },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-  };
-  assert.equal(ptExtractThumbListFromItem(collectionItem)?.[0]?.url, 'https://i.ytimg.com/vi/pl1/hqdefault.jpg');
-
-  const shortsItem = {
-    richItemRenderer: {
-      content: {
-        shortsLockupViewModel: {
-          thumbnail: { sources: [{ url: 'https://i.ytimg.com/vi/sh1/oar2.jpg', width: 405 }] },
-        },
-      },
-    },
-  };
-  assert.equal(ptExtractThumbListFromItem(shortsItem)?.[0]?.url, 'https://i.ytimg.com/vi/sh1/oar2.jpg');
 });
 
 test('D7: SpiderMonkey hot-paths (enqueueMicrotask, forEachHeader, hyperShieldParse, hyperXhrOpen, dnr-telemetry.json, cfg digest parity)', async () => {

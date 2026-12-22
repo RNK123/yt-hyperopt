@@ -5,7 +5,7 @@ const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
 const WATCH_UI_SYNCED_ITEM_UPDATE = 'yt-synced-panel-active-item-update';
 const WATCH_UI_MARKER_ITEM_SELECTOR = 'ytd-macro-markers-list-item-renderer, macro-markers-panel-item-view-model';
 
-export function watchUiFindPanelByTargetId(host, doc, targetId) {
+function watchUiFindPanelByTargetId(host, doc, targetId) {
   if (!targetId) return null;
   const root = isFn(host?.querySelector) || isFn(host?.querySelectorAll)
     ? host

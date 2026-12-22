@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, clearTimer, findActiveOrPrimaryVideo, getPrimaryPlayer, isFn, isMediaPath, isStr, onSharedEvent, runWhenDomReady, whenDocRootReady } from './dom-helpers.js';
+import { attachFullscreenListeners, clearTimer, findActiveOrPrimaryVideo, getPrimaryPlayer, isFn, isMediaPath, isShortsPath, onSharedEvent, runWhenDomReady, whenDocRootReady } from './dom-helpers.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const FB_BRIGHT_MIN = 20;
@@ -35,10 +35,6 @@ function fbPackStateKey(isEnabled, brightPct, contrastPct) {
 
 function clampBrightness(v) {
   return Math.max(FB_BRIGHT_MIN, Math.min(FB_BRIGHT_MAX, Math.round(v)));
-}
-
-function isShortsPathname(pathname) {
-  return isStr(pathname) && (pathname === '/shorts' || pathname.startsWith('/shorts/'));
 }
 
 // Native MV3 content.css applies the Flash Bang filter rules at document_start
@@ -614,7 +610,7 @@ export function installFlashbangDefender(ctx) {
     clearMountTimers();
     if (!isFn(doc.createElement)) return null;
     const pathname = win.location?.pathname;
-    const onShorts = isShortsPathname(pathname);
+    const onShorts = isShortsPath(pathname);
     if (!onShorts && pathname && !isMediaPath(pathname)) return null;
     const mounted = onShorts ? ensureShortsButton() : ensurePlayerButton();
     if (mounted) return mounted;
@@ -647,13 +643,13 @@ export function installFlashbangDefender(ctx) {
     const mounted = mountButtonWithRetry(0);
     if (
       mounted &&
-      isShortsPathname(win.location?.pathname) &&
+      isShortsPath(win.location?.pathname) &&
       isFn(doc.createElement) &&
       isFn(natives.requestAnimationFrame)
     ) {
       shortsRelocateRaf = natives.requestAnimationFrame(() => {
         shortsRelocateRaf = null;
-        if (isShortsPathname(win.location?.pathname)) {
+        if (isShortsPath(win.location?.pathname)) {
           ensureShortsButton();
         }
       });

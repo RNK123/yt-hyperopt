@@ -1,4 +1,4 @@
-import { isObj, isStr } from '../dom-helpers.js';
+import { isObj } from '../dom-helpers.js';
 
 export const ptMkSet = (s) => new Set(s.split(' '));
 export * from './deferred-feed.js';
@@ -357,28 +357,6 @@ const isPromotedItem = (item) =>
   item.compactVideoRenderer === undefined &&
   item.lockupViewModel === undefined &&
   hasKeyInSet(item, PROMOTED_ITEM_KEY_SET);
-/* @ytho-strip-start */
-const watchNextMetaCache = new WeakMap();
-
-export function ptExtractThumbListFromItem(item) {
-  if (!isObj(item)) return null;
-  const vr =
-    item.videoRenderer ||
-    item.compactVideoRenderer ||
-    item.compactPlaylistRenderer ||
-    item.gridVideoRenderer ||
-    item.richItemRenderer?.content?.videoRenderer;
-  if (Array.isArray(vr?.thumbnail?.thumbnails)) return vr.thumbnail.thumbnails;
-  const lvm = item.lockupViewModel || item.richItemRenderer?.content?.lockupViewModel;
-  const sources =
-    lvm?.contentImage?.thumbnailViewModel?.image?.sources ||
-    lvm?.contentImage?.collectionThumbnailViewModel?.primaryThumbnail?.thumbnailViewModel?.image?.sources;
-  if (Array.isArray(sources)) return sources;
-  const slvm = item.shortsLockupViewModel || item.richItemRenderer?.content?.shortsLockupViewModel;
-  const shortsSources = slvm?.thumbnail?.sources;
-  return Array.isArray(shortsSources) ? shortsSources : null;
-}
-/* @ytho-strip-end */
 
 function stripWatchSidebarCardBloat(item, stripMovingThumbs) {
   if (!stripMovingThumbs || !isObj(item)) return 0;
@@ -465,7 +443,7 @@ function stripWatchPrimaryBloat(item, config) {
   return removed;
 }
 
-function trimListInPlace(arr, budget, stripMovingThumbs = false /* @ytho-strip-start */, thumbLists = null, maxThumbs = 0 /* @ytho-strip-end */) {
+function trimListInPlace(arr, budget, stripMovingThumbs = false) {
   let w = 0;
   let continuations = null;
   let keptCount = 0;
@@ -498,12 +476,6 @@ function trimListInPlace(arr, budget, stripMovingThumbs = false /* @ytho-strip-s
     }
     if (!isStructural) keptCount += 1;
     dropped += stripWatchSidebarCardBloat(item, stripMovingThumbs);
-    /* @ytho-strip-start */
-    if (thumbLists && thumbLists.length < maxThumbs) {
-      const list = ptExtractThumbListFromItem(item);
-      if (list) thumbLists.push(list);
-    }
-    /* @ytho-strip-end */
     if (w !== i) arr[w] = item;
     w += 1;
   }
@@ -525,38 +497,7 @@ export function getWatchNextContainer(data) {
   return isObj(c) ? c.twoColumnWatchNextResults || c.singleColumnWatchNextResults || null : null;
 }
 
-/* @ytho-strip-start */
-export function getWatchNextCachedMeta(data) {
-  return isObj(data) ? watchNextMetaCache.get(data) || null : null;
-}
-
-function extractCommentsTokenFromSection(isr) {
-  if (!isr || (isr.targetId !== 'comments-section' && isr.sectionIdentifier !== 'comment-item-section')) return null;
-  const items = isr.contents;
-  if (!Array.isArray(items)) return null;
-  for (let j = 0; j < items.length; j++) {
-    const tok = items[j]?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token;
-    if (isStr(tok) && tok.length > 8) return tok;
-  }
-  return null;
-}
-
-export function extractCommentsTokenFromWatchNext(data) {
-  if (isObj(data)) {
-    const cached = watchNextMetaCache.get(data);
-    if (cached) return cached.commentsToken;
-  }
-  const contents = getWatchNextContainer(data)?.results?.results?.contents;
-  if (!Array.isArray(contents)) return null;
-  for (let i = contents.length - 1; i >= 0; i--) {
-    const tok = extractCommentsTokenFromSection(contents[i]?.itemSectionRenderer);
-    if (tok) return tok;
-  }
-  return null;
-}
-/* @ytho-strip-end */
-
-export function trimWatchNextObject(data, config, options = null) {
+export function trimWatchNextObject(data, config) {
   let uiTrimmed = stripTopLevelAds(data) + stripCinematicEffects(data, config);
   if (Array.isArray(data.onResponseReceivedActions)) {
     uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedActions);
@@ -564,12 +505,6 @@ export function trimWatchNextObject(data, config, options = null) {
   if (Array.isArray(data.onResponseReceivedEndpoints)) {
     uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedEndpoints);
   }
-  /* @ytho-strip-start */
-  let avatarList = null;
-  let commentsToken = null;
-  const thumbLists = [];
-  const maxThumbs = 4;
-  /* @ytho-strip-end */
   const stripMovingThumbs = (config?.maxInlinePreviewPlayers ?? 0) === 0;
 
   const wnContainer = getWatchNextContainer(data);
@@ -582,16 +517,6 @@ export function trimWatchNextObject(data, config, options = null) {
       const item = pArr[i];
       if (!isCommercialShelfItem(item)) {
         uiTrimmed += stripWatchPrimaryBloat(item, config);
-        /* @ytho-strip-start */
-        if (!avatarList) {
-          const thumbs = item?.videoSecondaryInfoRenderer?.owner?.videoOwnerRenderer?.thumbnail?.thumbnails;
-          if (Array.isArray(thumbs) && thumbs.length > 0) avatarList = thumbs;
-        }
-        if (!commentsToken && item?.itemSectionRenderer) {
-          const tok = extractCommentsTokenFromSection(item.itemSectionRenderer);
-          if (tok) commentsToken = tok;
-        }
-        /* @ytho-strip-end */
         if (pw !== i) pArr[pw] = item;
         pw += 1;
       }
@@ -633,33 +558,24 @@ export function trimWatchNextObject(data, config, options = null) {
           continue;
         }
         if (Array.isArray(item.itemSectionRenderer?.contents)) {
-          const res = trimListInPlace(item.itemSectionRenderer.contents, remainingBudget, stripMovingThumbs /* @ytho-strip-start */, thumbLists, maxThumbs /* @ytho-strip-end */);
+          const res = trimListInPlace(item.itemSectionRenderer.contents, remainingBudget, stripMovingThumbs);
           if (res.dropped > 0) uiTrimmed += res.dropped;
           remainingBudget = Math.max(0, remainingBudget - res.used);
         } else {
           uiTrimmed += stripWatchSidebarCardBloat(item, stripMovingThumbs);
-          /* @ytho-strip-start */
-          if (thumbLists.length < maxThumbs) {
-            const list = ptExtractThumbListFromItem(item);
-            if (list) thumbLists.push(list);
-          }
-          /* @ytho-strip-end */
         }
         if (rw !== i) results[rw] = item;
         rw += 1;
       }
       if (rw !== rLen) results.length = rw;
     } else {
-      const res = trimListInPlace(results, maxItems, stripMovingThumbs /* @ytho-strip-start */, thumbLists, maxThumbs /* @ytho-strip-end */);
+      const res = trimListInPlace(results, maxItems, stripMovingThumbs);
       if (res.dropped > 0) uiTrimmed += res.dropped;
     }
   }
 
-  /* @ytho-strip-start */
-  watchNextMetaCache.set(data, { avatarList, thumbLists, commentsToken });
-  /* @ytho-strip-end */
   const stpTrimmed = stripServiceTrackingParams(data, config);
-  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed /* @ytho-strip-start */, avatarList, thumbLists, commentsToken /* @ytho-strip-end */ };
+  return { trimmedItems: uiTrimmed + stpTrimmed, uiTrimmed };
 }
 
 export function trimInitialDataObject(data, config) {

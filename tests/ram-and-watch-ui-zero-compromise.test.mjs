@@ -5,7 +5,6 @@ import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import { installDeferredWatchUi, installPolymerOptimizer } from '../src/core/polymer-optimizer.js';
 import { createIdleSchedulerBoost } from '../src/core/watch-turbo/idle-scheduler.js';
-import { createOptimisticWatchUi } from '../src/core/watch-turbo/optimistic-ui.js';
 import { wtCancelRecordPreparse, wtScheduleIdlePreparse } from '../src/core/watch-turbo/constants.js';
 import { storeBoundedGetWatch } from '../src/core/watch-turbo/body-utils.js';
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
@@ -367,62 +366,6 @@ test('idle-scheduler: promotes <=16ms Polymer frame jobs to microtasks during wa
   microtasks.shift()();
   assert.equal(ran, 1);
   assert.equal(stats.schedulerJobsPromoted, 1);
-});
-
-test('optimistic-ui: zero-cheat no-op never injects fake title/channel DOM overlays or schedules rAF polling', () => {
-  const rafs = [];
-  const nodesById = new Map();
-  const htmlEl = {
-    attrs: new Map(),
-    setAttribute(k, v) {
-      this.attrs.set(k, v);
-    },
-    removeAttribute(k) {
-      this.attrs.delete(k);
-    },
-  };
-
-  const win = {
-    location: { pathname: '/', href: 'https://www.youtube.com/' },
-    customElements: {},
-    requestAnimationFrame(cb) {
-      rafs.push(cb);
-      return rafs.length;
-    },
-    cancelAnimationFrame() {},
-  };
-  const doc = {
-    documentElement: htmlEl,
-    getElementById: (id) => nodesById.get(id) || null,
-    createElement: () => ({ id: '', textContent: '' }),
-    querySelector: () => null,
-  };
-
-  const optUi = createOptimisticWatchUi({
-    win,
-    doc,
-    config: { ...DEFAULT_CONFIG, enabled: true, predictiveWatchUi: true },
-    natives: {
-      setTimeout: () => 1,
-      clearTimeout() {},
-      requestAnimationFrame: win.requestAnimationFrame,
-      cancelAnimationFrame: win.cancelAnimationFrame,
-    },
-  });
-
-  const anchor = {
-    getAttribute: () => null,
-    textContent: '',
-    closest: () => null,
-    querySelector: () => null,
-  };
-
-  optUi.captureFromCard(anchor, { videoId: 'vidEarly001' });
-  assert.equal(optUi.activate('vidEarly001', { fromNavStart: true }), false);
-  assert.equal(rafs.length, 0);
-  assert.equal(optUi.isActive(), false);
-  assert.equal(nodesById.size, 0);
-  assert.equal(htmlEl.attrs.has('data-ytho-opt-pending'), false);
 });
 
 test('watch-turbo constants & body-utils: wtCancelRecordPreparse cancels pending idle JSON parse and frees split/raw buffers on eviction', () => {

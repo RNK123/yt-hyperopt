@@ -1,8 +1,8 @@
-import { isChannelPath, isFn, isMediaPath, isObj, onSharedEvent } from '../dom-helpers.js';
+import { isChannelPath, isFn, isMediaPath, isObj, isShortsPath, onSharedEvent } from '../dom-helpers.js';
 
 export const COLD_PAGES_INITIAL_ITEMS = 6;
-export const COLD_PAGES_INITIAL_SECTIONS = 3;
-export const COLD_PAGES_INITIAL_PLAYLIST_ITEMS = 8;
+const COLD_PAGES_INITIAL_SECTIONS = 3;
+const COLD_PAGES_INITIAL_PLAYLIST_ITEMS = 8;
 
 const COLD_PAGES_NON_APP_PREFIXES = ['/embed', '/redirect', '/signin', '/logout'];
 const SHORTS_OVERLAY_HERO_TAGS = [
@@ -31,17 +31,15 @@ export function cpIsColdNonMediaPath(pathname) {
   return cpIsAppRoutePath(pathname) && !isMediaPath(pathname);
 }
 
-export function cpIsSearchPath(pathname) {
+function cpIsSearchPath(pathname) {
   return pathname === '/results' || pathname.startsWith('/results/');
 }
 
-export function cpIsPlaylistPath(pathname) {
+function cpIsPlaylistPath(pathname) {
   return pathname === '/playlist' || pathname.startsWith('/playlist/');
 }
 
-export function cpIsShortsPath(pathname) {
-  return pathname === '/shorts' || pathname.startsWith('/shorts/');
-}
+export const cpIsShortsPath = isShortsPath;
 
 export function cpGetHeroMetaForKind(kind) {
   switch (kind) {

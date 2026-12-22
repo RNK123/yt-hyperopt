@@ -114,7 +114,7 @@ export function tatSafeQueryOne(root, selector) {
   try { return root.querySelector(selector); } catch { return null; }
 }
 
-export function tatGetAttrOrProp(el, attr, prop = attr) {
+function tatGetAttrOrProp(el, attr, prop = attr) {
   return (isFn(el?.getAttribute) ? el.getAttribute(attr) : null) || el?.[prop] || '';
 }
 
@@ -134,7 +134,7 @@ function tatHasNonEmojiImage(el) {
   return Boolean(img && tatIsNonEmojiImg(img));
 }
 
-export function tatIsThumbnailOrMediaElement(el) {
+function tatIsThumbnailOrMediaElement(el) {
   if (!el) return true;
   if (tatGetAttrOrProp(el, 'id') === 'thumbnail') return true;
   if (isFn(el.getAttribute) && el.getAttribute('aria-hidden') === 'true') return true;

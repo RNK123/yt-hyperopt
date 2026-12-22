@@ -7,7 +7,6 @@ import { installDeferredFullscreen } from '../src/core/polymer-optimizer/fullscr
 import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
 import { installSpaHeapGuard } from '../src/core/spa-heap-guard.js';
 import { installTelemetryCollector } from '../src/core/telemetry-collector.js';
-import { createPredictiveNextPrefetcher } from '../src/core/watch-turbo/predictive-next.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 
@@ -598,87 +597,4 @@ test('spa-heap-guard & telemetry-collector use O(1) getElementsByTagName(*) on C
   idles.shift()();
   assert.equal(gebtCalls, 3, 'Gecko spa-heap-guard also prefers getElementsByTagName(*)');
   assert.equal(qsaCalls, 0);
-});
-
-test('predictive-next performs zero background sidebar prefetches on cold or paused /watch', async () => {
-  const timers = [];
-  const winListeners = new Map();
-  const fetchedBodies = [];
-  const sidebarLinks = [
-    { href: 'https://www.youtube.com/watch?v=sideVid0001' },
-    { href: 'https://www.youtube.com/watch?v=sideVid0002' },
-    { href: 'https://www.youtube.com/watch?v=sideVid0003' },
-  ];
-  const doc = {
-    readyState: 'loading',
-    hidden: false,
-    addEventListener() {},
-    removeEventListener() {},
-    querySelector: (sel) => (sel === '#movie_player video' ? { paused: true, readyState: 3, currentTime: 5 } : null),
-    querySelectorAll: (sel) => (sel.includes('#secondary') ? sidebarLinks : []),
-  };
-  const win = {
-    document: doc,
-    location: { origin: 'https://www.youtube.com', pathname: '/watch', href: 'https://www.youtube.com/watch?v=curVideo000' },
-    addEventListener(type, fn) {
-      if (!winListeners.has(type)) winListeners.set(type, []);
-      winListeners.get(type).push(fn);
-    },
-    removeEventListener() {},
-  };
-  const natives = {
-    setTimeout(fn, ms) {
-      const id = timers.length + 1;
-      timers.push({ id, fn, ms, cleared: false });
-      return id;
-    },
-    clearTimeout(id) {
-      const t = timers.find((x) => x.id === id);
-      if (t) t.cleared = true;
-    },
-    requestIdleCallback(fn) {
-      fn({ didTimeout: false, timeRemaining: () => 50 });
-      return 1;
-    },
-    cancelIdleCallback() {},
-  };
-  const stats = createStats();
-  const rt = {
-    nf: async (_url, opts) => {
-      fetchedBodies.push(JSON.parse(opts.body).videoId);
-      return {
-        status: 200,
-        statusText: 'OK',
-        headers: { get: () => 'application/json' },
-        text: async () => '{"ok":true}',
-      };
-    },
-    wGen: 1,
-    navPending: false,
-    isVideoLoading: () => false,
-    canPf: () => true,
-    nextC: new Map(),
-    nextF: new Map(),
-    gwC: new Map(),
-    gwF: new Map(),
-    actPf: 0,
-    ctx: () => ({ client: { clientName: 'WEB' } }),
-    cap: { apiUrl: 'https://www.youtube.com/youtubei/v1/next' },
-    apiUrl: () => 'https://www.youtube.com/youtubei/v1/next',
-    authHdr: () => ({}),
-  };
-
-  const pred = createPredictiveNextPrefetcher(
-    { win, doc, config: { ...DEFAULT_CONFIG, enabled: true, warpWatchPrefetch: true }, stats, natives },
-    rt,
-    { isLcFor: () => false }
-  );
-
-  doc.readyState = 'complete';
-  for (const fn of winListeners.get('load') || []) fn();
-  pred.onPageDataUpdated();
-  pred.onVideoPlaying();
-  assert.equal(timers.length, 0);
-  assert.deepEqual(fetchedBodies, []);
-  assert.equal(stats.watchNextPrefetched, 0);
 });

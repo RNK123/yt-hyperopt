@@ -1,84 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { wtCreateHoverDwell } from '../src/core/watch-turbo/hover-dwell.js';
 import { trimWatchNextPayload } from '../src/core/payload-trimmer/raw-json.js';
 import { createGoogleFontDeferrer } from '../src/core/page-load-accelerator/font-defer.js';
 import { extractGooglevideoOriginsFromBytes } from '../src/core/watch-turbo/stream-scanner.js';
 import { createWatchTurboPrefetcher } from '../src/core/watch-turbo/prefetch.js';
-
-test('hover-dwell: detach removes entry from dispatcher and reuses directAnchor', async (t) => {
-  // Minimal DOM mock
-  const listeners = new Map();
-  const doc = {
-    hidden: false,
-    readyState: 'complete',
-    addEventListener: (type, fn, opts) => {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    removeEventListener: () => {},
-  };
-  const win = {
-    addEventListener: () => {},
-    removeEventListener: () => {},
-  };
-  const natives = {
-    setTimeout: (fn, ms) => setTimeout(fn, ms),
-    clearTimeout: (id) => clearTimeout(id),
-  };
-
-  const ctx = { win, doc, natives };
-  const opts = {
-    dwellMs: 10,
-    cooldownMs: 100,
-    isEnabled: () => true,
-    allowPointer: () => true,
-    resolve: (ev, el, directAnchor) => {
-      if (directAnchor) return { key: 'k1', host: el };
-      return null;
-    },
-    onDwell: () => {},
-    onLeave: () => {},
-  };
-
-  const handle = wtCreateHoverDwell(ctx, opts);
-  
-  // Wait for DOM ready (already complete)
-  await new Promise((r) => setTimeout(r, 0));
-
-  // Create mock element and anchor
-  const anchor = {
-    tagName: 'A',
-    hasAttribute: () => true,
-    contains: (el) => el === anchorChild,
-  };
-  const anchorChild = {
-    tagName: 'SPAN',
-    closest: () => anchor,
-  };
-
-  // Dispatch pointerover
-  const ev1 = { target: anchorChild };
-  const overListeners = listeners.get('pointerover') || [];
-  overListeners.forEach((fn) => fn(ev1));
-
-  // Verify resolve was called with directAnchor (from closest)
-  // Now dispatch pointerover again within same anchor subtree
-  const ev2 = { target: anchorChild };
-  overListeners.forEach((fn) => fn(ev2));
-
-  // Detach
-  handle.detach();
-
-  // Verify entry removed: subsequent pointerover should not call resolve
-  let resolveCalled = false;
-  opts.resolve = () => { resolveCalled = true; return null; };
-  const ev3 = { target: anchorChild };
-  overListeners.forEach((fn) => fn(ev3));
-  
-  assert.equal(resolveCalled, false, 'resolve should not be called after detach');
-});
 
 test('payload-trimmer: trimWatchNextPayload splices hintRenderer, productsInVideoOverlayRenderer, hoverOverlay', () => {
   const config = {

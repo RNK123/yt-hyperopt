@@ -1,4 +1,4 @@
-import { clearTimer, extractCurrentVideoId, hasAnyKey, isFn, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
+import { clearTimer, extractCurrentVideoId, hasAnyKey, isFn, isShortsPath, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
 import {
   TAT_VIDEO_ID_RE,
   buildRestoredDocumentTitle,
@@ -412,7 +412,7 @@ export function installTitleAntiTranslate(ctx) {
   function scanActiveVideo() {
     const pathname = win.location?.pathname || '';
     const isWatch = pathname === '/watch' || pathname.startsWith('/live/');
-    const isShorts = pathname === '/shorts' || pathname.startsWith('/shorts/');
+    const isShorts = isShortsPath(pathname);
     if (!isWatch && !isShorts) {
       resetDocTitleState();
       return;
@@ -548,11 +548,6 @@ export function installTitleAntiTranslate(ctx) {
     }
   }
 
-  function isShortsPathname() {
-    const p = win.location?.pathname || '';
-    return p === '/shorts' || p.startsWith('/shorts/');
-  }
-
   function scanNow(includeActive = true) {
     scanTimer = clearTimer(natives, scanTimer);
     if (!isActive() || !doc) return;
@@ -573,7 +568,7 @@ export function installTitleAntiTranslate(ctx) {
       activeVideoScanNeeded = false;
       scanActiveVideo();
     }
-    if (isShortsPathname()) {
+    if (isShortsPath(win.location?.pathname)) {
       fullScanNeeded = false;
       pendingRoots.clear();
       return;
@@ -689,7 +684,7 @@ export function installTitleAntiTranslate(ctx) {
           pendingRoots.clear();
           return;
         }
-        const onShorts = isShortsPathname();
+        const onShorts = isShortsPath(win.location?.pathname);
         let sawAdded = false;
         let ignoredTargets = null;
         let nonIgnoredTargets = null;

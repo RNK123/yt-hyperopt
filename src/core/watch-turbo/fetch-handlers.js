@@ -7,7 +7,6 @@ import {
   emitRecordOrigins,
   findMatchingKey,
   findMatchingWatchKey,
-  getFreshCache,
   getNextCacheKey,
   getRequestSignal,
   hasAnyKeyForVideoId,

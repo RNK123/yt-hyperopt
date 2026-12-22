@@ -1,4 +1,4 @@
-import { extractCurrentVideoId, isFn, isObj, onSharedEvent } from '../dom-helpers.js';
+import { extractCurrentVideoId, isFn, isObj, isShortsPath, onSharedEvent } from '../dom-helpers.js';
 
 const WATCH_UI_MAX_GHOST_COMMENTS = 0;
 const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
@@ -27,10 +27,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
   let shortsPanelAnimUntil = 0;
   const patchedCtrlProtos = new WeakSet();
 
-  const isShortsRouteNow = () => {
-    const p = win?.location?.pathname || '';
-    return p === '/shorts' || p.startsWith('/shorts/');
-  };
+  const isShortsRouteNow = () => isShortsPath(win?.location?.pathname || '');
 
   const markShortsPanelAnim = () => {
     if (!config?.enabled || !isShortsRouteNow()) return;
