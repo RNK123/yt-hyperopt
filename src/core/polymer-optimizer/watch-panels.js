@@ -4,6 +4,7 @@ export const WATCH_UI_EXPANDED_VIS = 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
 const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
 const WATCH_UI_SYNCED_ITEM_UPDATE = 'yt-synced-panel-active-item-update';
 const WATCH_UI_MARKER_ITEM_SELECTOR = 'ytd-macro-markers-list-item-renderer, macro-markers-panel-item-view-model';
+const watchPanelsMarkerCache = new WeakMap();
 
 function watchUiFindPanelByTargetId(host, doc, targetId) {
   if (!targetId) return null;
@@ -172,7 +173,22 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
         try { targetItem = sc.getItemByIndex(targetIdx) || null; } catch {}
       }
       if (!targetItem && isFn(listEl?.querySelectorAll)) {
-        const items = listEl.querySelectorAll(WATCH_UI_MARKER_ITEM_SELECTOR);
+        let cachedList = watchPanelsMarkerCache.get(listEl);
+        const childCount = typeof listEl.childElementCount === 'number' ? listEl.childElementCount : -1;
+        let items;
+        if (
+          cachedList &&
+          childCount >= 0 &&
+          cachedList.count === childCount &&
+          (!cachedList.items[0] || cachedList.items[0].isConnected !== false)
+        ) {
+          items = cachedList.items;
+        } else {
+          items = listEl.querySelectorAll(WATCH_UI_MARKER_ITEM_SELECTOR);
+          if (childCount >= 0) {
+            watchPanelsMarkerCache.set(listEl, { count: childCount, items });
+          }
+        }
         if (items.length > 0) firstQueriedItem = items[0];
         if (items.length > targetIdx) targetItem = items[targetIdx];
       }

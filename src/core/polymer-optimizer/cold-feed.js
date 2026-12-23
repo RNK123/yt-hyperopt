@@ -635,7 +635,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
               heroGate.noteAddedNodes?.(records);
               if (heroObsRaf === null) heroObsRaf = raf(flushHeroObs);
             });
-            heroObserver.observe(obsTarget, { childList: true, subtree: true });
+            heroObserver.observe(obsTarget, obsTarget === host ? { childList: true, subtree: true } : { childList: true });
           } catch { heroObserver = null; }
         }
       }

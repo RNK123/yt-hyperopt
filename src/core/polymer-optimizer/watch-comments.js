@@ -431,7 +431,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
           }));
         }
       });
-    }, { capture: true });
+    }, { capture: true, passive: true });
   }
 
   function applyItemSectionProto(target) {

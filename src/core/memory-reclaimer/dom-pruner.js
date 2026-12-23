@@ -207,9 +207,44 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
   const lastRect = kids[endIdx - 1]?.getBoundingClientRect?.();
   if (!mrHasInitializedRect(lastRect) || lastRect.top <= cutoffTop) return 0;
 
-  // Binary search in [keepCount, endIdx - 1] for the first tail item strictly below cutoffTop (O(log N) layout reads).
+  // Fast-path: estimate the cutoff index from container top & last item height to avoid O(log N) layout reads.
   let lo = keepCount;
   let hi = endIdx - 1;
+  const span = hi - lo;
+  if (span > 4) {
+    const startRect = kids[lo]?.getBoundingClientRect?.();
+    if (mrHasInitializedRect(startRect)) {
+      if (startRect.top > cutoffTop) {
+        return mrRemoveActiveRange(doc, stats, el, kids, lo, endIdx);
+      }
+      const totalHeight = lastRect.top - startRect.top;
+      if (totalHeight > 0) {
+        const est = Math.min(hi, Math.max(lo, lo + Math.floor(((cutoffTop - startRect.top) / totalHeight) * span)));
+        const estRect = kids[est]?.getBoundingClientRect?.();
+        if (mrHasInitializedRect(estRect)) {
+          if (estRect.top > cutoffTop) {
+            hi = est;
+            if (est > lo) {
+              const prevRect = kids[est - 1]?.getBoundingClientRect?.();
+              if (mrHasInitializedRect(prevRect) && prevRect.top <= cutoffTop) {
+                return mrRemoveActiveRange(doc, stats, el, kids, est, endIdx);
+              }
+              hi = est - 1;
+            }
+          } else {
+            lo = est + 1;
+            if (lo <= hi) {
+              const nextRect = kids[lo]?.getBoundingClientRect?.();
+              if (mrHasInitializedRect(nextRect) && nextRect.top > cutoffTop) {
+                return mrRemoveActiveRange(doc, stats, el, kids, lo, endIdx);
+              }
+              lo += 1;
+            }
+          }
+        }
+      }
+    }
+  }
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     const rect = kids[mid]?.getBoundingClientRect?.();

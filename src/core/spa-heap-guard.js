@@ -245,8 +245,6 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;
       const now = Date.now();
       if (now - lastHardResetAt < HARD_RESET_COOLDOWN_MS) {
-        ev.preventDefault();
-        ev.stopImmediatePropagation?.();
         return;
       }
       lastHardResetAt = now;

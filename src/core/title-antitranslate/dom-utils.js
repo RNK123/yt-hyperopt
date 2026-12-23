@@ -284,20 +284,28 @@ export function tatRequestTitleViaBridge(win, natives, videoId, reqId, timeoutMs
   return promise;
 }
 
-export async function tatFetchTitleDirect(win, natives, videoId) {
-  if (!isFn(natives.fetch)) return { ok: false, title: null, notFound: false };
+export async function tatFetchTitleDirect(win, natives, videoId, navSignal = null) {
+  if (!isFn(natives.fetch) || navSignal?.aborted) return { ok: false, title: null, notFound: false };
   const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
   let ctrl = null;
   let timeoutId = null;
+  let onNavAbort = null;
   try {
     if (typeof win.AbortController === 'function' && isFn(natives.setTimeout)) {
       ctrl = new win.AbortController();
       timeoutId = natives.setTimeout(() => {
         try { ctrl.abort(); } catch {}
       }, 6000);
+      if (navSignal && isFn(navSignal.addEventListener)) {
+        onNavAbort = () => {
+          try { ctrl.abort(); } catch {}
+        };
+        navSignal.addEventListener('abort', onNavAbort, { once: true });
+      }
     }
     const opts = { credentials: 'omit', priority: 'low' };
     if (ctrl) opts.signal = ctrl.signal;
+    else if (navSignal) opts.signal = navSignal;
     const res = await natives.fetch(url, opts);
     if (!res) return { ok: false, title: null, notFound: false };
     if (res.status === 401 || res.status === 403 || res.status === 404) {
@@ -310,6 +318,9 @@ export async function tatFetchTitleDirect(win, natives, videoId) {
   } catch {
     return { ok: false, title: null, notFound: false };
   } finally {
+    if (onNavAbort && navSignal && isFn(navSignal.removeEventListener)) {
+      try { navSignal.removeEventListener('abort', onNavAbort); } catch {}
+    }
     timeoutId = clearTimer(natives, timeoutId);
   }
 }

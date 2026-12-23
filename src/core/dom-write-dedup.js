@@ -28,7 +28,8 @@ function dwdHasElementInfo(target) {
 
 function dwdIsPlayerTarget(target, doc, cache) {
   if (!target) return false;
-  if (cache && typeof target === 'object') {
+  const isConnected = target.isConnected !== false;
+  if (isConnected && cache && typeof target === 'object') {
     const cached = cache.get(target);
     if (cached !== undefined) return cached;
   }
@@ -45,7 +46,7 @@ function dwdIsPlayerTarget(target, doc, cache) {
     else if (target.classList?.contains?.('html5-video-player')) result = true;
     else if (isFn(target.closest) && target.closest(DWD_PLAYER_ANCESTOR_SEL)) result = true;
   }
-  if (cache && typeof target === 'object') {
+  if (isConnected && cache && typeof target === 'object') {
     cache.set(target, result);
   }
   return result;
@@ -253,7 +254,16 @@ export function installDomWriteDedup(ctx) {
         }
         if (fb) {
           if (pending) {
-            this._callback.call(this, fb, this);
+            const seen = new Set();
+            for (let i = 0; i < pending.length; i++) {
+              if (pending[i]?.target) seen.add(pending[i].target);
+            }
+            const merged = [];
+            for (let i = 0; i < fb.length; i++) {
+              const t = fb[i]?.target;
+              if (!t || !seen.has(t)) merged.push(fb[i]);
+            }
+            pending = merged.length > 0 ? merged.concat(pending) : pending;
           } else {
             pending = fb;
           }
@@ -272,8 +282,23 @@ export function installDomWriteDedup(ctx) {
           }
           if (pendingMap.size > 0) entries = Array.from(pendingMap.values()).concat(entries);
         }
+        if (pendingFallback && pendingFallback.length > 0) {
+          if (Array.isArray(entries) && entries.length > 0) {
+            const seen = new Set();
+            for (let i = 0; i < entries.length; i++) {
+              if (entries[i]?.target) seen.add(entries[i].target);
+            }
+            const merged = [];
+            for (let i = 0; i < pendingFallback.length; i++) {
+              const t = pendingFallback[i]?.target;
+              if (!t || !seen.has(t)) merged.push(pendingFallback[i]);
+            }
+            if (merged.length > 0) entries = merged.concat(entries);
+          } else {
+            entries = pendingFallback;
+          }
+        }
         this._clearDebounce();
-        if (pendingFallback) this._callback.call(this, pendingFallback, this);
         this._callback.call(this, entries, this);
       }
 

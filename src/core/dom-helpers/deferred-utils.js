@@ -328,6 +328,22 @@ let dhPlayerCacheEl = null;
 let dhPlayingVideoCacheDoc = null;
 let dhPlayingVideoCacheHref = null;
 let dhPlayingVideoCacheEl = null;
+const dhNavBoundTargets = new WeakSet();
+
+function dhBindNavCacheClear(doc) {
+  const target = doc?.defaultView || doc;
+  if (!target || typeof target !== 'object' || dhNavBoundTargets.has(target)) return;
+  if (!isFn(target.addEventListener)) return;
+  dhNavBoundTargets.add(target);
+  onSharedEvent(target, 'yt-navigate-start', () => {
+    dhPlayerCacheDoc = null;
+    dhPlayerCacheHref = null;
+    dhPlayerCacheEl = null;
+    dhPlayingVideoCacheDoc = null;
+    dhPlayingVideoCacheHref = null;
+    dhPlayingVideoCacheEl = null;
+  }, { passive: true });
+}
 
 export function getPrimaryPlayer(doc, href) {
   if (!doc) return null;
@@ -359,10 +375,14 @@ export function getPrimaryPlayer(doc, href) {
     }
     if (!found) found = doc.querySelector?.('.html5-video-player') || null;
   }
-  const cacheable = found && (shorts ? found.id === 'shorts-player' : found.id === 'movie_player');
+  const cacheable =
+    found &&
+    found.isConnected !== false &&
+    (shorts ? found.id === 'shorts-player' : found.id === 'movie_player');
   dhPlayerCacheDoc = cacheable ? doc : null;
   dhPlayerCacheHref = cacheable ? normHref : null;
   dhPlayerCacheEl = cacheable ? found : null;
+  if (cacheable) dhBindNavCacheClear(doc);
   return found;
 }
 
@@ -427,9 +447,11 @@ export function findPlayingVideo(doc) {
       if (!found) found = best || previewFallback;
     }
   }
-  dhPlayingVideoCacheDoc = found ? doc : null;
-  dhPlayingVideoCacheHref = found ? normHref : null;
-  dhPlayingVideoCacheEl = found;
+  const cacheable = Boolean(found && found.isConnected !== false);
+  dhPlayingVideoCacheDoc = cacheable ? doc : null;
+  dhPlayingVideoCacheHref = cacheable ? normHref : null;
+  dhPlayingVideoCacheEl = cacheable ? found : null;
+  if (cacheable) dhBindNavCacheClear(doc);
   return found;
 }
 

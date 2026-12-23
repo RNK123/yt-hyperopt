@@ -558,8 +558,20 @@ export function cpCreateHeroGate(win, host, heroMeta, heroCapMs) {
     isHeroReady,
     hasMinHeroItems,
     noteAddedNodes,
-    getCachedContents: () => (cachedContents && cachedContents.isConnected !== false ? cachedContents : null),
-    getCachedHeroImg: () => cachedImg,
+    getCachedContents: () => {
+      if (cachedContents && cachedContents.isConnected === false) {
+        cachedContents = null;
+        return null;
+      }
+      return cachedContents || null;
+    },
+    getCachedHeroImg: () => {
+      if (cachedImg && cachedImg.isConnected === false) {
+        cachedImg = null;
+        return null;
+      }
+      return cachedImg;
+    },
     getRemainingMs: () => heroCapMs - (Date.now() - startedAt),
   };
 }

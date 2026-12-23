@@ -248,7 +248,7 @@ export function installPolymerOptimizer(ctx) {
         const firstChild = hostEl.firstElementChild;
         if (firstChild && firstChild.tagName === 'IMG') {
           img = firstChild;
-        } else {
+        } else if (hostEl.childElementCount !== 0) {
           img = hostEl.querySelector?.('img') || null;
         }
         if (img) hostEl.__ythoImgEl = img;

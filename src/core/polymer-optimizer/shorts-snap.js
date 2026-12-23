@@ -74,7 +74,13 @@ export function installDeferredShortsSnap(ctx) {
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     shortsNavGen += 1;
-    for (const reset of navResetCallbacks) reset();
+    for (const entry of navResetCallbacks) {
+      if (entry.scroller?.isConnected === false) {
+        navResetCallbacks.delete(entry);
+        continue;
+      }
+      entry.reset();
+    }
   }, { passive: true });
 
   function wrapShortsScrollThrottle(instance) {
@@ -142,7 +148,8 @@ export function installDeferredShortsSnap(ctx) {
         continue;
       }
       if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {
-        const oy = win.getComputedStyle?.(el)?.overflowY;
+        const inlineOy = el.style?.overflowY;
+        const oy = inlineOy || win.getComputedStyle?.(el)?.overflowY;
         if (oy === 'auto' || oy === 'scroll' || oy === 'overlay') {
           result = true;
           break;
@@ -277,7 +284,7 @@ export function installDeferredShortsSnap(ctx) {
       for (let i = lo; i <= hi; i++) consider(slides[i]);
     };
     if (Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < slides.length) {
-      scanRange(Math.max(0, rawIdx - 4), Math.min(slides.length - 1, rawIdx + 4));
+      scanRange(Math.max(0, rawIdx - 2), Math.min(slides.length - 1, rawIdx + 2));
       return best ? { slide: best, sr, tr: bestRect } : null;
     }
     scanRange(0, Math.min(slides.length - 1, 8));
@@ -304,11 +311,14 @@ export function installDeferredShortsSnap(ctx) {
     let wheelAccum = 0;
     let lastDeltaAt = 0;
 
-    navResetCallbacks.add(() => {
-      pendingFromIndex = null;
-      pendingTargetIndex = null;
-      pendingTargetTop = null;
-      wheelAccum = 0;
+    navResetCallbacks.add({
+      scroller,
+      reset: () => {
+        pendingFromIndex = null;
+        pendingTargetIndex = null;
+        pendingTargetTop = null;
+        wheelAccum = 0;
+      },
     });
 
     scroller.addEventListener(

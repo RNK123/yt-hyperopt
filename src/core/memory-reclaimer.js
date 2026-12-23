@@ -32,6 +32,14 @@ export function installMemoryReclaimer(ctx) {
   const OFFLOAD_SCROLL_QUIET_MS = 2000;
   const SCROLL_RECLAIM_QUIET_MS = 400;
   const offloadedImages = new Set();
+  const offloadedByPage = new WeakMap();
+  const offloadedImagePage = new WeakMap();
+  let cachedPageManager = null;
+  function getPageManager() {
+    if (cachedPageManager && cachedPageManager.isConnected !== false) return cachedPageManager;
+    cachedPageManager = doc.querySelector?.('ytd-page-manager') || null;
+    return cachedPageManager;
+  }
   const deferredRestoreQueue = new Set();
   const pendingOffloadQueue = new Set();
   let deferredRestoreTimer = null;
@@ -53,6 +61,7 @@ export function installMemoryReclaimer(ctx) {
   let lastScrollAt = 0;
   let lastScrollScanAt = 0;
   let lastScrollScanPage = null;
+  let lastScrollScanContentsEl = null;
   let lastScrollScanChildCount = -1;
   let lastScrollScanContentsCount = -1;
   let lastScrollScanImgCount = -1;
@@ -129,6 +138,16 @@ export function installMemoryReclaimer(ctx) {
     img.setAttribute('src', TRANSPARENT_1X1_GIF);
     if (srcset) img.removeAttribute('srcset');
     offloadedImages.add(img);
+    const ownerPage = isFn(img.closest) ? img.closest('ytd-page-manager > *') : null;
+    if (ownerPage) {
+      let pageSet = offloadedByPage.get(ownerPage);
+      if (!pageSet) {
+        pageSet = new Set();
+        offloadedByPage.set(ownerPage, pageSet);
+      }
+      pageSet.add(img);
+      offloadedImagePage.set(img, ownerPage);
+    }
     stats.imagesOffloaded += 1;
     stats.currentlyOffloadedImages += 1;
   }
@@ -154,6 +173,12 @@ export function installMemoryReclaimer(ctx) {
     }
     deleteSavedImage(img);
     offloadedImages.delete(img);
+    const ownerPage = offloadedImagePage.get(img);
+    if (ownerPage) {
+      const pageSet = offloadedByPage.get(ownerPage);
+      if (pageSet) pageSet.delete(img);
+      offloadedImagePage.delete(img);
+    }
     img.removeAttribute('data-ytho-offloaded');
     if (stats.currentlyOffloadedImages > 0) stats.currentlyOffloadedImages -= 1;
   }
@@ -368,6 +393,7 @@ export function installMemoryReclaimer(ctx) {
   function isLiveChatFrame() { return Boolean(win.location?.pathname?.startsWith('/live_chat')); }
 
   function clearChatObserver() {
+    chatRetryTimer = clearTimer(natives, chatRetryTimer, win);
     if (domObserver) { domObserver.disconnect(); domObserver = null; }
     observedChatItems = null;
   }
@@ -397,7 +423,10 @@ export function installMemoryReclaimer(ctx) {
       if (detachStaleChatObserver()) { setupChatObserver(0); return; }
       if (Array.isArray(mutations)) {
         let added = false;
-        for (let i = 0; i < mutations.length; i++) if (mutations[i]?.addedNodes?.length > 0) { added = true; break; }
+        for (let i = 0; i < mutations.length; i++) {
+          const m = mutations[i];
+          if (m?.target === chatItems && m?.addedNodes?.length > 0) { added = true; break; }
+        }
         if (!added) return;
       }
       scheduleChatPrune();
@@ -475,26 +504,48 @@ export function installMemoryReclaimer(ctx) {
     const shouldOffload = Boolean(config.offloadOffscreenImages);
     if (shouldOffload && offloadedImages.size > 0) {
       for (const img of offloadedImages) {
-        if (!img || img.isConnected === false) offloadedImages.delete(img);
-      }
-    }
-    for (let i = 0; i < visiblePages.length; i++) {
-      purgedHiddenPages.delete(visiblePages[i]);
-      if (!shouldOffload) continue;
-      if (offloadedImages.size > 0) {
-        const page = visiblePages[i];
-        const canCheckContains = isFn(page?.contains);
-        for (const img of offloadedImages) {
-          if (canCheckContains && !page.contains(img)) continue;
-          if (!io) { restoreImage(img); continue; }
-          if (forceReobserve || !observedImages.has(img)) {
-            if (forceReobserve) io.unobserve?.(img);
-            observedImages.add(img);
-            io.observe(img);
+        if (!img || img.isConnected === false) {
+          offloadedImages.delete(img);
+          const ownerPage = offloadedImagePage.get(img);
+          if (ownerPage) {
+            offloadedByPage.get(ownerPage)?.delete(img);
+            offloadedImagePage.delete(img);
           }
         }
       }
-      if (scanAfter) scanImages(visiblePages[i]);
+    }
+    const reobserveImg = (img) => {
+      if (!io) { restoreImage(img); return; }
+      if (forceReobserve || !observedImages.has(img)) {
+        if (forceReobserve) io.unobserve?.(img);
+        observedImages.add(img);
+        io.observe(img);
+      }
+    };
+    for (let i = 0; i < visiblePages.length; i++) {
+      const page = visiblePages[i];
+      purgedHiddenPages.delete(page);
+      if (!shouldOffload) continue;
+      if (offloadedImages.size > 0) {
+        const pageSet = offloadedByPage.get(page);
+        if (pageSet && pageSet.size > 0) {
+          for (const img of pageSet) {
+            if (!img || img.isConnected === false || !offloadedImages.has(img)) {
+              pageSet.delete(img);
+              continue;
+            }
+            reobserveImg(img);
+          }
+        } else if (!pageSet) {
+          const canCheckContains = isFn(page?.contains);
+          for (const img of offloadedImages) {
+            if (offloadedImagePage.has(img)) continue;
+            if (canCheckContains && !page.contains(img)) continue;
+            reobserveImg(img);
+          }
+        }
+      }
+      if (scanAfter) scanImages(page);
     }
     if (shouldOffload && scanAfter && visiblePages.length === 0) scanImages(doc);
   }
@@ -615,6 +666,7 @@ export function installMemoryReclaimer(ctx) {
   }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', () => {
     navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
+    if (!isLiveChatFrame()) chatRetryTimer = clearTimer(natives, chatRetryTimer, win);
     restoreVisibleOffloaded(false);
     releaseStaleInitialGlobals();
     if (!config.enabled || !isFn(doc.querySelectorAll)) return;
@@ -624,9 +676,14 @@ export function installMemoryReclaimer(ctx) {
       navFinishPruneTimer = null;
       scheduleIdle(natives, () => {
         if (!config.enabled || doc.hidden || isDocumentFullscreen(doc)) return;
-        const hiddenPages = doc.querySelectorAll(
-          'ytd-browse[hidden], ytd-search[hidden], ytd-channel-page[hidden], ytd-watch-flexy[hidden], ytd-watch-grid[hidden]'
-        );
+        const pageManager = getPageManager();
+        const hiddenPages = pageManager && isFn(pageManager.querySelectorAll)
+          ? pageManager.querySelectorAll(
+              ':scope > ytd-browse[hidden], :scope > ytd-search[hidden], :scope > ytd-channel-page[hidden], :scope > ytd-watch-flexy[hidden], :scope > ytd-watch-grid[hidden]'
+            )
+          : doc.querySelectorAll(
+              'ytd-browse[hidden], ytd-search[hidden], ytd-channel-page[hidden], ytd-watch-flexy[hidden], ytd-watch-grid[hidden]'
+            );
         for (let i = 0; i < hiddenPages.length; i++) {
           if (!purgedHiddenPages.has(hiddenPages[i])) reclaimHiddenPageResources(hiddenPages[i]);
         }
@@ -666,7 +723,11 @@ export function installMemoryReclaimer(ctx) {
     let imgCount = lastScrollScanImgCount;
     if (shouldScan || activePage !== lastScrollScanPage || now - lastScrollScanAt >= SCROLL_SCAN_COOLDOWN_MS) {
       childCount = typeof activePage?.childElementCount === 'number' ? activePage.childElementCount : -1;
-      const contentsEl = isFn(activePage?.querySelector) ? activePage.querySelector('#contents') : null;
+      const contentsEl =
+        activePage === lastScrollScanPage && lastScrollScanContentsEl && lastScrollScanContentsEl.isConnected !== false
+          ? lastScrollScanContentsEl
+          : (isFn(activePage?.querySelector) ? activePage.querySelector('#contents') : null);
+      lastScrollScanContentsEl = contentsEl;
       contentsCount = typeof contentsEl?.childElementCount === 'number' ? contentsEl.childElementCount : -1;
       imgCount = isFn(activePage?.getElementsByTagName) ? activePage.getElementsByTagName('img').length : -1;
       if (!shouldScan) {

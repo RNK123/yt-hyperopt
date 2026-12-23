@@ -141,11 +141,10 @@ export function installTitleAntiTranslate(ctx) {
 
   const isActive = () => !destroyed && Boolean(config.enabled && config.disableAutoTranslateTitles);
 
-  function pruneTrackedElements(force = false) {
-    if (!force && trackedElements.size <= TAT_MAX_TRACKED) return;
+  function pruneTrackedElements() {
+    if (trackedElements.size === 0) return;
     for (const el of trackedElements) {
       if (el.isConnected === false) trackedElements.delete(el);
-      if (!force && trackedElements.size <= TAT_MAX_TRACKED) break;
     }
   }
 
@@ -222,7 +221,7 @@ export function installTitleAntiTranslate(ctx) {
         result = await bridgePromise;
       }
       if (!result || (!result.ok && !result.notFound)) {
-        result = await tatFetchTitleDirect(win, natives, videoId);
+        result = await tatFetchTitleDirect(win, natives, videoId, navFetchCtrl?.signal || null);
       }
       if (result?.title) {
         failCache.delete(videoId);
@@ -513,9 +512,18 @@ export function installTitleAntiTranslate(ctx) {
     restoreElementIfReady(el, videoId, false, attrEl);
   }
 
+  let navFetchCtrl = null;
+  function resetNavFetchController() {
+    if (navFetchCtrl) {
+      try { navFetchCtrl.abort(); } catch {}
+    }
+    navFetchCtrl = typeof win.AbortController === 'function' ? new win.AbortController() : null;
+  }
+
   function scanFeedCards() {
+    if (!fullScanNeeded && pendingRoots.size === 0) return;
     const seen = new Set();
-    if (fullScanNeeded || pendingRoots.size === 0) {
+    if (fullScanNeeded) {
       fullScanNeeded = false;
       pendingRoots.clear();
       const pageManager = isFn(doc.querySelector) ? doc.querySelector('ytd-page-manager') : null;
@@ -794,6 +802,7 @@ export function installTitleAntiTranslate(ctx) {
         }
       };
       const onNavStart = () => {
+        resetNavFetchController();
         drainStaleWaitQueue();
         if (isActive()) {
           watchNavPending = true;
@@ -801,6 +810,7 @@ export function installTitleAntiTranslate(ctx) {
         }
       };
       const onNav = (isDataUpdated = false) => {
+        if (!isDataUpdated) resetNavFetchController();
         if (isDataUpdated) {
           clearWatchNavPending();
         } else if (watchNavPending) {
