@@ -332,7 +332,7 @@ export function getPrimaryPlayer(doc, href) {
     dhPlayerCacheDoc === doc &&
     dhPlayerCacheHref === normHref &&
     dhPlayerCacheEl.isConnected !== false &&
-    (!shorts || dhPlayerCacheEl.id === 'shorts-player')
+    (shorts ? dhPlayerCacheEl.id === 'shorts-player' : dhPlayerCacheEl.id === 'movie_player')
   ) {
     return dhPlayerCacheEl;
   }
@@ -353,9 +353,10 @@ export function getPrimaryPlayer(doc, href) {
     }
     if (!found) found = doc.querySelector?.('.html5-video-player') || null;
   }
-  dhPlayerCacheDoc = found ? doc : null;
-  dhPlayerCacheHref = found ? normHref : null;
-  dhPlayerCacheEl = found;
+  const cacheable = found && (shorts ? found.id === 'shorts-player' : found.id === 'movie_player');
+  dhPlayerCacheDoc = cacheable ? doc : null;
+  dhPlayerCacheHref = cacheable ? normHref : null;
+  dhPlayerCacheEl = cacheable ? found : null;
   return found;
 }
 

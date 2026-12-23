@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 
 import { getPrimaryPlayer, findPlayingVideo } from '../src/core/dom-helpers/deferred-utils.js';
 import { installTimerScheduler } from '../src/core/timer-scheduler.js';
@@ -164,6 +165,126 @@ test('spa-heap-guard skips scheduleDomSample on click when spaNavCount < 2 and n
   assert.equal(idleCalls, 0, 'click path skips scheduleDomSample when spaNavCount < 2 and no heap warning');
 });
 
+test('getPrimaryPlayer does not cache fallback #shorts-player or #inline-preview-player on /watch', () => {
+  const shortsEl = { id: 'shorts-player', isConnected: true, closest: () => null };
+  const previewEl = { id: 'inline-preview-player', isConnected: true, closest: () => null };
+  const movieEl = { id: 'movie_player', isConnected: true, closest: () => null };
+  let movieMounted = false;
+  let fallbackEl = shortsEl;
+  const watchHref = 'https://www.youtube.com/watch?v=newVideo1';
+  const doc = {
+    location: { href: watchHref },
+    getElementById: (id) => (id === 'movie_player' && movieMounted ? movieEl : null),
+    querySelector: (s) => (s === '#movie_player' ? (movieMounted ? movieEl : null) : s === '.html5-video-player' ? fallbackEl : null),
+    querySelectorAll: (s) => (s === '.html5-video-player' ? [fallbackEl] : []),
+  };
+
+  assert.equal(getPrimaryPlayer(doc, watchHref), shortsEl, 'returns fallback while #movie_player is missing');
+  movieMounted = true;
+  assert.equal(getPrimaryPlayer(doc, watchHref), movieEl, 'must not cache fallback #shorts-player on /watch');
+
+  // Also ensure #inline-preview-player fallback is never cached on a fresh /watch URL.
+  const watchHref2 = 'https://www.youtube.com/watch?v=newVideo2';
+  doc.location.href = watchHref2;
+  movieMounted = false;
+  fallbackEl = previewEl;
+  assert.equal(getPrimaryPlayer(doc, watchHref2), previewEl, 'returns preview fallback while #movie_player is missing');
+  movieMounted = true;
+  assert.equal(getPrimaryPlayer(doc, watchHref2), movieEl, 'must not cache fallback #inline-preview-player on /watch');
+});
+
+test('live-chat.js schedulePrune skips rAF when document.hidden is true and uses rAF when visible', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'extension/live-chat.js'), 'utf8');
+  const timers = [];
+  const rafs = [];
+  let observerCb = null;
+  let removedCount = 0;
+
+  const makeItems = (count) => {
+    const children = Array.from({ length: count }, () => ({
+      nodeType: 1,
+      querySelectorAll: () => [],
+      remove: () => { removedCount++; children.shift(); },
+    }));
+    return {
+      isConnected: true,
+      nodeType: 1,
+      parentElement: { nodeType: 1, isConnected: true },
+      get childElementCount() { return children.length; },
+      get firstElementChild() { return children[0] || null; },
+      get children() { return children; },
+      removeChild: (el) => {
+        const idx = children.indexOf(el);
+        if (idx !== -1) { children.splice(idx, 1); removedCount++; }
+      },
+    };
+  };
+
+  const chatItems = makeItems(260);
+  const scroller = { isConnected: true, scrollHeight: 1000, scrollTop: 950, clientHeight: 500 };
+  const doc = {
+    hidden: true,
+    documentElement: { setAttribute: () => {}, removeAttribute: () => {}, getAttribute: () => null },
+    querySelector: (sel) => {
+      if (sel.includes('items')) return chatItems;
+      if (sel.includes('item-list')) return scroller;
+      return null;
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    createRange: () => null,
+  };
+  const win = {
+    location: { href: 'https://www.youtube.com/live_chat?v=abc' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  class FakeMutationObserver {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+    disconnect() {}
+  }
+  const ctx = {
+    window: win,
+    document: doc,
+    location: win.location,
+    MutationObserver: FakeMutationObserver,
+    setTimeout: (fn, ms) => { const t = { fn, ms, id: timers.length + 1 }; timers.push(t); return t.id; },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    requestAnimationFrame: (fn) => { const r = { fn, id: rafs.length + 1 }; rafs.push(r); return r.id; },
+    cancelAnimationFrame: () => {},
+    console,
+    Date,
+    Math,
+    Number,
+    Array,
+    Object,
+    Boolean,
+    String,
+  };
+  vm.runInNewContext(src, ctx);
+  assert.equal(typeof observerCb, 'function', 'MutationObserver callback registered');
+
+  // Hidden tab: 1500ms prune timer runs pruneLiveChat() directly without rAF.
+  observerCb([{ target: chatItems, addedNodes: [{ nodeType: 1, querySelectorAll: () => [] }] }]);
+  const hiddenPrune = timers.find((t) => t.ms === 1500);
+  assert.ok(hiddenPrune, 'schedulePrune sets 1500ms timer');
+  hiddenPrune.fn();
+  assert.equal(rafs.length, 0, 'does not defer pruneLiveChat to rAF while document.hidden is true');
+  assert.ok(removedCount > 0, 'prunes chat DOM in background tab');
+
+  // Visible tab: 1500ms prune timer defers to rAF.
+  doc.hidden = false;
+  timers.length = 0;
+  observerCb([{ target: chatItems, addedNodes: [{ nodeType: 1, querySelectorAll: () => [] }] }]);
+  const visiblePrune = timers.find((t) => t.ms === 1500);
+  assert.ok(visiblePrune, 'schedulePrune sets 1500ms timer when visible');
+  visiblePrune.fn();
+  assert.equal(rafs.length, 1, 'defers pruneLiveChat to rAF when visible');
+});
+
 test('owned optimizations preserve invariants (bridge, background, live-chat, media, sponsorblock, popup)', () => {
   const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
@@ -175,6 +296,7 @@ test('owned optimizations preserve invariants (bridge, background, live-chat, me
   assert.match(bg, /if \(!dirty \|\| !ext\?\.storage\?\.session\?\.set\) return;/);
 
   const chat = read('extension/live-chat.js');
+  assert.match(chat, /if \(typeof requestAnimationFrame === 'function' && !document\.hidden\)/);
   assert.match(chat, /pruneRafId = requestAnimationFrame\(/);
   assert.match(chat, /if \(!m \|\| \(m\.target && m\.target !== chatItems\)\) continue;/);
 
@@ -185,7 +307,8 @@ test('owned optimizations preserve invariants (bridge, background, live-chat, me
 
   const sb = read('src/core/sponsorblock.js');
   assert.equal((sb.match(/attempt < 2 \? 250 : attempt < 5 \? 500 : 1000/g) || []).length, 2);
-  assert.equal((sb.match(/attachedVideo && attachedVideo\.isConnected !== false \? attachedVideo/g) || []).length, 2);
+  assert.equal((sb.match(/attachedVideo && attachedVideo\.isConnected !== false \? attachedVideo/g) || []).length, 0);
+  assert.match(sb, /function ensureVideoAttached\(expectedVid, attempt = 0\)[\s\S]*?const v = findActiveOrPrimaryVideo\(doc, win\.location\?\.href\);/);
 
   const popup = read('src/popup/lifecycle.js');
   assert.match(popup, /cachedStoredConfig = nextCfg;\s*if \(pendingConfigWrites > 0\) return;/);

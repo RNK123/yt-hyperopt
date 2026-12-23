@@ -66,10 +66,11 @@ test('cpCreateHeroGate caches #contents and latches min-items via noteAddedNodes
   const itemSelector = '.hero-item';
   const imgSelector = 'img.hero';
   const tally = { matches: 0, qsa: 0 };
+  const contentsKids = [];
   const { host, state } = createFakeHost({
     itemSelector,
     imgSelector,
-    contentsKids: [],
+    contentsKids,
     img: null,
   });
   const meta = { itemSelector, imgSelector, minItems: 3 };
@@ -83,11 +84,17 @@ test('cpCreateHeroGate caches #contents and latches min-items via noteAddedNodes
   assert.equal(state.itemQsaCalls, 1, 'one fallback querySelectorAll scan');
 
   // Accumulate running count across noteAddedNodes calls; no latch below min (3).
-  assert.equal(gate.noteAddedNodes([{ addedNodes: [makeItemNode(itemSelector, null)] }]), false);
-  assert.equal(gate.noteAddedNodes([{ addedNodes: [makeItemNode(itemSelector, null)] }]), false);
+  const item1 = makeItemNode(itemSelector, null);
+  const item2 = makeItemNode(itemSelector, null);
+  const item3 = makeItemNode(itemSelector, tally);
+  contentsKids.push(item1);
+  assert.equal(gate.noteAddedNodes([{ addedNodes: [item1] }]), false);
+  contentsKids.push(item2);
+  assert.equal(gate.noteAddedNodes([{ addedNodes: [item2] }]), false);
 
-  // Third item latches hasMinHeroItems() true.
-  assert.equal(gate.noteAddedNodes([{ addedNodes: [makeItemNode(itemSelector, tally)] }]), true);
+  // Third item verifies against DOM and latches hasMinHeroItems() true.
+  contentsKids.push(item3);
+  assert.equal(gate.noteAddedNodes([{ addedNodes: [item3] }]), true);
   assert.equal(gate.hasMinHeroItems(), true);
 
   // After latch, further noteAddedNodes calls stop scanning added nodes.
@@ -104,17 +111,19 @@ test('cpCreateHeroGate caches #contents and latches min-items via noteAddedNodes
 test('cpCreateHeroGate latches ready without rescans once hero image completes', () => {
   const itemSelector = '.hero-item';
   const imgSelector = 'img.hero';
+  const contentsKids = [];
   const { host, state } = createFakeHost({
     itemSelector,
     imgSelector,
-    contentsKids: [],
+    contentsKids,
     img: { complete: true, naturalWidth: 320 },
   });
   const gate = cpCreateHeroGate({ scrollY: 0 }, host, { itemSelector, imgSelector, minItems: 2 }, 60_000);
 
-  gate.noteAddedNodes([
-    { addedNodes: [makeItemNode(itemSelector, null), makeItemNode(itemSelector, null)] },
-  ]);
+  const item1 = makeItemNode(itemSelector, null);
+  const item2 = makeItemNode(itemSelector, null);
+  contentsKids.push(item1, item2);
+  gate.noteAddedNodes([{ addedNodes: [item1, item2] }]);
   assert.equal(gate.hasMinHeroItems(), true);
   assert.equal(gate.isHeroReady(), true);
 
@@ -123,6 +132,41 @@ test('cpCreateHeroGate latches ready without rescans once hero image completes',
   for (let i = 0; i < 5; i++) assert.equal(gate.isHeroReady(), true);
   assert.equal(state.heroImgCalls, imgCalls, 'ready result cached');
   assert.equal(state.contentsCalls, contentsCalls, 'no #contents rescan while connected');
+});
+
+test('cpCreateHeroGate noteAddedNodes subtracts removedNodes (clamped >= 0) and verifies DOM before latching', () => {
+  const itemSelector = '.hero-item';
+  const imgSelector = 'img.hero';
+  const contentsKids = [];
+  const { host, state } = createFakeHost({
+    itemSelector,
+    imgSelector,
+    contentsKids,
+    img: null,
+  });
+  const gate = cpCreateHeroGate({ scrollY: 0 }, host, { itemSelector, imgSelector, minItems: 3 }, 60_000);
+
+  const n1 = makeItemNode(itemSelector, null);
+  const n2 = makeItemNode(itemSelector, null);
+  const n3 = makeItemNode(itemSelector, null);
+
+  // Removing more items than seen clamps runningItemCount to 0.
+  assert.equal(gate.noteAddedNodes([{ removedNodes: [n1, n2] }]), false);
+
+  // Re-parenting/moving 2 items (removed + added) does not drift upward.
+  contentsKids.push(n1, n2);
+  assert.equal(gate.noteAddedNodes([{ addedNodes: [n1, n2] }]), false);
+  assert.equal(gate.noteAddedNodes([{ removedNodes: [n1, n2], addedNodes: [n1, n2] }]), false);
+  assert.equal(state.itemQsaCalls, 0, 'no recount while runningItemCount < minItems');
+
+  // Spurious addedNode pushing runningItemCount >= minItems recounts DOM, reconciles down, and does NOT latch.
+  assert.equal(gate.noteAddedNodes([{ addedNodes: [n3] }]), false);
+  assert.equal(gate.hasMinHeroItems(), false, 'must not latch when DOM only has 2 items');
+
+  // Once the 3rd item is truly in the DOM, noteAddedNodes verifies and latches true.
+  contentsKids.push(n3);
+  assert.equal(gate.noteAddedNodes([{ addedNodes: [n3] }]), true);
+  assert.equal(gate.hasMinHeroItems(), true);
 });
 
 test('cpCreateHeroGate falls back to heroCapMs deadline when hero never completes', async () => {

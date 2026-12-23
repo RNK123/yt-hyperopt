@@ -207,7 +207,7 @@
     if (pruneTimer !== null || pruneRafId !== null) return;
     pruneTimer = setTimeout(() => {
       pruneTimer = null;
-      if (typeof requestAnimationFrame === 'function') {
+      if (typeof requestAnimationFrame === 'function' && !document.hidden) {
         pruneRafId = requestAnimationFrame(() => {
           pruneRafId = null;
           pruneLiveChat();

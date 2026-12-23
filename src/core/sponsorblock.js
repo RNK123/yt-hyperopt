@@ -358,7 +358,7 @@ export function installSponsorBlock(ctx) {
     markerRetryTimer = natives.setTimeout(() => {
       markerRetryTimer = null;
       if (activeVideoId !== expectedVid || !config.enabled || !config.sponsorBlock || activeSegments.length === 0) return;
-      const v = attachedVideo && attachedVideo.isConnected !== false ? attachedVideo : findActiveOrPrimaryVideo(doc, win.location?.href);
+      const v = findActiveOrPrimaryVideo(doc, win.location?.href);
       if (v) {
         if (v !== attachedVideo) attachVideo(v);
         if (renderMarkers(v)) return;
@@ -597,7 +597,7 @@ export function installSponsorBlock(ctx) {
   function ensureVideoAttached(expectedVid, attempt = 0) {
     retryTimer = clearTimer(natives, retryTimer);
     if (activeVideoId !== expectedVid) return;
-    const v = attachedVideo && attachedVideo.isConnected !== false ? attachedVideo : findActiveOrPrimaryVideo(doc, win.location?.href);
+    const v = findActiveOrPrimaryVideo(doc, win.location?.href);
     if (v) {
       attachVideo(v);
       syncMarkersAndCheck(v);

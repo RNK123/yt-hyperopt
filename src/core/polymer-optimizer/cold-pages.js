@@ -480,15 +480,23 @@ export function cpCreateHeroGate(win, host, heroMeta, heroCapMs) {
   const noteAddedNodes = (records) => {
     if (cachedHasMinItems || !Array.isArray(records) || records.length === 0) return cachedHasMinItems;
     for (let i = 0; i < records.length; i++) {
-      const added = records[i]?.addedNodes;
-      if (!added) continue;
-      for (let j = 0; j < added.length; j++) {
-        runningItemCount += countNodeItems(added[j]);
-        if (runningItemCount >= minItems) {
-          cachedHasMinItems = true;
-          return true;
+      const rec = records[i];
+      const removed = rec?.removedNodes;
+      if (removed) {
+        for (let j = 0; j < removed.length; j++) {
+          runningItemCount -= countNodeItems(removed[j]);
+        }
+        if (runningItemCount < 0) runningItemCount = 0;
+      }
+      const added = rec?.addedNodes;
+      if (added) {
+        for (let j = 0; j < added.length; j++) {
+          runningItemCount += countNodeItems(added[j]);
         }
       }
+    }
+    if (runningItemCount >= minItems) {
+      return hasMinHeroItems();
     }
     return false;
   };
