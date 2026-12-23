@@ -279,11 +279,11 @@
 }
 
 .sb-chip[aria-pressed="false"] {
-  opacity: 0.68;
+  opacity: 0.88;
 }
 
 .sb-chip[aria-pressed="false"]:hover {
-  opacity: 0.92;
+  opacity: 1;
 }
 
 .sb-chip:focus-visible {
@@ -303,6 +303,16 @@
 
 .sb-chip[data-category="sponsor"] .sb-dot { background: #00d400; }
 .sb-chip[data-category="selfpromo"] .sb-dot { background: #ffff00; }
+
+@media (prefers-reduced-motion: reduce) {
+  .subcard {
+    animation: none;
+  }
+  .sb-cat-chevron,
+  .switch .slider::before {
+    transition: none;
+  }
+}
 .sb-chip[data-category="interaction"] .sb-dot { background: #cc00ff; }
 .sb-chip[data-category="intro"] .sb-dot { background: #00ffff; }
 .sb-chip[data-category="outro"] .sb-dot { background: #0202ed; box-shadow: 0 0 0 1px rgba(147, 197, 253, 0.45); }

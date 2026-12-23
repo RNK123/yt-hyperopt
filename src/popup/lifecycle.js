@@ -96,8 +96,6 @@ function replaceConfig(fullConfig) {
   return commitConfig(payload, payload, writeSeq);
 }
 
-let skipNextSbUiSync = false;
-
 function handleToggleChange(key, checked) {
   currentConfig[key] = Boolean(checked);
   if (key === 'enabled') updateHeaderAndDisabledState();

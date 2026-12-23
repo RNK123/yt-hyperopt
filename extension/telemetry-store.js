@@ -643,6 +643,7 @@
     let writeChain = Promise.resolve();
     let dirty = false;
     let persistTimer = null;
+    let lastPersistedDigest = null;
 
     async function ensureLoaded() {
       if (cachedState) return cachedState;
@@ -666,9 +667,12 @@
     }
 
     async function persistState(state) {
+      const digest = JSON.stringify(state);
+      if (digest === lastPersistedDigest) return;
       try {
         if (ext?.storage?.local?.set) {
           await ext.storage.local.set({ [TELEMETRY_STORAGE_KEY]: state });
+          lastPersistedDigest = digest;
         }
       } catch {
         // Ignore storage quota or write errors

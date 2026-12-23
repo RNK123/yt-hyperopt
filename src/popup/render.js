@@ -285,6 +285,8 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false, skipSbU
   }
 }
 
+let skipNextSbUiSync = false;
+
 function renderSnapshot(snap, options) {
   const fromPoll = Boolean(options && options.fromPoll);
   const ignoreConfig = Boolean(options && options.ignoreConfig);

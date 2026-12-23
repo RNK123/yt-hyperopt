@@ -22,6 +22,7 @@
   let observedItemsContainer = null;
   let pruneTimer = null;
   let pruneRafId = null;
+  let pruneDirty = false;
   let imgHintTimer = null;
   let imgHintIsIdle = false;
   const MAX_IMG_HINT_QUEUE = 120;
@@ -76,6 +77,7 @@
 
     if (!enabled || !pruneEnabled) {
       stopWatching();
+      clearImgHintQueue();
     } else {
       startWatching();
       schedulePrune();
@@ -104,6 +106,7 @@
   }
 
   function pruneLiveChat() {
+    if (document.hidden) return 0;
     if (!enabled || !pruneEnabled) return 0;
     const itemsContainer = getItemsContainer();
     if (!itemsContainer || !itemsContainer.children) return 0;
@@ -111,7 +114,10 @@
 
     const scroller = getScroller();
     if (scroller && scroller.scrollHeight > 0) {
-      const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+      const scrollHeight = scroller.scrollHeight;
+      const scrollTop = scroller.scrollTop;
+      const clientHeight = scroller.clientHeight;
+      const distFromBottom = scrollHeight - scrollTop - clientHeight;
       if (distFromBottom > 120) {
         scheduleScrollRecheck(scroller);
         return 0; // User is scrolled up reading history
@@ -204,18 +210,22 @@
   }
 
   function schedulePrune() {
-    if (pruneTimer !== null || pruneRafId !== null) return;
-    pruneTimer = setTimeout(() => {
-      pruneTimer = null;
-      if (typeof requestAnimationFrame === 'function' && !document.hidden) {
+    if (document.hidden) return;
+    if (pruneDirty) return;
+    pruneDirty = true;
+    if (typeof requestAnimationFrame === 'function') {
+      if (pruneRafId === null) {
         pruneRafId = requestAnimationFrame(() => {
           pruneRafId = null;
+          pruneDirty = false;
+          if (document.hidden) return;
           pruneLiveChat();
         });
-      } else {
-        pruneLiveChat();
       }
-    }, 1500);
+    } else {
+      pruneDirty = false;
+      pruneLiveChat();
+    }
   }
 
   function clearDomRefs() {
@@ -230,6 +240,9 @@
 
   function detachObserverIfStale() {
     if (!domObserver || isConnected(observedItemsContainer)) return false;
+    retryTimer = clearTimer(retryTimer);
+    periodicTimer = clearTimer(periodicTimer, clearInterval);
+    clearImgHintQueue();
     clearDomRefs();
     return true;
   }
@@ -306,6 +319,7 @@
     if (periodicTimer !== null || document.hidden) return;
     periodicTimer = setInterval(() => {
       if (!enabled || !pruneEnabled || document.hidden) return stopPeriodicFallback();
+      if (domObserver) return stopPeriodicFallback();
       ensureObserved(8);
       pruneLiveChat();
       if (domObserver || retryTimer === null) stopPeriodicFallback();
@@ -321,6 +335,7 @@
     clearDomRefs();
     clearImgHintQueue();
     pruneTimer = clearTimer(pruneTimer);
+    pruneDirty = false;
     if (pruneRafId !== null) {
       if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pruneRafId);
       pruneRafId = null;

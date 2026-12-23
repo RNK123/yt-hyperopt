@@ -399,6 +399,8 @@ try {
               lastInitSessionValue = autoDiscardEnabled;
               hydrated = true;
               syncTabListeners();
+              const cfg = await migrateStoredConfigIfNeeded();
+              await syncAllFromConfig(cfg, true);
               return;
             }
           } catch {}
@@ -513,9 +515,10 @@ try {
     ext?.tabs?.onActivated?.addListener?.(onTabActivated);
     if (ext?.tabs?.onUpdated?.addListener) {
       let attachedWithFilter = false;
-      if (ext?.runtime?.getBrowserInfo) {
-        try { ext.tabs.onUpdated.addListener(onTabUpdated, { properties: ['status', 'audible'] }); attachedWithFilter = true; } catch {}
-      }
+      try {
+        ext.tabs.onUpdated.addListener(onTabUpdated, { properties: ['status', 'audible'] });
+        attachedWithFilter = true;
+      } catch {}
       if (!attachedWithFilter) ext.tabs.onUpdated.addListener(onTabUpdated);
     }
     ext?.tabs?.onRemoved?.addListener?.(onTabRemoved);

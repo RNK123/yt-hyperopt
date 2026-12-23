@@ -375,6 +375,7 @@ body,
 
 .main.is-disabled {
   opacity: 0.5;
+  pointer-events: none;
 }
 
 .tab-panel {

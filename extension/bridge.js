@@ -367,17 +367,28 @@
     });
   }
 
-  async function applyStoredConfigToMain(storedCfg) {
-    if (!storedCfg || typeof storedCfg !== 'object' || sameCfg(lastAppliedConfig, storedCfg)) return null;
-    lastAppliedConfig = cloneCfg(storedCfg);
-    applyingDepth += 1;
-    try {
-      const res = await sendToMain('SYNC_STORED_CONFIG', storedCfg);
-      if (res === null) lastAppliedConfig = null;
-      return res;
-    } finally {
-      applyingDepth -= 1;
-    }
+  let configApplyQueue = Promise.resolve();
+  function enqueueConfigApply(task) {
+    const run = configApplyQueue.then(task, task);
+    configApplyQueue = run.catch(() => {});
+    return run;
+  }
+
+  function applyStoredConfigToMain(storedCfg) {
+    return enqueueConfigApply(async () => {
+      const sanitized = sanitizeConfigSubset(storedCfg);
+      if (!sanitized || sameCfg(lastAppliedConfig, sanitized)) return null;
+      applyingDepth += 1;
+      try {
+        const res = await sendToMain('SYNC_STORED_CONFIG', sanitized);
+        if (res !== null) {
+          lastAppliedConfig = cloneCfg(sanitized);
+        }
+        return res;
+      } finally {
+        applyingDepth -= 1;
+      }
+    });
   }
 
   // Initial boot handshake + sync
@@ -405,11 +416,12 @@
   if (ext?.storage?.onChanged?.addListener) {
     ext.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local' || !changes?.[CONFIG_STORAGE_KEY]) return;
+      if (applyingDepth > 0) return;
       const nextCfg = changes[CONFIG_STORAGE_KEY].newValue;
-      if (nextCfg && typeof nextCfg === 'object') {
-        cachedStoredConfig = cloneCfg(nextCfg);
-        applyStoredConfigToMain(nextCfg).catch(() => {});
-      }
+      const sanitized = sanitizeConfigSubset(nextCfg);
+      if (!sanitized) return;
+      cachedStoredConfig = cloneCfg(sanitized);
+      applyStoredConfigToMain(sanitized).catch(() => {});
     });
   }
 
@@ -418,19 +430,28 @@
     ext.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || !msg.type) return undefined;
       const isCfgUpdate = msg.type === 'UPDATE_CONFIG' && msg.payload && typeof msg.payload === 'object';
-      const prevApplied = lastAppliedConfig;
-      if (isCfgUpdate && lastAppliedConfig) {
-        lastAppliedConfig = cloneCfg({ ...lastAppliedConfig, ...msg.payload });
+      if (!isCfgUpdate) {
+        sendToMain(msg.type, msg.payload).then((res) => {
+          if (typeof sendResponse === 'function') sendResponse(res);
+        });
+        return true;
       }
-      sendToMain(msg.type, msg.payload).then((res) => {
-        if (isCfgUpdate) {
-          if (res?.config && typeof res.config === 'object') {
-            lastAppliedConfig = cloneCfg(res.config);
-          } else if (res === null) {
-            lastAppliedConfig = prevApplied;
-          }
+      enqueueConfigApply(async () => {
+        const prevApplied = lastAppliedConfig ? cloneCfg(lastAppliedConfig) : null;
+        const mergedRaw = lastAppliedConfig ? { ...lastAppliedConfig, ...msg.payload } : { ...msg.payload };
+        const sanitized = sanitizeConfigSubset(mergedRaw);
+        const res = await sendToMain(msg.type, msg.payload);
+        if (res === null) {
+          lastAppliedConfig = prevApplied;
+        } else if (res?.config && typeof res.config === 'object') {
+          const rSan = sanitizeConfigSubset(res.config);
+          lastAppliedConfig = cloneCfg(rSan || res.config);
+        } else if (sanitized) {
+          lastAppliedConfig = cloneCfg(sanitized);
         }
         if (typeof sendResponse === 'function') sendResponse(res);
+      }).catch(() => {
+        if (typeof sendResponse === 'function') sendResponse(null);
       });
       return true;
     });
