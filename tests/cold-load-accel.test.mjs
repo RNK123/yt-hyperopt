@@ -172,7 +172,7 @@ test('font-defer: disconnects on DOMContentLoaded and defers dynamic Google Font
   assert.equal(disconnected, true);
 });
 
-test('ytcfg-patcher: preserves YouTube UI deferral defaults (defer_menus, defer_overlays, wil_icon_render_when_idle, stop_scheduler) and sets web_player_defer_modules', () => {
+test('ytcfg-patcher: preserves YouTube UI deferral defaults (defer_menus, defer_overlays, wil_icon_render_when_idle, stop_scheduler) and keeps ad-only deferral without web_player_defer_modules', () => {
   const store = {
     EXPERIMENT_FLAGS: {},
     WEB_PLAYER_CONTEXT_CONFIGS: {
@@ -186,7 +186,8 @@ test('ytcfg-patcher: preserves YouTube UI deferral defaults (defer_menus, defer_
   assert.equal(store.EXPERIMENT_FLAGS.defer_overlays, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.wil_icon_render_when_idle, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_watch_stop_scheduler_on_player_response, undefined);
-  assert.ok(store.WEB_PLAYER_CONTEXT_CONFIGS.A.serializedExperimentFlags.includes('web_player_defer_modules=true'));
+  assert.equal(store.WEB_PLAYER_CONTEXT_CONFIGS.A.serializedExperimentFlags.includes('web_player_defer_modules='), false);
+  assert.ok(store.WEB_PLAYER_CONTEXT_CONFIGS.A.serializedExperimentFlags.includes('html5_preload_ads=false'));
   assert.equal(store.WEB_PLAYER_CONTEXT_CONFIGS.A.serializedExperimentFlags, store.WEB_PLAYER_CONTEXT_CONFIGS.B.serializedExperimentFlags);
 });
 

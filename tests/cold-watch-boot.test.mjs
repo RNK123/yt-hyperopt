@@ -31,17 +31,20 @@ function makeLink(href) {
   };
 }
 
-test('flags: does not force watch scheduler/UI deferral off, keeps player module deferral', () => {
+test('flags: does not force watch scheduler/UI deferral off, keeps ad-only deferral without delaying cold player modules', () => {
   const flags = buildExperimentFlags({ ...DEFAULT_CONFIG });
   assert.equal('web_watch_stop_scheduler_on_player_response' in flags, false);
   assert.equal('defer_menus' in flags, false);
   assert.equal('defer_overlays' in flags, false);
   assert.equal('wil_icon_render_when_idle' in flags, false);
   assert.equal('mweb_watch_stop_scheduler_on_player_response' in flags, false);
+  assert.equal('web_prefetch_preload_video' in flags, false);
 
   const playerMap = buildPlayerFlagOverrideMap({ ...DEFAULT_CONFIG });
-  assert.equal(playerMap.get('web_player_defer_modules'), 'true');
-  assert.equal(playerMap.get('html5_defer_modules_on_ads_only'), 'false');
+  assert.equal(playerMap.get('web_player_defer_modules'), undefined);
+  assert.equal(playerMap.get('html5_defer_modules_on_ads_only'), undefined);
+  assert.equal(playerMap.get('web_prefetch_preload_video'), undefined);
+  assert.equal(playerMap.get('html5_preload_ads'), 'false');
 });
 
 test('page-load-accelerator: cold /watch preconnects i.ytimg.com + www.gstatic.com at document_start and defers fonts/avatars to DCL', () => {

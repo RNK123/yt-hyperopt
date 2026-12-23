@@ -216,6 +216,8 @@ export function createIdleSchedulerBoost(ctx) {
 
   function flushMicroJobs() {
     watchPageDataUpdateDepth += 1;
+    const startMs = nowMs();
+    let spilled = false;
     try {
       let i = 0;
       while (i < microFns.length) {
@@ -229,6 +231,19 @@ export function createIdleSchedulerBoost(ctx) {
         } catch (err) {
           win.yt?.logging?.errors?.log?.(err);
         }
+        if (i < microFns.length && nowMs() - startMs >= UI_SLICE_BUDGET_MS) {
+          for (let j = i; j < microFns.length; j++) {
+            const remCb = microFns[j];
+            const remId = microIds[j];
+            microFns[j] = null;
+            microIds[j] = 0;
+            if (!remCb) continue;
+            uiHighIds.push(remId);
+            uiHighFns.push(remCb);
+            spilled = true;
+          }
+          break;
+        }
       }
     } finally {
       watchPageDataUpdateDepth -= 1;
@@ -236,6 +251,7 @@ export function createIdleSchedulerBoost(ctx) {
       microFlushPromotedCount = 0;
       microIds.length = 0;
       microFns.length = 0;
+      if (spilled) scheduleUiSliceFlush();
     }
   }
 

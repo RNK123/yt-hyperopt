@@ -393,8 +393,10 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         }
         if (!anchor || !anchor.href) return;
         if (anchor === shortsHoverAnchor) return;
+        const rawHref = anchor.href;
+        if (!isStr(rawHref) || rawHref.indexOf('/shorts') === -1) return;
         const origin = win.location?.origin;
-        const isSeedless = isSeedlessShortsHref(anchor.href, origin);
+        const isSeedless = isSeedlessShortsHref(rawHref, origin);
         const shortsTarget = isSeedless ? null : extractShortsTargetFromAnchor(anchor, origin);
         if (!isSeedless && !shortsTarget) return;
         clearShortsHover();

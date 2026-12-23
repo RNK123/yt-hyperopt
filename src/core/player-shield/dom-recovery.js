@@ -353,6 +353,7 @@ export function createShieldDomRecovery(ctx, env) {
       const hadHiddenBefore = hiddenToastCount > 0 || hiddenToastEls.size > 0;
       if (titles.length === 0 && !hadHiddenBefore) return;
       const activeHiddenContainers = hadHiddenBefore ? new Set() : null;
+      let matchedInterruption = false;
       for (let i = 0; i < titles.length; i++) {
         const titleEl = titles[i];
         const container = findToastContainer(titleEl);
@@ -363,6 +364,7 @@ export function createShieldDomRecovery(ctx, env) {
           }
           continue;
         }
+        matchedInterruption = true;
         if (container && activeHiddenContainers) activeHiddenContainers.add(container);
         if (container && container.style?.display !== 'none') {
           container.style?.setProperty?.('display', 'none', 'important');
@@ -371,7 +373,8 @@ export function createShieldDomRecovery(ctx, env) {
           hiddenToastCount = hiddenToastEls.size;
           stats.playerShieldToastsHidden += 1;
         }
-
+      }
+      if (matchedInterruption) {
         // If player is actively stuck at 0.00s / 0x0, recover immediately
         const { player, videoId } = env.watch();
         if (videoId && isPlayerStalledAtStart(player)) {
@@ -445,7 +448,8 @@ export function createShieldDomRecovery(ctx, env) {
         if (!added || added.length === 0) continue;
         for (let j = 0; j < added.length; j++) {
           const n = added[j];
-          const tag = isStr(n?.tagName) ? n.tagName.toUpperCase() : '';
+          if (!n || (typeof n.nodeType === 'number' && n.nodeType !== 1)) continue;
+          const tag = isStr(n.tagName) ? n.tagName.toUpperCase() : '';
           if (tag === 'YTD-POPUP-CONTAINER' || tag === 'SNACKBAR-CONTAINER' || tag === 'YT-SNACKBAR-CONTAINER') {
             attachScopedObservers();
             return;
@@ -454,7 +458,8 @@ export function createShieldDomRecovery(ctx, env) {
             ensurePopupToastObserved(n);
             return;
           }
-          if (n?.querySelector?.('ytd-popup-container, snackbar-container, yt-snackbar-container')) {
+          if (typeof n.childElementCount === 'number' && n.childElementCount === 0) continue;
+          if (n.querySelector?.('ytd-popup-container, snackbar-container, yt-snackbar-container')) {
             attachScopedObservers();
             return;
           }
@@ -518,12 +523,17 @@ export function createShieldDomRecovery(ctx, env) {
             const isDirectHostInsert = m.target === popupHost;
             for (let j = 0; j < added.length; j++) {
               const n = added[j];
+              if (!n || (typeof n.nodeType === 'number' && n.nodeType !== 1)) continue;
               if (isToastNode(n)) {
                 ensurePopupToastObserved(n);
                 relevant = true;
-              } else if (isDirectHostInsert && (!n || (!isStr(n.tagName) && !isStr(n.className)))) {
+              } else if (isDirectHostInsert && !isStr(n.tagName) && !isStr(n.className)) {
                 relevant = true;
-              } else if (isFn(n?.querySelectorAll)) {
+              } else if (typeof n.childElementCount === 'number' && n.childElementCount === 0) {
+                if (isDirectHostInsert && isFn(n.matches) && n.matches(PS_TOAST_TITLE_SEL)) {
+                  relevant = true;
+                }
+              } else if (isFn(n.querySelectorAll)) {
                 const nested = n.querySelectorAll(PS_TOAST_SUBTREE_SEL);
                 if (nested.length > 0) {
                   for (let k = 0; k < nested.length; k++) {
@@ -532,7 +542,7 @@ export function createShieldDomRecovery(ctx, env) {
                   }
                   relevant = true;
                 }
-              } else if (isDirectHostInsert && n?.querySelector?.(PS_TOAST_TITLE_SEL)) {
+              } else if (isDirectHostInsert && n.querySelector?.(PS_TOAST_TITLE_SEL)) {
                 relevant = true;
               }
             }
@@ -550,14 +560,21 @@ export function createShieldDomRecovery(ctx, env) {
 
   function attachScopedObservers() {
     if (!doc || !isFn(win.MutationObserver) || !env.isOn()) return;
+    if (observedPopupHost?.isConnected && observedSnackbarHost?.isConnected && observedFlexy?.isConnected) {
+      return;
+    }
     try {
-      const popupHost = doc.querySelector?.('ytd-popup-container') || null;
+      const popupHost = observedPopupHost?.isConnected
+        ? observedPopupHost
+        : doc.querySelector?.('ytd-popup-container') || null;
       if (popupHost && popupHost !== observedPopupHost) {
         observePopupContainer(popupHost);
         observedPopupHost = popupHost;
       }
 
-      const snackHost = doc.querySelector?.('snackbar-container') || doc.querySelector?.('yt-snackbar-container') || null;
+      const snackHost = observedSnackbarHost?.isConnected
+        ? observedSnackbarHost
+        : doc.querySelector?.('snackbar-container') || doc.querySelector?.('yt-snackbar-container') || null;
       const insidePopup = Boolean(snackHost && popupHost && popupHost.contains?.(snackHost));
       if (snackHost && !insidePopup && snackHost !== observedSnackbarHost) {
         observeToastContainer(snackHost, snackbarObserver, (o) => { snackbarObserver = o; });
@@ -577,7 +594,9 @@ export function createShieldDomRecovery(ctx, env) {
         if (appHost && appHost !== doc.body) watchLazyHostRoot(appHost);
       }
 
-      const flexy = doc.querySelector?.('ytd-watch-flexy') || null;
+      const flexy = observedFlexy?.isConnected
+        ? observedFlexy
+        : doc.querySelector?.('ytd-watch-flexy') || null;
       if (flexy && flexy !== observedFlexy) {
         flexyObserver?.disconnect?.();
         flexyObserver = new win.MutationObserver(() => {

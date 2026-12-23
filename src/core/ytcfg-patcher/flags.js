@@ -56,7 +56,7 @@ export function buildExperimentFlags(c) {
   if (c.instantWatchPaint || c.warpHydrationBoost) {
     ytcfgSetF(f, 0, 'exit_ms wait_ms enter_ms enter_fast_ms Eexit_ms Ewait_ms Eenter_ms Enext_deOms Enext_enter_ms Enext_enter_fast_ms Enext_exit_ms Enext_wait_ms', 'web_page_transition_');
     ytcfgSetF(f, 0, 'swatcheroo_provide_all_data_deOms Bbrowse_page_RD_deOms mBdeOresponse_received_acDs BHcow_overOdefer_max_ms Bcold_open_ND_initial_delay Bcold_open_ND_min_pOms');
-    ytcfgSetF(f, false, 'streamFEdeO400 thumbnail_to_ERD thumbnail_to_ERD_continuous deOscroll_to_top_durFRD X_V_video Hstop_schedulerSJ_response Hcow_defer_overOuntil_playback seeded_Hidle_initial_data Hshow_overOwhen_renderFfinished Hfade_overlay', 'web_');
+    ytcfgSetF(f, false, 'streamFEdeO400 thumbnail_to_ERD thumbnail_to_ERD_continuous deOscroll_to_top_durFRD Hstop_schedulerSJ_response Hcow_defer_overOuntil_playback seeded_Hidle_initial_data Hshow_overOwhen_renderFfinished Hfade_overlay', 'web_');
     ytcfgSetF(f, false, 'mBHstop_schedulerSJ_response service_worker_push_home_page_prompt service_worker_push_Epage_prompt');
     ytcfgSetF(f, true, 'BHX_service_Cd KC_HX_in_sequence BHearly_continuaD Khome_skeleton Kprevent_polymer_dynamic_font_load');
     Object.assign(f, {
@@ -125,9 +125,7 @@ export function buildPlayerFlagOverrideMap(c) {
 
   if (c.instantWatchPaint || c.warpHydrationBoost) {
     ytcfgSetM(m, true, 'reset_backoffSuser_seek reset_rate_limiterSuser_seek consume_all_Ued_bytes_one_poll', 'html5_');
-    m.set('web_player_defer_modules', 'true');
-    ytcfgSetM(m, false, 'sabr_fetchSidle_T_Ved_Js defer_modulesSads_only V_ads V_first_vod_video_ad preU_instream_media_vod', 'html5_');
-    m.set('web_prefetch_preload_video', 'false');
+    ytcfgSetM(m, false, 'sabr_fetchSidle_T_Ved_Js V_ads V_first_vod_video_ad preU_instream_media_vod', 'html5_');
     ytcfgSetM(m, 0, 'slow_start_no_media_source_deOms gapless_slow_start_deOms', 'html5_');
     addObj({
       html5_min_readbehind_secs: 10,

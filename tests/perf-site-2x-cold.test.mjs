@@ -426,13 +426,15 @@ test('payload-trimmer: trimWatchNextObject strips commercial shelves and promote
   assert.equal(wnData.contents.twoColumnWatchNextResults.secondaryResults.secondaryResults.results.length, 1);
 });
 
-test('ytcfg-patcher/flags: preserves web_watch_dom_mutation_optimization, web_player_defer_modules, and web_prefetch_preload_video', () => {
+test('ytcfg-patcher/flags: preserves web_watch_dom_mutation_optimization and ad-only deferral without delaying cold player/preload', () => {
   const exp = buildExperimentFlags({ ...DEFAULT_CONFIG });
   assert.equal(exp.web_watch_dom_mutation_optimization, true);
-  assert.equal(exp.web_prefetch_preload_video, false);
+  assert.equal(exp.web_prefetch_preload_video, undefined);
   const playerMap = buildPlayerFlagOverrideMap({ ...DEFAULT_CONFIG });
-  assert.equal(playerMap.get('web_player_defer_modules'), 'true');
-  assert.equal(playerMap.get('web_prefetch_preload_video'), 'false');
+  assert.equal(playerMap.get('web_player_defer_modules'), undefined);
+  assert.equal(playerMap.get('html5_defer_modules_on_ads_only'), undefined);
+  assert.equal(playerMap.get('web_prefetch_preload_video'), undefined);
+  assert.equal(playerMap.get('html5_preload_ads'), 'false');
 });
 
 test('payload-trimmer/feed-ads: strips feedNudgeRenderer on cold Home while preserving normal videos', () => {

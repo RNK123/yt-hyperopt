@@ -62,7 +62,8 @@ test('v17 defaults: confirmed-click launch, zero speculative prefetching, zero U
   assert.equal(flags.web_logging_max_batch, 25);
   assert.equal(playerFlags.get('html5_min_readbehind_secs'), '10');
   assert.equal(playerFlags.get('html5_min_readbehind_cap_secs'), '15');
-  assert.equal(playerFlags.get('web_prefetch_preload_video'), 'false');
+  assert.equal(playerFlags.get('web_prefetch_preload_video'), undefined);
+  assert.equal(playerFlags.get('html5_preload_ads'), 'false');
 });
 
 test('v17 runtime: DEFAULT_CONFIG triggers 0 speculative prefetches (hover/focus/touch/autoplay/sequence), 0 fake DOM overlays, and aborts cancelled pointerdown', async () => {

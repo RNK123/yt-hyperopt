@@ -12,15 +12,16 @@ let ytcfgStateScratch = new Uint8Array(128);
 function ytcfgKeyBloomBit(str, start, len) {
   const c0 = len > 0 ? str.charCodeAt(start) : 0;
   const c1 = len > 1 ? str.charCodeAt(start + 1) : 0;
+  const cMid = len > 2 ? str.charCodeAt(start + (len >>> 1)) : 0;
   const cLast = len > 0 ? str.charCodeAt(start + len - 1) : 0;
-  return (((c0 * 31 + c1) * 31 + cLast) + len * 17) & 1023;
+  return ((((c0 * 31 + c1) * 31 + cMid) * 31 + cLast) + len * 17) & 4095;
 }
 
 function ytcfgCompileOverridePlan(source) {
   const map = new Map();
   const vals = [];
   const kvPairs = [];
-  const bloom = new Uint32Array(32);
+  const bloom = new Uint32Array(128);
   let minKeyLen = 0x7fffffff;
   let maxKeyLen = 0;
 
@@ -237,7 +238,9 @@ export function installYtcfgPatcher(ctx) {
 
   function applyPlayerContextOverrides(wpcc, forced = false) {
     if (!isObj(wpcc) || !config.enabled || !config.patchYtcfg) return;
-    if (!forced && doc?.readyState === 'loading' && !isMediaPath(win.location?.pathname || '') && isFn(doc.addEventListener)) {
+    const pathname = win.location?.pathname || '';
+    const isColdLoading = !forced && doc?.readyState === 'loading' && isFn(doc.addEventListener);
+    if (isColdLoading && !isMediaPath(pathname)) {
       // Cold non-media page: defer the 1000+ flag string scan out of <head> boot.
       let run = false;
       const go = () => {
@@ -251,12 +254,49 @@ export function installYtcfgPatcher(ctx) {
       if (isFn(win.addEventListener)) win.addEventListener('yt-navigate-start', go, { once: true, capture: true });
       return;
     }
+
+    // On cold /watch or /shorts <head> boot, patch only the primary route player config
+    // synchronously and defer secondary player contexts (trailer, miniplayer, embed, etc.)
+    // until DOMContentLoaded / yt-navigate-start to cut pre-FCP scan cost.
+    let primaryKeyOnly = null;
+    if (isColdLoading) {
+      const isShorts = pathname.startsWith('/shorts');
+      const primaryKey = isShorts
+        ? (isObj(wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_SHORTS) ? 'WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_SHORTS' : null)
+        : (isObj(wpcc.WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH)
+          ? 'WEB_PLAYER_CONTEXT_CONFIGS_KEVLAR_WATCH'
+          : isObj(wpcc.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH)
+            ? 'WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_WATCH'
+            : null);
+      if (primaryKey) {
+        let hasOther = false;
+        for (const k in wpcc) {
+          if (k !== primaryKey && isObj(wpcc[k])) {
+            hasOther = true;
+            break;
+          }
+        }
+        if (hasOther) {
+          primaryKeyOnly = primaryKey;
+          let run = false;
+          const go = () => {
+            if (run) return;
+            run = true;
+            doc.removeEventListener?.('DOMContentLoaded', go);
+            win.removeEventListener?.('yt-navigate-start', go, true);
+            applyPlayerContextOverrides(wpcc, true);
+          };
+          doc.addEventListener('DOMContentLoaded', go, { once: true });
+          if (isFn(win.addEventListener)) win.addEventListener('yt-navigate-start', go, { once: true, capture: true });
+        }
+      }
+    }
+
     let playerMap = null;
     let lastRaw = null;
     let lastRes = null;
-    for (const key in wpcc) {
-      const cfg = wpcc[key];
-      if (!isObj(cfg)) continue;
+    const patchCfg = (cfg) => {
+      if (!isObj(cfg)) return;
       if (config.silenceTelemetry && cfg.enableCsiLogging !== false) trySetFlag(cfg, 'enableCsiLogging', false);
       if (config.disableAmbientMode && cfg.cinematicSettingsAvailable) trySetFlag(cfg, 'cinematicSettingsAvailable', false);
       const raw = cfg.serializedExperimentFlags;
@@ -273,6 +313,11 @@ export function installYtcfgPatcher(ctx) {
         if (res.changed > 0) trySetFlag(cfg, 'serializedExperimentFlags', res.text, res.changed);
         patchedSerialized.set(cfg, cfg.serializedExperimentFlags);
       }
+    };
+    if (primaryKeyOnly) {
+      patchCfg(wpcc[primaryKeyOnly]);
+    } else {
+      for (const key in wpcc) patchCfg(wpcc[key]);
     }
   }
 

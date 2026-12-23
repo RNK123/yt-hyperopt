@@ -171,40 +171,154 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       if (typeof installDeferredWatchComments === 'function') installDeferredWatchComments(ctx);
     };
 
-    const ensureInteractionPhaseA = () => {
-      if (interactionPhaseAInstalled) return;
+    const SLICE_BUDGET_MS = 4;
+    const nowPerfMs = () => (isFn(win?.performance?.now) ? win.performance.now() : Date.now());
+    const scheduleNextSlice = (fn) => {
+      if (isFn(natives.setTimeout)) {
+        natives.setTimeout(fn, 0);
+      } else {
+        scheduleIdleTask(fn, 100);
+      }
+    };
+
+    const phaseASteps = [
+      () => ensureWatchTurbo(),
+      () => {
+        if (ensureShieldDomRecovery && ctx.config?.enabled && ctx.config?.proactiveAdShield) {
+          ensureShieldDomRecovery();
+        }
+        if (isMediaPathname(win.location?.pathname || '')) {
+          ensureMediaOptimizer();
+        }
+      },
+      () => {
+        if (!fbHandle) fbHandle = installFlashbangDefender(ctx);
+      },
+      () => {
+        if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
+          ensureTitleAntiTranslate();
+        }
+      },
+      () => {
+        // Install fullscreen before watch-ui so watch-ui's !ctx.__ythoFsInstalled listener dedup triggers.
+        if (typeof installDeferredFullscreen === 'function') {
+          installDeferredFullscreen(ctx);
+        }
+      },
+      () => installWatchUiNow(),
+      () => {
+        if (typeof installDeferredShortsSnap === 'function') {
+          installDeferredShortsSnap(ctx);
+        }
+      },
+    ];
+    let phaseAStepIdx = 0;
+    let phaseASlicePending = false;
+
+    const drainPhaseASteps = (sync = false, hoverOnly = false) => {
+      if (sync || eager || !isFn(natives.setTimeout)) {
+        phaseASlicePending = false;
+        while (phaseAStepIdx < phaseASteps.length) {
+          phaseASteps[phaseAStepIdx++]();
+        }
+        return;
+      }
+      if (hoverOnly) {
+        if (phaseAStepIdx === 0) phaseASteps[phaseAStepIdx++]();
+        if (phaseAStepIdx < phaseASteps.length && !phaseASlicePending) {
+          phaseASlicePending = true;
+          scheduleNextSlice(() => {
+            phaseASlicePending = false;
+            drainPhaseASteps(false, false);
+          });
+        }
+        return;
+      }
+      const start = nowPerfMs();
+      while (phaseAStepIdx < phaseASteps.length) {
+        phaseASteps[phaseAStepIdx++]();
+        if (phaseAStepIdx < phaseASteps.length && nowPerfMs() - start >= SLICE_BUDGET_MS) {
+          if (!phaseASlicePending) {
+            phaseASlicePending = true;
+            scheduleNextSlice(() => {
+              phaseASlicePending = false;
+              drainPhaseASteps(false, false);
+            });
+          }
+          return;
+        }
+      }
+    };
+
+    const ensureInteractionPhaseA = (opts) => {
+      const sync = Boolean(opts && opts.sync === true);
+      const hover = Boolean(opts && opts.hover === true);
+      if (interactionPhaseAInstalled) {
+        if (sync && phaseAStepIdx < phaseASteps.length) drainPhaseASteps(true, false);
+        return;
+      }
       interactionPhaseAInstalled = true;
       if (disposeInteractionWakeups) {
         disposeInteractionWakeups();
         disposeInteractionWakeups = null;
       }
-
-      ensureWatchTurbo();
-      if (ensureShieldDomRecovery && ctx.config?.enabled && ctx.config?.proactiveAdShield) {
-        ensureShieldDomRecovery();
-      }
-      if (isMediaPathname(win.location?.pathname || '')) {
-        ensureMediaOptimizer();
-      }
-
-      fbHandle = installFlashbangDefender(ctx);
-      if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
-        ensureTitleAntiTranslate();
-      }
-
-      // Install fullscreen before watch-ui so watch-ui's !ctx.__ythoFsInstalled listener dedup triggers.
-      if (typeof installDeferredFullscreen === 'function') {
-        installDeferredFullscreen(ctx);
-      }
-      installWatchUiNow();
-      if (typeof installDeferredShortsSnap === 'function') {
-        installDeferredShortsSnap(ctx);
-      }
+      drainPhaseASteps(sync, hover);
     };
 
     let phaseBInstalled = false;
-    const ensurePhaseB = () => {
-      if (phaseBInstalled) return;
+    const phaseBSteps = [
+      () => ensureMediaOptimizer(),
+      () => pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager),
+      () => playerShield?.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog),
+      () => {
+        if (!isBlankSubFrame && !reclaimerHandle) {
+          reclaimerHandle = installMemoryReclaimer(ctx);
+        }
+      },
+      () => ensureSponsorBlock(),
+      () => {
+        if (!spaHandle) {
+          spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
+        }
+      },
+      () => ensureTelemetryCollector(),
+    ];
+    let phaseBStepIdx = 0;
+    let phaseBSlicePending = false;
+
+    const drainPhaseBSteps = (sync = false) => {
+      if (sync || eager || !isFn(natives.setTimeout)) {
+        phaseBSlicePending = false;
+        while (phaseBStepIdx < phaseBSteps.length) {
+          phaseBSteps[phaseBStepIdx++]();
+        }
+        return;
+      }
+      const start = nowPerfMs();
+      while (phaseBStepIdx < phaseBSteps.length) {
+        phaseBSteps[phaseBStepIdx++]();
+        if (phaseBStepIdx < phaseBSteps.length && nowPerfMs() - start >= SLICE_BUDGET_MS) {
+          if (!phaseBSlicePending) {
+            phaseBSlicePending = true;
+            scheduleNextSlice(() => {
+              phaseBSlicePending = false;
+              drainPhaseBSteps(false);
+            });
+          }
+          return;
+        }
+      }
+    };
+
+    const ensurePhaseB = (opts) => {
+      const sync = Boolean(opts && opts.sync === true);
+      if (phaseBInstalled) {
+        if (sync) {
+          ensureInteractionPhaseA({ sync: true });
+          if (phaseBStepIdx < phaseBSteps.length) drainPhaseBSteps(true);
+        }
+        return;
+      }
       phaseBInstalled = true;
       if (disposePhaseBWakeups) {
         disposePhaseBWakeups();
@@ -214,29 +328,50 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         disposeScrollTracker();
         disposeScrollTracker = null;
       }
-      ensureInteractionPhaseA();
-      ensureMediaOptimizer();
-      pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
-      playerShield?.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
-      if (!isBlankSubFrame && !reclaimerHandle) {
-        reclaimerHandle = installMemoryReclaimer(ctx);
-      }
-      ensureSponsorBlock();
-      if (!spaHandle) {
-        spaHandle = installSpaHeapGuard(ctx, reclaimerHandle);
-      }
-      ensureTelemetryCollector();
+      ensureInteractionPhaseA({ sync });
+      drainPhaseBSteps(sync);
     };
 
     const pathname = win.location?.pathname || '';
     const isShortsRoute = isShortsPath(pathname);
     const isMediaRoute =
       Boolean(extractCurrentVideoId(win.location?.href)) || isMediaPathname(pathname);
+    const isColdWatchRoute =
+      isMediaRoute && !isShortsRoute && !eager && !boot.wasCompleteAtBoot && doc?.readyState !== 'complete';
     if (ensureShieldDomRecovery && isMediaRoute && !isShortsRoute && ctx.config?.enabled && ctx.config?.proactiveAdShield) {
       ensureShieldDomRecovery();
     }
     if (isMediaRoute || eager) {
-      if (domReadyFlushed() || isMediaRoute) {
+      if (isColdWatchRoute) {
+        let mediaStagedDone = false;
+        let mediaStageTimer = null;
+        const runStagedMediaOptimizer = () => {
+          if (mediaStagedDone) return;
+          mediaStagedDone = true;
+          if (mediaStageTimer !== null && isFn(natives.clearTimeout)) {
+            try { natives.clearTimeout(mediaStageTimer); } catch {}
+            mediaStageTimer = null;
+          }
+          try { doc?.removeEventListener?.('playing', onMediaStageReady, true); } catch {}
+          try { doc?.removeEventListener?.('loadeddata', onMediaStageReady, true); } catch {}
+          ensureMediaOptimizer();
+        };
+        const onMediaStageReady = (ev) => {
+          const targetEl = ev?.target;
+          if (targetEl?.tagName && targetEl.tagName !== 'VIDEO') return;
+          if (isFn(targetEl?.closest) && targetEl.closest('#inline-preview-player')) return;
+          runStagedMediaOptimizer();
+        };
+        if (doc && isFn(doc.addEventListener)) {
+          doc.addEventListener('playing', onMediaStageReady, { capture: true, passive: true });
+          doc.addEventListener('loadeddata', onMediaStageReady, { capture: true, passive: true });
+        }
+        if (isFn(natives.setTimeout)) {
+          mediaStageTimer = natives.setTimeout(runStagedMediaOptimizer, 2500);
+        } else {
+          runStagedMediaOptimizer();
+        }
+      } else if (domReadyFlushed() || isMediaRoute) {
         ensureMediaOptimizer();
       } else {
         onDomReady(() => {
@@ -288,12 +423,12 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
                 hoverWakeTimer = natives.setTimeout(waitHoverQuiet, nextRem);
                 return;
               }
-              ensureInteractionPhaseA();
+              ensureInteractionPhaseA({ hover: true });
             };
             hoverWakeTimer = natives.setTimeout(waitHoverQuiet, rem);
             return;
           }
-          ensureInteractionPhaseA();
+          ensureInteractionPhaseA({ hover: true });
         };
         for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
           win.addEventListener(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts);
@@ -325,11 +460,33 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           return;
         }
         const launch = () => {
-          if (!watchTurboInstalled) ensureWatchTurbo();
-          installWatchUiNow();
-          if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
-            ensureTitleAntiTranslate();
+          const steps = [
+            () => {
+              if (!watchTurboInstalled) ensureWatchTurbo();
+            },
+            () => installWatchUiNow(),
+            () => {
+              if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
+                ensureTitleAntiTranslate();
+              }
+            },
+          ];
+          if (!isFn(natives.setTimeout)) {
+            for (let i = 0; i < steps.length; i++) steps[i]();
+            return;
           }
+          let idx = 0;
+          const runStep = () => {
+            const start = nowPerfMs();
+            while (idx < steps.length) {
+              steps[idx++]();
+              if (idx < steps.length && nowPerfMs() - start >= SLICE_BUDGET_MS) {
+                scheduleNextSlice(runStep);
+                return;
+              }
+            }
+          };
+          runStep();
         };
         const isColdLoad = !boot.wasCompleteAtBoot && doc?.readyState !== 'complete';
         if (isColdLoad) {
@@ -343,8 +500,28 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
               fallbackTimer = null;
             }
             try { win?.removeEventListener?.('load', onReadyToSchedule); } catch {}
+            try { doc?.removeEventListener?.('playing', onWatchMediaReady, true); } catch {}
+            try { doc?.removeEventListener?.('loadeddata', onWatchMediaReady, true); } catch {}
             scheduleIdleTask(launch, 1000);
           };
+          const onWatchMediaReady = (ev) => {
+            const targetEl = ev?.target;
+            if (targetEl?.tagName && targetEl.tagName !== 'VIDEO') return;
+            if (isFn(targetEl?.closest) && targetEl.closest('#inline-preview-player')) return;
+            onReadyToSchedule();
+          };
+          if (isColdWatchRoute) {
+            if (doc && isFn(doc.addEventListener)) {
+              doc.addEventListener('playing', onWatchMediaReady, { capture: true, passive: true });
+              doc.addEventListener('loadeddata', onWatchMediaReady, { capture: true, passive: true });
+            }
+            if (isFn(natives.setTimeout)) {
+              fallbackTimer = natives.setTimeout(onReadyToSchedule, 2500);
+            } else {
+              onReadyToSchedule();
+            }
+            return;
+          }
           if (isFn(win?.addEventListener)) {
             win.addEventListener('load', onReadyToSchedule, { once: true, passive: true });
           }
@@ -410,11 +587,11 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           try { win.removeEventListener?.(PHASE_B_WAKEUP_EVENTS[i], onPhaseBWakeup, phaseBOpts); } catch {}
         }
       };
-      onSharedEvent(win, 'pagehide', () => ensurePhaseB(), { passive: true });
+      onSharedEvent(win, 'pagehide', () => ensurePhaseB({ sync: true }), { passive: true });
     }
     if (doc && isFn(doc.addEventListener)) {
       onSharedEvent(doc, 'visibilitychange', () => {
-        if (doc.hidden === true) ensurePhaseB();
+        if (doc.hidden === true) ensurePhaseB({ sync: true });
       }, { passive: true });
     }
 
@@ -526,7 +703,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         }
       },
       purgeNow() {
-        ensurePhaseB();
+        ensurePhaseB({ sync: true });
         reclaimerHandle?.purgeNow();
         mediaHandle?.trimNow?.(Boolean(doc?.hidden));
         watchTurboHandle?.pruneExpiredCaches?.(true);

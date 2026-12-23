@@ -86,7 +86,8 @@ test('ytcfg-patcher/flags: 512 boolean flag combos decode cleanly with zero unex
   assert.equal(fullExp.web_logging_max_batch, 25);
   assert.equal(fullExp.web_watch_cinematics_disabled_by_default, true);
   const fullPlayer = buildPlayerFlagOverrideMap({ ...DEFAULT_CONFIG, enabled: true, patchYtcfg: true });
-  assert.equal(fullPlayer.get('web_player_defer_modules'), 'true');
+  assert.equal(fullPlayer.get('web_player_defer_modules'), undefined);
+  assert.equal(fullPlayer.get('html5_preload_ads'), 'false');
   assert.equal(fullPlayer.get('log_heartbeat_with_lifecycles'), 'false');
 });
 

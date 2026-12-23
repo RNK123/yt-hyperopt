@@ -83,7 +83,7 @@ test('cold /watch preloads base.js at high priority the instant ytcfg.set provid
   assert.equal(preloads[0].href, '/s/player/4478f82b/player_ias.vflset/fr_FR/base.js');
   assert.notEqual(preloads[0].fetchPriority, 'high');
   assert.equal(store.EXPERIMENT_FLAGS.kevlar_lockup_hover_delay, 32);
-  assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, false);
+  assert.equal(store.EXPERIMENT_FLAGS.web_prefetch_preload_video, undefined);
 
   // Explicit intent warmup deduplicates already-preloaded base.js
   pageLoad.warmPlayerAssetsForIntent();

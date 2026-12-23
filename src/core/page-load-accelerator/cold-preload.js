@@ -132,44 +132,73 @@ export function createColdLoadPreloader(ctx) {
     return plaAppendPreloadLink(doc, head, 'image', href, highPriority);
   }
 
-  let domAssetCache = null;
-  let domAssetScriptsLen = -1;
-  let domAssetHeadLen = -1;
+  const domScriptAssetSet = new Set();
+  let domScriptAssetLen = 0;
+  const domHeadAssetSet = new Set();
+  let domHeadAssetLen = 0;
+
+  function extractAssetPathSuffix(stripped) {
+    if (stripped.startsWith('http://') || stripped.startsWith('https://')) {
+      const pathIdx = stripped.indexOf('/', stripped.indexOf('://') + 3);
+      return pathIdx !== -1 ? stripped.slice(pathIdx) : '';
+    }
+    if (stripped.startsWith('//')) {
+      const pathIdx = stripped.indexOf('/', 2);
+      return pathIdx !== -1 ? stripped.slice(pathIdx) : '';
+    }
+    return '';
+  }
+
+  function addNormalizedAsset(set, raw) {
+    if (!raw) return;
+    const stripped = plaStripQuery(raw);
+    if (!stripped) return;
+    set.add(stripped);
+    const suffix = extractAssetPathSuffix(stripped);
+    if (suffix) set.add(suffix);
+  }
 
   function hasDomStaticAsset(href, asType) {
     const pathOnly = plaStripQuery(href);
-    const scripts = asType === 'script' ? doc?.scripts : null;
-    const scriptsLen = scripts && typeof scripts.length === 'number' ? scripts.length : 0;
-    const children = doc?.head?.children || doc?.head?.childNodes;
-    const headLen = children && typeof children.length === 'number' ? children.length : 0;
+    if (!pathOnly) return false;
+    const pathSuffix = extractAssetPathSuffix(pathOnly);
 
-    if (!domAssetCache || scriptsLen !== domAssetScriptsLen || headLen !== domAssetHeadLen) {
-      domAssetCache = [];
-      domAssetScriptsLen = scriptsLen;
-      domAssetHeadLen = headLen;
-      if (scripts && scriptsLen > 0) {
+    if (asType === 'script') {
+      const scripts = doc?.scripts;
+      const scriptsLen = scripts && typeof scripts.length === 'number' ? scripts.length : 0;
+      if (scriptsLen < domScriptAssetLen) {
+        domScriptAssetSet.clear();
+        domScriptAssetLen = 0;
+      }
+      if (scripts && scriptsLen > domScriptAssetLen) {
         try {
-          for (let i = 0; i < scriptsLen; i++) {
+          for (let i = domScriptAssetLen; i < scriptsLen; i++) {
             const s = scripts[i];
             const src = s?.getAttribute?.('src') || s?.src || '';
-            if (src) domAssetCache.push(plaStripQuery(src));
+            if (src) addNormalizedAsset(domScriptAssetSet, src);
           }
         } catch {}
+        domScriptAssetLen = scriptsLen;
       }
-      if (children && headLen > 0) {
-        for (let i = 0; i < headLen; i++) {
-          const el = children[i];
-          if (!el) continue;
-          const raw = el.getAttribute?.('href') || el.getAttribute?.('src') || el.href || el.src || '';
-          if (raw) domAssetCache.push(plaStripQuery(raw));
-        }
-      }
+      if (domScriptAssetSet.has(pathOnly) || (pathSuffix && domScriptAssetSet.has(pathSuffix))) return true;
     }
 
-    for (let i = 0; i < domAssetCache.length; i++) {
-      if (domAssetCache[i].endsWith(pathOnly)) return true;
+    const children = doc?.head?.children || doc?.head?.childNodes;
+    const headLen = children && typeof children.length === 'number' ? children.length : 0;
+    if (headLen < domHeadAssetLen) {
+      domHeadAssetSet.clear();
+      domHeadAssetLen = 0;
     }
-    return false;
+    if (children && headLen > domHeadAssetLen) {
+      for (let i = domHeadAssetLen; i < headLen; i++) {
+        const el = children[i];
+        if (!el) continue;
+        const raw = el.getAttribute?.('href') || el.getAttribute?.('src') || el.href || el.src || '';
+        if (raw) addNormalizedAsset(domHeadAssetSet, raw);
+      }
+      domHeadAssetLen = headLen;
+    }
+    return domHeadAssetSet.has(pathOnly) || Boolean(pathSuffix && domHeadAssetSet.has(pathSuffix));
   }
 
   function injectAssetPreload(asType, href, highPriority = false) {
