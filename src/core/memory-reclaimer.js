@@ -3,9 +3,11 @@ import {
   MR_IMG_EXCLUDE_SELECTOR,
   dom2IsExcludedImgAncestor,
   mrCanReleaseHydratedInitialGlobals,
+  mrCleanPreviewPlayers,
   mrCreateBatchedRestoreScheduler,
   mrCreateOffloadedImageIndex,
   mrDeleteChildRange,
+  mrGetHiddenPages,
   mrGetImgElements,
   mrGetPageManagerPartitions,
   mrPruneActivePageDom,
@@ -465,21 +467,7 @@ export function installMemoryReclaimer(ctx) {
     if (!config.enabled || Date.now() < getPauseUntil()) return;
     cleanupDetachedPreviewHost();
     attachPreviewHostObserver();
-    if (isFn(doc.getElementById) && !doc.getElementById('inline-preview-player')) return;
-    const previews = doc.querySelectorAll('#inline-preview-player video');
-    const blockAllPreviews = config.maxInlinePreviewPlayers === 0;
-    for (let i = 0; i < previews.length; i++) {
-      const v = previews[i];
-      if (v.paused && !v.getAttribute('src') && !v.srcObject) continue;
-      const container = v.closest?.('#inline-preview-player');
-      const host = v.closest?.('ytd-video-preview');
-      if (
-        blockAllPreviews ||
-        doc.hidden || !container || container.hidden || container.isConnected === false ||
-        container.getAttribute?.('hidden') !== null || container.style?.display === 'none' ||
-        (host && (host.hidden || !host.hasAttribute?.('active')))
-      ) stopAndReleaseVideo(v, true);
-    }
+    mrCleanPreviewPlayers(doc, config, stopAndReleaseVideo);
   }
 
   function restoreVisibleOffloaded(scanAfter = false, forceReobserve = false, preVisiblePages = null) {
@@ -631,14 +619,7 @@ export function installMemoryReclaimer(ctx) {
       navFinishPruneTimer = null;
       scheduleIdle(natives, () => {
         if (!config.enabled || doc.hidden || isDocumentFullscreen(doc)) return;
-        const pageManager = getPageManager();
-        const hiddenPages = pageManager && isFn(pageManager.querySelectorAll)
-          ? pageManager.querySelectorAll(
-              ':scope > ytd-browse[hidden], :scope > ytd-search[hidden], :scope > ytd-channel-page[hidden], :scope > ytd-watch-flexy[hidden], :scope > ytd-watch-grid[hidden]'
-            )
-          : doc.querySelectorAll(
-              'ytd-browse[hidden], ytd-search[hidden], ytd-channel-page[hidden], ytd-watch-flexy[hidden], ytd-watch-grid[hidden]'
-            );
+        const hiddenPages = mrGetHiddenPages(doc, getPageManager());
         for (let i = 0; i < hiddenPages.length; i++) {
           if (!purgedHiddenPages.has(hiddenPages[i])) reclaimHiddenPageResources(hiddenPages[i]);
         }
