@@ -579,12 +579,19 @@ function summarize(raw, browser = '') {
   out.recentEvents = events;
   out.errorEvents = events.filter((e) => e?.mod === 'background' || e?.mod === 'runtime' || /error|reject/i.test(e?.code || ''));
 
+  const activeVer =
+    raw?.extensionVersion && raw?.byVersion && Object.prototype.hasOwnProperty.call(raw.byVersion, raw.extensionVersion)
+      ? raw.byVersion[raw.extensionVersion]
+      : null;
+  const alertScope = activeVer ? 'currentVersion' : 'lifetime';
+  const alertSource = activeVer || totals;
   const alerts = [];
   if (out.errorEvents.length > 0) alerts.push(`${out.errorEvents.length} runtime/background error(s)`);
   const recent24hCutoff = Date.now() - 86_400_000;
   const recentHardResets = events.filter((e) => e?.mod === 'spa-heap-guard' && e?.code === 'hard_reset' && Number(e?.ts) >= recent24hCutoff).length;
+  const alertHardResets = activeVer ? activeVer.hardResets || 0 : out.hardResetsTriggered;
   if (recentHardResets >= 3) alerts.push(`${recentHardResets} hard_reset events in last 24h`);
-  else if (out.hardResetsTriggered >= 5) alerts.push(`${out.hardResetsTriggered} total hard_resets`);
+  else if (alertHardResets >= 5) alerts.push(`${alertHardResets} hard_resets (${alertScope})`);
   const recentRecoveries = events.filter((e) => e?.mod === 'player-shield' && e?.code === 'recovery' && Number(e?.ts) >= recent24hCutoff).length;
   if (recentRecoveries >= 2) alerts.push(`${recentRecoveries} player-shield recoveries in last 24h`);
   for (const [label, hitKey, prefKey] of [
@@ -592,15 +599,19 @@ function summarize(raw, browser = '') {
     ['watchNext', 'watchNextHits', 'watchNextPrefetched'],
     ['browse', 'browseHits', 'browsePrefetched'],
   ]) {
-    const p = totals[prefKey] || 0;
-    const hVal = pct(totals[hitKey] || 0, p);
+    const p = alertSource[prefKey] || 0;
+    const hVal = pct(alertSource[hitKey] || 0, p);
     if (p >= 20 && hVal !== null && hVal < 25) {
       alerts.push(`low ${label} prefetch hit rate (${hVal}%, n=${p})`);
     }
   }
-  if (out.latenciesMs.interactionP95 != null && out.latenciesMs.interactionP95 >= 200) {
-    alerts.push(`high INP p95 (${out.latenciesMs.interactionP95}ms)`);
+  const alertInpP95 = activeVer
+    ? percentile(activeVer.timings?.interactionMs, 95)
+    : out.latenciesMs.interactionP95;
+  if (alertInpP95 != null && alertInpP95 >= 200) {
+    alerts.push(`high INP p95 (${alertInpP95}ms)`);
   }
+  out.alertScope = alertScope;
   out.alerts = alerts;
   return out;
 }

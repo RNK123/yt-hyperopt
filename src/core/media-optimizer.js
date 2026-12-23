@@ -224,7 +224,7 @@ export function installMediaOptimizer(ctx) {
     }
   }
 
-  function trimPastBuffers(allowPausedHidden = false) {
+  function trimPastBuffers(allowPausedHidden = false, force = false) {
     if (!config.enabled || !config.trimMediaBuffer) {
       stopTrimTimer();
       return;
@@ -255,7 +255,7 @@ export function installMediaOptimizer(ctx) {
     const safeCutoff = currentTime - safeBackMargin;
     if (safeCutoff <= 0) return;
     const minFreedSec = allowPausedHidden && doc.hidden ? 10 : 45;
-    if (!allowPausedHidden && video === lastTrimVideo && lastTrimCurrentTime >= 0 && currentTime >= lastTrimCurrentTime) {
+    if (!force && !allowPausedHidden && video === lastTrimVideo && lastTrimCurrentTime >= 0 && currentTime >= lastTrimCurrentTime) {
       if ((currentTime - lastTrimCurrentTime) + lastMaxFreedSec < minFreedSec) return;
     }
     const minForwardBufferSec = allowPausedHidden && doc.hidden ? 8 : 15;
@@ -378,7 +378,7 @@ export function installMediaOptimizer(ctx) {
   runWhenDomReady(ctx, startDeferredMediaHooks);
 
   return {
-    trimNow: trimPastBuffers,
+    trimNow: (allowPausedHidden = false) => trimPastBuffers(allowPausedHidden, true),
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('codecPolicy')) {
         ensureCodecWrappers();

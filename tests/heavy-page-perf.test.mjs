@@ -788,8 +788,7 @@ test('payload-trimmer, request-hooks & content.css: strips Search continuation c
   assert.ok(CONTENT_CSS.includes('ytd-ad-slot-renderer'));
   assert.ok(CONTENT_CSS.includes('ytd-in-feed-ad-layout-renderer'));
   assert.ok(CONTENT_CSS.includes('ytd-promoted-sparkles-text-search-renderer'));
-  assert.ok(CONTENT_CSS.includes('ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)'));
-  assert.ok(CONTENT_CSS.includes('ytd-rich-grid-row > #contents > ytd-rich-item-renderer:has(> #content > ytd-ad-slot-renderer)'));
+  assert.ok(CONTENT_CSS.includes(':is(ytd-rich-grid-renderer, ytd-rich-grid-row) > #contents > ytd-rich-item-renderer:has(> ytd-ad-slot-renderer, > #content > :is(ytd-ad-slot-renderer, ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-display-ad-renderer, ytd-ad-inline-playback-meta-block, ad-badge-view-model))'));
   assert.ok(CONTENT_CSS.includes('ytd-ad-inline-playback-meta-block'));
   assert.ok(CONTENT_CSS.includes('ad-badge-view-model'));
 });

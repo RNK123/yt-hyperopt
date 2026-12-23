@@ -58,7 +58,7 @@ async function flushMicrotasks(rounds = 6) {
 test('extension/content.css: ytd-rich-item-renderer :has() uses only child combinators, #title extracted, ad-badge direct-hidden', () => {
   const css = readText('extension/content.css');
   const hasArgs = extractHasArgs(css, 'ytd-rich-item-renderer:has(');
-  assert.ok(hasArgs.length >= 2, 'Expected ytd-rich-item-renderer:has() rules to remain present');
+  assert.ok(hasArgs.length >= 1, 'Expected ytd-rich-item-renderer:has() rule to remain present');
 
   for (const arg of hasArgs) {
     for (const branch of splitTopLevelCommas(arg)) {
