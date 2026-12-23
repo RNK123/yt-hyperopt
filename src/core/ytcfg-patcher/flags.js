@@ -48,7 +48,11 @@ function ytcfgGetTel() {
 
 export function buildExperimentFlags(c) {
   if (!c.enabled || !c.patchYtcfg) return {};
-  const f = { web_concurrent_inline_playback_max_players: c.maxInlinePreviewPlayers ?? 0 };
+  const f = {
+    web_concurrent_inline_playback_max_players: c.maxInlinePreviewPlayers ?? 0,
+    web_shorts_hide_fullscreen_and_captions_for_ask: false,
+    web_shorts_stop_player_on_early_deactivate: true,
+  };
   ytcfgSetF(f, true, 'tuner_should_defer_detach passive_event_listeners M_background_X', 'kevlar_');
   ytcfgSetF(f, true, 'fix_remove_items_by_author_leak fix_remove_items_by_author_ticker_leak prune_all_participants_char_map Buse_emoji_manager_singleton', 'live_chat_');
   ytcfgSetF(f, true, 'attributed_strFunmonitor_visibilitySunmount cancel_hover_trackFjobSdetach', 'web_');
@@ -81,6 +85,8 @@ export function buildExperimentFlags(c) {
     ytcfgSetF(f, false, 'BNted_acDs BNted_acDs_v2 mBNted_acDs BC_votFND C_J_resize_RD BNted_like_lazy_load Bsubscribe_button_ND BC_sparkle_like_ND BNted_like C_Bketchup_hero_ND');
     ytcfgSetF(f, true, 'Bchat_loadFNted_assetG M_ask_youtube_button_ND');
     f.web_enable_animated_like_icon_rive_runtime_variant = 'disabled';
+    f.web_enable_rive_animated_like_icon = false;
+    f.web_shorts_disable_like_icon_animation = true;
   }
 
   if (c.trimWatchPayload) {
@@ -95,11 +101,17 @@ export function buildExperimentFlags(c) {
     ytcfgSetF(f, true, 'embeds_tracFks session_repOcompute_metricsG Bcsi_M_alt_time_performance_mark BIbrowse_ticks_ks BIsearch_ticks_ks KT_sliG Kmulti_page_menu_sub_page_logginG KIoffline_current_T_type_ks config_age_PG BIcfg_cee_ks');
     ytcfgSetF(f, 0, 'BtracFsample_rate BtracFsession_replay Bsession_repOsample_rate Kunified_JA_threshold X_coordinator_WA_samplFrate BHWA_threshold polymer_PQ_urlYed_rate polymer_P_missFBnavigaD_endpoint_rate Bflexible_menuA_rate_limit BtracFmax_spans_per_page');
     f.gel_min_batch_size = 100;
+    f.web_image_load_telemetry = false;
+    f.desktop_keyboard_shortcut_usage_log = false;
+    f.web_shorts_keyboard_shortcut_usage_log = false;
+    f.player_controls_log_creation_enabled = false;
   }
 
   if (c.reduceBlurFilters) {
     f.web_frosted_glass = false;
     f.web_frosted_glass_disable_watch = true;
+    f.web_disable_backdrop_filter = true;
+    f.delhi_modern_web_player_disable_frosted_glass = true;
   }
 
   return f;

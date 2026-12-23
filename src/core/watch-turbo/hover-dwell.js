@@ -16,7 +16,7 @@ const WT_CARD_TAGS = new Set([
 
 function wtHasCardClass(el) {
   const cl = el.classList;
-  if (!cl) return false;
+  if (!cl || cl.length === 0) return false;
   return (
     cl.contains('ytLockupViewModel') ||
     cl.contains('ytLockupViewModelHost') ||
@@ -26,9 +26,10 @@ function wtHasCardClass(el) {
 }
 
 function wtIsPlayerControlNode(el) {
-  if (el.id === 'fullscreen-button-shape') return true;
+  const id = el.id;
+  if (id === 'fullscreen-button-shape' || id === 'ytho-shorts-fs-btn' || id === 'ytho-shorts-fs-wrap') return true;
   const cl = el.classList;
-  if (!cl) return false;
+  if (!cl || cl.length === 0) return false;
   return (
     cl.contains('ytp-progress-bar-container') ||
     cl.contains('ytp-progress-bar') ||

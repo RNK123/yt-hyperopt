@@ -581,6 +581,6 @@ export function trimInitialDataObject(data, config) {
   if (!config?.enabled || !isObj(data)) return { trimmedItems: 0 };
   if (config.trimWatchPayload === false) return { trimmedItems: stripCinematicEffects(data, config) };
   return {
-    trimmedItems: (getWatchNextContainer(data) ? trimWatchNextObject(data, config, { coldInitial: true }) : stripAdsFromFeedData(data, config)).trimmedItems,
+    trimmedItems: (getWatchNextContainer(data) ? trimWatchNextObject(data, config) : stripAdsFromFeedData(data, config)).trimmedItems,
   };
 }

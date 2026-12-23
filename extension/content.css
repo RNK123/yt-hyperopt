@@ -283,9 +283,10 @@ html[data-ytho-noblur="1"] ytd-popup-container tp-yt-paper-dialog,
 html[data-ytho-noblur="1"] ytd-miniplayer #card,
 html[data-ytho-noblur="1"] :is(.ytp-chrome-bottom, .ytp-chrome-top) .ytp-button,
 html[data-ytho-noblur="1"] .ytp-fullscreen-grid-peeking .ytp-skip-ad-button,
-html[data-ytho-noblur="1"] :is(ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow) :is(.button-container, .yt-spec-button-shape-next--overlay-dark),
-html[data-ytho-noblur="1"] ytd-shorts :is(.yt-spec-button-shape-next--overlay, .navigation-button),
-html[data-ytho-noblur="1"] :is(ytd-shorts-player-controls, desktop-shorts-player-controls) .yt-spec-button-shape-next,
+html[data-ytho-noblur="1"] .ytSpecButtonShapeNextEnableBackdropFilterExperiment,
+html[data-ytho-noblur="1"] :is(ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow) :is(.button-container, .yt-spec-button-shape-next--overlay-dark, .ytSpecButtonShapeNextOverlayDark),
+html[data-ytho-noblur="1"] ytd-shorts :is(.yt-spec-button-shape-next--overlay, .ytSpecButtonShapeNextOverlay, .ytSpecButtonShapeNextOverlayDark, .navigation-button),
+html[data-ytho-noblur="1"] :is(ytd-shorts-player-controls, desktop-shorts-player-controls) :is(.yt-spec-button-shape-next, .ytSpecButtonShapeNextHost),
 html[data-ytho-noblur="1"] ytd-reel-video-renderer #actions {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
@@ -332,6 +333,38 @@ html[data-ytho-cleanmenus="1"] ytd-guide-renderer #sections > ytd-guide-section-
 html[data-ytho-enabled="1"] .ytdShortsPlayerControlsHost:not(.ytdShortsPlayerControlsIsAdsOverlay) .ytdShortsPlayerControlsFullscreenButtonShape:not([hidden]),
 html[data-ytho-enabled="1"] :is(ytd-shorts-player-controls, desktop-shorts-player-controls):not(.ytdShortsPlayerControlsIsAdsOverlay) #fullscreen-button-shape:not([hidden]) {
   display: block !important;
+}
+html[data-ytho-enabled="1"] .ytdShortsPlayerControlsHost:not(.ytdShortsPlayerControlsIsAdsOverlay) #ytho-shorts-fs-wrap {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-width: 48px;
+  height: 48px;
+  position: relative;
+  pointer-events: all;
+}
+html[data-ytho-enabled="1"] .ytdShortsPlayerControlsIsAdsOverlay #ytho-shorts-fs-wrap,
+html:not([data-ytho-enabled="1"]) #ytho-shorts-fs-wrap {
+  display: none !important;
+}
+#ytho-shorts-fs-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+  outline: none;
+}
+#ytho-shorts-fs-btn:hover,
+#ytho-shorts-fs-btn:focus-visible {
+  background: rgba(255, 255, 255, 0.14);
 }
 
 /* 8b. Compositor-only Shorts engagement panel slide (replaces layout-thrashing right/margin-left 0.3s transitions) */

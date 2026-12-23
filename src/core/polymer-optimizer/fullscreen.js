@@ -23,14 +23,28 @@ const PO_SHORTS_DBLCLICK_EXCLUDE_SELECTOR =
   'tp-yt-iron-dropdown, tp-yt-paper-dialog, yt-sheet-view-model, yt-dialog-view-model';
 const PO_SHORTS_FS_BTN_SELECTOR =
   '.ytdShortsPlayerControlsFullscreenButtonShape button, #fullscreen-button-shape button, button#fullscreen-button-shape';
+const PO_SHORTS_FS_WRAP_ID = 'ytho-shorts-fs-wrap';
+const PO_SHORTS_FS_BTN_ID = 'ytho-shorts-fs-btn';
+const PO_SHORTS_FS_NATIVE_SELECTOR =
+  '.ytdShortsPlayerControlsFullscreenButtonShape, #fullscreen-button-shape';
+const PO_SHORTS_FS_ENTER_PATH =
+  'M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z';
+const PO_SHORTS_FS_EXIT_PATH =
+  'M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z';
+const PO_SVG_NS = 'http://www.w3.org/2000/svg';
 
 export function installDeferredFullscreen(ctx) {
   const { win, doc, config } = ctx || {};
   if (!win || !doc || ctx.__ythoFsInstalled) return;
   ctx.__ythoFsInstalled = true;
 
-  const initPath = win.location?.pathname;
-  let cachedIsShortsRoute = !isStr(initPath) || initPath.startsWith('/shorts/');
+  let cachedIsShortsRoute = false;
+  const syncShortsRoute = () => {
+    const p = win.location?.pathname;
+    cachedIsShortsRoute = !isStr(p) || p.startsWith('/shorts/');
+  };
+  syncShortsRoute();
+  let lastShortsFsEnsureTs = 0;
   let cachedWatchHost = null;
   let fsExitingActive = false;
   let fsExitingRafId = null;
@@ -399,6 +413,10 @@ export function installDeferredFullscreen(ctx) {
   const onFsChange = (ms) => {
     markFsTransition(ms);
     ctx.fsPolishUntil = bumpDeadline(ctx.fsPolishUntil || 0, PO_FS_POLISH_WINDOW_MS);
+    if (cachedIsShortsRoute) {
+      const fbBtn = doc.getElementById?.(PO_SHORTS_FS_BTN_ID);
+      if (fbBtn) syncFallbackShortsFsBtnState(fbBtn);
+    }
     scheduleFsTooltipSweep();
     const host = getWatchHost();
     if (isDocumentFullscreen(doc)) {
@@ -516,6 +534,72 @@ export function installDeferredFullscreen(ctx) {
     return false;
   }
 
+  function syncFallbackShortsFsBtnState(btn) {
+    if (!btn) return;
+    const isFs = isDocumentFullscreen(doc);
+    const label = isFs ? 'Exit full screen (f)' : 'Full screen (f)';
+    btn.setAttribute?.('aria-label', label);
+    btn.setAttribute?.('title', label);
+    const pathEl = btn.querySelector?.('path');
+    if (pathEl) pathEl.setAttribute?.('d', isFs ? PO_SHORTS_FS_EXIT_PATH : PO_SHORTS_FS_ENTER_PATH);
+  }
+
+  function ensureShortsFullscreenButton(targetHint = null) {
+    if (!config.enabled || !cachedIsShortsRoute || !isFn(doc.createElement)) return null;
+    let controls = targetHint && isFn(targetHint.closest)
+      ? targetHint.closest('ytd-shorts-player-controls')
+      : null;
+    if (!controls && isFn(doc.querySelector)) {
+      controls =
+        doc.querySelector('ytd-reel-video-renderer[is-active] ytd-shorts-player-controls, ytd-reel-video-renderer-cow[is-active] ytd-shorts-player-controls') ||
+        doc.querySelector('ytd-shorts-player-controls');
+    }
+    if (!controls || controls.classList?.contains?.('ytdShortsPlayerControlsIsAdsOverlay')) return null;
+    const rightControls = controls.querySelector?.('#right-controls, .ytdShortsPlayerControlsRightControls');
+    if (!rightControls) return null;
+
+    const existingWrap = rightControls.querySelector?.(`#${PO_SHORTS_FS_WRAP_ID}`);
+    if (rightControls.querySelector?.(PO_SHORTS_FS_NATIVE_SELECTOR)) {
+      if (existingWrap && isFn(existingWrap.remove)) existingWrap.remove();
+      return null;
+    }
+    if (existingWrap) {
+      const existingBtn = existingWrap.querySelector?.(`#${PO_SHORTS_FS_BTN_ID}`);
+      if (existingBtn) syncFallbackShortsFsBtnState(existingBtn);
+      return existingBtn || existingWrap;
+    }
+
+    const wrap = doc.createElement('div');
+    wrap.id = PO_SHORTS_FS_WRAP_ID;
+    const btn = doc.createElement('button');
+    btn.id = PO_SHORTS_FS_BTN_ID;
+    btn.type = 'button';
+
+    if (isFn(doc.createElementNS)) {
+      const svg = doc.createElementNS(PO_SVG_NS, 'svg');
+      svg.setAttribute?.('viewBox', '0 0 24 24');
+      svg.setAttribute?.('width', '24');
+      svg.setAttribute?.('height', '24');
+      svg.setAttribute?.('aria-hidden', 'true');
+      const pathEl = doc.createElementNS(PO_SVG_NS, 'path');
+      pathEl.setAttribute?.('fill', 'currentColor');
+      svg.appendChild?.(pathEl);
+      btn.appendChild?.(svg);
+    }
+
+    syncFallbackShortsFsBtnState(btn);
+    btn.addEventListener?.('click', (ev) => {
+      ev?.preventDefault?.();
+      ev?.stopPropagation?.();
+      const shortsEl = btn.closest?.('ytd-shorts') || doc.querySelector?.('ytd-shorts');
+      if (shortsEl) toggleShortsFullscreen(shortsEl, btn);
+    });
+
+    wrap.appendChild?.(btn);
+    rightControls.appendChild?.(wrap);
+    return btn;
+  }
+
   onSharedEvent(
     doc,
     'dblclick',
@@ -534,9 +618,28 @@ export function installDeferredFullscreen(ctx) {
     { capture: false, passive: false }
   );
 
+  onSharedEvent(
+    doc,
+    'pointerover',
+    (ev) => {
+      if (!config.enabled || !cachedIsShortsRoute) return;
+      const now = Date.now();
+      if (now - lastShortsFsEnsureTs < 250) return;
+      const t = unwrapTextNode(ev?.target);
+      if (!t || !isFn(t.closest)) return;
+      const controls =
+        t.closest('ytd-shorts-player-controls') ||
+        t.closest('ytd-reel-video-renderer, ytd-reel-video-renderer-cow')?.querySelector?.('ytd-shorts-player-controls');
+      if (!controls) return;
+      lastShortsFsEnsureTs = now;
+      ensureShortsFullscreenButton(controls);
+    },
+    { passive: true }
+  );
+
   onSharedEvent(win, 'yt-navigate-start', () => {
-    const p = win.location?.pathname;
-    cachedIsShortsRoute = !isStr(p) || p.startsWith('/shorts/');
+    syncShortsRoute();
+    lastShortsFsEnsureTs = 0;
     exitNudged = false;
     coldFsReconciled = false;
     cleanupColdFsReconcile();
@@ -546,7 +649,12 @@ export function installDeferredFullscreen(ctx) {
     cachedWatchHost = null;
   }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', () => {
-    const p = win.location?.pathname;
-    cachedIsShortsRoute = !isStr(p) || p.startsWith('/shorts/');
+    syncShortsRoute();
+    if (cachedIsShortsRoute) ensureShortsFullscreenButton();
   }, { passive: true });
+  onSharedEvent(win, 'yt-page-data-updated', () => {
+    if (cachedIsShortsRoute) ensureShortsFullscreenButton();
+  }, { passive: true });
+
+  if (cachedIsShortsRoute) ensureShortsFullscreenButton();
 }

@@ -50,7 +50,7 @@ export function bumpDeadline(currentUntil, ms, now = Date.now()) {
 
 const fullscreenHubs = new WeakMap();
 const BASE_FS_POINTER_SELECTOR =
-  '.ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape';
+  '.ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape, #ytho-shorts-fs-btn';
 
 function evIsFsRoutePath(p) {
   return p === '/watch' || p.startsWith('/shorts/') || p.startsWith('/live/');
@@ -92,11 +92,16 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
 
     const rebuildPointerSelector = () => {
       const parts = [BASE_FS_POINTER_SELECTOR];
+      let pointerSubCount = 0;
       for (const s of subscribers) {
-        if (!s.skipPointer && s.extraPointerSelector && !parts.includes(s.extraPointerSelector)) {
-          parts.push(s.extraPointerSelector);
+        if (!s.skipPointer) {
+          pointerSubCount += 1;
+          if (s.extraPointerSelector && !parts.includes(s.extraPointerSelector)) {
+            parts.push(s.extraPointerSelector);
+          }
         }
       }
+      hub.pointerSubCount = pointerSubCount;
       hub.hasExtraPointerSelector = parts.length > 1;
       hub.combinedPointerSelector = parts.join(', ');
     };
@@ -108,7 +113,7 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
     };
 
     const handlePointerDown = (ev) => {
-      if (!evCanTriggerFullscreen(doc)) return;
+      if (!hub.pointerSubCount || !evCanTriggerFullscreen(doc)) return;
       const target = ev?.target;
       if (!target?.closest) return;
       let hasPointerSub = false;
@@ -201,6 +206,7 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
     hub = {
       subscribers,
       disposers,
+      pointerSubCount: 0,
       hasExtraPointerSelector: false,
       combinedPointerSelector: BASE_FS_POINTER_SELECTOR,
       rebuildPointerSelector,

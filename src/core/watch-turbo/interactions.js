@@ -162,7 +162,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           (walk.playerControl ||
             (walk.usedFallback &&
               walk.el.closest(
-                '.ytp-progress-bar-container, .ytp-progress-bar, .ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape'
+                '.ytp-progress-bar-container, .ytp-progress-bar, .ytp-fullscreen-button, #fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape, #ytho-shorts-fs-btn'
               )));
         if (
           (curPath === '/watch' || curPath.startsWith('/live/') || curPath.startsWith('/shorts/')) &&
