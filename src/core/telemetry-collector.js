@@ -377,10 +377,10 @@ export function installTelemetryCollector(ctx) {
   function onFsPointerIntent(ev) {
     if (!ev?.isTrusted) return;
     if (!coldLoadLcpFinalized) finalizeColdLcp();
-    const target = ev.target;
-    if (!target) return;
     const pathname = win.location?.pathname;
     if (isStr(pathname) && !isMediaPath(pathname) && !isDocumentFullscreen(doc)) return;
+    const target = ev.target;
+    if (!target) return;
     const mp = getCachedMoviePlayer();
     if (mp && isFn(mp.contains)) {
       if (!mp.contains(target)) return;
@@ -398,9 +398,9 @@ export function installTelemetryCollector(ctx) {
     if (!ev?.isTrusted) return;
     if (!coldLoadLcpFinalized) finalizeColdLcp();
     const key = ev.key;
+    if (key !== 'f' && key !== 'F' && key !== 'Escape' && key !== ' ' && key !== 'k' && key !== 'K') return;
     const isFsKey = key === 'f' || key === 'F' || key === 'Escape';
-    const isPlayKey = key === ' ' || key === 'k' || key === 'K';
-    if (!isFsKey && !isPlayKey) return;
+    const isPlayKey = !isFsKey;
     const now = monoNow(win);
     if (!coldLoadCaptured && !coldLoadPlayInvalidated && isPlayKey && now > TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS) {
       coldLoadPlayInvalidated = true;
@@ -618,6 +618,8 @@ export function installTelemetryCollector(ctx) {
     flushTimerId = null;
   }
 
+  const TIMING_KEYS = Object.keys(pendingTimings);
+
   function shouldFlushOnVisibilityHide() {
     if (
       pendingEvents.length > 0 ||
@@ -642,9 +644,8 @@ export function installTelemetryCollector(ctx) {
         if (dirtyCount >= TELEMETRY_VISIBILITY_FLUSH_THRESHOLD) return true;
       }
     }
-    const timingKeys = Object.keys(pendingTimings);
-    for (let i = 0; i < timingKeys.length; i += 1) {
-      dirtyCount += pendingTimings[timingKeys[i]].length;
+    for (let i = 0; i < TIMING_KEYS.length; i += 1) {
+      dirtyCount += pendingTimings[TIMING_KEYS[i]].length;
       if (dirtyCount >= TELEMETRY_VISIBILITY_FLUSH_THRESHOLD) return true;
     }
     return false;

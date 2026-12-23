@@ -232,16 +232,24 @@ export function createIdleSchedulerBoost(ctx) {
           win.yt?.logging?.errors?.log?.(err);
         }
         if (i < microFns.length && nowMs() - startMs >= UI_SLICE_BUDGET_MS) {
+          const remCount = microFns.length - i;
+          const base = uiHighFns.length;
+          uiHighIds.length = base + remCount;
+          uiHighFns.length = base + remCount;
+          let writeIdx = base;
           for (let j = i; j < microFns.length; j++) {
             const remCb = microFns[j];
             const remId = microIds[j];
             microFns[j] = null;
             microIds[j] = 0;
             if (!remCb) continue;
-            uiHighIds.push(remId);
-            uiHighFns.push(remCb);
+            uiHighIds[writeIdx] = remId;
+            uiHighFns[writeIdx] = remCb;
+            writeIdx++;
             spilled = true;
           }
+          uiHighIds.length = writeIdx;
+          uiHighFns.length = writeIdx;
           break;
         }
       }
@@ -293,7 +301,10 @@ export function createIdleSchedulerBoost(ctx) {
       ctx.doc.addEventListener('DOMContentLoaded', clampAtDcl, { once: true });
     }
     if (isFn(win?.addEventListener)) {
-      onSharedEvent(win, 'yt-navigate-start', disarmColdFeedBoost, { passive: true });
+      onSharedEvent(win, 'yt-navigate-start', () => {
+        cachedActiveVideo = null;
+        disarmColdFeedBoost();
+      }, { passive: true });
     }
   }
 
@@ -350,6 +361,7 @@ export function createIdleSchedulerBoost(ctx) {
       else if (isCurrentShortsPath() || ctx.isShortsNavActive?.()) openShortsUiWindow(2500);
     }, { passive: true });
     onSharedEvent(win, 'yt-page-data-updated', () => {
+      cachedActiveVideo = null;
       if (isWatchOrLivePath()) {
         watchUiPaintedAt = Date.now();
         const cap = watchUiPaintedAt + 150;
@@ -528,6 +540,8 @@ export function createIdleSchedulerBoost(ctx) {
     ) {
       return;
     }
+
+    rehomedJobIds.clear();
 
     // Passively track YouTube's native priority threshold so post-play watch UI slices
     // NEVER preempt the video player while setPriorityThreshold(4) is active.

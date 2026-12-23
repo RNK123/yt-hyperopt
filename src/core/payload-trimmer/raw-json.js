@@ -112,12 +112,20 @@ function ptSpliceServiceTracking(raw, config, ranges, rangeStart = 0, rangeEnd =
   return 1;
 }
 
+const AD_PANEL_G_RE = new RegExp(AD_PANEL_RE.source, 'g');
+
+function ptRangeMatchesAdPanel(raw, start, end) {
+  AD_PANEL_G_RE.lastIndex = start;
+  const m = AD_PANEL_G_RE.exec(raw);
+  return m !== null && m.index < end;
+}
+
 function ptApplyRanges(raw, ranges) {
-  if (ranges.length > 1) ranges.sort((a, b) => a.start - b.start);
+  const sorted = ranges.length > 1 ? ranges.slice().sort((a, b) => a.start - b.start) : ranges;
   let out = '';
   let cursor = 0;
-  for (let i = 0; i < ranges.length; i++) {
-    const r = ranges[i];
+  for (let i = 0; i < sorted.length; i++) {
+    const r = sorted[i];
     if (r.start < cursor) return null;
     out += raw.slice(cursor, r.start);
     if (r.replacement !== undefined) out += r.replacement;
@@ -131,10 +139,9 @@ function ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges) {
   if (raw.charCodeAt(arrStart) !== 91) return -1;
   const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
   if (arrEnd === -1) return -1;
-  const slice = raw.slice(arrStart, arrEnd + 1);
-  if (!AD_PANEL_RE.test(slice)) return 0;
+  if (!ptRangeMatchesAdPanel(raw, arrStart, arrEnd + 1)) return 0;
 
-  // Zero-parse element walk: only parse an individual panel if AD_PANEL_RE matches inside it.
+  // Zero-parse element walk: only slice & parse an individual panel if AD_PANEL_RE matches inside its bounds.
   const keptBounds = [];
   let removed = 0;
   let singleDropStart = -1;
@@ -154,9 +161,8 @@ function ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges) {
       break;
     }
     let isAd = false;
-    const elSlice = raw.slice(elStart, elEnd + 1);
-    if (AD_PANEL_RE.test(elSlice)) {
-      const panel = parseJsonSafe(elSlice);
+    if (ptRangeMatchesAdPanel(raw, elStart, elEnd + 1)) {
+      const panel = parseJsonSafe(raw.slice(elStart, elEnd + 1));
       if (!isObj(panel)) {
         shapeOk = false;
         break;
@@ -200,7 +206,7 @@ function ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges) {
   }
 
   // Fallback for unexpected element shapes.
-  const panels = parseJsonSafe(slice);
+  const panels = parseJsonSafe(raw.slice(arrStart, arrEnd + 1));
   if (!Array.isArray(panels)) return -1;
   let w = 0;
   for (let i = 0; i < panels.length; i++) {

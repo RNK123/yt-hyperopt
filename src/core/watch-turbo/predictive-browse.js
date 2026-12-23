@@ -1,10 +1,11 @@
 import { trimBrowseOrSearchPayload } from '../payload-trimmer.js';
-import { isFn, isStr, setBounded } from '../dom-helpers.js';
+import { isFn, isStr } from '../dom-helpers.js';
 import {
   getBrowseCacheKey,
   parseOriginUrl,
   wtFindSameOriginPathStart,
   wtScheduleIdlePreparse,
+  wtSetBoundedRecord,
 } from './constants.js';
 import { extractBrowseTarget } from './extractors.js';
 import {
@@ -153,7 +154,7 @@ export function createBrowsePrefetcher(ctx, rt) {
           rec = makeTextRecord(res, bodyText, ttlMs, !entry.claimed ? { parsedObj: wtScheduleIdlePreparse(ctx, rt, bodyText) } : null);
         }
         if (!entry.claimed) {
-          setBounded(cacheMap, key, rec, maxEntries);
+          wtSetBoundedRecord(cacheMap, key, rec, maxEntries);
           onStore?.(rec);
         }
         stats.browsePrefetched += 1;

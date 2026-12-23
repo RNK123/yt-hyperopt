@@ -385,7 +385,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       doc,
       'pointerover',
       (ev) => {
-        if (!config.enabled || !config.warpWatchPrefetch || ev.pointerType === 'touch') return;
+        if (!config.enabled || !config.warpWatchPrefetch || ev.pointerType === 'touch' || ev.buttons) return;
         let anchor = wtClosestAnchor(ev.target, true);
         if (!anchor || !anchor.href) {
           const walk = wtWalkAncestors(ev.target);
@@ -407,7 +407,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           if (!config.enabled || !config.warpWatchPrefetch) return;
           if (isSeedless) rt.pfShortsSeq?.({ lowPriority: true });
           else if (shortsTarget) pf.shorts(shortsTarget, null, { lowPriority: true });
-        }, 40);
+        }, 150);
       },
       { passive: true, capture: true }
     );

@@ -14,21 +14,46 @@ export function installShieldRequestHooks(ctx, env) {
   let recentPatchedU8_0 = null;
   let recentPatchedU8_1 = null;
 
-  function hasRecentPatchedJson(str) {
+  function hashJsonPair(str) {
     const len = str.length;
+    let h1 = 2166136261 ^ len;
+    let h2 = 5381;
+    const step = len > 1024 ? (len >>> 8) : 1;
+    for (let i = 0; i < len; i += step) {
+      const c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 16777619);
+      h2 = ((h2 << 5) + h2) ^ c;
+    }
+    if (len > 0) {
+      const last = str.charCodeAt(len - 1);
+      h1 = Math.imul(h1 ^ last, 16777619);
+      h2 = ((h2 << 5) + h2) ^ last;
+    }
+    return { len, h1: h1 >>> 0, h2: h2 >>> 0 };
+  }
+
+  function hasRecentPatchedJson(str) {
+    if (!isStr(str) || recentPatchedJsons.length === 0) return false;
+    const len = str.length;
+    let sig = null;
     for (let i = 0; i < recentPatchedJsons.length; i += 1) {
       const entry = recentPatchedJsons[i];
-      if (entry && entry.len === len && entry.str === str) return true;
+      if (!entry || entry.len !== len) continue;
+      if (!sig) sig = hashJsonPair(str);
+      if (entry.h1 === sig.h1 && entry.h2 === sig.h2) return true;
     }
     return false;
   }
 
   function rememberPatchedJson(str) {
     if (!isStr(str)) return str;
-    if (!hasRecentPatchedJson(str)) {
-      recentPatchedJsons[recentPatchedJsonPos] = { len: str.length, str };
-      recentPatchedJsonPos = (recentPatchedJsonPos + 1) % 6;
+    const sig = hashJsonPair(str);
+    for (let i = 0; i < recentPatchedJsons.length; i += 1) {
+      const entry = recentPatchedJsons[i];
+      if (entry && entry.len === sig.len && entry.h1 === sig.h1 && entry.h2 === sig.h2) return str;
     }
+    recentPatchedJsons[recentPatchedJsonPos] = sig;
+    recentPatchedJsonPos = (recentPatchedJsonPos + 1) % 6;
     return str;
   }
 

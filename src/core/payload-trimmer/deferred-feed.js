@@ -48,28 +48,26 @@ export function extractDeferredHomeRichGridItems(data, initialKeep = 8) {
   const contents = richGrid?.contents;
   if (!Array.isArray(contents) || contents.length <= initialKeep) return null;
 
-  let nonContCount = 0;
-  for (let i = 0; i < contents.length; i++) {
-    if (contents[i]?.continuationItemRenderer === undefined) nonContCount += 1;
-  }
-  if (nonContCount <= initialKeep) return null;
-
   const initial = [];
   const deferred = [];
   const continuations = [];
+  let nonContCount = 0;
   let kept = 0;
   for (let i = 0; i < contents.length; i++) {
     const item = contents[i];
     if (item?.continuationItemRenderer !== undefined) {
       continuations.push(item);
-    } else if (kept < initialKeep && item?.richSectionRenderer === undefined) {
-      initial.push(item);
-      kept += 1;
     } else {
-      deferred.push(item);
+      nonContCount += 1;
+      if (kept < initialKeep && item?.richSectionRenderer === undefined) {
+        initial.push(item);
+        kept += 1;
+      } else {
+        deferred.push(item);
+      }
     }
   }
-  if (deferred.length === 0) return null;
+  if (nonContCount <= initialKeep || deferred.length === 0) return null;
 
   contents.length = 0;
   for (let i = 0; i < initial.length; i++) contents.push(initial[i]);
@@ -79,28 +77,26 @@ export function extractDeferredHomeRichGridItems(data, initialKeep = 8) {
 
 function ptSliceArrayLossless(arr, initialKeep, isSkippedForInitial = null) {
   if (!Array.isArray(arr) || arr.length <= initialKeep) return null;
-  let nonContCount = 0;
-  for (let i = 0; i < arr.length; i++) {
-    if (arr[i]?.continuationItemRenderer === undefined) nonContCount += 1;
-  }
-  if (nonContCount <= initialKeep) return null;
-
   const initial = [];
   const deferred = [];
   const continuations = [];
+  let nonContCount = 0;
   let kept = 0;
   for (let i = 0; i < arr.length; i++) {
     const item = arr[i];
     if (item?.continuationItemRenderer !== undefined) {
       continuations.push(item);
-    } else if (kept < initialKeep && !(isSkippedForInitial && isSkippedForInitial(item))) {
-      initial.push(item);
-      kept += 1;
     } else {
-      deferred.push(item);
+      nonContCount += 1;
+      if (kept < initialKeep && !(isSkippedForInitial && isSkippedForInitial(item))) {
+        initial.push(item);
+        kept += 1;
+      } else {
+        deferred.push(item);
+      }
     }
   }
-  if (initial.length === 0 || deferred.length === 0) return null;
+  if (nonContCount <= initialKeep || initial.length === 0 || deferred.length === 0) return null;
   for (let i = 0; i < continuations.length; i++) deferred.push(continuations[i]);
   arr.length = 0;
   for (let i = 0; i < initial.length; i++) arr.push(initial[i]);

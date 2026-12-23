@@ -73,9 +73,11 @@ export function wtWalkAncestors(target) {
         }
         if (!logoHost && tag === 'YTD-TOPBAR-LOGO-RENDERER') {
           logoHost = cur;
+          break;
         }
         if (!guideHost && (tag === 'YTD-GUIDE-ENTRY-RENDERER' || tag === 'YTD-MINI-GUIDE-ENTRY-RENDERER')) {
           guideHost = cur;
+          break;
         }
         if (
           !cardActionBlocked &&
@@ -83,15 +85,21 @@ export function wtWalkAncestors(target) {
             tag === 'YT-ICON-BUTTON' ||
             tag === 'YTD-MENU-RENDERER' ||
             tag === 'YTD-THUMBNAIL-OVERLAY-TOGGLE-BUTTON-RENDERER' ||
-            (isFn(cur.getAttribute) && cur.getAttribute('role') === 'button'))
+            (isFn(cur.hasAttribute)
+              ? cur.hasAttribute('role') && cur.getAttribute('role') === 'button'
+              : isFn(cur.getAttribute) && cur.getAttribute('role') === 'button'))
         ) {
           cardActionBlocked = true;
         }
         if (!card && (WT_CARD_TAGS.has(tag) || wtHasCardClass(cur))) {
           card = cur;
         }
-        if (!playerControl && wtIsPlayerControlNode(cur)) {
+        if (!playerControl && !card && wtIsPlayerControlNode(cur)) {
           playerControl = true;
+        }
+        if (tag === 'YTD-APP') {
+          reachedDocRoot = true;
+          break;
         }
       }
       cur = cur.parentElement || null;

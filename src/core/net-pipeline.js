@@ -71,17 +71,29 @@ export function installNetPipeline(ctx, handlers) {
   let chainCursor = 0;
   let sawSyncReentry = false;
 
+  const hasWeakRef = typeof WeakRef === 'function';
+  const wrapRef = (v) => (hasWeakRef && v && typeof v === 'object' ? new WeakRef(v) : v);
+  const unwrapRef = (v) => (hasWeakRef && v instanceof WeakRef ? v.deref() : v);
+
   function consumeMatchingAsyncCall(wrapper, input, init) {
     const list = activeAsyncCalls.get(wrapper);
     if (!list || list.length === 0) return false;
     for (let i = 0; i < list.length; i++) {
       const entry = list[i];
-      if (entry.input === input && entry.init === init) {
+      const eInput = unwrapRef(entry.input);
+      const eInit = unwrapRef(entry.init);
+      if ((entry.hasInputObj && eInput === undefined) || (entry.hasInitObj && eInit === undefined)) {
+        list.splice(i, 1);
+        i -= 1;
+        continue;
+      }
+      if (eInput === input && eInit === init) {
         list.splice(i, 1);
         if (list.length === 0) activeAsyncCalls.delete(wrapper);
         return true;
       }
     }
+    if (list.length === 0) activeAsyncCalls.delete(wrapper);
     return false;
   }
 
@@ -118,7 +130,13 @@ export function installNetPipeline(ctx, handlers) {
         list = [];
         activeAsyncCalls.set(wrapper, list);
       }
-      const entry = { input, init };
+      if (list.length >= 32) list.shift();
+      const entry = {
+        input: wrapRef(input),
+        init: wrapRef(init),
+        hasInputObj: Boolean(hasWeakRef && input && typeof input === 'object'),
+        hasInitObj: Boolean(hasWeakRef && init && typeof init === 'object'),
+      };
       list.push(entry);
       const release = () => {
         const cur = activeAsyncCalls.get(wrapper);

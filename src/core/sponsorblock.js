@@ -274,10 +274,13 @@ export function installSponsorBlock(ctx) {
   }
 
   function isPlayerMatchedForActiveId(player) {
+    if (!player || player.isConnected === false) return false;
     try {
-      const loadedId = player?.getVideoData?.()?.video_id;
+      const loadedId = player.getVideoData?.()?.video_id;
       if (isStr(loadedId) && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) return false;
-    } catch {}
+    } catch {
+      return false;
+    }
     return true;
   }
 
@@ -410,9 +413,17 @@ export function installSponsorBlock(ctx) {
     }
 
     const nowTime = video.currentTime;
+    // Binary-search sorted activeSegments for the first segment starting after nowTime
+    let lo = 0;
+    let hi = activeSegments.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (activeSegments[mid].segment[0] <= nowTime) lo = mid + 1;
+      else hi = mid;
+    }
     let soonestSeg = null;
     let soonestDelta = Infinity;
-    for (let i = 0; i < activeSegments.length; i++) {
+    for (let i = lo; i < activeSegments.length; i++) {
       const seg = activeSegments[i];
       if (isSkipped(seg)) continue;
       const delta = seg.segment[0] - nowTime;
@@ -611,13 +622,33 @@ export function installSponsorBlock(ctx) {
       });
       return;
     }
-    if (attempt < 20) {
+    if (attempt < 5) {
       retryTimer = natives.setTimeout(() => {
         retryTimer = null;
         ensureVideoAttached(expectedVid, attempt + 1);
-      }, attempt < 2 ? 250 : attempt < 5 ? 500 : 1000);
+      }, attempt < 2 ? 200 : 400);
+    } else if (typeof MutationObserver === 'function' && doc?.body) {
+      const mo = new MutationObserver(() => {
+        if (activeVideoId !== expectedVid || attachedVideo) {
+          mo.disconnect();
+          return;
+        }
+        const found = findActiveOrPrimaryVideo(doc, win.location?.href);
+        if (found) {
+          mo.disconnect();
+          attachVideo(found);
+          syncMarkersAndCheck(found);
+        }
+      });
+      mo.observe(doc.body, { childList: true, subtree: true });
+      retryTimer = natives.setTimeout(() => {
+        retryTimer = null;
+        mo.disconnect();
+      }, 10000);
     }
   }
+
+  const SB_NEGATIVE_CACHE_TTL_MS = 45000;
 
   function setCache(key, segments, ttlMs = SB_CACHE_TTL_MS) {
     setBounded(segmentCache, key, { segments, expiresAt: Date.now() + ttlMs }, 15);
@@ -739,7 +770,7 @@ export function installSponsorBlock(ctx) {
           const res = await bridgePromise;
           if (!res || !res.ok) return [];
           const segments = filterValidSegments(res.segments);
-          setCache(cacheKey, segments);
+          setCache(cacheKey, segments, segments.length === 0 ? SB_NEGATIVE_CACHE_TTL_MS : SB_CACHE_TTL_MS);
           return segments;
         }
 
@@ -755,7 +786,7 @@ export function installSponsorBlock(ctx) {
         const url = `https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${cats}`;
         const res = await nativeFetch(url, { priority: 'low' });
         if (res.status === 404) {
-          setCache(cacheKey, []);
+          setCache(cacheKey, [], SB_NEGATIVE_CACHE_TTL_MS);
           return [];
         }
         if (!res.ok) {
@@ -842,6 +873,10 @@ export function installSponsorBlock(ctx) {
 
     const segments = await fetchSegments(vid);
     if (!config.enabled || !config.sponsorBlock || activeVideoId !== vid) return;
+    if (attachedVideo && attachedVideo.isConnected === false) {
+      detachVideo();
+      ensureVideoAttached(vid, 0);
+    }
     setActiveSegments(segments);
     lastNavHandledVid = vid;
     lastNavHandledAt = Date.now();

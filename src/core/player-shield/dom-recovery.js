@@ -355,24 +355,24 @@ export function createShieldDomRecovery(ctx, env) {
       const activeHiddenContainers = hadHiddenBefore ? new Set() : null;
       let matchedInterruption = false;
       for (let i = 0; i < titles.length; i++) {
-        const titleEl = titles[i];
-        const container = findToastContainer(titleEl);
-        if (!isInterruptionSnackbarText(titleEl?.textContent || '')) {
-          if (container?.getAttribute?.('data-ytho-toast-hidden') === '1' || hiddenToastEls.has(container)) {
-            unhideToastEl(container);
-            hiddenToastCount = hiddenToastEls.size;
+        try {
+          const titleEl = titles[i];
+          const container = findToastContainer(titleEl);
+          if (!isInterruptionSnackbarText(titleEl?.textContent || '')) {
+            if (container?.getAttribute?.('data-ytho-toast-hidden') === '1' || hiddenToastEls.has(container)) {
+              unhideToastEl(container);
+            }
+            continue;
           }
-          continue;
-        }
-        matchedInterruption = true;
-        if (container && activeHiddenContainers) activeHiddenContainers.add(container);
-        if (container && container.style?.display !== 'none') {
-          container.style?.setProperty?.('display', 'none', 'important');
-          container.setAttribute?.('data-ytho-toast-hidden', '1');
-          hiddenToastEls.add(container);
-          hiddenToastCount = hiddenToastEls.size;
-          stats.playerShieldToastsHidden += 1;
-        }
+          matchedInterruption = true;
+          if (container && activeHiddenContainers) activeHiddenContainers.add(container);
+          if (container && container.style?.display !== 'none') {
+            container.style?.setProperty?.('display', 'none', 'important');
+            container.setAttribute?.('data-ytho-toast-hidden', '1');
+            hiddenToastEls.add(container);
+            stats.playerShieldToastsHidden += 1;
+          }
+        } catch {}
       }
       if (matchedInterruption) {
         // If player is actively stuck at 0.00s / 0x0, recover immediately
@@ -385,13 +385,23 @@ export function createShieldDomRecovery(ctx, env) {
       if (hadHiddenBefore && hiddenToastEls.size > 0) {
         const canCheckContains = root !== doc && isFn(root?.contains);
         for (const el of Array.from(hiddenToastEls)) {
-          if (!el || el.isConnected === false || (!activeHiddenContainers.has(el) && (!canCheckContains || root.contains(el)))) {
-            unhideToastEl(el);
+          try {
+            if (!el || el.isConnected === false || (!activeHiddenContainers.has(el) && (!canCheckContains || root.contains(el)))) {
+              unhideToastEl(el);
+            }
+          } catch {
+            hiddenToastEls.delete(el);
           }
         }
-        hiddenToastCount = hiddenToastEls.size;
       }
-    } catch {}
+    } catch {} finally {
+      if (hiddenToastEls.size > 0) {
+        for (const el of Array.from(hiddenToastEls)) {
+          if (!el || el.isConnected === false) hiddenToastEls.delete(el);
+        }
+      }
+      hiddenToastCount = hiddenToastEls.size;
+    }
   }
 
   function isToastNode(n) {

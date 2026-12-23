@@ -408,12 +408,14 @@ export function installPlayerShield(ctx) {
       if (ev?.target?.tagName !== 'VIDEO') return;
       if (pendingWaitingVideo === ev.target) pendingWaitingVideo = null;
       watchdog.clearStall();
+      if (!isActiveForCurrentPage()) return;
       recovery.showErr();
     };
     const onPlaybackResumed = (ev) => {
       if (ev?.target?.tagName !== 'VIDEO') return;
       if (pendingWaitingVideo === ev.target) pendingWaitingVideo = null;
       watchdog.clearStall();
+      if (!isActiveForCurrentPage()) return;
       recovery.showErr();
       recovery.verifyResume(ev.target);
     };

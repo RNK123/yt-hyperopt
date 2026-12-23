@@ -118,37 +118,19 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     const curPath = win.location?.pathname || '';
-    const hasHiC = rt.hiC.size > 0;
-    const needNow = rt.popUntil > 0 || hasHiC;
-    const now = needNow ? Date.now() : 0;
-    const isPopstate = rt.popUntil > 0 && now < rt.popUntil;
+    const isPopstate = rt.popUntil > 0 && Date.now() < rt.popUntil;
     const authKey = rt.authKey();
-    const histKey = hasHiC ? `browse:${browseId}::${authKey}` : null;
     if (!isPopstate && wtIsHomeOrSubsPath(browseId, curPath)) {
-      if (hasHiC) rt.hiC.delete(histKey);
       if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
       // Claim an in-flight pointerdown prefetch (e.g. Watch->Home where pushState
       // updates pathname to '/' before fetch('/browse')), but never reuse a stale
       // completed cache entry on '/' or '/feed/subscriptions' self-refresh.
       if (!(rt.brF.size > 0 && rt.brF.has(browseId))) {
         if (rt.brC.size > 0) rt.brC.delete(browseId);
-        return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+        return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
       }
     }
-    if (
-      rt.hiC.size > 0 &&
-      (isPopstate || wtHasFreshExplicitBrowseHist(config, rt, browseId, histKey, now)) &&
-      !(browseId === 'FEwhat_to_watch' && hasFreshHomeRec(rt, authKey)) &&
-      !(rt.brC.size > 0 && getFreshCache(rt.brC, browseId)) &&
-      !rt.brF.has(browseId)
-    ) {
-      const histHit = hist.lookup(histKey);
-      if (histHit) {
-        stats.browseHits += 1;
-        return Promise.resolve(histHit.response);
-      }
-    }
-    return lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, histKey, authKey);
+    return lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, null, authKey);
   }
 
   function handleBrowseFetch(input, init, urlStr, baseFetch, thisArg, args) {

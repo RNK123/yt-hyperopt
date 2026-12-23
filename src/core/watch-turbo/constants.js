@@ -286,6 +286,23 @@ export function wtCancelRecordPreparse(rec) {
   if (bytesDesc && bytesDesc.writable) rec.bytes = null;
 }
 
+export function wtSetBoundedRecord(map, key, rec, maxEntries) {
+  if (!map || !maxEntries || maxEntries <= 0) return;
+  if (map.has(key)) {
+    const prev = map.get(key);
+    if (prev && prev !== rec) wtCancelRecordPreparse(prev);
+    map.delete(key);
+  }
+  while (map.size >= maxEntries) {
+    const oldestKey = map.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = map.get(oldestKey);
+    map.delete(oldestKey);
+    wtCancelRecordPreparse(evicted);
+  }
+  map.set(key, rec);
+}
+
 // Build a synthetic Response for single-use cached entries with a one-shot zero-parse .json() fast path,
 // keeping native bytes/bodyText intact if YouTube calls .text(), .arrayBuffer(), or .clone() instead.
 export function wtMakeFastCachedResponse(win, rec) {
