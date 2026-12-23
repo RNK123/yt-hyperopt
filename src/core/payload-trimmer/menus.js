@@ -31,12 +31,35 @@ function parseEndpointUrl(raw) {
   try { return new URL(raw, BASE_YT_ORIGIN); } catch { return null; }
 }
 
+function ptExtractHostFast(raw) {
+  let start = 0;
+  if (raw.startsWith('https://')) start = 8;
+  else if (raw.startsWith('http://')) start = 7;
+  else return null;
+  const len = raw.length;
+  let end = start;
+  while (end < len) {
+    const c = raw.charCodeAt(end);
+    if (c === 47 || c === 63 || c === 35) break;
+    // Defer to URL parser on userinfo '@', port ':', IPv6 '[', or backslash '\\'.
+    if (c === 64 || c === 58 || c === 91 || c === 92) return null;
+    end += 1;
+  }
+  return end > start ? raw.slice(start, end).toLowerCase() : null;
+}
+
+function ptIsPathBoundary(raw, idx) {
+  if (idx >= raw.length) return true;
+  const c = raw.charCodeAt(idx);
+  return c === 63 || c === 35;
+}
+
 function matchHiddenAccountUrl(raw) {
   if (!isStr(raw) || !raw) return false;
-  if (raw.startsWith('https://studio.youtube.com')) {
-    const ch = raw.charCodeAt(26);
-    if (Number.isNaN(ch) || ch === 47 || ch === 63 || ch === 35) return true;
+  if (raw.startsWith('https://studio.youtube.com') && ptIsPathBoundary(raw, 26) || raw.startsWith('https://studio.youtube.com/')) {
+    return true;
   }
+  if (raw.startsWith('https://myaccount.google.com/yourdata/youtube')) return true;
   if (!raw.includes('studio.youtube.com') && !raw.includes('/yourdata/youtube') && !raw.includes('/create_channel')) {
     return false;
   }
@@ -187,15 +210,22 @@ export function trimAccountMenuPayload(rawJsonText, config) {
 function hasGuideFormattedTitle(sec) {
   const ft = sec?.formattedTitle;
   if (!isObj(ft)) return false;
-  return Boolean(
-    (isStr(ft.simpleText) && ft.simpleText.trim()) ||
-    (Array.isArray(ft.runs) && ft.runs.some((r) => isStr(r?.text) && r.text.trim()))
-  );
+  if (isStr(ft.simpleText) && ft.simpleText.trim()) return true;
+  const runs = ft.runs;
+  if (!Array.isArray(runs)) return false;
+  for (let i = 0; i < runs.length; i++) {
+    const t = runs[i]?.text;
+    if (isStr(t) && t.trim()) return true;
+  }
+  return false;
 }
 
 function hasMoreYtHostUrl(cmd) {
   return cmdMatchesUrl(cmd, (raw) => {
     if (!raw.includes('youtube')) return false;
+    if (raw.charCodeAt(0) === 47 && raw.charCodeAt(1) !== 47) return false;
+    const fastHost = ptExtractHostFast(raw);
+    if (fastHost !== null) return GUIDE_MORE_YT_HOSTS.has(fastHost);
     const u = parseEndpointUrl(raw);
     return Boolean(u && GUIDE_MORE_YT_HOSTS.has(u.hostname.toLowerCase()));
   });
@@ -208,6 +238,15 @@ const GUIDE_HIDDEN_ENTRY_ICONS = ptMkSet('FLAG MY_VIDEOS CLAPPERBOARD MOVIES');
 
 function hasHiddenGuideEntryUrl(cmd) {
   return cmdMatchesUrl(cmd, (raw) => {
+    if (raw.charCodeAt(0) === 47 && raw.charCodeAt(1) !== 47) {
+      if (raw.startsWith('/reporthistory') && ptIsPathBoundary(raw, 14)) return true;
+      if (raw.startsWith('/my_videos') && ptIsPathBoundary(raw, 10)) return true;
+      if (raw.startsWith('/feed/storefront') && ptIsPathBoundary(raw, 16)) return true;
+      return false;
+    }
+    if (raw.startsWith('https://studio.youtube.com/') || (raw.startsWith('https://studio.youtube.com') && ptIsPathBoundary(raw, 26))) {
+      return true;
+    }
     if (
       !raw.includes('/reporthistory') &&
       !raw.includes('studio.youtube.com') &&

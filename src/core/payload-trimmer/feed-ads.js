@@ -3,6 +3,7 @@ import { isObj } from '../dom-helpers.js';
 export const ptMkSet = (s) => new Set(s.split(' '));
 export * from './deferred-feed.js';
 
+const PT_HAS_OWN = Object.prototype.hasOwnProperty;
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
 export const PROMOTED_ITEM_KEY_SET = ptMkSet(
   'adSlotRenderer adSlotViewModel promotedSparklesWebRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inFeedAdLayoutViewModel statementBannerRenderer merchandiseShelfRenderer ticketShelfRenderer brandVideoShelfRenderer feedNudgeRenderer inlineSurveyRenderer actionCompanionAdRenderer imageCompanionAdRenderer'
@@ -60,10 +61,8 @@ function hasFeedAdKey(obj) {
   ) {
     return false;
   }
-  const keys = Object.keys(obj);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (FEED_AD_KEY_SET.has(k) && obj[k] !== undefined) return true;
+  for (const k in obj) {
+    if (PT_HAS_OWN.call(obj, k) && FEED_AD_KEY_SET.has(k) && obj[k] !== undefined) return true;
   }
   return false;
 }

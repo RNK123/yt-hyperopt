@@ -383,6 +383,30 @@
       };
     }
 
+    const activeVer =
+      state.extensionVersion && state.byVersion && Object.prototype.hasOwnProperty.call(state.byVersion, state.extensionVersion)
+        ? state.byVersion[state.extensionVersion]
+        : null;
+    const alertScope = activeVer ? 'currentVersion' : 'lifetime';
+    const alertSource = activeVer || t;
+    const alerts = [];
+    const alertHardResets = activeVer ? activeVer.hardResets || 0 : t.hardResetsTriggered || 0;
+    if (alertHardResets >= 5) alerts.push(`${alertHardResets} hard_resets (${alertScope})`);
+    for (const [outKey, hitKey, prefKey] of HIT_RATE_SPECS) {
+      const p = alertSource[prefKey] || 0;
+      const hVal = computeHitRate(alertSource[hitKey] || 0, p);
+      if (p >= 20 && hVal !== null && hVal < 25) {
+        const label = outKey.replace(/Pct$/, '');
+        alerts.push(`low ${label} prefetch hit rate (${hVal}%, n=${p})`);
+      }
+    }
+    const alertInp = activeVer
+      ? computePercentiles(activeVer.timings?.interactionMs)
+      : timingSummary.interactionMs;
+    if (alertInp?.p95Ms != null && alertInp.p95Ms >= 200) {
+      alerts.push(`high INP p95 (${alertInp.p95Ms}ms)`);
+    }
+
     return {
       schemaVersion: state.schemaVersion,
       generatedAt: new Date().toISOString(),
@@ -397,6 +421,8 @@
       timings: timingSummary,
       prefetchHitRates,
       videoQuality,
+      alertScope,
+      alerts,
       resources: { ...state.resources },
       totals: { ...t },
       daily: { ...state.daily },

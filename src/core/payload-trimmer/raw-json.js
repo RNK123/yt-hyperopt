@@ -74,6 +74,11 @@ function ptExpandCommaRange(raw, start, end, openContainerCh, closeContainerCh) 
 // Bitmask of charCode - 97 for the character immediately before 'Renderer' across all FEED_AD_KEY_SET entries:
 // b(1), d(3), e(4), f(5), h(7), l(11), m(12), n(13), o(14), r(17), t(19), v(21), y(24)
 const FEED_AD_PREV_CH_MASK = 0x012a78ba;
+// First-char bitmasks (charCode - 97) for zero-slice key classification in watch primary/secondary lists.
+// COMMERCIAL_SHELF_KEY_SET: b(1), f(5), i(8), m(12), t(19); lengths 17..24
+const PT_COMM_FIRST_CH_MASK = 0x81122;
+// PROMOTED_ITEM_KEY_SET | SIDEBAR_STRUCTURAL_KEY_SET: a(0), b(1), c(2), f(5), i(8), m(12), p(15), r(17), s(18), t(19); lengths 14..28
+const PT_SEC_FIRST_CH_MASK = 0xe9127;
 const PT_TOP_AD_LENS = [12, 10, 15];
 
 function ptJoinBounds(raw, bounds, extraBounds = null) {
@@ -128,6 +133,73 @@ function ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges) {
   if (arrEnd === -1) return -1;
   const slice = raw.slice(arrStart, arrEnd + 1);
   if (!AD_PANEL_RE.test(slice)) return 0;
+
+  // Zero-parse element walk: only parse an individual panel if AD_PANEL_RE matches inside it.
+  const keptBounds = [];
+  let removed = 0;
+  let singleDropStart = -1;
+  let singleDropEnd = -1;
+  let shapeOk = true;
+  let p = ptSkipWs(raw, arrStart + 1, arrEnd);
+
+  while (p < arrEnd) {
+    if (raw.charCodeAt(p) !== 123) {
+      shapeOk = false;
+      break;
+    }
+    const elStart = p;
+    const elEnd = ptFindJsonClose(raw, elStart, 123, 125);
+    if (elEnd === -1 || elEnd >= arrEnd) {
+      shapeOk = false;
+      break;
+    }
+    let isAd = false;
+    const elSlice = raw.slice(elStart, elEnd + 1);
+    if (AD_PANEL_RE.test(elSlice)) {
+      const panel = parseJsonSafe(elSlice);
+      if (!isObj(panel)) {
+        shapeOk = false;
+        break;
+      }
+      const r = panel.engagementPanelSectionListRenderer;
+      const id = r ? r.panelIdentifier || r.targetId || '' : '';
+      isAd = Boolean(id && AD_PANEL_RE.test(id));
+    }
+    if (isAd) {
+      removed += 1;
+      if (removed === 1) {
+        singleDropStart = elStart;
+        singleDropEnd = elEnd + 1;
+      }
+    } else {
+      keptBounds.push(elStart, elEnd + 1);
+    }
+    p = ptSkipWs(raw, elEnd + 1, arrEnd + 1);
+    const sep = raw.charCodeAt(p);
+    if (sep === 44) {
+      p = ptSkipWs(raw, p + 1, arrEnd);
+    } else if (sep === 93) {
+      break;
+    } else {
+      shapeOk = false;
+      break;
+    }
+  }
+
+  if (shapeOk) {
+    if (removed === 0) return 0;
+    if (removed === 1) {
+      const exp = ptExpandCommaRange(raw, singleDropStart, singleDropEnd, 91, 93);
+      if (exp) {
+        ranges.push(exp);
+        return 1;
+      }
+    }
+    ranges.push({ start: arrStart, end: arrEnd + 1, replacement: ptJoinBounds(raw, keptBounds) });
+    return removed;
+  }
+
+  // Fallback for unexpected element shapes.
   const panels = parseJsonSafe(slice);
   if (!Array.isArray(panels)) return -1;
   let w = 0;
@@ -140,10 +212,10 @@ function ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges) {
     }
   }
   if (w === panels.length) return 0;
-  const removed = panels.length - w;
+  const fallbackRemoved = panels.length - w;
   panels.length = w;
   ranges.push({ start: arrStart, end: arrEnd + 1, replacement: NATIVE_JSON_STRINGIFY(panels) });
-  return removed;
+  return fallbackRemoved;
 }
 
 function ptTrySpliceFeedAds(raw, config) {
@@ -433,8 +505,10 @@ function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length
           const kQuote = ptSkipWs(raw, elStart + 1, primLimit);
           if (raw.charCodeAt(kQuote) !== 34) return null;
           const kEnd = raw.indexOf('"', kQuote + 1);
-          if (kEnd === -1 || kEnd >= primLimit) return null;
-          const firstKey = raw.slice(kQuote + 1, kEnd);
+          if (kEnd === -1 || kEnd >= primLimit || raw.charCodeAt(kEnd) !== 34) return null;
+          const kStart = kQuote + 1;
+          const kLen = kEnd - kStart;
+          const c0 = raw.charCodeAt(kStart) - 97;
           const colonIdx = ptSkipWs(raw, kEnd + 1, primLimit);
           if (raw.charCodeAt(colonIdx) !== 58) return null;
           const valOpen = ptSkipWs(raw, colonIdx + 1, primLimit);
@@ -444,7 +518,14 @@ function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length
           const elEnd = ptSkipWs(raw, valEnd + 1, primLimit);
           if (raw.charCodeAt(elEnd) !== 125) return null;
 
-          if (COMMERCIAL_SHELF_KEY_SET.has(firstKey)) {
+          if (
+            kLen >= 17 &&
+            kLen <= 24 &&
+            c0 >= 0 &&
+            c0 <= 25 &&
+            (PT_COMM_FIRST_CH_MASK & (1 << c0)) !== 0 &&
+            COMMERCIAL_SHELF_KEY_SET.has(raw.slice(kStart, kEnd))
+          ) {
             pDropped += 1;
           } else {
             keptPrimaryBounds.push(elStart, elEnd + 1);
@@ -495,9 +576,11 @@ function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length
                 const kQuote = ptSkipWs(raw, elStart + 1, len);
                 if (raw.charCodeAt(kQuote) !== 34) return null;
                 const kEnd = raw.indexOf('"', kQuote + 1);
-                if (kEnd === -1 || kEnd >= len) return null;
-                const firstKey = raw.slice(kQuote + 1, kEnd);
-                if (firstKey === 'itemSectionRenderer') return null;
+                if (kEnd === -1 || kEnd >= len || raw.charCodeAt(kEnd) !== 34) return null;
+                const kStart = kQuote + 1;
+                const kLen = kEnd - kStart;
+                const c0 = raw.charCodeAt(kStart) - 97;
+                if (kLen === 19 && c0 === 8 && raw.startsWith('itemSectionRenderer', kStart)) return null;
                 const colonIdx = ptSkipWs(raw, kEnd + 1, len);
                 if (raw.charCodeAt(colonIdx) !== 58) return null;
                 const valOpen = ptSkipWs(raw, colonIdx + 1, len);
@@ -507,17 +590,30 @@ function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length
                 const elEnd = ptSkipWs(raw, valEnd + 1, len);
                 if (raw.charCodeAt(elEnd) !== 125) return null;
 
-                if (firstKey === 'continuationItemRenderer') {
+                if (kLen === 24 && c0 === 2 && raw.startsWith('continuationItemRenderer', kStart)) {
                   contBounds.push(elStart, elEnd + 1);
-                } else if (PROMOTED_ITEM_KEY_SET.has(firstKey)) {
-                  dropped += 1;
-                } else if (SIDEBAR_STRUCTURAL_KEY_SET.has(firstKey)) {
-                  keptBounds.push(elStart, elEnd + 1);
-                } else if (keptCount >= maxItems) {
-                  overflowBounds.push(elStart, elEnd + 1);
                 } else {
-                  keptCount += 1;
-                  keptBounds.push(elStart, elEnd + 1);
+                  let firstKey = null;
+                  if (
+                    kLen >= 14 &&
+                    kLen <= 28 &&
+                    c0 >= 0 &&
+                    c0 <= 25 &&
+                    (PT_SEC_FIRST_CH_MASK & (1 << c0)) !== 0 &&
+                    !(kLen === 20 && c0 === 2)
+                  ) {
+                    firstKey = raw.slice(kStart, kEnd);
+                  }
+                  if (firstKey !== null && PROMOTED_ITEM_KEY_SET.has(firstKey)) {
+                    dropped += 1;
+                  } else if (firstKey !== null && SIDEBAR_STRUCTURAL_KEY_SET.has(firstKey)) {
+                    keptBounds.push(elStart, elEnd + 1);
+                  } else if (keptCount >= maxItems) {
+                    overflowBounds.push(elStart, elEnd + 1);
+                  } else {
+                    keptCount += 1;
+                    keptBounds.push(elStart, elEnd + 1);
+                  }
                 }
 
                 p = ptSkipWs(raw, elEnd + 1, len);
