@@ -162,11 +162,13 @@ try {
         hydratePromise = null;
       })());
     };
+    let dirty = false;
     const writer = makeThrottledWriter(1500, (_v, now) =>
       enqueue(async () => {
+        if (!dirty || !ext?.storage?.session?.set) return;
         try {
-          if (!ext?.storage?.session?.set) return;
           if (!hydratedFlag) await ensureHydrated();
+          if (!dirty) return;
           const entries = [];
           for (const [k, v] of l1.entries()) {
             if (v && Number.isFinite(v.expiresAt) && v.expiresAt > now) entries.push([k, v]);
@@ -176,8 +178,11 @@ try {
             entries.sort((a, b) => a[1].expiresAt - b[1].expiresAt);
             entries.splice(0, entries.length - maxEntries);
           }
+          dirty = false;
           await ext.storage.session.set({ [storageKey]: Object.fromEntries(entries) });
-        } catch {}
+        } catch {
+          dirty = true;
+        }
       })
     );
     const getFresh = (k, now) => {
@@ -189,6 +194,7 @@ try {
     };
     const put = (k, entry, now) => {
       setL1(k, entry);
+      dirty = true;
       writer.schedule(true, now).catch(() => {});
     };
     return { isHydrated: () => hydratedFlag, ensureHydrated, getFresh, put, flush: () => writer.flush() };

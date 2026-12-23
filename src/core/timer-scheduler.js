@@ -283,10 +283,10 @@ export function installTimerScheduler(ctx) {
     }
     bucketedCount = nextBucketedCount;
     minDelayCount = nextMinCount;
-    syncMasterTicker(minDelay);
+    if (bucketedCount > 0 || masterTickerId !== null) syncMasterTicker(minDelay);
   }
 
-  onSharedEvent(doc, 'visibilitychange', () => {
+  const unbindVisibility = onSharedEvent(doc, 'visibilitychange', () => {
     if (!doc.hidden) {
       hasBeenVisible = true;
       if (coldGraceTimer !== null) {
@@ -306,5 +306,17 @@ export function installTimerScheduler(ctx) {
 
   return {
     updateConfig: rebalanceIntervals,
+    dispose() {
+      if (coldGraceTimer !== null) {
+        nativeClearTimeout.call(win, coldGraceTimer);
+        coldGraceTimer = null;
+      }
+      if (masterTickerId !== null) {
+        nativeClearInterval.call(win, masterTickerId);
+        masterTickerId = null;
+        masterTickerIntervalMs = 0;
+      }
+      unbindVisibility();
+    },
   };
 }

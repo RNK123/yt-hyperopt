@@ -181,25 +181,27 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     }
   }
 
-  function getResetTriggerReason() {
+  function getResetTriggerReason(fromClick = false) {
     const effectiveSpaNavs = Math.max(0, stats.spaNavCount - shortsSwipeNavs);
     const heapThresholdBytes = config.jsHeapResetMB > 0 ? config.jsHeapResetMB * 1048576 : 0;
     const usedHeapBytes = win.performance?.memory?.usedJSHeapSize || 0;
+    const hasHeapWarning = heapThresholdBytes > 0 && usedHeapBytes >= heapThresholdBytes * 0.7;
     if (heapThresholdBytes > 0) {
       if (usedHeapBytes >= heapThresholdBytes) {
         return `heap=${Math.round(usedHeapBytes / 1048576)}/${config.jsHeapResetMB}MB`;
       }
-      if (usedHeapBytes >= heapThresholdBytes * 0.7) {
+      if (hasHeapWarning) {
         scheduleSoftReclaim(1000);
       }
     }
     if (config.domNodeResetThreshold > 0) {
       const now = Date.now();
+      const allowClickDomSample = !fromClick || stats.spaNavCount >= 2 || hasHeapWarning;
       if (cachedDomAt === 0) {
         // No sample yet: fall through to nav count check instead of blocking synchronously.
-        scheduleDomSample(1000);
+        if (allowClickDomSample) scheduleDomSample(1000);
       } else {
-        if (now - cachedDomAt >= DOM_SAMPLE_MIN_INTERVAL_MS) scheduleDomSample(1000);
+        if (allowClickDomSample && now - cachedDomAt >= DOM_SAMPLE_MIN_INTERVAL_MS) scheduleDomSample(1000);
         if (cachedDomCount >= config.domNodeResetThreshold) {
           return `dom=${cachedDomCount}/${config.domNodeResetThreshold}`;
         }
@@ -237,7 +239,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       const anchor = ev.target?.closest?.('a[href]');
       if (!anchor) return;
 
-      const reason = getResetTriggerReason();
+      const reason = getResetTriggerReason(true);
       if (!reason) return;
       const targetUrl = parseNavigableSameOriginUrl(anchor, win);
       if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;

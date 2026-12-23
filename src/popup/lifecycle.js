@@ -239,17 +239,24 @@ function isLiveStatsVisible() {
   return essentialVisible || Boolean(statsDetails?.open);
 }
 
+let consecutiveNullPolls = 0;
+let reloadTimer = null;
+
 async function pollLiveStats() {
   if (activeTabId === null || livePollInFlight || document?.hidden || !isLiveStatsVisible()) return;
-  livePollInFlight = true;
-  const pollSeq = configMutationSeq;
   try {
+    livePollInFlight = true;
+    const pollSeq = configMutationSeq;
     const snap = await sendToTab('GET_SNAPSHOT');
     if (snap && snap.stats) {
+      consecutiveNullPolls = 0;
       renderSnapshot(snap, {
         fromPoll: true,
         ignoreConfig: configMutationSeq !== pollSeq,
       });
+    } else if (snap === null) {
+      consecutiveNullPolls += 1;
+      if (consecutiveNullPolls >= 3) stopLiveStatsPolling();
     }
   } finally {
     livePollInFlight = false;
@@ -259,6 +266,7 @@ async function pollLiveStats() {
 function startLiveStatsPolling() {
   if (activeTabId === null || liveStatsTimer !== null || document?.hidden || !isLiveStatsVisible()) return;
   if (typeof setInterval !== 'function') return;
+  consecutiveNullPolls = 0;
   liveStatsTimer = setInterval(pollLiveStats, LIVE_POLL_INTERVAL_MS);
 }
 
@@ -283,8 +291,8 @@ function handleStorageChanged(changes, areaName) {
   if (!changes || !changes[CONFIG_STORAGE_KEY]) return;
   const nextCfg = changes[CONFIG_STORAGE_KEY].newValue;
   if (!nextCfg || typeof nextCfg !== 'object') return;
-  if (pendingConfigWrites > 0) return;
   cachedStoredConfig = nextCfg;
+  if (pendingConfigWrites > 0) return;
   applyConfigToControls(nextCfg, true);
 }
 
@@ -299,12 +307,20 @@ function cleanupLifecycle() {
     clearTimeout(headerUpdateFeedbackTimer);
     headerUpdateFeedbackTimer = null;
   }
+  if (reloadTimer !== null) {
+    clearTimeout(reloadTimer);
+    reloadTimer = null;
+  }
   for (const timer of feedbackTimers.values()) {
     clearTimeout(timer);
   }
   feedbackTimers.clear();
+  lastRenderedText?.clear?.();
   if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
     document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }
+  if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+    window.removeEventListener('pagehide', cleanupLifecycle);
   }
   if (ext?.storage?.onChanged?.removeListener) {
     try {
@@ -569,7 +585,9 @@ async function triggerUpdateInstall(sourceBtn) {
       }
       if (res && res.ok) {
         if (res.reloading && typeof ext?.runtime?.reload === 'function') {
-          setTimeout(() => {
+          if (reloadTimer !== null) clearTimeout(reloadTimer);
+          reloadTimer = setTimeout(() => {
+            reloadTimer = null;
             try { ext.runtime.reload(); } catch {}
           }, 250);
         }

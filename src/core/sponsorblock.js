@@ -364,7 +364,7 @@ export function installSponsorBlock(ctx) {
         if (renderMarkers(v)) return;
       }
       scheduleMarkerRetry(expectedVid, attempt + 1);
-    }, 250);
+    }, attempt < 2 ? 250 : attempt < 5 ? 500 : 1000);
   }
 
   function isSkipped(seg) {
@@ -597,7 +597,7 @@ export function installSponsorBlock(ctx) {
   function ensureVideoAttached(expectedVid, attempt = 0) {
     retryTimer = clearTimer(natives, retryTimer);
     if (activeVideoId !== expectedVid) return;
-    const v = findActiveOrPrimaryVideo(doc, win.location?.href);
+    const v = attachedVideo && attachedVideo.isConnected !== false ? attachedVideo : findActiveOrPrimaryVideo(doc, win.location?.href);
     if (v) {
       attachVideo(v);
       syncMarkersAndCheck(v);
@@ -615,7 +615,7 @@ export function installSponsorBlock(ctx) {
       retryTimer = natives.setTimeout(() => {
         retryTimer = null;
         ensureVideoAttached(expectedVid, attempt + 1);
-      }, 250);
+      }, attempt < 2 ? 250 : attempt < 5 ? 500 : 1000);
     }
   }
 

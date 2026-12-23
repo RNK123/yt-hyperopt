@@ -21,6 +21,7 @@
   let domObserver = null;
   let observedItemsContainer = null;
   let pruneTimer = null;
+  let pruneRafId = null;
   let imgHintTimer = null;
   let imgHintIsIdle = false;
   const MAX_IMG_HINT_QUEUE = 120;
@@ -203,10 +204,17 @@
   }
 
   function schedulePrune() {
-    if (pruneTimer !== null) return;
+    if (pruneTimer !== null || pruneRafId !== null) return;
     pruneTimer = setTimeout(() => {
       pruneTimer = null;
-      pruneLiveChat();
+      if (typeof requestAnimationFrame === 'function') {
+        pruneRafId = requestAnimationFrame(() => {
+          pruneRafId = null;
+          pruneLiveChat();
+        });
+      } else {
+        pruneLiveChat();
+      }
     }, 1500);
   }
 
@@ -261,7 +269,9 @@
         let added = false;
         let queuedHints = false;
         for (let i = 0; i < mutations.length; i++) {
-          const addedNodes = mutations[i]?.addedNodes;
+          const m = mutations[i];
+          if (!m || (m.target && m.target !== chatItems)) continue;
+          const addedNodes = m.addedNodes;
           if (addedNodes?.length > 0) {
             added = true;
             for (let j = 0; j < addedNodes.length; j++) {
@@ -311,6 +321,10 @@
     clearDomRefs();
     clearImgHintQueue();
     pruneTimer = clearTimer(pruneTimer);
+    if (pruneRafId !== null) {
+      if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(pruneRafId);
+      pruneRafId = null;
+    }
     retryTimer = clearTimer(retryTimer);
     stopPeriodicFallback();
     clearScrollRecheck();

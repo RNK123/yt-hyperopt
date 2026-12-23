@@ -211,7 +211,7 @@
               cachedStoredConfig = cloneCfg(latest);
             }
           }
-          const base = latest || fallback || {};
+          const base = latest || (fallback !== null ? sanitizeConfigSubset(fallback) : null) || {};
           const merged = { ...base, ...patch };
           cachedStoredConfig = cloneCfg(merged);
           await ext.storage.local.set({ [CONFIG_STORAGE_KEY]: merged });
@@ -248,11 +248,11 @@
     if (detail.partial !== undefined) {
       const cleanPartial = sanitizeConfigSubset(detail.partial);
       if (!cleanPartial) return;
-      const cleanFull = detail.full !== undefined ? sanitizeConfigSubset(detail.full) : null;
+      const rawFull = isPlainObject(detail.full) ? detail.full : null;
       if (coalesceTimer === null) {
         // Leading edge: write immediately (preserving concurrent read-before-write safety), then coalesce burst updates
         pendingConfigWrite = cleanPartial;
-        pendingConfigFullFallback = cleanFull;
+        pendingConfigFullFallback = rawFull;
         pendingConfigIsPartial = true;
         pendingConfigNeedsRead = Boolean(ext.storage.local.get);
         flushPendingConfigWrite();
@@ -266,12 +266,12 @@
         // Trailing burst: coalesce in memory against cachedStoredConfig with zero extra storage.local.get round-trips
         if (pendingConfigIsPartial && pendingConfigWrite) {
           pendingConfigWrite = { ...pendingConfigWrite, ...cleanPartial };
-          if (cleanFull) pendingConfigFullFallback = cleanFull;
+          if (rawFull) pendingConfigFullFallback = rawFull;
         } else if (pendingConfigWrite) {
           pendingConfigWrite = { ...pendingConfigWrite, ...cleanPartial };
         } else {
           pendingConfigWrite = cleanPartial;
-          pendingConfigFullFallback = cleanFull;
+          pendingConfigFullFallback = rawFull;
           pendingConfigIsPartial = true;
           pendingConfigNeedsRead = false;
         }
