@@ -424,3 +424,61 @@ export function mrCreateBatchedRestoreScheduler(win, config, savedImages, restor
   }
   return { clearPendingRestores: clear, scheduleBatchedRestore: schedule, deletePendingRestore: remove };
 }
+
+export function mrCreateOffloadedImageIndex(offloadedImages) {
+  const byPage = new WeakMap();
+  const imgToPage = new WeakMap();
+
+  function track(img) {
+    offloadedImages.add(img);
+    const ownerPage = isFn(img?.closest) ? img.closest('ytd-page-manager > *') : null;
+    if (!ownerPage) return;
+    let pageSet = byPage.get(ownerPage);
+    if (!pageSet) {
+      pageSet = new Set();
+      byPage.set(ownerPage, pageSet);
+    }
+    pageSet.add(img);
+    imgToPage.set(img, ownerPage);
+  }
+
+  function untrack(img) {
+    offloadedImages.delete(img);
+    const ownerPage = imgToPage.get(img);
+    if (!ownerPage) return;
+    const pageSet = byPage.get(ownerPage);
+    if (pageSet) pageSet.delete(img);
+    imgToPage.delete(img);
+  }
+
+  function pruneDisconnected() {
+    if (offloadedImages.size === 0) return;
+    for (const img of offloadedImages) {
+      if (!img || img.isConnected === false) untrack(img);
+    }
+  }
+
+  function forEachOnPage(page, cb) {
+    if (offloadedImages.size === 0) return;
+    const pageSet = byPage.get(page);
+    if (pageSet && pageSet.size > 0) {
+      for (const img of pageSet) {
+        if (!img || img.isConnected === false || !offloadedImages.has(img)) {
+          pageSet.delete(img);
+          continue;
+        }
+        cb(img);
+      }
+      return;
+    }
+    if (pageSet) return;
+    const canCheckContains = isFn(page?.contains);
+    for (const img of offloadedImages) {
+      if (imgToPage.has(img)) continue;
+      if (canCheckContains && !page.contains(img)) continue;
+      cb(img);
+    }
+  }
+
+  return { track, untrack, pruneDisconnected, forEachOnPage };
+}

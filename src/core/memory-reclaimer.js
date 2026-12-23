@@ -4,6 +4,7 @@ import {
   dom2IsExcludedImgAncestor,
   mrCanReleaseHydratedInitialGlobals,
   mrCreateBatchedRestoreScheduler,
+  mrCreateOffloadedImageIndex,
   mrDeleteChildRange,
   mrGetImgElements,
   mrGetPageManagerPartitions,
@@ -32,8 +33,7 @@ export function installMemoryReclaimer(ctx) {
   const OFFLOAD_SCROLL_QUIET_MS = 2000;
   const SCROLL_RECLAIM_QUIET_MS = 400;
   const offloadedImages = new Set();
-  const offloadedByPage = new WeakMap();
-  const offloadedImagePage = new WeakMap();
+  const offloadedIndex = mrCreateOffloadedImageIndex(offloadedImages);
   let cachedPageManager = null;
   function getPageManager() {
     if (cachedPageManager && cachedPageManager.isConnected !== false) return cachedPageManager;
@@ -137,17 +137,7 @@ export function installMemoryReclaimer(ctx) {
     img.setAttribute('data-ytho-offloaded', '1');
     img.setAttribute('src', TRANSPARENT_1X1_GIF);
     if (srcset) img.removeAttribute('srcset');
-    offloadedImages.add(img);
-    const ownerPage = isFn(img.closest) ? img.closest('ytd-page-manager > *') : null;
-    if (ownerPage) {
-      let pageSet = offloadedByPage.get(ownerPage);
-      if (!pageSet) {
-        pageSet = new Set();
-        offloadedByPage.set(ownerPage, pageSet);
-      }
-      pageSet.add(img);
-      offloadedImagePage.set(img, ownerPage);
-    }
+    offloadedIndex.track(img);
     stats.imagesOffloaded += 1;
     stats.currentlyOffloadedImages += 1;
   }
@@ -172,13 +162,7 @@ export function installMemoryReclaimer(ctx) {
       restoredAt.set(img, Date.now());
     }
     deleteSavedImage(img);
-    offloadedImages.delete(img);
-    const ownerPage = offloadedImagePage.get(img);
-    if (ownerPage) {
-      const pageSet = offloadedByPage.get(ownerPage);
-      if (pageSet) pageSet.delete(img);
-      offloadedImagePage.delete(img);
-    }
+    offloadedIndex.untrack(img);
     img.removeAttribute('data-ytho-offloaded');
     if (stats.currentlyOffloadedImages > 0) stats.currentlyOffloadedImages -= 1;
   }
@@ -502,18 +486,7 @@ export function installMemoryReclaimer(ctx) {
     if (!config.enabled || (!preVisiblePages && !isFn(doc.querySelectorAll))) return;
     const visiblePages = preVisiblePages || doc.querySelectorAll('ytd-page-manager > :not([hidden])');
     const shouldOffload = Boolean(config.offloadOffscreenImages);
-    if (shouldOffload && offloadedImages.size > 0) {
-      for (const img of offloadedImages) {
-        if (!img || img.isConnected === false) {
-          offloadedImages.delete(img);
-          const ownerPage = offloadedImagePage.get(img);
-          if (ownerPage) {
-            offloadedByPage.get(ownerPage)?.delete(img);
-            offloadedImagePage.delete(img);
-          }
-        }
-      }
-    }
+    if (shouldOffload) offloadedIndex.pruneDisconnected();
     const reobserveImg = (img) => {
       if (!io) { restoreImage(img); return; }
       if (forceReobserve || !observedImages.has(img)) {
@@ -526,25 +499,7 @@ export function installMemoryReclaimer(ctx) {
       const page = visiblePages[i];
       purgedHiddenPages.delete(page);
       if (!shouldOffload) continue;
-      if (offloadedImages.size > 0) {
-        const pageSet = offloadedByPage.get(page);
-        if (pageSet && pageSet.size > 0) {
-          for (const img of pageSet) {
-            if (!img || img.isConnected === false || !offloadedImages.has(img)) {
-              pageSet.delete(img);
-              continue;
-            }
-            reobserveImg(img);
-          }
-        } else if (!pageSet) {
-          const canCheckContains = isFn(page?.contains);
-          for (const img of offloadedImages) {
-            if (offloadedImagePage.has(img)) continue;
-            if (canCheckContains && !page.contains(img)) continue;
-            reobserveImg(img);
-          }
-        }
-      }
+      offloadedIndex.forEachOnPage(page, reobserveImg);
       if (scanAfter) scanImages(page);
     }
     if (shouldOffload && scanAfter && visiblePages.length === 0) scanImages(doc);
