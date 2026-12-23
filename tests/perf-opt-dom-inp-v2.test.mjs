@@ -258,8 +258,9 @@ test('Phase 4 P1 regressions: patch-utils Object.hasOwn, cold-feed MO cleanup, m
 
   // 3. memory-reclaimer: always checks page.contains(img) regardless of visiblePages.length
   const mrSrc = fs.readFileSync('src/core/memory-reclaimer.js', 'utf8');
+  const prunerSrc = fs.readFileSync('src/core/memory-reclaimer/dom-pruner.js', 'utf8');
   assert.equal(mrSrc.includes('visiblePages.length > 1 && !page.contains(img)'), false);
-  assert.ok(mrSrc.includes('if (canCheckContains && !page.contains(img)) continue;'));
+  assert.ok(prunerSrc.includes('if (canCheckContains && !page.contains(img)) continue;'));
 
   // 4. fullscreen: resets cached refs on movie_player replacement and re-queries null tt while hovered
   const fsSrc = fs.readFileSync('src/core/polymer-optimizer/fullscreen.js', 'utf8');

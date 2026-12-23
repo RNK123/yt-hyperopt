@@ -267,22 +267,18 @@ test('live-chat.js schedulePrune skips rAF when document.hidden is true and uses
   vm.runInNewContext(src, ctx);
   assert.equal(typeof observerCb, 'function', 'MutationObserver callback registered');
 
-  // Hidden tab: 1500ms prune timer runs pruneLiveChat() directly without rAF.
+  // Hidden tab: schedulePrune skips both rAF and pruneLiveChat while hidden.
   observerCb([{ target: chatItems, addedNodes: [{ nodeType: 1, querySelectorAll: () => [] }] }]);
-  const hiddenPrune = timers.find((t) => t.ms === 1500);
-  assert.ok(hiddenPrune, 'schedulePrune sets 1500ms timer');
-  hiddenPrune.fn();
-  assert.equal(rafs.length, 0, 'does not defer pruneLiveChat to rAF while document.hidden is true');
-  assert.ok(removedCount > 0, 'prunes chat DOM in background tab');
+  assert.equal(rafs.length, 0, 'does not schedule rAF while document.hidden is true');
+  assert.equal(removedCount, 0, 'skips pruning chat DOM while document.hidden is true');
 
-  // Visible tab: 1500ms prune timer defers to rAF.
+  // Visible tab: schedulePrune batches prune into a single rAF.
   doc.hidden = false;
   timers.length = 0;
   observerCb([{ target: chatItems, addedNodes: [{ nodeType: 1, querySelectorAll: () => [] }] }]);
-  const visiblePrune = timers.find((t) => t.ms === 1500);
-  assert.ok(visiblePrune, 'schedulePrune sets 1500ms timer when visible');
-  visiblePrune.fn();
   assert.equal(rafs.length, 1, 'defers pruneLiveChat to rAF when visible');
+  rafs[0].fn();
+  assert.ok(removedCount > 0, 'prunes chat DOM inside rAF when visible');
 });
 
 test('owned optimizations preserve invariants (bridge, background, live-chat, media, sponsorblock, popup)', () => {
@@ -296,7 +292,8 @@ test('owned optimizations preserve invariants (bridge, background, live-chat, me
   assert.match(bg, /if \(!dirty \|\| !ext\?\.storage\?\.session\?\.set\) return;/);
 
   const chat = read('extension/live-chat.js');
-  assert.match(chat, /if \(typeof requestAnimationFrame === 'function' && !document\.hidden\)/);
+  assert.match(chat, /if \(document\.hidden\) return;/);
+  assert.match(chat, /if \(typeof requestAnimationFrame === 'function'\)/);
   assert.match(chat, /pruneRafId = requestAnimationFrame\(/);
   assert.match(chat, /if \(!m \|\| \(m\.target && m\.target !== chatItems\)\) continue;/);
 
@@ -306,7 +303,8 @@ test('owned optimizations preserve invariants (bridge, background, live-chat, me
   assert.match(media, /\(currentTime - lastTrimCurrentTime\) \+ lastMaxFreedSec < minFreedSec/);
 
   const sb = read('src/core/sponsorblock.js');
-  assert.equal((sb.match(/attempt < 2 \? 250 : attempt < 5 \? 500 : 1000/g) || []).length, 2);
+  assert.equal((sb.match(/attempt < 2 \? 250 : attempt < 5 \? 500 : 1000/g) || []).length, 1);
+  assert.match(sb, /attempt < 2 \? 200 : 400/);
   assert.equal((sb.match(/attachedVideo && attachedVideo\.isConnected !== false \? attachedVideo/g) || []).length, 0);
   assert.match(sb, /function ensureVideoAttached\(expectedVid, attempt = 0\)[\s\S]*?const v = findActiveOrPrimaryVideo\(doc, win\.location\?\.href\);/);
 

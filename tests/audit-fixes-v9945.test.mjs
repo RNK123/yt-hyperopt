@@ -273,7 +273,7 @@ test('memory-reclaimer: #inline-preview-player seeked does not clear nav pause w
     for (const fn of scrollListeners) fn();
     now += 1500;
     flushScrollTimers();
-    assert.equal(contentsQueries, 2);
+    assert.equal(contentsQueries, 1, 'cached #contents el reused on same page');
     assert.equal(imgScans, 2);
   } finally {
     Date.now = origDateNow;
@@ -329,9 +329,8 @@ test('dom-write-dedup: HyperResizeObserver delivers _pendingFallback in both _fl
   ro._pendingFallback = fallbackEntry;
   ro._debounceTimer = null;
   ro._flushDebounce();
-  assert.equal(delivered.length, 2, '_flushDebounce must deliver both _pendingFallback and _pendingEntries');
-  assert.deepEqual(delivered[0], fallbackEntry);
-  assert.deepEqual(delivered[1], [pendingEntry]);
+  assert.equal(delivered.length, 1, '_flushDebounce coalesces _pendingFallback and _pendingEntries into one callback');
+  assert.deepEqual(delivered[0], [...fallbackEntry, pendingEntry]);
 
   // Test _deliverNow(entries) when _pendingFallback is set
   const beforeLen = delivered.length;
@@ -339,9 +338,8 @@ test('dom-write-dedup: HyperResizeObserver delivers _pendingFallback in both _fl
   ro._pendingEntries = null;
   ro._pendingFallback = fallbackEntry;
   ro._deliverNow(freshEntries);
-  assert.equal(delivered.length, beforeLen + 2, '_deliverNow must deliver _pendingFallback then entries');
-  assert.deepEqual(delivered[beforeLen], fallbackEntry);
-  assert.deepEqual(delivered[beforeLen + 1], freshEntries);
+  assert.equal(delivered.length, beforeLen + 1, '_deliverNow coalesces _pendingFallback with entries');
+  assert.deepEqual(delivered[beforeLen], [...fallbackEntry, ...freshEntries]);
 });
 
 test('cold-pages: cpIsShortsPath does not treat /@channel/shorts as a Shorts player path', () => {

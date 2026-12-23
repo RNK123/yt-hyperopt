@@ -262,7 +262,7 @@ test('src/core/telemetry-collector.js & src/popup/{render,lifecycle}.js: hot-pat
   const tc = readText('src/core/telemetry-collector.js');
   const keyFnMatch = tc.match(/function onFsKeyIntent\(ev\) \{([\s\S]*?)\n  \}/);
   assert.ok(keyFnMatch, 'Expected onFsKeyIntent');
-  const earlyExitIdx = keyFnMatch[1].indexOf('if (!isFsKey && !isPlayKey) return;');
+  const earlyExitIdx = keyFnMatch[1].indexOf("if (key !== 'f' && key !== 'F' && key !== 'Escape' && key !== ' ' && key !== 'k' && key !== 'K') return;");
   const monoNowIdx = keyFnMatch[1].indexOf('monoNow(win)');
   assert.ok(earlyExitIdx > 0 && monoNowIdx > earlyExitIdx, 'onFsKeyIntent must exit before calling monoNow(win)');
 

@@ -377,7 +377,6 @@ export function getPrimaryPlayer(doc, href) {
   }
   const cacheable =
     found &&
-    found.isConnected !== false &&
     (shorts ? found.id === 'shorts-player' : found.id === 'movie_player');
   dhPlayerCacheDoc = cacheable ? doc : null;
   dhPlayerCacheHref = cacheable ? normHref : null;
