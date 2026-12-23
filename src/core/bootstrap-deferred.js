@@ -130,7 +130,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     let disposeInteractionWakeups = null;
     let disposePhaseBWakeups = null;
     let disposeScrollTracker = null;
+    const SCROLL_QUIET_MS = 260;
     let activeScrollUntil = 0;
+    let lastHoverScrollY = win?.scrollY || 0;
 
     const ensureWatchTurbo = () => {
       if (watchTurboInstalled) return;
@@ -175,7 +177,8 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     const nowPerfMs = () => (isFn(win?.performance?.now) ? win.performance.now() : Date.now());
     const scheduleNextSlice = (fn) => {
       if (isFn(natives.setTimeout)) {
-        natives.setTimeout(fn, 0);
+        const rem = activeScrollUntil - Date.now();
+        natives.setTimeout(fn, rem > 0 ? rem : 0);
       } else {
         scheduleIdleTask(fn, 100);
       }
@@ -220,6 +223,17 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         phaseASlicePending = false;
         while (phaseAStepIdx < phaseASteps.length) {
           phaseASteps[phaseAStepIdx++]();
+        }
+        return;
+      }
+      const scrollRem = activeScrollUntil - Date.now();
+      if (scrollRem > 0) {
+        if (!phaseASlicePending) {
+          phaseASlicePending = true;
+          natives.setTimeout(() => {
+            phaseASlicePending = false;
+            drainPhaseASteps(false, hoverOnly);
+          }, scrollRem);
         }
         return;
       }
@@ -291,6 +305,17 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         phaseBSlicePending = false;
         while (phaseBStepIdx < phaseBSteps.length) {
           phaseBSteps[phaseBStepIdx++]();
+        }
+        return;
+      }
+      const scrollRem = activeScrollUntil - Date.now();
+      if (scrollRem > 0) {
+        if (!phaseBSlicePending) {
+          phaseBSlicePending = true;
+          natives.setTimeout(() => {
+            phaseBSlicePending = false;
+            drainPhaseBSteps(false);
+          }, scrollRem);
         }
         return;
       }
@@ -412,6 +437,12 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         };
         const onHoverInteraction = () => {
           if (interactionPhaseAInstalled) return;
+          const curScrollY = win?.scrollY || 0;
+          if (curScrollY !== lastHoverScrollY) {
+            lastHoverScrollY = curScrollY;
+            const until = Date.now() + SCROLL_QUIET_MS;
+            if (until > activeScrollUntil) activeScrollUntil = until;
+          }
           const rem = activeScrollUntil - Date.now();
           if (rem > 0 && isFn(natives.setTimeout)) {
             if (hoverWakeTimer !== null) return;
@@ -551,7 +582,8 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     if (isFn(win?.addEventListener)) {
       const phaseBOpts = { capture: true, passive: true };
       const onScrollActivity = () => {
-        activeScrollUntil = Date.now() + 260;
+        activeScrollUntil = Date.now() + SCROLL_QUIET_MS;
+        lastHoverScrollY = win?.scrollY || 0;
       };
       win.addEventListener('scroll', onScrollActivity, phaseBOpts);
       win.addEventListener('wheel', onScrollActivity, phaseBOpts);
@@ -574,7 +606,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
             }
             scheduleIdleTask(ensurePhaseB, 1200);
           };
-          natives.setTimeout(waitScrollQuiet, 60);
+          natives.setTimeout(waitScrollQuiet, 400);
         } else {
           ensurePhaseB();
         }

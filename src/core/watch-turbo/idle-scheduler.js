@@ -577,10 +577,11 @@ export function createIdleSchedulerBoost(ctx) {
       //   cooperative 4ms MessageChannel time-slices (0ms start delay, <=4ms max task slice)
       //   so UI renders fast while paint (FCP/LCP) and media/MSE callbacks interleave seamlessly.
       const coldFeedActive = isColdFeedBoostActive();
-      const immediatePromote = watchPageDataUpdateDepth > 0;
+      const coldWatchStartupGated = navStartedAt === 0 && schedThreshold >= 4 && isWatchOrLivePath();
+      const immediatePromote = watchPageDataUpdateDepth > 0 && !coldWatchStartupGated;
       const inWatchUiWindow = !immediatePromote && watchUiUpdateDepth === 0 && priority === 3 && isWatchUiWindowActive();
       const inShortsUiWindow = !immediatePromote && isShortsUiWindowActive();
-      const uiSlicePromote = !immediatePromote && (coldFeedActive || watchUiUpdateDepth > 0 || inWatchUiWindow || inShortsUiWindow);
+      const uiSlicePromote = !immediatePromote && (coldFeedActive || (watchUiUpdateDepth > 0 && !coldWatchStartupGated) || inWatchUiWindow || inShortsUiWindow);
       const promoteEligible = immediatePromote || uiSlicePromote;
       const delayEligible = inWatchUiWindow
         ? (delayMs === undefined || delayMs === 0)

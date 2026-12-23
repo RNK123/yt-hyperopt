@@ -407,3 +407,170 @@ test('cold-preload: hasDomStaticAsset scans incrementally [prevLen..curLen), res
   assert.ok(link, 'shrinking scripts length must reset cache cleanly');
   assert.equal(appended.length, 1);
 });
+
+test('idle-scheduler: cold /watch respects schedThreshold >= 4 while preserving SPA boost and post-startup promotion', () => {
+  const microQueue = [];
+  const sliceTimers = [];
+  const nativeCalls = [];
+  const win = {
+    location: { pathname: '/watch' },
+    performance: { now: () => 0 },
+    queueMicrotask: (fn) => microQueue.push(fn),
+    setTimeout: (fn) => {
+      sliceTimers.push(fn);
+      return sliceTimers.length;
+    },
+    clearTimeout() {},
+    addEventListener() {},
+    yt: {
+      scheduler: {
+        instance: {
+          addJob(_fn, prio, delayMs) {
+            nativeCalls.push({ prio, delayMs });
+            return 999;
+          },
+          setPriorityThreshold() {},
+          enablePriorityThreshold() {},
+          clearPriorityThreshold() {},
+          cancelJob() {},
+          cancelAllJobs() {},
+        },
+      },
+    },
+  };
+  const doc = { readyState: 'loading', addEventListener() {} };
+  const stats = createStats();
+  const ctx = {
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, enabled: true, instantWatchPaint: true, warpHydrationBoost: true },
+    stats,
+    natives: { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout },
+  };
+  const boost = createIdleSchedulerBoost(ctx);
+  ctx.wrapYtScheduler();
+  const inst = win.yt.scheduler.instance;
+
+  // Cold /watch startup with YouTube player holding setPriorityThreshold(4)
+  inst.setPriorityThreshold(4);
+  let id1;
+  boost.runWithWatchPageDataUpdate(() => {
+    id1 = inst.addJob(() => {}, 3, 0);
+  });
+  let id2;
+  boost.runWithWatchUiUpdate(() => {
+    id2 = inst.addJob(() => {}, 2, 0);
+  });
+  assert.equal(id1, 999, 'cold /watch must defer watchPageDataUpdate jobs while schedThreshold >= 4');
+  assert.equal(id2, 999, 'cold /watch must defer watchUiUpdate jobs while schedThreshold >= 4');
+  assert.equal(nativeCalls.length, 2);
+  assert.equal(stats.schedulerJobsPromoted, 0);
+
+  // Post-startup: clearing threshold restores promotion on cold /watch
+  inst.clearPriorityThreshold();
+  let id3;
+  boost.runWithWatchPageDataUpdate(() => {
+    id3 = inst.addJob(() => {}, 3, 0);
+  });
+  let id4;
+  boost.runWithWatchUiUpdate(() => {
+    id4 = inst.addJob(() => {}, 2, 0);
+  });
+  assert.ok(id3 < 0, 'watchPageDataUpdate must promote once schedThreshold < 4');
+  assert.ok(id4 < 0, 'watchUiUpdate must promote once schedThreshold < 4');
+  assert.equal(stats.schedulerJobsPromoted, 2);
+
+  // SPA navigation boost (navStartedAt > 0) stays intact even when schedThreshold >= 4
+  inst.setPriorityThreshold(4);
+  boost.markNavStart();
+  const nativeCallsBeforeSpa = nativeCalls.length;
+  let id5;
+  boost.runWithWatchPageDataUpdate(() => {
+    id5 = inst.addJob(() => {}, 3, 0);
+  });
+  let id6;
+  boost.runWithWatchUiUpdate(() => {
+    id6 = inst.addJob(() => {}, 2, 0);
+  });
+  assert.ok(id5 < 0, 'SPA nav boost must keep promoting watchPageDataUpdate jobs');
+  assert.ok(id6 < 0, 'SPA nav boost must keep promoting watchUiUpdate jobs');
+  assert.equal(stats.schedulerJobsPromoted, 4);
+  assert.equal(nativeCalls.length, nativeCallsBeforeSpa, 'SPA nav boost jobs must not fall back to origAddJob');
+});
+
+test('bootstrap-deferred: onHoverInteraction detects synchronous scrollY jump and Phase A/B defer slices while scrolling', () => {
+  const scheduled = [];
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const addTo = (map, type, fn) => {
+    const arr = map.get(type) || [];
+    arr.push(fn);
+    map.set(type, arr);
+  };
+  const doc = {
+    readyState: 'loading',
+    head: { children: [], appendChild() {} },
+    body: { appendChild() {} },
+    documentElement: { classList: { add() {}, remove() {} }, setAttribute() {}, removeAttribute() {} },
+    createElement: () => ({ style: {}, setAttribute() {}, addEventListener() {}, appendChild() {} }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener: (t, fn) => addTo(docListeners, t, fn),
+    removeEventListener() {},
+  };
+  const win = {
+    scrollY: 0,
+    document: doc,
+    location: { href: 'https://www.youtube.com/watch?v=def98765432', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=def98765432' },
+    navigator: { userAgent: 'Mozilla/5.0 Gecko/20100101 Firefox/136.0', connection: { saveData: false } },
+    performance: { now: () => 0 },
+    setTimeout: (fn, ms) => {
+      const entry = { id: scheduled.length + 1, fn, ms, cleared: false };
+      scheduled.push(entry);
+      return entry.id;
+    },
+    clearTimeout: (id) => {
+      const entry = scheduled.find((e) => e.id === id);
+      if (entry) entry.cleared = true;
+    },
+    setInterval: () => 1,
+    clearInterval() {},
+    addEventListener: (t, fn) => addTo(winListeners, t, fn),
+    removeEventListener() {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    CustomEvent: class { constructor(t, init) { this.type = t; this.detail = init?.detail; } },
+    dispatchEvent() {},
+  };
+  win.top = win;
+  win.self = win;
+  win.window = win;
+
+  bootHyperOpt(win, { skipDeferred: true });
+  bootHyperOptDeferred(win, { eager: false });
+
+  // Simulate synchronous window.scrollBy() before async scroll event fires
+  const beforeZeroTimers = scheduled.filter((e) => e.ms === 0).length;
+  win.scrollY = 450;
+  const hoverFns = winListeners.get('pointerover') || [];
+  assert.ok(hoverFns.length >= 1);
+  hoverFns[0]({ pointerType: 'mouse' });
+  const afterZeroTimers = scheduled.filter((e) => e.ms === 0).length;
+  assert.equal(afterZeroTimers, beforeZeroTimers, 'onHoverInteraction must not mount Phase A synchronously after win.scrollY jump');
+  const quietTimer = scheduled.find((e) => e.ms >= 200 && e.ms <= 300);
+  assert.ok(quietTimer, 'onHoverInteraction must schedule scroll-quiet retry after synchronous scrollY change');
+
+  // Fire scroll events (keeping activeScrollUntil > Date.now()) and trigger Phase B wakeup
+  const scrollFns = winListeners.get('scroll') || [];
+  assert.ok(scrollFns.length >= 2, 'scroll listeners should register tracker and Phase B wakeup');
+  const beforePhaseBWake = scheduled.length;
+  for (const fn of scrollFns) fn();
+  const phaseBInitialTimer = scheduled.slice(beforePhaseBWake).find((e) => e.ms === 400);
+  assert.ok(phaseBInitialTimer, 'Phase B post-scroll wakeup must wait 400ms quiet period');
+
+  // When the earlier hover quiet timer fires while activeScrollUntil is still in the future, it must reschedule >0ms
+  const beforeRetry = scheduled.length;
+  quietTimer.fn();
+  const retryTimers = scheduled.slice(beforeRetry);
+  assert.ok(retryTimers.length >= 1 && retryTimers[0].ms > 0, 'hover quiet callback must defer while scrolling');
+  assert.equal(scheduled.filter((e) => e.ms === 0).length, beforeZeroTimers, 'must not schedule 0ms slice while activeScrollUntil > Date.now()');
+});
