@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const root = '/home/eren/.gemini/antigravity/worktrees/4c19ef6e-3fb8-4131-ae30-fb5abdb2569a/swarm-opt-dom-render-26bf1847';
+const root = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
 const read = (p) => fs.readFileSync(`${root}/${p}`, 'utf8');
 
 test('spa-heap-guard: cooldown path does not preventDefault', () => {

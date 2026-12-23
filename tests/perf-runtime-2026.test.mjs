@@ -506,7 +506,7 @@ test('RT-08b: content.css uses static overflow-clip-margin on feed cards without
     /:hover[^{]*\{[^}]*content-visibility\s*:/,
     'hover must never toggle content-visibility (triggers Gecko 1-frame card/thumbnail blanking)'
   );
-  assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 16px;'));
+  assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 600px;'));
   assert.equal(CONTENT_CSS.includes(':focus-within'), false);
 });
 

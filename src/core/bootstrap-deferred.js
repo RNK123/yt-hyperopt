@@ -428,12 +428,62 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       if (isFn(win?.addEventListener)) {
         const captureOpts = { capture: true, passive: true };
         let hoverWakeTimer = null;
-        const onFirstInteraction = () => {
+        let asyncPhaseATimer = null;
+        const isNavOrPlaybackIntent = (ev) => {
+          if (!ev || ev.type === 'yt-navigate-start') return true;
+          const target = ev.target;
+          if (!target || !isFn(target.closest)) return true;
+          if (
+            target.closest(
+              '#guide-button, .ytp-size-button, .ytp-miniplayer-button, .ytp-settings-button, .ytp-subtitles-button, .ytp-autonav-toggle-button, .ytp-fullscreen-button, .ytp-mute-button, ytd-searchbox, #search-icon-legacy, ytd-topbar-menu-button-renderer, ytd-notification-topbar-button-renderer, ytd-menu-renderer'
+            )
+          ) {
+            return false;
+          }
+          if (ev.type === 'keydown') {
+            const k = ev.key;
+            return (
+              k === 'Enter' ||
+              k === ' ' ||
+              k === 'Spacebar' ||
+              k === 'k' ||
+              k === 'K' ||
+              k === 'j' ||
+              k === 'J' ||
+              k === 'l' ||
+              k === 'L' ||
+              k === 'ArrowLeft' ||
+              k === 'ArrowRight'
+            );
+          }
+          return Boolean(
+            target.closest(
+              'a[href], ytd-thumbnail, yt-thumbnail-view-model, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer, #logo, ytd-topbar-logo-renderer, video, .html5-video-container, .ytp-play-button, .ytp-progress-bar-container, .ytp-cued-thumbnail-overlay, .ytp-large-play-button, .ytp-next-button, .ytp-prev-button'
+            )
+          );
+        };
+        const onFirstInteraction = (ev) => {
           if (hoverWakeTimer !== null && isFn(natives.clearTimeout)) {
             try { natives.clearTimeout(hoverWakeTimer); } catch {}
             hoverWakeTimer = null;
           }
-          ensureInteractionPhaseA({ sync: true });
+          if (isNavOrPlaybackIntent(ev)) {
+            if (asyncPhaseATimer !== null && isFn(natives.clearTimeout)) {
+              try { natives.clearTimeout(asyncPhaseATimer); } catch {}
+              asyncPhaseATimer = null;
+            }
+            ensureInteractionPhaseA({ sync: true });
+            return;
+          }
+          if (interactionPhaseAInstalled || asyncPhaseATimer !== null) return;
+          if (isFn(natives.setTimeout)) {
+            asyncPhaseATimer = natives.setTimeout(() => {
+              asyncPhaseATimer = null;
+              ensureInteractionPhaseA({ sync: false });
+            }, 0);
+          } else {
+            ensureInteractionPhaseA({ sync: false });
+          }
         };
         const onHoverInteraction = () => {
           if (interactionPhaseAInstalled) return;

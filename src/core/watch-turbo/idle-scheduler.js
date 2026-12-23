@@ -667,6 +667,9 @@ export function createIdleSchedulerBoost(ctx) {
           }
           const rs = ctx.doc?.readyState;
           const coldPreUi = navStartedAt === 0 && watchUiPaintedAt === 0 && (rs === 'loading' || rs === 'interactive');
+          if (coldPreUi && !videoReady) {
+            return origAddJob.call(this, fn, priority, delayMs);
+          }
           stats.schedulerJobsPromoted += 1;
           // Player holds priority < 4 via setPriorityThreshold(4) during startup, so priority 3 never stalls playback.
           return origAddJob.call(this, fn, 3, coldPreUi ? 240 : (videoReady ? 30 : 180));

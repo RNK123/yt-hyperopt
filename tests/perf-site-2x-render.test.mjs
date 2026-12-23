@@ -361,7 +361,7 @@ test('content.css: no :hover/:focus-within content-visibility toggles, static ov
     ':hover must NOT toggle content-visibility (causes Gecko 1-frame card/thumbnail flicker on scroll)'
   );
   assert.equal(CONTENT_CSS.includes(':focus-within'), false, ':focus-within must NOT toggle content-visibility');
-  assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 16px;'), 'Feed cards with content-visibility: auto should use static overflow-clip-margin');
+  assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 600px;'), 'Feed cards with content-visibility: auto should use static overflow-clip-margin');
 
   assert.equal(CONTENT_CSS.includes('ytd-macro-markers-list-item-renderer'), false);
   assert.equal(CONTENT_CSS.includes('data-ytho-fs-trans'), false, 'Dynamic html[data-ytho-fs-trans] must be removed');

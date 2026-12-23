@@ -318,12 +318,14 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       });
     }
 
+    const isSpaWatchNav = Boolean(rt.navW?.target?.videoId === target.videoId);
+    const splitAllowed = shouldUseSplitWatch(win, rt);
     const claimNext =
-      !isSpeculative && opts?.parsedBody && canUseSplitWatch(win, rt)
+      !isSpeculative && opts?.parsedBody && splitAllowed
         ? () => rt.claimSpecNext?.(target, reqSignal) || wtClaimPrefetchedNext(rt, stats, target)
         : null;
-    if (opts?.parsedBody && (shouldUseSplitWatch(win, rt) || claimNext)) {
-      if (!isSpeculative && rt.navW?.target?.videoId === target.videoId) {
+    if (opts?.parsedBody && splitAllowed) {
+      if (!isSpeculative && isSpaWatchNav) {
         rt.navW = null;
       }
       return synthesizeColdSplitWatch(

@@ -240,7 +240,7 @@ test('extension/content.css: never toggles content-visibility on :hover (prevent
     'content.css must never toggle content-visibility on :hover (triggers Gecko 1-frame card/thumbnail blanking on hover exit while scrolling)'
   );
   assert.ok(
-    css.includes('overflow-clip-margin: 16px;'),
+    css.includes('overflow-clip-margin: 600px;'),
     'feed cards with content-visibility: auto should use static overflow-clip-margin to avoid clipping hover glows'
   );
   assert.equal(css.includes('data-ytho-scrolling'), false);

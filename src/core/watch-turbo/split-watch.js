@@ -841,7 +841,7 @@ export function synthesizeColdSplitWatch(
       if (!isSpeculative) {
         stats.getWatchSplitFastPaths = (stats.getWatchSplitFastPaths || 0) + 1;
         stats.getWatchColdSplits = (stats.getWatchColdSplits || 0) + 1;
-        boost.boost(2500);
+        boost.boost(1200);
       }
       return splitWatchBuildStreamResponse(
         win,

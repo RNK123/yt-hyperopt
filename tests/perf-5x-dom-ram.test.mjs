@@ -487,7 +487,7 @@ test('memory-reclaimer: prefers getElementsByTagName(img), defers verifyImageNot
 
 test('content.css: raises /watch content-visibility thresholds (n+8 comments, n+16 sidebar), tightens img selectors, keeps overflow-clip-margin, and never re-adds :hover content-visibility', () => {
   assert.equal(/:hover[^{]*\{[^}]*content-visibility/i.test(CONTENT_CSS), false, 'Never toggle content-visibility on :hover');
-  assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 16px;'));
+  assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 600px;'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-comment-thread-renderer:nth-child(n+8)'));
   assert.equal(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-comment-thread-renderer:nth-child(n+3)'), false);
   assert.ok(CONTENT_CSS.includes('ytd-compact-movie-renderer):nth-child(n+16)'));
