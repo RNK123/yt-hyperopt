@@ -143,12 +143,13 @@ function findOuterIifeBody(tokens) {
 /**
  * Check if a token slice `[start, end)` is a pure (side-effect-free) initializer expression.
  */
+const IMPURE_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=', '++', '--']);
+const IMPURE_KWS = new Set(['await', 'yield', 'delete', 'throw']);
+const SAFE_CTORS = new Set(['Set', 'Map', 'RegExp', 'WeakSet', 'WeakMap', 'Uint8Array', 'Uint16Array', 'Uint32Array', 'Int32Array', 'Float64Array']);
+
 function isPureInitializer(tokens, start, end) {
   if (start >= end) return false;
   let i = start;
-  const impureOps = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '&&=', '||=', '??=', '++', '--']);
-  const impureKws = new Set(['await', 'yield', 'delete', 'throw']);
-  const safeCtors = new Set(['Set', 'Map', 'RegExp', 'WeakSet', 'WeakMap', 'Uint8Array', 'Uint16Array', 'Uint32Array', 'Int32Array', 'Float64Array']);
 
   while (i < end) {
     const t = tokens[i];
@@ -172,15 +173,33 @@ function isPureInitializer(tokens, start, end) {
         i = findMatchingClose(tokens, i + 1, '{', '}') + 1;
         continue;
       }
-      return true;
+      let j = i + 1;
+      let pDepth = 0;
+      let bDepth = 0;
+      let cDepth = 0;
+      while (j < end) {
+        const tk = tokens[j];
+        if (tk.type === 'punct') {
+          if (pDepth === 0 && bDepth === 0 && cDepth === 0 && (tk.value === ',' || tk.value === ';' || tk.value === ')' || tk.value === ']' || tk.value === '}')) break;
+          if (tk.value === '(') pDepth += 1;
+          else if (tk.value === ')') pDepth = Math.max(0, pDepth - 1);
+          else if (tk.value === '[') bDepth += 1;
+          else if (tk.value === ']') bDepth = Math.max(0, bDepth - 1);
+          else if (tk.value === '{') cDepth += 1;
+          else if (tk.value === '}') cDepth = Math.max(0, cDepth - 1);
+        }
+        j += 1;
+      }
+      i = j;
+      continue;
     }
-    if (t.type === 'punct' && impureOps.has(t.value)) return false;
-    if (t.type === 'ident' && impureKws.has(t.value)) return false;
+    if (t.type === 'punct' && IMPURE_OPS.has(t.value)) return false;
+    if (t.type === 'ident' && IMPURE_KWS.has(t.value)) return false;
 
     // Allow `new Set(...)`, `new Map(...)`, `new RegExp(...)`
     if (t.type === 'ident' && t.value === 'new') {
       const ctor = tokens[i + 1];
-      if (!ctor || ctor.type !== 'ident' || !safeCtors.has(ctor.value)) return false;
+      if (!ctor || ctor.type !== 'ident' || !SAFE_CTORS.has(ctor.value)) return false;
       if (tokens[i + 2]?.type === 'punct' && tokens[i + 2].value === '(') {
         const closeP = findMatchingClose(tokens, i + 2, '(', ')');
         if (!isPureInitializer(tokens, i + 3, closeP)) return false;
@@ -1688,7 +1707,7 @@ function stripTrailingCommas(tokens) {
         if (next.value === '}' && !(prev.type === 'punct' && (prev.value === ',' || prev.value === '{'))) {
           continue;
         }
-        if (next.value === ']' && canEndExprToken(prev)) {
+        if ((next.value === ']' || next.value === ')') && canEndExprToken(prev)) {
           continue;
         }
       }

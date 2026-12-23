@@ -55,7 +55,7 @@ export function installPageLoadAccelerator(ctx) {
     const key = preKey || `${origin}|${anonymous ? '1' : '0'}`;
     if (!target) {
       if (!pendingPreconnects.has(key)) {
-        pendingPreconnects.set(key, { origin, anonymous, dynamic });
+        pendingPreconnects.set(key, { origin, anonymous, dynamic, preKey: key });
         whenDocRootReady(doc, win, flushPendingPreconnects);
       }
       return;
@@ -84,7 +84,7 @@ export function installPageLoadAccelerator(ctx) {
     const items = [...pendingPreconnects.values()];
     pendingPreconnects.clear();
     for (let i = 0; i < items.length; i++) {
-      attachPreconnect(items[i].origin, items[i].anonymous, items[i].dynamic);
+      attachPreconnect(items[i].origin, items[i].anonymous, items[i].dynamic, items[i].preKey);
     }
   }
 
@@ -305,7 +305,7 @@ export function installPageLoadAccelerator(ctx) {
           warmups.cancelPostLoadWarmup();
         } else {
           for (let i = 0; i < CDN_ORIGINS.length; i++) {
-            attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false);
+            attachPreconnect(CDN_ORIGINS[i].origin, CDN_ORIGINS[i].anonymous, false, CDN_ORIGINS[i].key);
           }
           warmups.warmAvatar();
         }

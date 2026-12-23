@@ -287,8 +287,10 @@ export function installFirefoxXpiAtomic(profileDir, xpiBuffer, addonId = FIREFOX
   fs.mkdirSync(extDir, { recursive: true });
   const target = path.join(extDir, `${addonId}.xpi`);
   const tmp = path.join(extDir, `.${addonId}.xpi.tmp-${process.pid}-${Date.now()}`);
-  fs.writeFileSync(tmp, xpiBuffer);
-  fs.renameSync(tmp, target);
+  try {
+    fs.writeFileSync(tmp, xpiBuffer);
+    fs.renameSync(tmp, target);
+  } catch (err) { try { fs.unlinkSync(tmp); } catch {} throw err; }
   return target;
 }
 
@@ -402,9 +404,12 @@ export function uninstallSystemdTimer({ homeDir = os.homedir(), skipSystemctl = 
   return { servicePath, timerPath };
 }
 
-async function fetchBufferStrict(url, expectedSha256 = null, fetchImpl = globalThis.fetch) {
+async function fetchBufferStrict(url, expectedSha256 = null, fetchImpl = globalThis.fetch, expectedOrigin = null) {
   if (!isValidUpdateBaseUrl(url)) {
     throw new Error(`Refused unsafe download URL: ${url}`);
+  }
+  if (expectedOrigin && new URL(url).origin !== expectedOrigin) {
+    throw new Error(`Refused cross-origin download URL: ${url}`);
   }
   const res = await fetchImpl(url, { redirect: 'follow' });
   if (!res.ok) {
@@ -516,13 +521,18 @@ export async function runAutoUpdate(opts = {}) {
       repo: resolvedCfg.repo,
       fetchImpl,
     });
+    let expectedOrigin = null;
+    try {
+      const metaUrl = opts.metaUrl || resolvedCfg.metaUrl;
+      if (metaUrl) expectedOrigin = new URL(metaUrl).origin;
+    } catch {}
     loadXpiBuffer = async () => {
       if (!meta?.firefox?.url) throw new Error('Remote metadata has no Firefox XPI download URL');
-      return fetchBufferStrict(meta.firefox.url, meta.firefox.sha256, fetchImpl);
+      return fetchBufferStrict(meta.firefox.url, meta.firefox.sha256, fetchImpl, expectedOrigin);
     };
     loadZipBuffer = async () => {
       if (!meta?.chromium?.zipUrl) throw new Error('Remote metadata has no Chromium ZIP download URL');
-      return fetchBufferStrict(meta.chromium.zipUrl, meta.chromium.zipSha256, fetchImpl);
+      return fetchBufferStrict(meta.chromium.zipUrl, meta.chromium.zipSha256, fetchImpl, expectedOrigin);
     };
   }
 

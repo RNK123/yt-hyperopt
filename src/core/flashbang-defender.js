@@ -614,6 +614,7 @@ export function installFlashbangDefender(ctx) {
     if (!onShorts && pathname && !isMediaPath(pathname)) return null;
     const mounted = onShorts ? ensureShortsButton() : ensurePlayerButton();
     if (mounted) return mounted;
+    if (doc.hidden) return null;
     if (onShorts) {
       if (attempt < 2 && isFn(natives.requestAnimationFrame)) {
         retryRaf = natives.requestAnimationFrame(() => {

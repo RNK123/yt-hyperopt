@@ -6,8 +6,11 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tokenizeJs } from './build.mjs';
+
+const execFileAsync = promisify(execFile);
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SCAN_DIRS = ['src', 'extension', 'scripts', 'tests'];
@@ -89,6 +92,26 @@ function detectImportCycles() {
   }
 }
 
+const syntaxErrorsMap = new Map();
+{
+  const jsFiles = files.filter((rel) => rel.endsWith('.js') || rel.endsWith('.mjs'));
+  let nextIdx = 0;
+  const CONCURRENCY = 4;
+  async function syntaxWorker() {
+    while (nextIdx < jsFiles.length) {
+      const rel = jsFiles[nextIdx++];
+      const full = path.join(ROOT, rel);
+      try {
+        await execFileAsync(process.execPath, ['--check', full]);
+      } catch (err) {
+        const msg = (err.stderr?.toString() || err.message).trim().split('\n').slice(0, 4).join('\n  ');
+        syntaxErrorsMap.set(rel, msg);
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, jsFiles.length) }, () => syntaxWorker()));
+}
+
 for (const rel of files) {
   const full = path.join(ROOT, rel);
   if (rel.endsWith('.json')) {
@@ -104,11 +127,8 @@ for (const rel of files) {
   if (!rel.endsWith('.js') && !rel.endsWith('.mjs')) continue;
   jsCount++;
 
-  try {
-    execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
-  } catch (err) {
-    const msg = (err.stderr?.toString() || err.message).trim().split('\n').slice(0, 4).join('\n  ');
-    errors.push(`${rel}: syntax error\n  ${msg}`);
+  if (syntaxErrorsMap.has(rel)) {
+    errors.push(`${rel}: syntax error\n  ${syntaxErrorsMap.get(rel)}`);
     continue;
   }
 

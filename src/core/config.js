@@ -114,8 +114,8 @@ function clampInt(val, min, max, fallback) {
 }
 
 export function sanitizeConfig(raw) {
-  const out = cloneDefaultConfig();
-  if (!raw || typeof raw !== 'object') return out;
+  if (!raw || typeof raw !== 'object') return cloneDefaultConfig();
+  const out = { ...DEFAULT_CONFIG, sponsorBlockCategories: null };
 
   const keySpecs = getKeySpecs();
   for (const key in raw) {
@@ -144,6 +144,10 @@ export function sanitizeConfig(raw) {
       }
     }
     if (filtered.length > 0) out.sponsorBlockCategories = filtered;
+  }
+
+  if (out.sponsorBlockCategories === null) {
+    out.sponsorBlockCategories = DEFAULT_SB_CATS.slice();
   }
 
   const cp = raw.codecPolicy;

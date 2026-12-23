@@ -30,8 +30,13 @@ function readVarint(buf, pos) {
   throw new Error('Truncated varint');
 }
 
+const MAX_SNAPPY_UNCOMPRESSED = 64 * 1024 * 1024;
+
 function uncompressSnappy(buf) {
   const { val: targetLen, pos: start } = readVarint(buf, 0);
+  if (targetLen > MAX_SNAPPY_UNCOMPRESSED || (buf.length > 0 && targetLen > Math.max(64 * 1024, buf.length * 1024))) {
+    throw new Error('Snappy uncompressed length exceeds safety limit: ' + targetLen);
+  }
   const out = Buffer.allocUnsafe(targetLen);
   let pos = start, o = 0;
   while (pos < buf.length) {
@@ -45,6 +50,7 @@ function uncompressSnappy(buf) {
         for (let i = 0; i < extra; i++) len |= buf[pos++] << (8 * i);
         len += 1;
       }
+      if (pos + len > buf.length || o + len > targetLen) throw new Error('Snappy literal out of bounds');
       buf.copy(out, o, pos, pos + len);
       pos += len;
       o += len;
@@ -55,6 +61,7 @@ function uncompressSnappy(buf) {
         : type === 2 ? (pos += 2, buf.readUInt16LE(pos - 2))
         : (pos += 4, buf.readUInt32LE(pos - 4));
       let src = o - offset;
+      if (offset <= 0 || src < 0 || o + len > targetLen) throw new Error('Snappy copy out of bounds');
       for (let i = 0; i < len; i++) out[o++] = out[src++];
     }
   }

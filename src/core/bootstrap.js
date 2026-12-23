@@ -332,7 +332,9 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     }
   }
 
-  const snapshotConfig = () => ({ ...config, sponsorBlockCategories: [...config.sponsorBlockCategories] });
+  let cachedConfigSnapshot = null;
+  const snapshotConfig = () =>
+    cachedConfigSnapshot || (cachedConfigSnapshot = { ...config, sponsorBlockCategories: [...config.sponsorBlockCategories] });
   let cachedCfgDigest = null;
   const getBootCfgDigest = () => cachedCfgDigest || (cachedCfgDigest = bootComputeCfgDigest(config, true));
 
@@ -361,6 +363,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     }
 
     Object.assign(config, next);
+    cachedConfigSnapshot = null;
     cachedCfgDigest = null;
     saveConfig(config, storage);
     try {

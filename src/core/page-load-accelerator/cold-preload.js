@@ -238,7 +238,7 @@ export function createColdLoadPreloader(ctx) {
       if (asAttr !== 'image') continue;
       const href = el.getAttribute?.('href') || el.href || '';
       if (!isStr(href) || !href) continue;
-      if ((vidNeedle && href.includes(vidNeedle)) || href.includes('i.ytimg.com/vi/')) {
+      if (vidNeedle ? href.includes(vidNeedle) : href.includes('i.ytimg.com/vi/')) {
         preloadedUrls.add(href);
         return true;
       }

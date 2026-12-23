@@ -137,9 +137,16 @@ function stripBuildBlocks(source) {
     : source;
 }
 
+function stripCommentsPreservingStrings(source) {
+  return source.replace(
+    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    (_, str) => (str !== undefined ? str : '')
+  );
+}
+
 function parseNamedImports(rel) {
   const abs = path.join(ROOT, rel);
-  const raw = stripBuildBlocks(fs.readFileSync(abs, 'utf8')).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+  const raw = stripCommentsPreservingStrings(stripBuildBlocks(fs.readFileSync(abs, 'utf8')));
   const out = [];
   for (const m of raw.matchAll(/^\s*import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/gm)) {
     const spec = m[2];
@@ -169,7 +176,7 @@ export function computeBootDeferredBridge(bootFiles = CORE_BOOT_FILES, deferredF
   const deferredDeclared = new Set();
   for (const rel of deferredFiles) {
     const abs = path.join(ROOT, rel);
-    const raw = stripBuildBlocks(fs.readFileSync(abs, 'utf8')).replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
+    const raw = stripCommentsPreservingStrings(stripBuildBlocks(fs.readFileSync(abs, 'utf8')));
     for (const m of raw.matchAll(/^\s*export\s+(?:async\s+)?(?:function|const|let|var|class)\s+([$\w]+)/gm)) {
       deferredDeclared.add(m[1]);
     }
@@ -215,14 +222,18 @@ function copyDir(src, dst) {
   }
 }
 
-const CRC32_TABLE = new Uint32Array(256);
-for (let i = 0; i < 256; i++) {
-  let c = i;
-  for (let j = 0; j < 8; j++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-  CRC32_TABLE[i] = c >>> 0;
-}
+let CRC32_TABLE = null;
 
 function crc32(buf) {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(buf) >>> 0;
+  if (!CRC32_TABLE) {
+    CRC32_TABLE = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let j = 0; j < 8; j++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      CRC32_TABLE[i] = c >>> 0;
+    }
+  }
   let c = 0xffffffff;
   for (let i = 0; i < buf.length; i++) {
     c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);

@@ -26,6 +26,7 @@ export function installTimerScheduler(ctx) {
   const EMPTY_ARGS = [];
 
   const intervals = new Map(); // synthId -> { fn, args, requestedDelay, activeDelay, nativeId, bucketed, nextRun, throttled }
+  const bucketedIntervals = new Set();
   let masterTickerId = null;
   let masterTickerIntervalMs = 0;
   let bucketedCount = 0;
@@ -60,6 +61,7 @@ export function installTimerScheduler(ctx) {
         }
         intervals.delete(numId);
         if (wasBucketed) {
+          bucketedIntervals.delete(entry);
           bucketedCount = bucketedCount > 0 ? bucketedCount - 1 : 0;
           if (bucketedCount === 0) {
             minDelayCount = 0;
@@ -111,8 +113,7 @@ export function installTimerScheduler(ctx) {
     const floor = getActiveBucketFloor();
     let minDelay = Infinity;
     let count = 0;
-    for (const entry of intervals.values()) {
-      if (!entry.bucketed) continue;
+    for (const entry of bucketedIntervals) {
       const d = entry.requestedDelay > floor ? entry.requestedDelay : floor;
       if (d < minDelay) {
         minDelay = d;
@@ -151,8 +152,7 @@ export function installTimerScheduler(ctx) {
     const canThrottle = isBackgroundThrottleActive();
     const floor = getFloor();
     const dueCutoff = now + 4;
-    for (const entry of intervals.values()) {
-      if (!entry.bucketed) continue;
+    for (const entry of bucketedIntervals) {
       if (dueCutoff >= entry.nextRun) {
         const shouldThrottle = canThrottle && entry.requestedDelay < floor;
         if (shouldThrottle && !entry.throttled) {
@@ -178,6 +178,7 @@ export function installTimerScheduler(ctx) {
     if (isBucketEligible(entry)) {
       if (!entry.bucketed) {
         entry.bucketed = true;
+        bucketedIntervals.add(entry);
         bucketedCount += 1;
       }
       entry.nativeId = null;
@@ -200,6 +201,7 @@ export function installTimerScheduler(ctx) {
 
     if (entry.bucketed) {
       entry.bucketed = false;
+      bucketedIntervals.delete(entry);
       bucketedCount = bucketedCount > 0 ? bucketedCount - 1 : 0;
     }
     const delay = effectiveIntervalDelay(entry);
@@ -267,6 +269,7 @@ export function installTimerScheduler(ctx) {
           nativeClearInterval.call(win, entry.nativeId);
         }
         entry.bucketed = false;
+        bucketedIntervals.delete(entry);
         entry.activeDelay = null;
         startIntervalEntry(entry, true);
       }
