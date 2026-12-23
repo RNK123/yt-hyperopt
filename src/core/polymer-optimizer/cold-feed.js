@@ -429,14 +429,13 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     let hiddenDrainTimer = null;
     let heroImgCleanup = null;
     let heroObserver = null;
+    let heroObsRaf = null;
     const pumpRec = { self, queue };
     activePumps.add(pumpRec);
 
     const clearHeroObserver = () => {
-      if (heroObserver) {
-        try { heroObserver.disconnect(); } catch {}
-        heroObserver = null;
-      }
+      if (heroObsRaf !== null) { try { caf?.(heroObsRaf); } catch {} heroObsRaf = null; }
+      if (heroObserver) { try { heroObserver.disconnect(); } catch {} heroObserver = null; }
     };
     const clearHeroImgListener = () => {
       if (heroImgCleanup) {
@@ -622,13 +621,19 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         return;
       }
       if (!heroObserver && isFn(win?.MutationObserver)) {
-        const obsTarget = host.querySelector?.('#contents') || host;
+        const obsTarget = heroGate.getCachedContents?.() || host.querySelector?.('#contents') || host;
         if (obsTarget) {
           try {
-            heroObserver = new win.MutationObserver(() => {
+            const flushHeroObs = () => {
+              heroObsRaf = null;
               if (pumpStarted || myGen !== coldFeedSliceGen) { cleanupHeroWaits(); return; }
-              if (heroGate.isHeroReady()) { cleanupHeroWaits(); startPump(); }
-              else bindHeroImgListener(heroGate.getCachedHeroImg());
+              if (heroGate.isHeroReady()) { cleanupHeroWaits(); startPump(); return; }
+              bindHeroImgListener(heroGate.getCachedHeroImg());
+            };
+            heroObserver = new win.MutationObserver((records) => {
+              if (pumpStarted || myGen !== coldFeedSliceGen) { cleanupHeroWaits(); return; }
+              heroGate.noteAddedNodes?.(records);
+              if (heroObsRaf === null) heroObsRaf = raf(flushHeroObs);
             });
             heroObserver.observe(obsTarget, { childList: true, subtree: true });
           } catch { heroObserver = null; }

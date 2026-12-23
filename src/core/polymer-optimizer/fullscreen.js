@@ -100,7 +100,8 @@ export function installDeferredFullscreen(ctx) {
         ? null
         : (mp.querySelector('.ytp-tooltip.ytp-preview') || null));
     if (cached && (tt || !hasHoverCls)) cached.tt = tt;
-    const ttVisible = Boolean(tt && tt.style?.display !== 'none');
+    const ttStyle = tt?.style;
+    const ttVisible = Boolean(tt && ttStyle?.display !== 'none' && ttStyle?.visibility !== 'hidden' && ttStyle?.opacity !== '0');
     if (!hasHoverCls && !ttVisible) return false;
 
     const pb = cached && cached.pb !== undefined && (!cached.pb || cached.pb.isConnected !== false)
@@ -112,14 +113,14 @@ export function installDeferredFullscreen(ctx) {
       let hovered = false;
       if (!isStale && pb && isFn(pb.matches)) {
         try {
-          hovered = pb.matches(':hover') || Boolean(pbContainer && isFn(pbContainer.matches) && pbContainer.matches(':hover'));
+          hovered = pb.matches(':hover') || Boolean(pbContainer && pbContainer !== pb && isFn(pbContainer.matches) && pbContainer.matches(':hover'));
           if (!hovered) isStale = true;
         } catch {}
       }
       if (!isStale && hovered && ttVisible && pb && isFn(tt.getBoundingClientRect) && isFn(pb.getBoundingClientRect)) {
         try {
           const ttRect = tt.getBoundingClientRect();
-          const pbRect = pb.getBoundingClientRect();
+          const pbRect = ttRect && ttRect.height > 0 ? pb.getBoundingClientRect() : null;
           if (
             ttRect && pbRect && ttRect.height > 0 && pbRect.height > 0 &&
             (pbRect.top - ttRect.bottom > PO_FS_TOOLTIP_DETACH_GAP_PX || ttRect.top > pbRect.bottom)
@@ -233,15 +234,18 @@ export function installDeferredFullscreen(ctx) {
     const hasExpandedPanel = ctrl?.engagementPanelExpanded || ctrl?.fixedPanelExpanded || ctrl?.liveChatPresentAndExpanded || ctrl?.panelExpanded ||
       (!ctrlHasExpandedFlag && Boolean(host.querySelector?.(`ytd-engagement-panel-section-list-renderer[visibility="${PO_FS_EXPANDED_VIS}"]`)));
     const shouldReveal = (win.scrollY || 0) > 20 || Boolean(hasExpandedPanel);
-    if (shouldReveal) host.setAttribute?.('data-ytho-fs-reveal', '1');
-    else host.removeAttribute?.('data-ytho-fs-reveal');
+    if (Boolean(host.hasAttribute?.('data-ytho-fs-reveal')) !== shouldReveal) {
+      if (shouldReveal) host.setAttribute?.('data-ytho-fs-reveal', '1');
+      else host.removeAttribute?.('data-ytho-fs-reveal');
+    }
   };
 
   const scheduleColdFsReconcile = (initialDelayMs = 100) => {
     if (!config.enabled || !isWatchPathname() || coldFsReconcileTimer !== null) return;
     if (getDocFsEl() !== doc.documentElement) return;
     let attempts = 0;
-    const maxAttempts = 80;
+    let delayMs = 100;
+    const maxAttempts = 25;
     const tick = () => {
       coldFsReconcileTimer = null;
       attempts += 1;
@@ -266,7 +270,9 @@ export function installDeferredFullscreen(ctx) {
         }
       }
       if (attempts < maxAttempts) {
-        coldFsReconcileTimer = scheduleTimeout(tick, 100);
+        const nextDelay = delayMs;
+        delayMs = Math.min(400, delayMs * 2);
+        coldFsReconcileTimer = scheduleTimeout(tick, nextDelay);
       }
     };
     coldFsReconcileTimer = scheduleTimeout(tick, initialDelayMs);

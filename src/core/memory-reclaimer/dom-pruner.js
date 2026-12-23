@@ -121,12 +121,18 @@ function mrPruneHiddenContainerChildren(doc, stats, container, keepCount, minThr
   const endIdx = mrTrimTrailingContinuations(kids, keepCount);
   if (endIdx <= keepCount) return 0;
   const removeCount = endIdx - keepCount;
-  let offloadedRemoved = 0;
-  for (let k = keepCount; k < endIdx; k++) {
-    offloadedRemoved += mrCountOffloadedInSubtree(kids[k]);
-  }
-  if (offloadedRemoved > 0) {
-    stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - offloadedRemoved);
+  if (stats.currentlyOffloadedImages > 0) {
+    let offloadedRemoved = 0;
+    for (let k = keepCount; k < endIdx; k++) {
+      offloadedRemoved += mrCountOffloadedInSubtree(kids[k]);
+      if (offloadedRemoved >= stats.currentlyOffloadedImages) {
+        offloadedRemoved = stats.currentlyOffloadedImages;
+        break;
+      }
+    }
+    if (offloadedRemoved > 0) {
+      stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - offloadedRemoved);
+    }
   }
   if (!mrDeleteChildRange(doc, kids, keepCount, endIdx)) {
     for (let k = endIdx - 1; k >= keepCount; k--) kids[k]?.remove?.();

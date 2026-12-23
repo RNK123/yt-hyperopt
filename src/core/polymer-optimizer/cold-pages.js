@@ -463,28 +463,69 @@ export function registerColdPagePatches(ctx, deps) {
 
 export function cpCreateHeroGate(win, host, heroMeta, heroCapMs) {
   const startedAt = Date.now();
+  const minItems = heroMeta.minItems;
   let cachedReady = false;
   let cachedImg = null;
-  const hasMinHeroItems = () => {
-    const minItems = heroMeta.minItems;
-    if (minItems <= 1) return Boolean(host.querySelector(heroMeta.itemSelector));
-    const contents = host.querySelector('#contents');
-    const kids = contents?.children;
-    if (kids && kids.length > 0 && isFn(kids[0]?.matches)) {
-      let count = 0;
-      for (let i = 0; i < kids.length; i++) {
-        const child = kids[i];
-        if (!child) continue;
-        if (isFn(child.matches) && child.matches(heroMeta.itemSelector)) {
-          count += 1;
-        } else if (isFn(child.querySelectorAll)) {
-          count += child.querySelectorAll(heroMeta.itemSelector).length;
+  let cachedContents = null;
+  let cachedHasMinItems = false;
+  let runningItemCount = 0;
+
+  const countNodeItems = (node) => {
+    if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) return 0;
+    if (isFn(node.matches) && node.matches(heroMeta.itemSelector)) return 1;
+    if (isFn(node.querySelectorAll)) return node.querySelectorAll(heroMeta.itemSelector).length;
+    return 0;
+  };
+
+  const noteAddedNodes = (records) => {
+    if (cachedHasMinItems || !Array.isArray(records) || records.length === 0) return cachedHasMinItems;
+    for (let i = 0; i < records.length; i++) {
+      const added = records[i]?.addedNodes;
+      if (!added) continue;
+      for (let j = 0; j < added.length; j++) {
+        runningItemCount += countNodeItems(added[j]);
+        if (runningItemCount >= minItems) {
+          cachedHasMinItems = true;
+          return true;
         }
-        if (count >= minItems) return true;
+      }
+    }
+    return false;
+  };
+
+  const hasMinHeroItems = () => {
+    if (cachedHasMinItems) return true;
+    if (minItems <= 1) {
+      if (Boolean(host.querySelector(heroMeta.itemSelector))) {
+        cachedHasMinItems = true;
+        return true;
       }
       return false;
     }
-    return host.querySelectorAll(heroMeta.itemSelector).length >= minItems;
+    if (!cachedContents || cachedContents.isConnected === false) {
+      cachedContents = host.querySelector('#contents') || null;
+    }
+    const kids = cachedContents?.children;
+    if (kids && kids.length > 0 && isFn(kids[0]?.matches)) {
+      let count = 0;
+      for (let i = 0; i < kids.length; i++) {
+        count += countNodeItems(kids[i]);
+        if (count >= minItems) {
+          runningItemCount = count;
+          cachedHasMinItems = true;
+          return true;
+        }
+      }
+      runningItemCount = count;
+      return false;
+    }
+    const total = host.querySelectorAll(heroMeta.itemSelector).length;
+    runningItemCount = total;
+    if (total >= minItems) {
+      cachedHasMinItems = true;
+      return true;
+    }
+    return false;
   };
   const isHeroReady = () => {
     if (cachedReady) return true;
@@ -505,6 +546,9 @@ export function cpCreateHeroGate(win, host, heroMeta, heroCapMs) {
   };
   return {
     isHeroReady,
+    hasMinHeroItems,
+    noteAddedNodes,
+    getCachedContents: () => (cachedContents && cachedContents.isConnected !== false ? cachedContents : null),
     getCachedHeroImg: () => cachedImg,
     getRemainingMs: () => heroCapMs - (Date.now() - startedAt),
   };

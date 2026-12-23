@@ -239,7 +239,7 @@ export function installMemoryReclaimer(ctx) {
     clearPendingOffloads();
     cancelHiddenOffloadSlices();
     if (offloadedImages.size > 0) {
-      for (const img of Array.from(offloadedImages)) {
+      for (const img of offloadedImages) {
         if (img && img.isConnected !== false) restoreImage(img);
         else offloadedImages.delete(img);
       }
@@ -473,17 +473,18 @@ export function installMemoryReclaimer(ctx) {
     if (!config.enabled || (!preVisiblePages && !isFn(doc.querySelectorAll))) return;
     const visiblePages = preVisiblePages || doc.querySelectorAll('ytd-page-manager > :not([hidden])');
     const shouldOffload = Boolean(config.offloadOffscreenImages);
+    if (shouldOffload && offloadedImages.size > 0) {
+      for (const img of offloadedImages) {
+        if (!img || img.isConnected === false) offloadedImages.delete(img);
+      }
+    }
     for (let i = 0; i < visiblePages.length; i++) {
       purgedHiddenPages.delete(visiblePages[i]);
       if (!shouldOffload) continue;
       if (offloadedImages.size > 0) {
         const page = visiblePages[i];
         const canCheckContains = isFn(page?.contains);
-        for (const img of Array.from(offloadedImages)) {
-          if (!img || img.isConnected === false) {
-            offloadedImages.delete(img);
-            continue;
-          }
+        for (const img of offloadedImages) {
           if (canCheckContains && !page.contains(img)) continue;
           if (!io) { restoreImage(img); continue; }
           if (forceReobserve || !observedImages.has(img)) {
@@ -627,7 +628,7 @@ export function installMemoryReclaimer(ctx) {
           'ytd-browse[hidden], ytd-search[hidden], ytd-channel-page[hidden], ytd-watch-flexy[hidden], ytd-watch-grid[hidden]'
         );
         for (let i = 0; i < hiddenPages.length; i++) {
-          reclaimHiddenPageResources(hiddenPages[i]);
+          if (!purgedHiddenPages.has(hiddenPages[i])) reclaimHiddenPageResources(hiddenPages[i]);
         }
       }, 500, 0);
     }, 350);
@@ -756,26 +757,31 @@ export function installMemoryReclaimer(ctx) {
           hiddenVisibleOffloadTimer = null;
           if (!doc.hidden || !config.enabled) return;
           const visiblePages = doc.querySelectorAll?.('ytd-page-manager > :not([hidden])') || [];
-          const imgsToOffload = [];
+          const pageImgLists = [];
           for (let i = 0; i < visiblePages.length; i++) {
             mrPruneActivePageDom(win, doc, stats, visiblePages[i], getPauseUntil(), Boolean(config.smartSpaHeapReset));
             if (config.offloadOffscreenImages) {
               const imgs = mrGetImgElements(visiblePages[i]);
-              for (let j = 0; j < imgs.length; j++) imgsToOffload.push(imgs[j]);
+              if (imgs.length > 0) pageImgLists.push(imgs);
             }
           }
-          if (imgsToOffload.length > 0) {
+          if (pageImgLists.length > 0) {
             offloadedWhileTabHidden = true;
             const token = ++hiddenOffloadToken;
             const CHUNK_SIZE = 24;
-            let idx = 0;
+            let pageIdx = 0;
+            let imgIdx = 0;
             const runSlice = () => {
               hiddenOffloadSliceTimer = null;
               if (token !== hiddenOffloadToken || !doc.hidden || !config.enabled) return;
-              const end = Math.min(idx + CHUNK_SIZE, imgsToOffload.length);
-              for (; idx < end; idx++) offloadImage(imgsToOffload[idx]);
-              if (idx < imgsToOffload.length && natives.setTimeout) {
-                hiddenOffloadSliceTimer = natives.setTimeout.call(win, runSlice, 16);
+              let done = 0;
+              while (pageIdx < pageImgLists.length && done < CHUNK_SIZE) {
+                const list = pageImgLists[pageIdx];
+                if (imgIdx < list.length) { offloadImage(list[imgIdx++]); done += 1; }
+                else { pageIdx += 1; imgIdx = 0; }
+              }
+              if (pageIdx < pageImgLists.length && natives.setTimeout) {
+                hiddenOffloadSliceTimer = natives.setTimeout.call(win, runSlice, 50);
               }
             };
             runSlice();

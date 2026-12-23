@@ -11,7 +11,7 @@ export * from './polymer-optimizer/fullscreen.js';
 export * from './polymer-optimizer/shorts-snap.js';
 
 function dom2PoSetImgAttr(img, prop, attr, val) {
-  img[prop] = val;
+  if (img[prop] !== val) img[prop] = val;
   if (!isFn(img.getAttribute) || img.getAttribute(attr) !== val) img.setAttribute?.(attr, val);
 }
 
@@ -94,11 +94,13 @@ export function installPolymerOptimizer(ctx) {
   let feedAvatarCount = 0;
   let secondaryAvatarCount = 0;
   let hasNavigated = false;
+  let cachedPreloadedUrls = null;
   const initPath = win.location?.pathname;
   let cachedIsMediaRoute = isMediaPath(initPath || '');
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     hasNavigated = true;
+    cachedPreloadedUrls = null;
     feedThumbCount = 0;
     secondaryThumbCount = 0;
     feedAvatarCount = 0;
@@ -220,7 +222,7 @@ export function installPolymerOptimizer(ctx) {
     const preloaded =
       ctx.preloadedHeroUrls && ctx.preloadedHeroUrls.size > 0
         ? ctx.preloadedHeroUrls
-        : poCollectPreloadedImages(doc);
+        : (cachedPreloadedUrls || (cachedPreloadedUrls = poCollectPreloadedImages(doc)));
     const url = poPickBestHeroThumbUrl(sources, preloaded);
     if (url) {
       dom2PoSetImgAttr(img, 'src', 'src', url);

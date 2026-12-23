@@ -46,10 +46,16 @@ export function installDeferredShortsSnap(ctx) {
 
   const boundShortsScrollers = new WeakSet();
   const scrollerSnapAlignStart = new WeakMap();
+  const scrollerSlideMetrics = new WeakMap();
   const scrollableNodeCache = new WeakMap();
   const navResetCallbacks = new Set();
   const initPath = win.location?.pathname;
   let shortsNavGen = 0;
+  let shortsResizeGen = 0;
+
+  onSharedEvent(win, 'resize', () => {
+    shortsResizeGen += 1;
+  }, { passive: true });
 
   const getFsPolishUntil = () => ctx.fsPolishUntil || 0;
   const isInFsPolishWindow = () => getFsPolishUntil() > 0 && Date.now() < getFsPolishUntil();
@@ -113,6 +119,14 @@ export function installDeferredShortsSnap(ctx) {
       }
       visited.push(el);
       if (SHORTS_NON_SCROLLABLE_TAGS.has(tag)) {
+        continue;
+      }
+      const cls = el.classList;
+      if (
+        cls?.contains?.('reel-player-overlay-renderer') ||
+        cls?.contains?.('player-wrapper') ||
+        cls?.contains?.('shorts-container')
+      ) {
         continue;
       }
       if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {
@@ -192,6 +206,21 @@ export function installDeferredShortsSnap(ctx) {
 
   function findNearestShortsSlide(shortsEl, scroller) {
     if (!isFn(scroller?.getBoundingClientRect)) return null;
+    const cachedMetrics = scrollerSlideMetrics.get(scroller);
+    if (cachedMetrics && cachedMetrics.gen === shortsResizeGen && cachedMetrics.step > 0) {
+      const estIdx = Math.max(0, Math.round((scroller.scrollTop || 0) / cachedMetrics.step));
+      const estSlide = getShortsSlideEl(shortsEl, estIdx);
+      if (estSlide && isFn(estSlide.getBoundingClientRect)) {
+        const sr = scroller.getBoundingClientRect();
+        if (sr.height > 0) {
+          const tr = estSlide.getBoundingClientRect();
+          if (tr.height > 0 && Math.abs(tr.top + tr.height / 2 - (sr.top + sr.height / 2)) < sr.height * 0.45) {
+            scrollerSlideMetrics.set(scroller, { gen: shortsResizeGen, srHeight: sr.height, step: tr.height });
+            return { slide: estSlide, sr, tr };
+          }
+        }
+      }
+    }
     const sr = scroller.getBoundingClientRect();
     if (sr.height <= 0) return null;
     const mid = sr.top + sr.height / 2;
@@ -217,6 +246,7 @@ export function installDeferredShortsSnap(ctx) {
       if (curSlide) {
         consider(curSlide);
         if (best && bestDist < sr.height * 0.45) {
+          scrollerSlideMetrics.set(scroller, { gen: shortsResizeGen, srHeight: sr.height, step: bestRect.height });
           return { slide: best, sr, tr: bestRect };
         }
         const prev = curSlide.previousElementSibling;
