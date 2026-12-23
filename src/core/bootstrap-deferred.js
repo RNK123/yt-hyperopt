@@ -433,7 +433,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
             try { natives.clearTimeout(hoverWakeTimer); } catch {}
             hoverWakeTimer = null;
           }
-          ensureInteractionPhaseA();
+          ensureInteractionPhaseA({ sync: true });
         };
         const onHoverInteraction = () => {
           if (interactionPhaseAInstalled) return;
@@ -606,7 +606,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
             }
             scheduleIdleTask(ensurePhaseB, 1200);
           };
-          natives.setTimeout(waitScrollQuiet, 400);
+          natives.setTimeout(waitScrollQuiet, 60);
         } else {
           ensurePhaseB();
         }

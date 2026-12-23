@@ -564,8 +564,8 @@ test('bootstrap-deferred: onHoverInteraction detects synchronous scrollY jump an
   assert.ok(scrollFns.length >= 2, 'scroll listeners should register tracker and Phase B wakeup');
   const beforePhaseBWake = scheduled.length;
   for (const fn of scrollFns) fn();
-  const phaseBInitialTimer = scheduled.slice(beforePhaseBWake).find((e) => e.ms === 400);
-  assert.ok(phaseBInitialTimer, 'Phase B post-scroll wakeup must wait 400ms quiet period');
+  const phaseBInitialTimer = scheduled.slice(beforePhaseBWake).find((e) => e.ms === 60);
+  assert.ok(phaseBInitialTimer, 'Phase B post-scroll wakeup must wait 60ms before checking scroll-quiet period');
 
   // When the earlier hover quiet timer fires while activeScrollUntil is still in the future, it must reschedule >0ms
   const beforeRetry = scheduled.length;
