@@ -304,8 +304,52 @@ function stripPromoActionsInPlace(actions) {
   return removed;
 }
 
+export function isShortsAdEntry(entry) {
+  if (!isObj(entry)) return false;
+  if (entry.isAd === true || entry.adSlotRenderer !== undefined || entry.adSlotViewModel !== undefined) return true;
+  const cmd = entry.command;
+  if (isObj(cmd)) {
+    if (cmd.adSlotRenderer !== undefined || cmd.adSlotViewModel !== undefined) return true;
+    const rwe = cmd.reelWatchEndpoint;
+    if (isObj(rwe) && (rwe.adClientParams?.isAd || rwe.isAd === true || rwe.adSlotRenderer !== undefined)) {
+      return true;
+    }
+  }
+  const directRwe = entry.reelWatchEndpoint;
+  return Boolean(
+    isObj(directRwe) &&
+      (directRwe.adClientParams?.isAd || directRwe.isAd === true || directRwe.adSlotRenderer !== undefined)
+  );
+}
+
+function stripShortsAdsFromEntriesInPlace(entries) {
+  if (!Array.isArray(entries) || entries.length === 0) return 0;
+  let w = 0;
+  const len = entries.length;
+  for (let i = 0; i < len; i++) {
+    const entry = entries[i];
+    if (!isShortsAdEntry(entry)) {
+      if (w !== i) entries[w] = entry;
+      w += 1;
+    }
+  }
+  if (w === len) return 0;
+  entries.length = w;
+  return len - w;
+}
+
 export function stripAdsFromFeedData(data, config) {
   let uiTrimmed = stripTopLevelAds(data) + stripCinematicEffects(data, config) + stripAdEngagementPanels(data);
+
+  if (Array.isArray(data.entries)) {
+    uiTrimmed += stripShortsAdsFromEntriesInPlace(data.entries);
+  }
+  if (isObj(data.reelWatchSequenceResponse)) {
+    uiTrimmed += stripTopLevelAds(data.reelWatchSequenceResponse);
+    if (Array.isArray(data.reelWatchSequenceResponse.entries)) {
+      uiTrimmed += stripShortsAdsFromEntriesInPlace(data.reelWatchSequenceResponse.entries);
+    }
+  }
 
   if (Array.isArray(data.onResponseReceivedActions)) {
     uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedActions);
