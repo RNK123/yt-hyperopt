@@ -17,7 +17,7 @@ const FALLBACK_DEFAULT_CONFIG = Object.freeze({
   proactiveAdShield: true, sponsorBlock: true,
   sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
   flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, disableAutoTranslateTitles: true,
-  jsHeapResetMB: 850, elementPoolCap: 16, maxInlinePreviewPlayers: 0,
+  jsHeapResetMB: 850, elementPoolCap: 16, maxInlinePreviewPlayers: 0, hideLowViewRecs: false, minRecViews: 500,
 });
 /* @ytho-strip-end */
 
@@ -41,6 +41,7 @@ const SPONSORBLOCK_CATEGORIES = [
 const SPONSORBLOCK_CATEGORY_IDS = SPONSORBLOCK_CATEGORIES.map((c) => c[0]);
 const SPONSORBLOCK_CATEGORY_SET = new Set(SPONSORBLOCK_CATEGORY_IDS);
 const AUTO_DISCARD_PRESETS = [10, 15, 20, 30, 60];
+const MIN_REC_VIEWS_PRESETS = [100, 250, 500, 1000, 5000, 10000];
 const LIVE_POLL_INTERVAL_MS = 1500;
 
 const ESSENTIAL_ITEMS = [
@@ -64,6 +65,7 @@ const ADVANCED_GROUPS = [
     ['disableHeavyTransitions', 'Alléger les transitions UI', 'Supprime les transitions coûteuses de l’interface'],
     ['disableRipples', 'Couper les effets d’onde', 'Supprime les animations ripple sur les boutons'],
     ['disableLottieAnimations', 'Couper les animations Lottie', 'Allège les icônes animées et effets SVG'],
+    ['hideLowViewRecs', 'Masquer vidéos peu vues', 'Filtre les recommandations à très peu de vues (Accueil et colonne droite)'],
   ]],
   ['memory', 'Mémoire & Lecteur', false, [
     ['offloadOffscreenImages', 'Décharger miniatures hors écran', 'Libère la RAM des images non visibles'],
@@ -102,4 +104,14 @@ function clampAutoDiscardMinutes(val) {
   const n = Number(val);
   if (!Number.isFinite(n)) return DEFAULT_POPUP_CONFIG.autoDiscardMinutes;
   return Math.min(240, Math.max(2, Math.round(n)));
+}
+
+function clampMinRecViews(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return DEFAULT_POPUP_CONFIG.minRecViews ?? 500;
+  return Math.min(100000, Math.max(50, Math.round(n)));
+}
+
+function formatMinRecViewsLabel(views) {
+  return views >= 1000 && views % 1000 === 0 ? `< ${views / 1000} k vues` : `< ${views} vues`;
 }

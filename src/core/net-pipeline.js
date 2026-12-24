@@ -38,11 +38,16 @@ export function installNetPipeline(ctx, handlers) {
   const onShieldOut = isFn(playerShield?.handleOutboundFetch) ? playerShield.handleOutboundFetch : null;
   const onShieldRes = isFn(playerShield?.handleFetchResponse) ? playerShield.handleFetchResponse : null;
 
-  function wrapFeedResponseJson(promise) {
+  function wrapFeedResponseJson(promise, endpoint = null) {
     if (!isFn(promise?.then)) return promise;
     const { config } = ctx;
-    if (!config?.enabled || !config?.trimWatchPayload || !isFn(ctx.onFeedParsed)) return promise;
+    if (!config?.enabled || (!config?.trimWatchPayload && !config?.hideLowViewRecs)) return promise;
+    const hasFeed = isFn(ctx.onFeedParsed);
+    const hasWn = isFn(ctx.onWatchNextParsed);
+    if (!hasFeed && !hasWn) return promise;
     const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
+    const trimmedWn = ctx.trimmedWatchNextObjs || (ctx.trimmedWatchNextObjs = new WeakSet());
+    const isNextEp = endpoint === 'next';
     return promise.then((res) => {
       if (!res || res.status !== 200 || !isFn(res.json) || res.__ytHyperOptFeedTrimmed) return res;
       const origJson = res.json.bind(res);
@@ -50,9 +55,21 @@ export function installNetPipeline(ctx, handlers) {
         Object.defineProperty(res, '__ytHyperOptFeedTrimmed', { value: true });
         res.json = function hyperTrimmedFeedJson() {
           return origJson().then((data) => {
-            if (data && typeof data === 'object' && !trimmedFeeds.has(data)) {
-              trimmedFeeds.add(data);
-              try { ctx.onFeedParsed(data); } catch {}
+            if (data && typeof data === 'object') {
+              if (
+                isNextEp &&
+                hasWn &&
+                (data.contents?.twoColumnWatchNextResults !== undefined ||
+                  data.contents?.singleColumnWatchNextResults !== undefined)
+              ) {
+                if (!trimmedWn.has(data)) {
+                  trimmedWn.add(data);
+                  try { ctx.onWatchNextParsed(data); } catch {}
+                }
+              } else if (hasFeed && !trimmedFeeds.has(data)) {
+                trimmedFeeds.add(data);
+                try { ctx.onFeedParsed(data); } catch {}
+              }
             }
             return data;
           });
@@ -188,6 +205,7 @@ export function installNetPipeline(ctx, handlers) {
     const isFeedEp =
       endpoint === 'browse' ||
       endpoint === 'search' ||
+      endpoint === 'next' ||
       endpoint === 'reel/reel_watch_sequence' ||
       endpoint === 'reel/reel_item_watch';
     let effInput = input;
@@ -208,7 +226,7 @@ export function installNetPipeline(ctx, handlers) {
       const cached = onPageLoad(effInput, effInit, urlStr, baseFetch, this, null, endpoint);
       if (cached) {
         if (onShieldRes && isPlayerEp) return onShieldRes(urlStr, cached, endpoint);
-        return isFeedEp ? wrapFeedResponseJson(cached) : cached;
+        return isFeedEp ? wrapFeedResponseJson(cached, endpoint) : cached;
       }
     }
 
@@ -216,7 +234,7 @@ export function installNetPipeline(ctx, handlers) {
       ? onWatchTurbo(effInput, effInit, urlStr, baseFetch, this, null, endpoint)
       : callFetch(baseFetch, this, effInput, effInit);
     if (onShieldRes && isPlayerEp) return onShieldRes(urlStr, res, endpoint);
-    return isFeedEp ? wrapFeedResponseJson(res) : res;
+    return isFeedEp ? wrapFeedResponseJson(res, endpoint) : res;
   }
 
   let installedViaAccessor = false;

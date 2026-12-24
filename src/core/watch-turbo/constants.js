@@ -172,7 +172,7 @@ export function wtPreparseJson(ctx, rt, raw) {
         : NATIVE_JSON_PARSE;
     const obj = parseFn(text);
     if (!isObj(obj)) return null;
-    if (!ctx?.hasJsonParseHook && ctx?.config?.enabled && ctx?.config?.trimWatchPayload) {
+    if (!ctx?.hasJsonParseHook && ctx?.config?.enabled && (ctx?.config?.trimWatchPayload || ctx?.config?.hideLowViewRecs)) {
       const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
       if (
         isFn(ctx.onFeedParsed) &&
