@@ -46,6 +46,8 @@ export const DEFAULT_CONFIG = Object.freeze({
   jsHeapResetMB: 850,
   elementPoolCap: 16,
   maxInlinePreviewPlayers: 0,
+  hideLowViewRecs: false,
+  minRecViews: 500,
 });
 
 const SB_CAT_BITS = Object.assign(Object.create(null), {
@@ -76,6 +78,7 @@ const INT_BOUNDS = [
   ['jsHeapResetMB', 0, 4096],
   ['elementPoolCap', 0, 75],
   ['maxInlinePreviewPlayers', 0, 12],
+  ['minRecViews', 50, 100000],
 ];
 
 let keySpecsCache = null;

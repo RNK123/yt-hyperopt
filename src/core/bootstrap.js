@@ -318,7 +318,11 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       }
     };
     ctx.onFeedParsed = (feedObj) => {
-      const res = stripAdsFromFeedData(feedObj, config);
+      const p = win.location?.pathname || '';
+      const res = stripAdsFromFeedData(feedObj, config, {
+        isHomePath: p === '/' || p === '',
+        isWatchPath: p === '/watch' || p.startsWith('/live/'),
+      });
       if (res.trimmedItems > 0) {
         stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
       }

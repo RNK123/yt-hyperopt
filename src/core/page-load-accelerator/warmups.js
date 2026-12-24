@@ -148,7 +148,10 @@ export function createPageLoadWarmups(
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
     if (isShortsPath(p)) return;
-    const res = trimInitialDataObject(val, config);
+    const res = trimInitialDataObject(val, config, {
+      isHomePath: p === '/' || p === '',
+      isWatchPath: p === '/watch' || p.startsWith('/live/'),
+    });
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     if (!isMediaPath(p)) {
       ctx.onColdHomeInitialData?.(val);
@@ -171,7 +174,7 @@ export function createPageLoadWarmups(
     if (!isObj(resp) || trimmedInitialData.has(resp)) return;
     if (pageData.url !== '/' && pageData.endpoint?.browseEndpoint?.browseId !== 'FEwhat_to_watch') return;
     trimmedInitialData.add(resp);
-    const res = trimInitialDataObject(resp, config);
+    const res = trimInitialDataObject(resp, config, { isHomePath: true });
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
   }
 

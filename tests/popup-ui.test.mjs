@@ -664,6 +664,7 @@ test('all 22 active boolean toggles are rendered (unused/cheat options removed),
     'disableHeavyTransitions',
     'disableRipples',
     'disableLottieAnimations',
+    'hideLowViewRecs',
     // Advanced: Mémoire & Lecteur (4)
     'offloadOffscreenImages',
     'pruneLiveChat',
@@ -708,8 +709,8 @@ test('all 22 active boolean toggles are rendered (unused/cheat options removed),
   const getGroupCounts = () =>
     advDetails.map((d) => d.queryAll((n) => n.classList.contains('adv-count'))[0].textContent);
 
-  // Initial defaults: speed=4/4 (confirmed-click warpWatchPrefetch & warpBrowsePrefetch enabled), ui=5/5, memory=4/4, privacy=1/2
-  assert.deepEqual(getGroupCounts(), ['4/4', '5/5', '4/4', '1/2']);
+  // Initial defaults: speed=4/4 (confirmed-click warpWatchPrefetch & warpBrowsePrefetch enabled), ui=5/6, memory=4/4, privacy=1/2
+  assert.deepEqual(getGroupCounts(), ['4/4', '5/6', '4/4', '1/2']);
 
   // Verify every single one of the 22 toggles exists, matches DEFAULT_CONFIG, and persists on change
   for (const key of expected22Keys) {
@@ -727,11 +728,22 @@ test('all 22 active boolean toggles are rendered (unused/cheat options removed),
     assert.equal(sent.payload[key], nextVal, `UPDATE_CONFIG missing ${key}=${nextVal}`);
   }
 
-  // After inverting every toggle, counts invert cleanly: 0/4, 0/5, 0/4, 1/2
-  assert.deepEqual(getGroupCounts(), ['0/4', '0/5', '0/4', '1/2']);
+  // After inverting every toggle, counts invert cleanly: 0/4, 1/6, 0/4, 1/2
+  assert.deepEqual(getGroupCounts(), ['0/4', '1/6', '0/4', '1/2']);
   assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
-  assert.equal(advDetails[1].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
+  assert.equal(advDetails[1].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
+  assert.equal(advDetails[2].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
   assert.equal(advDetails[3].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
+
+  // hideLowViewRecs is now ON -> #min-rec-views select is enabled and persists changes
+  const minViewsSel = h.doc.getElementById('min-rec-views');
+  assert.ok(minViewsSel, 'Missing #min-rec-views select');
+  assert.equal(minViewsSel.disabled, false);
+  minViewsSel.value = '1000';
+  minViewsSel.dispatch('change');
+  await flushMicrotasks();
+  assert.equal(h.getStorage().minRecViews, 1000);
+  assert.ok(h.sentMessages.some((m) => m.type === 'UPDATE_CONFIG' && m.payload.minRecViews === 1000));
 });
 
 test('FlashBang toggle persists enabled state without popup intensity sliders', async () => {
@@ -1098,9 +1110,9 @@ test('full 44-key reset via config-shared.js replaces storage without residual k
   );
   assert.equal(h.els.get('toggle-enabled').checked, false);
 
-  // Full 44-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 44 DEFAULT_CONFIG keys restored)
+  // Full 46-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 46 DEFAULT_CONFIG keys restored)
   const expectedKeys = Object.keys(DEFAULT_CONFIG).sort();
-  assert.equal(expectedKeys.length, 44);
+  assert.equal(expectedKeys.length, 46);
 
   h.els.get('btn-reset').dispatch('click');
   await flushMicrotasks();
