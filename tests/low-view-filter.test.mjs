@@ -5,6 +5,7 @@ import { DEFAULT_CONFIG, sanitizeConfig } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 import {
   extractRecommendationViewCount,
+  extractShortsPlayerMeta,
   isHomeFeedBrowseData,
   isLowViewRecommendation,
   parseViewCountText,
@@ -12,6 +13,8 @@ import {
 import { stripAdsFromFeedData, trimInitialDataObject, trimWatchNextObject } from '../src/core/payload-trimmer/feed-ads.js';
 import { trimBrowseOrSearchPayload, trimWatchNextPayload } from '../src/core/payload-trimmer/raw-json.js';
 import { installNetPipeline } from '../src/core/net-pipeline.js';
+import { installDeferredShortsLowView } from '../src/core/polymer-optimizer/shorts-low-view.js';
+import { CORE_BOOT_FILES, CORE_DEFERRED_FILES } from '../scripts/build.mjs';
 
 function makeLockupCard(videoId, viewText, accLabel, { isLive = false, contentType = 'LOCKUP_CONTENT_TYPE_VIDEO' } = {}) {
   return {
@@ -364,4 +367,258 @@ test('net-pipeline wraps /youtubei/v1/next res.json() for Watch sidebar and cont
     ),
     ['coldOk']
   );
+});
+
+test('extractShortsPlayerMeta parses /player videoDetails, reel_item_watch engagementPanels, viewCountEntityKey, and subscription state', () => {
+  // 1. /player videoDetails
+  assert.deepEqual(
+    extractShortsPlayerMeta({ videoDetails: { videoId: 'LowShort001', viewCount: '2', isLiveContent: false } }),
+    { videoId: 'LowShort001', views: 2, isLive: false, isSubscribed: null }
+  );
+  assert.deepEqual(
+    extractShortsPlayerMeta({ videoDetails: { videoId: 'ZeroShort01', viewCount: '0' } }),
+    { videoId: 'ZeroShort01', views: 0, isLive: false, isSubscribed: null }
+  );
+  assert.deepEqual(
+    extractShortsPlayerMeta({ videoDetails: { videoId: 'LiveShort01', viewCount: '12', isLive: true } }),
+    { videoId: 'LiveShort01', views: null, isLive: true, isSubscribed: null }
+  );
+
+  // 2. reel_item_watch engagementPanels + base64 viewCountEntityKey + subscriptionStateEntity
+  const riw = {
+    overlay: { reelPlayerOverlayRenderer: {} },
+    engagementPanels: [
+      {
+        engagementPanelSectionListRenderer: {
+          targetId: 'engagement-panel-structured-description',
+          content: {
+            structuredDescriptionContentRenderer: {
+              items: [
+                {
+                  videoDescriptionHeaderRenderer: {
+                    views: { simpleText: '2\u00a0vues' },
+                    factoid: [
+                      {
+                        viewCountFactoidRenderer: {
+                          viewCountEntityKey: 'EgtVZFM0Y29Xd2wzNCDCASgB',
+                          factoid: { factoidRenderer: { value: { simpleText: '2' }, accessibilityText: '2\u00a0vues' } },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    ],
+    frameworkUpdates: {
+      entityBatchUpdate: {
+        mutations: [{ payload: { subscriptionStateEntity: { subscribed: true } } }],
+      },
+    },
+  };
+  assert.deepEqual(extractShortsPlayerMeta(riw), {
+    videoId: 'UdS4coWwl34',
+    views: 2,
+    isLive: false,
+    isSubscribed: true,
+  });
+
+  // 3. Legacy reelItemRenderer in extractRecommendationViewCount
+  assert.equal(
+    extractRecommendationViewCount({ reelItemRenderer: { videoId: 'r1', viewCountText: { simpleText: '2 vues' } } }),
+    2
+  );
+});
+
+test('net-pipeline captures Shorts view counts from /player and /reel_item_watch only when hideLowViewRecs is enabled', async () => {
+  const captured = [];
+  const config = { ...DEFAULT_CONFIG, enabled: true, trimWatchPayload: false, hideLowViewRecs: true, minRecViews: 1000 };
+  const fakeWin = {
+    location: { href: 'https://www.youtube.com/shorts/ShortVid001', pathname: '/shorts/ShortVid001' },
+    fetch: async (url) => ({
+      status: 200,
+      async json() {
+        if (String(url).includes('/player')) {
+          return { videoDetails: { videoId: 'ShortVid001', viewCount: '2' } };
+        }
+        return {
+          overlay: { reelPlayerOverlayRenderer: {} },
+          engagementPanels: [
+            {
+              engagementPanelSectionListRenderer: {
+                content: {
+                  structuredDescriptionContentRenderer: {
+                    items: [{ videoDescriptionHeaderRenderer: { views: { simpleText: '45\u00a0vues' } } }],
+                  },
+                },
+              },
+            },
+          ],
+        };
+      },
+    }),
+  };
+  const ctx = {
+    win: fakeWin,
+    config,
+    stats: createStats(),
+    natives: { fetch: fakeWin.fetch },
+    onShortsMetaParsed(data, fallbackVid) {
+      const m = extractShortsPlayerMeta(data);
+      captured.push({ videoId: m?.videoId || fallbackVid, views: m?.views });
+    },
+  };
+  installNetPipeline(ctx, {});
+
+  const pRes = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/player?prettyPrint=false', { method: 'POST', body: '{}' });
+  await pRes.json();
+  const rRes = await fakeWin.fetch('https://www.youtube.com/youtubei/v1/reel/reel_item_watch?prettyPrint=false', {
+    method: 'POST',
+    body: JSON.stringify({ playerRequest: { videoId: 'ShortVid002' }, disablePlayerResponse: true }),
+  });
+  await rRes.json();
+
+  assert.deepEqual(captured, [
+    { videoId: 'ShortVid001', views: 2 },
+    { videoId: 'ShortVid002', views: 45 },
+  ]);
+});
+
+test('shorts-low-view auto-skips low-view Shorts, respects direction, subscriptions, source exemptions, dedup, and cap', () => {
+  assert.equal(CORE_BOOT_FILES.includes('src/core/polymer-optimizer/shorts-low-view.js'), false);
+  assert.equal(CORE_DEFERRED_FILES.includes('src/core/polymer-optimizer/shorts-low-view.js'), true);
+
+  const listeners = new Map();
+  const docListeners = new Map();
+  const jumps = [];
+  let subscribedDom = false;
+  let shortsEl = {
+    index: 0,
+    cowCarousel: true,
+    getShortAtIndex: (idx) => idx >= 0 && idx < 20,
+    carouselScrollToIndex(idx, behavior) {
+      jumps.push({ idx, behavior });
+      shortsEl.index = idx;
+    },
+  };
+  const timers = [];
+  const win = {
+    location: { pathname: '/shorts/LowShort001', href: 'https://www.youtube.com/shorts/LowShort001' },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    setTimeout(fn) {
+      timers.push(fn);
+      return timers.length;
+    },
+    clearTimeout() {},
+  };
+  const emit = (type, ev = {}) => {
+    for (const fn of listeners.get(type) || []) fn(ev);
+  };
+  const doc = {
+    querySelector(sel) {
+      if (sel === 'ytd-shorts') return shortsEl;
+      if (sel.includes('ytd-reel-video-renderer[is-active]')) {
+        return {
+          querySelector: (subSel) => (subscribedDom && subSel.includes('[subscribed]') ? {} : null),
+        };
+      }
+      return null;
+    },
+    getElementById() {
+      return null;
+    },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+  };
+  const config = { ...DEFAULT_CONFIG, enabled: true, hideLowViewRecs: true, minRecViews: 1000 };
+  const stats = createStats();
+  const shortsMetaCache = new Map();
+  const ctx = {
+    win,
+    doc,
+    config,
+    stats,
+    natives: { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout },
+    shortsMetaCache,
+  };
+
+  installDeferredShortsLowView(ctx);
+
+  // 1. Metadata arrives for active 2-view Short -> auto-skips to index 1
+  shortsMetaCache.set('LowShort001', { videoId: 'LowShort001', views: 2, isLive: false, isSubscribed: false });
+  ctx.onShortsMetaUpdated('LowShort001');
+  assert.deepEqual(jumps, [{ idx: 1, behavior: 'instant' }]);
+  assert.equal(stats.payloadItemsTrimmed, 1);
+
+  // 2. Duplicate callback for same videoId within dedup window must NOT double-skip
+  ctx.onShortsMetaUpdated('LowShort001');
+  assert.equal(jumps.length, 1);
+
+  // 3. Good Short (50k views) stays put
+  win.location.pathname = '/shorts/GoodShort02';
+  shortsMetaCache.set('GoodShort02', { videoId: 'GoodShort02', views: 50000, isLive: false, isSubscribed: false });
+  emit('yt-navigate-finish');
+  assert.equal(jumps.length, 1);
+
+  // 4. Subscribed channel's 2-view Short is NEVER skipped
+  shortsEl.index = 2;
+  win.location.pathname = '/shorts/SubShort003';
+  shortsMetaCache.set('SubShort003', { videoId: 'SubShort003', views: 2, isLive: false, isSubscribed: true });
+  emit('yt-navigate-finish');
+  assert.equal(jumps.length, 1);
+
+  // 5. Scrolling UP onto a low-view Short skips backward (-1) instead of trapping user
+  shortsEl.index = 3;
+  emit('wheel', { deltaY: -100 });
+  win.location.pathname = '/shorts/LowBack0004';
+  shortsMetaCache.set('LowBack0004', { videoId: 'LowBack0004', views: 5, isLive: false, isSubscribed: false });
+  emit('yt-navigate-finish');
+  assert.deepEqual(jumps[jumps.length - 1], { idx: 2, behavior: 'instant' });
+
+  // 6. Entering Shorts from a channel page exempts the entire channel Shorts session
+  win.location.pathname = '/@creator/shorts';
+  emit('yt-navigate-finish');
+  emit('yt-navigate-start', { detail: { url: '/shorts/ChanShort01' } });
+  win.location.pathname = '/shorts/ChanShort01';
+  shortsEl.index = 0;
+  shortsMetaCache.set('ChanShort01', { videoId: 'ChanShort01', views: 1, isLive: false, isSubscribed: false });
+  emit('yt-navigate-finish');
+  assert.equal(jumps.length, 2);
+
+  // 7. Entering Shorts from Subscriptions exempts only the clicked Short; next Short IS filtered
+  win.location.pathname = '/feed/subscriptions';
+  emit('yt-navigate-finish');
+  emit('yt-navigate-start', { detail: { url: '/shorts/SubClick001' } });
+  win.location.pathname = '/shorts/SubClick001';
+  shortsEl.index = 0;
+  shortsMetaCache.set('SubClick001', { videoId: 'SubClick001', views: 3, isLive: false, isSubscribed: false });
+  emit('yt-navigate-finish');
+  assert.equal(jumps.length, 2);
+
+  shortsEl.index = 1;
+  emit('wheel', { deltaY: 100 });
+  win.location.pathname = '/shorts/NextRecLow1';
+  shortsMetaCache.set('NextRecLow1', { videoId: 'NextRecLow1', views: 4, isLive: false, isSubscribed: false });
+  emit('yt-navigate-finish');
+  assert.deepEqual(jumps[jumps.length - 1], { idx: 2, behavior: 'instant' });
+
+  // 8. Circuit breaker caps consecutive auto-skips at 8
+  emit('wheel', { deltaY: 100 });
+  const beforeCap = jumps.length;
+  for (let i = 0; i < 12; i++) {
+    const vid = `CapLow000${String(i).padStart(2, '0')}`;
+    shortsEl.index = i;
+    win.location.pathname = `/shorts/${vid}`;
+    shortsMetaCache.set(vid, { videoId: vid, views: 1, isLive: false, isSubscribed: false });
+    emit('yt-navigate-finish');
+  }
+  assert.equal(jumps.length - beforeCap, 8);
 });

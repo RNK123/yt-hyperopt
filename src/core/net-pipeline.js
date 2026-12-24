@@ -38,13 +38,50 @@ export function installNetPipeline(ctx, handlers) {
   const onShieldOut = isFn(playerShield?.handleOutboundFetch) ? playerShield.handleOutboundFetch : null;
   const onShieldRes = isFn(playerShield?.handleFetchResponse) ? playerShield.handleFetchResponse : null;
 
-  function wrapFeedResponseJson(promise, endpoint = null) {
+  function extractReqVideoId(init) {
+    const body = init?.body;
+    if (typeof body !== 'string' || body.length < 16) return null;
+    const keyIdx = body.indexOf('"videoId"');
+    if (keyIdx === -1) return null;
+    const colon = body.indexOf(':', keyIdx + 9);
+    if (colon === -1) return null;
+    const q1 = body.indexOf('"', colon + 1);
+    if (q1 === -1) return null;
+    const q2 = body.indexOf('"', q1 + 1);
+    if (q2 === -1 || q2 - q1 - 1 > 20 || q2 - q1 - 1 < 6) return null;
+    return body.slice(q1 + 1, q2);
+  }
+
+  function wrapShortsPlayerMetaJson(promise) {
+    if (!isFn(promise?.then)) return promise;
+    const { config } = ctx;
+    if (!config?.enabled || !config?.hideLowViewRecs || !isFn(ctx.onShortsMetaParsed)) return promise;
+    return promise.then((res) => {
+      if (!res || res.status !== 200 || !isFn(res.json) || res.__ytHyperOptShortsMetaWrapped) return res;
+      const origJson = res.json.bind(res);
+      try {
+        Object.defineProperty(res, '__ytHyperOptShortsMetaWrapped', { value: true });
+        res.json = function hyperShortsMetaJson() {
+          return origJson().then((data) => {
+            if (data && typeof data === 'object' && (data.videoDetails !== undefined || data.playerResponse !== undefined)) {
+              try { ctx.onShortsMetaParsed(data); } catch {}
+            }
+            return data;
+          });
+        };
+      } catch {}
+      return res;
+    });
+  }
+
+  function wrapFeedResponseJson(promise, endpoint = null, reqVideoId = null) {
     if (!isFn(promise?.then)) return promise;
     const { config } = ctx;
     if (!config?.enabled || (!config?.trimWatchPayload && !config?.hideLowViewRecs)) return promise;
     const hasFeed = isFn(ctx.onFeedParsed);
     const hasWn = isFn(ctx.onWatchNextParsed);
-    if (!hasFeed && !hasWn) return promise;
+    const wantShortsMeta = endpoint === 'reel/reel_item_watch' && Boolean(config?.hideLowViewRecs && isFn(ctx.onShortsMetaParsed));
+    if (!hasFeed && !hasWn && !wantShortsMeta) return promise;
     const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
     const trimmedWn = ctx.trimmedWatchNextObjs || (ctx.trimmedWatchNextObjs = new WeakSet());
     const isNextEp = endpoint === 'next';
@@ -66,9 +103,14 @@ export function installNetPipeline(ctx, handlers) {
                   trimmedWn.add(data);
                   try { ctx.onWatchNextParsed(data); } catch {}
                 }
-              } else if (hasFeed && !trimmedFeeds.has(data)) {
-                trimmedFeeds.add(data);
-                try { ctx.onFeedParsed(data); } catch {}
+              } else {
+                if (wantShortsMeta) {
+                  try { ctx.onShortsMetaParsed(data, reqVideoId); } catch {}
+                }
+                if (hasFeed && !trimmedFeeds.has(data)) {
+                  trimmedFeeds.add(data);
+                  try { ctx.onFeedParsed(data); } catch {}
+                }
               }
             }
             return data;
@@ -222,19 +264,30 @@ export function installNetPipeline(ctx, handlers) {
 
     const baseFetch = downstreamWrappers.length > 0 ? downstreamBaseFetch : nativeFetch;
 
+    const reqVideoId =
+      endpoint === 'reel/reel_item_watch' && ctx.config?.enabled && ctx.config?.hideLowViewRecs
+        ? extractReqVideoId(effInit)
+        : null;
+
     if (onPageLoad) {
       const cached = onPageLoad(effInput, effInit, urlStr, baseFetch, this, null, endpoint);
       if (cached) {
-        if (onShieldRes && isPlayerEp) return onShieldRes(urlStr, cached, endpoint);
-        return isFeedEp ? wrapFeedResponseJson(cached, endpoint) : cached;
+        if (isPlayerEp) {
+          const shielded = onShieldRes ? onShieldRes(urlStr, cached, endpoint) : cached;
+          return wrapShortsPlayerMetaJson(shielded);
+        }
+        return isFeedEp ? wrapFeedResponseJson(cached, endpoint, reqVideoId) : cached;
       }
     }
 
     const res = onWatchTurbo
       ? onWatchTurbo(effInput, effInit, urlStr, baseFetch, this, null, endpoint)
       : callFetch(baseFetch, this, effInput, effInit);
-    if (onShieldRes && isPlayerEp) return onShieldRes(urlStr, res, endpoint);
-    return isFeedEp ? wrapFeedResponseJson(res, endpoint) : res;
+    if (isPlayerEp) {
+      const shielded = onShieldRes ? onShieldRes(urlStr, res, endpoint) : res;
+      return wrapShortsPlayerMetaJson(shielded);
+    }
+    return isFeedEp ? wrapFeedResponseJson(res, endpoint, reqVideoId) : res;
   }
 
   let installedViaAccessor = false;

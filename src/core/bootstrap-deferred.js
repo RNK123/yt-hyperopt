@@ -4,6 +4,7 @@ import { installDeferredWatchComments } from './polymer-optimizer/watch-comments
 import { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
 import { installDeferredFullscreen } from './polymer-optimizer/fullscreen.js';
 import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
+import { installDeferredShortsLowView } from './polymer-optimizer/shorts-low-view.js';
 import { installShieldIframeGuard } from './player-shield/iframe-guard.js';
 import { createShieldDomRecovery, psCreateStallWatchdog } from './player-shield/dom-recovery.js';
 import { plaCreateDeferredWarmups } from './page-load-accelerator/deferred-warmups.js';
@@ -83,6 +84,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
   let sbHandle = null;
   let fbHandle = null;
   let titleHandle = null;
+  let shortsLowViewHandle = null;
   let telemetryCollectorHandle = null;
 
   let ensureTelemetryCollector = () => telemetryCollectorHandle;
@@ -212,6 +214,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       () => {
         if (typeof installDeferredShortsSnap === 'function') {
           installDeferredShortsSnap(ctx);
+        }
+        if (ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
+          shortsLowViewHandle = installDeferredShortsLowView(ctx);
         }
       },
     ];
@@ -424,6 +429,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
       if (isShortsRoute && typeof installDeferredShortsSnap === 'function') {
         installDeferredShortsSnap(ctx);
+      }
+      if (isShortsRoute && ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
+        shortsLowViewHandle = installDeferredShortsLowView(ctx);
       }
       if (isFn(win?.addEventListener)) {
         const captureOpts = { capture: true, passive: true };
@@ -782,6 +790,11 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           titleHandle.updateConfig(changedKeys);
         } else if (ctx.config?.enabled && ctx.config?.disableAutoTranslateTitles) {
           ensureTitleAntiTranslate();
+        }
+        if (shortsLowViewHandle) {
+          shortsLowViewHandle.updateConfig(changedKeys);
+        } else if (ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
+          shortsLowViewHandle = installDeferredShortsLowView(ctx);
         }
       },
       purgeNow() {

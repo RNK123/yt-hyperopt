@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, monoNow, onSharedEvent, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
+import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, monoNow, onSharedEvent, setBounded, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
@@ -10,7 +10,7 @@ import { installPageLoadAccelerator } from './page-load-accelerator.js';
 import { installNetPipeline } from './net-pipeline.js';
 import { installTimerScheduler } from './timer-scheduler.js';
 import { installDomWriteDedup } from './dom-write-dedup.js';
-import { stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
+import { extractShortsPlayerMeta, stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
 /* @ytho-strip-start */
 import { bootHyperOptDeferred } from './bootstrap-deferred.js';
 /* @ytho-strip-end */
@@ -286,6 +286,29 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     ctx.isShortsNavActive = () => false;
     ctx.onWatchTargetHint = (videoId) => { earlyWatchTargetHint = videoId; };
     pageLoadHandle = installPageLoadAccelerator(ctx);
+    const shortsMetaCache = (ctx.shortsMetaCache = new Map());
+    const shortsMetaSeenObjs = new WeakSet();
+    ctx.onShortsMetaParsed = (obj, fallbackVideoId = null) => {
+      if (!config.enabled || !config.hideLowViewRecs || !obj || typeof obj !== 'object') return;
+      if (shortsMetaSeenObjs.has(obj)) return;
+      const meta = extractShortsPlayerMeta(obj);
+      const videoId = meta?.videoId || (isStr(fallbackVideoId) && fallbackVideoId ? fallbackVideoId : null);
+      if (!videoId || !meta) return;
+      shortsMetaSeenObjs.add(obj);
+      const prev = shortsMetaCache.get(videoId);
+      const merged = {
+        videoId,
+        views: meta.views !== null && meta.views !== undefined ? meta.views : (prev ? prev.views : null),
+        isLive: Boolean(meta.isLive || prev?.isLive),
+        isSubscribed:
+          typeof meta.isSubscribed === 'boolean'
+            ? meta.isSubscribed
+            : (prev ? prev.isSubscribed : null),
+        ts: Date.now(),
+      };
+      setBounded(shortsMetaCache, videoId, merged, 128);
+      ctx.onShortsMetaUpdated?.(videoId, merged);
+    };
     if (isMediaPath(win.location?.pathname || '')) {
       hookWindowObjectProp(
         win,
@@ -293,6 +316,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
         (val) => {
           playerShieldHandle.handleInitialPlayerResp(val);
           pageLoadHandle.warmMediaFromResp(val);
+          if (config.enabled && config.hideLowViewRecs) ctx.onShortsMetaParsed(val);
         },
         { onExisting: true }
       );
@@ -325,6 +349,13 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       });
       if (res.trimmedItems > 0) {
         stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+      }
+      if (
+        config.enabled &&
+        config.hideLowViewRecs &&
+        (feedObj.overlay?.reelPlayerOverlayRenderer !== undefined || feedObj.playerResponse?.videoDetails !== undefined)
+      ) {
+        ctx.onShortsMetaParsed?.(feedObj);
       }
     };
     ctx.onMenuParsed = (menuObj) => pageLoadHandle.trimMenuObject(menuObj);
