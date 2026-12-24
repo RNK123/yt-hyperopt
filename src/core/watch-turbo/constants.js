@@ -181,7 +181,9 @@ export function wtPreparseJson(ctx, rt, raw) {
           obj.contents?.singleColumnBrowseResultsRenderer !== undefined ||
           obj.contents?.twoColumnSearchResultsRenderer !== undefined ||
           obj.onResponseReceivedActions !== undefined ||
-          obj.overlay?.reelPlayerOverlayRenderer !== undefined)
+          obj.overlay?.reelPlayerOverlayRenderer !== undefined ||
+          (Array.isArray(obj.entries) && obj.responseContext !== undefined) ||
+          isObj(obj.reelWatchSequenceResponse))
       ) {
         trimmedFeeds.add(obj);
         ctx.onFeedParsed(obj);

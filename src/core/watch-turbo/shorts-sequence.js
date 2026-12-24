@@ -1,4 +1,5 @@
 import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, extractCurrentVideoId, getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
+import { isShortsAdEntry } from '../payload-trimmer/feed-ads.js';
 import { wt2ReadJsonStr, wtMakeFastCachedResponse } from './constants.js';
 import {
   canInspectOpaqueBody,
@@ -40,6 +41,7 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
     const out = [];
     const seen = new Set();
     for (let i = 0; i < entries.length && out.length < maxCount; i++) {
+      if (isShortsAdEntry(entries[i])) continue;
       const ep = entries[i]?.command?.reelWatchEndpoint || entries[i]?.reelWatchEndpoint;
       const vid = isStr(ep?.videoId) && ep.videoId ? ep.videoId : null;
       if (!vid || vid === curVid || seen.has(vid)) continue;
@@ -193,6 +195,13 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
           try {
             const parsed = decodeJsonPayload(bytes, bodyText);
             if (parsed) {
+              if (config.trimWatchPayload && isFn(ctx.onFeedParsed)) {
+                const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
+                if (!trimmedFeeds.has(parsed)) {
+                  trimmedFeeds.add(parsed);
+                  try { ctx.onFeedParsed(parsed); } catch {}
+                }
+              }
               rec.parsedObj = parsed;
               prefetchUpcomingFromSequence(parsed, startGen, startSeqGen, true);
             }

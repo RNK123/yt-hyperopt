@@ -185,7 +185,11 @@ export function installNetPipeline(ctx, handlers) {
     if (!endpoint) return callDownstream(this, input, init, arguments);
 
     const isPlayerEp = endpoint === 'player' || endpoint === 'get_watch';
-    const isFeedEp = endpoint === 'browse' || endpoint === 'search';
+    const isFeedEp =
+      endpoint === 'browse' ||
+      endpoint === 'search' ||
+      endpoint === 'reel/reel_watch_sequence' ||
+      endpoint === 'reel/reel_item_watch';
     let effInput = input;
     let effInit = init;
     if (onShieldOut && isPlayerEp) {

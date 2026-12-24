@@ -147,7 +147,13 @@ export function createPageLoadWarmups(
     if (!config.enabled || !isObj(val) || trimmedInitialData.has(val)) return;
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
-    if (isShortsPath(p)) return;
+    if (isShortsPath(p)) {
+      if (Array.isArray(val.entries) || Array.isArray(val.reelWatchSequenceResponse?.entries)) {
+        const res = trimInitialDataObject(val, config);
+        if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
+      }
+      return;
+    }
     const res = trimInitialDataObject(val, config);
     if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
     if (!isMediaPath(p)) {

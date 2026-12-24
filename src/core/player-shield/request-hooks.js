@@ -150,7 +150,9 @@ export function installShieldRequestHooks(ctx, env) {
       res.onResponseReceivedActions !== undefined ||
       res.onResponseReceivedCommands !== undefined ||
       res.onResponseReceivedEndpoints !== undefined ||
-      res.overlay?.reelPlayerOverlayRenderer !== undefined
+      res.overlay?.reelPlayerOverlayRenderer !== undefined ||
+      (Array.isArray(res.entries) && res.responseContext !== undefined) ||
+      isObj(res.reelWatchSequenceResponse)
     ) {
       if (trimmedFeedObjs.has(res)) return;
       trimmedFeedObjs.add(res);
@@ -224,7 +226,9 @@ export function installShieldRequestHooks(ctx, env) {
               res.onResponseReceivedActions !== undefined ||
               res.onResponseReceivedCommands !== undefined ||
               res.onResponseReceivedEndpoints !== undefined ||
-              res.overlay !== undefined)
+              res.overlay !== undefined ||
+              res.entries !== undefined ||
+              res.reelWatchSequenceResponse !== undefined)
           ) {
             maybeTrimFeedInPlace(res, contents);
           }
