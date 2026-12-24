@@ -37,6 +37,7 @@ export const CORE_BOOT_FILES = [
   'src/core/player-shield/payload.js',
   'src/core/player-shield/request-hooks.js',
   'src/core/player-shield.js',
+  'src/core/payload-trimmer/low-view-filter.js',
   'src/core/payload-trimmer/feed-ads.js',
   'src/core/payload-trimmer.js',
   'src/core/page-load-accelerator/cold-preload.js',

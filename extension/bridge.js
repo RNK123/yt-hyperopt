@@ -11,7 +11,7 @@
     'silenceTelemetry', 'smartSpaHeapReset', 'trimMediaBuffer', 'autoDiscardBackgroundTabs', 'cdnPreconnect',
     'disableRipples', 'disableHeavyTransitions', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'warpHydrationBoost',
     'instantWatchPaint', 'predictiveWatchUi', 'trimWatchPayload', 'cleanMenus', 'proactiveAdShield',
-    'sponsorBlock', 'flashbangDefender', 'disableAutoTranslateTitles',
+    'sponsorBlock', 'flashbangDefender', 'disableAutoTranslateTitles', 'hideLowViewRecs',
   ]);
   const CONFIG_INT_BOUNDS = Object.assign(Object.create(null), {
     configVersion: [0, 1000],
@@ -28,6 +28,7 @@
     jsHeapResetMB: [0, 4096],
     elementPoolCap: [0, 75],
     maxInlinePreviewPlayers: [0, 12],
+    minRecViews: [50, 100000],
   });
   const VALID_SB_CATS = new Set([
     'sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic', 'preview', 'filler',

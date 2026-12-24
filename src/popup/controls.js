@@ -53,6 +53,8 @@ let sbCatCountEl = null;
 let sbCategoriesOpen = false;
 let autoDiscardDelayRow = null;
 let autoDiscardMinSelect = null;
+let minRecViewsRow = null;
+let minRecViewsSelect = null;
 let advancedGroupsBuilt = false;
 let advancedBuildHandle = null;
 let advancedBuildMode = null;
@@ -337,6 +339,59 @@ function updateAutoDiscardDelayUI() {
   setAttr(autoDiscardDelayRow, 'aria-hidden', enabled ? 'false' : 'true');
 }
 
+function createMinRecViewsRow() {
+  const row = createEl('div', 'sub-control-row is-collapsed', null, { 'aria-hidden': 'true' });
+  const label = createEl('label', 'sub-control-label', 'Seuil minimal de vues', { for: 'min-rec-views' });
+  const sel = createEl('select', 'select-input select-input-sm');
+  sel.id = 'min-rec-views';
+  sel.disabled = true;
+
+  for (const views of MIN_REC_VIEWS_PRESETS) {
+    const opt = createEl('option', '', formatMinRecViewsLabel(views));
+    opt.value = String(views);
+    sel.appendChild(opt);
+  }
+  sel.value = String(clampMinRecViews(currentConfig.minRecViews));
+  sel.addEventListener('change', () => {
+    const views = clampMinRecViews(sel.value);
+    currentConfig.minRecViews = views;
+    updateConfig({ minRecViews: views });
+  });
+
+  const wrap = appendChildren(createEl('div', 'select-wrap'), sel, createEl('span', 'select-chevron', null, { 'aria-hidden': 'true' }));
+  appendChildren(row, label, wrap);
+  minRecViewsRow = row;
+  minRecViewsSelect = sel;
+  return row;
+}
+
+function ensureMinRecViewsOption(views) {
+  if (!minRecViewsSelect) return;
+  const valStr = String(views);
+  const rawChildren = minRecViewsSelect.options || minRecViewsSelect.children;
+  if (rawChildren) {
+    for (let i = 0; i < rawChildren.length; i++) {
+      if (String(rawChildren[i].value) === valStr) return;
+    }
+  }
+  const opt = document.createElement('option');
+  opt.value = valStr;
+  opt.textContent = formatMinRecViewsLabel(views);
+  minRecViewsSelect.appendChild(opt);
+}
+
+function updateMinRecViewsUI() {
+  const enabled = Boolean(currentConfig.hideLowViewRecs);
+  const views = clampMinRecViews(currentConfig.minRecViews);
+  ensureMinRecViewsOption(views);
+  if (minRecViewsSelect) {
+    minRecViewsSelect.value = String(views);
+    minRecViewsSelect.disabled = !enabled;
+  }
+  setClass(minRecViewsRow, 'is-collapsed', !enabled);
+  setAttr(minRecViewsRow, 'aria-hidden', enabled ? 'false' : 'true');
+}
+
 function buildAdvancedGroups() {
   renderList(advancedGroupsEl, ADVANCED_GROUPS, ([id, title, defaultOpen, items]) => {
     const details = createEl('details', 'adv-group', null, { 'data-group': id, name: 'adv-accordion' });
@@ -357,6 +412,7 @@ function buildAdvancedGroups() {
       keys.push(item[0]);
       groupByKey.set(item[0], group);
       if (item[0] === 'autoDiscardBackgroundTabs') body.appendChild(createAutoDiscardDelayRow());
+      if (item[0] === 'hideLowViewRecs') body.appendChild(createMinRecViewsRow());
     }
 
     groupMeta.push(group);
@@ -376,6 +432,7 @@ function ensureAdvancedGroupsBuilt() {
   }
   updateGroupCounts();
   updateAutoDiscardDelayUI();
+  updateMinRecViewsUI();
 }
 
 function updateGroupCount(group) {

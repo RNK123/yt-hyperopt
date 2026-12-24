@@ -90,6 +90,7 @@ function replaceConfig(fullConfig) {
         ...fullConfig,
         sponsorBlockCategories: normalizeCategories(fullConfig?.sponsorBlockCategories),
         autoDiscardMinutes: clampAutoDiscardMinutes(fullConfig?.autoDiscardMinutes),
+        minRecViews: clampMinRecViews(fullConfig?.minRecViews),
       };
   currentConfig = { ...sanitized, sponsorBlockCategories: [...sanitized.sponsorBlockCategories] };
   const payload = { ...sanitized, sponsorBlockCategories: [...sanitized.sponsorBlockCategories] };
@@ -109,6 +110,7 @@ function handleToggleChange(key, checked) {
     const group = groupByKey.get(key);
     if (group) updateGroupCount(group);
     if (key === 'autoDiscardBackgroundTabs') updateAutoDiscardDelayUI();
+    if (key === 'hideLowViewRecs') updateMinRecViewsUI();
   }
   updateConfig({ [key]: Boolean(checked) });
 }

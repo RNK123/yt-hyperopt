@@ -137,7 +137,7 @@ export function installShieldRequestHooks(ctx, env) {
   // Note: win.JSON.stringify is intentionally NOT wrapped (avoids V8 builtin deopt on every YouTube JSON.stringify);
   // outbound /player & /get_watch bodies are patched at fetch/Request/XHR.send & TextEncoder.encode boundaries.
 
-  const trimmedWatchNextObjs = new WeakSet();
+  const trimmedWatchNextObjs = ctx.trimmedWatchNextObjs || (ctx.trimmedWatchNextObjs = new WeakSet());
   const trimmedFeedObjs = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
 
   function maybeTrimFeedInPlace(res, contents) {
@@ -185,7 +185,7 @@ export function installShieldRequestHooks(ctx, env) {
         const first = res[0];
         if (first === null || typeof first !== 'object') return res;
         const wantPlayer = config.proactiveAdShield;
-        const wantWn = Boolean(config.trimWatchPayload && ctx.onWatchNextParsed);
+        const wantWn = Boolean((config.trimWatchPayload || config.hideLowViewRecs) && ctx.onWatchNextParsed);
         if (!wantPlayer && !wantWn) return res;
         const lim = len < 8 ? len : 8;
         let hasPlayer = false;
@@ -208,7 +208,7 @@ export function installShieldRequestHooks(ctx, env) {
         if (config.proactiveAdShield && (res.playabilityStatus !== undefined || res.playerResponse !== undefined)) {
           handleParsedResponse(res);
         }
-        if (config.trimWatchPayload && (ctx.onWatchNextParsed || ctx.onFeedParsed)) {
+        if ((config.trimWatchPayload || config.hideLowViewRecs) && (ctx.onWatchNextParsed || ctx.onFeedParsed)) {
           const contents = res.contents;
           const wnResp = res.watchNextResponse;
           if (

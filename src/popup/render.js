@@ -48,6 +48,10 @@ function isConfigShallowEqual(a, b) {
       if (clampAutoDiscardMinutes(va) !== clampAutoDiscardMinutes(vb)) return false;
       continue;
     }
+    if (k === 'minRecViews') {
+      if (clampMinRecViews(va) !== clampMinRecViews(vb)) return false;
+      continue;
+    }
     if (va !== vb) return false;
   }
   return true;
@@ -265,6 +269,7 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false, skipSbU
 
   merged.sponsorBlockCategories = normalizeCategories(merged.sponsorBlockCategories);
   merged.autoDiscardMinutes = clampAutoDiscardMinutes(merged.autoDiscardMinutes);
+  merged.minRecViews = clampMinRecViews(merged.minRecViews);
 
   currentConfig = merged;
   configHydrated = true;
@@ -279,6 +284,7 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false, skipSbU
   updateGroupCounts();
   if (!skipSbUiUpdate) updateSponsorBlockCategoriesUI();
   updateAutoDiscardDelayUI();
+  updateMinRecViewsUI();
   updateHeaderAndDisabledState();
   if (!skipKpis && hasLiveSnapshot && lastStats) {
     renderKpis(lastStats, currentConfig);
