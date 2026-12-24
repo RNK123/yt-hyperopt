@@ -208,6 +208,13 @@ export function installShieldRequestHooks(ctx, env) {
         if (config.proactiveAdShield && (res.playabilityStatus !== undefined || res.playerResponse !== undefined)) {
           handleParsedResponse(res);
         }
+        if (
+          config.hideLowViewRecs &&
+          ctx.onShortsMetaParsed &&
+          (res.videoDetails?.videoId !== undefined || res.playerResponse?.videoDetails?.videoId !== undefined)
+        ) {
+          try { ctx.onShortsMetaParsed(res); } catch {}
+        }
         if ((config.trimWatchPayload || config.hideLowViewRecs) && (ctx.onWatchNextParsed || ctx.onFeedParsed)) {
           const contents = res.contents;
           const wnResp = res.watchNextResponse;

@@ -163,7 +163,7 @@ export function extractRecommendationViewCount(item) {
   if (target.lockupViewModel !== undefined) {
     return lvExtractFromLockup(target.lockupViewModel);
   }
-  const vr = target.videoRenderer || target.compactVideoRenderer || target.gridVideoRenderer;
+  const vr = target.videoRenderer || target.compactVideoRenderer || target.gridVideoRenderer || target.reelItemRenderer;
   if (vr !== undefined) {
     return lvExtractFromVideoRenderer(vr);
   }
@@ -176,6 +176,139 @@ export function extractRecommendationViewCount(item) {
     }
   }
   return null;
+}
+
+const LV_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const LV_DIGITS_ONLY_RE = /^\d+$/;
+
+function lvDecodeViewCountEntityVideoId(entityKey) {
+  if (!isStr(entityKey) || entityKey.length < 16 || typeof atob !== 'function') return null;
+  try {
+    const raw = atob(entityKey);
+    if (raw.length >= 13 && raw.charCodeAt(0) === 0x12 && raw.charCodeAt(1) === 11) {
+      const vid = raw.slice(2, 13);
+      if (LV_VIDEO_ID_RE.test(vid)) return vid;
+    }
+  } catch {}
+  return null;
+}
+
+function lvParseRawViewCount(raw) {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : null;
+  }
+  if (!isStr(raw)) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (LV_DIGITS_ONLY_RE.test(trimmed)) return Number(trimmed);
+  return parseViewCountText(trimmed, true);
+}
+
+function lvExtractShortsSubscriptionState(data) {
+  const mutations = data.frameworkUpdates?.entityBatchUpdate?.mutations;
+  if (Array.isArray(mutations)) {
+    for (let i = 0; i < mutations.length; i++) {
+      const sub = mutations[i]?.payload?.subscriptionStateEntity?.subscribed;
+      if (typeof sub === 'boolean') return sub;
+    }
+  }
+  const overlay = data.overlay?.reelPlayerOverlayRenderer;
+  if (isObj(overlay)) {
+    const directSub = overlay.subscribeButtonRenderer?.subscribed;
+    if (typeof directSub === 'boolean') return directSub;
+    const metaItems =
+      overlay.playerOverlay?.reelPlayerOverlayViewModel?.metapanel?.reelMetapanelViewModel?.metadataItems;
+    if (Array.isArray(metaItems)) {
+      for (let i = 0; i < metaItems.length; i++) {
+        const subVm =
+          metaItems[i]?.reelChannelBarViewModel?.subscribeButtonViewModel?.subscribeButtonViewModel;
+        if (typeof subVm?.isSubscribed === 'boolean') return subVm.isSubscribed;
+      }
+    }
+  }
+  return null;
+}
+
+export function extractShortsPlayerMeta(data) {
+  if (!isObj(data)) return null;
+  let videoId = null;
+  let views = null;
+  let isLive = false;
+
+  const vd = isObj(data.videoDetails)
+    ? data.videoDetails
+    : isObj(data.playerResponse?.videoDetails)
+      ? data.playerResponse.videoDetails
+      : null;
+  if (vd) {
+    if (isStr(vd.videoId) && vd.videoId) videoId = vd.videoId;
+    if (vd.isLive === true || vd.isUpcoming === true || vd.isLiveNow === true) {
+      isLive = true;
+    } else if (vd.viewCount !== undefined && vd.viewCount !== null) {
+      views = lvParseRawViewCount(vd.viewCount);
+    }
+  }
+
+  const panels = data.engagementPanels;
+  if ((views === null || !videoId) && Array.isArray(panels)) {
+    for (let i = 0; i < panels.length; i++) {
+      const items =
+        panels[i]?.engagementPanelSectionListRenderer?.content?.structuredDescriptionContentRenderer?.items;
+      if (!Array.isArray(items)) continue;
+      for (let j = 0; j < items.length; j++) {
+        const hdr = items[j]?.videoDescriptionHeaderRenderer;
+        if (!isObj(hdr)) continue;
+        if (views === null && !isLive) {
+          const viewsRaw = lvReadRunsText(hdr.views);
+          if (viewsRaw) {
+            const parsed = parseViewCountText(viewsRaw, false);
+            if (parsed !== null) views = parsed;
+          }
+        }
+        const factoids = hdr.factoid;
+        if (Array.isArray(factoids)) {
+          for (let k = 0; k < factoids.length; k++) {
+            const vcFactoid = factoids[k]?.viewCountFactoidRenderer;
+            if (!isObj(vcFactoid)) continue;
+            if (!videoId && isStr(vcFactoid.viewCountEntityKey)) {
+              videoId = lvDecodeViewCountEntityVideoId(vcFactoid.viewCountEntityKey);
+            }
+            if (views === null && !isLive) {
+              const fr = vcFactoid.factoid?.factoidRenderer;
+              if (isObj(fr)) {
+                const acc = fr.accessibilityText;
+                if (isStr(acc)) {
+                  const fromAcc = parseViewCountText(acc, false);
+                  if (fromAcc !== null) views = fromAcc;
+                }
+                if (views === null) {
+                  const valRaw = lvReadRunsText(fr.value);
+                  if (valRaw) {
+                    const fromVal = parseViewCountText(valRaw, true);
+                    if (fromVal !== null) views = fromVal;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (!videoId) {
+    const fallbackVid =
+      data.currentVideoEndpoint?.reelWatchEndpoint?.videoId ||
+      data.replacementEndpoint?.reelWatchEndpoint?.videoId ||
+      data.overlay?.reelPlayerOverlayRenderer?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer
+        ?.reelTitleOnClickCommand?.watchEndpoint?.videoId ||
+      null;
+    if (isStr(fallbackVid) && fallbackVid) videoId = fallbackVid;
+  }
+
+  const isSubscribed = lvExtractShortsSubscriptionState(data);
+  if (!videoId && views === null && !isLive && isSubscribed === null) return null;
+  return { videoId, views, isLive, isSubscribed };
 }
 
 export function isLowViewRecommendation(item, config) {

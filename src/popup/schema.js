@@ -65,7 +65,7 @@ const ADVANCED_GROUPS = [
     ['disableHeavyTransitions', 'Alléger les transitions UI', 'Supprime les transitions coûteuses de l’interface'],
     ['disableRipples', 'Couper les effets d’onde', 'Supprime les animations ripple sur les boutons'],
     ['disableLottieAnimations', 'Couper les animations Lottie', 'Allège les icônes animées et effets SVG'],
-    ['hideLowViewRecs', 'Masquer vidéos peu vues', 'Filtre les recommandations à très peu de vues (Accueil et colonne droite)'],
+    ['hideLowViewRecs', 'Masquer vidéos peu vues', 'Filtre les recommandations à très peu de vues (Accueil, colonne droite et Shorts)'],
   ]],
   ['memory', 'Mémoire & Lecteur', false, [
     ['offloadOffscreenImages', 'Décharger miniatures hors écran', 'Libère la RAM des images non visibles'],
