@@ -383,6 +383,47 @@ test('extractShortsPlayerMeta parses /player videoDetails, reel_item_watch engag
     extractShortsPlayerMeta({ videoDetails: { videoId: 'LiveShort01', viewCount: '12', isLive: true } }),
     { videoId: 'LiveShort01', views: null, isLive: true, isSubscribed: null }
   );
+  // 1b. /player microformat fallback (desktop Shorts omit videoDetails.viewCount) + reject short dummy IDs like "ux"
+  assert.deepEqual(
+    extractShortsPlayerMeta({
+      videoDetails: { videoId: 'Zn9_Zo2eHBE', isLiveContent: false },
+      microformat: { playerMicroformatRenderer: { viewCount: '197' } },
+    }),
+    { videoId: 'Zn9_Zo2eHBE', views: 197, isLive: false, isSubscribed: null }
+  );
+  assert.deepEqual(
+    extractShortsPlayerMeta({
+      videoDetails: { videoId: 'LiveMicro01' },
+      microformat: { playerMicroformatRenderer: { viewCount: '15', liveBroadcastDetails: { isLiveNow: true } } },
+    }),
+    { videoId: 'LiveMicro01', views: null, isLive: true, isSubscribed: null }
+  );
+  assert.deepEqual(
+    extractShortsPlayerMeta({ videoDetails: { videoId: 'ux', viewCount: '49' } }),
+    { videoId: null, views: 49, isLive: false, isSubscribed: null }
+  );
+  // 1c. URL-encoded likeStatusEntity key fallback for videoId when viewCountFactoidRenderer is absent
+  assert.deepEqual(
+    extractShortsPlayerMeta({
+      engagementPanels: [
+        {
+          engagementPanelSectionListRenderer: {
+            content: {
+              structuredDescriptionContentRenderer: {
+                items: [{ videoDescriptionHeaderRenderer: { views: { simpleText: '197\u00a0vues' } } }],
+              },
+            },
+          },
+        },
+      ],
+      frameworkUpdates: {
+        entityBatchUpdate: {
+          mutations: [{ payload: { likeStatusEntity: { key: 'EgtabjlfWm8yZUhCRSA-KAE%3D' } } }],
+        },
+      },
+    }),
+    { videoId: 'Zn9_Zo2eHBE', views: 197, isLive: false, isSubscribed: null }
+  );
 
   // 2. reel_item_watch engagementPanels + base64 viewCountEntityKey + subscriptionStateEntity
   const riw = {
@@ -593,6 +634,16 @@ test('shorts-low-view auto-skips low-view Shorts, respects direction, subscripti
   emit('yt-navigate-finish');
   assert.equal(jumps.length, 2);
 
+  // 6b. Clicking global sidebar /shorts (no videoId) from a channel page must NOT exempt the session
+  win.location.pathname = '/@creator';
+  emit('yt-navigate-finish');
+  emit('yt-navigate-start', { detail: { url: '/shorts' } });
+  win.location.pathname = '/shorts/GlobalLow01';
+  shortsEl.index = 0;
+  shortsMetaCache.set('GlobalLow01', { videoId: 'GlobalLow01', views: 197, isLive: false, isSubscribed: false });
+  emit('yt-navigate-finish');
+  assert.deepEqual(jumps[jumps.length - 1], { idx: 1, behavior: 'instant' });
+
   // 7. Entering Shorts from Subscriptions exempts only the clicked Short; next Short IS filtered
   win.location.pathname = '/feed/subscriptions';
   emit('yt-navigate-finish');
@@ -601,7 +652,7 @@ test('shorts-low-view auto-skips low-view Shorts, respects direction, subscripti
   shortsEl.index = 0;
   shortsMetaCache.set('SubClick001', { videoId: 'SubClick001', views: 3, isLive: false, isSubscribed: false });
   emit('yt-navigate-finish');
-  assert.equal(jumps.length, 2);
+  assert.equal(jumps.length, 3);
 
   shortsEl.index = 1;
   emit('wheel', { deltaY: 100 });

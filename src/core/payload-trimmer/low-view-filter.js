@@ -179,12 +179,17 @@ export function extractRecommendationViewCount(item) {
 }
 
 const LV_VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const LV_SHORT_VID_RE = /^[A-Za-z0-9_-]{6,20}$/;
 const LV_DIGITS_ONLY_RE = /^\d+$/;
 
 function lvDecodeViewCountEntityVideoId(entityKey) {
   if (!isStr(entityKey) || entityKey.length < 16 || typeof atob !== 'function') return null;
   try {
-    const raw = atob(entityKey);
+    let normalized = entityKey.includes('%') ? decodeURIComponent(entityKey) : entityKey;
+    if (normalized.includes('-') || normalized.includes('_')) {
+      normalized = normalized.replace(/-/g, '+').replace(/_/g, '/');
+    }
+    const raw = atob(normalized);
     if (raw.length >= 13 && raw.charCodeAt(0) === 0x12 && raw.charCodeAt(1) === 11) {
       const vid = raw.slice(2, 13);
       if (LV_VIDEO_ID_RE.test(vid)) return vid;
@@ -241,11 +246,25 @@ export function extractShortsPlayerMeta(data) {
       ? data.playerResponse.videoDetails
       : null;
   if (vd) {
-    if (isStr(vd.videoId) && vd.videoId) videoId = vd.videoId;
+    if (isStr(vd.videoId) && LV_SHORT_VID_RE.test(vd.videoId)) videoId = vd.videoId;
     if (vd.isLive === true || vd.isUpcoming === true || vd.isLiveNow === true) {
       isLive = true;
     } else if (vd.viewCount !== undefined && vd.viewCount !== null) {
       views = lvParseRawViewCount(vd.viewCount);
+    }
+  }
+
+  const mf = isObj(data.microformat?.playerMicroformatRenderer)
+    ? data.microformat.playerMicroformatRenderer
+    : isObj(data.playerResponse?.microformat?.playerMicroformatRenderer)
+      ? data.playerResponse.microformat.playerMicroformatRenderer
+      : null;
+  if (mf) {
+    if (mf.liveBroadcastDetails?.isLiveNow === true) {
+      isLive = true;
+      views = null;
+    } else if (views === null && !isLive && mf.viewCount !== undefined && mf.viewCount !== null) {
+      views = lvParseRawViewCount(mf.viewCount);
     }
   }
 
@@ -297,13 +316,29 @@ export function extractShortsPlayerMeta(data) {
   }
 
   if (!videoId) {
+    const mutations = data.frameworkUpdates?.entityBatchUpdate?.mutations;
+    if (Array.isArray(mutations)) {
+      for (let i = 0; i < mutations.length; i++) {
+        const key = mutations[i]?.payload?.likeStatusEntity?.key || mutations[i]?.entityKey;
+        if (isStr(key)) {
+          const decoded = lvDecodeViewCountEntityVideoId(key);
+          if (decoded) {
+            videoId = decoded;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (!videoId) {
     const fallbackVid =
       data.currentVideoEndpoint?.reelWatchEndpoint?.videoId ||
       data.replacementEndpoint?.reelWatchEndpoint?.videoId ||
       data.overlay?.reelPlayerOverlayRenderer?.reelPlayerHeaderSupportedRenderers?.reelPlayerHeaderRenderer
         ?.reelTitleOnClickCommand?.watchEndpoint?.videoId ||
       null;
-    if (isStr(fallbackVid) && fallbackVid) videoId = fallbackVid;
+    if (isStr(fallbackVid) && LV_SHORT_VID_RE.test(fallbackVid)) videoId = fallbackVid;
   }
 
   const isSubscribed = lvExtractShortsSubscriptionState(data);

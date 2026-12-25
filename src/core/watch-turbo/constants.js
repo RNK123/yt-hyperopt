@@ -195,6 +195,13 @@ export function wtPreparseJson(ctx, rt, raw) {
       ) {
         ctx.onWatchNextParsed(obj);
       }
+      if (
+        ctx.config.hideLowViewRecs &&
+        isFn(ctx.onShortsMetaParsed) &&
+        (obj.videoDetails?.videoId !== undefined || obj.playerResponse?.videoDetails?.videoId !== undefined)
+      ) {
+        try { ctx.onShortsMetaParsed(obj); } catch {}
+      }
     }
     return obj;
   } catch {
