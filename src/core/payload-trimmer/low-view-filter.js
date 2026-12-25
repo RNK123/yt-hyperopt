@@ -209,29 +209,61 @@ function lvParseRawViewCount(raw) {
   return parseViewCountText(trimmed, true);
 }
 
-function lvExtractShortsSubscriptionState(data) {
-  const mutations = data.frameworkUpdates?.entityBatchUpdate?.mutations;
-  if (Array.isArray(mutations)) {
-    for (let i = 0; i < mutations.length; i++) {
-      const sub = mutations[i]?.payload?.subscriptionStateEntity?.subscribed;
-      if (typeof sub === 'boolean') return sub;
-    }
+function lvNormalizeEntityKey(key) {
+  if (!isStr(key) || !key) return '';
+  if (!key.includes('%')) return key;
+  try {
+    return decodeURIComponent(key);
+  } catch {
+    return key;
   }
+}
+
+function lvExtractShortsSubscriptionState(data) {
+  let expectedSubKey = '';
+  let overlaySub = null;
   const overlay = data.overlay?.reelPlayerOverlayRenderer;
   if (isObj(overlay)) {
     const directSub = overlay.subscribeButtonRenderer?.subscribed;
-    if (typeof directSub === 'boolean') return directSub;
+    if (typeof directSub === 'boolean') overlaySub = directSub;
     const metaItems =
       overlay.playerOverlay?.reelPlayerOverlayViewModel?.metapanel?.reelMetapanelViewModel?.metadataItems;
     if (Array.isArray(metaItems)) {
       for (let i = 0; i < metaItems.length; i++) {
-        const subVm =
-          metaItems[i]?.reelChannelBarViewModel?.subscribeButtonViewModel?.subscribeButtonViewModel;
-        if (typeof subVm?.isSubscribed === 'boolean') return subVm.isSubscribed;
+        const chBar = metaItems[i]?.reelChannelBarViewModel;
+        if (!isObj(chBar)) continue;
+        if (!expectedSubKey && isStr(chBar.subscribeStateEntityStoreKey) && chBar.subscribeStateEntityStoreKey) {
+          expectedSubKey = lvNormalizeEntityKey(chBar.subscribeStateEntityStoreKey);
+        }
+        const subVm = chBar.subscribeButtonViewModel?.subscribeButtonViewModel;
+        if (overlaySub === null && typeof subVm?.isSubscribed === 'boolean') {
+          overlaySub = subVm.isSubscribed;
+        }
       }
     }
   }
-  return null;
+  const mutations = data.frameworkUpdates?.entityBatchUpdate?.mutations;
+  if (Array.isArray(mutations)) {
+    let fallbackSub = null;
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      const sse = m?.payload?.subscriptionStateEntity;
+      const sub = sse?.subscribed;
+      if (typeof sub !== 'boolean') continue;
+      if (expectedSubKey) {
+        if (
+          lvNormalizeEntityKey(m.entityKey) === expectedSubKey ||
+          lvNormalizeEntityKey(sse.key) === expectedSubKey
+        ) {
+          return sub;
+        }
+      } else if (fallbackSub === null) {
+        fallbackSub = sub;
+      }
+    }
+    if (!expectedSubKey && fallbackSub !== null) return fallbackSub;
+  }
+  return overlaySub;
 }
 
 export function extractShortsPlayerMeta(data) {

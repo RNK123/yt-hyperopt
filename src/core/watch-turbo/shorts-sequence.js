@@ -195,7 +195,7 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
           try {
             const parsed = decodeJsonPayload(bytes, bodyText);
             if (parsed) {
-              if (config.trimWatchPayload && isFn(ctx.onFeedParsed)) {
+              if ((config.trimWatchPayload || config.hideLowViewRecs) && isFn(ctx.onFeedParsed)) {
                 const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
                 if (!trimmedFeeds.has(parsed)) {
                   trimmedFeeds.add(parsed);

@@ -5,9 +5,13 @@ const MAX_CONSECUTIVE_AUTO_SKIPS = 8;
 const SKIP_DEDUP_MS = 400;
 const RETRY_DELAY_MS = 250;
 const POST_SKIP_VERIFY_MS = 900;
-const MAX_RETRY_ATTEMPTS = 6;
+const MAX_RETRY_ATTEMPTS = 12;
+const MAX_VERIFY_ATTEMPTS = 2;
+const GLOBAL_SHORTS_CLICK_TTL_MS = 2500;
 const EXEMPT_SESSION_PATH_RE = /^\/(?:@|channel\/|c\/|user\/|playlist\b)/;
 const EXEMPT_ENTRY_PATH_RE = /^\/(?:feed\/(?:subscriptions|history|library|you)\b|results\b)/;
+const DOM_SUBSCRIBED_SELECTOR =
+  'ytd-subscribe-button-renderer[subscribed], yt-subscribe-button-view-model[subscribed], subscribe-button-view-model[subscribed]';
 
 function extractShortsVideoIdFromPath(pathname) {
   if (!isStr(pathname) || !pathname.startsWith('/shorts/')) return null;
@@ -46,15 +50,41 @@ function getActiveShortContainer(shortsEl, doc) {
   );
 }
 
+function isSubscribedElement(el) {
+  if (!el) return false;
+  const attr = el.getAttribute?.('subscribed');
+  return attr !== 'false' && el.subscribed !== false;
+}
+
 function isDomSubscribedOnActiveShort(doc) {
   const shortsEl = doc?.querySelector?.('ytd-shorts') || null;
   const activeReel = getActiveShortContainer(shortsEl, doc);
-  if (!activeReel || !isFn(activeReel.querySelector)) return false;
-  return Boolean(
-    activeReel.querySelector(
-      'ytd-subscribe-button-renderer[subscribed], yt-subscribe-button-view-model[subscribed], subscribe-button-view-model[subscribed]'
-    )
-  );
+  if (!activeReel) return false;
+  if (isFn(activeReel.querySelectorAll)) {
+    const nodes = activeReel.querySelectorAll(DOM_SUBSCRIBED_SELECTOR);
+    for (let i = 0; i < nodes.length; i++) {
+      if (isSubscribedElement(nodes[i])) return true;
+    }
+    return false;
+  }
+  return isFn(activeReel.querySelector) ? isSubscribedElement(activeReel.querySelector(DOM_SUBSCRIBED_SELECTOR)) : false;
+}
+
+function isGlobalShortsGuideEntry(target) {
+  const el = target?.nodeType === 3 ? target.parentElement : target;
+  if (!el || !isFn(el.closest)) return false;
+  const entry = el.closest('ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer');
+  if (!entry) return false;
+  const a = entry.querySelector?.('a') || null;
+  const href = a?.getAttribute?.('href') || '';
+  const title = a?.getAttribute?.('title') || '';
+  if (href === '/shorts' || href === '/shorts/' || title.toLowerCase() === 'shorts') return true;
+  const d = entry.data || entry.__data?.data || null;
+  if (d?.navigationEndpoint?.reelWatchEndpoint) return true;
+  const iconType = d?.icon?.iconType || d?.activeIcon?.iconType || '';
+  if (isStr(iconType) && iconType.includes('SHORTS')) return true;
+  const txt = entry.textContent;
+  return isStr(txt) && txt.trim().toLowerCase() === 'shorts';
 }
 
 function advanceShortsSlide(doc, win, dir, preferButtonFallback = false) {
@@ -64,7 +94,10 @@ function advanceShortsSlide(doc, win, dir, preferButtonFallback = false) {
   const targetIdx = curIdx !== null ? curIdx + effDir : null;
 
   if (shortsEl) {
-    shortsEl.__ythoWheelJump = null;
+    shortsEl.__ythoWheelJump =
+      curIdx !== null && targetIdx !== null && targetIdx >= 0
+        ? { fromIndex: curIdx, targetIndex: targetIdx, at: Date.now() }
+        : null;
     try { shortsEl.scrollToVideoThrottle?.stop?.(); } catch {}
   }
 
@@ -156,6 +189,8 @@ export function installDeferredShortsLowView(ctx) {
   let wasOnShorts = isShortsPath(win.location?.pathname);
   let lastNonShortsPath = wasOnShorts ? null : (win.location?.pathname || '/');
   let sawGlobalShortsNav = false;
+  let pendingShortsNav = false;
+  let lastGlobalShortsClickAt = 0;
   let exemptSession = false;
   let exemptEntryVideoId = null;
   let lastDir = 1;
@@ -187,6 +222,8 @@ export function installDeferredShortsLowView(ctx) {
     cancelVerify();
     wasOnShorts = false;
     sawGlobalShortsNav = false;
+    pendingShortsNav = false;
+    lastGlobalShortsClickAt = 0;
     if (isStr(nonShortsPath)) lastNonShortsPath = nonShortsPath;
     exemptSession = false;
     exemptEntryVideoId = null;
@@ -208,6 +245,17 @@ export function installDeferredShortsLowView(ctx) {
     return extractShortsVideoIdFromPath(win.location?.pathname);
   }
 
+  function ingestCandidateMeta(obj, videoId) {
+    if (!obj || typeof obj !== 'object') return null;
+    if (isFn(ctx.onShortsMetaParsed)) {
+      ctx.onShortsMetaParsed(obj, videoId);
+      const updated = ctx.shortsMetaCache?.get(videoId) || null;
+      if (updated && updated.views !== null && updated.views !== undefined) return updated;
+    }
+    const parsed = extractShortsPlayerMeta(obj);
+    return parsed && parsed.views !== null && parsed.views !== undefined ? { ...parsed, videoId } : null;
+  }
+
   function readMetaForVideo(videoId) {
     const cached = ctx.shortsMetaCache?.get(videoId) || null;
     if (cached && cached.views !== null && cached.views !== undefined) {
@@ -216,13 +264,38 @@ export function installDeferredShortsLowView(ctx) {
     const player = doc?.getElementById?.('shorts-player');
     const pr = isFn(player?.getPlayerResponse) ? player.getPlayerResponse() : null;
     if (pr && pr.videoDetails?.videoId === videoId) {
-      if (isFn(ctx.onShortsMetaParsed)) {
-        ctx.onShortsMetaParsed(pr);
-        return ctx.shortsMetaCache?.get(videoId) || extractShortsPlayerMeta(pr);
-      }
-      return extractShortsPlayerMeta(pr);
+      const fromPlayer = ingestCandidateMeta(pr, videoId);
+      if (fromPlayer) return fromPlayer;
     }
-    return cached;
+    const shortsEl = doc?.querySelector?.('ytd-shorts') || null;
+    const seqLists = [shortsEl?.__data?.shortsProcessedSequence, shortsEl?.__data?.shortsSequence];
+    for (let s = 0; s < seqLists.length; s++) {
+      const list = seqLists[s];
+      if (!Array.isArray(list)) continue;
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
+        const rwe = e?.command?.reelWatchEndpoint || e?.reelWatchEndpoint;
+        const eVid = rwe?.videoId || e?.videoId;
+        if (eVid !== videoId) continue;
+        const pf = rwe?.unserializedPrefetchData || e?.unserializedPrefetchData;
+        if (pf && typeof pf === 'object') {
+          const fromPfPr = ingestCandidateMeta(pf.playerResponse, videoId);
+          if (fromPfPr) return fromPfPr;
+          const fromPfRiw = ingestCandidateMeta(pf.reelItemWatchResponse, videoId);
+          if (fromPfRiw) return fromPfRiw;
+        }
+      }
+    }
+    const activeReel = getActiveShortContainer(shortsEl, doc);
+    if (activeReel) {
+      const rvr = activeReel.querySelector?.('ytd-reel-video-renderer') || activeReel;
+      const rvrData = rvr?.data || rvr?.__data?.data || null;
+      if (rvrData) {
+        const fromRvr = ingestCandidateMeta(rvrData, videoId);
+        if (fromRvr) return fromRvr;
+      }
+    }
+    return ctx.shortsMetaCache?.get(videoId) || cached;
   }
 
   function scheduleRetry(videoId) {
@@ -249,9 +322,9 @@ export function installDeferredShortsLowView(ctx) {
     }, RETRY_DELAY_MS);
   }
 
-  function schedulePostSkipVerify(videoId, prevIdx, prevTop) {
+  function schedulePostSkipVerify(videoId, prevIdx, prevTop, attempt = 0) {
     cancelVerify();
-    if (!isFn(setTimer)) return;
+    if (!isFn(setTimer) || attempt >= MAX_VERIFY_ATTEMPTS) return;
     verifyTimer = setTimer(() => {
       verifyTimer = null;
       if (!config?.enabled || !config?.hideLowViewRecs) return;
@@ -259,15 +332,21 @@ export function installDeferredShortsLowView(ctx) {
       if (consecutiveAutoSkips >= MAX_CONSECUTIVE_AUTO_SKIPS) return;
       const shortsEl = doc?.querySelector?.('ytd-shorts') || null;
       const curIdx = getCurrentShortsIndex(shortsEl, doc);
-      if (prevIdx !== null && curIdx !== null && curIdx !== prevIdx) return;
       const scroller =
         shortsEl?.shortsContainer ||
         shortsEl?.pageScrollElement ||
         shortsEl?.querySelector?.('#shorts-container');
-      if (prevTop !== null && scroller && Math.abs((scroller.scrollTop || 0) - prevTop) > 8) {
+      const movedAway =
+        (prevIdx !== null && curIdx !== null && curIdx !== prevIdx) ||
+        (prevTop !== null && scroller && Math.abs((scroller.scrollTop || 0) - prevTop) > 8);
+      if (movedAway && attempt === 0) {
+        schedulePostSkipVerify(videoId, curIdx, scroller ? scroller.scrollTop || 0 : prevTop, attempt + 1);
         return;
       }
       advanceShortsSlide(doc, win, lastDir, true);
+      if (attempt + 1 < MAX_VERIFY_ATTEMPTS) {
+        schedulePostSkipVerify(videoId, curIdx, scroller ? scroller.scrollTop || 0 : prevTop, attempt + 1);
+      }
     }, POST_SKIP_VERIFY_MS);
   }
 
@@ -349,35 +428,49 @@ export function installDeferredShortsLowView(ctx) {
       'yt-navigate-start',
       (ev) => {
         const curPath = win.location?.pathname || '';
+        const rwe = ev?.detail?.endpoint?.reelWatchEndpoint;
         const destUrl =
           ev?.detail?.url ||
           ev?.detail?.endpoint?.commandMetadata?.webCommandMetadata?.url ||
           '';
-        if (!isShortsPath(curPath)) {
-          lastNonShortsPath = curPath || '/';
-          if (isStr(destUrl) && destUrl.startsWith('/shorts')) {
-            const destVid = extractShortsVideoIdFromPath(destUrl);
-            sawGlobalShortsNav = !destVid;
-            if (destVid) {
-              applySourceExemption(lastNonShortsPath, destVid);
-            } else {
-              exemptSession = false;
-              exemptEntryVideoId = null;
-            }
+        const destVid =
+          extractShortsVideoIdFromPath(destUrl) ||
+          (isStr(rwe?.videoId) && rwe.videoId.length >= 6 && rwe.videoId.length <= 20 ? rwe.videoId : null);
+        const isShortsDest = (isStr(destUrl) && destUrl.startsWith('/shorts')) || Boolean(rwe);
+        const isGlobalGuideNav =
+          (lastGlobalShortsClickAt > 0 && Date.now() - lastGlobalShortsClickAt < GLOBAL_SHORTS_CLICK_TTL_MS) ||
+          rwe?.inputType === 'REEL_WATCH_INPUT_TYPE_SEEDLESS' ||
+          (isShortsDest && !destVid);
+
+        if (isShortsDest) {
+          pendingShortsNav = true;
+          if (isGlobalGuideNav) {
+            sawGlobalShortsNav = true;
+            exemptSession = false;
+            exemptEntryVideoId = null;
+            consecutiveAutoSkips = 0;
+          } else if (!isShortsPath(curPath)) {
+            lastNonShortsPath = curPath || '/';
+            sawGlobalShortsNav = false;
+            applySourceExemption(lastNonShortsPath, destVid);
           }
-        } else if (isStr(destUrl) && !destUrl.startsWith('/shorts')) {
+        } else if (isShortsPath(curPath) && isStr(destUrl) && !destUrl.startsWith('/shorts')) {
           resetSession(destUrl);
+        } else {
+          pendingShortsNav = false;
         }
       },
-      { passive: true }
+      { capture: true, passive: true }
     );
 
     const onRouteSync = () => {
       const curPath = win.location?.pathname || '';
       if (!isShortsPath(curPath)) {
+        if (pendingShortsNav) return;
         resetSession(curPath || '/');
         return;
       }
+      pendingShortsNav = false;
       const vid = extractShortsVideoIdFromPath(curPath);
       if (!wasOnShorts) {
         wasOnShorts = true;
@@ -407,7 +500,23 @@ export function installDeferredShortsLowView(ctx) {
         evaluateCurrent();
       };
       doc.addEventListener('loadedmetadata', onVideoReady, { capture: true, passive: true });
+      doc.addEventListener('loadeddata', onVideoReady, { capture: true, passive: true });
+      doc.addEventListener('canplay', onVideoReady, { capture: true, passive: true });
       doc.addEventListener('playing', onVideoReady, { capture: true, passive: true });
+      const onGuideIntent = (ev) => {
+        if (!config?.enabled || !config?.hideLowViewRecs) return;
+        if (isGlobalShortsGuideEntry(ev?.target)) {
+          lastGlobalShortsClickAt = Date.now();
+          sawGlobalShortsNav = true;
+          exemptSession = false;
+          exemptEntryVideoId = null;
+          consecutiveAutoSkips = 0;
+        } else if (lastGlobalShortsClickAt !== 0) {
+          lastGlobalShortsClickAt = 0;
+        }
+      };
+      doc.addEventListener('pointerdown', onGuideIntent, { capture: true, passive: true });
+      doc.addEventListener('click', onGuideIntent, { capture: true, passive: true });
     }
 
     if (isFn(win?.addEventListener)) {
