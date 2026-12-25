@@ -1,6 +1,7 @@
 import {
   callFetch,
   getApiEndpoint,
+  getYtcfgValue,
   getRequestUrl,
   isChannelPath,
   isFn,
@@ -32,6 +33,8 @@ const CDN_ORIGINS = [
   { origin: 'https://www.gstatic.com', anonymous: false, key: 'https://www.gstatic.com|0' },
 ];
 const MAX_PRECONNECT_ENTRIES = 10;
+const PLA_ACCOUNT_MENU_CACHE_TTL_MS = 60000;
+const PLA_ACCOUNT_MENU_CACHE_MAX = 4;
 
 const PLA_NOOP_MENUS = { restore() {}, clear() {}, trim: (_k, t) => t, trimObj() {} };
 const PLA_NOOP_DEFERRED_WARMUPS = {
@@ -182,6 +185,57 @@ export function installPageLoadAccelerator(ctx) {
 
   let mediaWarmedOnFetch = false;
 
+  const accountMenuCache = new Map();
+  function clearAccountMenuCache() {
+    if (accountMenuCache.size > 0) accountMenuCache.clear();
+  }
+  function buildAccountMenuCacheKey(urlStr, input, init) {
+    if (init && init.body != null && !isStr(init.body)) return null;
+    const darkFlag = doc?.documentElement?.hasAttribute?.('dark') ? 1 : 0;
+    const sessionSig = `${Boolean(getYtcfgValue(win, 'LOGGED_IN'))}:${getYtcfgValue(win, 'SESSION_INDEX') ?? ''}:${getYtcfgValue(win, 'DELEGATED_SESSION_ID') ?? ''}:${getYtcfgValue(win, 'HL') ?? ''}:${getYtcfgValue(win, 'GL') ?? ''}:${darkFlag}`;
+    let bodyTag = '';
+    if (isStr(init?.body)) {
+      const raw = init.body;
+      if (raw.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (isObj(parsed)) {
+            const stable = {};
+            for (const k of Object.keys(parsed)) {
+              if (k !== 'context') stable[k] = parsed[k];
+            }
+            if (isObj(parsed?.context?.user)) stable.__u = parsed.context.user;
+            bodyTag = JSON.stringify(stable);
+          } else {
+            bodyTag = raw;
+          }
+        } catch {
+          bodyTag = raw;
+        }
+      } else {
+        bodyTag = raw;
+      }
+    } else if (input && !isStr(input)) {
+      bodyTag = `req:${input?.headers?.get?.('content-type') || ''}:${input?.headers?.get?.('content-encoding') || ''}`;
+    } else {
+      bodyTag = '';
+    }
+    return `${urlStr}\0${sessionSig}\0${bodyTag}`;
+  }
+  function storeAccountMenuCache(cacheKey, bodyText, contentType) {
+    if (!cacheKey || !bodyText) return;
+    if (accountMenuCache.size >= PLA_ACCOUNT_MENU_CACHE_MAX && !accountMenuCache.has(cacheKey)) {
+      const firstKey = accountMenuCache.keys().next().value;
+      if (firstKey !== undefined) accountMenuCache.delete(firstKey);
+    }
+    accountMenuCache.set(cacheKey, { bodyText, contentType, ts: Date.now() });
+  }
+  function invalidateIfInsideMenu(ev) {
+    if (accountMenuCache.size === 0) return;
+    if (ev?.type === 'keydown' && !(ev.key === 'Enter' || ev.key === ' ')) return;
+    if (ev?.target?.closest?.('ytd-multi-page-menu-renderer')) clearAccountMenuCache();
+  }
+
   // 2. Menu Payload Trimming (/guide & /account/account_menu) — zero artificial request stalling
   function handleFetch(input, init, urlStr, nativeFetch, thisArg, args, precomputedEndpoint = null) {
     if (!config.enabled) return null;
@@ -200,12 +254,29 @@ export function installPageLoadAccelerator(ctx) {
     const method = rawMethod === 'POST' || rawMethod === 'GET' ? rawMethod : rawMethod.toUpperCase();
     if (method !== 'GET' && method !== 'POST') return null;
 
+    const menuCacheKey = menuKey === 'account_menu' && method === 'POST' && isFn(win.Response)
+      ? buildAccountMenuCacheKey(urlStr, input, init)
+      : null;
+
+    if (menuCacheKey) {
+      const hit = accountMenuCache.get(menuCacheKey);
+      if (hit && Date.now() - hit.ts < PLA_ACCOUNT_MENU_CACHE_TTL_MS) {
+        return Promise.resolve(makeJsonResponse(win, {
+          bodyText: hit.bodyText,
+          status: 200,
+          statusText: 'OK',
+          contentType: hit.contentType,
+        }));
+      }
+      if (hit) accountMenuCache.delete(menuCacheKey);
+    }
+
     return callFetch(nativeFetch, thisArg, input, init, args).then((res) => {
       if (!res || res.status !== 200) return res;
       const contentType = res.headers?.get?.('Content-Type') || 'application/json';
       if (!isJsonContentType(contentType)) return res;
 
-      if (ctx.hasJsonParseHook && isFn(res.json)) {
+      if (!menuCacheKey && ctx.hasJsonParseHook && isFn(res.json)) {
         const origJson = res.json.bind(res);
         try {
           res.json = function hyperTrimmedMenuJson() {
@@ -219,14 +290,18 @@ export function installPageLoadAccelerator(ctx) {
       }
 
       if (isFn(res.text) && isFn(win.Response)) {
-        return res.text().then((bodyText) =>
-          makeJsonResponse(win, {
-            bodyText: getMenuHeights(true).trim(menuKey, bodyText),
+        return res.text().then((bodyText) => {
+          const trimmedBody = getMenuHeights(true).trim(menuKey, bodyText);
+          if (menuCacheKey && config.enabled && config.cleanMenus) {
+            storeAccountMenuCache(menuCacheKey, trimmedBody, contentType);
+          }
+          return makeJsonResponse(win, {
+            bodyText: trimmedBody,
             status: res.status,
             statusText: res.statusText || 'OK',
             contentType,
-          })
-        );
+          });
+        });
       }
 
       return res;
@@ -268,13 +343,21 @@ export function installPageLoadAccelerator(ctx) {
     onSharedEvent(win, 'yt-navigate-finish', () => {
       warmups.warmAvatar();
       getMenuHeights().restore();
+      clearAccountMenuCache();
     }, { passive: true });
+    onSharedEvent(win, 'pagehide', clearAccountMenuCache, { passive: true });
+    if (doc && isFn(doc.addEventListener)) {
+      onSharedEvent(doc, 'click', invalidateIfInsideMenu, { capture: true, passive: true });
+      onSharedEvent(doc, 'keydown', invalidateIfInsideMenu, { capture: true, passive: true });
+    }
   }
 
   warmups.warmAvatar();
 
   return {
     handleFetch,
+    clearAccountMenuCache,
+    invalidateIfInsideMenu,
     injectPreconnect,
     warmMediaOrigin,
     warmPlayerAssetsForIntent: () => getDeferredWarmups().warmAssetsForIntent(),
@@ -292,6 +375,7 @@ export function installPageLoadAccelerator(ctx) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {
         if (!config.enabled || !config.cleanMenus) menuHeightsInst?.clear();
         else getMenuHeights().restore();
+        clearAccountMenuCache();
       }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('instantWatchPaint')) {
         if (!config.enabled || !config.instantWatchPaint) {

@@ -4,7 +4,7 @@ import { ptMkSet, ptTrimJsonPayload, stripServiceTrackingParams } from './feed-a
 const BASE_YT_ORIGIN = 'https://www.youtube.com';
 
 const ACCOUNT_MENU_HIDDEN_ICONS = ptMkSet(
-  'YOUTUBE_STUDIO CREATOR_STUDIO MONOCHROME_YOUTUBE_STUDIO YOUTUBE_STUDIO_LOGO YOUTUBE_STUDIO_OUTLINE SHIELD_WITH_AVATAR PRIVACY_INFO MENU_YOUR_DATA HELP HELP_OUTLINE FEEDBACK FEEDBACK_OUTLINE YOUTUBE_STUDIO_CAIRO CREATOR_STUDIO_CAIRO MONOCHROME_YOUTUBE_STUDIO_CAIRO YOUTUBE_STUDIO_LOGO_CAIRO YOUTUBE_STUDIO_OUTLINE_CAIRO SHIELD_WITH_AVATAR_CAIRO PRIVACY_INFO_CAIRO MENU_YOUR_DATA_CAIRO HELP_CAIRO HELP_OUTLINE_CAIRO FEEDBACK_CAIRO FEEDBACK_OUTLINE_CAIRO'
+  'YOUTUBE_STUDIO CREATOR_STUDIO MONOCHROME_YOUTUBE_STUDIO YOUTUBE_STUDIO_LOGO YOUTUBE_STUDIO_OUTLINE SHIELD_WITH_AVATAR PRIVACY_INFO MENU_YOUR_DATA HELP HELP_OUTLINE FEEDBACK FEEDBACK_OUTLINE ADMIN_PANEL_SETTINGS RESTRICTED_MODE FLAG FLAG_OUTLINE'
 );
 const GUIDE_CORE_BROWSE_IDS = ptMkSet(
   'FEwhat_to_watch FEsubscriptions FElibrary FEhistory FEplaylist_aggregation FEchannels FEclips FEdownloads FEmy_videos SPaccount_overview VLWL VLLL'
@@ -56,11 +56,24 @@ function ptIsPathBoundary(raw, idx) {
 
 function matchHiddenAccountUrl(raw) {
   if (!isStr(raw) || !raw) return false;
+  if (raw.charCodeAt(0) === 47 && raw.charCodeAt(1) !== 47) {
+    if (raw.startsWith('/reporthistory') && ptIsPathBoundary(raw, 14)) return true;
+    if (raw.startsWith('/create_channel') && raw.includes('upsell=studio')) {
+      const u = parseEndpointUrl(raw);
+      return Boolean(u && u.pathname === '/create_channel' && u.searchParams.get('upsell') === 'studio');
+    }
+    return false;
+  }
   if (raw.startsWith('https://studio.youtube.com') && ptIsPathBoundary(raw, 26) || raw.startsWith('https://studio.youtube.com/')) {
     return true;
   }
   if (raw.startsWith('https://myaccount.google.com/yourdata/youtube')) return true;
-  if (!raw.includes('studio.youtube.com') && !raw.includes('/yourdata/youtube') && !raw.includes('/create_channel')) {
+  if (
+    !raw.includes('studio.youtube.com') &&
+    !raw.includes('/yourdata/youtube') &&
+    !raw.includes('/create_channel') &&
+    !raw.includes('/reporthistory')
+  ) {
     return false;
   }
   const u = parseEndpointUrl(raw);
@@ -68,6 +81,7 @@ function matchHiddenAccountUrl(raw) {
   const host = u.hostname.toLowerCase();
   if (host === 'studio.youtube.com') return true;
   if (host === 'myaccount.google.com' && u.pathname.includes('/yourdata/youtube')) return true;
+  if ((host === 'www.youtube.com' || host === 'm.youtube.com') && u.pathname === '/reporthistory') return true;
   return (
     (host === 'www.youtube.com' || host === 'm.youtube.com') &&
     u.pathname === '/create_channel' &&
@@ -86,11 +100,20 @@ function cmdMatchesUrl(cmd, pred) {
 function isHiddenAccountMenuCommand(cmd) {
   if (!isObj(cmd)) return false;
   if (cmd.userFeedbackEndpoint || cmd.sendFeedbackEndpoint) return true;
+  if (getCommandBrowseId(cmd) === 'SPreport_history') return true;
   const sigActions = cmd.signalServiceEndpoint?.actions || cmd.signalNavigationEndpoint?.actions;
   if (Array.isArray(sigActions)) {
     for (let i = 0; i < sigActions.length; i++) {
       const act = sigActions[i];
-      if (isObj(act) && (act.signalAction?.signal === 'HELP' || act.sendFeedbackAction)) return true;
+      if (
+        isObj(act) &&
+        (act.signalAction?.signal === 'HELP' ||
+          act.sendFeedbackAction ||
+          act.getMultiPageMenuAction?.menu?.multiPageMenuRenderer?.style === 'MULTI_PAGE_MENU_STYLE_TYPE_RESTRICTED_MODE' ||
+          act.openPopupAction?.popup?.multiPageMenuRenderer?.style === 'MULTI_PAGE_MENU_STYLE_TYPE_RESTRICTED_MODE')
+      ) {
+        return true;
+      }
     }
   }
   return cmdMatchesUrl(cmd, matchHiddenAccountUrl);
@@ -100,18 +123,18 @@ function isHiddenAccountMenuItem(item) {
   if (!isObj(item)) return false;
   const link = item.compactLinkRenderer;
   if (isObj(link)) {
-    const iconType = link.icon?.iconType;
+    const iconType = normalizeIconType(link.icon?.iconType);
     return (
-      (isStr(iconType) && ACCOUNT_MENU_HIDDEN_ICONS.has(iconType)) ||
+      (iconType !== '' && ACCOUNT_MENU_HIDDEN_ICONS.has(iconType)) ||
       isHiddenAccountMenuCommand(link.navigationEndpoint) ||
       isHiddenAccountMenuCommand(link.serviceEndpoint)
     );
   }
   const vm = item.listItemViewModel;
   if (isObj(vm)) {
-    const icon = vm.leadingImage?.sources?.[0]?.clientResource?.imageName;
+    const icon = normalizeIconType(vm.leadingImage?.sources?.[0]?.clientResource?.imageName);
     return (
-      (isStr(icon) && ACCOUNT_MENU_HIDDEN_ICONS.has(icon)) ||
+      (icon !== '' && ACCOUNT_MENU_HIDDEN_ICONS.has(icon)) ||
       isHiddenAccountMenuCommand(vm.rendererContext?.commandContext?.onTap?.innertubeCommand)
     );
   }
@@ -136,9 +159,14 @@ function estimateAccountMenuHeight(mpm) {
     height += items.length * 40 + 16;
     validSections += 1;
   }
+  const footerItems = mpm.footer?.multiPageMenuSectionRenderer?.items;
+  if (Array.isArray(footerItems) && footerItems.length > 0) {
+    height += footerItems.length * 40 + 16;
+    validSections += 1;
+  }
   if (validSections === 0) return null;
   height += Math.max(0, validSections - 1);
-  return Math.max(200, Math.min(900, Math.round(height)));
+  return Math.max(120, Math.min(900, Math.round(height)));
 }
 
 export function trimAccountMenuObject(data, config) {
@@ -182,6 +210,22 @@ export function trimAccountMenuObject(data, config) {
       sw += 1;
     }
     if (sw !== sLen) mpm.sections.length = sw;
+    const footerItems = mpm.footer?.multiPageMenuSectionRenderer?.items;
+    if (Array.isArray(footerItems)) {
+      let fw = 0;
+      for (let k = 0; k < footerItems.length; k++) {
+        const it = footerItems[k];
+        if (!isHiddenAccountMenuItem(it)) {
+          if (fw !== k) footerItems[fw] = it;
+          fw += 1;
+        }
+      }
+      if (fw !== footerItems.length) {
+        uiTrimmed += footerItems.length - fw;
+        if (fw === 0) delete mpm.footer;
+        else footerItems.length = fw;
+      }
+    }
     if (!menuStyle) {
       if (mpm.style === 'MULTI_PAGE_MENU_STYLE_TYPE_ACCOUNT' || mpm.header?.activeAccountHeaderRenderer) {
         menuStyle = 'account';
@@ -234,7 +278,7 @@ function hasMoreYtHostUrl(cmd) {
 const GUIDE_HIDDEN_ENTRY_BROWSE_IDS = ptMkSet(
   'SPreport_history FEmy_videos FEstorefront FEpurchases FEstorefront_purchases FEmy_movies'
 );
-const GUIDE_HIDDEN_ENTRY_ICONS = ptMkSet('FLAG MY_VIDEOS CLAPPERBOARD MOVIES');
+const GUIDE_HIDDEN_ENTRY_ICONS = ptMkSet('FLAG FLAG_OUTLINE MY_VIDEOS CLAPPERBOARD MOVIES');
 
 function hasHiddenGuideEntryUrl(cmd) {
   return cmdMatchesUrl(cmd, (raw) => {

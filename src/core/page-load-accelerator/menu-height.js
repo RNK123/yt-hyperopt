@@ -15,8 +15,8 @@ import {
   trimGuidePayload,
 } from '../payload-trimmer/menus.js';
 
-const MENU_HEIGHT_STORAGE_KEY = 'ytho_menu_h_v1';
-const MENU_HEIGHT_SWR_PREFIX = 'ytho_menu_h_v1:';
+const MENU_HEIGHT_STORAGE_KEY = 'ytho_menu_h_v2';
+const MENU_HEIGHT_SWR_PREFIX = 'ytho_menu_h_v2:';
 const MENU_STYLE_VARS = { account: '--ytho-account-menu-h', system: '--ytho-system-menu-h' };
 const MENU_STYLE_ATTRS = {
   account: 'multi-page-menu-style-type-account',
@@ -25,7 +25,7 @@ const MENU_STYLE_ATTRS = {
 
 function plaClampMenuHeight(raw) {
   const n = Math.round(Number(raw));
-  return Number.isFinite(n) && n >= 200 && n <= 900 ? n : null;
+  return Number.isFinite(n) && n >= 120 && n <= 900 ? n : null;
 }
 
 const plaElementHeight = (el) => el.offsetHeight || el.getBoundingClientRect?.().height || 0;

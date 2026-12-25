@@ -150,7 +150,7 @@ test('trimAccountMenuPayload removes Studio, Your data, Help, Feedback and empty
   assert.equal(trimAccountMenuPayload(raw, { ...DEFAULT_CONFIG, enabled: false }).trimmedItems, 0);
 
   const { text, trimmedItems } = trimAccountMenuPayload(raw, DEFAULT_CONFIG);
-  assert.equal(trimmedItems, 4);
+  assert.equal(trimmedItems, 5);
   const mpm = JSON.parse(text).actions[0].openPopupAction.popup.multiPageMenuRenderer;
   assert.equal(mpm.header.activeAccountHeaderRenderer.accountName.simpleText, 'Eren1');
   assert.equal(mpm.sections.length, 4); // Empty Help/Feedback bottom section dropped
@@ -167,7 +167,6 @@ test('trimAccountMenuPayload removes Studio, Your data, Help, Feedback and empty
     'Achats et abonnements',
     'Apparence',
     'Langue',
-    'Mode restreint',
     'Pays',
     'Raccourcis clavier',
     'Paramètres',
@@ -501,9 +500,9 @@ test('account menu spinner sizing estimates trimmed height, refines from rendere
   };
 
   const trimmedAccount = trimAccountMenuPayload(JSON.stringify(accountPayload), DEFAULT_CONFIG);
-  assert.equal(trimmedAccount.trimmedItems, 4);
+  assert.equal(trimmedAccount.trimmedItems, 5);
   assert.equal(trimmedAccount.menuStyle, 'account');
-  assert.equal(trimmedAccount.estimatedHeight, 612);
+  assert.equal(trimmedAccount.estimatedHeight, 572);
 
   const systemPayload = {
     actions: [
@@ -546,9 +545,9 @@ test('account menu spinner sizing estimates trimmed height, refines from rendere
     ],
   };
   const trimmedSystem = trimAccountMenuPayload(JSON.stringify(systemPayload), DEFAULT_CONFIG);
-  assert.equal(trimmedSystem.trimmedItems, 3);
+  assert.equal(trimmedSystem.trimmedItems, 4);
   assert.equal(trimmedSystem.menuStyle, 'system');
-  assert.equal(trimmedSystem.estimatedHeight, 273);
+  assert.equal(trimmedSystem.estimatedHeight, 233);
 
   function makeStorage() {
     const store = new Map();
@@ -627,7 +626,7 @@ test('account menu spinner sizing estimates trimmed height, refines from rendere
 
   // 1. Account menu fetch immediately sets estimated height, then DOM measurement refines to exact rendered offsetHeight (604px)
   await win.fetch('https://www.youtube.com/youtubei/v1/account/account_menu', { method: 'POST', body: '{}' });
-  assert.equal(cssVars.get('--ytho-account-menu-h'), '612px');
+  assert.equal(cssVars.get('--ytho-account-menu-h'), '572px');
   while (scheduledCbs.length) scheduledCbs.shift()();
   assert.equal(cssVars.get('--ytho-account-menu-h'), '604px');
 
@@ -661,4 +660,143 @@ test('account menu spinner sizing estimates trimmed height, refines from rendere
   cfg.cleanMenus = false;
   handle.updateConfig(new Set(['cleanMenus']));
   assert.equal(cssVars.has('--ytho-account-menu-h'), false);
+});
+
+test('account menu in-memory cache hits, varies context, handles Request-like objects, invalidates, and bypasses binary bodies', async () => {
+  const menuRaw = JSON.stringify({
+    actions: [
+      {
+        openPopupAction: {
+          popup: {
+            multiPageMenuRenderer: {
+              sections: [
+                {
+                  multiPageMenuSectionRenderer: {
+                    items: [
+                      { compactLinkRenderer: { title: { simpleText: 'Studio' }, icon: { iconType: 'YOUTUBE_STUDIO' } } },
+                      { compactLinkRenderer: { title: { simpleText: 'Paramètres' }, icon: { iconType: 'SETTINGS_CAIRO' } } },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    ],
+  });
+
+  let fetchCalls = 0;
+  let nextBody = menuRaw;
+  class MockResp {
+    constructor(body, init = {}) {
+      this._body = body;
+      this.status = init.status ?? 200;
+      this.statusText = init.statusText ?? 'OK';
+      this._ct = init.headers?.['Content-Type'] || 'application/json; charset=UTF-8';
+      this.headers = { get: (k) => (String(k).toLowerCase() === 'content-type' ? this._ct : null) };
+    }
+    async text() { return this._body; }
+  }
+
+  const cfg = { ...DEFAULT_CONFIG, cdnPreconnect: false, cleanMenus: true };
+  const stats = createStats();
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const win = {
+    location: { href: 'https://www.youtube.com/', origin: 'https://www.youtube.com', pathname: '/' },
+    ytcfg: { data_: { LOGGED_IN: true, SESSION_INDEX: '0', DELEGATED_SESSION_ID: '', HL: 'fr', GL: 'FR' } },
+    Response: MockResp,
+    documentElement: undefined,
+    addEventListener: (type, cb) => {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(cb);
+    },
+    fetch: async () => {
+      fetchCalls += 1;
+      return new MockResp(nextBody);
+    },
+  };
+  const doc = {
+    readyState: 'complete',
+    head: { appendChild: () => {} },
+    documentElement: {
+      hasAttribute: (n) => n === 'dark' ? false : false,
+      style: { setProperty: () => {}, removeProperty: () => {} },
+    },
+    createElement: () => ({}),
+    querySelector: () => null,
+    addEventListener: (type, cb) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(cb);
+    },
+  };
+  const handle = installPageLoadAccelerator({
+    win,
+    doc,
+    config: cfg,
+    stats,
+    natives: { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
+  });
+
+  const url = 'https://www.youtube.com/youtubei/v1/account/account_menu';
+
+  // First POST fetches and trims
+  await win.fetch(url, { method: 'POST', body: JSON.stringify({ context: { clickTracking: 'a' }, foo: 1 }) });
+  assert.equal(fetchCalls, 1);
+
+  // Repeat POST with varying context.clickTracking hits cache (no fetch)
+  await win.fetch(url, { method: 'POST', body: JSON.stringify({ context: { clickTracking: 'b' }, foo: 1 }) });
+  assert.equal(fetchCalls, 1);
+
+  // Request-like object with no init.body (gzipped) caches by headers
+  const reqLike = {
+    url: 'https://www.youtube.com/youtubei/v1/account/account_menu',
+    method: 'POST',
+    headers: {
+      get: (k) => {
+        const l = String(k).toLowerCase();
+        if (l === 'content-type') return 'application/json';
+        if (l === 'content-encoding') return 'gzip';
+        return '';
+      },
+    },
+  };
+  await win.fetch(reqLike);
+  assert.equal(fetchCalls, 2);
+  await win.fetch({ ...reqLike, headers: reqLike.headers });
+  assert.equal(fetchCalls, 2);
+
+  // Binary body bypasses cache (fetch occurs, not cached)
+  await win.fetch(url, { method: 'POST', body: new Uint8Array([1, 2]) });
+  assert.equal(fetchCalls, 3);
+
+  // Invalidate via click inside menu
+  const menuTarget = { closest: (sel) => (sel === 'ytd-multi-page-menu-renderer' ? {} : null) };
+  for (const cb of docListeners.get('click') || []) cb({ type: 'click', target: menuTarget });
+  await win.fetch(url, { method: 'POST', body: JSON.stringify({ context: { clickTracking: 'c' }, foo: 1 }) });
+  assert.equal(fetchCalls, 4);
+
+  // Invalidate via yt-navigate-finish
+  // Re-cache
+  await win.fetch(url, { method: 'POST', body: JSON.stringify({ context: { clickTracking: 'd' }, foo: 1 }) });
+  const beforeNav = fetchCalls;
+  for (const cb of winListeners.get('yt-navigate-finish') || []) cb();
+  await win.fetch(url, { method: 'POST', body: JSON.stringify({ context: { clickTracking: 'e' }, foo: 1 }) });
+  assert.equal(fetchCalls, beforeNav + 1);
+
+  // Invalidate via pagehide
+  const beforePh = fetchCalls;
+  for (const cb of winListeners.get('pagehide') || []) cb();
+  await win.fetch(url, { method: 'POST', body: JSON.stringify({ context: { clickTracking: 'f' }, foo: 1 }) });
+  assert.equal(fetchCalls, beforePh + 1);
+
+  // Invalidate via cleanMenus toggle
+  const beforeToggle = fetchCalls;
+  cfg.cleanMenus = false;
+  handle.updateConfig(new Set(['cleanMenus']));
+  cfg.cleanMenus = true;
+  handle.updateConfig(new Set(['cleanMenus']));
+  await win.fetch(url, { method: 'POST', body: JSON.stringify({ context: { clickTracking: 'g' }, foo: 1 }) });
+  assert.equal(fetchCalls, beforeToggle + 1);
 });

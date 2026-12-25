@@ -404,7 +404,10 @@ test('timer-scheduler rebalanceIntervals syncs master ticker once per visibility
 test('content.css includes 2026 Wiz content-visibility, hidden guide drawers, leaf live-chat paint containment, and Wiz noblur', () => {
   assert.ok(CONTENT_CSS.includes('ytm-shorts-lockup-view-model-v2:nth-child(n+7)'));
   assert.ok(CONTENT_CSS.includes('ytd-comment-replies-renderer ytd-comment-view-model:nth-child(n+5)'));
-  assert.ok(CONTENT_CSS.includes('tp-yt-app-drawer:not([opened])'));
+  assert.equal(CONTENT_CSS.includes('tp-yt-app-drawer:not([opened])'), false);
+  assert.ok(CONTENT_CSS.includes('#spinner.ytd-multi-page-menu-renderer'));
+  assert.ok(CONTENT_CSS.includes('max-height: calc(100vh - 16px) !important;'));
+  assert.ok(CONTENT_CSS.includes('mini-guide-transition-enabled'));
   assert.ok(CONTENT_CSS.includes('contain: layout style paint;'));
   assert.ok(CONTENT_CSS.includes('yt-dialog-view-model'));
 });
