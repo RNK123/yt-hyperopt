@@ -673,3 +673,268 @@ test('shorts-low-view auto-skips low-view Shorts, respects direction, subscripti
   }
   assert.equal(jumps.length - beforeCap, 8);
 });
+
+test('shorts-low-view handles sidebar pre-seeded Shorts nav from channel, unserializedPrefetchData fallback, and keyed subscription mutations', () => {
+  // 1. Multi-mutation frameworkUpdates must match subscribeStateEntityStoreKey instead of unrelated subscribed channel
+  const keyedRiw = {
+    overlay: {
+      reelPlayerOverlayRenderer: {
+        playerOverlay: {
+          reelPlayerOverlayViewModel: {
+            metapanel: {
+              reelMetapanelViewModel: {
+                metadataItems: [
+                  {
+                    reelChannelBarViewModel: {
+                      subscribeStateEntityStoreKey: 'EhhVQ2M1YnJzSjEyX2NhZ3VqWENMbkFlblEgMygB',
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+    engagementPanels: [
+      {
+        engagementPanelSectionListRenderer: {
+          content: {
+            structuredDescriptionContentRenderer: {
+              items: [
+                {
+                  videoDescriptionHeaderRenderer: {
+                    views: { simpleText: '59\u00a0vues' },
+                    factoid: [
+                      {
+                        viewCountFactoidRenderer: {
+                          viewCountEntityKey: 'EgtPZWtyOXFMdG9NRSDCASgB',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    ],
+    frameworkUpdates: {
+      entityBatchUpdate: {
+        mutations: [
+          { entityKey: 'EhhVQ1VOUkVMQVRFRF9DSEFOTkVMIDMoAQ%3D%3D', payload: { subscriptionStateEntity: { subscribed: true } } },
+          { entityKey: 'EhhVQ2M1YnJzSjEyX2NhZ3VqWENMbkFlblEgMygB', payload: { subscriptionStateEntity: { subscribed: false } } },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(extractShortsPlayerMeta(keyedRiw), {
+    videoId: 'Oekr9qLtoME',
+    views: 59,
+    isLive: false,
+    isSubscribed: false,
+  });
+
+  // 2. Clicking sidebar Shorts entry (href=null, detail.url='/shorts/<preseeded>') from channel page must NOT exempt session,
+  //    AND clicking sidebar Shorts while already in an exempt channel session must clear exemptSession,
+  //    AND unserializedPrefetchData inside shortsEl.__data.shortsProcessedSequence provides fallback view count,
+  //    AND subscribed="false" DOM attribute must not falsely exempt the Short.
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const jumps = [];
+  const shortsEl = {
+    index: 0,
+    cowCarousel: true,
+    getShortAtIndex: (idx) => idx >= 0 && idx < 20,
+    carouselScrollToIndex(idx, behavior) {
+      jumps.push({ idx, behavior, jump: shortsEl.__ythoWheelJump });
+      shortsEl.index = idx;
+    },
+    __data: {
+      shortsProcessedSequence: [
+        {
+          command: {
+            reelWatchEndpoint: {
+              videoId: 'PrefLow0001',
+              unserializedPrefetchData: {
+                playerResponse: {
+                  videoDetails: { videoId: 'PrefLow0001' },
+                  microformat: { playerMicroformatRenderer: { viewCount: '59' } },
+                },
+              },
+            },
+          },
+        },
+      ],
+    },
+  };
+  const win = {
+    location: { pathname: '/@WatchfulMoon-e9u/shorts', href: 'https://www.youtube.com/@WatchfulMoon-e9u/shorts' },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    setTimeout() { return 1; },
+    clearTimeout() {},
+  };
+  const emitWin = (type, ev = {}) => {
+    for (const fn of winListeners.get(type) || []) fn(ev);
+  };
+  const emitDoc = (type, ev = {}) => {
+    for (const fn of docListeners.get(type) || []) fn(ev);
+  };
+  const doc = {
+    querySelector(sel) {
+      if (sel === 'ytd-shorts') return shortsEl;
+      if (sel.includes('ytd-reel-video-renderer[is-active]')) {
+        return {
+          querySelectorAll: () => [{ getAttribute: (k) => (k === 'subscribed' ? 'false' : null), subscribed: false }],
+        };
+      }
+      return null;
+    },
+    getElementById() { return null; },
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+  };
+  const config = { ...DEFAULT_CONFIG, enabled: true, hideLowViewRecs: true, minRecViews: 1000 };
+  const stats = createStats();
+  const shortsMetaCache = new Map();
+  const ctx = {
+    win,
+    doc,
+    config,
+    stats,
+    natives: { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout },
+    shortsMetaCache,
+    onShortsMetaParsed(obj, fb) {
+      const m = extractShortsPlayerMeta(obj);
+      const vid = m?.videoId || fb;
+      if (vid && m) shortsMetaCache.set(vid, { ...m, videoId: vid });
+    },
+  };
+
+  installDeferredShortsLowView(ctx);
+
+  // Sidebar Shorts guide entry click (href=null, title="Shorts") from channel page with pre-seeded videoId in yt-navigate-start
+  const fakeGuideEntry = {
+    querySelector: (s) => (s === 'a' ? { getAttribute: (k) => (k === 'title' ? 'Shorts' : null) } : null),
+    textContent: 'Shorts',
+  };
+  const fakeClickTarget = {
+    closest: (sel) => (sel.includes('ytd-guide-entry-renderer') ? fakeGuideEntry : null),
+  };
+  emitDoc('pointerdown', { target: fakeClickTarget });
+  emitWin('yt-navigate-start', {
+    detail: {
+      url: '/shorts/PrefLow0001',
+      endpoint: { reelWatchEndpoint: { videoId: 'PrefLow0001' } },
+    },
+  });
+  win.location.pathname = '/shorts/PrefLow0001';
+  shortsEl.index = 0;
+  emitWin('yt-navigate-finish');
+
+  assert.equal(jumps.length, 1);
+  assert.equal(jumps[0].idx, 1);
+  assert.equal(jumps[0].jump?.fromIndex, 0);
+  assert.equal(jumps[0].jump?.targetIndex, 1);
+
+  // Enter channel Shorts (exempt): an early yt-page-data-updated before URL switches must NOT wipe exemptSession!
+  win.location.pathname = '/@WatchfulMoon-e9u/shorts';
+  emitWin('yt-navigate-finish');
+  emitWin('yt-navigate-start', { detail: { url: '/shorts/ChanExempt1' } });
+  emitWin('yt-page-data-updated'); // fires while pathname is still /@WatchfulMoon-e9u/shorts
+  win.location.pathname = '/shorts/ChanExempt1';
+  shortsEl.index = 0;
+  shortsMetaCache.set('ChanExempt1', { videoId: 'ChanExempt1', views: 5, isLive: false, isSubscribed: false });
+  ctx.onShortsMetaUpdated('ChanExempt1');
+  emitWin('yt-navigate-finish');
+  assert.equal(jumps.length, 1);
+
+  emitDoc('click', { target: fakeClickTarget });
+  emitWin('yt-navigate-start', { detail: { url: '/shorts/GlobalLow02' } });
+  win.location.pathname = '/shorts/GlobalLow02';
+  shortsEl.index = 0;
+  shortsMetaCache.set('GlobalLow02', { videoId: 'GlobalLow02', views: 12, isLive: false, isSubscribed: false });
+  emitWin('yt-navigate-finish');
+  assert.equal(jumps.length, 2);
+  assert.equal(jumps[1].idx, 1);
+});
+
+test('bootstrap onFeedParsed ingests reel_watch_sequence unserializedPrefetchData into shortsMetaCache via JSON.parse', async () => {
+  const { bootHyperOpt } = await import('../src/core/bootstrap.js');
+  const fakeStorage = {
+    getItem() {
+      return JSON.stringify({ configVersion: 17, cdnPreconnect: false, hideLowViewRecs: true, minRecViews: 1000 });
+    },
+    setItem() {},
+  };
+  const fakeWin = {
+    location: { href: 'https://www.youtube.com/shorts/InitShort01', pathname: '/shorts/InitShort01', origin: 'https://www.youtube.com' },
+    document: {
+      readyState: 'complete',
+      documentElement: { setAttribute() {}, removeAttribute() {}, style: {} },
+      head: { appendChild() {} },
+      createElement: () => ({ setAttribute() {} }),
+      addEventListener() {},
+      removeEventListener() {},
+    },
+    localStorage: fakeStorage,
+    JSON: { parse: JSON.parse, stringify: JSON.stringify },
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    fetch: async () => ({ status: 200, async json() { return {}; } }),
+  };
+  fakeWin.top = fakeWin;
+  bootHyperOpt(fakeWin, { skipDeferred: true });
+  const boot = fakeWin[Symbol.for('ytho.boot.v1')];
+  assert.ok(boot?.ctx?.shortsMetaCache);
+
+  const seqPayload = JSON.stringify({
+    responseContext: {},
+    entries: [
+      {
+        command: {
+          reelWatchEndpoint: {
+            videoId: 'SeqPref0001',
+            unserializedPrefetchData: {
+              playerResponse: {
+                videoDetails: { videoId: 'SeqPref0001' },
+                microformat: { playerMicroformatRenderer: { viewCount: '59' } },
+              },
+              reelItemWatchResponse: {
+                overlay: { reelPlayerOverlayRenderer: {} },
+                engagementPanels: [
+                  {
+                    engagementPanelSectionListRenderer: {
+                      content: {
+                        structuredDescriptionContentRenderer: {
+                          items: [{ videoDescriptionHeaderRenderer: { views: { simpleText: '59\u00a0vues' } } }],
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    ],
+  });
+
+  fakeWin.JSON.parse(seqPayload);
+  const cached = boot.ctx.shortsMetaCache.get('SeqPref0001');
+  assert.ok(cached);
+  assert.equal(cached.views, 59);
+  assert.equal(cached.isLive, false);
+});

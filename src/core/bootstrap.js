@@ -288,9 +288,33 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     pageLoadHandle = installPageLoadAccelerator(ctx);
     const shortsMetaCache = (ctx.shortsMetaCache = new Map());
     const shortsMetaSeenObjs = new WeakSet();
+    function ingestShortsSequenceEntries(entries) {
+      if (!Array.isArray(entries) || entries.length === 0) return;
+      for (let i = 0; i < entries.length; i++) {
+        const e = entries[i];
+        if (!e || typeof e !== 'object') continue;
+        const rwe = e.command?.reelWatchEndpoint || e.reelWatchEndpoint;
+        const pf = rwe?.unserializedPrefetchData || e.unserializedPrefetchData;
+        if (!pf || typeof pf !== 'object') continue;
+        const entryVid = (isStr(rwe?.videoId) && rwe.videoId) || (isStr(e.videoId) && e.videoId) || null;
+        if (pf.playerResponse && typeof pf.playerResponse === 'object') {
+          ctx.onShortsMetaParsed(pf.playerResponse, entryVid);
+        }
+        if (pf.reelItemWatchResponse && typeof pf.reelItemWatchResponse === 'object') {
+          ctx.onShortsMetaParsed(pf.reelItemWatchResponse, entryVid);
+        }
+      }
+    }
     ctx.onShortsMetaParsed = (obj, fallbackVideoId = null) => {
       if (!config.enabled || !config.hideLowViewRecs || !obj || typeof obj !== 'object') return;
       if (shortsMetaSeenObjs.has(obj)) return;
+      const hasTopEntries = Array.isArray(obj.entries);
+      const hasNestedEntries = Array.isArray(obj.reelWatchSequenceResponse?.entries);
+      if (hasTopEntries || hasNestedEntries) {
+        shortsMetaSeenObjs.add(obj);
+        if (hasTopEntries) ingestShortsSequenceEntries(obj.entries);
+        if (hasNestedEntries) ingestShortsSequenceEntries(obj.reelWatchSequenceResponse.entries);
+      }
       const meta = extractShortsPlayerMeta(obj);
       const rawVid = meta?.videoId || (isStr(fallbackVideoId) && fallbackVideoId ? fallbackVideoId : null);
       const videoId = rawVid && rawVid.length >= 6 && rawVid.length <= 20 ? rawVid : null;
@@ -310,7 +334,8 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       setBounded(shortsMetaCache, videoId, merged, 128);
       ctx.onShortsMetaUpdated?.(videoId, merged);
     };
-    if (isMediaPath(win.location?.pathname || '')) {
+    const bootPath = win.location?.pathname || '';
+    if (isMediaPath(bootPath) || isShortsPath(bootPath)) {
       hookWindowObjectProp(
         win,
         'ytInitialPlayerResponse',
@@ -356,7 +381,9 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
         config.hideLowViewRecs &&
         (feedObj.overlay?.reelPlayerOverlayRenderer !== undefined ||
           feedObj.playerResponse?.videoDetails !== undefined ||
-          (isShortsPath(p) && Array.isArray(feedObj.engagementPanels)))
+          Array.isArray(feedObj.entries) ||
+          Array.isArray(feedObj.reelWatchSequenceResponse?.entries) ||
+          Array.isArray(feedObj.engagementPanels))
       ) {
         ctx.onShortsMetaParsed?.(feedObj);
       }

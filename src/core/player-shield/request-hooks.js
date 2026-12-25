@@ -211,7 +211,9 @@ export function installShieldRequestHooks(ctx, env) {
         if (
           config.hideLowViewRecs &&
           ctx.onShortsMetaParsed &&
-          (res.videoDetails?.videoId !== undefined || res.playerResponse?.videoDetails?.videoId !== undefined)
+          (res.videoDetails?.videoId !== undefined ||
+            res.playerResponse?.videoDetails?.videoId !== undefined ||
+            (res.overlay !== undefined && Array.isArray(res.engagementPanels)))
         ) {
           try { ctx.onShortsMetaParsed(res); } catch {}
         }

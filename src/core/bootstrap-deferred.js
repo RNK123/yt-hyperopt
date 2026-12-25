@@ -430,7 +430,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       if (isShortsRoute && typeof installDeferredShortsSnap === 'function') {
         installDeferredShortsSnap(ctx);
       }
-      if (isShortsRoute && ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
+      if (ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
         shortsLowViewHandle = installDeferredShortsLowView(ctx);
       }
       if (isFn(win?.addEventListener)) {
