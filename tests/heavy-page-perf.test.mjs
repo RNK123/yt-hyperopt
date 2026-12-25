@@ -412,6 +412,52 @@ test('content.css includes 2026 Wiz content-visibility, hidden guide drawers, le
   assert.ok(CONTENT_CSS.includes('yt-dialog-view-model'));
 });
 
+test('content.css persistent guide transition keeps #contentContainer transparent and clip-path reversible', () => {
+  // Never override --app-drawer-content-container-background-color on persistent tp-yt-app-drawer:
+  // doing so paints the fixed 240px #contentContainer opaque over the mini-guide and feed.
+  assert.equal(
+    CONTENT_CSS.includes('--app-drawer-content-container-background-color: inherit'),
+    false,
+    'Persistent drawer must keep #contentContainer background transparent'
+  );
+  assert.match(
+    CONTENT_CSS,
+    /html\[data-ytho-enabled="1"\]\s+ytd-app\s*\{[^}]*--ytho-guide-bg:\s*var\(--app-drawer-content-container-background-color\)/,
+    'ytd-app should capture theme background into --ytho-guide-bg for #guide-content'
+  );
+  // z-index elevation must only apply while transitioning, never permanently on idle persistent drawers
+  assert.match(
+    CONTENT_CSS,
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]\[mini-guide-transition\]\s*\{[^}]*z-index:\s*2029\s*!important;/,
+    'z-index: 2029 must be scoped to active [mini-guide-transition]'
+  );
+  assert.doesNotMatch(
+    CONTENT_CSS,
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]\s*\{[^}]*z-index:\s*2029/,
+    'Idle persistent drawer must retain YouTube native z-index'
+  );
+  // clip-path must NOT use step-end or sub-app-unit 0.01px: step-end holds progress at 0 until end,
+  // so reversing mid-transition cancels clip-path without starting a new transition and wedges [opened] forever
+  assert.doesNotMatch(
+    CONTENT_CSS,
+    /clip-path\s+\d+ms\s+step-end/,
+    'clip-path transition must be continuous (not step-end) so mid-transition reversals fire transitionend'
+  );
+  assert.equal(
+    CONTENT_CSS.includes('inset(0px 0.01px 0px 0px)'),
+    false,
+    'clip-path delta must exceed sub-app-unit 0.01px to avoid rounding to zero'
+  );
+  assert.ok(
+    CONTENT_CSS.includes('clip-path: inset(0px 1px 0px 0px) !important;'),
+    'Collapsed/collapsing #guide-content should use >=1px right inset delta for reliable reversible transitionend'
+  );
+  assert.ok(
+    CONTENT_CSS.includes('tp-yt-app-drawer.ytd-app[position="right"][mini-guide-transition-enabled][persistent]'),
+    'RTL persistent drawer should mirror slide transform direction'
+  );
+});
+
 test('Shorts comments containment & #shorts-player video preservation regressions', () => {
   // content.css must NOT apply content-visibility: hidden to Shorts or comments engagement panels
   assert.equal(

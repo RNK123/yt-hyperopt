@@ -438,33 +438,41 @@ html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(
 }
 
 /* 8c. Compositor-only Left Sidebar / Guide Transitions (replaces multi-frame margin-left reflow, clip-path squish, max-width & stagger jank) */
+html[data-ytho-enabled="1"] ytd-app {
+  --ytho-guide-bg: var(--app-drawer-content-container-background-color);
+}
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] {
-  z-index: 2029 !important;
-  --app-drawer-content-container-background-color: inherit !important;
   --ytd-guide-collapse-entry-max-width: 100% !important;
   --ytd-guide-collapse-entry-transition: 0s !important;
   --ytd-guide-collapse-label-opacity: 1 !important;
   --ytd-guide-collapse-label-transition: 0s !important;
   --ytd-guide-collapse-section-rows: 1fr !important;
 }
+html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition] {
+  z-index: 2029 !important;
+}
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition="collapse"] {
   pointer-events: none;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] #guide-content.ytd-app {
-  background: var(--app-drawer-content-container-background-color) !important;
-  clip-path: inset(0px) !important;
+  background: var(--ytho-guide-bg, var(--yt-spec-base-background, transparent)) !important;
+  clip-path: inset(0px 0px 0px 0px) !important;
   transform: translate3d(0, 0, 0);
   opacity: 1;
-  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms cubic-bezier(0.2, 0, 0, 1), clip-path 180ms step-end !important;
+  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1), opacity 180ms cubic-bezier(0.2, 0, 0, 1), clip-path 180ms cubic-bezier(0.2, 0, 0, 1) !important;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition] #guide-content.ytd-app {
   will-change: transform, opacity;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent]:not([opened]) #guide-content.ytd-app,
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition="collapse"] #guide-content.ytd-app {
-  clip-path: inset(0px 0.01px 0px 0px) !important;
+  clip-path: inset(0px 1px 0px 0px) !important;
   transform: translate3d(calc(var(--ytd-mini-guide-width, 72px) - var(--ytd-persistent-guide-width, 240px)), 0, 0);
   opacity: 0;
+}
+html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[position="right"][mini-guide-transition-enabled][persistent]:not([opened]) #guide-content.ytd-app,
+html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[position="right"][mini-guide-transition-enabled][persistent][mini-guide-transition="collapse"] #guide-content.ytd-app {
+  transform: translate3d(calc(var(--ytd-persistent-guide-width, 240px) - var(--ytd-mini-guide-width, 72px)), 0, 0);
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition="collapse"] ~ ytd-mini-guide-renderer.ytd-app {
   visibility: visible !important;
@@ -486,7 +494,7 @@ html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app:not([persistent]):not([no-t
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] #guide-content.ytd-app {
-    transition: transform 1ms step-start, opacity 1ms step-start, clip-path 1ms step-end !important;
+    transition: transform 1ms step-start, opacity 1ms step-start, clip-path 1ms linear !important;
   }
   html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app:not([persistent]):not([no-transition]) :is(#contentContainer.tp-yt-app-drawer, #scrim.tp-yt-app-drawer) {
     transition-duration: 1ms !important;
