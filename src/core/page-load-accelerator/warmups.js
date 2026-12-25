@@ -148,6 +148,9 @@ export function createPageLoadWarmups(
     trimmedInitialData.add(val);
     const p = win.location?.pathname || '';
     if (isShortsPath(p)) {
+      if (config.hideLowViewRecs) {
+        try { ctx.onShortsMetaParsed?.(val); } catch {}
+      }
       if (Array.isArray(val.entries) || Array.isArray(val.reelWatchSequenceResponse?.entries)) {
         const res = trimInitialDataObject(val, config);
         if (res.trimmedItems > 0) stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;

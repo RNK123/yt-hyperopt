@@ -131,7 +131,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         ? extractGooglevideoOriginsFromBytes(bytes, 2)
         : extractGooglevideoOrigins(bodyText, 2);
       if (origins.length > 0) com.emitGv(origins);
-      const parsedObj = preparse ? wtScheduleIdlePreparse(ctx, rt, bytes || bodyText) : null;
+      const onShortsParsed =
+        config.hideLowViewRecs && isFn(ctx.onShortsMetaParsed)
+          ? (obj) => {
+              try { ctx.onShortsMetaParsed(obj, videoId); } catch {}
+            }
+          : null;
+      const parsedObj = preparse ? wtScheduleIdlePreparse(ctx, rt, bytes || bodyText, onShortsParsed) : null;
       const meta = { googlevideoOrigins: origins, parsedObj, ...extraMeta };
       return bytes
         ? wtMakeBytesRecord(res, bytes, ttlMs, meta)

@@ -1,6 +1,6 @@
 import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
-import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isStr, monoNow, onSharedEvent, setBounded, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
+import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isShortsPath, isStr, monoNow, onSharedEvent, setBounded, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
@@ -292,7 +292,8 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       if (!config.enabled || !config.hideLowViewRecs || !obj || typeof obj !== 'object') return;
       if (shortsMetaSeenObjs.has(obj)) return;
       const meta = extractShortsPlayerMeta(obj);
-      const videoId = meta?.videoId || (isStr(fallbackVideoId) && fallbackVideoId ? fallbackVideoId : null);
+      const rawVid = meta?.videoId || (isStr(fallbackVideoId) && fallbackVideoId ? fallbackVideoId : null);
+      const videoId = rawVid && rawVid.length >= 6 && rawVid.length <= 20 ? rawVid : null;
       if (!videoId || !meta) return;
       shortsMetaSeenObjs.add(obj);
       const prev = shortsMetaCache.get(videoId);
@@ -353,7 +354,9 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       if (
         config.enabled &&
         config.hideLowViewRecs &&
-        (feedObj.overlay?.reelPlayerOverlayRenderer !== undefined || feedObj.playerResponse?.videoDetails !== undefined)
+        (feedObj.overlay?.reelPlayerOverlayRenderer !== undefined ||
+          feedObj.playerResponse?.videoDetails !== undefined ||
+          (isShortsPath(p) && Array.isArray(feedObj.engagementPanels)))
       ) {
         ctx.onShortsMetaParsed?.(feedObj);
       }
