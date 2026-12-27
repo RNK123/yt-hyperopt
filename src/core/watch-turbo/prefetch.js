@@ -338,8 +338,8 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (urgent && rt.isAuthStale?.() && rt.nf && rt.ctx() && !win.navigator?.connection?.saveData) {
       const authP = rt.refreshAuth?.({ force: true });
       if (rt.isAuthExpired?.()) {
-        // Kick off /next immediately so urgent clicks never stall behind a blocking auth RTT.
-        prefetchWatchNext(target, { urgent: true });
+        // In non-streaming mode, kick off /next immediately so urgent clicks don't stall behind auth RTT.
+        if (!rt.isStream?.()) prefetchWatchNext(target, { urgent: true });
         if (authP) {
           const startGen = rt.wGen;
           authP.then((ok) => {
@@ -362,7 +362,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     // urgent click so watch-next metadata is ready instead of leaving the click with zero prefetch.
     const poToken = rt.getPoToken?.() || null;
     if (!poToken && (rt.expectsPoToken?.() || rt.hasSeenPoToken?.())) {
-      if (urgent) prefetchWatchNext(target, { urgent: true });
+      // Only fall back to /next in legacy non-streaming mode; in streaming /get_watch mode,
+      // YouTube requests /get_watch (not /next) and split-watch is disabled without a PO token,
+      // so prefetching /next here would miss ~84% of the time.
+      if (urgent && !rt.isStream?.()) prefetchWatchNext(target, { urgent: true });
       return false;
     }
 

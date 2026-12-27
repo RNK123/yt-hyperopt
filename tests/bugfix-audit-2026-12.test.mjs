@@ -618,12 +618,13 @@ test('player-shield frozen pr.messages and exhaustion/#error-screen recovery', (
     },
   };
   const docListeners = new Map();
+  const winListeners = new Map();
   const win = {
     location: { href: 'https://www.youtube.com/watch?v=testVid9999' },
     Function,
     Reflect,
     JSON,
-    addEventListener() {},
+    addEventListener(t, fn) { winListeners.set(t, fn); },
   };
   const doc = {
     readyState: 'loading',
@@ -654,8 +655,11 @@ test('player-shield frozen pr.messages and exhaustion/#error-screen recovery', (
   assert.deepEqual(win.__lastLoad, ['testVid9999', 0]);
   assert.equal(errScreenStyles.get('display'), 'none');
 
-  // On playback resume, #error-screen display must be restored!
+  // On playback resume, #error-screen must stay hidden so it cannot occlude the playing video;
+  // visibility is restored on yt-navigate-start.
   docListeners.get('playing')?.({ target: { tagName: 'VIDEO' } });
+  assert.equal(errScreenStyles.get('display'), 'none');
+  winListeners.get('yt-navigate-start')?.();
   assert.equal(errScreenStyles.has('display'), false);
 });
 
