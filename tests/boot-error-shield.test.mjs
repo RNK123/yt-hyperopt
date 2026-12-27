@@ -11,6 +11,8 @@ import {
   PS_SHIELD_RECOVERING_ATTR,
 } from '../src/core/player-shield/error-screen.js';
 import { createShieldDomRecovery } from '../src/core/player-shield/dom-recovery.js';
+import { installPlayerShield } from '../src/core/player-shield.js';
+import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { CORE_BOOT_FILES, CORE_DEFERRED_FILES } from '../scripts/build.mjs';
 import { createStats } from '../src/core/stats.js';
 
@@ -313,4 +315,41 @@ test('build split and CSS guard: error-screen.js lives in CORE_BOOT_FILES and co
   assert.equal(css.includes('html[data-ytho-shield-recovering="1"]'), true);
   assert.equal(css.includes('#error-screen'), true);
   assert.equal(css.includes('#movie_player .ytp-error'), true);
+});
+
+test('SPA nav: Watch->Home keeps 282054944 masked until yt-navigate-finish; Watch->Watch handles genuine, recoverable, and excluded targets', () => {
+  const winEv = new Map(), mk282 = (videoId) => ({ videoDetails: { videoId }, playabilityStatus: { status: 'ERROR', errorScreen: { playerErrorMessageRenderer: { subreason: { simpleText: '282054944' } } } } });
+  const h = makeHarness({ videoId: 'vidNavA', initialPr: mk282('vidNavA') });
+  h.doc.readyState = 'complete';
+  const errScreen = h.makeNode('yt-playability-error-supported-renderers', { id: 'error-screen' });
+  errScreen.textContent = 'Un problème est survenu. 282054944';
+  errScreen.appendChild(h.makeNode('a', { href: 'https://support.google.com/youtube/answer/9999999' }));
+  h.doc.errorScreen = errScreen;
+  let pr = h.win.ytInitialPlayerResponse;
+  h.doc.moviePlayer = { getPlayerResponse: () => pr, getVideoData: () => ({}), getCurrentTime: () => 0, loadVideoById: (id) => h.reloads.push(id), querySelector: () => null };
+  h.win.JSON = { stringify: JSON.stringify, parse: JSON.parse };
+  h.win.addEventListener = (t, fn) => { (winEv.get(t) || winEv.set(t, []).get(t)).push(fn); };
+  h.win.removeEventListener = h.doc.addEventListener = h.doc.removeEventListener = () => {};
+  const emit = (t) => (winEv.get(t) || []).forEach((fn) => fn({})), attr = () => h.doc.documentElement.getAttribute(PS_SHIELD_RECOVERING_ATTR);
+  installPlayerShield({ win: h.win, doc: h.doc, config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, stats: createStats(), natives: h.ctx.natives });
+  assert.equal(attr(), '1');
+  // 1. Watch -> Home (/): stays masked on yt-navigate-start & non-watch yt-page-data-updated; clears on yt-navigate-finish
+  h.win.location.href = 'https://www.youtube.com/'; h.win.location.pathname = '/';
+  emit('yt-navigate-start'); assert.equal(attr(), '1'); assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  emit('yt-page-data-updated'); assert.equal(attr(), '1');
+  emit('yt-navigate-finish'); assert.equal(attr(), null); assert.equal(errScreen.style.getPropertyValue('display'), '');
+  // 2. Watch A (masked) -> Watch B (genuine LOGIN_REQUIRED): hidden on start, visible on page-data-updated
+  h.win.location.href = 'https://www.youtube.com/watch?v=vidNavA2'; h.win.location.pathname = '/watch'; pr = mk282('vidNavA2');
+  emit('yt-navigate-finish'); assert.equal(attr(), '1');
+  h.win.location.href = 'https://www.youtube.com/watch?v=vidGenB'; emit('yt-navigate-start'); assert.equal(attr(), '1');
+  pr = { videoDetails: { videoId: 'vidGenB' }, playabilityStatus: { status: 'LOGIN_REQUIRED' } };
+  emit('yt-page-data-updated'); assert.equal(attr(), null);
+  // 3. Watch A -> Watch B (recoverable 282054944 via parsed response): mask stays uninterrupted across finish
+  h.win.location.href = 'https://www.youtube.com/watch?v=vidRecB'; emit('yt-navigate-start');
+  pr = mk282('vidRecB'); h.win.JSON.parse(JSON.stringify(pr)); assert.equal(attr(), '1');
+  emit('yt-page-data-updated'); emit('yt-navigate-finish'); assert.equal(attr(), '1');
+  // 4. Watch (masked) -> excluded (/embed/vidE): clears mask on yt-navigate-finish
+  h.win.location.href = 'https://www.youtube.com/embed/vidE'; h.win.location.pathname = '/embed/vidE';
+  emit('yt-navigate-start'); emit('yt-navigate-finish');
+  assert.equal(attr(), null); assert.equal(errScreen.style.getPropertyValue('display'), '');
 });

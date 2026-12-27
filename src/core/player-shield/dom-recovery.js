@@ -178,6 +178,7 @@ export function createShieldDomRecovery(ctx, env) {
     const player = info.player;
     if (!targetId || !player || !isFn(player.loadVideoById)) return false;
     const st = env.vidState(targetId);
+    if (!st) return false;
     if (st.exhausted) { toggleErrorScreenVisibility(false); return false; }
     const now = Date.now();
     if (now - st.lastReloadTs < SHIELD_RELOAD_COOLDOWN_MS) return false;
@@ -196,7 +197,7 @@ export function createShieldDomRecovery(ctx, env) {
     st.lastReloadIdx = st.idx;
     if (SHIELD_MODES[st.idx] === 'none') env.setVis(false);
     else scrubStaleUboUaTag();
-    if (reason === 'error') toggleErrorScreenVisibility(true);
+    if (reason === 'error') { env.markMasked?.(); toggleErrorScreenVisibility(true); }
     env.clearStall();
     try {
       const t = info.startSeconds || 0;
@@ -235,7 +236,7 @@ export function createShieldDomRecovery(ctx, env) {
       }
       const player = doc?.getElementById?.('movie_player');
       if (!player || !isFn(player.loadVideoById)) {
-        if (domErr.matched) toggleErrorScreenVisibility(true);
+        if (domErr.matched) { env.markMasked?.(); toggleErrorScreenVisibility(true); }
         if (domErr.matched || flexyUnavailable) errRetry.arm();
         return;
       }
@@ -261,6 +262,7 @@ export function createShieldDomRecovery(ctx, env) {
         const vid = pr?.videoDetails?.videoId || env.watch().videoId;
         if (!vid) return;
         const st = env.vidState(vid);
+        if (!st) return;
         // Advance if current mode already sent a patched request OR a prior retry could not patch (YAHI/CHANNEL skip)
         const shouldAdvance = (st.patchedOnce && st.idx === st.lastPatchedIdx) || (!st.patchedOnce && st.retries > 0);
         if (triggerPlayerReload(vid, shouldAdvance, 'error')) errRetry.clear();

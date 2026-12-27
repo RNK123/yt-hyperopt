@@ -75,12 +75,13 @@ export function installPlayerShield(ctx) {
     try {
       const logo = win.ytInitialData?.topbar?.desktopTopbarRenderer?.logo;
       const iconType = logo?.topbarLogoRenderer?.iconImage?.iconType;
-      const mastheadLogoType = doc?.getElementById?.('masthead')?.getAttribute?.('logo-type');
+      const masthead = doc?.getElementById?.('masthead');
+      const mastheadLogoType = masthead?.getAttribute?.('logo-type');
       if (iconType === 'YOUTUBE_PREMIUM_LOGO' || mastheadLogoType === 'YOUTUBE_PREMIUM_LOGO') {
         premiumDetected = premiumChecked = true;
         return true;
       }
-      if (logo || mastheadLogoType) premiumChecked = true;
+      if (logo || mastheadLogoType || masthead || doc?.readyState === 'complete') premiumChecked = true;
     } catch {}
     return false;
   }
@@ -164,13 +165,12 @@ export function installPlayerShield(ctx) {
   }
 
   function getCurrentMode(videoId) {
-    if (videoId !== undefined) return getModeForVideoKey(videoId || '__default__');
     if (!isEnabled()) return null;
     const hs = getHrefState();
     if (hs.excluded) return 'excluded';
     if (isPremiumUser()) return 'premium';
     if (hs.mobile) return 'mobile_lact';
-    return getModeForVideoKey(getCurrentWatchParams().videoId);
+    return getModeForVideoKey(videoId !== undefined ? (videoId || '__default__') : getCurrentWatchParams().videoId);
   }
 
   function isExhausted(videoId) {
@@ -204,6 +204,18 @@ export function installPlayerShield(ctx) {
   let domRecoveryAttached = false;
   let pendingWaitingVideo = null;
   let pendingErrorRecovery = false;
+  let navGen = 0;
+  let maskedNavGen = -1;
+  let pendingNavErrReset = false;
+  function markCurrentNavMasked() {
+    maskedNavGen = navGen;
+    pendingNavErrReset = false;
+  }
+  function flushPendingNavErrReset() {
+    if (!pendingNavErrReset) return;
+    pendingNavErrReset = false;
+    if (maskedNavGen !== navGen) recovery.showErr();
+  }
   const sharedEnv = {
     isOn: isEnabled,
     isActive: isActiveForCurrentPage,
@@ -217,6 +229,7 @@ export function installPlayerShield(ctx) {
     reload: (...args) => recovery.reload(...args),
     hasPendingError: () => Boolean(pendingErrorRecovery),
     clearPendingError: () => { pendingErrorRecovery = false; },
+    markMasked: markCurrentNavMasked,
   };
   if (typeof createShieldDomRecovery === 'function') {
     recovery = createShieldDomRecovery(ctx, sharedEnv);
@@ -260,7 +273,11 @@ export function installPlayerShield(ctx) {
       } catch {}
     }
 
-    const mode = isMobile ? 'mobile_lact' : getCurrentMode(vid || '__default__');
+    const mode = isMobile
+      ? 'mobile_lact'
+      : isSpeculative
+        ? getModeForVideoKey(vid || '__default__')
+        : getCurrentMode(vid || '__default__');
     const res = patchPlaybackPayload(obj, mode, { isMobile, racyCheckOk: hs.rco });
     if (!res.modified) return obj;
 
@@ -308,6 +325,8 @@ export function installPlayerShield(ctx) {
 
   function resetActiveShieldUi() {
     pendingErrorRecovery = false;
+    pendingNavErrReset = false;
+    maskedNavGen = -1;
     clearDeferredErrCheck();
     recovery.clearErrRetry();
     setVisibilityVisible(false);
@@ -343,6 +362,7 @@ export function installPlayerShield(ctx) {
           st.idx += 1;
         }
         if (isWatchPage && isActiveWatchTarget()) {
+          markCurrentNavMasked();
           recovery.maskErr?.();
           if (!domRecoveryAttached) {
             pendingErrorRecovery = true;
@@ -498,6 +518,8 @@ export function installPlayerShield(ctx) {
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     hasSpaNavigated = true;
+    navGen += 1;
+    pendingNavErrReset = true;
     pendingWaitingVideo = null;
     pendingErrorRecovery = false;
     watchdog.clearStall();
@@ -505,7 +527,6 @@ export function installPlayerShield(ctx) {
     recovery.clearErrRetry();
     recovery.clearResume();
     recovery.scrubUa();
-    recovery.showErr();
   }, { passive: true });
 
   function armLiveBufferingVideo() {
@@ -529,7 +550,14 @@ export function installPlayerShield(ctx) {
     hasSpaNavigated = true;
     pendingWaitingVideo = null;
     watchdog.clearStall();
-    if (!isActiveForCurrentPage()) { setVisibilityVisible(false); return; }
+    if (!isActiveForCurrentPage()) {
+      pendingNavErrReset = false;
+      maskedNavGen = -1;
+      recovery.showErr();
+      setVisibilityVisible(false);
+      return;
+    }
+    flushPendingNavErrReset();
     recovery.scrubUa();
     recovery.attachObs();
     recovery.checkErr();
@@ -538,6 +566,7 @@ export function installPlayerShield(ctx) {
 
   onSharedEvent(win, 'yt-page-data-updated', () => {
     if (!isActiveForCurrentPage()) return;
+    if (getHrefState().watch) flushPendingNavErrReset();
     recovery.attachObs();
     recovery.checkErr();
     armLiveBufferingVideo();
@@ -546,6 +575,8 @@ export function installPlayerShield(ctx) {
   function updateConfig() {
     if (!isEnabled()) {
       pendingWaitingVideo = null;
+      pendingNavErrReset = false;
+      maskedNavGen = -1;
       watchdog.clearStall();
       recovery.clearResume();
       setVisibilityVisible(false);

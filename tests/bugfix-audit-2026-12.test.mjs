@@ -656,10 +656,12 @@ test('player-shield frozen pr.messages and exhaustion/#error-screen recovery', (
   assert.equal(errScreenStyles.get('display'), 'none');
 
   // On playback resume, #error-screen must stay hidden so it cannot occlude the playing video;
-  // visibility is restored on yt-navigate-start.
+  // it stays hidden across yt-navigate-start (avoiding Watch -> Home flash) and is cleared on yt-navigate-finish.
   docListeners.get('playing')?.({ target: { tagName: 'VIDEO' } });
   assert.equal(errScreenStyles.get('display'), 'none');
   winListeners.get('yt-navigate-start')?.();
+  assert.equal(errScreenStyles.get('display'), 'none');
+  winListeners.get('yt-navigate-finish')?.();
   assert.equal(errScreenStyles.has('display'), false);
 });
 

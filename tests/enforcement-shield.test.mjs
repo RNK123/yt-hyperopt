@@ -620,7 +620,13 @@ test('playback resume/pause keeps error-screen & .ytp-error hidden until navigat
   assert.equal(flexy.hasAttribute('player-unavailable'), false);
   assert.equal(errScreen.style.getPropertyValue('display'), 'none');
   assert.equal(ytpErr.style.getPropertyValue('display'), 'none');
+  win.location.href = 'https://www.youtube.com/';
+  win.location.pathname = '/';
   (winEv.get('yt-navigate-start') || []).forEach((fn) => fn({}));
+  assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  assert.equal(ytpErr.style.getPropertyValue('display'), 'none');
+  (docEv.get('playing') || []).forEach((fn) => fn({ target: video }));
+  (winEv.get('yt-navigate-finish') || []).forEach((fn) => fn({}));
   assert.equal(errScreen.style.getPropertyValue('display'), '');
   assert.equal(ytpErr.style.getPropertyValue('display'), '');
   // Exhaustion & preserved error also restore visibility
@@ -659,4 +665,101 @@ test('/api/stats/atr attestation is preserved across telemetry-silencer, dnr-tel
   cleanPlayerResponseObject(pr, 'param_first', true);
   assert.equal(pr.playbackTracking.atrUrl?.baseUrl, 'https://www.youtube.com/api/stats/atr');
   assert.equal(pr.playbackTracking.qoeUrl, undefined);
+});
+
+test('dom-recovery null vidState guard and player-shield getCurrentMode/isPremiumUser guards', () => {
+  const reloads = [];
+  const pr = { videoDetails: { videoId: 'vidNull1' }, playabilityStatus: { status: 'ERROR' } };
+  const player = makeRecoveryPlayer(pr, { reloads });
+  const doc = makeRecoveryDom({ player, errorScreen: null, flexyUnavailable: false });
+  const stats = createStats();
+  const win = { MutationObserver: class { observe() {} disconnect() {} }, location: { href: 'https://www.youtube.com/watch?v=vidNull1', pathname: '/watch', origin: 'https://www.youtube.com' } };
+  const recovery = createShieldDomRecovery(
+    { win, doc, stats, natives: { setTimeout: () => 0, clearTimeout() {} } },
+    { isOn: () => true, isActive: () => true, hasSpaNav: () => false, href: () => ({ watch: true, videoId: 'vidNull1' }), watch: () => ({ player, videoId: 'vidNull1', startSeconds: 0 }), vidState: () => null, exhaust: () => {}, setVis: () => {}, clearStall: () => {}, reload: () => {} }
+  );
+  assert.equal(recovery.reload('vidNull1', false, 'error'), false);
+  assert.doesNotThrow(() => recovery.checkErr());
+
+  // enabled -> param_first
+  const docEnabled = {
+    readyState: 'complete',
+    getElementById: (id) => (id === 'movie_player' ? null : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const winEnabled = {
+    location: { href: 'https://www.youtube.com/watch?v=vidGuard1', pathname: '/watch', origin: 'https://www.youtube.com' },
+    ytInitialData: undefined,
+    JSON: { stringify: JSON.stringify, parse: JSON.parse },
+    addEventListener() {},
+    removeEventListener() {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    Document: { prototype: {} },
+  };
+  const shieldEnabled = installPlayerShield({ win: winEnabled, doc: docEnabled, config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } });
+  assert.equal(shieldEnabled.getMode('vidGuard1'), 'param_first');
+
+  // disabled -> null
+  const shieldDisabled = installPlayerShield({ win: { ...winEnabled }, doc: { ...docEnabled }, config: { ...DEFAULT_CONFIG, enabled: false, proactiveAdShield: true }, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } });
+  assert.equal(shieldDisabled.getMode('vidGuard1'), null);
+
+  // excluded -> /embed
+  const winExcl = { ...winEnabled, location: { href: 'https://www.youtube.com/embed/vidGuard1', pathname: '/embed/vidGuard1', origin: 'https://www.youtube.com' } };
+  const shieldExcl = installPlayerShield({ win: winExcl, doc: { ...docEnabled }, config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } });
+  assert.equal(shieldExcl.getMode('vidGuard1'), 'excluded');
+
+  // mobile
+  const winMobile = { ...winEnabled, location: { href: 'https://m.youtube.com/watch?v=vidGuard1', pathname: '/watch', origin: 'https://m.youtube.com' } };
+  const shieldMobile = installPlayerShield({ win: winMobile, doc: { ...docEnabled }, config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } });
+  assert.equal(shieldMobile.getMode('vidGuard1'), 'mobile_lact');
+
+  // premium appears after document_start; negative not cached prematurely
+  let masthead = null;
+  const docLoading = {
+    readyState: 'loading',
+    getElementById(id) { return id === 'masthead' ? masthead : null; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const winLoading = {
+    location: { href: 'https://www.youtube.com/watch?v=vidGuard1', pathname: '/watch', origin: 'https://www.youtube.com' },
+    ytInitialData: undefined,
+    JSON: { stringify: JSON.stringify, parse: JSON.parse },
+    addEventListener() {},
+    removeEventListener() {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    Document: { prototype: {} },
+  };
+  const shieldLoading = installPlayerShield({ win: winLoading, doc: docLoading, config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } });
+  assert.equal(shieldLoading.getMode('vidGuard1'), 'param_first');
+  masthead = { getAttribute(k) { return k === 'logo-type' ? 'YOUTUBE_PREMIUM_LOGO' : null; } };
+  assert.equal(shieldLoading.getMode('vidGuard1'), 'premium');
+
+  // interactive non-premium caches negative; second call does not re-query masthead
+  let mastheadQueries = 0;
+  const mastheadNonPrem = { getAttribute(k) { return null; } };
+  const docInteractive = {
+    readyState: 'interactive',
+    getElementById(id) {
+      if (id === 'masthead') { mastheadQueries += 1; return mastheadNonPrem; }
+      return null;
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const winInteractive = {
+    location: { href: 'https://www.youtube.com/watch?v=vidGuard1', pathname: '/watch', origin: 'https://www.youtube.com' },
+    ytInitialData: undefined,
+    JSON: { stringify: JSON.stringify, parse: JSON.parse },
+    addEventListener() {},
+    removeEventListener() {},
+    MutationObserver: class { observe() {} disconnect() {} },
+    Document: { prototype: {} },
+  };
+  const shieldInteractive = installPlayerShield({ win: winInteractive, doc: docInteractive, config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } });
+  assert.equal(shieldInteractive.getMode('vidGuard1'), 'param_first');
+  const queriesAfterFirst = mastheadQueries;
+  assert.equal(shieldInteractive.getMode('vidGuard1'), 'param_first');
+  assert.equal(mastheadQueries, queriesAfterFirst);
 });

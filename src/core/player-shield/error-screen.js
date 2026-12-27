@@ -422,6 +422,7 @@ export function createBootErrorGuard(ctx, env) {
         if (flexyUnavailable) errRetry.arm();
         return;
       }
+      env.markMasked?.();
       toggleErrorScreenVisibility(true);
       if (!player || !isFn(player.loadVideoById)) {
         errRetry.arm();
