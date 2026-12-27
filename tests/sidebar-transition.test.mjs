@@ -244,8 +244,8 @@ test('sidebar-transition: same-column capture click FLIPs before first paint wit
     { transform: 'translate3d(120px, 0, 0)' },
     { transform: 'translate3d(0, 0, 0)' },
   ]);
-  assert.equal(chipAnim.options.duration, 180);
-  assert.equal(chipAnim.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
+  assert.equal(chipAnim.options.duration, 240);
+  assert.equal(chipAnim.options.easing, 'cubic-bezier(0.4, 0, 0.2, 1)');
   assert.equal(env.chips.style.transformOrigin, '50% 50%', 'Pure slide must not touch transformOrigin');
 
   const card = env.cards[0];
@@ -257,8 +257,8 @@ test('sidebar-transition: same-column capture click FLIPs before first paint wit
   ]);
   assert.match(cardAnim.keyframes[0].transform, /translate3d\(/);
   assert.match(cardAnim.keyframes[0].transform, /scale\(/);
-  assert.equal(cardAnim.options.duration, 180);
-  assert.equal(cardAnim.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
+  assert.equal(cardAnim.options.duration, 240);
+  assert.equal(cardAnim.options.easing, 'cubic-bezier(0.4, 0, 0.2, 1)');
   assert.equal(card.style.transformOrigin, 'top left');
 
   cardAnim.finish();
@@ -268,7 +268,7 @@ test('sidebar-transition: same-column capture click FLIPs before first paint wit
   assert.equal(env.isObserverDisconnected(), true, 'dispose must disconnect MutationObserver');
 });
 
-test('sidebar-transition: discrete 3->4 column jump cancels initial FLIP, re-inverts from live rect, and disconnects ResizeObserver after 180ms', async () => {
+test('sidebar-transition: discrete 3->4 column jump cancels initial FLIP, re-inverts from live rect, and disconnects ResizeObserver after 240ms', async () => {
   const env = makeSidebarEnv({ cols: '3' });
   const handle = installDeferredSidebarTransition(env.ctx);
 
@@ -308,13 +308,13 @@ test('sidebar-transition: discrete 3->4 column jump cancels initial FLIP, re-inv
     { transform: 'translate3d(-840px, 220px, 0)' },
     { transform: 'translate3d(0, 0, 0)' },
   ]);
-  assert.equal(reinverted.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
+  assert.equal(reinverted.options.easing, 'cubic-bezier(0.4, 0, 0.2, 1)');
 
   const timer = [...env.timerQueue.values()][0];
-  assert.equal(timer.ms, 180);
+  assert.equal(timer.ms, 240);
   env.flushTimers();
 
-  assert.equal(env.isResizeObserverDisconnected(), true, 'ResizeObserver must disconnect after 180ms timer');
+  assert.equal(env.isResizeObserverDisconnected(), true, 'ResizeObserver must disconnect after 240ms timer');
   assert.equal(env.resizeObserverDisconnects(), 1);
 
   handle.dispose();
@@ -364,9 +364,26 @@ test('sidebar-transition: mid-flight reversal snapshots live visual rect before 
   const reversalAnim = env.cards[3]._anims[2];
   assert.ok(reversalAnim, 'Reversal animation should start');
   assert.deepEqual(reversalAnim.keyframes[0], { transform: 'translate3d(360px, -110px, 0)' });
-  assert.equal(reversalAnim.options.duration, 180);
-  assert.equal(reversalAnim.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
+  assert.equal(reversalAnim.options.duration, 240);
+  assert.equal(reversalAnim.options.easing, 'cubic-bezier(0.4, 0, 0.2, 1)');
+  handle.dispose();
+});
 
+test('sidebar-transition: reads grid.clientWidth before applyFlip writes transformOrigin/animate', async () => {
+  const env = makeSidebarEnv({ cols: '3' });
+  const order = [];
+  Object.defineProperty(env.grid, 'clientWidth', { get() { order.push('r:w'); return 1200; }, configurable: true });
+  let orig = '';
+  Object.defineProperty(env.cards[0].style, 'transformOrigin', { get() { return orig; }, set(v) { order.push('w:o'); orig = v; }, configurable: true });
+  const origAnim = env.cards[0].animate;
+  env.cards[0].animate = function (...a) { order.push('w:a'); return origAnim.apply(this, a); };
+  const handle = installDeferredSidebarTransition(env.ctx);
+  env.clickGuide();
+  env.drawer.setTransition('collapse');
+  env.setPmLeft(120);
+  Object.assign(env.cards[0]._state, { left: 120, width: 360, height: 240 });
+  await Promise.resolve();
+  assert.ok(order.indexOf('r:w') !== -1 && order.indexOf('r:w') < order.findIndex((x) => x.startsWith('w:')), order.join(','));
   handle.dispose();
 });
 

@@ -437,17 +437,17 @@ html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(
   margin-right: 0 !important;
 }
 
-/* 8c. Opaque Synced Left Sidebar / Guide Transitions (zero ghosting, native collapsible sections, locked 180ms glide) */
+/* 8c. Opaque Synced Left Sidebar / Guide Transitions (zero ghosting, native collapsible sections, smooth 240ms Standard glide) */
 html[data-ytho-enabled="1"] ytd-app {
   --ytho-guide-bg: var(--app-drawer-content-container-background-color);
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] {
-  --ytd-guide-collapse-entry-transition: 180ms cubic-bezier(0.2, 0, 0, 1) !important;
-  --ytd-guide-collapse-label-transition: 140ms cubic-bezier(0.2, 0, 0, 1) 40ms !important;
+  --ytd-guide-collapse-entry-transition: 240ms cubic-bezier(0.4, 0, 0.2, 1) !important;
+  --ytd-guide-collapse-label-transition: 180ms cubic-bezier(0.4, 0, 0.2, 1) 60ms !important;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent]:not([opened]),
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition="collapse"] {
-  --ytd-guide-collapse-label-transition: 90ms cubic-bezier(0.4, 0, 1, 1) !important;
+  --ytd-guide-collapse-label-transition: 110ms cubic-bezier(0.4, 0, 1, 1) !important;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition] {
   z-index: 2029 !important;
@@ -458,10 +458,7 @@ html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabl
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] #guide-content.ytd-app {
   background: var(--ytho-guide-bg, var(--yt-spec-base-background, transparent)) !important;
   clip-path: inset(0px 0px 0px 0px) !important;
-  transition: clip-path 180ms cubic-bezier(0.2, 0, 0, 1) !important;
-}
-html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition] #guide-content.ytd-app {
-  will-change: clip-path;
+  transition: clip-path 240ms cubic-bezier(0.4, 0, 0.2, 1) !important;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent]:not([opened]) #guide-content.ytd-app,
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition="collapse"] #guide-content.ytd-app {
@@ -472,17 +469,17 @@ html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[position="right"][mini-guid
   clip-path: inset(0px 0px 0px calc(100% - var(--ytd-mini-guide-width, 72px))) !important;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] ytd-guide-collapsible-section-entry-renderer[is-collapsible][is-expanded] #section-items-wrapper.ytd-guide-collapsible-section-entry-renderer {
-  transition-duration: 180ms !important;
-  transition-timing-function: cubic-bezier(0.2, 0, 0, 1) !important;
+  transition-duration: 240ms !important;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1) !important;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] ytd-guide-collapsible-section-entry-renderer[is-collapsible][is-expanded] #section-items.ytd-guide-collapsible-section-entry-renderer > .ytd-guide-collapsible-section-entry-renderer {
-  transition-duration: 140ms !important;
-  transition-timing-function: cubic-bezier(0.2, 0, 0, 1) !important;
-  transition-delay: 40ms !important;
+  transition-duration: 180ms !important;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition-delay: 60ms !important;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent]:not([opened]) ytd-guide-collapsible-section-entry-renderer[is-collapsible][is-expanded] #section-items.ytd-guide-collapsible-section-entry-renderer > .ytd-guide-collapsible-section-entry-renderer,
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent][mini-guide-transition="collapse"] ytd-guide-collapsible-section-entry-renderer[is-collapsible][is-expanded] #section-items.ytd-guide-collapsible-section-entry-renderer > .ytd-guide-collapsible-section-entry-renderer {
-  transition-duration: 90ms !important;
+  transition-duration: 110ms !important;
   transition-timing-function: cubic-bezier(0.4, 0, 1, 1) !important;
   transition-delay: 0s !important;
 }
@@ -490,11 +487,14 @@ html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition] ~ yt
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition] ~ ytd-page-manager.ytd-app ytd-feed-filter-chip-bar-renderer #chips-wrapper.ytd-feed-filter-chip-bar-renderer {
   transition: none !important;
 }
+html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition] ~ ytd-page-manager.ytd-app > :is(ytd-browse, ytd-search):not([hidden]) {
+  overflow: visible !important;
+}
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app:not([persistent]):not([no-transition]) #contentContainer.tp-yt-app-drawer {
-  transition: transform 180ms cubic-bezier(0.2, 0, 0, 1) !important;
+  transition: transform 240ms cubic-bezier(0.4, 0, 0.2, 1) !important;
 }
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app:not([persistent]):not([no-transition]) #scrim.tp-yt-app-drawer {
-  transition: opacity 180ms cubic-bezier(0.2, 0, 0, 1) !important;
+  transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1) !important;
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] {

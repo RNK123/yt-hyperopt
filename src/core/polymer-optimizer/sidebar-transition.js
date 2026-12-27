@@ -1,7 +1,7 @@
 import { isFn, onSharedEvent } from '../dom-helpers.js';
 
-const PO_SIDEBAR_FLIP_MS = 180;
-const PO_SIDEBAR_FLIP_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
+const PO_SIDEBAR_FLIP_MS = 240;
+const PO_SIDEBAR_FLIP_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
 const PO_SIDEBAR_MAX_CARDS = 16;
 const PO_SIDEBAR_MAX_SLIDES = 8;
 const PO_SIDEBAR_SNAP_MAX_AGE_MS = 600;
@@ -296,13 +296,13 @@ export function installDeferredSidebarTransition(ctx) {
     return animated;
   };
 
-  const attachColWatcher = (grid, initialCols, cardTargets) => {
+  const attachColWatcher = (grid, initialCols, cardTargets, initialGridWidth) => {
     stopColWatcher();
     if (!grid || !win.ResizeObserver || cardTargets.length === 0) return;
     activeGrid = grid;
     activeCols = initialCols;
     activeCardEls = cardTargets.map((t) => t.el);
-    let lastGridWidth = grid.clientWidth || 0;
+    let lastGridWidth = initialGridWidth || 0;
     try {
       colResizeObserver = new win.ResizeObserver(() => {
         if (!activeGrid || !config.enabled || poSidebarReducedMotion(win)) {
@@ -372,12 +372,13 @@ export function installDeferredSidebarTransition(ctx) {
     pendingSnap = null;
     if (!flipped) return true;
 
-    // Read current column count BEFORE applyFlip() writes transformOrigin / WAAPI animations
-    // to avoid a forced synchronous style recalc across dirty cards.
+    // Read current column count and grid width BEFORE applyFlip() writes transformOrigin /
+    // WAAPI animations to avoid a forced synchronous style recalc + layout across dirty cards.
     const curCols = poSidebarReadCols(win, snap.grid);
+    const curGridWidth = snap.grid ? (snap.grid.clientWidth || 0) : 0;
     flipStartMs = nowMs();
     applyFlip(snap.slideTargets, snap.cardTargets, PO_SIDEBAR_FLIP_MS);
-    attachColWatcher(snap.grid, curCols || snap.cols, snap.cardTargets);
+    attachColWatcher(snap.grid, curCols || snap.cols, snap.cardTargets, curGridWidth);
     return true;
   };
 

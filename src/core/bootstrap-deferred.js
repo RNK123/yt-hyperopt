@@ -521,7 +521,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
             asyncPhaseATimer = natives.setTimeout(() => {
               asyncPhaseATimer = null;
               ensureInteractionPhaseA({ sync: false });
-            }, isGuideToggle ? 240 : 0);
+            }, isGuideToggle ? 300 : 0);
           } else {
             ensureInteractionPhaseA({ sync: false });
           }

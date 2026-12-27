@@ -502,13 +502,23 @@ test('content.css persistent guide transition keeps #contentContainer transparen
   );
   assert.match(
     CONTENT_CSS,
-    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]:not\(\[opened\]\),[\s\S]*?--ytd-guide-collapse-label-transition:\s*90ms cubic-bezier\(0\.4, 0, 1, 1\)\s*!important;/,
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition\] ~ ytd-page-manager\.ytd-app > :is\(ytd-browse, ytd-search\):not\(\[hidden\]\)\s*\{\s*overflow:\s*visible\s*!important;\s*\}/,
+    'Active ytd-browse/ytd-search must allow overflow during [mini-guide-transition] so GPU FLIP cards are not clipped at x=240px'
+  );
+  assert.equal(
+    CONTENT_CSS.includes('will-change: clip-path'),
+    false,
+    'Avoid toggling will-change: clip-path on [mini-guide-transition] (triggers Gecko first-frame layerization stall)'
+  );
+  assert.match(
+    CONTENT_CSS,
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]:not\(\[opened\]\),[\s\S]*?--ytd-guide-collapse-label-transition:\s*110ms cubic-bezier\(0\.4, 0, 1, 1\)\s*!important;/,
     'Collapsing persistent guide should fade labels in sync with 0fr section fold'
   );
   assert.match(
     CONTENT_CSS,
-    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]\s+ytd-guide-collapsible-section-entry-renderer\[is-collapsible\]\[is-expanded\]\s+#section-items-wrapper\.ytd-guide-collapsible-section-entry-renderer\s*\{\s*transition-duration:\s*180ms\s*!important;/,
-    'Collapsible section wrapper fold must stay synced to 180ms drawer glide'
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]\s+ytd-guide-collapsible-section-entry-renderer\[is-collapsible\]\[is-expanded\]\s+#section-items-wrapper\.ytd-guide-collapsible-section-entry-renderer\s*\{\s*transition-duration:\s*240ms\s*!important;/,
+    'Collapsible section wrapper fold must stay synced to 240ms drawer glide'
   );
   assert.match(
     CONTENT_CSS,
