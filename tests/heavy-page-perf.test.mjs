@@ -788,6 +788,22 @@ test('payload-trimmer & content.css: strips Home promo/spotlight banners across 
   assert.ok(CONTENT_CSS.includes('ytd-rich-section-renderer:has(> #content > :is(ytd-statement-banner-renderer'));
 });
 
+test('channel banner regression: preserves yt-image-banner-view-model in channel headers while hiding feed section promos', () => {
+  const lines = CONTENT_CSS.split('\n');
+  const unscoped = lines.find((l) => l.startsWith('html[data-ytho-trim="1"] :is(ytd-statement-banner-renderer'));
+  assert.ok(unscoped && !unscoped.includes('yt-image-banner-view-model'), 'Unscoped trim rule must NOT hide yt-image-banner-view-model');
+  const section = lines.find((l) => l.includes('ytd-rich-section-renderer:has(> #content > :is(ytd-statement-banner-renderer'));
+  assert.ok(section && section.includes('yt-image-banner-view-model'), 'Feed section promo rule must still hide yt-image-banner-view-model');
+
+  const bannerUrl = 'https://yt3.googleusercontent.com/example-banner=w1060-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj';
+  const payload = {
+    header: { pageHeaderRenderer: { content: { pageHeaderViewModel: { banner: { imageBannerViewModel: { image: { sources: [{ url: bannerUrl, width: 1060, height: 175 }] } } } } } } },
+    contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { selected: true, content: { richGridRenderer: { contents: [{ richItemRenderer: { content: { videoRenderer: { videoId: 'chanVid0001' } } } }] } } } }] } },
+  };
+  const parsed = JSON.parse(trimBrowseOrSearchPayload(JSON.stringify(payload), { ...DEFAULT_CONFIG, trimWatchPayload: true }).text);
+  assert.equal(parsed.header.pageHeaderRenderer.content.pageHeaderViewModel.banner.imageBannerViewModel.image.sources[0].url, bannerUrl);
+});
+
 test('payload-trimmer, request-hooks & content.css: strips Search continuation commands/endpoints ads, ad-only sections, ViewModel ad slots, and mobile sectionListRenderer', async () => {
   const { installShieldRequestHooks } = await import('../src/core/player-shield/request-hooks.js');
   const { stripAdsFromFeedData, PROMOTED_ITEM_KEY_SET } = await import('../src/core/payload-trimmer/feed-ads.js');
