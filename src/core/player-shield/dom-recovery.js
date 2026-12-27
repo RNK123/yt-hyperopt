@@ -661,7 +661,7 @@ export function createShieldDomRecovery(ctx, env) {
                 ensureDialogObserved(n);
                 relevant = true;
                 enforcementRelevant = true;
-              } else if (isEnforcementEl(n) || n.querySelector?.(PS_ENFORCEMENT_SEL)) {
+              } else if (isEnforcementEl(n)) {
                 relevant = true;
                 enforcementRelevant = true;
               }
@@ -675,14 +675,21 @@ export function createShieldDomRecovery(ctx, env) {
                   relevant = true;
                 }
               } else if (isFn(n.querySelectorAll)) {
-                const nested = n.querySelectorAll(PS_TOAST_SUBTREE_SEL);
+                const nested = n.querySelectorAll(`${PS_TOAST_SUBTREE_SEL}, ${PS_ENFORCEMENT_SEL}`);
                 if (nested.length > 0) {
                   for (let k = 0; k < nested.length; k++) {
                     const hit = nested[k];
-                    if (isToastNode(hit) || hit?.id === 'toast') ensurePopupToastObserved(hit);
+                    if (isEnforcementEl(hit)) {
+                      enforcementRelevant = true;
+                    } else if (isToastNode(hit) || hit?.id === 'toast') {
+                      ensurePopupToastObserved(hit);
+                    }
                   }
                   relevant = true;
                 }
+              } else if (n.querySelector?.(PS_ENFORCEMENT_SEL)) {
+                relevant = true;
+                enforcementRelevant = true;
               } else if (isDirectHostInsert && n.querySelector?.(PS_TOAST_TITLE_SEL)) {
                 relevant = true;
               }

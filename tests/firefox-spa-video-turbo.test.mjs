@@ -169,6 +169,10 @@ test('4a. bootstrap-deferred: arms card-aware watch-turbo at 100ms post-DCL with
   fallbackTimer.fn();
   assert.equal(idleCalls.length, 1, 'expected rIC after load/fallback');
   idleCalls[0].fn();
+  // Flush any 0ms time-sliced follow-up steps scheduled when ensureWatchTurbo() exceeds SLICE_BUDGET_MS under load
+  for (let i = 0; i < timers.length; i++) {
+    if (timers[i].ms === 0) timers[i].fn();
+  }
   assert.equal(wtInstalled, true);
   assert.equal(watchUiBridgeCalled, 1, 'Home -> Watch SPA must install watch-ui via ctx.installWatchUi bridge');
 });

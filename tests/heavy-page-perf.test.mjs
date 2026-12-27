@@ -474,6 +474,16 @@ test('content.css persistent guide transition keeps #contentContainer transparen
     false,
     'Mini-guide must not be forced visible during collapse (prevents icon ghosting/overlap)'
   );
+  assert.match(
+    CONTENT_CSS,
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]:not\(\[opened\]\),[\s\S]*?--ytd-guide-collapse-label-opacity:\s*0\s*!important;[\s\S]*?--ytd-guide-collapse-label-transition:\s*70ms cubic-bezier\(0\.4, 0, 1, 1\)\s*!important;/,
+    'Collapsing persistent guide should fade labels quickly to avoid mid-letter clip slicing'
+  );
+  assert.match(
+    CONTENT_CSS,
+    /@media \(prefers-reduced-motion: reduce\)[\s\S]*?--ytd-guide-collapse-label-transition:\s*0s\s*!important;/,
+    'Reduced motion should disable guide label fade transition'
+  );
 });
 
 test('Shorts comments containment & #shorts-player video preservation regressions', () => {
