@@ -328,9 +328,9 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
         lowCount += 1;
       }
       if (lowCount >= 2) return false;
-    } else if (rt.gwF.size >= 2) {
+    } else if (rt.gwF.size >= 3) {
       rt.abortHover(lookupKeys, { includeUrgent: false, lowPriorityOnly: true });
-      if (rt.gwF.size >= 2) {
+      if (rt.gwF.size >= 3) {
         rt.abortHover(lookupKeys, { includeUrgent: false });
       }
     }
@@ -338,6 +338,8 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (urgent && rt.isAuthStale?.() && rt.nf && rt.ctx() && !win.navigator?.connection?.saveData) {
       const authP = rt.refreshAuth?.({ force: true });
       if (rt.isAuthExpired?.()) {
+        // Kick off /next immediately so urgent clicks never stall behind a blocking auth RTT.
+        prefetchWatchNext(target, { urgent: true });
         if (authP) {
           const startGen = rt.wGen;
           authP.then((ok) => {
@@ -356,15 +358,11 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (!rt.canStart(lowPriority ? 2 : 3, urgent)) return false;
 
     // Never fire a PO-token-less /player or /get_watch prefetch before a PO token has been
-    // captured on a fresh tab / cold watch or after it expires (>10m): prefetch /next only on
-    // urgent click so YouTube's real /get_watch supplies/refreshes the PO token and feeds it
-    // into split-watch without triggering SABR throttling or startup buffering.
+    // captured on a fresh tab / cold watch or after it expires (>10m): fall back to /next on
+    // urgent click so watch-next metadata is ready instead of leaving the click with zero prefetch.
     const poToken = rt.getPoToken?.() || null;
     if (!poToken && (rt.expectsPoToken?.() || rt.hasSeenPoToken?.())) {
-      // Only fall back to /next in legacy non-streaming mode; in streaming /get_watch mode,
-      // YouTube requests /get_watch (not /next) and split-watch is disabled without a PO token,
-      // so prefetching /next here would miss ~84% of the time.
-      if (urgent && !rt.isStream?.()) prefetchWatchNext(target, { urgent: true });
+      if (urgent) prefetchWatchNext(target, { urgent: true });
       return false;
     }
 

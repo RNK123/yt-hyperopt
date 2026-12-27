@@ -392,7 +392,10 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         if (isFn(el?.closest)) {
           anchor = el.closest('a[href*="/shorts"]');
           if (!anchor && !el.closest('ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2')) {
-            if (!(el.getRootNode?.()?.host)) return;
+            const host = el.getRootNode?.()?.host;
+            if (!host || (isFn(host.closest) && !host.closest('ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2'))) {
+              return;
+            }
           }
         }
         if (!anchor || !anchor.href) {
@@ -418,7 +421,7 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
           if (!config.enabled || !config.warpWatchPrefetch) return;
           if (isSeedless) rt.pfShortsSeq?.({ lowPriority: true });
           else if (shortsTarget) pf.shorts(shortsTarget, null, { lowPriority: true });
-        }, 150);
+        }, 100);
       },
       { passive: true, capture: true }
     );

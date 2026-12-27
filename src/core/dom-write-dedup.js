@@ -193,7 +193,12 @@ export function installDomWriteDedup(ctx) {
           callCount += 1;
 
           if (callCount >= 12 || now < dampenedUntil) {
-            if (isFn(doc?.querySelector) && now - lastDrawerProbeAt >= 120) {
+            if (dwdBatchHasPlayerTarget(entries, doc, playerTargetCache)) {
+              if (callCount > 0) callCount -= 1;
+              this._deliverNow(entries);
+              return;
+            }
+            if (isFn(doc?.querySelector) && now - lastDrawerProbeAt >= 300) {
               lastDrawerProbeAt = now;
               if (doc.querySelector('tp-yt-app-drawer[mini-guide-transition]')) {
                 sidebarBypassUntil = bumpDeadline(sidebarBypassUntil, 600, now);
@@ -203,11 +208,6 @@ export function installDomWriteDedup(ctx) {
                 this._deliverNow(entries);
                 return;
               }
-            }
-            if (dwdBatchHasPlayerTarget(entries, doc, playerTargetCache)) {
-              if (callCount > 0) callCount -= 1;
-              this._deliverNow(entries);
-              return;
             }
             if (callCount >= 12) {
               dampenedUntil = now + 1500;

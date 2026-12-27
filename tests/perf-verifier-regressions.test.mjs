@@ -108,8 +108,10 @@ test('interactions pointerover normalizes Text nodes and checks shadow host befo
   const hostCheckIdx = src.indexOf('el.getRootNode?.()?.host');
   assert.ok(hostCheckIdx !== -1, 'shadow host check present');
   assert.ok(hostCheckIdx > closestShortsIdx, 'host check happens on closest() miss');
-  const bailIdx = src.indexOf('if (!(el.getRootNode?.()?.host)) return;');
-  assert.ok(bailIdx !== -1, 'non-matching closest() bails only without shadow host');
+  const bailIdx = src.indexOf(
+    "if (!host || (isFn(host.closest) && !host.closest('ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2')))"
+  );
+  assert.ok(bailIdx !== -1, 'non-matching closest() bails only without a shorts shadow host');
   const fallbackIdx = src.indexOf("anchor = wtClosestAnchor(target, true)");
   assert.ok(fallbackIdx > bailIdx, 'fallback anchor walk happens after the host-gated bail');
 

@@ -296,9 +296,19 @@ export function wtZeroBasedPlaylistIndex(target) {
 
 export function wtNextLookupKeys(target) {
   if (!target || !target.videoId) return [];
+  const vid = target.videoId;
+  const pl = target.playlistId;
   const idx = wtZeroBasedPlaylistIndex(target);
-  const exact = getNextCacheKey(target.videoId, target.playlistId, idx);
-  return idx === null ? [exact] : [exact, getNextCacheKey(target.videoId, target.playlistId, null)];
+  const keys = [getNextCacheKey(vid, pl, idx)];
+  if (idx !== null) {
+    // Match getWatchLookupKeys normalization so 0-based/1-based playlist index drifts still hit.
+    keys.push(getNextCacheKey(vid, pl, idx + 1));
+    if (idx > 0) keys.push(getNextCacheKey(vid, pl, idx - 1));
+    keys.push(getNextCacheKey(vid, pl, null));
+  } else if (pl) {
+    keys.push(getNextCacheKey(vid, pl, 0));
+  }
+  return keys;
 }
 
 // Claim a hover/pointer /next prefetch (rt.nextC / rt.nextF) for a get_watch split response so

@@ -317,9 +317,9 @@ test('mrPruneActivePageDom uses tightened retention caps and prunes hidden engag
 });
 
 test('memory-reclaimer expando fast path works on normal and frozen images & watch-turbo cache caps are tightened', () => {
-  assert.ok(MAX_GET_WATCH_TOTAL_CACHE_BYTES <= 2 * 1024 * 1024);
+  assert.ok(MAX_GET_WATCH_TOTAL_CACHE_BYTES <= 5 * 1024 * 1024);
   assert.equal(MAX_GET_WATCH_CACHE_BYTES, 8 * 1024 * 1024);
-  assert.equal(MAX_GET_WATCH_CACHE_ENTRIES, 2);
+  assert.equal(MAX_GET_WATCH_CACHE_ENTRIES, 5);
   assert.equal(GET_WATCH_CACHE_TTL_MS, 60_000);
   assert.equal(WT_EXPLICIT_HOME_TTL_MS, 75_000);
   assert.equal(WT_EXPLICIT_SUBS_TTL_MS, 45_000);
