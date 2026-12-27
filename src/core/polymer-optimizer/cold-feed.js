@@ -248,10 +248,8 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     primedDeferredChrome.length = 0;
     if (deferredChromeMap.size > 0) {
-      const entries = Array.from(deferredChromeMap.values());
-      deferredChromeMap.clear();
-      for (let i = 0; i < entries.length; i++) {
-        const e = entries[i];
+      for (const [k, e] of deferredChromeMap) {
+        deferredChromeMap.delete(k);
         coldFeedRestoreSlotPriority(e.ctrl, e.prop, e.cid);
         if (reStamp && isFn(e.origApply)) {
           const host = e.ctrl?.hostElement || e.ctrl;

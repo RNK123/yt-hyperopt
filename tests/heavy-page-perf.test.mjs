@@ -449,12 +449,30 @@ test('content.css persistent guide transition keeps #contentContainer transparen
     'clip-path delta must exceed sub-app-unit 0.01px to avoid rounding to zero'
   );
   assert.ok(
-    CONTENT_CSS.includes('clip-path: inset(0px 1px 0px 0px) !important;'),
-    'Collapsed/collapsing #guide-content should use >=1px right inset delta for reliable reversible transitionend'
+    CONTENT_CSS.includes('clip-path: inset(0px calc(100% - var(--ytd-mini-guide-width, 72px)) 0px 0px) !important;'),
+    'Collapsed/collapsing #guide-content should use opaque clip-path inset synced to mini-guide width'
+  );
+  assert.ok(
+    CONTENT_CSS.includes('clip-path: inset(0px 0px 0px calc(100% - var(--ytd-mini-guide-width, 72px))) !important;'),
+    'RTL persistent drawer should mirror opaque clip-path inset direction'
   );
   assert.ok(
     CONTENT_CSS.includes('tp-yt-app-drawer.ytd-app[position="right"][mini-guide-transition-enabled][persistent]'),
-    'RTL persistent drawer should mirror slide transform direction'
+    'RTL persistent drawer should mirror slide clip direction'
+  );
+  assert.ok(
+    CONTENT_CSS.includes('transition: margin-left 180ms cubic-bezier(0.2, 0, 0, 1), margin-right 180ms cubic-bezier(0.2, 0, 0, 1) !important;'),
+    'ytd-page-manager should glide in 1:1 lockstep with #guide-content'
+  );
+  assert.equal(
+    CONTENT_CSS.includes('margin-left 1ms step-start'),
+    false,
+    'ytd-page-manager must not 1ms-snap out of sync with #guide-content'
+  );
+  assert.equal(
+    CONTENT_CSS.includes('ytd-mini-guide-renderer.ytd-app {\n  visibility: visible !important;'),
+    false,
+    'Mini-guide must not be forced visible during collapse (prevents icon ghosting/overlap)'
   );
 });
 

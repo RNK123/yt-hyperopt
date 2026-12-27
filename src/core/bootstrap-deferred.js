@@ -5,6 +5,7 @@ import { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
 import { installDeferredFullscreen } from './polymer-optimizer/fullscreen.js';
 import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
 import { installDeferredShortsLowView } from './polymer-optimizer/shorts-low-view.js';
+import { installDeferredSidebarTransition } from './polymer-optimizer/sidebar-transition.js';
 import { installShieldIframeGuard } from './player-shield/iframe-guard.js';
 import { createShieldDomRecovery, psCreateStallWatchdog } from './player-shield/dom-recovery.js';
 import { plaCreateDeferredWarmups } from './page-load-accelerator/deferred-warmups.js';
@@ -419,6 +420,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
 
     if (eager) {
       ensureInteractionPhaseA();
+      if (typeof installDeferredSidebarTransition === 'function') {
+        installDeferredSidebarTransition(ctx);
+      }
     } else {
       if ((doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement) && typeof installDeferredFullscreen === 'function') {
         installDeferredFullscreen(ctx);
@@ -429,6 +433,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
       if (isShortsRoute && typeof installDeferredShortsSnap === 'function') {
         installDeferredShortsSnap(ctx);
+      }
+      if (typeof installDeferredSidebarTransition === 'function') {
+        installDeferredSidebarTransition(ctx);
       }
       if (ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
         shortsLowViewHandle = installDeferredShortsLowView(ctx);
@@ -475,6 +482,10 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
             try { natives.clearTimeout(hoverWakeTimer); } catch {}
             hoverWakeTimer = null;
           }
+          const isGuideToggle = Boolean(isFn(ev?.target?.closest) && ev.target.closest('#guide-button'));
+          if (isGuideToggle) {
+            ctx.notifySidebarTransition?.(600);
+          }
           if (isNavOrPlaybackIntent(ev)) {
             if (asyncPhaseATimer !== null && isFn(natives.clearTimeout)) {
               try { natives.clearTimeout(asyncPhaseATimer); } catch {}
@@ -488,7 +499,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
             asyncPhaseATimer = natives.setTimeout(() => {
               asyncPhaseATimer = null;
               ensureInteractionPhaseA({ sync: false });
-            }, 0);
+            }, isGuideToggle ? 240 : 0);
           } else {
             ensureInteractionPhaseA({ sync: false });
           }

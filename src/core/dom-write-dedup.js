@@ -87,12 +87,16 @@ export function installDomWriteDedup(ctx) {
   const { win, doc, config, stats, natives } = ctx;
 
   let navBypassUntil = Date.now() + 3000;
+  let sidebarBypassUntil = 0;
   let fsPolishUntil = 0;
   let fullscreenEpoch = 0;
   let isDocFs = isDocumentFullscreen(doc);
   let playerTargetCache = new WeakMap();
   const setNavBypass = (ms) => { navBypassUntil = bumpDeadline(navBypassUntil, ms); };
+  const setSidebarBypass = (ms = 600) => { sidebarBypassUntil = bumpDeadline(sidebarBypassUntil, ms); };
   const setFsPolishWindow = () => { fsPolishUntil = bumpDeadline(fsPolishUntil, DWD_FS_POLISH_WINDOW_MS); };
+  const isFsPolishExpired = (now) =>
+    fsPolishUntil > 0 && (now >= fsPolishUntil || fsPolishUntil - now > DWD_FS_POLISH_WINDOW_MS * 4);
   const onFullscreenChange = () => {
     isDocFs = isDocumentFullscreen(doc);
     fullscreenEpoch += 1;
@@ -100,6 +104,7 @@ export function installDomWriteDedup(ctx) {
     setFsPolishWindow();
   };
   const onNavBypass = () => setNavBypass(1500);
+  ctx.notifySidebarTransition = setSidebarBypass;
   onSharedEvent(win, 'yt-navigate-start', onNavBypass, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavBypass, { passive: true });
   onSharedEvent(win, 'popstate', onNavBypass, { passive: true });
@@ -114,7 +119,7 @@ export function installDomWriteDedup(ctx) {
         let callCount = 0;
         let dampenedUntil = 0;
         let seenFsEpoch = fullscreenEpoch;
-        let lastFullscreen = isDocumentFullscreen(doc);
+        let lastFullscreen = isDocFs;
 
         this._callback = callback;
         this._disconnected = false;
@@ -125,19 +130,22 @@ export function installDomWriteDedup(ctx) {
 
         this._native = new NativeRO((entries) => {
           if (this._disconnected) return;
+          const now = Date.now();
+          if (isFsPolishExpired(now)) fsPolishUntil = 0;
           // O(1) fast-path outside fullscreen polish window: zero C++ DOM bindings or tree walks
           if (fsPolishUntil === 0 && seenFsEpoch === fullscreenEpoch && !lastFullscreen && !isDocFs) {
-            if (!config.enabled || !config.resizeLoopGuard || Date.now() < navBypassUntil) {
-              if (this._debounceTimer === null && (this._pendingEntries === null || this._pendingEntries.size === 0)) {
+            if (!config.enabled || !config.resizeLoopGuard || now < navBypassUntil || now < sidebarBypassUntil) {
+              if (
+                this._debounceTimer === null &&
+                (this._pendingEntries === null || this._pendingEntries.size === 0) &&
+                (this._pendingFallback === null || this._pendingFallback.length === 0)
+              ) {
                 callback.call(this, entries, this);
                 return;
               }
+              this._deliverNow(entries);
+              return;
             }
-          }
-          const now = Date.now();
-          if (!isDocFs && fsPolishUntil === 0 && seenFsEpoch === fullscreenEpoch && !lastFullscreen && now < navBypassUntil) {
-            this._deliverNow(entries);
-            return;
           }
           const curFullscreen = isDocumentFullscreen(doc);
           isDocFs = curFullscreen;
@@ -151,7 +159,7 @@ export function installDomWriteDedup(ctx) {
               fsPolishUntil = bumpDeadline(fsPolishUntil, DWD_FS_POLISH_WINDOW_MS, now);
             }
           }
-          if (fsPolishUntil > 0 && now >= fsPolishUntil) fsPolishUntil = 0;
+          if (isFsPolishExpired(now)) fsPolishUntil = 0;
           if (!config.enabled || !config.resizeLoopGuard) {
             this._deliverNow(entries);
             return;
@@ -170,7 +178,10 @@ export function installDomWriteDedup(ctx) {
             this._deliverNow(entries);
             return;
           }
-          if (now < navBypassUntil) {
+          if (now < navBypassUntil || now < sidebarBypassUntil) {
+            dampenedUntil = 0;
+            callCount = 0;
+            windowStart = 0;
             this._deliverNow(entries);
             return;
           }
@@ -181,6 +192,14 @@ export function installDomWriteDedup(ctx) {
           callCount += 1;
 
           if (callCount >= 12 || now < dampenedUntil) {
+            if (isFn(doc?.querySelector) && doc.querySelector('tp-yt-app-drawer[mini-guide-transition]')) {
+              sidebarBypassUntil = bumpDeadline(sidebarBypassUntil, 600, now);
+              dampenedUntil = 0;
+              callCount = 0;
+              windowStart = 0;
+              this._deliverNow(entries);
+              return;
+            }
             if (dwdBatchHasPlayerTarget(entries, doc, playerTargetCache)) {
               if (callCount > 0) callCount -= 1;
               this._deliverNow(entries);
@@ -215,11 +234,13 @@ export function installDomWriteDedup(ctx) {
               }
               map.set(entry.target, entry);
             } else {
-              this._pendingFallback = entries;
+              if (!this._pendingFallback) this._pendingFallback = [];
+              this._pendingFallback.push(entry);
             }
           }
-        } else {
-          this._pendingFallback = entries;
+        } else if (entries) {
+          if (!this._pendingFallback) this._pendingFallback = [];
+          this._pendingFallback.push(entries);
         }
       }
 
@@ -232,7 +253,7 @@ export function installDomWriteDedup(ctx) {
         this._debounceTimer = null;
         if (this._disconnected) return;
         const now = Date.now();
-        if (fsPolishUntil > 0 && now >= fsPolishUntil) fsPolishUntil = 0;
+        if (isFsPolishExpired(now)) fsPolishUntil = 0;
         if (
           config.enabled &&
           config.resizeLoopGuard &&
