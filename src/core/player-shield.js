@@ -87,7 +87,7 @@ export function installPlayerShield(ctx) {
   }
 
   let cachedHref = null;
-  let cachedHrefState = { excluded: false, mobile: false, watch: false, rco: false, videoId: null, startSeconds: 0 };
+  let cachedHrefState = { href: '', excluded: false, mobile: false, watch: false, rco: false, videoId: null, startSeconds: 0 };
 
   function getHrefState() {
     const href = win.location?.href || '';
@@ -119,7 +119,7 @@ export function installPlayerShield(ctx) {
         }
       }
     }
-    cachedHrefState = { excluded, mobile, watch, rco, videoId, startSeconds };
+    cachedHrefState = { href, excluded, mobile, watch, rco, videoId, startSeconds };
     return cachedHrefState;
   }
 
@@ -351,12 +351,12 @@ export function installPlayerShield(ctx) {
     };
     if (res.preserve && targetVid) {
       markVideoExhausted(targetVid);
-      if (isActiveWatchTarget()) resetActiveShieldUi();
+      if (isWatchPage && isActiveWatchTarget()) resetActiveShieldUi();
     } else if (res.unplayable && targetVid) {
       const st = getOrCreateVideoState(targetVid);
       if (st.idx >= SHIELD_MODES.length - 1) {
         st.exhausted = true;
-        if (isActiveWatchTarget()) resetActiveShieldUi();
+        if (isWatchPage && isActiveWatchTarget()) resetActiveShieldUi();
       } else {
         if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
           st.idx += 1;
@@ -550,14 +550,17 @@ export function installPlayerShield(ctx) {
     hasSpaNavigated = true;
     pendingWaitingVideo = null;
     watchdog.clearStall();
+    const hs = getHrefState();
     if (!isActiveForCurrentPage()) {
-      pendingNavErrReset = false;
-      maskedNavGen = -1;
-      recovery.showErr();
       setVisibilityVisible(false);
+      if (!isEnabled() || isPremiumUser() || !hs.href.includes('/shorts/')) {
+        pendingNavErrReset = false;
+        maskedNavGen = -1;
+        recovery.showErr();
+      }
       return;
     }
-    flushPendingNavErrReset();
+    if (hs.watch) flushPendingNavErrReset();
     recovery.scrubUa();
     recovery.attachObs();
     recovery.checkErr();

@@ -535,8 +535,9 @@ html[data-ytho-trim="1"] ytd-rich-grid-renderer > #contents > ytd-rich-section-r
 }
 
 /* 11. Player Shield Active Error-Recovery Mask (set ONLY while recovering a verified recoverable error, never on genuine errors/CAPTCHAs) */
-html[data-ytho-shield-recovering="1"] yt-playability-error-supported-renderers#error-screen,
+html[data-ytho-shield-recovering="1"] yt-playability-error-supported-renderers#error-screen:not(ytd-shorts yt-playability-error-supported-renderers),
 html[data-ytho-shield-recovering="1"] ytd-watch-flexy #error-screen,
+html[data-ytho-shield-recovering="1"] ytd-watch-grid #error-screen,
 html[data-ytho-shield-recovering="1"] #movie_player .ytp-error,
 html[data-ytho-shield-recovering="1"] yt-playability-error-supported-renderers.ytdMiniplayerPlayerContainerPlayabilityError {
   display: none !important;

@@ -5,6 +5,7 @@ import { clearTimer, getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
 import { SHIELD_GENUINE_ERROR_LINK, SHIELD_MODES, SHIELD_RELOAD_COOLDOWN_MS, SHIELD_SUPPORT_HELP_RE, SHIELD_UBO_UA_TAG_RE, isPreservedPlayerResponse, isRecoverablePlayabilityError, stripUboUaTag } from './payload.js';
 
 export const PS_ERROR_SCREEN_SEL = 'yt-playability-error-supported-renderers#error-screen';
+const PS_WATCH_ERROR_SCREEN_SEL = 'ytd-watch-flexy yt-playability-error-supported-renderers#error-screen, ytd-watch-grid yt-playability-error-supported-renderers#error-screen, ytd-watch-flexy #error-screen, ytd-watch-grid #error-screen';
 export const PS_PLAYER_YTP_ERROR_SEL = '#movie_player .ytp-error';
 export const PS_CAPTCHA_GUARD_SEL = 'player-captcha-view-model, [class*="captcha" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i]';
 export const PS_SHIELD_RECOVERING_ATTR = 'data-ytho-shield-recovering';
@@ -12,7 +13,10 @@ const PS_MINI_ERROR_SEL = 'yt-playability-error-supported-renderers.ytdMiniplaye
 const PS_EMBEDDED_NUMERIC_ERR_RE = /(?:^|\D)(\d{6,12})(?:\D|$)/g;
 
 export function findErrorScreenEl(doc) {
-  return doc?.querySelector?.(PS_ERROR_SCREEN_SEL) || doc?.getElementById?.('error-screen') || doc?.querySelector?.('#error-screen') || null;
+  const watchEl = doc?.querySelector?.(PS_WATCH_ERROR_SCREEN_SEL) || null;
+  if (watchEl) return watchEl;
+  const fallback = doc?.querySelector?.(PS_ERROR_SCREEN_SEL) || doc?.getElementById?.('error-screen') || doc?.querySelector?.('#error-screen') || null;
+  return fallback?.closest?.('ytd-shorts') ? null : fallback;
 }
 
 export function setShieldRecoveringAttr(doc, active) {
@@ -189,19 +193,19 @@ export function isLiveVideoPlaying(player) {
   return Boolean(liveVideo && !liveVideo.paused && !liveVideo.ended && liveVideo.readyState >= 2);
 }
 
-export function keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, captchaSel) {
+export function keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, captchaSel, isWatch = true) {
   if (!doc) return;
   try {
-    const flexyUnavailable = Boolean(doc.querySelector?.('ytd-watch-flexy[player-unavailable]'));
+    const flexyUnavailable = Boolean(doc.querySelector?.('ytd-watch-flexy[player-unavailable]') || doc.querySelector?.('ytd-watch-grid[player-unavailable]'));
     const domErr = inspectRecoverableErrorScreenDom(doc, win, { flexyUnavailable, captchaSel });
-    if (domErr.genuineBlocked) { toggleErrorScreenVisibility(false); return; }
-    if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) toggleErrorScreenVisibility(true);
+    if (isWatch && domErr.genuineBlocked) { toggleErrorScreenVisibility(false); return; }
+    if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) toggleErrorScreenVisibility(true, { watch: isWatch });
   } catch {}
 }
 
 export function createErrorScreenToggler(doc) {
   let errorScreenHidden = Boolean(doc?.documentElement?.getAttribute?.(PS_SHIELD_RECOVERING_ATTR) === '1');
-  function toggleErrorScreenVisibility(hide) {
+  function toggleErrorScreenVisibility(hide, opts) {
     if (!doc) return;
     if (!hide && !errorScreenHidden && doc?.documentElement?.getAttribute?.(PS_SHIELD_RECOVERING_ATTR) !== '1') return;
     try {
@@ -214,12 +218,14 @@ export function createErrorScreenToggler(doc) {
         hideErrorEl(errScreen);
         hideErrorEl(miniErr);
         hideErrorEl(ytpErr);
-        doc.querySelector?.('ytd-watch-flexy[player-unavailable]')?.removeAttribute?.('player-unavailable');
-        for (const id of ['ytd-player', 'player-container-outer']) {
-          const container = doc.getElementById?.(id) || doc.querySelector?.(`#${id}`);
-          if (container && (container.hasAttribute?.('hidden') || container.hidden === true)) {
-            container.removeAttribute?.('hidden');
-            if (container.hidden === true) container.hidden = false;
+        if (opts?.watch !== false) {
+          (doc.querySelector?.('ytd-watch-flexy[player-unavailable]') || doc.querySelector?.('ytd-watch-grid[player-unavailable]'))?.removeAttribute?.('player-unavailable');
+          for (const id of ['ytd-player', 'player-container-outer']) {
+            const container = doc.getElementById?.(id) || doc.querySelector?.(`#${id}`);
+            if (container && (container.hasAttribute?.('hidden') || container.hidden === true)) {
+              container.removeAttribute?.('hidden');
+              if (container.hidden === true) container.hidden = false;
+            }
           }
         }
       } else {
@@ -314,7 +320,8 @@ export function createBootErrorGuard(ctx, env) {
       errScreenObs?.disconnect?.();
       errScreenObs = new win.MutationObserver(() => {
         if (disposed || !env.isActive?.()) return;
-        if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(doc?.getElementById?.('movie_player'))) { keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL); return; }
+        const isWatch = Boolean(env.href?.()?.watch);
+        if (toggleErrorScreenVisibility.isHidden() && (!isWatch || isLiveVideoPlaying(doc?.getElementById?.('movie_player')))) { keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL, isWatch); return; }
         errRetry.queue();
       });
       try { errScreenObs.observe(errScreen, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] }); } catch {}
@@ -328,7 +335,8 @@ export function createBootErrorGuard(ctx, env) {
         const ytpErr = moviePlayer.querySelector?.('.ytp-error') || doc?.querySelector?.(PS_PLAYER_YTP_ERROR_SEL) || null;
         if (!ytpErr && !env.hasPendingError?.() && !toggleErrorScreenVisibility.isHidden()) return;
         if (ytpErr && ytpErr !== observedYtpError) attachSpecificObservers();
-        if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(moviePlayer)) { keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL); return; }
+        const isWatch = Boolean(env.href?.()?.watch);
+        if (toggleErrorScreenVisibility.isHidden() && (!isWatch || isLiveVideoPlaying(moviePlayer))) { keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL, isWatch); return; }
         errRetry.queue();
       });
       try { moviePlayerObs.observe(moviePlayer, { childList: true }); } catch {}
@@ -339,7 +347,8 @@ export function createBootErrorGuard(ctx, env) {
       ytpErrorObs?.disconnect?.();
       ytpErrorObs = new win.MutationObserver(() => {
         if (disposed || !env.isActive?.()) return;
-        if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(doc?.getElementById?.('movie_player'))) { keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL); return; }
+        const isWatch = Boolean(env.href?.()?.watch);
+        if (toggleErrorScreenVisibility.isHidden() && (!isWatch || isLiveVideoPlaying(doc?.getElementById?.('movie_player')))) { keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL, isWatch); return; }
         errRetry.queue();
       });
       try { ytpErrorObs.observe(ytpErr, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] }); } catch {}
@@ -403,7 +412,7 @@ export function createBootErrorGuard(ctx, env) {
   function checkBootErrorState() {
     if (disposed || !doc || !env.isActive?.() || !env.href?.()?.watch) return;
     try {
-      const flexyUnavailable = Boolean(doc.querySelector?.('ytd-watch-flexy[player-unavailable]'));
+      const flexyUnavailable = Boolean(doc.querySelector?.('ytd-watch-flexy[player-unavailable]') || doc.querySelector?.('ytd-watch-grid[player-unavailable]'));
       const domErr = inspectRecoverableErrorScreenDom(doc, win, { flexyUnavailable, captchaSel: PS_CAPTCHA_GUARD_SEL, shieldHidden: toggleErrorScreenVisibility.isHidden() });
       if (domErr.genuineBlocked) {
         errRetry.clear();
@@ -427,6 +436,7 @@ export function createBootErrorGuard(ctx, env) {
         disconnectAllSpineAndFinders();
         if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) {
           errRetry.clear();
+          env.markMasked?.();
           toggleErrorScreenVisibility(true);
         }
         return;
@@ -507,7 +517,7 @@ export function createBootErrorGuard(ctx, env) {
     reload: () => false,
     maskErr,
     showErr: () => toggleErrorScreenVisibility(false),
-    keepErrHidden: () => { if (env.isActive?.()) keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL); },
+    keepErrHidden: () => { if (env.isActive?.()) keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL, Boolean(env.href?.()?.watch)); },
     verifyResume: () => false,
     clearResume: () => {},
     attachObs: attachWatchNodes,

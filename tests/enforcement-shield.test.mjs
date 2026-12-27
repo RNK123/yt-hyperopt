@@ -5,7 +5,7 @@ import { FEED_AD_KEY_SET } from '../src/core/payload-trimmer/feed-ads.js';
 import { trimWatchNextPayload } from '../src/core/payload-trimmer.js';
 import { cleanPlayerResponseObject, installPlayerShield, isRecoverablePlayabilityError } from '../src/core/player-shield.js';
 import { createShieldDomRecovery } from '../src/core/player-shield/dom-recovery.js';
-import { inspectRecoverableErrorScreenDom } from '../src/core/player-shield/error-screen.js';
+import { findErrorScreenEl, inspectRecoverableErrorScreenDom } from '../src/core/player-shield/error-screen.js';
 import { classifyTelemetryUrl } from '../src/core/telemetry-silencer.js';
 import { createStats } from '../src/core/stats.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
@@ -627,6 +627,15 @@ test('playback resume/pause keeps error-screen & .ytp-error hidden until navigat
   assert.equal(ytpErr.style.getPropertyValue('display'), 'none');
   (docEv.get('playing') || []).forEach((fn) => fn({ target: video }));
   (winEv.get('yt-navigate-finish') || []).forEach((fn) => fn({}));
+  assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  assert.equal(ytpErr.style.getPropertyValue('display'), 'none');
+  win.location.href = 'https://www.youtube.com/watch?v=vidKeepNext';
+  win.location.pathname = '/watch';
+  pr = { videoDetails: { videoId: 'vidKeepNext' }, playabilityStatus: { status: 'OK' } };
+  (winEv.get('yt-navigate-start') || []).forEach((fn) => fn({}));
+  assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  video.paused = true;
+  (winEv.get('yt-navigate-finish') || []).forEach((fn) => fn({}));
   assert.equal(errScreen.style.getPropertyValue('display'), '');
   assert.equal(ytpErr.style.getPropertyValue('display'), '');
   // Exhaustion & preserved error also restore visibility
@@ -655,6 +664,30 @@ test('Polymer re-adding player-unavailable while video plays strips it and keeps
   assert.equal(flexy.hasAttribute('player-unavailable'), false);
   assert.equal(errScreen.style.getPropertyValue('display'), 'none');
   assert.equal(reloads.length, 0);
+});
+
+test('Watch->Home observer re-hiding, findErrorScreenEl watch scoping, and videoPlaying markMasked guard', () => {
+  const watchErr = { id: 'error-screen', closest: () => null };
+  const shortsErr = { id: 'error-screen', closest: (s) => (s === 'ytd-shorts' ? {} : null) };
+  assert.equal(findErrorScreenEl({ querySelector: (s) => (s.includes('ytd-watch-flexy') ? watchErr : shortsErr), getElementById: () => shortsErr }), watchErr);
+  assert.equal(findErrorScreenEl({ querySelector: (s) => (s.includes('ytd-watch-flexy') ? null : shortsErr), getElementById: () => shortsErr }), null);
+  const obsCbs = [], errScreen = { ...makeErrorScreenDom({ text: '282054944 En savoir plus', buttons: 1 }), isConnected: true, style: makeStyleBag() };
+  const ytdPlayer = { hidden: true, hasAttribute: (a) => a === 'hidden' && ytdPlayer.hidden, removeAttribute: (a) => { if (a === 'hidden') ytdPlayer.hidden = false; } };
+  const video = { paused: false, ended: false, readyState: 4 };
+  const player = { ...makeRecoveryPlayer({ videoDetails: { videoId: 'vidObs1' }, playabilityStatus: { status: 'OK' } }, {}), querySelector: (s) => (s === 'video' ? video : null) };
+  let isWatch = true, markMaskedCalls = 0;
+  const doc = { getElementById: (id) => ({ movie_player: player, 'ytd-player': ytdPlayer }[id] || null), querySelector: (s) => (s.includes('error-screen') && !s.includes('a[href') ? errScreen : null), querySelectorAll: () => [] };
+  const rec = createShieldDomRecovery(
+    { win: { MutationObserver: class { constructor(cb) { obsCbs.push(cb); } observe() {} disconnect() {} } }, doc, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } },
+    { isOn: () => true, isActive: () => true, href: () => ({ watch: isWatch, videoId: isWatch ? 'vidObs1' : null }), watch: () => ({ player, videoId: 'vidObs1', startSeconds: 0 }), vidState: () => ({ idx: 0, lastPatchedIdx: -1, lastReloadIdx: -1, retries: 0, lastReloadTs: 0, resumeAt: 0, patchedOnce: false, exhausted: false }), exhaust() {}, setVis() {}, clearStall() {}, markMasked: () => { markMaskedCalls += 1; } }
+  );
+  rec.maskErr();
+  rec.checkErr();
+  assert.equal(markMaskedCalls, 1);
+  isWatch = false; video.paused = true; ytdPlayer.hidden = true; errScreen.style.removeProperty('display');
+  obsCbs.forEach((cb) => cb([]));
+  assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  assert.equal(ytdPlayer.hidden, true);
 });
 
 test('/api/stats/atr attestation is preserved across telemetry-silencer, dnr-telemetry.json, and payload.js', () => {

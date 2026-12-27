@@ -229,11 +229,11 @@ export function createShieldDomRecovery(ctx, env) {
       return false;
     }
   }
-  const keepErrorScreenHidden = () => { if (env.isActive()) keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL); };
+  const keepErrorScreenHidden = () => { if (env.isActive()) keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL, Boolean(env.href?.()?.watch)); };
   function checkPlayerErrorState() {
     if (!env.isActive() || !env.href?.()?.watch) return;
     try {
-      const flexyUnavailable = Boolean(doc?.querySelector?.('ytd-watch-flexy[player-unavailable]'));
+      const flexyUnavailable = Boolean(doc?.querySelector?.('ytd-watch-flexy[player-unavailable]') || doc?.querySelector?.('ytd-watch-grid[player-unavailable]'));
       const domErr = inspectRecoverableErrorScreenDom(doc, win, { flexyUnavailable, captchaSel: PS_CAPTCHA_GUARD_SEL, shieldHidden: toggleErrorScreenVisibility.isHidden() });
       if (domErr.genuineBlocked) {
         errRetry.clear();
@@ -257,7 +257,7 @@ export function createShieldDomRecovery(ctx, env) {
       }
       const videoPlaying = isLiveVideoPlaying(player);
       if (videoPlaying) {
-        if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) { errRetry.clear(); toggleErrorScreenVisibility(true); }
+        if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) { errRetry.clear(); env.markMasked?.(); toggleErrorScreenVisibility(true); }
         return;
       }
       const playerErrEl = Boolean(doc?.querySelector?.('#movie_player > .ytp-error'));
@@ -718,7 +718,7 @@ export function createShieldDomRecovery(ctx, env) {
         errorScreenObserver?.disconnect?.();
         errorScreenObserver = new win.MutationObserver(() => {
           if (!env.isActive()) return;
-          if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(doc.getElementById?.('movie_player'))) { keepErrorScreenHidden(); return; }
+          if (toggleErrorScreenVisibility.isHidden() && (!env.href?.()?.watch || isLiveVideoPlaying(doc.getElementById?.('movie_player')))) { keepErrorScreenHidden(); return; }
           errRetry.queue();
         });
         errorScreenObserver.observe(errScreen, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] });
@@ -733,7 +733,7 @@ export function createShieldDomRecovery(ctx, env) {
           const ytpErr = mpEl.querySelector?.('.ytp-error') || doc.querySelector?.(PS_PLAYER_YTP_ERROR_SEL) || null;
           if (!ytpErr) return;
           if (ytpErr !== observedYtpError) attachScopedObservers();
-          if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(mpEl)) { keepErrorScreenHidden(); return; }
+          if (toggleErrorScreenVisibility.isHidden() && (!env.href?.()?.watch || isLiveVideoPlaying(mpEl))) { keepErrorScreenHidden(); return; }
           errRetry.queue();
         });
         try { moviePlayerObserver.observe(mpEl, { childList: true }); observedMoviePlayer = mpEl; } catch {}
@@ -743,7 +743,7 @@ export function createShieldDomRecovery(ctx, env) {
         ytpErrorObserver?.disconnect?.();
         ytpErrorObserver = new win.MutationObserver(() => {
           if (!env.isActive()) return;
-          if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(doc.getElementById?.('movie_player'))) { keepErrorScreenHidden(); return; }
+          if (toggleErrorScreenVisibility.isHidden() && (!env.href?.()?.watch || isLiveVideoPlaying(doc.getElementById?.('movie_player')))) { keepErrorScreenHidden(); return; }
           errRetry.queue();
         });
         try { ytpErrorObserver.observe(ytpErrEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] }); observedYtpError = ytpErrEl; } catch {}

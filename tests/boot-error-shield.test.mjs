@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   createBootErrorGuard,
   createErrorScreenToggler,
+  findErrorScreenEl,
   inspectRecoverableErrorScreenDom,
   PS_SHIELD_RECOVERING_ATTR,
 } from '../src/core/player-shield/error-screen.js';
@@ -314,10 +315,12 @@ test('build split and CSS guard: error-screen.js lives in CORE_BOOT_FILES and co
   const css = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
   assert.equal(css.includes('html[data-ytho-shield-recovering="1"]'), true);
   assert.equal(css.includes('#error-screen'), true);
+  assert.equal(css.includes(':not(ytd-shorts yt-playability-error-supported-renderers)'), true);
+  assert.equal(css.includes('ytd-watch-grid #error-screen'), true);
   assert.equal(css.includes('#movie_player .ytp-error'), true);
 });
 
-test('SPA nav: Watch->Home keeps 282054944 masked until yt-navigate-finish; Watch->Watch handles genuine, recoverable, and excluded targets', () => {
+test('SPA nav: Watch->Home keeps 282054944 masked through finish & background responses; /watch, /shorts, and /embed transitions', () => {
   const winEv = new Map(), mk282 = (videoId) => ({ videoDetails: { videoId }, playabilityStatus: { status: 'ERROR', errorScreen: { playerErrorMessageRenderer: { subreason: { simpleText: '282054944' } } } } });
   const h = makeHarness({ videoId: 'vidNavA', initialPr: mk282('vidNavA') });
   h.doc.readyState = 'complete';
@@ -333,22 +336,41 @@ test('SPA nav: Watch->Home keeps 282054944 masked until yt-navigate-finish; Watc
   const emit = (t) => (winEv.get(t) || []).forEach((fn) => fn({})), attr = () => h.doc.documentElement.getAttribute(PS_SHIELD_RECOVERING_ATTR);
   installPlayerShield({ win: h.win, doc: h.doc, config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, stats: createStats(), natives: h.ctx.natives });
   assert.equal(attr(), '1');
-  // 1. Watch -> Home (/): stays masked on yt-navigate-start & non-watch yt-page-data-updated; clears on yt-navigate-finish
+  // 1. Watch -> Home (/): stays masked across start, page-data-updated, finish, and a background LOGIN_REQUIRED response
   h.win.location.href = 'https://www.youtube.com/'; h.win.location.pathname = '/';
   emit('yt-navigate-start'); assert.equal(attr(), '1'); assert.equal(errScreen.style.getPropertyValue('display'), 'none');
-  emit('yt-page-data-updated'); assert.equal(attr(), '1');
-  emit('yt-navigate-finish'); assert.equal(attr(), null); assert.equal(errScreen.style.getPropertyValue('display'), '');
-  // 2. Watch A (masked) -> Watch B (genuine LOGIN_REQUIRED): hidden on start, visible on page-data-updated
-  h.win.location.href = 'https://www.youtube.com/watch?v=vidNavA2'; h.win.location.pathname = '/watch'; pr = mk282('vidNavA2');
-  emit('yt-navigate-finish'); assert.equal(attr(), '1');
-  h.win.location.href = 'https://www.youtube.com/watch?v=vidGenB'; emit('yt-navigate-start'); assert.equal(attr(), '1');
+  emit('yt-page-data-updated'); assert.equal(attr(), '1'); assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  emit('yt-navigate-finish'); assert.equal(attr(), '1'); assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  pr = { videoDetails: { videoId: 'vidBgHome' }, playabilityStatus: { status: 'LOGIN_REQUIRED' } };
+  h.win.JSON.parse(JSON.stringify(pr));
+  assert.equal(attr(), '1'); assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  // 2. Home (/) -> Watch B (genuine LOGIN_REQUIRED): stays masked on start, clears cleanly on /watch page-data-updated
+  h.win.location.href = 'https://www.youtube.com/watch?v=vidGenB'; h.win.location.pathname = '/watch';
+  emit('yt-navigate-start'); assert.equal(attr(), '1'); assert.equal(errScreen.style.getPropertyValue('display'), 'none');
   pr = { videoDetails: { videoId: 'vidGenB' }, playabilityStatus: { status: 'LOGIN_REQUIRED' } };
-  emit('yt-page-data-updated'); assert.equal(attr(), null);
-  // 3. Watch A -> Watch B (recoverable 282054944 via parsed response): mask stays uninterrupted across finish
-  h.win.location.href = 'https://www.youtube.com/watch?v=vidRecB'; emit('yt-navigate-start');
+  emit('yt-page-data-updated'); assert.equal(attr(), null); assert.equal(errScreen.style.getPropertyValue('display'), '');
+  // 3. Watch A -> Watch B (recoverable 282054944): mask stays uninterrupted across start, page-data-updated, finish
+  h.win.location.href = 'https://www.youtube.com/watch?v=vidNavA2'; pr = mk282('vidNavA2');
+  emit('yt-navigate-finish'); assert.equal(attr(), '1');
+  h.win.location.href = 'https://www.youtube.com/watch?v=vidRecB'; emit('yt-navigate-start'); assert.equal(attr(), '1');
   pr = mk282('vidRecB'); h.win.JSON.parse(JSON.stringify(pr)); assert.equal(attr(), '1');
+  emit('yt-page-data-updated'); emit('yt-navigate-finish');
+  assert.equal(attr(), '1'); assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  // 4. Watch (masked) -> /shorts/vidS: keeps watch mask across finish; findErrorScreenEl skips ytd-shorts #error-screen
+  h.win.location.href = 'https://www.youtube.com/shorts/vidS'; h.win.location.pathname = '/shorts/vidS';
+  emit('yt-navigate-start'); emit('yt-navigate-finish');
+  assert.equal(attr(), '1'); assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  const shortsErr = h.makeNode('yt-playability-error-supported-renderers', { id: 'error-screen' });
+  shortsErr.closest = (sel) => (sel === 'ytd-shorts' ? h.makeNode('ytd-shorts') : null);
+  assert.equal(findErrorScreenEl({
+    querySelector: (sel) => (sel === 'yt-playability-error-supported-renderers#error-screen' ? shortsErr : null),
+    getElementById: () => null,
+  }), null);
+  // 5. Watch (masked) -> excluded (/embed/vidE): clears mask on yt-navigate-finish
+  h.win.location.href = 'https://www.youtube.com/watch?v=vidEmbedSrc'; h.win.location.pathname = '/watch';
+  pr = mk282('vidEmbedSrc');
+  emit('yt-navigate-start'); h.win.JSON.parse(JSON.stringify(pr));
   emit('yt-page-data-updated'); emit('yt-navigate-finish'); assert.equal(attr(), '1');
-  // 4. Watch (masked) -> excluded (/embed/vidE): clears mask on yt-navigate-finish
   h.win.location.href = 'https://www.youtube.com/embed/vidE'; h.win.location.pathname = '/embed/vidE';
   emit('yt-navigate-start'); emit('yt-navigate-finish');
   assert.equal(attr(), null); assert.equal(errScreen.style.getPropertyValue('display'), '');
