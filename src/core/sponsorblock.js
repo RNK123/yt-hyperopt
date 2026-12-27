@@ -96,6 +96,7 @@ export function installSponsorBlock(ctx) {
   let scheduledSegUUID = null;
   let scheduledRate = 1;
   let retryTimer = null;
+  let videoWaitObserver = null;
   let markerRetryTimer = null;
   let toastTimer = null;
   let sbReqSeq = 0;
@@ -172,9 +173,13 @@ export function installSponsorBlock(ctx) {
     lastRenderedBarKey = '';
   }
 
+  function clearVideoWait() {
+    retryTimer = clearTimer(natives, retryTimer);
+    if (videoWaitObserver) { videoWaitObserver.disconnect(); videoWaitObserver = null; }
+  }
   function clearActiveUiAndTimers() {
     clearPrecisionTimer();
-    retryTimer = clearTimer(natives, retryTimer);
+    clearVideoWait();
     clearRenderedBar(true);
     adHiddenBar = false;
     clearToast();
@@ -544,6 +549,8 @@ export function installSponsorBlock(ctx) {
   }
 
   function detachVideo() {
+    clearPrecisionTimer();
+    clearVideoWait();
     if (!attachedVideo) return;
     const v = attachedVideo;
     if (timeupdateAttached) {
@@ -570,7 +577,7 @@ export function installSponsorBlock(ctx) {
   }
 
   function ensureVideoAttached(expectedVid, attempt = 0) {
-    retryTimer = clearTimer(natives, retryTimer);
+    clearVideoWait();
     if (activeVideoId !== expectedVid) return;
     const v = findActiveOrPrimaryVideo(doc, win.location?.href);
     if (v) {
@@ -592,23 +599,18 @@ export function installSponsorBlock(ctx) {
         ensureVideoAttached(expectedVid, attempt + 1);
       }, attempt < 2 ? 200 : 400);
     } else if (typeof MutationObserver === 'function' && doc?.body) {
+      const stopMo = () => { if (videoWaitObserver === mo) videoWaitObserver = null; mo.disconnect(); };
       const mo = new MutationObserver(() => {
-        if (activeVideoId !== expectedVid || attachedVideo) {
-          mo.disconnect();
-          return;
-        }
+        if (activeVideoId !== expectedVid || attachedVideo) { stopMo(); return; }
         const found = findActiveOrPrimaryVideo(doc, win.location?.href);
-        if (found) {
-          mo.disconnect();
-          attachVideo(found);
-          syncMarkersAndCheck(found);
-        }
+        if (!found) return;
+        stopMo();
+        attachVideo(found);
+        syncMarkersAndCheck(found);
       });
+      videoWaitObserver = mo;
       mo.observe(doc.body, { childList: true, subtree: true });
-      retryTimer = natives.setTimeout(() => {
-        retryTimer = null;
-        mo.disconnect();
-      }, 10000);
+      retryTimer = natives.setTimeout(() => { retryTimer = null; stopMo(); }, 10000);
     }
   }
 

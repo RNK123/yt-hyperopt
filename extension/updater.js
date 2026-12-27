@@ -136,16 +136,25 @@
     return { latestVersion: '', downloadUrl: null, releaseUrl: null };
   }
 
-  function callRequestUpdateCheck(ext) {
+  function callRequestUpdateCheck(ext, timeoutMs = 15000) {
     const fn = ext?.runtime?.requestUpdateCheck;
     if (typeof fn !== 'function') return Promise.resolve(null);
     return new Promise((resolve) => {
       let settled = false;
+      let timer = null;
       const finish = (val) => {
         if (settled) return;
         settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
         resolve(val);
       };
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => finish(null), timeoutMs);
+        timer?.unref?.();
+      }
       try {
         const ret = fn.call(ext.runtime, (status, details) => {
           finish({ status, version: details?.version || null });

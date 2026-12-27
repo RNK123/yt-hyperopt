@@ -38,7 +38,7 @@ export function installMemoryReclaimer(ctx) {
   const offloadedIndex = mrCreateOffloadedImageIndex(offloadedImages);
   let cachedPageManager = null;
   function getPageManager() {
-    if (cachedPageManager && cachedPageManager.isConnected !== false) return cachedPageManager;
+    if (cachedPageManager && cachedPageManager.isConnected === true) return cachedPageManager;
     cachedPageManager = doc.querySelector?.('ytd-page-manager') || null;
     return cachedPageManager;
   }

@@ -239,6 +239,11 @@ export function installYtcfgPatcher(ctx) {
     if (patched > 0) stats.ytcfgFlagsPatched += patched;
   }
 
+  const resolveLiveWpcc = (fallback) => {
+    const store = getStore(win.ytcfg);
+    return isObj(store?.WEB_PLAYER_CONTEXT_CONFIGS) ? store.WEB_PLAYER_CONTEXT_CONFIGS : fallback;
+  };
+
   function applyPlayerContextOverrides(wpcc, forced = false) {
     if (!isObj(wpcc) || !config.enabled || !config.patchYtcfg) return;
     const pathname = win.location?.pathname || '';
@@ -251,7 +256,7 @@ export function installYtcfgPatcher(ctx) {
         run = true;
         doc.removeEventListener?.('DOMContentLoaded', go);
         win.removeEventListener?.('yt-navigate-start', go, true);
-        applyPlayerContextOverrides(wpcc, true);
+        applyPlayerContextOverrides(resolveLiveWpcc(wpcc), true);
       };
       doc.addEventListener('DOMContentLoaded', go, { once: true });
       if (isFn(win.addEventListener)) win.addEventListener('yt-navigate-start', go, { once: true, capture: true });
@@ -287,7 +292,7 @@ export function installYtcfgPatcher(ctx) {
             run = true;
             doc.removeEventListener?.('DOMContentLoaded', go);
             win.removeEventListener?.('yt-navigate-start', go, true);
-            applyPlayerContextOverrides(wpcc, true);
+            applyPlayerContextOverrides(resolveLiveWpcc(wpcc), true);
           };
           doc.addEventListener('DOMContentLoaded', go, { once: true });
           if (isFn(win.addEventListener)) win.addEventListener('yt-navigate-start', go, { once: true, capture: true });

@@ -101,7 +101,18 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     };
     if (priority) fetchOpts.priority = priority;
     if (abortController) fetchOpts.signal = abortController.signal;
-    const p = rt.nf(apiUrl, fetchOpts)
+    let rawPromise;
+    try {
+      rawPromise = rt.nf(apiUrl, fetchOpts);
+    } catch {
+      rt.actPf = Math.max(0, rt.actPf - 1);
+      return;
+    }
+    if (!rawPromise || !isFn(rawPromise.then)) {
+      rt.actPf = Math.max(0, rt.actPf - 1);
+      return;
+    }
+    const p = rawPromise
       .then(async (res) => {
         if (abortController?.signal?.aborted) return null;
         if (!res || res.status !== 200) {

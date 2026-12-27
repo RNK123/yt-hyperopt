@@ -259,7 +259,15 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   );
 
   function hardReloadPreservingTime() {
-    const url = new URL(win.location.href);
+    let url;
+    try {
+      url = new URL(win.location.href);
+    } catch (e) {
+      stats.hardResetsTriggered += 1;
+      ctx.recordDiagEvent?.('spa-heap-guard', 'hard_reset', `manual,dom=${cachedDomCount},navs=${stats.spaNavCount}`);
+      win.location?.reload?.();
+      return;
+    }
     if (url.pathname === '/watch') {
       const video = findActiveOrPrimaryVideo(doc, win.location.href);
       if (video && Number.isFinite(video.currentTime) && video.currentTime > 2) {

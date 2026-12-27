@@ -72,6 +72,7 @@ export function installPageLoadAccelerator(ctx) {
           break;
         }
       }
+      if (preconnected.size >= MAX_PRECONNECT_ENTRIES) return;
     }
     const link = doc.createElement('link');
     link.rel = 'preconnect';

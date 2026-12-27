@@ -496,12 +496,12 @@ export function installWatchTurbo(ctx) {
       rt.navW.hintStartTimeSecs = prevNavW.target.startTimeSecs;
     }
     const isWatchDest =
-      destUrl.includes('/watch') ||
-      destUrl.includes('/live/') ||
+      navUrl.includes('/watch') ||
+      navUrl.includes('/live/') ||
       Boolean(rt.navW) ||
-      (!destUrl && !rt.navB && !rt.navS && wtIsWatchOrLivePath(win));
+      (!navUrl && !rt.navB && !rt.navS && wtIsWatchOrLivePath(win));
     const isShortsDest =
-      /(?:^|\/)shorts(?:\/|[?#]|$)/.test(destUrl) || Boolean(rt.navS);
+      /(?:^|\/)shorts(?:\/|[?#]|$)/.test(navUrl) || Boolean(rt.navS);
     shorts.onShortsNavStart(isShortsDest);
     if (isWatchDest) {
       if (getWatchInFlight.size > 0) {

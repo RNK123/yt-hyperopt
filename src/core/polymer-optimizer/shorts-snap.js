@@ -174,14 +174,15 @@ export function installDeferredShortsSnap(ctx) {
   }
 
   function isStartAlignedSlide(scroller, slideEl) {
-    const cached = scrollerSnapAlignStart.get(scroller);
+    if (!slideEl) return false;
+    const cached = scrollerSnapAlignStart.get(slideEl);
     if (cached !== undefined) return cached;
     const raw = isFn(win.getComputedStyle) ? win.getComputedStyle(slideEl)?.scrollSnapAlign : '';
     if (!isStr(raw)) return false;
     const trimmed = raw.trim();
     if (!trimmed) return false;
     const isStart = trimmed.startsWith('start');
-    scrollerSnapAlignStart.set(scroller, isStart);
+    scrollerSnapAlignStart.set(slideEl, isStart);
     return isStart;
   }
 

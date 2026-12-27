@@ -346,13 +346,16 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       coldFeedNavigated = true;
       restoreOrphanTail(pendingColdTail);
       pendingColdTail = null;
+      lastColdContainers.clear();
       for (const pump of activePumps) {
-        if (pump.queue.length > 0) {
-          // Keep cached/back-nav data lossless: write unpumped tail straight into the data array.
-          const arr = pump.self?.data?.contents;
-          if (Array.isArray(arr)) arr.push(...pump.queue);
-          pump.queue.length = 0;
-        }
+        try {
+          if (pump.queue.length > 0) {
+            // Keep cached/back-nav data lossless: write unpumped tail straight into the data array.
+            const arr = pump.self?.data?.contents;
+            if (Array.isArray(arr)) arr.push(...pump.queue);
+            pump.queue.length = 0;
+          }
+        } catch {}
       }
       activePumps.clear();
       cancelColdFeedSlice();

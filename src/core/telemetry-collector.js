@@ -245,10 +245,10 @@ export function installTelemetryCollector(ctx) {
       st.seeking = false;
       if (lastTrackedVideo.isConnected === false) {
         lastTrackedVideo = null;
-    lastCheckedVideo = null;
-    lastCheckedPath = '';
       }
     }
+    lastCheckedVideo = null;
+    lastCheckedPath = '';
     if (cachedMoviePlayer && cachedMoviePlayer.isConnected === false) {
       cachedMoviePlayer = null;
     }

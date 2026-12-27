@@ -47,9 +47,7 @@
         "https://www.youtube.com/signin*",
         "https://m.youtube.com/signin*",
         "https://www.youtube.com/logout*",
-        "https://m.youtube.com/logout*",
-        "https://www.youtube.com/live_chat*",
-        "https://m.youtube.com/live_chat*"
+        "https://m.youtube.com/logout*"
       ],
       "js": ["core.js"],
       "run_at": "document_start",
@@ -68,9 +66,7 @@
         "https://www.youtube.com/signin*",
         "https://m.youtube.com/signin*",
         "https://www.youtube.com/logout*",
-        "https://m.youtube.com/logout*",
-        "https://www.youtube.com/live_chat*",
-        "https://m.youtube.com/live_chat*"
+        "https://m.youtube.com/logout*"
       ],
       "js": ["core-deferred.js"],
       "run_at": "document_idle",
@@ -117,9 +113,7 @@
         "https://www.youtube.com/signin*",
         "https://m.youtube.com/signin*",
         "https://www.youtube.com/logout*",
-        "https://m.youtube.com/logout*",
-        "https://www.youtube.com/live_chat*",
-        "https://m.youtube.com/live_chat*"
+        "https://m.youtube.com/logout*"
       ],
       "js": ["bridge.js"],
       "run_at": "document_start",

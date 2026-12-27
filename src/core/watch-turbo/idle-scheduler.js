@@ -55,6 +55,7 @@ export function createIdleSchedulerBoost(ctx) {
   let nativeAddJobRef = null;
   let nativeSchedInst = null;
   const rehomedJobIds = new Map();
+  const cancelledJobIds = new Set();
   const SCROLL_PAUSE_MS = 220;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
   const MAX_UI_SLICE_JOBS = 256;
@@ -85,6 +86,7 @@ export function createIdleSchedulerBoost(ctx) {
       try { (ctx.natives?.clearTimeout || win?.clearTimeout || clearTimeout)(uiSliceScrollTimer); } catch {}
       uiSliceScrollTimer = null;
     }
+    if (microIds.length === 0) cancelledJobIds.clear();
   }
 
   // Hand uncancelled watch-UI slice jobs back to YouTube's native scheduler on nav start
@@ -99,13 +101,17 @@ export function createIdleSchedulerBoost(ctx) {
           fns[i] = null;
           ids[i] = 0;
           if (!cb) continue;
+          if (synId < 0 && cancelledJobIds.delete(synId)) continue;
           try {
             const wrapped = () => {
               rehomedJobIds.delete(synId);
               cb();
             };
             const natId = nativeAddJobRef.call(nativeSchedInst, wrapped, prio, 0);
-            if (synId < 0 && natId !== undefined && natId !== null && rehomedJobIds.size < 256) {
+            if (synId < 0 && natId !== undefined && natId !== null) {
+              if (rehomedJobIds.size >= 256) {
+                rehomedJobIds.delete(rehomedJobIds.keys().next().value);
+              }
               rehomedJobIds.set(synId, natId);
             }
           } catch {}
@@ -175,18 +181,21 @@ export function createIdleSchedulerBoost(ctx) {
     try {
       while (hasPendingUiSliceJobs()) {
         let cb = null;
+        let id = 0;
         if (uiHighHead < uiHighFns.length) {
           const idx = uiHighHead++;
+          id = uiHighIds[idx];
           cb = uiHighFns[idx];
           uiHighFns[idx] = null;
           uiHighIds[idx] = 0;
         } else {
           const idx = uiSliceHead++;
+          id = uiSliceIds[idx];
           cb = uiSliceFns[idx];
           uiSliceFns[idx] = null;
           uiSliceIds[idx] = 0;
         }
-        if (!cb) continue;
+        if (!cb || (id < 0 && cancelledJobIds.delete(id))) continue;
         try {
           cb();
         } catch (err) {
@@ -208,6 +217,9 @@ export function createIdleSchedulerBoost(ctx) {
         uiSliceFns.length = 0;
         uiSliceHead = 0;
       }
+      if (!hasPendingUiSliceJobs() && microIds.length === 0 && cancelledJobIds.size > 0) {
+        cancelledJobIds.clear();
+      }
       if (hasPendingUiSliceJobs()) {
         scheduleUiSliceFlush();
       }
@@ -222,10 +234,11 @@ export function createIdleSchedulerBoost(ctx) {
       let i = 0;
       while (i < microFns.length) {
         const cb = microFns[i];
+        const id = microIds[i];
         microFns[i] = null;
         microIds[i] = 0;
         i++;
-        if (!cb) continue;
+        if (!cb || (id < 0 && cancelledJobIds.delete(id))) continue;
         try {
           cb();
         } catch (err) {
@@ -242,7 +255,7 @@ export function createIdleSchedulerBoost(ctx) {
             const remId = microIds[j];
             microFns[j] = null;
             microIds[j] = 0;
-            if (!remCb) continue;
+            if (!remCb || (remId < 0 && cancelledJobIds.delete(remId))) continue;
             uiHighIds[writeIdx] = remId;
             uiHighFns[writeIdx] = remCb;
             writeIdx++;
@@ -259,6 +272,9 @@ export function createIdleSchedulerBoost(ctx) {
       microFlushPromotedCount = 0;
       microIds.length = 0;
       microFns.length = 0;
+      if (!spilled && !hasPendingUiSliceJobs() && cancelledJobIds.size > 0) {
+        cancelledJobIds.clear();
+      }
       if (spilled) scheduleUiSliceFlush();
     }
   }
@@ -542,6 +558,7 @@ export function createIdleSchedulerBoost(ctx) {
     }
 
     rehomedJobIds.clear();
+    cancelledJobIds.clear();
 
     // Passively track YouTube's native priority threshold so post-play watch UI slices
     // NEVER preempt the video player while setPriorityThreshold(4) is active.
@@ -701,27 +718,9 @@ export function createIdleSchedulerBoost(ctx) {
           rehomedJobIds.delete(jobId);
           return origCancelJob.call(this, natId);
         }
-        if (microIds.length > 0) {
-          const idx = microIds.indexOf(jobId);
-          if (idx !== -1) {
-            microIds[idx] = 0;
-            microFns[idx] = null;
-            return;
-          }
-        }
-        if (uiHighHead < uiHighIds.length) {
-          const hIdx = uiHighIds.indexOf(jobId, uiHighHead);
-          if (hIdx !== -1) {
-            uiHighIds[hIdx] = 0;
-            uiHighFns[hIdx] = null;
-            return;
-          }
-        }
-        if (uiSliceHead < uiSliceIds.length) {
-          const dIdx = uiSliceIds.indexOf(jobId, uiSliceHead);
-          if (dIdx !== -1) {
-            uiSliceIds[dIdx] = 0;
-            uiSliceFns[dIdx] = null;
+        if (jobId >= syntheticJobSeq && jobId < -900_000_000) {
+          if (microIds.length > 0 || hasPendingUiSliceJobs()) {
+            cancelledJobIds.add(jobId);
             return;
           }
         }
@@ -734,6 +733,7 @@ export function createIdleSchedulerBoost(ctx) {
       microFns.length = 0;
       microFlushPromotedCount = 0;
       rehomedJobIds.clear();
+      cancelledJobIds.clear();
       clearUiSliceJobs();
       return origCancelAll.apply(this, arguments);
     });

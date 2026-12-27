@@ -138,13 +138,17 @@ export function installTitleAntiTranslate(ctx) {
   let pendingHiddenScan = false;
   let observerBoundToPageManager = false;
   let scrollActiveUntil = 0;
-
+  let trackedInsertsSincePrune = 0;
   const isActive = () => !destroyed && Boolean(config.enabled && config.disableAutoTranslateTitles);
 
-  function pruneTrackedElements() {
-    if (trackedElements.size === 0) return;
-    for (const el of trackedElements) {
-      if (el.isConnected === false) trackedElements.delete(el);
+  function pruneTrackedElements(force = false) {
+    if (trackedElements.size === 0) { trackedInsertsSincePrune = 0; return; }
+    if (!force && trackedElements.size < TAT_MAX_TRACKED && trackedInsertsSincePrune < 64) return;
+    trackedInsertsSincePrune = 0;
+    for (const el of trackedElements) { if (el.isConnected === false) trackedElements.delete(el); }
+    if (trackedElements.size > TAT_MAX_TRACKED) {
+      let remaining = trackedElements.size - TAT_MAX_TRACKED;
+      for (const el of trackedElements) { if (remaining-- <= 0) break; trackedElements.delete(el); }
     }
   }
 
@@ -285,7 +289,7 @@ export function installTitleAntiTranslate(ctx) {
       };
       elementState.set(textEl, state);
       trackedElements.add(textEl);
-      pruneTrackedElements();
+      trackedInsertsSincePrune += 1; if (trackedElements.size > TAT_MAX_TRACKED || trackedInsertsSincePrune >= 64) { pruneTrackedElements(true); }
     } else {
       state.originalTitle = originalTitle;
       if (ariaEl && !state.ariaEl) {
