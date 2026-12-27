@@ -1,25 +1,6 @@
-import { clearTimer, getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
-import {
-  createErrorRetryController,
-  createErrorScreenToggler,
-  findErrorScreenEl,
-  inspectRecoverableErrorScreenDom,
-  isLiveVideoPlaying,
-  keepErrorScreenHiddenInDom,
-} from './error-screen.js';
-import {
-  SHIELD_MODES,
-  SHIELD_POST_PATCH_EARLY_STALL_MS,
-  SHIELD_POST_PATCH_SEEK_STALL_MS,
-  SHIELD_RELOAD_COOLDOWN_MS,
-  SHIELD_SEEK_STALL_MS,
-  SHIELD_STALL_PATCHED_MS,
-  SHIELD_STALL_UNPATCHED_MS,
-  SHIELD_UBO_UA_TAG_RE,
-  isInterruptionSnackbarText, isPreservedPlayerResponse, isRecoverablePlayabilityError,
-  stripUboUaTag,
-} from './payload.js';
-
+import { clearTimer, isFn, isStr } from '../dom-helpers.js';
+import { PS_CAPTCHA_GUARD_SEL, PS_PLAYER_YTP_ERROR_SEL, createErrorRetryController, createErrorScreenToggler, findErrorScreenEl, inspectRecoverableErrorScreenDom, isLiveVideoPlaying, keepErrorScreenHiddenInDom, psScrubStaleUboUaTag } from './error-screen.js';
+import { SHIELD_MODES, SHIELD_POST_PATCH_EARLY_STALL_MS, SHIELD_POST_PATCH_SEEK_STALL_MS, SHIELD_RELOAD_COOLDOWN_MS, SHIELD_SEEK_STALL_MS, SHIELD_STALL_PATCHED_MS, SHIELD_STALL_UNPATCHED_MS, isInterruptionSnackbarText, isPreservedPlayerResponse, isRecoverablePlayabilityError } from './payload.js';
 const PS_TOAST_RE = /snackbar|toast|notification/i;
 const PS_TOAST_TITLE_SEL =
   '.snackbarViewModelTitle, .ytSnackbarViewModelTitle, .ytSnackbarViewModelText, snackbar-container .yt-core-attributed-string, yt-snackbar-container .yt-core-attributed-string, yt-snackbar-view-model .yt-core-attributed-string, snackbar-view-model .yt-core-attributed-string, yt-formatted-string#text.yt-notification-action-renderer, yt-notification-action-renderer #text, tp-yt-paper-toast #label, tp-yt-paper-toast #text';
@@ -39,12 +20,9 @@ const PS_RESUME_VERIFY_TTL_MS = 20000;
 const PS_ENFORCEMENT_SEL = 'ytd-enforcement-message-view-model';
 const PS_DIALOG_SEL = 'tp-yt-paper-dialog';
 const PS_BACKDROP_SEL = 'tp-yt-iron-overlay-backdrop';
-const PS_CAPTCHA_GUARD_SEL =
-  'player-captcha-view-model, [class*="captcha" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i]';
 const PS_ENFORCEMENT_DISMISS_SEL =
   '#dismiss-button button, button[aria-label*="Close" i], button[aria-label*="Fermer" i], button[aria-label*="Dismiss" i], yt-button-view-model#dismiss-button button';
 const PS_ENFORCEMENT_RESUME_WINDOW_MS = 2500;
-
 function psReadCurrentTime(player, video = null) {
   try {
     if (isFn(player?.getCurrentTime)) {
@@ -58,7 +36,6 @@ function psReadCurrentTime(player, video = null) {
   } catch {}
   return 0;
 }
-
 function isBufferHealthEmpty(st) {
   const raw = st?.buffer_health_seconds;
   if (!isStr(raw)) return false;
@@ -66,7 +43,6 @@ function isBufferHealthEmpty(st) {
   const val = parseFloat(raw.replace(',', '.'));
   return Number.isFinite(val) && val >= 0 && val <= 0.1;
 }
-
 function hasHealthyForwardBuffer(video) {
   if (!video || !video.buffered || video.buffered.length === 0) return false;
   try {
@@ -84,7 +60,6 @@ function hasHealthyForwardBuffer(video) {
     return true;
   }
 }
-
 function isPlayerBufferingEmpty(player, requireZeroRes = false) {
   try {
     if (!player?.getPlayerStateObject?.()?.isBuffering) return false;
@@ -94,7 +69,6 @@ function isPlayerBufferingEmpty(player, requireZeroRes = false) {
     return false;
   }
 }
-
 function isPlayerStalledAtStart(player) {
   if (!player) return false;
   try {
@@ -105,7 +79,6 @@ function isPlayerStalledAtStart(player) {
     return false;
   }
 }
-
 function isVideoActivelyPaused(video, player) {
   if (!video?.paused) return false;
   try {
@@ -116,7 +89,6 @@ function isVideoActivelyPaused(video, player) {
   } catch {}
   return true;
 }
-
 function isPlayerEarlyStartStall(player, startSeconds = 0) {
   if (!player) return false;
   try {
@@ -132,7 +104,6 @@ function isPlayerEarlyStartStall(player, startSeconds = 0) {
     return false;
   }
 }
-
 export function createShieldDomRecovery(ctx, env) {
   const { win, doc, stats, natives } = ctx;
   const toggleErrorScreenVisibility = createErrorScreenToggler(doc);
@@ -150,6 +121,10 @@ export function createShieldDomRecovery(ctx, env) {
   let observedFlexy = null;
   let errorScreenObserver = null;
   let observedErrorScreen = null;
+  let moviePlayerObserver = null;
+  let observedMoviePlayer = null;
+  let ytpErrorObserver = null;
+  let observedYtpError = null;
   let hiddenToastCount = 0;
   let pendingResume = null;
   const errRetry = createErrorRetryController(natives, env, () => checkPlayerErrorState());
@@ -194,11 +169,7 @@ export function createShieldDomRecovery(ctx, env) {
     } catch {}
   }
   function scrubStaleUboUaTag() {
-    if (!env.isActive()) return;
-    try {
-      const client = getYtcfgValue(win, 'INNERTUBE_CONTEXT')?.client;
-      if (isStr(client?.userAgent) && SHIELD_UBO_UA_TAG_RE.test(client.userAgent)) client.userAgent = stripUboUaTag(client.userAgent);
-    } catch {}
+    psScrubStaleUboUaTag(win, env.isActive);
   }
   function triggerPlayerReload(videoId, advance, reason) {
     if (!env.isActive()) return false;
@@ -256,7 +227,7 @@ export function createShieldDomRecovery(ctx, env) {
     if (!env.isActive() || !env.href?.()?.watch) return;
     try {
       const flexyUnavailable = Boolean(doc?.querySelector?.('ytd-watch-flexy[player-unavailable]'));
-      const domErr = inspectRecoverableErrorScreenDom(doc, win, { flexyUnavailable, captchaSel: PS_CAPTCHA_GUARD_SEL });
+      const domErr = inspectRecoverableErrorScreenDom(doc, win, { flexyUnavailable, captchaSel: PS_CAPTCHA_GUARD_SEL, shieldHidden: toggleErrorScreenVisibility.isHidden() });
       if (domErr.genuineBlocked) {
         errRetry.clear();
         toggleErrorScreenVisibility(false);
@@ -264,6 +235,7 @@ export function createShieldDomRecovery(ctx, env) {
       }
       const player = doc?.getElementById?.('movie_player');
       if (!player || !isFn(player.loadVideoById)) {
+        if (domErr.matched) toggleErrorScreenVisibility(true);
         if (domErr.matched || flexyUnavailable) errRetry.arm();
         return;
       }
@@ -744,6 +716,30 @@ export function createShieldDomRecovery(ctx, env) {
         errorScreenObserver.observe(errScreen, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] });
         observedErrorScreen = errScreen;
       }
+      const rawMpEl = isWatch ? (observedMoviePlayer?.isConnected ? observedMoviePlayer : (doc.querySelector?.('#movie_player') || doc.getElementById?.('movie_player') || null)) : null;
+      const mpEl = rawMpEl && (rawMpEl === doc.querySelector?.('#movie_player') || rawMpEl.nodeType === 1) ? rawMpEl : null;
+      if (mpEl && mpEl !== observedMoviePlayer) {
+        moviePlayerObserver?.disconnect?.();
+        moviePlayerObserver = new win.MutationObserver(() => {
+          if (!env.isActive()) return;
+          const ytpErr = mpEl.querySelector?.('.ytp-error') || doc.querySelector?.(PS_PLAYER_YTP_ERROR_SEL) || null;
+          if (!ytpErr) return;
+          if (ytpErr !== observedYtpError) attachScopedObservers();
+          if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(mpEl)) { keepErrorScreenHidden(); return; }
+          errRetry.queue();
+        });
+        try { moviePlayerObserver.observe(mpEl, { childList: true }); observedMoviePlayer = mpEl; } catch {}
+      }
+      const ytpErrEl = isWatch ? (observedYtpError?.isConnected ? observedYtpError : (doc.querySelector?.(PS_PLAYER_YTP_ERROR_SEL) || mpEl?.querySelector?.('.ytp-error') || null)) : null;
+      if (ytpErrEl && ytpErrEl !== observedYtpError) {
+        ytpErrorObserver?.disconnect?.();
+        ytpErrorObserver = new win.MutationObserver(() => {
+          if (!env.isActive()) return;
+          if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(doc.getElementById?.('movie_player'))) { keepErrorScreenHidden(); return; }
+          errRetry.queue();
+        });
+        try { ytpErrorObserver.observe(ytpErrEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] }); observedYtpError = ytpErrEl; } catch {}
+      }
       if (observedPopupHost && (observedSnackbarHost || insidePopup) && (!isWatch || (observedFlexy && observedErrorScreen))) {
         clearLazyHostObservers();
       } else {
@@ -755,7 +751,7 @@ export function createShieldDomRecovery(ctx, env) {
   }
   function detachScopedObservers() {
     try {
-      for (const obs of [snackbarObserver, popupObserver, flexyObserver, errorScreenObserver]) obs?.disconnect?.();
+      for (const obs of [snackbarObserver, popupObserver, flexyObserver, errorScreenObserver, moviePlayerObserver, ytpErrorObserver]) obs?.disconnect?.();
       clearPopupToastObservers();
       clearDialogObservers();
       clearLazyHostObservers();
@@ -763,11 +759,12 @@ export function createShieldDomRecovery(ctx, env) {
     errRetry.clear();
     restoreHiddenSnackbars(doc);
     toggleErrorScreenVisibility(false);
-    snackbarObserver = observedSnackbarHost = popupObserver = observedPopupHost = flexyObserver = observedFlexy = errorScreenObserver = observedErrorScreen = null;
+    snackbarObserver = observedSnackbarHost = popupObserver = observedPopupHost = flexyObserver = observedFlexy = errorScreenObserver = observedErrorScreen = moviePlayerObserver = observedMoviePlayer = ytpErrorObserver = observedYtpError = null;
   }
   return {
     scrubUa: scrubStaleUboUaTag,
     reload: triggerPlayerReload,
+    maskErr: () => { if (env.isActive()) { toggleErrorScreenVisibility(true); attachScopedObservers(); } },
     checkErr: checkPlayerErrorState,
     showErr: () => toggleErrorScreenVisibility(false),
     keepErrHidden: keepErrorScreenHidden,
@@ -782,18 +779,15 @@ export function createShieldDomRecovery(ctx, env) {
     detachObs: detachScopedObservers,
   };
 }
-
 export function psCreateStallWatchdog(ctx, env) {
   const { doc, natives } = ctx;
   let stallTimer = null;
   let pendingColdVideo = null;
   let seekSeq = 0;
-
   function clearStall() {
     pendingColdVideo = null;
     stallTimer = clearTimer(natives, stallTimer);
   }
-
   function onSeek(video) {
     seekSeq += 1;
     if (stallTimer === null) return;
@@ -802,7 +796,6 @@ export function psCreateStallWatchdog(ctx, env) {
       armWait(video);
     }
   }
-
   function isColdInitialBlocked(st, video) {
     if (env.hasSpaNav() || st.patchedOnce) return false;
     if (doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) {
@@ -811,7 +804,6 @@ export function psCreateStallWatchdog(ctx, env) {
     }
     return false;
   }
-
   function armWait(video) {
     if (!env.isActive() || stallTimer !== null) return;
     if (!env.href().watch || video.ended || video.closest?.('#inline-preview-player')) return;
@@ -819,14 +811,12 @@ export function psCreateStallWatchdog(ctx, env) {
     if (!videoId || isVideoActivelyPaused(video, player)) return;
     const st = env.vidState(videoId);
     if (st.exhausted) return;
-
     const isSeeking = Boolean(video.seeking);
     if (!isSeeking && isColdInitialBlocked(st, video)) return;
     if (isSeeking && doc?.hidden) {
       pendingColdVideo = video;
       return;
     }
-
     let delayMs;
     let earlyStartStall = false;
     let earlyStartTime = 0;
@@ -843,7 +833,6 @@ export function psCreateStallWatchdog(ctx, env) {
     } else {
       delayMs = isSeeking ? SHIELD_SEEK_STALL_MS : SHIELD_STALL_UNPATCHED_MS;
     }
-
     const myTimerId = natives.setTimeout(() => {
       if (stallTimer !== myTimerId) return;
       stallTimer = null;
@@ -883,7 +872,6 @@ export function psCreateStallWatchdog(ctx, env) {
     }, delayMs);
     stallTimer = myTimerId;
   }
-
   function rearmPending() {
     if (!pendingColdVideo || doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) return;
     const video = pendingColdVideo;
@@ -891,6 +879,5 @@ export function psCreateStallWatchdog(ctx, env) {
     if (video.isConnected === false || !env.isActive()) return;
     armWait(video);
   }
-
   return { clearStall, onSeek, armWait, rearmPending };
 }

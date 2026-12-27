@@ -25,6 +25,7 @@ import {
 } from './player-shield/payload.js';
 import { installShieldIframeGuard } from './player-shield/iframe-guard.js';
 import { createShieldDomRecovery, psCreateStallWatchdog } from './player-shield/dom-recovery.js';
+import { createBootErrorGuard } from './player-shield/error-screen.js';
 import { installShieldRequestHooks } from './player-shield/request-hooks.js';
 
 export * from './player-shield/payload.js';
@@ -33,6 +34,7 @@ const PS_NOOP = () => {};
 const PS_NOOP_RECOVERY = {
   reload: PS_NOOP,
   scrubUa: PS_NOOP,
+  maskErr: PS_NOOP,
   showErr: PS_NOOP,
   keepErrHidden: PS_NOOP,
   verifyResume: PS_NOOP,
@@ -43,6 +45,7 @@ const PS_NOOP_RECOVERY = {
   armErrRetry: PS_NOOP,
   clearErrRetry: PS_NOOP,
   scanSnack: PS_NOOP,
+  dispose: PS_NOOP,
 };
 const PS_NOOP_WATCHDOG = { clearStall: PS_NOOP, onSeek: PS_NOOP, armWait: PS_NOOP, rearmPending: PS_NOOP };
 
@@ -212,11 +215,16 @@ export function installPlayerShield(ctx) {
     setVis: setVisibilityVisible,
     clearStall: () => watchdog.clearStall(),
     reload: (...args) => recovery.reload(...args),
+    hasPendingError: () => Boolean(pendingErrorRecovery),
+    clearPendingError: () => { pendingErrorRecovery = false; },
   };
   if (typeof createShieldDomRecovery === 'function') {
     recovery = createShieldDomRecovery(ctx, sharedEnv);
     if (typeof psCreateStallWatchdog === 'function') watchdog = psCreateStallWatchdog(ctx, sharedEnv);
     domRecoveryAttached = true;
+  } else if (typeof createBootErrorGuard === 'function') {
+    recovery = createBootErrorGuard(ctx, sharedEnv);
+    if (doc && isActiveForCurrentPage() && getHrefState().watch) recovery.attachObs();
   }
 
   function maybePatchObject(obj, options) {
@@ -335,8 +343,10 @@ export function installPlayerShield(ctx) {
           st.idx += 1;
         }
         if (isWatchPage && isActiveWatchTarget()) {
+          recovery.maskErr?.();
           if (!domRecoveryAttached) {
             pendingErrorRecovery = true;
+            recovery.armErrRetry();
             ctx.onShieldError?.();
           }
           scheduleDeferredErrCheck();
@@ -546,6 +556,7 @@ export function installPlayerShield(ctx) {
       recovery.clearResume();
       setVisibilityVisible(false);
       recovery.detachObs();
+      recovery.showErr();
     } else {
       recovery.attachObs();
     }
@@ -564,6 +575,7 @@ export function installPlayerShield(ctx) {
 
   function attachDomRecovery(factory, watchdogFactory) {
     if (domRecoveryAttached || !isFn(factory)) return;
+    recovery.dispose?.();
     recovery = factory(ctx, sharedEnv);
     if (isFn(watchdogFactory)) watchdog = watchdogFactory(ctx, sharedEnv);
     domRecoveryAttached = true;

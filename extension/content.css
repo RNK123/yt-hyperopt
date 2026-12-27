@@ -533,3 +533,13 @@ html[data-ytho-trim="1"] :is(ytd-rich-grid-renderer, ytd-rich-grid-row) > #conte
 html[data-ytho-trim="1"] ytd-rich-grid-renderer > #contents > ytd-rich-section-renderer:has(> #content > :is(ytd-statement-banner-renderer, ytd-banner-promo-renderer, ytd-brand-video-singleton-renderer, ytd-brand-video-shelf-renderer, ytd-primetime-promo-renderer, ytd-feed-nudge-renderer, ytd-default-promo-panel-renderer, ytd-compact-text-promo-renderer, yt-image-banner-view-model, yt-statement-banner-view-model, ytd-ad-slot-renderer, ytd-page-top-ad-layout-renderer, ytd-carousel-ad-renderer, ytd-video-masthead-ad-v3-renderer, yt-premium-spotlight-banner-renderer)) {
   display: none !important;
 }
+
+/* 11. Player Shield Active Error-Recovery Mask (set ONLY while recovering a verified recoverable error, never on genuine errors/CAPTCHAs) */
+html[data-ytho-shield-recovering="1"] yt-playability-error-supported-renderers#error-screen,
+html[data-ytho-shield-recovering="1"] ytd-watch-flexy #error-screen,
+html[data-ytho-shield-recovering="1"] #movie_player .ytp-error,
+html[data-ytho-shield-recovering="1"] yt-playability-error-supported-renderers.ytdMiniplayerPlayerContainerPlayabilityError {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
