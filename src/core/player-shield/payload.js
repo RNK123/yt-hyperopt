@@ -364,6 +364,8 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
   const ps = pr.playabilityStatus;
   const videoId = isStr(pr.videoDetails?.videoId) ? pr.videoDetails.videoId : null;
 
+  let cleaned = false;
+
   if (isObj(ps)) {
     const status = ps.status;
     if (SHIELD_PRESERVE_STATUSES.has(status)) return { unplayable: false, preserve: true, cleaned: false, videoId };
@@ -375,13 +377,34 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
         errRenderer?.subreason?.runs ||
         errScreen.playerInterstitialRenderer?.content?.interstitialViewModel?.description?.commandRuns;
       if (errorRunsContainUrl(runs, SHIELD_GENUINE_ERROR_LINK)) return { unplayable: false, preserve: true, cleaned: false, videoId };
-      if (status === 'UNPLAYABLE' || errRenderer) return { unplayable: true, preserve: false, cleaned: false, videoId };
+      try {
+        if (errScreen.bkaEnforcementMessageViewModel !== undefined) { delete errScreen.bkaEnforcementMessageViewModel; cleaned = true; }
+        if (errScreen.enforcementMessageViewModel !== undefined) { delete errScreen.enforcementMessageViewModel; cleaned = true; }
+        if (isObj(errRenderer)) {
+          if (errRenderer.bkaEnforcementMessageViewModel !== undefined) { delete errRenderer.bkaEnforcementMessageViewModel; cleaned = true; }
+          if (errRenderer.enforcementMessageViewModel !== undefined) { delete errRenderer.enforcementMessageViewModel; cleaned = true; }
+        }
+      } catch {}
+      if (status === 'UNPLAYABLE' || errRenderer) return { unplayable: true, preserve: false, cleaned, videoId };
     } else if (status === 'UNPLAYABLE') {
       return { unplayable: true, preserve: false, cleaned: false, videoId };
     }
   }
 
-  let cleaned = false;
+  // Strip adblock enforcement message view models from auxiliaryUi (never touch playerCaptchaViewModel or genuine errors)
+  try {
+    const msgRenderers = pr.auxiliaryUi?.messageRenderers;
+    if (isObj(msgRenderers)) {
+      if (msgRenderers.bkaEnforcementMessageViewModel !== undefined) {
+        delete msgRenderers.bkaEnforcementMessageViewModel;
+        cleaned = true;
+      }
+      if (msgRenderers.enforcementMessageViewModel !== undefined) {
+        delete msgRenderers.enforcementMessageViewModel;
+        cleaned = true;
+      }
+    }
+  } catch {}
 
   // Strip ad containers O(1) — protects /get_watch prefetches (natives.fetch) and Chromium (no filterResponseData)
   try {
@@ -470,6 +493,6 @@ export function cleanPlayerResponseObject(obj, mode = 'param_first', isWatchPage
   }
 
   if (isObj(obj.playerResponse)) return cleanSinglePlayerResponse(obj.playerResponse, mode, isWatchPage);
-  if (obj.playabilityStatus !== undefined || obj.playerConfig !== undefined) return cleanSinglePlayerResponse(obj, mode, isWatchPage);
+  if (obj.playabilityStatus !== undefined || obj.playerConfig !== undefined || obj.auxiliaryUi !== undefined) return cleanSinglePlayerResponse(obj, mode, isWatchPage);
   return { unplayable: false, preserve: false, cleaned: false, videoId: null };
 }

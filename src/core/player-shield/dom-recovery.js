@@ -30,6 +30,14 @@ const PS_TOAST_CONTAINER_FALLBACKS = [
   'yt-notification-action-renderer',
 ];
 const PS_RESUME_VERIFY_TTL_MS = 20000;
+const PS_ENFORCEMENT_SEL = 'ytd-enforcement-message-view-model';
+const PS_DIALOG_SEL = 'tp-yt-paper-dialog';
+const PS_BACKDROP_SEL = 'tp-yt-iron-overlay-backdrop';
+const PS_CAPTCHA_GUARD_SEL =
+  'player-captcha-view-model, [class*="captcha" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i]';
+const PS_ENFORCEMENT_DISMISS_SEL =
+  '#dismiss-button button, button[aria-label*="Close" i], button[aria-label*="Fermer" i], button[aria-label*="Dismiss" i], yt-button-view-model#dismiss-button button';
+const PS_ENFORCEMENT_RESUME_WINDOW_MS = 2500;
 
 function psReadCurrentTime(player, video = null) {
   try {
@@ -126,17 +134,19 @@ export function createShieldDomRecovery(ctx, env) {
   let popupObserver = null;
   let observedPopupHost = null;
   const popupToastObservers = new Map();
+  const dialogObservers = new Map();
   const lazyHostObservers = new Map();
+  const trackedVideos = typeof WeakSet === 'function' ? new WeakSet() : null;
+  let lastVideoPauseAt = 0;
+  let sawVideoPlaying = false;
   let flexyObserver = null;
   let observedFlexy = null;
   let errorScreenHidden = false;
   let hiddenToastCount = 0;
   let pendingResume = null;
-
   function clearPendingResume() {
     pendingResume = null;
   }
-
   function verifyPendingResume(video) {
     if (!pendingResume || !env.isActive()) return false;
     const pr = pendingResume;
@@ -172,7 +182,6 @@ export function createShieldDomRecovery(ctx, env) {
     if (pr.attempts >= 2) pendingResume = null;
     return false;
   }
-
   function maybeRestorePlaylist(player) {
     const href = win.location?.href || '';
     if ((!href.includes('&list=') && !href.includes('?list=')) || !isFn(player?.getPlaylistId)) return;
@@ -186,7 +195,6 @@ export function createShieldDomRecovery(ctx, env) {
       }
     } catch {}
   }
-
   function toggleErrorScreenVisibility(hide) {
     if (!doc || (!hide && !errorScreenHidden)) return;
     try {
@@ -204,7 +212,6 @@ export function createShieldDomRecovery(ctx, env) {
       }
     } catch {}
   }
-
   function scrubStaleUboUaTag() {
     if (!env.isActive()) return;
     try {
@@ -214,20 +221,16 @@ export function createShieldDomRecovery(ctx, env) {
       }
     } catch {}
   }
-
   function triggerPlayerReload(videoId, advance, reason) {
     if (!env.isActive()) return false;
     const info = env.watch();
     const targetId = videoId || info.videoId;
     const player = info.player;
     if (!targetId || !player || !isFn(player.loadVideoById)) return false;
-
     const st = env.vidState(targetId);
     if (st.exhausted) { toggleErrorScreenVisibility(false); return false; }
-
     const now = Date.now();
     if (now - st.lastReloadTs < SHIELD_RELOAD_COOLDOWN_MS) return false;
-
     const isNoneMode = SHIELD_MODES[st.idx] === 'none';
     const effectiveAdvance = advance || (isNoneMode && st.lastReloadIdx === st.idx);
     if (effectiveAdvance && st.idx < SHIELD_MODES.length - 1) {
@@ -238,7 +241,6 @@ export function createShieldDomRecovery(ctx, env) {
       toggleErrorScreenVisibility(false);
       return false;
     }
-
     st.retries += 1;
     st.lastReloadTs = now;
     st.lastReloadIdx = st.idx;
@@ -246,7 +248,6 @@ export function createShieldDomRecovery(ctx, env) {
     else scrubStaleUboUaTag();
     if (reason === 'error') toggleErrorScreenVisibility(true);
     env.clearStall();
-
     try {
       const t = info.startSeconds || 0;
       const loadedId = player.getVideoData?.()?.video_id || player.getPlayerResponse?.()?.videoDetails?.videoId || null;
@@ -271,12 +272,10 @@ export function createShieldDomRecovery(ctx, env) {
       return false;
     }
   }
-
   function checkPlayerErrorState() {
     if (!env.isActive() || !env.href().watch) return;
     const player = doc?.getElementById?.('movie_player');
     if (!player) return;
-
     try {
       if (doc?.querySelector?.(`yt-playability-error-supported-renderers#error-screen a[href^="${SHIELD_GENUINE_ERROR_LINK}"]`)) {
         toggleErrorScreenVisibility(false);
@@ -303,9 +302,7 @@ export function createShieldDomRecovery(ctx, env) {
       }
     } catch {}
   }
-
   const hiddenToastEls = new Set();
-
   function findToastContainer(titleEl) {
     let hit = titleEl.closest?.(PS_TOAST_CONTAINER_SEL) || null;
     if (!hit && isFn(titleEl.closest)) {
@@ -318,13 +315,143 @@ export function createShieldDomRecovery(ctx, env) {
     if (hit.parentElement?.classList?.contains?.('ytSnackbarContainerOpened')) return hit.parentElement;
     return hit.closest?.('.ytSnackbarContainerOpened, tp-yt-paper-toast') || hit;
   }
-
   function unhideToastEl(el) {
     el?.style?.removeProperty?.('display');
     el?.removeAttribute?.('data-ytho-toast-hidden');
     hiddenToastEls.delete(el);
   }
-
+  function trackVideoForEnforcement(video) {
+    if (!video || !isFn(video.addEventListener) || !trackedVideos || trackedVideos.has(video)) return;
+    trackedVideos.add(video);
+    try {
+      if (!video.paused && !video.ended) sawVideoPlaying = true;
+      video.addEventListener('play', () => {
+        sawVideoPlaying = true;
+        lastVideoPauseAt = 0;
+      }, { passive: true });
+      video.addEventListener('pause', () => {
+        if (sawVideoPlaying && !video.ended) lastVideoPauseAt = Date.now();
+      }, { passive: true });
+    } catch {}
+  }
+  function isDialogEl(n) {
+    return Boolean(n && isStr(n.tagName) && n.tagName.toLowerCase() === PS_DIALOG_SEL);
+  }
+  function isEnforcementEl(n) {
+    return Boolean(n && isStr(n.tagName) && n.tagName.toLowerCase() === PS_ENFORCEMENT_SEL);
+  }
+  function restoreHiddenEnforcementDialog(dialog) {
+    if (dialog?.getAttribute?.('data-ytho-enforcement-hidden') !== '1') return;
+    dialog.removeAttribute?.('data-ytho-enforcement-hidden');
+    dialog.style?.removeProperty?.('display');
+    dialog.removeAttribute?.('aria-hidden');
+  }
+  function isOtherDialogOpen(docRoot) {
+    if (!isFn(docRoot?.querySelectorAll)) return false;
+    const dialogs = docRoot.querySelectorAll(PS_DIALOG_SEL);
+    for (let i = 0; i < dialogs.length; i++) {
+      const d = dialogs[i];
+      if (!d || d.getAttribute?.('data-ytho-enforcement-hidden') === '1') continue;
+      if (d.hasAttribute?.('opened') && d.style?.display !== 'none') return true;
+    }
+    return false;
+  }
+  function clearOrphanedBackdrops() {
+    if (!doc || !isFn(doc.querySelectorAll) || isOtherDialogOpen(doc)) return;
+    const backdrops = doc.querySelectorAll(PS_BACKDROP_SEL);
+    for (let i = 0; i < backdrops.length; i++) {
+      const bd = backdrops[i];
+      if (!bd) continue;
+      bd.removeAttribute?.('opened');
+      bd.setAttribute?.('aria-hidden', 'true');
+      bd.style?.setProperty?.('display', 'none', 'important');
+    }
+  }
+  function clearDialogObservers() {
+    for (const obs of dialogObservers.values()) {
+      try { obs?.disconnect?.(); } catch {}
+    }
+    dialogObservers.clear();
+  }
+  function ensureDialogObserved(dialog) {
+    if (!dialog || !isFn(win.MutationObserver) || dialogObservers.has(dialog)) return;
+    const obs = new win.MutationObserver(() => {
+      if (!env.isActive()) return;
+      scanEnforcementDialogs(dialog);
+    });
+    try {
+      obs.observe(dialog, { attributes: true, attributeFilter: ['opened'], childList: true });
+      dialogObservers.set(dialog, obs);
+    } catch {}
+  }
+  function scanEnforcementDialogs(root) {
+    if (!root || !env.isOn()) return false;
+    let dismissedAny = false;
+    try {
+      const dialogs = [];
+      if (isDialogEl(root)) dialogs.push(root);
+      if (isFn(root.querySelectorAll)) {
+        const found = root.querySelectorAll(PS_DIALOG_SEL);
+        for (let i = 0; i < found.length; i++) dialogs.push(found[i]);
+      }
+      if (dialogs.length === 0) return false;
+      for (let i = 0; i < dialogs.length; i++) {
+        const dialog = dialogs[i];
+        if (!dialog) continue;
+        ensureDialogObserved(dialog);
+        const enforcement = dialog.querySelector?.(PS_ENFORCEMENT_SEL) || null;
+        if (!enforcement) {
+          restoreHiddenEnforcementDialog(dialog);
+          continue;
+        }
+        // Safety invariant: never dismiss dialogs containing CAPTCHA or anti-bot challenges
+        if (dialog.querySelector?.(PS_CAPTCHA_GUARD_SEL)) continue;
+        const alreadyHidden = dialog.getAttribute?.('data-ytho-enforcement-hidden') === '1' && !dialog.hasAttribute?.('opened');
+        if (alreadyHidden) continue;
+        const dismissBtn =
+          enforcement.querySelector?.(PS_ENFORCEMENT_DISMISS_SEL) ||
+          enforcement.querySelector?.('#dismiss-button') ||
+          dialog.querySelector?.(PS_ENFORCEMENT_DISMISS_SEL) ||
+          null;
+        if (isFn(dismissBtn?.click)) {
+          try { dismissBtn.click(); } catch {}
+        }
+        if (isFn(dialog.close)) {
+          try { dialog.close(); } catch {}
+        }
+        dialog.removeAttribute?.('opened');
+        dialog.setAttribute?.('aria-hidden', 'true');
+        dialog.style?.setProperty?.('display', 'none', 'important');
+        dialog.setAttribute?.('data-ytho-enforcement-hidden', '1');
+        stats.playerShieldToastsHidden += 1;
+        dismissedAny = true;
+      }
+      if (dismissedAny) {
+        clearOrphanedBackdrops();
+        const { player } = env.watch();
+        const video = player?.querySelector?.('video') || doc?.querySelector?.('video') || null;
+        if (
+          video &&
+          video.paused &&
+          !video.ended &&
+          sawVideoPlaying &&
+          lastVideoPauseAt > 0 &&
+          Date.now() - lastVideoPauseAt <= PS_ENFORCEMENT_RESUME_WINDOW_MS
+        ) {
+          lastVideoPauseAt = 0;
+          try {
+            if (isFn(video.play)) {
+              const p = video.play();
+              if (isFn(p?.catch)) p.catch(() => {});
+            } else if (isFn(player?.playVideo)) {
+              player.playVideo();
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+    return dismissedAny;
+  }
   function restoreHiddenSnackbars(root) {
     if (hiddenToastEls.size > 0) {
       const canCheckContains = root !== doc && isFn(root?.contains);
@@ -345,7 +472,6 @@ export function createShieldDomRecovery(ctx, env) {
     // Keep the counter in sync: a stale non-zero count forces a full hidden-toast rescan on every scan.
     if (root === doc) hiddenToastCount = 0;
   }
-
   function scanSnackbars(root) {
     if (!root || !env.isOn()) return;
     try {
@@ -403,13 +529,11 @@ export function createShieldDomRecovery(ctx, env) {
       hiddenToastCount = hiddenToastEls.size;
     }
   }
-
   function isToastNode(n) {
     if (!n) return false;
     if (n.id === 'toast') return true;
     return Boolean((isStr(n.tagName) && PS_TOAST_RE.test(n.tagName)) || (isStr(n.className) && PS_TOAST_RE.test(n.className)));
   }
-
   function makeQueuedScan(host) {
     let queued = false;
     const run = () => {
@@ -423,7 +547,6 @@ export function createShieldDomRecovery(ctx, env) {
       else run();
     };
   }
-
   function observeToastContainer(host, prevObs, setObs) {
     prevObs?.disconnect?.();
     const queueScan = makeQueuedScan(host);
@@ -441,14 +564,12 @@ export function createShieldDomRecovery(ctx, env) {
     setObs(obs);
     scanSnackbars(host);
   }
-
   function clearLazyHostObservers() {
     for (const obs of lazyHostObservers.values()) {
       try { obs?.disconnect?.(); } catch {}
     }
     lazyHostObservers.clear();
   }
-
   function watchLazyHostRoot(root) {
     if (!root || lazyHostObservers.has(root)) return;
     const obs = new win.MutationObserver((mutations) => {
@@ -479,25 +600,21 @@ export function createShieldDomRecovery(ctx, env) {
     obs.observe(root, { childList: true });
     lazyHostObservers.set(root, obs);
   }
-
   function clearPopupToastObservers() {
     for (const obs of popupToastObservers.values()) {
       try { obs?.disconnect?.(); } catch {}
     }
     popupToastObservers.clear();
   }
-
   function ensurePopupToastObserved(toastHost) {
     if (!toastHost || popupToastObservers.has(toastHost)) return;
     observeToastContainer(toastHost, null, (o) => popupToastObservers.set(toastHost, o));
   }
-
   function attachExistingPopupToastHosts(popupHost) {
     if (!isFn(popupHost?.querySelectorAll)) return;
     const hosts = popupHost.querySelectorAll(PS_TOAST_HOST_SEL);
     for (let i = 0; i < hosts.length; i++) ensurePopupToastObserved(hosts[i]);
   }
-
   function observePopupContainer(popupHost) {
     popupObserver?.disconnect?.();
     clearPopupToastObservers();
@@ -505,6 +622,7 @@ export function createShieldDomRecovery(ctx, env) {
     const obs = new win.MutationObserver((mutations) => {
       if (!env.isActive()) return;
       let relevant = !Array.isArray(mutations) || mutations.length === 0;
+      let enforcementRelevant = relevant;
       if (!relevant) {
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
@@ -512,6 +630,11 @@ export function createShieldDomRecovery(ctx, env) {
           if (removed && removed.length > 0 && popupToastObservers.size > 0) {
             for (let j = 0; j < removed.length; j++) {
               const r = removed[j];
+              const directDialogObs = dialogObservers.get(r);
+              if (directDialogObs) {
+                directDialogObs.disconnect?.();
+                dialogObservers.delete(r);
+              }
               const directObs = popupToastObservers.get(r);
               if (directObs) {
                 directObs.disconnect?.();
@@ -534,6 +657,14 @@ export function createShieldDomRecovery(ctx, env) {
             for (let j = 0; j < added.length; j++) {
               const n = added[j];
               if (!n || (typeof n.nodeType === 'number' && n.nodeType !== 1)) continue;
+              if (isDialogEl(n)) {
+                ensureDialogObserved(n);
+                relevant = true;
+                enforcementRelevant = true;
+              } else if (isEnforcementEl(n) || n.querySelector?.(PS_ENFORCEMENT_SEL)) {
+                relevant = true;
+                enforcementRelevant = true;
+              }
               if (isToastNode(n)) {
                 ensurePopupToastObserved(n);
                 relevant = true;
@@ -560,20 +691,27 @@ export function createShieldDomRecovery(ctx, env) {
           if (!relevant && isToastNode(m?.target)) relevant = true;
         }
       }
-      if (relevant) queuePopupScan();
+      if (relevant) {
+        queuePopupScan();
+      }
+      if (enforcementRelevant) {
+        scanEnforcementDialogs(popupHost);
+      }
     });
     obs.observe(popupHost, { childList: true });
     popupObserver = obs;
     attachExistingPopupToastHosts(popupHost);
     scanSnackbars(popupHost);
+    scanEnforcementDialogs(popupHost);
   }
-
   function attachScopedObservers() {
     if (!doc || !isFn(win.MutationObserver) || !env.isOn()) return;
     if (observedPopupHost?.isConnected && observedSnackbarHost?.isConnected && observedFlexy?.isConnected) {
       return;
     }
     try {
+      const { player } = env.watch();
+      trackVideoForEnforcement(player?.querySelector?.('video') || doc?.querySelector?.('video') || null);
       const popupHost = observedPopupHost?.isConnected
         ? observedPopupHost
         : doc.querySelector?.('ytd-popup-container') || null;
@@ -581,7 +719,6 @@ export function createShieldDomRecovery(ctx, env) {
         observePopupContainer(popupHost);
         observedPopupHost = popupHost;
       }
-
       const snackHost = observedSnackbarHost?.isConnected
         ? observedSnackbarHost
         : doc.querySelector?.('snackbar-container') || doc.querySelector?.('yt-snackbar-container') || null;
@@ -595,7 +732,6 @@ export function createShieldDomRecovery(ctx, env) {
         observedSnackbarHost = null;
       }
       if (snackHost && insidePopup) ensurePopupToastObserved(snackHost);
-
       if (observedPopupHost && (observedSnackbarHost || insidePopup)) {
         clearLazyHostObservers();
       } else {
@@ -603,7 +739,6 @@ export function createShieldDomRecovery(ctx, env) {
         const appHost = doc.querySelector?.('ytd-app') || null;
         if (appHost && appHost !== doc.body) watchLazyHostRoot(appHost);
       }
-
       const flexy = observedFlexy?.isConnected
         ? observedFlexy
         : doc.querySelector?.('ytd-watch-flexy') || null;
@@ -617,18 +752,17 @@ export function createShieldDomRecovery(ctx, env) {
       }
     } catch {}
   }
-
   function detachScopedObservers() {
     try {
       for (const obs of [snackbarObserver, popupObserver, flexyObserver]) obs?.disconnect?.();
       clearPopupToastObservers();
+      clearDialogObservers();
       clearLazyHostObservers();
     } catch {}
     restoreHiddenSnackbars(doc);
     toggleErrorScreenVisibility(false);
     snackbarObserver = observedSnackbarHost = popupObserver = observedPopupHost = flexyObserver = observedFlexy = null;
   }
-
   return {
     scrubUa: scrubStaleUboUaTag,
     reload: triggerPlayerReload,
@@ -637,6 +771,7 @@ export function createShieldDomRecovery(ctx, env) {
     verifyResume: verifyPendingResume,
     clearResume: clearPendingResume,
     scanSnack: scanSnackbars,
+    scanEnforcement: scanEnforcementDialogs,
     attachObs: attachScopedObservers,
     detachObs: detachScopedObservers,
   };

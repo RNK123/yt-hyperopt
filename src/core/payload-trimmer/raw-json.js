@@ -347,7 +347,7 @@ function ptSkipWs(raw, i, limit) {
   return i;
 }
 
-const PT_OVERLAY_AD_RE = /"(?:mealbarPromoRenderer|bannerPromoRenderer|statementBannerRenderer|primetimePromoRenderer|adSlotRenderer|displayAdRenderer|inlineSurveyRenderer|feedNudgeRenderer|enforcementMessageViewModel|upsellDialogRenderer|promotedSparklesWebRenderer|brandVideoSingletonRenderer|defaultPromoPanelRenderer|compactTextPromoRenderer|imageBannerViewModel|statementBannerViewModel|bannerPromoViewModel|feedNudgeViewModel|promoBannerViewModel|brandVideoSingletonViewModel)"\s*:/;
+const PT_OVERLAY_AD_RE = /"(?:mealbarPromoRenderer|bannerPromoRenderer|statementBannerRenderer|primetimePromoRenderer|adSlotRenderer|displayAdRenderer|inlineSurveyRenderer|feedNudgeRenderer|enforcementMessageViewModel|bkaEnforcementMessageViewModel|upsellDialogRenderer|promotedSparklesWebRenderer|brandVideoSingletonRenderer|defaultPromoPanelRenderer|compactTextPromoRenderer|imageBannerViewModel|statementBannerViewModel|bannerPromoViewModel|feedNudgeViewModel|promoBannerViewModel|brandVideoSingletonViewModel)"\s*:/;
 
 function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length, outRanges = null) {
   if (config?.hideLowViewRecs) return null;
