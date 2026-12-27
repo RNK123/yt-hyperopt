@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FEED_AD_KEY_SET } from '../src/core/payload-trimmer/feed-ads.js';
 import { trimWatchNextPayload } from '../src/core/payload-trimmer.js';
-import { cleanPlayerResponseObject } from '../src/core/player-shield.js';
+import { cleanPlayerResponseObject, isRecoverablePlayabilityError } from '../src/core/player-shield.js';
 import { createShieldDomRecovery } from '../src/core/player-shield/dom-recovery.js';
 import { createStats } from '../src/core/stats.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
@@ -325,4 +325,207 @@ test('scanEnforcement restores reused tp-yt-paper-dialog when enforcement node i
   assert.equal(dialog.getAttribute('data-ytho-enforcement-hidden'), null);
   assert.equal(dialog.getAttribute('aria-hidden'), null);
   assert.equal(dialog.style.display, '');
+});
+
+const ERR_SCREEN_SEL = 'yt-playability-error-supported-renderers#error-screen';
+const LEARN_MORE_BUTTON = {
+  buttonViewModel: { title: 'En savoir plus', onTap: { innertubeCommand: { urlEndpoint: { url: 'https://support.google.com/youtube/answer/3037019' } } } },
+};
+const BROWSE_BUTTON = {
+  buttonRenderer: { text: { simpleText: 'Retour' }, navigationEndpoint: { browseEndpoint: { browseId: 'FEwhat_to_watch' } } },
+};
+
+function makeInterstitialPr({ title, description, primaryButton }) {
+  return {
+    videoDetails: { videoId: 'vidErr1' },
+    playabilityStatus: {
+      status: 'ERROR',
+      errorScreen: {
+        playerInterstitialRenderer: {
+          content: { interstitialViewModel: { title: { content: title }, description: { content: description }, primaryButton } },
+        },
+      },
+    },
+  };
+}
+
+function makeErrorScreenDom({ text = '', hrefs = [], buttons = 0, captcha = false } = {}) {
+  const anchors = hrefs.map((href) => ({ getAttribute: (k) => (k === 'href' ? href : null) }));
+  return {
+    textContent: text,
+    hrefs,
+    querySelector(sel) {
+      if (sel.includes('captcha')) return captcha ? {} : null;
+      if (sel.includes('button') && (buttons > 0 || anchors.length > 0)) return {};
+      return null;
+    },
+    querySelectorAll: (sel) => (sel === 'a[href]' ? anchors : []),
+  };
+}
+
+function makeRecoveryDom({ player, errorScreen = null, flexyUnavailable = false }) {
+  const flexy = { hasAttribute: (k) => flexyUnavailable && k === 'player-unavailable' };
+  return {
+    getElementById: (id) => (id === 'movie_player' ? player : null),
+    querySelector(sel) {
+      if (sel === 'ytd-watch-flexy[player-unavailable]') return flexyUnavailable ? flexy : null;
+      if (sel === 'ytd-watch-flexy') return flexy;
+      if (sel === ERR_SCREEN_SEL) return errorScreen;
+      const link = /^yt-playability-error-supported-renderers#error-screen a\[href\*="([^"]+)"\]$/.exec(sel);
+      if (link) return errorScreen?.hrefs.some((h) => h.includes(link[1])) ? {} : null;
+      return null;
+    },
+    querySelectorAll: () => [],
+  };
+}
+
+function makeRecoveryPlayer(pr, { errorCode, reloads }) {
+  return {
+    getPlayerResponse: () => pr,
+    getVideoData: () => (errorCode === undefined ? {} : { errorCode }),
+    getCurrentTime: () => 0,
+    loadVideoById: (id, t) => reloads.push({ id, t }),
+  };
+}
+
+function makeRecoveryRecovery(doc, player) {
+  const stats = createStats();
+  const states = new Map();
+  const ctx = {
+    win: { MutationObserver: class { observe() {} disconnect() {} } },
+    doc,
+    stats,
+    natives: { setTimeout: () => 0, clearTimeout() {} },
+  };
+  const env = {
+    isOn: () => true,
+    isActive: () => true,
+    hasSpaNav: () => false,
+    href: () => ({ watch: true }),
+    watch: () => ({ player, videoId: 'vidErr1', startSeconds: 0 }),
+    vidState: (id) => {
+      if (!states.has(id)) {
+        states.set(id, { idx: 0, lastPatchedIdx: -1, lastReloadIdx: -1, retries: 0, lastReloadTs: 0, resumeAt: 0, patchedOnce: false, exhausted: false });
+      }
+      return states.get(id);
+    },
+    exhaust: () => {},
+    setVis: () => {},
+    clearStall: () => {},
+    reload: () => {},
+  };
+  return createShieldDomRecovery(ctx, env);
+}
+
+test('recoverable 282054944 interstitial (En savoir plus) is recoverable and reloads without player errorCode', () => {
+  for (const url of ['https://support.google.com/youtube/answer/3037019', 'https://support.google.com/youtube?p=videoError']) {
+    const pr = makeInterstitialPr({
+      title: 'Un problème est survenu. Veuillez réessayer plus tard.',
+      description: '282054944',
+      primaryButton: { buttonViewModel: { title: 'En savoir plus', onTap: { innertubeCommand: { urlEndpoint: { url } } } } },
+    });
+    assert.equal(isRecoverablePlayabilityError(pr), true, url);
+    const clean = cleanPlayerResponseObject(pr, 'param_first', true);
+    assert.equal(clean.unplayable, true, url);
+    assert.equal(clean.preserve, false, url);
+
+    const reloads = [];
+    const player = makeRecoveryPlayer(pr, { reloads });
+    const recovery = makeRecoveryRecovery(makeRecoveryDom({ player }), player);
+    recovery.checkErr();
+    assert.equal(reloads.length, 1, url);
+    assert.equal(reloads[0].id, 'vidErr1');
+  }
+});
+
+test('genuine deleted/unavailable video is not recoverable and does not reload', () => {
+  const pr = makeInterstitialPr({
+    title: 'Vidéo non disponible',
+    description: "Cette vidéo n'est pas disponible",
+    primaryButton: BROWSE_BUTTON,
+  });
+  assert.equal(isRecoverablePlayabilityError(pr), false);
+  assert.equal(cleanPlayerResponseObject(pr, 'param_first', true).unplayable, false);
+
+  const reloads = [];
+  const player = makeRecoveryPlayer(pr, { reloads });
+  makeRecoveryRecovery(makeRecoveryDom({ player }), player).checkErr();
+  assert.equal(reloads.length, 0);
+});
+
+test('genuine 2802245 links and CAPTCHA error screens are preserved and never reloaded', () => {
+  const genuineIvm = makeInterstitialPr({
+    title: 'Un problème est survenu.',
+    description: '282054944',
+    primaryButton: { buttonViewModel: { title: 'En savoir plus', onTap: { innertubeCommand: { urlEndpoint: { url: 'https://support.google.com/youtube/answer/2802245' } } } } },
+  });
+  assert.equal(cleanPlayerResponseObject(genuineIvm, 'param_first', true).preserve, true);
+  const reloadsIvm = [];
+  const playerIvm = makeRecoveryPlayer(genuineIvm, { reloads: reloadsIvm, errorCode: 2 });
+  makeRecoveryRecovery(makeRecoveryDom({ player: playerIvm, flexyUnavailable: true }), playerIvm).checkErr();
+  assert.equal(reloadsIvm.length, 0);
+
+  const captchaPr = {
+    videoDetails: { videoId: 'vidErr1' },
+    playabilityStatus: {
+      status: 'ERROR',
+      errorScreen: { playerErrorMessageRenderer: { playerCaptchaViewModel: { challenge: 'verify' } } },
+    },
+  };
+  assert.equal(cleanPlayerResponseObject(captchaPr, 'param_first', true).preserve, true);
+  const reloadsCaptcha = [];
+  const playerCaptcha = makeRecoveryPlayer(captchaPr, { reloads: reloadsCaptcha, errorCode: 2 });
+  makeRecoveryRecovery(makeRecoveryDom({ player: playerCaptcha, flexyUnavailable: true }), playerCaptcha).checkErr();
+  assert.equal(reloadsCaptcha.length, 0);
+
+  const domPr = { videoDetails: { videoId: 'vidErr1' }, playabilityStatus: { status: 'ERROR' } };
+  for (const errorScreen of [
+    makeErrorScreenDom({ text: '282054944', hrefs: ['https://support.google.com/youtube/answer/2802245'], buttons: 1 }),
+    makeErrorScreenDom({ text: '282054944', buttons: 1, captcha: true }),
+  ]) {
+    const reloads = [];
+    const player = makeRecoveryPlayer(domPr, { reloads, errorCode: 2 });
+    makeRecoveryRecovery(makeRecoveryDom({ player, errorScreen, flexyUnavailable: true }), player).checkErr();
+    assert.equal(reloads.length, 0);
+  }
+});
+
+test('DOM-only fallback recovers 282054944 when flexy is player-unavailable and attaching flexy observer checks immediately', () => {
+  const pr = { videoDetails: { videoId: 'vidErr1' }, playabilityStatus: { status: 'ERROR' } };
+  const errorScreen = makeErrorScreenDom({ text: 'Un problème est survenu. 282054944', buttons: 1 });
+
+  const reloads = [];
+  const player = makeRecoveryPlayer(pr, { reloads });
+  makeRecoveryRecovery(makeRecoveryDom({ player, errorScreen, flexyUnavailable: true }), player).checkErr();
+  assert.equal(reloads.length, 1);
+
+  const attachReloads = [];
+  const attachPlayer = makeRecoveryPlayer(pr, { reloads: attachReloads });
+  const attachRecovery = makeRecoveryRecovery(makeRecoveryDom({ player: attachPlayer, errorScreen, flexyUnavailable: true }), attachPlayer);
+  attachRecovery.attachObs();
+  assert.equal(attachReloads.length, 1, 'flexyObserver must check error state immediately for an already [player-unavailable] flexy');
+
+  const idleReloads = [];
+  const idlePlayer = makeRecoveryPlayer(pr, { reloads: idleReloads });
+  makeRecoveryRecovery(makeRecoveryDom({ player: idlePlayer, errorScreen, flexyUnavailable: false }), idlePlayer).attachObs();
+  assert.equal(idleReloads.length, 0);
+});
+
+test('stripping bkaEnforcementMessageViewModel directly on errorScreen still marks playabilityStatus recoverable', () => {
+  const pr = {
+    videoDetails: { videoId: 'vidErr1' },
+    playabilityStatus: {
+      status: 'ERROR',
+      errorScreen: { bkaEnforcementMessageViewModel: { text: '3 videos' } },
+    },
+  };
+  const clean = cleanPlayerResponseObject(pr, 'param_first', true);
+  assert.equal(clean.unplayable, true);
+  assert.equal(pr.playabilityStatus.errorScreen.bkaEnforcementMessageViewModel, undefined);
+  assert.equal(isRecoverablePlayabilityError(pr), true);
+
+  const reloads = [];
+  const player = makeRecoveryPlayer(pr, { reloads });
+  makeRecoveryRecovery(makeRecoveryDom({ player }), player).checkErr();
+  assert.equal(reloads.length, 1);
 });

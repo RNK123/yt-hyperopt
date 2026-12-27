@@ -9,6 +9,7 @@ import {
   onSharedEvent,
   parseTimeParamSeconds,
   runWhenDomReady,
+  clearTimer,
   setBounded,
 } from './dom-helpers.js';
 import {
@@ -43,7 +44,7 @@ const PS_NOOP_RECOVERY = {
 const PS_NOOP_WATCHDOG = { clearStall: PS_NOOP, onSeek: PS_NOOP, armWait: PS_NOOP, rearmPending: PS_NOOP };
 
 export function installPlayerShield(ctx) {
-  const { win, doc, config, stats } = ctx;
+  const { win, doc, config, stats, natives } = ctx;
   const videoModes = new Map();
   const patchedObjects = new WeakSet();
   const handledInitialPlayerResps = new WeakSet();
@@ -280,7 +281,21 @@ export function installPlayerShield(ctx) {
     return null;
   }
 
+  let deferredErrCheckTimer = null;
+  function clearDeferredErrCheck() {
+    deferredErrCheckTimer = clearTimer(natives, deferredErrCheckTimer);
+  }
+  function scheduleDeferredErrCheck() {
+    if (!isFn(natives?.setTimeout)) return;
+    clearDeferredErrCheck();
+    deferredErrCheckTimer = natives.setTimeout(() => {
+      deferredErrCheckTimer = null;
+      recovery.checkErr();
+    }, 150);
+  }
+
   function resetActiveShieldUi() {
+    clearDeferredErrCheck();
     setVisibilityVisible(false);
     recovery.showErr();
   }
@@ -309,8 +324,11 @@ export function installPlayerShield(ctx) {
       if (st.idx >= SHIELD_MODES.length - 1) {
         st.exhausted = true;
         if (isActiveWatchTarget()) resetActiveShieldUi();
-      } else if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
-        st.idx += 1;
+      } else {
+        if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
+          st.idx += 1;
+        }
+        if (isWatchPage && isActiveWatchTarget()) scheduleDeferredErrCheck();
       }
     }
     return obj;
@@ -460,6 +478,7 @@ export function installPlayerShield(ctx) {
     hasSpaNavigated = true;
     pendingWaitingVideo = null;
     watchdog.clearStall();
+    clearDeferredErrCheck();
     recovery.clearResume();
     recovery.scrubUa();
     recovery.showErr();

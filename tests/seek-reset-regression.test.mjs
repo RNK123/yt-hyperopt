@@ -265,7 +265,7 @@ test('mode=none is retried at most once before cleanly exhausting instead of loo
     const shield = installPlayerShield(env.ctx);
 
     // Advance through all patched modes down to 'none' via UNPLAYABLE responses
-    for (let i = 0; i < 5; i += 1) {
+    for (let i = 0; i < 3; i += 1) {
       shield.patchPayload(makePlayerReq());
       env.win.JSON.parse(JSON.stringify({
         videoDetails: { videoId: '0Nn6li9XJ_E' },

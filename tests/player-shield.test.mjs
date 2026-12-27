@@ -146,20 +146,27 @@ test('patchPlaybackPayload applies all fallback modes without mutating shared co
   const r1Again = patchPlaybackPayload(r1.payload, 'param_first', { now: 1700000000500 });
   assert.equal(r1Again.modified, false);
 
-  // param_second sets 8AUB + clientScreen CHANNEL when no playlist
+  // param_second sets oAEBogYBLg without touching clientScreen
   const r2 = patchPlaybackPayload(shared, 'param_second', { now: 1700000001000 });
   assert.equal(r2.modified, true);
-  assert.equal(r2.payload.params, '8AUB');
-  assert.equal(r2.payload.context.client.clientScreen, 'CHANNEL');
+  assert.equal(r2.payload.params, 'oAEBogYBLg');
+  assert.equal(r2.payload.context.client.clientScreen, undefined);
   assert.equal(shared.context.client.clientScreen, undefined);
 
-  // param_second preserves clientScreen when playlistId is present and is idempotent
+  // param_second is idempotent and keeps clientScreen untouched with a playlistId
   const plPayload = makeBasePlayerPayload({ playlistId: 'PL123' });
   const r2Pl = patchPlaybackPayload(plPayload, 'param_second', { now: 1700000001000 });
   assert.equal(r2Pl.modified, true);
-  assert.equal(r2Pl.payload.params, '8AUB');
+  assert.equal(r2Pl.payload.params, 'oAEBogYBLg');
   assert.equal(r2Pl.payload.context.client.clientScreen, undefined);
   assert.equal(patchPlaybackPayload(r2Pl.payload, 'param_second', { now: 1700000002000 }).modified, false);
+
+  // param_third sets 8AUB without touching clientScreen
+  const r2Third = patchPlaybackPayload(shared, 'param_third', { now: 1700000001000 });
+  assert.equal(r2Third.modified, true);
+  assert.equal(r2Third.payload.params, '8AUB');
+  assert.equal(r2Third.payload.context.client.clientScreen, undefined);
+  assert.equal(patchPlaybackPayload(r2Third.payload, 'param_third', { now: 1700000002000 }).modified, false);
 
   // pyv
   const r3 = patchPlaybackPayload(shared, 'pyv', { now: 1700000001000 });
@@ -514,7 +521,7 @@ test('net-pipeline + telemetry-silencer reuse single fetch/XHR hooks for pre-str
   const browseRaw = JSON.stringify({ context: { client: { clientName: 'WEB' } }, browseId: 'FEwhat_to_watch' });
   xhr2.send(browseRaw);
   assert.equal(xhrSent[1].body, browseRaw);
-  assert.equal(SHIELD_MODES.length, 6);
+  assert.equal(SHIELD_MODES.length, 4);
 });
 
 test('installPlayerShield cold-load cleans SSR /watch without double-starting playback when no SABR backoff or stall occurs', () => {
@@ -860,7 +867,7 @@ test('player-shield fallback modes (pyv, client_screen, ad_type) are idempotent 
   };
   const shield = installPlayerShield(env.ctx);
 
-  // Advance vidFall1 from param_first -> param_second -> pyv -> client_screen -> ad_type
+  // Advance vidFall1 from param_first -> param_second -> param_third
   const advanceOnce = () => {
     shield.handleOutboundFetch(
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
@@ -870,10 +877,10 @@ test('player-shield fallback modes (pyv, client_screen, ad_type) are idempotent 
     env.win.JSON.parse(JSON.stringify({ videoDetails: { videoId: 'vidFall1' }, playabilityStatus: { status: 'UNPLAYABLE' } }));
   };
   advanceOnce(); // -> param_second
-  advanceOnce(); // -> pyv
-  assert.equal(shield.getMode('vidFall1'), 'pyv');
+  advanceOnce(); // -> param_third
+  assert.equal(shield.getMode('vidFall1'), 'param_third');
 
-  for (const expectedMode of ['pyv', 'client_screen', 'ad_type']) {
+  for (const expectedMode of ['param_third']) {
     assert.equal(shield.getMode('vidFall1'), expectedMode);
     const patchedBefore = env.stats.playerShieldPatched;
     const firstOut = shield.handleOutboundFetch(
@@ -893,10 +900,6 @@ test('player-shield fallback modes (pyv, client_screen, ad_type) are idempotent 
     assert.equal(outbound, null, `Expected O(1) fast-skip on handleOutboundFetch for ${expectedMode}`);
     assert.equal(nativeParseCalls, parsesBefore, `Expected zero re-parse for ${expectedMode}`);
     assert.equal(env.stats.playerShieldPatched, patchedBefore + 1, `Expected zero double-count for ${expectedMode}`);
-
-    if (expectedMode !== 'ad_type') {
-      env.win.JSON.parse(JSON.stringify({ videoDetails: { videoId: 'vidFall1' }, playabilityStatus: { status: 'UNPLAYABLE' } }));
-    }
   }
 });
 

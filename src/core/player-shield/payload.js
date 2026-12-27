@@ -1,10 +1,13 @@
 import { getRequestUrl, getUrlHostname, hasApiEndpoint, isFn, isObj, isStr } from '../dom-helpers.js';
 
 const SHIELD_PARAM_FIRST = 'eAFgAQ';
+const SHIELD_PARAM_OAEB = 'oAEBogYBLg';
 const SHIELD_PARAM_SECOND = '8AUB';
 const SHIELD_SKIP_PARAM_PREFIX = 'YAHI';
 const SHIELD_CHANNEL_SCREEN = 'CHANNEL';
 export const SHIELD_GENUINE_ERROR_LINK = '//support.google.com/youtube/answer/2802245';
+export const SHIELD_NUMERIC_ERR_RE = /^\d{6,12}$/;
+export const SHIELD_SUPPORT_HELP_RE = /(?:^|\/\/)support\.google\.com\/youtube(?:\/answer\/|\?p=)/i;
 export const SHIELD_UBO_UA_TAG_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/i;
 const SHIELD_UBO_UA_TAG_G_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/gi;
 export const SHIELD_MAX_TRACKED_VIDEOS = 32;
@@ -27,9 +30,7 @@ const SHIELD_INTERRUPTION_RE =
 export const SHIELD_MODES = Object.freeze([
   'param_first',
   'param_second',
-  'pyv',
-  'client_screen',
-  'ad_type',
+  'param_third',
   'none',
 ]);
 
@@ -44,9 +45,114 @@ export function extractVideoIdFromPayload(payload) {
   return isStr(id) && id ? id : null;
 }
 
+function extractButtonUrl(btn) {
+  if (!isObj(btn)) return null;
+  const url =
+    btn.buttonViewModel?.onTap?.innertubeCommand?.urlEndpoint?.url ||
+    btn.buttonViewModel?.onTap?.innertubeCommand?.commandMetadata?.webCommandMetadata?.url ||
+    btn.buttonRenderer?.navigationEndpoint?.urlEndpoint?.url ||
+    btn.buttonRenderer?.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url;
+  return isStr(url) && url ? url : null;
+}
+
+function hasErrorScreenCaptcha(errScreen) {
+  return Boolean(
+    isObj(errScreen) &&
+      (errScreen.playerCaptchaViewModel ||
+        errScreen.playerErrorMessageRenderer?.playerCaptchaViewModel ||
+        errScreen.playerInterstitialRenderer?.content?.playerCaptchaViewModel)
+  );
+}
+
+function hasEnforcementViewModel(errScreen) {
+  if (!isObj(errScreen)) return false;
+  if (errScreen.bkaEnforcementMessageViewModel !== undefined || errScreen.enforcementMessageViewModel !== undefined) {
+    return true;
+  }
+  const errRenderer = errScreen.playerErrorMessageRenderer;
+  return Boolean(
+    isObj(errRenderer) &&
+      (errRenderer.bkaEnforcementMessageViewModel !== undefined || errRenderer.enforcementMessageViewModel !== undefined)
+  );
+}
+
+function collectErrorScreenUrls(errScreen) {
+  if (!isObj(errScreen)) return [];
+  const urls = [];
+  const pushRuns = (runs) => {
+    if (!Array.isArray(runs)) return;
+    for (let i = 0; i < runs.length; i++) {
+      const r = runs[i];
+      const url =
+        r?.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url ||
+        r?.navigationEndpoint?.urlEndpoint?.url ||
+        r?.onTap?.innertubeCommand?.urlEndpoint?.url ||
+        r?.onTap?.innertubeCommand?.commandMetadata?.webCommandMetadata?.url;
+      if (isStr(url) && url) urls.push(url);
+    }
+  };
+  const errRenderer = errScreen.playerErrorMessageRenderer;
+  if (isObj(errRenderer)) {
+    pushRuns(errRenderer.subreason?.runs);
+    const lm = extractButtonUrl(errRenderer.learnMoreButton);
+    if (lm) urls.push(lm);
+    const pr = extractButtonUrl(errRenderer.proceedButton);
+    if (pr) urls.push(pr);
+  }
+  const ivm = errScreen.playerInterstitialRenderer?.content?.interstitialViewModel;
+  if (isObj(ivm)) {
+    pushRuns(ivm.description?.commandRuns);
+    const pb = extractButtonUrl(ivm.primaryButton);
+    if (pb) urls.push(pb);
+    const sb = extractButtonUrl(ivm.secondaryButton);
+    if (sb) urls.push(sb);
+  }
+  return urls;
+}
+
+function extractTextContent(node) {
+  if (!isObj(node)) return isStr(node) ? node : '';
+  if (isStr(node.content)) return node.content;
+  if (isStr(node.simpleText)) return node.simpleText;
+  if (Array.isArray(node.runs)) {
+    let out = '';
+    for (let i = 0; i < node.runs.length; i++) {
+      if (isStr(node.runs[i]?.text)) out += node.runs[i].text;
+    }
+    return out;
+  }
+  return '';
+}
+
 export function isPreservedPlayerResponse(pr) {
   const ps = pr?.playabilityStatus;
-  return Boolean(ps && (SHIELD_PRESERVE_STATUSES.has(ps.status) || ps.errorScreen?.playerCaptchaViewModel));
+  if (!isObj(ps)) return false;
+  if (SHIELD_PRESERVE_STATUSES.has(ps.status) || hasErrorScreenCaptcha(ps.errorScreen)) return true;
+  const urls = collectErrorScreenUrls(ps.errorScreen);
+  for (let i = 0; i < urls.length; i++) {
+    if (urls[i].includes(SHIELD_GENUINE_ERROR_LINK)) return true;
+  }
+  return false;
+}
+
+export function isRecoverablePlayabilityError(pr) {
+  const ps = pr?.playabilityStatus;
+  if (!isObj(ps) || isPreservedPlayerResponse(pr)) return false;
+  if (ps.__ythoRecoverableError === true) return true;
+  if (ps.status === 'UNPLAYABLE') return true;
+  if (ps.status !== 'ERROR') return false;
+  const errScreen = ps.errorScreen;
+  if (!isObj(errScreen)) return false;
+  if (hasEnforcementViewModel(errScreen)) return true;
+  const urls = collectErrorScreenUrls(errScreen);
+  for (let i = 0; i < urls.length; i++) {
+    if (SHIELD_SUPPORT_HELP_RE.test(urls[i])) return true;
+  }
+  const ivmDesc = extractTextContent(errScreen.playerInterstitialRenderer?.content?.interstitialViewModel?.description).trim();
+  if (ivmDesc && SHIELD_NUMERIC_ERR_RE.test(ivmDesc)) return true;
+  const subText = extractTextContent(errScreen.playerErrorMessageRenderer?.subreason).trim();
+  if (subText && SHIELD_NUMERIC_ERR_RE.test(subText)) return true;
+  return false;
 }
 
 export const isShieldExcludedHref = (href) => isStr(href) && SHIELD_EXCLUDED_RE.test(href);
@@ -150,21 +256,7 @@ function isOwnAdPlaybackContext(adCtx) {
   return true;
 }
 
-function errorRunsContainUrl(runs, needle) {
-  if (!Array.isArray(runs)) return false;
-  for (let i = 0; i < runs.length; i++) {
-    const r = runs[i];
-    const url =
-      r?.navigationEndpoint?.commandMetadata?.webCommandMetadata?.url ||
-      r?.navigationEndpoint?.urlEndpoint?.url ||
-      r?.onTap?.innertubeCommand?.urlEndpoint?.url ||
-      r?.onTap?.innertubeCommand?.commandMetadata?.webCommandMetadata?.url;
-    if (isStr(url) && url.includes(needle)) return true;
-  }
-  return false;
-}
-
-const isOwnShieldParam = (val) => val === SHIELD_PARAM_FIRST || val === SHIELD_PARAM_SECOND;
+const isOwnShieldParam = (val) => val === SHIELD_PARAM_FIRST || val === SHIELD_PARAM_OAEB || val === SHIELD_PARAM_SECOND;
 const makeNoChange = (payload, videoId, usedMode) => ({ payload, modified: false, videoId, usedMode });
 function hasOnlyAdField(pb, key, val) {
   const adCtx = pb.adPlaybackContext;
@@ -266,15 +358,20 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
     if (
       clientScreen === SHIELD_CHANNEL_SCREEN ||
       hasSkipPrefix ||
-      (baseClean &&
-        payload.params === SHIELD_PARAM_SECOND &&
-        (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_SECOND) &&
-        (hasPlaylist || clientName !== 'WEB'))
+      (baseClean && payload.params === SHIELD_PARAM_OAEB && (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_OAEB))
+    ) {
+      return makeNoChange(payload, videoId, mode);
+    }
+    setParams = SHIELD_PARAM_OAEB;
+  } else if (mode === 'param_third') {
+    if (
+      clientScreen === SHIELD_CHANNEL_SCREEN ||
+      hasSkipPrefix ||
+      (baseClean && payload.params === SHIELD_PARAM_SECOND && (!hasPrPb || payload.playerRequest.params === SHIELD_PARAM_SECOND))
     ) {
       return makeNoChange(payload, videoId, mode);
     }
     setParams = SHIELD_PARAM_SECOND;
-    if (!hasPlaylist && clientName === 'WEB') overrideScreen = SHIELD_CHANNEL_SCREEN;
   } else if (mode === 'pyv') {
     if (
       clientScreen === SHIELD_CHANNEL_SCREEN ||
@@ -368,15 +465,12 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
 
   if (isObj(ps)) {
     const status = ps.status;
-    if (SHIELD_PRESERVE_STATUSES.has(status)) return { unplayable: false, preserve: true, cleaned: false, videoId };
+    if (isPreservedPlayerResponse(pr)) return { unplayable: false, preserve: true, cleaned: false, videoId };
     const errScreen = ps.errorScreen;
     if (isObj(errScreen)) {
-      if (errScreen.playerCaptchaViewModel) return { unplayable: false, preserve: true, cleaned: false, videoId };
       const errRenderer = errScreen.playerErrorMessageRenderer;
-      const runs =
-        errRenderer?.subreason?.runs ||
-        errScreen.playerInterstitialRenderer?.content?.interstitialViewModel?.description?.commandRuns;
-      if (errorRunsContainUrl(runs, SHIELD_GENUINE_ERROR_LINK)) return { unplayable: false, preserve: true, cleaned: false, videoId };
+      const hadEnforcement = hasEnforcementViewModel(errScreen);
+      const recoverable = hadEnforcement || isRecoverablePlayabilityError(pr);
       try {
         if (errScreen.bkaEnforcementMessageViewModel !== undefined) { delete errScreen.bkaEnforcementMessageViewModel; cleaned = true; }
         if (errScreen.enforcementMessageViewModel !== undefined) { delete errScreen.enforcementMessageViewModel; cleaned = true; }
@@ -384,8 +478,11 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
           if (errRenderer.bkaEnforcementMessageViewModel !== undefined) { delete errRenderer.bkaEnforcementMessageViewModel; cleaned = true; }
           if (errRenderer.enforcementMessageViewModel !== undefined) { delete errRenderer.enforcementMessageViewModel; cleaned = true; }
         }
+        if (hadEnforcement) {
+          Object.defineProperty(ps, '__ythoRecoverableError', { value: true, configurable: true });
+        }
       } catch {}
-      if (status === 'UNPLAYABLE' || errRenderer) return { unplayable: true, preserve: false, cleaned, videoId };
+      if (status === 'UNPLAYABLE' || recoverable) return { unplayable: true, preserve: false, cleaned, videoId };
     } else if (status === 'UNPLAYABLE') {
       return { unplayable: true, preserve: false, cleaned: false, videoId };
     }

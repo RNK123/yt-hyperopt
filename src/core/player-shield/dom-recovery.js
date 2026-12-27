@@ -9,8 +9,11 @@ import {
   SHIELD_STALL_PATCHED_MS,
   SHIELD_STALL_UNPATCHED_MS,
   SHIELD_UBO_UA_TAG_RE,
+  SHIELD_NUMERIC_ERR_RE,
+  SHIELD_SUPPORT_HELP_RE,
   isInterruptionSnackbarText,
   isPreservedPlayerResponse,
+  isRecoverablePlayabilityError,
   stripUboUaTag,
 } from './payload.js';
 
@@ -30,6 +33,7 @@ const PS_TOAST_CONTAINER_FALLBACKS = [
   'yt-notification-action-renderer',
 ];
 const PS_RESUME_VERIFY_TTL_MS = 20000;
+const PS_ERROR_SCREEN_SEL = 'yt-playability-error-supported-renderers#error-screen';
 const PS_ENFORCEMENT_SEL = 'ytd-enforcement-message-view-model';
 const PS_DIALOG_SEL = 'tp-yt-paper-dialog';
 const PS_BACKDROP_SEL = 'tp-yt-iron-overlay-backdrop';
@@ -272,12 +276,26 @@ export function createShieldDomRecovery(ctx, env) {
       return false;
     }
   }
+  function hasRecoverableErrorScreenDom() {
+    const errScreen = doc?.querySelector?.(PS_ERROR_SCREEN_SEL);
+    if (!errScreen) return false;
+    if (errScreen.querySelector?.(PS_CAPTCHA_GUARD_SEL)) return false;
+    const hrefs = Array.from(errScreen.querySelectorAll?.('a[href]') || [], (a) => a.getAttribute?.('href') || '');
+    if (hrefs.some((h) => h.includes(SHIELD_GENUINE_ERROR_LINK))) return false;
+    if (hrefs.some((h) => SHIELD_SUPPORT_HELP_RE.test(h))) return true;
+    if (hrefs.some((h) => h === '/' || h === 'https://www.youtube.com/')) return false;
+    const hasNumericCode = (errScreen.textContent || '').split(/\s+/).some((t) => SHIELD_NUMERIC_ERR_RE.test(t));
+    return hasNumericCode && Boolean(errScreen.querySelector?.('button, a[href], yt-button-view-model'));
+  }
   function checkPlayerErrorState() {
     if (!env.isActive() || !env.href().watch) return;
     const player = doc?.getElementById?.('movie_player');
     if (!player) return;
     try {
-      if (doc?.querySelector?.(`yt-playability-error-supported-renderers#error-screen a[href^="${SHIELD_GENUINE_ERROR_LINK}"]`)) {
+      if (
+        doc?.querySelector?.(PS_ERROR_SCREEN_SEL)?.querySelector?.(PS_CAPTCHA_GUARD_SEL) ||
+        doc?.querySelector?.(`${PS_ERROR_SCREEN_SEL} a[href*="${SHIELD_GENUINE_ERROR_LINK}"]`)
+      ) {
         toggleErrorScreenVisibility(false);
         return;
       }
@@ -292,7 +310,9 @@ export function createShieldDomRecovery(ctx, env) {
       const flexyUnavailable = Boolean(doc?.querySelector?.('ytd-watch-flexy[player-unavailable]'));
       const playerErrEl = Boolean(doc?.querySelector?.('#movie_player > .ytp-error'));
       const errCode = player.getVideoData?.()?.errorCode;
-      if (status === 'UNPLAYABLE' || ((flexyUnavailable || playerErrEl) && errCode != null)) {
+      const recoverablePr = isRecoverablePlayabilityError(pr);
+      const recoverableDom = flexyUnavailable && (!pr?.playabilityStatus || status === 'ERROR') && hasRecoverableErrorScreenDom();
+      if (status === 'UNPLAYABLE' || recoverablePr || recoverableDom || ((flexyUnavailable || playerErrEl) && errCode != null)) {
         const vid = pr?.videoDetails?.videoId || env.watch().videoId;
         if (!vid) return;
         const st = env.vidState(vid);
@@ -756,6 +776,7 @@ export function createShieldDomRecovery(ctx, env) {
         });
         flexyObserver.observe(flexy, { attributes: true, attributeFilter: ['player-unavailable'] });
         observedFlexy = flexy;
+        if (flexy.hasAttribute?.('player-unavailable')) checkPlayerErrorState();
       }
     } catch {}
   }
