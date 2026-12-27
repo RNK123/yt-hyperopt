@@ -73,7 +73,8 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     : null;
   if (ensureShieldDomRecovery) {
     ctx.onShieldWaiting = ensureShieldDomRecovery;
-    if (playerShield.hasPendingWaiting?.()) {
+    ctx.onShieldError = ensureShieldDomRecovery;
+    if (playerShield.hasPendingWaiting?.() || playerShield.hasPendingError?.()) {
       ensureShieldDomRecovery();
     }
   }

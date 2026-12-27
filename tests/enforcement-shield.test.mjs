@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { FEED_AD_KEY_SET } from '../src/core/payload-trimmer/feed-ads.js';
 import { trimWatchNextPayload } from '../src/core/payload-trimmer.js';
-import { cleanPlayerResponseObject, isRecoverablePlayabilityError } from '../src/core/player-shield.js';
+import { cleanPlayerResponseObject, installPlayerShield, isRecoverablePlayabilityError } from '../src/core/player-shield.js';
 import { createShieldDomRecovery } from '../src/core/player-shield/dom-recovery.js';
+import { inspectRecoverableErrorScreenDom } from '../src/core/player-shield/error-screen.js';
 import { createStats } from '../src/core/stats.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 
@@ -492,7 +493,10 @@ test('genuine 2802245 links and CAPTCHA error screens are preserved and never re
 
 test('DOM-only fallback recovers 282054944 when flexy is player-unavailable and attaching flexy observer checks immediately', () => {
   const pr = { videoDetails: { videoId: 'vidErr1' }, playabilityStatus: { status: 'ERROR' } };
-  const errorScreen = makeErrorScreenDom({ text: 'Un problème est survenu. 282054944', buttons: 1 });
+  const errorScreen = makeErrorScreenDom({
+    text: 'Un problème est survenu. Veuillez réessayer plus tard. 282054944 En savoir plus',
+    buttons: 1,
+  });
 
   const reloads = [];
   const player = makeRecoveryPlayer(pr, { reloads });
@@ -528,4 +532,56 @@ test('stripping bkaEnforcementMessageViewModel directly on errorScreen still mar
   const player = makeRecoveryPlayer(pr, { reloads });
   makeRecoveryRecovery(makeRecoveryDom({ player }), player).checkErr();
   assert.equal(reloads.length, 1);
+});
+
+test('Promise.prototype.then neutralizes onAbnormalityDetected when active and preserves normal/disabled calls', async () => {
+  class FakePromise extends Promise {}
+  const win = { location: { href: 'https://www.youtube.com/watch?v=vidAbn1', pathname: '/watch', origin: 'https://www.youtube.com' }, JSON: { stringify: JSON.stringify, parse: JSON.parse }, Promise: FakePromise, addEventListener() {}, removeEventListener() {} };
+  const cfg = { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true };
+  installPlayerShield({ win, doc: null, config: cfg, stats: createStats(), natives: { setTimeout, clearTimeout } });
+  let fired = false, okVal = null;
+  const cb = () => { if ('onAbnormalityDetected') fired = true; };
+  await FakePromise.resolve('ok').then(cb);
+  await FakePromise.resolve('ok').then((v) => { okVal = v; });
+  assert.equal(fired, false);
+  assert.equal(okVal, 'ok');
+  cfg.proactiveAdShield = false;
+  await FakePromise.resolve('ok').then(cb);
+  assert.equal(fired, true);
+});
+
+test('concatenated 282054944 textContent and visible error-screen recover even when status is OK without interrupting playing video', () => {
+  const err = makeErrorScreenDom({ text: 'Un problème est survenu. Veuillez réessayer plus tard.282054944En savoir plus', buttons: 1 });
+  err.getBoundingClientRect = () => ({ width: 800, height: 450 });
+  const prOk = { videoDetails: { videoId: 'vidOk1' }, playabilityStatus: { status: 'OK' } };
+  const reloads = [], player = makeRecoveryPlayer(prOk, { reloads });
+  const dom = makeRecoveryDom({ player, errorScreen: err, flexyUnavailable: false });
+  assert.equal(inspectRecoverableErrorScreenDom(dom, {}, { flexyUnavailable: false }).matched, true);
+  makeRecoveryRecovery(dom, player).checkErr();
+  assert.equal(reloads.length, 1);
+  const playReloads = [], playPlayer = makeRecoveryPlayer(prOk, { reloads: playReloads });
+  playPlayer.querySelector = (sel) => (sel === 'video' ? { paused: false, ended: false, readyState: 4 } : null);
+  makeRecoveryRecovery(makeRecoveryDom({ player: playPlayer, errorScreen: err, flexyUnavailable: false }), playPlayer).checkErr();
+  assert.equal(playReloads.length, 0);
+});
+
+test('cold-load retry recovers once movie_player.loadVideoById mounts and falls back to watch URL videoId', () => {
+  const err = makeErrorScreenDom({ text: 'Veuillez réessayer plus tard.282054944En savoir plus', buttons: 1 });
+  const reloads = [], timers = [];
+  let mp = null;
+  const doc = makeRecoveryDom({ player: null, errorScreen: err, flexyUnavailable: true });
+  doc.getElementById = (id) => (id === 'movie_player' ? mp : null);
+  const st = { idx: 0, lastPatchedIdx: -1, lastReloadIdx: -1, retries: 0, lastReloadTs: 0, resumeAt: 0, patchedOnce: false, exhausted: false };
+  const rec = createShieldDomRecovery(
+    { win: { location: { href: 'https://www.youtube.com/watch?v=vidCold9' }, MutationObserver: class { observe() {} disconnect() {} } }, doc, stats: createStats(), natives: { setTimeout: (fn) => timers.push(fn), clearTimeout() {} } },
+    { isOn: () => true, isActive: () => true, href: () => ({ watch: true, videoId: 'vidCold9', startSeconds: 4 }), watch: () => ({ player: mp, videoId: 'vidCold9', startSeconds: 4 }), vidState: () => st, exhaust: () => { st.exhausted = true; }, setVis() {}, clearStall() {} }
+  );
+  rec.checkErr();
+  assert.equal(reloads.length, 0);
+  assert.equal(timers.length, 1);
+  mp = makeRecoveryPlayer({ playabilityStatus: { status: 'ERROR' } }, { reloads });
+  timers.shift()();
+  assert.equal(reloads.length, 1);
+  assert.equal(reloads[0].id, 'vidCold9');
+  assert.equal(reloads[0].t, 4);
 });

@@ -63,6 +63,7 @@ export const CORE_DEFERRED_FILES = [
   'src/core/polymer-optimizer/shorts-low-view.js',
   'src/core/polymer-optimizer/sidebar-transition.js',
   'src/core/player-shield/iframe-guard.js',
+  'src/core/player-shield/error-screen.js',
   'src/core/player-shield/dom-recovery.js',
   'src/core/payload-trimmer/deferred-feed.js',
   'src/core/payload-trimmer/menus.js',

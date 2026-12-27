@@ -265,5 +265,36 @@ export function installShieldRequestHooks(ctx, env) {
   // 1d. window.Request subclass (catches new Request('/youtubei/v1/player|get_watch', { body }))
   psWrapRequestCtor(win, isActiveForCurrentPage, patchRequestBody);
 
+  // 1e. Promise.prototype.then guard (neutralizes client-side onAbnormalityDetected -> 282054944 refusal)
+  const promiseProto = win.Promise?.prototype || null;
+  if (promiseProto && isFn(promiseProto.then)) {
+    const fnToString = Function.prototype.toString;
+    const safeThenFns = new WeakSet();
+    const blockedThenFns = new WeakSet();
+    const noopThen = function () {};
+    psTryWrapProp(promiseProto, 'then', (nativeThen) => {
+      if (!isFn(nativeThen)) return null;
+      return function then(onFulfilled, onRejected) {
+        if (typeof onFulfilled === 'function' && isActiveForCurrentPage()) {
+          if (blockedThenFns.has(onFulfilled)) {
+            onFulfilled = noopThen;
+          } else if (!safeThenFns.has(onFulfilled)) {
+            let isAbnormality = false;
+            try {
+              isAbnormality = fnToString.call(onFulfilled).includes('onAbnormalityDetected');
+            } catch {}
+            if (isAbnormality) {
+              blockedThenFns.add(onFulfilled);
+              onFulfilled = noopThen;
+            } else {
+              safeThenFns.add(onFulfilled);
+            }
+          }
+        }
+        return nativeThen.call(this, onFulfilled, onRejected);
+      };
+    });
+  }
+
   return { patchJsonStringBody, patchRequestBody };
 }
