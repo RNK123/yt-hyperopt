@@ -614,6 +614,9 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
           }
         }
       }
+      if (rt.cap.context && rt.nextC.size === 0 && rt.nextF.size === 0 && !rt.hasSpecNext?.() && rt.gwC.size === 0 && rt.gwF.size === 0 && (ctx.hasJsonParseHook || !config.trimWatchPayload)) {
+        return baseFetch.call(thisArg, input, init);
+      }
       return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
     }
 

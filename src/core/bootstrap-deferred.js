@@ -20,7 +20,7 @@ import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
 
 const BOOT_DEF_WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']);
-const HOVER_WAKEUP_EVENTS = ['pointerover', 'mouseover'];
+const HOVER_WAKEUP_EVENTS_DEFAULT = ['pointerover', 'mouseover'];
 const INTERACTION_WAKEUP_EVENTS = [
   'pointerdown', 'mousedown',
   'touchstart', 'keydown', 'wheel', 'click', 'submit',
@@ -45,6 +45,10 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         natives.requestIdleCallback(() => fn(), { timeout: timeoutMs });
         return;
       } catch {}
+    }
+    if (isFn(natives.setTimeout)) {
+      natives.setTimeout(() => fn(), 0);
+      return;
     }
     fn();
   }
@@ -446,6 +450,24 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         let asyncPhaseATimer = null;
         const isNavOrPlaybackIntent = (ev) => {
           if (!ev || ev.type === 'yt-navigate-start') return true;
+          if (ev.type === 'keydown') {
+            const k = ev.key;
+            if (
+              k !== 'Enter' &&
+              k !== ' ' &&
+              k !== 'Spacebar' &&
+              k !== 'k' &&
+              k !== 'K' &&
+              k !== 'j' &&
+              k !== 'J' &&
+              k !== 'l' &&
+              k !== 'L' &&
+              k !== 'ArrowLeft' &&
+              k !== 'ArrowRight'
+            ) {
+              return false;
+            }
+          }
           const target = ev.target;
           if (!target || !isFn(target.closest)) return true;
           if (
@@ -455,22 +477,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           ) {
             return false;
           }
-          if (ev.type === 'keydown') {
-            const k = ev.key;
-            return (
-              k === 'Enter' ||
-              k === ' ' ||
-              k === 'Spacebar' ||
-              k === 'k' ||
-              k === 'K' ||
-              k === 'j' ||
-              k === 'J' ||
-              k === 'l' ||
-              k === 'L' ||
-              k === 'ArrowLeft' ||
-              k === 'ArrowRight'
-            );
-          }
+          if (ev.type === 'keydown') return true;
           return Boolean(
             target.closest(
               'a[href], ytd-thumbnail, yt-thumbnail-view-model, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer, #logo, ytd-topbar-logo-renderer, video, .html5-video-container, .ytp-play-button, .ytp-progress-bar-container, .ytp-cued-thumbnail-overlay, .ytp-large-play-button, .ytp-next-button, .ytp-prev-button'
@@ -482,7 +489,14 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
             try { natives.clearTimeout(hoverWakeTimer); } catch {}
             hoverWakeTimer = null;
           }
-          const isGuideToggle = Boolean(isFn(ev?.target?.closest) && ev.target.closest('#guide-button'));
+          const evType = ev?.type;
+          const isGuideToggle =
+            (evType === 'click' ||
+              evType === 'pointerdown' ||
+              evType === 'mousedown' ||
+              evType === 'touchstart' ||
+              (evType === 'keydown' && (ev?.key === 'Enter' || ev?.key === ' ' || ev?.key === 'Spacebar'))) &&
+            Boolean(isFn(ev?.target?.closest) && ev.target.closest('#guide-button'));
           if (isGuideToggle) {
             ctx.notifySidebarTransition?.(600);
           }
@@ -533,8 +547,9 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
           win.addEventListener(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts);
         }
-        for (let i = 0; i < HOVER_WAKEUP_EVENTS.length; i++) {
-          win.addEventListener(HOVER_WAKEUP_EVENTS[i], onHoverInteraction, captureOpts);
+        const hoverWakeupEvents = isFn(win?.PointerEvent) ? ['pointerover'] : HOVER_WAKEUP_EVENTS_DEFAULT;
+        for (let i = 0; i < hoverWakeupEvents.length; i++) {
+          win.addEventListener(hoverWakeupEvents[i], onHoverInteraction, captureOpts);
         }
         onSharedEvent(win, 'yt-navigate-start', onFirstInteraction, captureOpts);
         disposeInteractionWakeups = () => {
@@ -545,8 +560,8 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
           for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
             try { win.removeEventListener?.(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts); } catch {}
           }
-          for (let i = 0; i < HOVER_WAKEUP_EVENTS.length; i++) {
-            try { win.removeEventListener?.(HOVER_WAKEUP_EVENTS[i], onHoverInteraction, captureOpts); } catch {}
+          for (let i = 0; i < hoverWakeupEvents.length; i++) {
+            try { win.removeEventListener?.(hoverWakeupEvents[i], onHoverInteraction, captureOpts); } catch {}
           }
         };
       }

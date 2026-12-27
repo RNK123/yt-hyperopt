@@ -217,23 +217,21 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     }
 
     const synced = isMarkerItemActive(targetItem);
-    if (canScrollContainer) {
-      const firstItem = firstQueriedItem || (isFn(listEl?.querySelector) ? listEl.querySelector(WATCH_UI_MARKER_ITEM_SELECTOR) : null);
-      if ((targetIdx !== null && targetIdx > 0) || (firstItem && firstItem !== targetItem)) {
-        try { sc.scrollToItem(targetItem); } catch {}
-      }
+    const firstItem = canScrollContainer ? (firstQueriedItem || (isFn(listEl?.querySelector) ? listEl.querySelector(WATCH_UI_MARKER_ITEM_SELECTOR) : null)) : null;
+    const shouldScroll = Boolean(canScrollContainer && ((targetIdx !== null && targetIdx > 0) || (firstItem && firstItem !== targetItem)));
+    if (shouldScroll) {
+      try { sc.scrollToItem(targetItem); } catch {}
     }
-    return synced;
+    return { synced, needsScrollPass: shouldScroll };
   }
 
   function scheduleReconcileMarkerList(list, expectedIdx = null, ensureScroll = false) {
     if (!list || !config.enabled) return;
     enqueueMicrotask(win, () => {
       if (!config.enabled) return;
-      const ok = reconcileMarkerListActiveItem(list, expectedIdx, ensureScroll);
-      const listCtrl = list.polymerController || list.inst || list;
-      const sc = listCtrl?.scrollController;
-      const needsScrollPass = Boolean(ensureScroll && sc && !sc.browsingMode && sc.containerElement && sc.containerElement.scrollTop === 0);
+      const res = reconcileMarkerListActiveItem(list, expectedIdx, ensureScroll);
+      const ok = res === true || Boolean(res?.synced);
+      const needsScrollPass = Boolean(res?.needsScrollPass);
       if ((!ok || needsScrollPass) && isFn(win?.requestAnimationFrame)) {
         win.requestAnimationFrame(() => {
           if (!config.enabled) return;

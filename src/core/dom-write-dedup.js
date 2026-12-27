@@ -88,6 +88,7 @@ export function installDomWriteDedup(ctx) {
 
   let navBypassUntil = Date.now() + 3000;
   let sidebarBypassUntil = 0;
+  let lastDrawerProbeAt = 0;
   let fsPolishUntil = 0;
   let fullscreenEpoch = 0;
   let isDocFs = isDocumentFullscreen(doc);
@@ -192,13 +193,16 @@ export function installDomWriteDedup(ctx) {
           callCount += 1;
 
           if (callCount >= 12 || now < dampenedUntil) {
-            if (isFn(doc?.querySelector) && doc.querySelector('tp-yt-app-drawer[mini-guide-transition]')) {
-              sidebarBypassUntil = bumpDeadline(sidebarBypassUntil, 600, now);
-              dampenedUntil = 0;
-              callCount = 0;
-              windowStart = 0;
-              this._deliverNow(entries);
-              return;
+            if (isFn(doc?.querySelector) && now - lastDrawerProbeAt >= 120) {
+              lastDrawerProbeAt = now;
+              if (doc.querySelector('tp-yt-app-drawer[mini-guide-transition]')) {
+                sidebarBypassUntil = bumpDeadline(sidebarBypassUntil, 600, now);
+                dampenedUntil = 0;
+                callCount = 0;
+                windowStart = 0;
+                this._deliverNow(entries);
+                return;
+              }
             }
             if (dwdBatchHasPlayerTarget(entries, doc, playerTargetCache)) {
               if (callCount > 0) callCount -= 1;

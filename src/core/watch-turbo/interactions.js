@@ -386,10 +386,21 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       'pointerover',
       (ev) => {
         if (!config.enabled || !config.warpWatchPrefetch || ev.pointerType === 'touch' || ev.buttons) return;
-        let anchor = wtClosestAnchor(ev.target, true);
+        const target = ev.target;
+        const el = target && target.nodeType === 3 ? target.parentElement : target;
+        let anchor = null;
+        if (isFn(el?.closest)) {
+          anchor = el.closest('a[href*="/shorts"]');
+          if (!anchor && !el.closest('ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2')) {
+            if (!(el.getRootNode?.()?.host)) return;
+          }
+        }
         if (!anchor || !anchor.href) {
-          const walk = wtWalkAncestors(ev.target);
-          anchor = wtResolveAnchorFromWalk(walk, true) || resolveCardAnchorFromWalk(walk);
+          anchor = wtClosestAnchor(target, true);
+          if (!anchor || !anchor.href) {
+            const walk = wtWalkAncestors(target);
+            anchor = wtResolveAnchorFromWalk(walk, true) || resolveCardAnchorFromWalk(walk);
+          }
         }
         if (!anchor || !anchor.href) return;
         if (anchor === shortsHoverAnchor) return;

@@ -311,15 +311,19 @@ export function createStreamScanner(ctx, rt) {
     const inspectBytes = (slice) => {
       if (!slice || !slice.byteLength || originsComplete()) return;
       const sliceLen = slice.byteLength;
+      let scanSlice = slice;
       if (tailLen > 0) {
         const headLen = sliceLen < GV_TAIL_BYTES ? sliceLen : GV_TAIL_BYTES;
         if (!bridgeBuf) bridgeBuf = new Uint8Array(GV_TAIL_BYTES * 2);
         bridgeBuf.set(tailBuf.subarray(0, tailLen), 0);
         bridgeBuf.set(slice.subarray(0, headLen), tailLen);
         emitFound(extractGooglevideoOriginsFromBytes(bridgeBuf.subarray(0, tailLen + headLen), 2));
+        if (sliceLen <= GV_TAIL_BYTES) {
+          scanSlice = null;
+        }
       }
-      if (!originsComplete() && sliceLen >= 24) {
-        emitFound(extractGooglevideoOriginsFromBytes(slice, 2));
+      if (!originsComplete() && scanSlice && scanSlice.byteLength >= 24) {
+        emitFound(extractGooglevideoOriginsFromBytes(scanSlice, 2));
       }
       if (originsComplete() || totalBytes >= maxScanBytes) {
         tailLen = 0;

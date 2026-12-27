@@ -543,7 +543,7 @@ export function cpCreateHeroGate(win, host, heroMeta, heroCapMs) {
     if (Date.now() - startedAt >= heroCapMs) return true;
     try {
       if (!hasMinHeroItems()) { cachedImg = null; return false; }
-      const img = host.querySelector(heroMeta.imgSelector);
+      const img = (cachedImg && cachedImg.isConnected !== false) ? cachedImg : host.querySelector(heroMeta.imgSelector);
       cachedImg = img || null;
       if (img && img.complete && (typeof img.naturalWidth !== 'number' || img.naturalWidth > 0)) {
         cachedReady = true;
