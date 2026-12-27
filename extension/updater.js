@@ -153,7 +153,6 @@
       };
       if (timeoutMs > 0) {
         timer = setTimeout(() => finish(null), timeoutMs);
-        timer?.unref?.();
       }
       try {
         const ret = fn.call(ext.runtime, (status, details) => {

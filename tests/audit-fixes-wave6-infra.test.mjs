@@ -138,6 +138,7 @@ test('updater: callRequestUpdateCheck timeout + callback', async () => {
   const src = readFileSync('extension/updater.js', 'utf8');
   const fnMatch = src.match(/function callRequestUpdateCheck\(ext, timeoutMs = 15000\) \{[\s\S]*?\n  \}/);
   assert.ok(fnMatch);
+  assert.equal(fnMatch[0].includes('.unref'), false, 'callRequestUpdateCheck must not call Node-only timer.unref()');
   // no callback, no thenable
   const ext1 = { runtime: { requestUpdateCheck: () => {} } };
   const ctx1 = { setTimeout, clearTimeout };
