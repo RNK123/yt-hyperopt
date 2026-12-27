@@ -183,9 +183,9 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   let earlyXhrHeaders = null;
   let earlyWatchTargetHint = null;
 
-  function bufferEarlyDiagEvent(mod, code, msg) {
+  function bufferEarlyDiagEvent(mod, code, msg, ts = Date.now()) {
     if (!earlyDiagEvents) earlyDiagEvents = [];
-    if (earlyDiagEvents.length < 60) earlyDiagEvents.push(mod, code, msg);
+    if (earlyDiagEvents.length < 80) earlyDiagEvents.push(mod, code, msg, ts);
   }
 
   let earlyFbPropsWritten = false;

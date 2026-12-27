@@ -276,7 +276,7 @@ export function installPageLoadAccelerator(ctx) {
       const contentType = res.headers?.get?.('Content-Type') || 'application/json';
       if (!isJsonContentType(contentType)) return res;
 
-      if (!menuCacheKey && ctx.hasJsonParseHook && isFn(res.json)) {
+      if (!menuCacheKey && isFn(res.json)) {
         const origJson = res.json.bind(res);
         try {
           res.json = function hyperTrimmedMenuJson() {

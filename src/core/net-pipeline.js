@@ -220,13 +220,46 @@ export function installNetPipeline(ctx, handlers) {
     }
 
     const fastUrl = typeof input === 'string' ? input : input?.url;
-    if (typeof fastUrl === 'string' && fastUrl.charCodeAt(0) === 104 && isStaticCdnOrigin(fastUrl)) {
-      return init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init);
+
+    // Ultra-fast early exit: static CDN origins, googlevideo media, and same-origin
+    // static asset paths never need telemetry/page-load/watch-turbo processing.
+    if (typeof fastUrl === 'string' && fastUrl.startsWith('https://')) {
+      if (isStaticCdnOrigin(fastUrl)) {
+        return init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init);
+      }
+      const slash = fastUrl.indexOf('/', 8);
+      const hostEnd = slash === -1 ? fastUrl.length : slash;
+      if (hostEnd > 23 && fastUrl.startsWith('.googlevideo.com', hostEnd - 16)) {
+        return init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init);
+      }
+    }
+
+    if (
+      typeof fastUrl === 'string' &&
+      fastUrl.charCodeAt(0) === 47 &&
+      fastUrl.charCodeAt(1) !== 47 &&
+      (fastUrl.startsWith('/s/') || fastUrl.startsWith('/img/') || fastUrl.startsWith('/yts/'))
+    ) {
+      return downstreamWrappers.length === 0
+        ? (init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init))
+        : callDownstream(this, input, init, arguments);
     }
 
     const urlStr = typeof fastUrl === 'string' ? fastUrl : getRequestUrl(input);
 
     const isSameOrigin = isSameOriginYoutubeUrl(urlStr);
+    if (isSameOrigin && typeof urlStr === 'string' && urlStr.charCodeAt(0) === 104) {
+      const pathStart = urlStr.charCodeAt(8) === 119 ? 23 : 21;
+      if (
+        urlStr.startsWith('/s/', pathStart) ||
+        urlStr.startsWith('/img/', pathStart) ||
+        urlStr.startsWith('/yts/', pathStart)
+      ) {
+        return downstreamWrappers.length === 0
+          ? (init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init))
+          : callDownstream(this, input, init, arguments);
+      }
+    }
     if (!isSameOrigin) {
       const host = getUrlHostname(urlStr);
       if (host && isPassthroughHost(host)) return callFetch(nativeFetch, this, input, init, arguments);

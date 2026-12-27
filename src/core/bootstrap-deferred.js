@@ -65,7 +65,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
   pageLoad?.attachDeferredWarmups?.(plaCreateDeferredWarmups);
   // A guide response may arrive before Phase B is awakened by user input.
   ctx.onMenuRequired = () => pageLoad?.attachMenuHeightManager?.(plaCreateMenuHeightManager);
-  playerShield?.attachIframeGuard?.(installShieldIframeGuard);
+  if (eager || isSubFrame) playerShield?.attachIframeGuard?.(installShieldIframeGuard);
   const ensureShieldDomRecovery = !isSubFrame && playerShield
     ? () => {
         playerShield.attachDomRecovery?.(createShieldDomRecovery, psCreateStallWatchdog);
@@ -100,19 +100,17 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         telemetryCollectorHandle = installTelemetryCollector(ctx);
         const earlyDiag = boot.drainEarlyDiagEvents?.();
         if (earlyDiag) {
-          for (let i = 0; i < earlyDiag.length; i += 3) {
-            telemetryCollectorHandle.recordEvent(earlyDiag[i], earlyDiag[i + 1], earlyDiag[i + 2]);
+          const stride = earlyDiag.length % 4 === 0 && typeof earlyDiag[3] === 'number' ? 4 : 3;
+          for (let i = 0; i < earlyDiag.length; i += stride) {
+            telemetryCollectorHandle.recordEvent(earlyDiag[i], earlyDiag[i + 1], earlyDiag[i + 2], stride === 4 ? earlyDiag[i + 3] : undefined);
           }
         }
       }
       return telemetryCollectorHandle;
     };
-    ctx.recordDiagEvent = (mod, code, msg) => {
-      if (telemetryCollectorHandle) {
-        telemetryCollectorHandle.recordEvent(mod, code, msg);
-      } else {
-        boot.bufferEarlyDiagEvent?.(mod, code, msg);
-      }
+    ctx.recordDiagEvent = (mod, code, msg, ts) => {
+      if (telemetryCollectorHandle) telemetryCollectorHandle.recordEvent(mod, code, msg, ts);
+      else boot.bufferEarlyDiagEvent?.(mod, code, msg, ts ?? Date.now());
     };
 
     const ensureMediaOptimizer = () => {
@@ -181,7 +179,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       if (typeof installDeferredWatchComments === 'function') installDeferredWatchComments(ctx);
     };
 
-    const SLICE_BUDGET_MS = 4;
+    const SLICE_BUDGET_MS = 2;
     const nowPerfMs = () => (isFn(win?.performance?.now) ? win.performance.now() : Date.now());
     const scheduleNextSlice = (fn) => {
       if (isFn(natives.setTimeout)) {
@@ -432,18 +430,27 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       if ((doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement) && typeof installDeferredFullscreen === 'function') {
         installDeferredFullscreen(ctx);
       }
+      // Slice non-critical deferred installs off the initial document_idle turn (keep attachDomRecovery sync above).
+      const coldSteps = [];
+      if (playerShield?.attachIframeGuard) coldSteps.push(() => playerShield.attachIframeGuard(installShieldIframeGuard));
       if (isMediaRoute && !isShortsRoute && !watchUiInstalled && !ctx.__ythoWatchUiInstalled) {
         if (ctx.fsPolishUntil === undefined) ctx.fsPolishUntil = 0;
-        installWatchUiNow();
+        coldSteps.push(() => installWatchUiNow());
       }
-      if (isShortsRoute && typeof installDeferredShortsSnap === 'function') {
-        installDeferredShortsSnap(ctx);
+      if (isShortsRoute && typeof installDeferredShortsSnap === 'function') coldSteps.push(() => installDeferredShortsSnap(ctx));
+      if (typeof installDeferredSidebarTransition === 'function') coldSteps.push(() => installDeferredSidebarTransition(ctx));
+      if (isShortsRoute && ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
+        coldSteps.push(() => { if (!shortsLowViewHandle) shortsLowViewHandle = installDeferredShortsLowView(ctx); });
       }
-      if (typeof installDeferredSidebarTransition === 'function') {
-        installDeferredSidebarTransition(ctx);
-      }
-      if (ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
-        shortsLowViewHandle = installDeferredShortsLowView(ctx);
+      if (coldSteps.length > 0) {
+        let coldIdx = 0;
+        const drainColdSteps = () => {
+          if (coldIdx >= coldSteps.length) return;
+          coldSteps[coldIdx++]();
+          if (coldIdx < coldSteps.length) scheduleNextSlice(drainColdSteps);
+        };
+        if (isFn(natives.setTimeout)) scheduleNextSlice(drainColdSteps);
+        else while (coldIdx < coldSteps.length) coldSteps[coldIdx++]();
       }
       if (isFn(win?.addEventListener)) {
         const captureOpts = { capture: true, passive: true };

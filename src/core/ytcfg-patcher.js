@@ -145,13 +145,16 @@ export function patchSerializedPlayerFlags(serialized, overrides) {
 
   let out;
   if (replacements.length > 0) {
-    let built = '';
+    const parts = new Array((replacements.length / 3) * 2 + 1);
+    let pi = 0;
     let cursor = 0;
     for (let i = 0; i < replacements.length; i += 3) {
-      built += serialized.slice(cursor, replacements[i]) + replacements[i + 2];
+      parts[pi++] = serialized.slice(cursor, replacements[i]);
+      parts[pi++] = replacements[i + 2];
       cursor = replacements[i + 1];
     }
-    out = built + serialized.slice(cursor);
+    parts[pi] = serialized.slice(cursor);
+    out = parts.join('');
   } else {
     out = serialized;
   }

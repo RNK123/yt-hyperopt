@@ -1,7 +1,7 @@
 import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, isObj, isStr } from '../dom-helpers.js';
 
 export function ptTrimJsonPayload(raw, cfg, flagKey, precheck, trimFn, emptyExtra = null) {
-  if (!cfg?.enabled || !cfg[flagKey] || !raw || !isStr(raw) || (precheck && !precheck(raw))) {
+  if (!cfg?.enabled || !cfg[flagKey] || !raw || !isStr(raw) || raw.length > 2097152 || (precheck && !precheck(raw))) {
     return emptyExtra ? { text: raw, trimmedItems: 0, ...emptyExtra } : { text: raw, trimmedItems: 0 };
   }
   let data = null;

@@ -124,13 +124,13 @@ export function installTelemetryCollector(ctx) {
     lastFlushedCounters[deltaKeys[i]] = 0;
   }
 
-  function recordEvent(mod, code, msg) {
+  function recordEvent(mod, code, msg, ts) {
     if (destroyed) return;
     if (pendingEvents.length >= TELEMETRY_MAX_PENDING_EVENTS) {
       pendingEvents.shift();
     }
     pendingEvents.push({
-      ts: Date.now(),
+      ts: (typeof ts === 'number' && ts > 0) ? ts : Date.now(),
       mod: isStr(mod) ? mod.slice(0, 32) : 'core',
       code: isStr(code) ? code.slice(0, 48) : 'event',
       msg: isStr(msg) ? msg.slice(0, 120) : '',
