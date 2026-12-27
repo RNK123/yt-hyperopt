@@ -8,6 +8,7 @@ import { installDomWriteDedup } from '../src/core/dom-write-dedup.js';
 function makeSidebarEnv({ reducedMotion = false, enabled = true, cols = '3' } = {}) {
   const winListeners = new Map();
   const docListeners = new Map();
+  const sharedListeners = new Map();
   let now = 1000;
   let rafSeq = 0;
   const rafQueue = new Map();
@@ -15,6 +16,9 @@ function makeSidebarEnv({ reducedMotion = false, enabled = true, cols = '3' } = 
   const timerQueue = new Map();
   let mutationCb = null;
   let observerDisconnected = false;
+  let resizeObserverCb = null;
+  let resizeObserverDisconnected = false;
+  let resizeObserverDisconnects = 0;
 
   class MockMutationObserver {
     constructor(cb) { mutationCb = cb; }
@@ -22,20 +26,53 @@ function makeSidebarEnv({ reducedMotion = false, enabled = true, cols = '3' } = 
     disconnect() { observerDisconnected = true; }
   }
 
+  class MockResizeObserver {
+    constructor(cb) { resizeObserverCb = cb; }
+    observe() {}
+    disconnect() {
+      resizeObserverDisconnected = true;
+      resizeObserverDisconnects++;
+    }
+  }
+
   let currentCols = cols;
-  const makeCard = (left, top, offsetLeft = left, offsetTop = top) => {
-    const state = { left, top, offsetLeft, offsetTop };
+  const makeCard = (left, top, width = 300, height = 200) => {
+    const state = { left, top, width, height };
     const anims = [];
+    let elStyle = { transformOrigin: 'center center' };
     return {
       _state: state,
       _anims: anims,
-      get offsetLeft() { return state.offsetLeft; },
-      get offsetTop() { return state.offsetTop; },
+      style: elStyle,
       getBoundingClientRect() {
-        return { left: state.left, top: state.top, right: state.left + 300, bottom: state.top + 200, width: 300, height: 200 };
+        return {
+          left: state.left,
+          top: state.top,
+          right: state.left + state.width,
+          bottom: state.top + state.height,
+          width: state.width,
+          height: state.height,
+        };
       },
       animate(keyframes, options) {
-        const anim = { keyframes, options, cancelled: false, onfinish: null, oncancel: null, cancel() { this.cancelled = true; this.oncancel?.(); } };
+        const anim = {
+          keyframes,
+          options,
+          cancelled: false,
+          finished: false,
+          onfinish: null,
+          oncancel: null,
+          cancel() {
+            if (this.cancelled || this.finished) return;
+            this.cancelled = true;
+            this.oncancel?.();
+          },
+          finish() {
+            if (this.cancelled || this.finished) return;
+            this.finished = true;
+            this.onfinish?.();
+          },
+        };
         anims.push(anim);
         return anim;
       },
@@ -43,31 +80,55 @@ function makeSidebarEnv({ reducedMotion = false, enabled = true, cols = '3' } = 
   };
 
   const cards = [
-    makeCard(240, 100, 0, 0),
-    makeCard(560, 100, 320, 0),
-    makeCard(880, 100, 640, 0),
-    makeCard(240, 320, 0, 220),
+    makeCard(240, 100),
+    makeCard(560, 100),
+    makeCard(880, 100),
+    makeCard(240, 320),
   ];
+
+  const chips = makeCard(240, 60, 1000, 36);
+  chips.style = { transformOrigin: '50% 50%' };
 
   const grid = {
     style: { getPropertyValue: (p) => (p === '--ytd-rich-grid-items-per-row' ? currentCols : '') },
-    querySelectorAll: (sel) => (sel === 'ytd-rich-item-renderer' ? cards : []),
+    querySelectorAll: (sel) => (
+      sel.startsWith('#contents > ytd-rich-item-renderer') ? cards : []
+    ),
   };
-  const browse = { querySelector: (sel) => (sel === 'ytd-rich-grid-renderer' ? grid : null) };
-  const drawerAttrs = new Set();
+  const activePage = {
+    querySelector: (sel) => {
+      if (sel === 'ytd-feed-filter-chip-bar-renderer #chips-wrapper') return chips;
+      if (sel === '#chips-wrapper') return chips;
+      if (sel === 'ytd-feed-filter-chip-bar-renderer') return chips;
+      if (sel === 'ytd-rich-grid-renderer') return grid;
+      return null;
+    },
+  };
+  const browse = {
+    querySelector: (sel) => (sel === 'ytd-rich-grid-renderer' ? grid : null),
+  };
+  const drawerAttrs = new Map();
   const drawer = {
+    getAttribute: (name) => (drawerAttrs.has(name) ? drawerAttrs.get(name) : null),
     hasAttribute: (name) => drawerAttrs.has(name),
     setTransition(val) {
-      if (val) drawerAttrs.add('mini-guide-transition');
+      if (val) drawerAttrs.set('mini-guide-transition', val);
       else drawerAttrs.delete('mini-guide-transition');
       mutationCb?.([{ type: 'attributes', attributeName: 'mini-guide-transition' }]);
     },
   };
 
+  let pmLeft = 240;
+  const pageManager = {
+    getBoundingClientRect: () => ({ left: pmLeft, top: 0, width: 1200, height: 900 }),
+  };
+
   const win = {
     innerHeight: 1080,
+    innerWidth: 1440,
     performance: { now: () => now },
     MutationObserver: MockMutationObserver,
+    ResizeObserver: MockResizeObserver,
     matchMedia: () => ({ matches: reducedMotion }),
     getComputedStyle: () => ({ getPropertyValue: (p) => (p === '--ytd-rich-grid-items-per-row' ? currentCols : '') }),
     addEventListener(type, fn) {
@@ -84,7 +145,11 @@ function makeSidebarEnv({ reducedMotion = false, enabled = true, cols = '3' } = 
     readyState: 'complete',
     visibilityState: 'visible',
     querySelector(sel) {
-      if (sel === 'ytd-browse:not([hidden])') return browse;
+      if (sel === 'ytd-page-manager') return pageManager;
+      if (sel === 'ytd-page-manager > ytd-browse:not([hidden])') return activePage;
+      if (sel === 'ytd-page-manager > ytd-search:not([hidden])') return null;
+      if (sel === 'ytd-page-manager > :not([hidden])') return activePage;
+      if (sel === 'ytd-browse:not([hidden])') return activePage;
       if (sel === 'ytd-rich-grid-renderer') return grid;
       if (sel === 'tp-yt-app-drawer.ytd-app[persistent]') return drawer;
       return null;
@@ -94,12 +159,15 @@ function makeSidebarEnv({ reducedMotion = false, enabled = true, cols = '3' } = 
       docListeners.get(type).add(fn);
     },
     removeEventListener(type, fn) { docListeners.get(type)?.delete(fn); },
+    emit(type, ev = { type }) {
+      for (const fn of [...(docListeners.get(type) || [])]) fn(ev);
+    },
   };
 
   const natives = {
     requestAnimationFrame(fn) { const id = ++rafSeq; rafQueue.set(id, fn); return id; },
     cancelAnimationFrame(id) { rafQueue.delete(id); },
-    setTimeout(fn) { const id = ++timerSeq; timerQueue.set(id, fn); return id; },
+    setTimeout(fn, ms) { const id = ++timerSeq; timerQueue.set(id, { fn, ms }); return id; },
     clearTimeout(id) { timerQueue.delete(id); },
   };
 
@@ -108,6 +176,9 @@ function makeSidebarEnv({ reducedMotion = false, enabled = true, cols = '3' } = 
     win, doc, natives,
     config: { ...DEFAULT_CONFIG, enabled },
     notifySidebarTransition: (ms) => notified.push(ms),
+    emitShared(type, ev = { type }) {
+      for (const fn of [...(sharedListeners.get(type) || [])]) fn(ev);
+    },
   };
 
   const stepRaf = (dt = 16) => {
@@ -119,115 +190,223 @@ function makeSidebarEnv({ reducedMotion = false, enabled = true, cols = '3' } = 
   const flushTimers = () => {
     const entries = [...timerQueue.entries()];
     timerQueue.clear();
-    for (const [, fn] of entries) fn();
+    for (const [, { fn }] of entries) fn();
+  };
+  const clickGuide = () => {
+    win.emit('click', { type: 'click', target: { closest: (s) => (s === '#guide-button' ? {} : null) } });
   };
 
   return {
-    ctx, win, doc, drawer, cards, notified, rafQueue,
+    ctx, win, doc, drawer, cards, chips, grid, notified, rafQueue, timerQueue,
+    activePage, pageManager,
     setCols: (v) => { currentCols = v; },
-    stepRaf, flushTimers,
+    setPmLeft: (v) => { pmLeft = v; },
+    getResizeObserverCb: () => resizeObserverCb,
+    emitResizeObserver: () => resizeObserverCb?.([]),
+    resizeObserverDisconnects: () => resizeObserverDisconnects,
+    isResizeObserverDisconnected: () => resizeObserverDisconnected,
+    stepRaf, flushTimers, clickGuide,
     isObserverDisconnected: () => observerDisconnected,
+    onShared(type, fn) {
+      if (!sharedListeners.has(type)) sharedListeners.set(type, new Set());
+      sharedListeners.get(type).add(fn);
+    },
   };
 }
 
-test('sidebar-transition: FLIP animates moved visible cards on 3->4 column flip and notifies dom-write-dedup', () => {
+test('sidebar-transition: same-column capture click FLIPs before first paint with one-shot GPU transforms', async () => {
   const env = makeSidebarEnv({ cols: '3' });
   const handle = installDeferredSidebarTransition(env.ctx);
 
-  // Trigger via #guide-button pointerdown + drawer attribute
-  env.win.emit('pointerdown', { target: { closest: (s) => (s === '#guide-button' ? {} : null) } });
+  env.clickGuide();
   env.drawer.setTransition('collapse');
-  assert.ok(env.notified.includes(600), 'Should notify dom-write-dedup sidebar bypass');
 
-  // Frame 1: smooth margin-left glide, no column flip yet
-  env.cards[3]._state.left = 200;
-  env.stepRaf(16);
-  assert.equal(env.cards[3]._anims.length, 0, 'No FLIP before discrete column change');
+  assert.deepEqual(env.notified, [600, 600]);
+  assert.equal(env.rafQueue.size, 0, 'Microtask FLIP must run before any rAF is queued');
 
-  // Frame 2: column count flips 3 -> 4; card 4 jumps from row 2 col 1 (200, 320) to row 1 col 4 (1000, 100)
-  env.setCols('4');
-  env.cards[3]._state.left = 1000;
-  env.cards[3]._state.top = 100;
-  env.cards[3]._state.offsetLeft = 960;
-  env.cards[3]._state.offsetTop = 0;
-  env.stepRaf(16);
+  // Layout settles in the same discrete sidebar transition before the first paint.
+  env.setPmLeft(120);
+  env.chips._state.left = 120;
+  env.cards[0]._state.left = 120;
+  env.cards[0]._state.width = 360;
+  env.cards[0]._state.height = 240;
+  env.cards[1]._state.left = 440;
+  env.cards[2]._state.left = 760;
+  env.cards[3]._state.left = 120;
 
-  assert.equal(env.cards[3]._anims.length, 1, 'Moved card should receive GPU FLIP animation');
-  const anim = env.cards[3]._anims[0];
-  assert.deepEqual(anim.keyframes, [
-    { transform: 'translate3d(-800px, 220px, 0)' },
+  await Promise.resolve();
+
+  assert.equal(env.rafQueue.size, 0, 'One-shot capture must not queue rAFs');
+
+  const chipAnim = env.chips._anims[0];
+  assert.ok(chipAnim, '#chips-wrapper should animate');
+  assert.deepEqual(chipAnim.keyframes, [
+    { transform: 'translate3d(120px, 0, 0)' },
     { transform: 'translate3d(0, 0, 0)' },
   ]);
-  assert.equal(anim.options.duration, 180);
-  assert.equal(anim.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
+  assert.equal(chipAnim.options.duration, 180);
+  assert.equal(chipAnim.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
+  assert.equal(env.chips.style.transformOrigin, '50% 50%', 'Pure slide must not touch transformOrigin');
+
+  const card = env.cards[0];
+  const cardAnim = card._anims[0];
+  assert.ok(cardAnim, 'Card should animate');
+  assert.deepEqual(cardAnim.keyframes, [
+    { transform: `translate3d(120px, 0px, 0) scale(${300 / 360}, ${200 / 240})` },
+    { transform: 'translate3d(0, 0, 0) scale(1, 1)' },
+  ]);
+  assert.match(cardAnim.keyframes[0].transform, /translate3d\(/);
+  assert.match(cardAnim.keyframes[0].transform, /scale\(/);
+  assert.equal(cardAnim.options.duration, 180);
+  assert.equal(cardAnim.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
+  assert.equal(card.style.transformOrigin, 'top left');
+
+  cardAnim.finish();
+  assert.equal(card.style.transformOrigin, 'center center', 'transformOrigin restored on finish');
 
   handle.dispose();
-  assert.equal(env.isObserverDisconnected(), true);
+  assert.equal(env.isObserverDisconnected(), true, 'dispose must disconnect MutationObserver');
 });
 
-test('sidebar-transition: rapid mid-flight reversal cancels prior FLIP and starts from current visual rect', () => {
+test('sidebar-transition: discrete 3->4 column jump cancels initial FLIP, re-inverts from live rect, and disconnects ResizeObserver after 180ms', async () => {
   const env = makeSidebarEnv({ cols: '3' });
   const handle = installDeferredSidebarTransition(env.ctx);
+
+  env.clickGuide();
   env.drawer.setTransition('collapse');
 
-  // Flip 3 -> 4
-  env.setCols('4');
-  env.cards[3]._state.left = 1000;
-  env.cards[3]._state.top = 100;
-  env.cards[3]._state.offsetLeft = 960;
-  env.cards[3]._state.offsetTop = 0;
-  env.stepRaf(16);
-  const firstAnim = env.cards[3]._anims[0];
-  assert.equal(firstAnim.cancelled, false);
+  env.setPmLeft(120);
+  env.cards[3]._state.left = 120;
+  await Promise.resolve();
 
-  // Mid-flight visual position during first FLIP
+  const initialAnim = env.cards[3]._anims[0];
+  assert.ok(initialAnim);
+  assert.equal(initialAnim.cancelled, false);
+
+  env.setCols('4');
+  env.setPmLeft(0);
+  // While initialAnim is still active, getBoundingClientRect() returns the visual mid-flight rect;
+  // once cancel() runs, getBoundingClientRect() returns the new 4-column layout rect.
+  const origCancel = initialAnim.cancel;
+  initialAnim.cancel = () => {
+    origCancel.call(initialAnim);
+    env.cards[3]._state.left = 960;
+    env.cards[3]._state.top = 100;
+  };
+
+  env.emitResizeObserver();
+
+  assert.equal(initialAnim.cancelled, true, 'Initial card animation must be cancelled');
+  assert.ok(env.getResizeObserverCb(), 'Temporary ResizeObserver follow-up should be attached');
+  assert.equal(env.isResizeObserverDisconnected(), false);
+
+  // The re-inversion snapshots the live visual rect of the previously animating card BEFORE cancelling.
+  // At cancel time its rect is (120, 320, 300x200), while the settled 4-column rect is (960, 100, 300x200).
+  const reinverted = env.cards[3]._anims[1];
+  assert.ok(reinverted, 'Card should be re-inverted from live visual rect');
+  assert.deepEqual(reinverted.keyframes, [
+    { transform: 'translate3d(-840px, 220px, 0)' },
+    { transform: 'translate3d(0, 0, 0)' },
+  ]);
+  assert.equal(reinverted.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
+
+  const timer = [...env.timerQueue.values()][0];
+  assert.equal(timer.ms, 180);
+  env.flushTimers();
+
+  assert.equal(env.isResizeObserverDisconnected(), true, 'ResizeObserver must disconnect after 180ms timer');
+  assert.equal(env.resizeObserverDisconnects(), 1);
+
+  handle.dispose();
+});
+
+test('sidebar-transition: mid-flight reversal snapshots live visual rect before cancelling active anim', async () => {
+  const env = makeSidebarEnv({ cols: '3' });
+  const handle = installDeferredSidebarTransition(env.ctx);
+
+  env.clickGuide();
+  env.drawer.setTransition('collapse');
+  env.setPmLeft(0);
+  env.cards[3]._state.left = 0;
+  await Promise.resolve();
+
+  // Trigger a first FLIP to a 4-column layout.
+  const initAnim = env.cards[3]._anims[0];
+  const origInitCancel = initAnim.cancel;
+  initAnim.cancel = () => {
+    origInitCancel.call(initAnim);
+    env.cards[3]._state.left = 960;
+    env.cards[3]._state.top = 100;
+  };
+  env.setCols('4');
+  env.emitResizeObserver();
+
+  const firstAnim = env.cards[3]._anims[1];
+  assert.ok(firstAnim);
+
+  // Mid-flight visual position while the first FLIP is still active.
   env.cards[3]._state.left = 600;
   env.cards[3]._state.top = 210;
-  env.stepRaf(16);
+  env.cards[3].style.transformOrigin = 'top left';
 
-  // Rapid reversal: 4 -> 3 while first FLIP is still running
+  // Second capture-phase click + drawer transition while the first FLIP is running.
+  env.clickGuide();
+  env.drawer.setTransition('expand');
+  assert.equal(firstAnim.cancelled, true, 'Second capture click must cancel prior FLIP');
+
+  env.setPmLeft(240);
   env.setCols('3');
   env.cards[3]._state.left = 240;
   env.cards[3]._state.top = 320;
-  env.cards[3]._state.offsetLeft = 0;
-  env.cards[3]._state.offsetTop = 220;
-  env.stepRaf(16);
 
-  assert.equal(firstAnim.cancelled, true, 'Prior FLIP animation must be cancelled immediately');
-  assert.equal(env.cards[3]._anims.length, 2, 'New FLIP animation should start for reversal');
-  assert.deepEqual(env.cards[3]._anims[1].keyframes[0], { transform: 'translate3d(360px, -110px, 0)' });
+  await Promise.resolve();
+
+  const reversalAnim = env.cards[3]._anims[2];
+  assert.ok(reversalAnim, 'Reversal animation should start');
+  assert.deepEqual(reversalAnim.keyframes[0], { transform: 'translate3d(360px, -110px, 0)' });
+  assert.equal(reversalAnim.options.duration, 180);
+  assert.equal(reversalAnim.options.easing, 'cubic-bezier(0.2, 0, 0, 1)');
 
   handle.dispose();
 });
 
-test('sidebar-transition: respects prefers-reduced-motion and config.enabled=false, and cleans up on yt-navigate-start', () => {
+test('sidebar-transition: respects reduced motion and disabled config, and cleans up on yt-navigate-start', async () => {
   const reduced = makeSidebarEnv({ reducedMotion: true });
   const h1 = installDeferredSidebarTransition(reduced.ctx);
+  reduced.clickGuide();
   reduced.drawer.setTransition('collapse');
-  reduced.setCols('4');
-  reduced.stepRaf(16);
-  assert.equal(reduced.cards[3]._anims.length, 0);
+  reduced.setPmLeft(120);
+  await Promise.resolve();
+  assert.equal(reduced.cards[0]._anims.length, 0);
   h1.dispose();
 
   const disabled = makeSidebarEnv({ enabled: false });
   const h2 = installDeferredSidebarTransition(disabled.ctx);
+  disabled.clickGuide();
   disabled.drawer.setTransition('collapse');
-  disabled.setCols('4');
-  disabled.stepRaf(16);
-  assert.equal(disabled.cards[3]._anims.length, 0);
+  disabled.setPmLeft(120);
+  await Promise.resolve();
+  assert.equal(disabled.cards[0]._anims.length, 0);
   h2.dispose();
 
   const nav = makeSidebarEnv({ cols: '3' });
   const h3 = installDeferredSidebarTransition(nav.ctx);
+  nav.clickGuide();
   nav.drawer.setTransition('collapse');
-  nav.setCols('4');
-  nav.cards[3]._state.left = 1000;
-  nav.cards[3]._state.top = 100;
-  nav.stepRaf(16);
-  assert.equal(nav.cards[3]._anims.length, 1);
+  nav.setPmLeft(120);
+  nav.cards[0]._state.left = 120;
+  nav.cards[0]._state.width = 360;
+  await Promise.resolve();
+  assert.equal(nav.cards[0]._anims.length, 1);
+  assert.equal(nav.cards[0].style.transformOrigin, 'top left');
+
   nav.win.emit('yt-navigate-start');
-  assert.equal(nav.cards[3]._anims[0].cancelled, true, 'SPA navigation must cancel active FLIP animations');
-  assert.equal(nav.rafQueue.size, 0, 'SPA navigation must stop rAF loop');
+  assert.equal(nav.cards[0]._anims[0].cancelled, true, 'SPA navigation must cancel active FLIP animations');
+  assert.equal(nav.cards[0].style.transformOrigin, 'center center', 'SPA navigation must restore transformOrigin');
+  assert.equal(nav.rafQueue.size, 0);
+  assert.equal(nav.timerQueue.size, 0);
+  assert.equal(nav.isResizeObserverDisconnected(), true);
+
   h3.dispose();
 });
 

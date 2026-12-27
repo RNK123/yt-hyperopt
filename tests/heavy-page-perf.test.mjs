@@ -460,14 +460,20 @@ test('content.css persistent guide transition keeps #contentContainer transparen
     CONTENT_CSS.includes('tp-yt-app-drawer.ytd-app[position="right"][mini-guide-transition-enabled][persistent]'),
     'RTL persistent drawer should mirror slide clip direction'
   );
-  assert.ok(
-    CONTENT_CSS.includes('transition: margin-left 180ms cubic-bezier(0.2, 0, 0, 1), margin-right 180ms cubic-bezier(0.2, 0, 0, 1) !important;'),
-    'ytd-page-manager should glide in 1:1 lockstep with #guide-content'
+  assert.match(
+    CONTENT_CSS,
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition\] ~ ytd-page-manager\.ytd-app,\s*html\[data-ytho-enabled="1"\] tp-yt-app-drawer\.ytd-app\[mini-guide-transition\] ~ ytd-page-manager\.ytd-app ytd-feed-filter-chip-bar-renderer #chips-wrapper\.ytd-feed-filter-chip-bar-renderer\s*\{\s*transition:\s*none !important;\s*\}/,
+    'ytd-page-manager and #chips-wrapper must disable multi-frame layout transitions so GPU FLIP animates cleanly'
   );
   assert.equal(
-    CONTENT_CSS.includes('margin-left 1ms step-start'),
+    CONTENT_CSS.includes('transition: margin-left 180ms'),
     false,
-    'ytd-page-manager must not 1ms-snap out of sync with #guide-content'
+    'ytd-page-manager must not animate margin-left across multiple layout frames'
+  );
+  assert.equal(
+    CONTENT_CSS.includes('transition: left 180ms'),
+    false,
+    '#chips-wrapper must not animate left/right/width across multiple layout frames'
   );
   assert.equal(
     CONTENT_CSS.includes('ytd-mini-guide-renderer.ytd-app {\n  visibility: visible !important;'),

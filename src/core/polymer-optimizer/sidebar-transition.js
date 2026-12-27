@@ -2,285 +2,471 @@ import { isFn, onSharedEvent } from '../dom-helpers.js';
 
 const PO_SIDEBAR_FLIP_MS = 180;
 const PO_SIDEBAR_FLIP_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
-const PO_SIDEBAR_MAX_CARDS = 24;
-const PO_SIDEBAR_GRACE_MS = 80;
-const PO_SIDEBAR_MAX_WATCH_MS = 420;
-const PO_SIDEBAR_VIEWPORT_PAD = 120;
-const PO_SIDEBAR_SHIFT_X = 120;
-const PO_SIDEBAR_SHIFT_Y = 48;
-const PO_SIDEBAR_MIN_DELTA = 4;
+const PO_SIDEBAR_MAX_CARDS = 16;
+const PO_SIDEBAR_MAX_SLIDES = 8;
+const PO_SIDEBAR_SNAP_MAX_AGE_MS = 600;
+const PO_SIDEBAR_MAX_WAIT_RAFS = 2;
+const PO_SIDEBAR_MIN_DELTA_PX = 1;
+const PO_SIDEBAR_MIN_SCALE_DELTA = 0.005;
 
 function poSidebarReducedMotion(win) {
   try {
-    return Boolean(isFn(win?.matchMedia) && win.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+    return !!(win && isFn(win.matchMedia) && win.matchMedia('(prefers-reduced-motion: reduce)').matches);
   } catch {
     return false;
   }
 }
 
-function poSidebarFindActiveGrid(doc) {
-  if (!isFn(doc?.querySelector)) return null;
-  const browse = doc.querySelector('ytd-browse:not([hidden])');
-  if (browse && isFn(browse.querySelector)) {
-    const grid = browse.querySelector('ytd-rich-grid-renderer');
-    if (grid) return grid;
+function poSidebarFindActivePage(doc) {
+  if (!doc || !isFn(doc.querySelector)) return null;
+  return (
+    doc.querySelector('ytd-page-manager > ytd-browse:not([hidden])') ||
+    doc.querySelector('ytd-page-manager > ytd-search:not([hidden])') ||
+    doc.querySelector('ytd-page-manager > :not([hidden])') ||
+    doc.querySelector('ytd-browse:not([hidden])') ||
+    null
+  );
+}
+
+function poSidebarFindActiveGrid(doc, activePage) {
+  if (activePage && isFn(activePage.querySelector)) {
+    const g = activePage.querySelector('ytd-rich-grid-renderer');
+    if (g) return g;
   }
-  return doc.querySelector('ytd-rich-grid-renderer');
+  if (!doc || !isFn(doc.querySelector)) return null;
+  const browse = doc.querySelector('ytd-browse:not([hidden])');
+  return (browse && isFn(browse.querySelector) && browse.querySelector('ytd-rich-grid-renderer')) || doc.querySelector('ytd-rich-grid-renderer');
 }
 
 function poSidebarReadCols(win, grid) {
-  if (!grid) return '';
+  if (!grid) return 0;
   try {
-    const inlineVal = grid.style?.getPropertyValue?.('--ytd-rich-grid-items-per-row')?.trim();
-    if (inlineVal) return inlineVal;
-    if (isFn(win?.getComputedStyle)) {
-      return win.getComputedStyle(grid).getPropertyValue('--ytd-rich-grid-items-per-row').trim();
+    const inlineVal = grid.style && isFn(grid.style.getPropertyValue)
+      ? grid.style.getPropertyValue('--ytd-rich-grid-items-per-row')
+      : '';
+    const raw = (inlineVal && inlineVal.trim()) ||
+      (win && isFn(win.getComputedStyle) ? win.getComputedStyle(grid).getPropertyValue('--ytd-rich-grid-items-per-row') : '');
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function poSidebarIsNestedInSet(el, set) {
+  let p = el && el.parentElement;
+  let depth = 0;
+  while (p && depth < 6) {
+    if (set.has(p)) return true;
+    p = p.parentElement;
+    depth++;
+  }
+  return false;
+}
+
+function poSidebarCollectTargets(doc, win) {
+  const vh = (win && win.innerHeight) || 900;
+  const vw = (win && win.innerWidth) || 1440;
+  const pm = doc && isFn(doc.querySelector) ? doc.querySelector('ytd-page-manager') : null;
+  const activePage = poSidebarFindActivePage(doc);
+  const grid = poSidebarFindActiveGrid(doc, activePage);
+  const slideTargets = [];
+  const cardTargets = [];
+  const seen = new Set();
+
+  const addIfVisible = (el, list, maxCount) => {
+    if (!el || seen.has(el) || !isFn(el.getBoundingClientRect) || !isFn(el.animate)) return;
+    if (list.length >= maxCount) return;
+    if (poSidebarIsNestedInSet(el, seen)) return;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) return;
+    seen.add(el);
+    list.push({
+      el,
+      rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+    });
+  };
+
+  // 1. #chips-wrapper (pure translate3d, no scale distortion)
+  const chipRoot = activePage || doc;
+  if (chipRoot && isFn(chipRoot.querySelector)) {
+    const chips = chipRoot.querySelector('ytd-feed-filter-chip-bar-renderer #chips-wrapper') ||
+      chipRoot.querySelector('#chips-wrapper') ||
+      chipRoot.querySelector('ytd-feed-filter-chip-bar-renderer');
+    addIfVisible(chips, slideTargets, PO_SIDEBAR_MAX_SLIDES);
+  }
+
+  // 2. Channel header & tabs on visible channel pages (pure translate3d, including 2026 Wiz renderers)
+  if (doc && isFn(doc.querySelector)) {
+    const channelPage = doc.querySelector('ytd-browse[page-subtype="channels"]:not([hidden])');
+    if (channelPage && isFn(channelPage.querySelectorAll)) {
+      const headers = channelPage.querySelectorAll('#page-header-container, #tabs-container, ytd-page-header-renderer, yt-tab-group-renderer');
+      for (let i = 0; i < headers.length; i++) addIfVisible(headers[i], slideTargets, PO_SIDEBAR_MAX_SLIDES);
     }
-  } catch {}
-  return '';
+  }
+
+  // 3. Full-width shelves (ytd-rich-section-renderer) -> pure slide (never scale/squash)
+  const cardRoot = grid || activePage;
+  if (cardRoot && isFn(cardRoot.querySelectorAll)) {
+    const shelves = cardRoot.querySelectorAll('#contents > ytd-rich-section-renderer');
+    for (let i = 0; i < shelves.length && slideTargets.length < PO_SIDEBAR_MAX_SLIDES; i++) {
+      addIfVisible(shelves[i], slideTargets, PO_SIDEBAR_MAX_SLIDES);
+    }
+    // 4. Up to 16 strictly-viewport-visible non-nested video cards
+    let nodes = cardRoot.querySelectorAll('#contents > ytd-rich-item-renderer');
+    if (!nodes || nodes.length === 0) {
+      nodes = cardRoot.querySelectorAll('ytd-rich-item-renderer, ytd-video-renderer');
+    }
+    for (let i = 0; i < nodes.length && cardTargets.length < PO_SIDEBAR_MAX_CARDS; i++) {
+      addIfVisible(nodes[i], cardTargets, PO_SIDEBAR_MAX_CARDS);
+    }
+  }
+
+  const pmLeft = pm && isFn(pm.getBoundingClientRect) ? pm.getBoundingClientRect().left : null;
+  return { pm, pmLeft, grid, cols: poSidebarReadCols(win, grid), slideTargets, cardTargets };
+}
+
+function poSidebarScheduleMicrotask(fn) {
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(fn);
+  } else {
+    Promise.resolve().then(fn);
+  }
 }
 
 export function installDeferredSidebarTransition(ctx) {
-  if (!ctx || ctx.__ythoSidebarTransitionInstalled) return null;
+  if (ctx.__ythoSidebarTransitionInstalled) return { dispose() {} };
   const { win, doc, config, natives } = ctx;
-  if (!win || !doc) return null;
+  if (!win || !doc) return { dispose() {} };
   ctx.__ythoSidebarTransitionInstalled = true;
 
-  const raf = isFn(natives?.requestAnimationFrame)
-    ? (fn) => natives.requestAnimationFrame(fn)
-    : (isFn(win.requestAnimationFrame) ? (fn) => win.requestAnimationFrame(fn) : null);
-  const cancelRaf = isFn(natives?.cancelAnimationFrame)
-    ? (id) => natives.cancelAnimationFrame(id)
-    : (isFn(win.cancelAnimationFrame) ? (id) => win.cancelAnimationFrame(id) : null);
-  const setTimer = isFn(natives?.setTimeout) ? (fn, ms) => natives.setTimeout(fn, ms) : (isFn(win.setTimeout) ? (fn, ms) => win.setTimeout(fn, ms) : null);
-  const clearTimerFn = isFn(natives?.clearTimeout) ? (id) => natives.clearTimeout(id) : (isFn(win.clearTimeout) ? (id) => win.clearTimeout(id) : null);
-  const nowMs = () => (isFn(win.performance?.now) ? win.performance.now() : Date.now());
+  const raf = natives && isFn(natives.requestAnimationFrame)
+    ? (fn) => natives.requestAnimationFrame.call(win, fn)
+    : (fn) => win.requestAnimationFrame(fn);
+  const cancelRaf = natives && isFn(natives.cancelAnimationFrame)
+    ? (id) => natives.cancelAnimationFrame.call(win, id)
+    : (id) => win.cancelAnimationFrame(id);
+  const setTimer = natives && isFn(natives.setTimeout) ? natives.setTimeout : (fn, ms) => win.setTimeout(fn, ms);
+  const clearTimerFn = natives && isFn(natives.clearTimeout) ? natives.clearTimeout : (id) => win.clearTimeout(id);
+  const nowMs = () => (win.performance && isFn(win.performance.now) ? win.performance.now() : Date.now());
 
-  let drawerEl = null;
   let drawerObserver = null;
-  let rafId = null;
-  let graceTimer = null;
-  let watchStartTime = 0;
+  let observedDrawer = null;
+  let pendingSnap = null;
+  let pendingRafId = 0;
+  let pendingRafCount = 0;
+  let colResizeObserver = null;
+  let colResizeTimer = 0;
+  let flipStartMs = 0;
   let activeGrid = null;
-  let trackedCards = [];
-  let prevVisuals = new Map();
-  let prevLayouts = new Map();
-  let lastCols = '';
+  let activeCols = 0;
+  let activeCardEls = [];
+  // Map<Element, { anim: Animation, prevOrigin: string | null, touchedOrigin: boolean }>
   const activeAnims = new Map();
+
+  const restoreOrigin = (el, entry) => {
+    if (!entry || !entry.touchedOrigin) return;
+    try {
+      if (el && el.style) el.style.transformOrigin = entry.prevOrigin || '';
+    } catch {}
+  };
 
   const cancelActiveAnims = () => {
     if (activeAnims.size === 0) return;
-    for (const anim of activeAnims.values()) {
-      try { anim.cancel(); } catch {}
+    for (const [el, entry] of activeAnims) {
+      try { entry.anim.cancel(); } catch {}
+      restoreOrigin(el, entry);
     }
     activeAnims.clear();
   };
 
-  const stopWatchLoop = (cancelAnims = false) => {
-    if (rafId !== null && cancelRaf) {
-      try { cancelRaf(rafId); } catch {}
-      rafId = null;
+  const stopColWatcher = () => {
+    if (colResizeTimer) {
+      clearTimerFn(colResizeTimer);
+      colResizeTimer = 0;
     }
-    if (graceTimer !== null && clearTimerFn) {
-      try { clearTimerFn(graceTimer); } catch {}
-      graceTimer = null;
+    if (colResizeObserver) {
+      try { colResizeObserver.disconnect(); } catch {}
+      colResizeObserver = null;
     }
-    if (cancelAnims) cancelActiveAnims();
-    watchStartTime = 0;
     activeGrid = null;
-    trackedCards = [];
-    prevVisuals.clear();
-    prevLayouts.clear();
-    lastCols = '';
+    activeCols = 0;
+    activeCardEls = [];
   };
 
-  const snapshotVisibleCards = () => {
-    const grid = poSidebarFindActiveGrid(doc);
-    if (!grid || !isFn(grid.querySelectorAll)) return false;
-    const nodes = grid.querySelectorAll('ytd-rich-item-renderer');
-    if (!nodes || nodes.length === 0) return false;
-    const viewH = win.innerHeight || 900;
-    const cards = [];
-    const vis = new Map();
-    const lay = new Map();
-    for (let i = 0; i < nodes.length && cards.length < PO_SIDEBAR_MAX_CARDS; i++) {
-      const card = nodes[i];
-      if (!card || !isFn(card.getBoundingClientRect)) continue;
-      const rect = card.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) continue;
-      if (rect.bottom <= -PO_SIDEBAR_VIEWPORT_PAD || rect.top >= viewH + PO_SIDEBAR_VIEWPORT_PAD) continue;
-      cards.push(card);
-      vis.set(card, { left: rect.left, top: rect.top });
-      lay.set(card, { offsetLeft: card.offsetLeft || 0, offsetTop: card.offsetTop || 0 });
+  const cancelPendingCheck = () => {
+    if (pendingRafId) {
+      cancelRaf(pendingRafId);
+      pendingRafId = 0;
     }
-    if (cards.length === 0) return false;
+    pendingRafCount = 0;
+  };
+
+  const stopAll = () => {
+    cancelPendingCheck();
+    stopColWatcher();
+    cancelActiveAnims();
+    pendingSnap = null;
+  };
+
+  const runAnim = (el, fromTransform, toTransform, durationMs, setOrigin) => {
+    if (!el || !isFn(el.animate)) return;
+    let prevOrigin = null;
+    let touchedOrigin = false;
+    if (setOrigin && el.style) {
+      prevOrigin = el.style.transformOrigin || '';
+      el.style.transformOrigin = 'top left';
+      touchedOrigin = true;
+    }
+    try {
+      const anim = el.animate(
+        [{ transform: fromTransform }, { transform: toTransform }],
+        { duration: durationMs, easing: PO_SIDEBAR_FLIP_EASING, fill: 'none' }
+      );
+      const entry = { anim, prevOrigin, touchedOrigin };
+      activeAnims.set(el, entry);
+      const clearRef = () => {
+        if (activeAnims.get(el) === entry) {
+          activeAnims.delete(el);
+          restoreOrigin(el, entry);
+        }
+      };
+      anim.onfinish = clearRef;
+      anim.oncancel = clearRef;
+    } catch {
+      if (touchedOrigin && el.style) el.style.transformOrigin = prevOrigin || '';
+    }
+  };
+
+  const applyFlip = (slideTargets, cardTargets, durationMs) => {
+    // 1. Batch-read all new layout rects before any writes
+    const slideNew = new Array(slideTargets.length);
+    for (let i = 0; i < slideTargets.length; i++) {
+      slideNew[i] = slideTargets[i].el.getBoundingClientRect();
+    }
+    const cardNew = new Array(cardTargets.length);
+    for (let i = 0; i < cardTargets.length; i++) {
+      cardNew[i] = cardTargets[i].el.getBoundingClientRect();
+    }
+
+    // 2. Start GPU-only WAAPI animations
+    let animated = 0;
+    for (let i = 0; i < slideTargets.length; i++) {
+      const oldR = slideTargets[i].rect;
+      const newR = slideNew[i];
+      if (!newR || newR.width <= 0 || newR.height <= 0) continue;
+      const dx = oldR.left - newR.left;
+      const dy = oldR.top - newR.top;
+      if (Math.abs(dx) < PO_SIDEBAR_MIN_DELTA_PX && Math.abs(dy) < PO_SIDEBAR_MIN_DELTA_PX) continue;
+      runAnim(
+        slideTargets[i].el,
+        dy === 0 ? `translate3d(${dx}px, 0, 0)` : `translate3d(${dx}px, ${dy}px, 0)`,
+        'translate3d(0, 0, 0)',
+        durationMs,
+        false
+      );
+      animated++;
+    }
+
+    for (let i = 0; i < cardTargets.length; i++) {
+      const oldR = cardTargets[i].rect;
+      const newR = cardNew[i];
+      if (!newR || newR.width <= 0 || newR.height <= 0) continue;
+      const dx = oldR.left - newR.left;
+      const dy = oldR.top - newR.top;
+      const sx = oldR.width / newR.width;
+      const sy = oldR.height / newR.height;
+      const moved = Math.abs(dx) >= PO_SIDEBAR_MIN_DELTA_PX || Math.abs(dy) >= PO_SIDEBAR_MIN_DELTA_PX;
+      const scaled = Math.abs(sx - 1) >= PO_SIDEBAR_MIN_SCALE_DELTA || Math.abs(sy - 1) >= PO_SIDEBAR_MIN_SCALE_DELTA;
+      if (!moved && !scaled) continue;
+
+      let fromTransform;
+      let toTransform;
+      if (scaled && sx > 0 && sy > 0) {
+        const ratio = sx / sy;
+        const useSy = ratio >= 0.85 && ratio <= 1.18 ? sy : sx;
+        fromTransform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${useSy})`;
+        toTransform = 'translate3d(0, 0, 0) scale(1, 1)';
+      } else {
+        fromTransform = `translate3d(${dx}px, ${dy}px, 0)`;
+        toTransform = 'translate3d(0, 0, 0)';
+      }
+      runAnim(cardTargets[i].el, fromTransform, toTransform, durationMs, scaled);
+      animated++;
+    }
+    return animated;
+  };
+
+  const attachColWatcher = (grid, initialCols, cardTargets) => {
+    stopColWatcher();
+    if (!grid || !win.ResizeObserver || cardTargets.length === 0) return;
     activeGrid = grid;
-    trackedCards = cards;
-    prevVisuals = vis;
-    prevLayouts = lay;
-    lastCols = poSidebarReadCols(win, grid);
+    activeCols = initialCols;
+    activeCardEls = cardTargets.map((t) => t.el);
+    let lastGridWidth = grid.clientWidth || 0;
+    try {
+      colResizeObserver = new win.ResizeObserver(() => {
+        if (!activeGrid || !config.enabled || poSidebarReducedMotion(win)) {
+          stopColWatcher();
+          return;
+        }
+        const curWidth = activeGrid.clientWidth || 0;
+        if (lastGridWidth > 0 && curWidth > 0 && curWidth === lastGridWidth) return;
+        lastGridWidth = curWidth;
+        const nextCols = poSidebarReadCols(win, activeGrid);
+        if (!nextCols || nextCols === activeCols) return;
+        activeCols = nextCols;
+        // Snapshot live visual rects FIRST, then cancel old animations, then re-invert
+        const liveCards = [];
+        for (let i = 0; i < activeCardEls.length; i++) {
+          const el = activeCardEls[i];
+          if (!el || !isFn(el.getBoundingClientRect)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          liveCards.push({ el, rect: { left: r.left, top: r.top, width: r.width, height: r.height } });
+        }
+        cancelActiveAnims();
+        const elapsed = Math.max(0, nowMs() - flipStartMs);
+        const remaining = Math.max(80, Math.round(PO_SIDEBAR_FLIP_MS - elapsed));
+        applyFlip([], liveCards, remaining);
+      });
+      colResizeObserver.observe(grid);
+      colResizeTimer = setTimer(() => {
+        colResizeTimer = 0;
+        stopColWatcher();
+      }, PO_SIDEBAR_FLIP_MS);
+    } catch {
+      stopColWatcher();
+    }
+  };
+
+  const tryInvertOnce = (snap, isFinalAttempt) => {
+    if (!snap || !config.enabled || poSidebarReducedMotion(win)) {
+      pendingSnap = null;
+      return true;
+    }
+    let flipped = false;
+    if (snap.pm && snap.pmLeft !== null && isFn(snap.pm.getBoundingClientRect)) {
+      const curPmLeft = snap.pm.getBoundingClientRect().left;
+      if (Math.abs(curPmLeft - snap.pmLeft) >= PO_SIDEBAR_MIN_DELTA_PX) flipped = true;
+    } else {
+      // No ytd-page-manager in DOM (e.g. minimal test): check if cols changed or any target moved
+      const curCols = poSidebarReadCols(win, snap.grid);
+      if (curCols && snap.cols && curCols !== snap.cols) {
+        flipped = true;
+      } else {
+        const probe = snap.cardTargets[0] || snap.slideTargets[0];
+        if (probe && isFn(probe.el.getBoundingClientRect)) {
+          const r = probe.el.getBoundingClientRect();
+          if (
+            Math.abs(r.left - probe.rect.left) >= PO_SIDEBAR_MIN_DELTA_PX ||
+            Math.abs(r.top - probe.rect.top) >= PO_SIDEBAR_MIN_DELTA_PX ||
+            Math.abs(r.width - probe.rect.width) >= PO_SIDEBAR_MIN_DELTA_PX
+          ) {
+            flipped = true;
+          }
+        }
+      }
+    }
+    if (!flipped && !isFinalAttempt) return false;
+
+    pendingSnap = null;
+    if (!flipped) return true;
+
+    // Read current column count BEFORE applyFlip() writes transformOrigin / WAAPI animations
+    // to avoid a forced synchronous style recalc across dirty cards.
+    const curCols = poSidebarReadCols(win, snap.grid);
+    flipStartMs = nowMs();
+    applyFlip(snap.slideTargets, snap.cardTargets, PO_SIDEBAR_FLIP_MS);
+    attachColWatcher(snap.grid, curCols || snap.cols, snap.cardTargets);
     return true;
   };
 
-  const tick = () => {
-    rafId = null;
-    if (!config?.enabled || poSidebarReducedMotion(win)) {
-      stopWatchLoop(true);
+  const scheduleInvert = () => {
+    cancelPendingCheck();
+    const snap = pendingSnap;
+    if (!snap) return;
+    if (nowMs() - snap.ts > PO_SIDEBAR_SNAP_MAX_AGE_MS) {
+      pendingSnap = null;
       return;
     }
-    const elapsed = nowMs() - watchStartTime;
-    if (elapsed > PO_SIDEBAR_MAX_WATCH_MS || trackedCards.length === 0) {
-      stopWatchLoop(false);
+    poSidebarScheduleMicrotask(() => {
+      if (pendingSnap !== snap) return;
+      if (tryInvertOnce(snap, false)) return;
+      const step = () => {
+        pendingRafId = 0;
+        if (pendingSnap !== snap) return;
+        pendingRafCount++;
+        const isFinal = pendingRafCount >= PO_SIDEBAR_MAX_WAIT_RAFS;
+        if (tryInvertOnce(snap, isFinal) || isFinal) return;
+        pendingRafId = raf(step);
+      };
+      pendingRafId = raf(step);
+    });
+  };
+
+  const takeSnapshot = () => {
+    if (!config.enabled || poSidebarReducedMotion(win)) return;
+    cancelPendingCheck();
+    stopColWatcher();
+    // 1. Capture live visual rects BEFORE cancelling any active mid-flight animations
+    const collected = poSidebarCollectTargets(doc, win);
+    // 2. Cancel active animations cleanly so mid-flight reversals start from exact visual position
+    cancelActiveAnims();
+    if (collected.slideTargets.length === 0 && collected.cardTargets.length === 0) {
+      pendingSnap = null;
       return;
     }
-
-    // 1. Detect discrete layout rearrangement (column flip or row jump), unaffected by our WAAPI transforms
-    const curCols = poSidebarReadCols(win, activeGrid);
-    let discreteJump = curCols !== lastCols;
-    if (!discreteJump) {
-      for (let i = 0; i < trackedCards.length; i++) {
-        const card = trackedCards[i];
-        const prevLay = prevLayouts.get(card);
-        if (!prevLay) continue;
-        const ox = Math.abs((card.offsetLeft || 0) - prevLay.offsetLeft);
-        const oy = Math.abs((card.offsetTop || 0) - prevLay.offsetTop);
-        if (ox >= PO_SIDEBAR_SHIFT_X || oy >= PO_SIDEBAR_SHIFT_Y) {
-          discreteJump = true;
-          break;
-        }
-      }
-    }
-
-    if (discreteJump) {
-      // Cancel prior FLIP transforms before measuring destination layout rects so reversals stay exact
-      cancelActiveAnims();
-      const dests = new Array(trackedCards.length);
-      for (let i = 0; i < trackedCards.length; i++) {
-        const card = trackedCards[i];
-        const rect = card.getBoundingClientRect();
-        dests[i] = {
-          left: rect.left,
-          top: rect.top,
-          offsetLeft: card.offsetLeft || 0,
-          offsetTop: card.offsetTop || 0,
-        };
-      }
-      for (let i = 0; i < trackedCards.length; i++) {
-        const card = trackedCards[i];
-        const prev = prevVisuals.get(card);
-        const dest = dests[i];
-        if (!prev || !dest) continue;
-        const dx = prev.left - dest.left;
-        const dy = prev.top - dest.top;
-        if ((Math.abs(dx) >= PO_SIDEBAR_MIN_DELTA || Math.abs(dy) >= PO_SIDEBAR_MIN_DELTA) && isFn(card.animate)) {
-          try {
-            const anim = card.animate(
-              [
-                { transform: `translate3d(${dx}px, ${dy}px, 0)` },
-                { transform: 'translate3d(0, 0, 0)' },
-              ],
-              { duration: PO_SIDEBAR_FLIP_MS, easing: PO_SIDEBAR_FLIP_EASING }
-            );
-            if (anim) {
-              activeAnims.set(card, anim);
-              const clearRef = () => {
-                if (activeAnims.get(card) === anim) activeAnims.delete(card);
-              };
-              anim.onfinish = clearRef;
-              anim.oncancel = clearRef;
-            }
-          } catch {}
-        }
-        prevVisuals.set(card, { left: dest.left, top: dest.top });
-        prevLayouts.set(card, { offsetLeft: dest.offsetLeft, offsetTop: dest.offsetTop });
-      }
-      lastCols = curCols;
-    } else {
-      // Batch-read visual rects & per-frame layout offsets so smooth margin-left widening never false-triggers FLIP
-      for (let i = 0; i < trackedCards.length; i++) {
-        const card = trackedCards[i];
-        const rect = card.getBoundingClientRect();
-        prevVisuals.set(card, { left: rect.left, top: rect.top });
-        prevLayouts.set(card, { offsetLeft: card.offsetLeft || 0, offsetTop: card.offsetTop || 0 });
-      }
-    }
-
-    if (raf) {
-      rafId = raf(tick);
-    }
-  };
-
-  const startOrExtendWatch = () => {
-    if (!config?.enabled || poSidebarReducedMotion(win) || !raf) return;
-    if (graceTimer !== null && clearTimerFn) {
-      try { clearTimerFn(graceTimer); } catch {}
-      graceTimer = null;
-    }
-    watchStartTime = nowMs();
-    if (trackedCards.length === 0) {
-      if (!snapshotVisibleCards()) return;
-    }
-    if (rafId === null) {
-      rafId = raf(tick);
-    }
-  };
-
-  const scheduleStopWatch = () => {
-    if (rafId === null || graceTimer !== null) return;
-    if (setTimer) {
-      graceTimer = setTimer(() => {
-        graceTimer = null;
-        stopWatchLoop(false);
-      }, PO_SIDEBAR_GRACE_MS);
-    } else {
-      stopWatchLoop(false);
-    }
+    pendingSnap = { ...collected, ts: nowMs() };
   };
 
   const ensureDrawerObserver = () => {
-    if (!isFn(win.MutationObserver) || !isFn(doc.querySelector)) return;
-    const curDrawer = doc.querySelector('tp-yt-app-drawer.ytd-app[persistent]');
-    if (!curDrawer || (drawerEl === curDrawer && drawerObserver)) return;
+    if (!win.MutationObserver || !isFn(doc.querySelector)) return;
+    if (observedDrawer && observedDrawer.isConnected === false) {
+      if (drawerObserver) {
+        try { drawerObserver.disconnect(); } catch {}
+        drawerObserver = null;
+      }
+      observedDrawer = null;
+    }
+    const drawer = doc.querySelector('tp-yt-app-drawer.ytd-app[persistent]');
+    if (!drawer || drawer === observedDrawer) return;
     if (drawerObserver) {
       try { drawerObserver.disconnect(); } catch {}
-      drawerObserver = null;
     }
-    drawerEl = curDrawer;
+    observedDrawer = drawer;
     drawerObserver = new win.MutationObserver(() => {
-      if (!drawerEl) return;
-      if (drawerEl.hasAttribute?.('mini-guide-transition')) {
-        ctx.notifySidebarTransition?.(600);
-        startOrExtendWatch();
-      } else {
-        scheduleStopWatch();
+      if (!config.enabled) return;
+      const val = drawer.getAttribute('mini-guide-transition');
+      if (val === 'expand' || val === 'collapse') {
+        if (isFn(ctx.notifySidebarTransition)) ctx.notifySidebarTransition(600);
+        scheduleInvert();
       }
     });
-    drawerObserver.observe(drawerEl, { attributes: true, attributeFilter: ['mini-guide-transition'] });
+    drawerObserver.observe(drawer, { attributes: true, attributeFilter: ['mini-guide-transition'] });
   };
 
-  const onGuideInteraction = (ev) => {
-    const target = ev?.target;
-    if (!target || !isFn(target.closest) || !target.closest('#guide-button')) return;
-    ctx.notifySidebarTransition?.(600);
+  const onGuideClick = (ev) => {
+    const t = ev && ev.target;
+    if (!t || !isFn(t.closest) || !t.closest('#guide-button')) return;
+    if (isFn(ctx.notifySidebarTransition)) ctx.notifySidebarTransition(600);
     ensureDrawerObserver();
-    startOrExtendWatch();
+    takeSnapshot();
   };
 
-  const onStopAll = () => stopWatchLoop(true);
   const onVisibilityChange = () => {
-    if (doc.visibilityState === 'hidden') stopWatchLoop(true);
+    if (doc.visibilityState === 'hidden') stopAll();
   };
 
-  const captureOpts = { capture: true, passive: true };
   if (isFn(win.addEventListener)) {
-    win.addEventListener('pointerdown', onGuideInteraction, captureOpts);
-    win.addEventListener('click', onGuideInteraction, captureOpts);
+    win.addEventListener('click', onGuideClick, { capture: true, passive: true });
   }
   if (isFn(doc.addEventListener)) {
-    doc.addEventListener('visibilitychange', onVisibilityChange, { passive: true });
+    doc.addEventListener('visibilitychange', onVisibilityChange);
   }
-  onSharedEvent(win, 'yt-navigate-start', onStopAll, { passive: true });
-  onSharedEvent(win, 'pagehide', onStopAll, { passive: true });
+  onSharedEvent(win, 'yt-navigate-start', stopAll);
+  onSharedEvent(win, 'pagehide', stopAll);
 
   if (doc.readyState === 'interactive' || doc.readyState === 'complete') {
     ensureDrawerObserver();
@@ -290,18 +476,17 @@ export function installDeferredSidebarTransition(ctx) {
 
   return {
     dispose() {
-      stopWatchLoop(true);
+      stopAll();
       if (drawerObserver) {
         try { drawerObserver.disconnect(); } catch {}
         drawerObserver = null;
       }
-      drawerEl = null;
+      observedDrawer = null;
       if (isFn(win.removeEventListener)) {
-        try { win.removeEventListener('pointerdown', onGuideInteraction, true); } catch {}
-        try { win.removeEventListener('click', onGuideInteraction, true); } catch {}
+        win.removeEventListener('click', onGuideClick, true);
       }
       if (isFn(doc.removeEventListener)) {
-        try { doc.removeEventListener('visibilitychange', onVisibilityChange); } catch {}
+        doc.removeEventListener('visibilitychange', onVisibilityChange);
       }
       ctx.__ythoSidebarTransitionInstalled = false;
     },
