@@ -205,7 +205,7 @@ test('telemetry-silencer: zero-alloc classifyTelemetryUrl preserves exact classi
     ['https://WWW.YOUTUBE.COM/api/stats/qoe?docid=abc', 'empty204'],
     ['https://RR1---SN.GOOGLEVIDEO.COM/generate_204', null],
     ['https://www.youtube.com/api/stats/qoe?docid=abc', 'empty204'],
-    ['https://www.youtube.com/api/stats/atr?docid=abc', 'empty204'],
+    ['https://www.youtube.com/api/stats/atr?docid=abc', null],
     ['https://www.youtube.com/api/stats/delayplay?docid=abc', 'empty204'],
     ['https://www.youtube.com/api/stats/ads?docid=abc', 'empty204'],
     ['https://www.youtube.com/ptracking?video_id=abc', 'empty204'],

@@ -10,6 +10,7 @@ test('classifyTelemetryUrl silences telemetry while preserving watchtime, att, a
   // Must NEVER be silenced
   assert.equal(classifyTelemetryUrl('https://www.youtube.com/api/stats/watchtime?docid=abc'), null);
   assert.equal(classifyTelemetryUrl('https://www.youtube.com/api/stats/playback?docid=abc'), null);
+  assert.equal(classifyTelemetryUrl('https://www.youtube.com/api/stats/atr?docid=abc'), null);
   assert.equal(classifyTelemetryUrl('https://www.youtube.com/youtubei/v1/att/get'), null);
   assert.equal(classifyTelemetryUrl('https://www.youtube.com/youtubei/v1/player'), null);
   assert.equal(classifyTelemetryUrl('https://rr3---sn-4g5e6nsz.googlevideo.com/videoplayback'), null);

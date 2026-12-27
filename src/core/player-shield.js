@@ -34,6 +34,7 @@ const PS_NOOP_RECOVERY = {
   reload: PS_NOOP,
   scrubUa: PS_NOOP,
   showErr: PS_NOOP,
+  keepErrHidden: PS_NOOP,
   verifyResume: PS_NOOP,
   clearResume: PS_NOOP,
   attachObs: PS_NOOP,
@@ -437,8 +438,6 @@ export function installPlayerShield(ctx) {
       if (ev?.target?.tagName !== 'VIDEO') return;
       if (pendingWaitingVideo === ev.target) pendingWaitingVideo = null;
       watchdog.clearStall();
-      if (!isActiveForCurrentPage()) return;
-      recovery.showErr();
     };
     const onPlaybackResumed = (ev) => {
       if (ev?.target?.tagName !== 'VIDEO') return;
@@ -447,7 +446,7 @@ export function installPlayerShield(ctx) {
       watchdog.clearStall();
       recovery.clearErrRetry();
       if (!isActiveForCurrentPage()) return;
-      recovery.showErr();
+      recovery.keepErrHidden();
       recovery.verifyResume(ev.target);
     };
     for (const ev of ['playing', 'canplay']) {

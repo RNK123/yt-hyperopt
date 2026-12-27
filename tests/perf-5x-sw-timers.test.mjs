@@ -211,11 +211,11 @@ test('2. Telemetry collector uses 180s interval, skips visibilitychange below th
   assert.equal(setCalls, 1, 'onSuspend must flush pending telemetry write');
 });
 
-test('3. extension/dnr-telemetry.json is valid 32-rule JSON and leaves /generate_204 and log_event unblocked at DNR layer', () => {
+test('3. extension/dnr-telemetry.json is valid 31-rule JSON and leaves /generate_204 and log_event unblocked at DNR layer', () => {
   const raw = fs.readFileSync(path.join(ROOT, 'extension/dnr-telemetry.json'), 'utf8');
   const rules = JSON.parse(raw);
   assert.ok(Array.isArray(rules));
-  assert.equal(rules.length, 32, 'dnr-telemetry.json must maintain the 32-rule schema');
+  assert.equal(rules.length, 31, 'dnr-telemetry.json must maintain the 31-rule schema');
   const ids = new Set(rules.map((r) => r.id));
   assert.equal(ids.size, rules.length, 'all DNR rule IDs must be unique');
   assert.equal(rules.some((r) => String(r.condition?.urlFilter || '').includes('generate_204')), false, 'must not block /generate_204 in DNR (handled in MAIN world so offline probes pass)');

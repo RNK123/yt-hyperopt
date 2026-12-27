@@ -4,6 +4,8 @@ import {
   createErrorScreenToggler,
   findErrorScreenEl,
   inspectRecoverableErrorScreenDom,
+  isLiveVideoPlaying,
+  keepErrorScreenHiddenInDom,
 } from './error-screen.js';
 import {
   SHIELD_MODES,
@@ -174,14 +176,8 @@ export function createShieldDomRecovery(ctx, env) {
     if (pr.attempts < 2 && cur <= 2) {
       pr.attempts += 1;
       try {
-        if (isFn(player?.seekTo)) {
-          player.seekTo(pr.time, true);
-          return true;
-        }
-        if (video && typeof video.currentTime === 'number') {
-          video.currentTime = pr.time;
-          return true;
-        }
+        if (isFn(player?.seekTo)) { player.seekTo(pr.time, true); return true; }
+        if (video && typeof video.currentTime === 'number') { video.currentTime = pr.time; return true; }
       } catch {}
     }
     if (pr.attempts >= 2) pendingResume = null;
@@ -194,19 +190,14 @@ export function createShieldDomRecovery(ctx, env) {
       if (player.getPlaylistId() !== null) return;
       const mgr = doc?.querySelector?.('yt-playlist-manager');
       const data = mgr?.getPlaylistData?.();
-      if (data) {
-        mgr.setPlaylistData?.(data);
-        mgr.setPlayerPlaybackControlData?.({ playlistPanelRenderer: data });
-      }
+      if (data) { mgr.setPlaylistData?.(data); mgr.setPlayerPlaybackControlData?.({ playlistPanelRenderer: data }); }
     } catch {}
   }
   function scrubStaleUboUaTag() {
     if (!env.isActive()) return;
     try {
       const client = getYtcfgValue(win, 'INNERTUBE_CONTEXT')?.client;
-      if (isStr(client?.userAgent) && SHIELD_UBO_UA_TAG_RE.test(client.userAgent)) {
-        client.userAgent = stripUboUaTag(client.userAgent);
-      }
+      if (isStr(client?.userAgent) && SHIELD_UBO_UA_TAG_RE.test(client.userAgent)) client.userAgent = stripUboUaTag(client.userAgent);
     } catch {}
   }
   function triggerPlayerReload(videoId, advance, reason) {
@@ -260,6 +251,7 @@ export function createShieldDomRecovery(ctx, env) {
       return false;
     }
   }
+  const keepErrorScreenHidden = () => { if (env.isActive()) keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL); };
   function checkPlayerErrorState() {
     if (!env.isActive() || !env.href?.()?.watch) return;
     try {
@@ -284,12 +276,15 @@ export function createShieldDomRecovery(ctx, env) {
         toggleErrorScreenVisibility(false);
         return;
       }
-      const liveVideo = !flexyUnavailable ? player.querySelector?.('video') : null;
-      const videoPlaying = Boolean(liveVideo && !liveVideo.paused && !liveVideo.ended && liveVideo.readyState >= 2);
+      const videoPlaying = isLiveVideoPlaying(player);
+      if (videoPlaying) {
+        if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) { errRetry.clear(); toggleErrorScreenVisibility(true); }
+        return;
+      }
       const playerErrEl = Boolean(doc?.querySelector?.('#movie_player > .ytp-error'));
       const errCode = player.getVideoData?.()?.errorCode;
       const recoverablePr = isRecoverablePlayabilityError(pr);
-      const recoverableDom = domErr.matched && !videoPlaying;
+      const recoverableDom = domErr.matched;
       if (status === 'UNPLAYABLE' || recoverablePr || recoverableDom || ((flexyUnavailable || playerErrEl) && errCode != null)) {
         const vid = pr?.videoDetails?.videoId || env.watch().videoId;
         if (!vid) return;
@@ -741,7 +736,11 @@ export function createShieldDomRecovery(ctx, env) {
       const errScreen = observedErrorScreen?.isConnected ? observedErrorScreen : findErrorScreenEl(doc);
       if (errScreen && errScreen !== observedErrorScreen) {
         errorScreenObserver?.disconnect?.();
-        errorScreenObserver = new win.MutationObserver(() => { if (env.isActive()) errRetry.queue(); });
+        errorScreenObserver = new win.MutationObserver(() => {
+          if (!env.isActive()) return;
+          if (toggleErrorScreenVisibility.isHidden() && isLiveVideoPlaying(doc.getElementById?.('movie_player'))) { keepErrorScreenHidden(); return; }
+          errRetry.queue();
+        });
         errorScreenObserver.observe(errScreen, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] });
         observedErrorScreen = errScreen;
       }
@@ -771,6 +770,7 @@ export function createShieldDomRecovery(ctx, env) {
     reload: triggerPlayerReload,
     checkErr: checkPlayerErrorState,
     showErr: () => toggleErrorScreenVisibility(false),
+    keepErrHidden: keepErrorScreenHidden,
     verifyResume: verifyPendingResume,
     clearResume: clearPendingResume,
     armErrRetry: errRetry.arm,

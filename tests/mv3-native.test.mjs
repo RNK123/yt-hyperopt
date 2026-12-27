@@ -130,9 +130,9 @@ test('MV3 content.css & manifest: FlashBang + 5 data-ytho-* blocks present, no #
   assert.equal(chatEntry.run_at, 'document_idle');
 });
 
-test('MV3 dnr-telemetry.json: valid 32-rule schema, blocks EMPTY_204_PATHS, play.google.com/log & 3p ad scripts/frames, never blocks /generate_204, PRESERVE_PATHS, googlevideo, or youtubei log_event', () => {
+test('MV3 dnr-telemetry.json: valid 31-rule schema, blocks EMPTY_204_PATHS, play.google.com/log & 3p ad scripts/frames, never blocks /generate_204, PRESERVE_PATHS, googlevideo, or youtubei log_event', () => {
   assert.ok(Array.isArray(DNR_RULES));
-  assert.equal(DNR_RULES.length, 32);
+  assert.equal(DNR_RULES.length, 31);
 
   const ids = new Set();
   for (const rule of DNR_RULES) {
@@ -173,7 +173,6 @@ test('MV3 dnr-telemetry.json: valid 32-rule schema, blocks EMPTY_204_PATHS, play
   // All 13 EMPTY_204_PATHS (excluding /generate_204) + rules 19-21 ad endpoints must be blocked on YouTube initiators
   const mustBlockUrls = [
     'https://www.youtube.com/api/stats/qoe?event=streamingstats',
-    'https://m.youtube.com/api/stats/atr?docid=abc',
     'https://www.youtube.com/api/stats/delayplay?docid=abc',
     'https://www.youtube.com/api/stats/ads?ad_id=1',
     'https://www.youtube.com/ptracking?video_id=abc',
@@ -245,6 +244,7 @@ test('MV3 dnr-telemetry.json: valid 32-rule schema, blocks EMPTY_204_PATHS, play
     assert.equal(isBlockedByDnr(url, 'www.youtube.com', 'xmlhttprequest'), false, `DNR must NEVER block ${url}`);
     assert.equal(isBlockedByDnr(url, 'm.youtube.com', 'ping'), false, `DNR must NEVER block ${url} (m.youtube.com)`);
   }
+  assert.equal(isBlockedByDnr('https://m.youtube.com/api/stats/atr?docid=abc', 'www.youtube.com', 'xmlhttprequest'), false);
 
   // Never block third-party sites or main_frame/script/media resource types
   assert.equal(isBlockedByDnr('https://www.youtube.com/api/stats/qoe', 'example.com', 'xmlhttprequest'), false);

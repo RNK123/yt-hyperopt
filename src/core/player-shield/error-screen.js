@@ -114,23 +114,72 @@ export function createErrorRetryController(natives, env, onRetry) {
   return { clear, arm, queue, hasPending: () => Boolean(timer), attempts: () => attempts };
 }
 
+function hideErrorEl(el) {
+  const st = el?.style;
+  if (!st?.setProperty) return;
+  const alreadyHidden = isFn(st.getPropertyValue)
+    ? st.getPropertyValue('display') === 'none' &&
+      st.getPropertyValue('visibility') === 'hidden' &&
+      st.getPropertyValue('pointer-events') === 'none'
+    : st.display === 'none' && st.visibility === 'hidden' && st.pointerEvents === 'none';
+  if (alreadyHidden) return;
+  st.setProperty('display', 'none', 'important');
+  st.setProperty('visibility', 'hidden', 'important');
+  st.setProperty('pointer-events', 'none', 'important');
+}
+
+function showErrorEl(el) {
+  const st = el?.style;
+  if (!st?.removeProperty) return;
+  st.removeProperty('display');
+  st.removeProperty('visibility');
+  st.removeProperty('pointer-events');
+}
+
+export function isLiveVideoPlaying(player) {
+  const liveVideo = player?.querySelector?.('video') || null;
+  return Boolean(liveVideo && !liveVideo.paused && !liveVideo.ended && liveVideo.readyState >= 2);
+}
+
+export function keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, captchaSel) {
+  if (!doc) return;
+  try {
+    const flexyUnavailable = Boolean(doc.querySelector?.('ytd-watch-flexy[player-unavailable]'));
+    const domErr = inspectRecoverableErrorScreenDom(doc, win, { flexyUnavailable, captchaSel });
+    if (domErr.genuineBlocked) { toggleErrorScreenVisibility(false); return; }
+    if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) toggleErrorScreenVisibility(true);
+  } catch {}
+}
+
 export function createErrorScreenToggler(doc) {
   let errorScreenHidden = false;
-  return function toggleErrorScreenVisibility(hide) {
+  function toggleErrorScreenVisibility(hide) {
     if (!doc || (!hide && !errorScreenHidden)) return;
     try {
       const errScreen = findErrorScreenEl(doc);
       const miniErr = doc.querySelector?.(PS_MINI_ERROR_SEL);
+      const ytpErr = doc.querySelector?.(PS_PLAYER_YTP_ERROR_SEL);
       if (hide) {
         errorScreenHidden = true;
-        errScreen?.style?.setProperty?.('display', 'none', 'important');
-        miniErr?.style?.setProperty?.('display', 'none', 'important');
+        hideErrorEl(errScreen);
+        hideErrorEl(miniErr);
+        hideErrorEl(ytpErr);
         doc.querySelector?.('ytd-watch-flexy[player-unavailable]')?.removeAttribute?.('player-unavailable');
+        for (const id of ['ytd-player', 'player-container-outer']) {
+          const container = doc.getElementById?.(id) || doc.querySelector?.(`#${id}`);
+          if (container && (container.hasAttribute?.('hidden') || container.hidden === true)) {
+            container.removeAttribute?.('hidden');
+            if (container.hidden === true) container.hidden = false;
+          }
+        }
       } else {
         errorScreenHidden = false;
-        errScreen?.style?.removeProperty?.('display');
-        miniErr?.style?.removeProperty?.('display');
+        showErrorEl(errScreen);
+        showErrorEl(miniErr);
+        showErrorEl(ytpErr);
       }
     } catch {}
-  };
+  }
+  toggleErrorScreenVisibility.isHidden = () => errorScreenHidden;
+  return toggleErrorScreenVisibility;
 }

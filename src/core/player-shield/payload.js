@@ -511,7 +511,6 @@ function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
     const pt = pr.playbackTracking;
     if (isObj(pt)) {
       if (pt.qoeUrl !== undefined) delete pt.qoeUrl;
-      if (pt.atrUrl !== undefined) delete pt.atrUrl;
       if (pt.ptrackingUrl !== undefined) delete pt.ptrackingUrl;
       if (pt.videostatsDelayplayUrl !== undefined) delete pt.videostatsDelayplayUrl;
       if (pt.youtubeRemarketingUrl !== undefined) delete pt.youtubeRemarketingUrl;

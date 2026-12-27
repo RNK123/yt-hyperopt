@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { FEED_AD_KEY_SET } from '../src/core/payload-trimmer/feed-ads.js';
 import { trimWatchNextPayload } from '../src/core/payload-trimmer.js';
 import { cleanPlayerResponseObject, installPlayerShield, isRecoverablePlayabilityError } from '../src/core/player-shield.js';
 import { createShieldDomRecovery } from '../src/core/player-shield/dom-recovery.js';
 import { inspectRecoverableErrorScreenDom } from '../src/core/player-shield/error-screen.js';
+import { classifyTelemetryUrl } from '../src/core/telemetry-silencer.js';
 import { createStats } from '../src/core/stats.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 
@@ -534,20 +536,13 @@ test('stripping bkaEnforcementMessageViewModel directly on errorScreen still mar
   assert.equal(reloads.length, 1);
 });
 
-test('Promise.prototype.then neutralizes onAbnormalityDetected when active and preserves normal/disabled calls', async () => {
+test('installPlayerShield does not monkey-patch Promise.prototype.then', () => {
   class FakePromise extends Promise {}
+  const origThen = FakePromise.prototype.then;
   const win = { location: { href: 'https://www.youtube.com/watch?v=vidAbn1', pathname: '/watch', origin: 'https://www.youtube.com' }, JSON: { stringify: JSON.stringify, parse: JSON.parse }, Promise: FakePromise, addEventListener() {}, removeEventListener() {} };
   const cfg = { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true };
   installPlayerShield({ win, doc: null, config: cfg, stats: createStats(), natives: { setTimeout, clearTimeout } });
-  let fired = false, okVal = null;
-  const cb = () => { if ('onAbnormalityDetected') fired = true; };
-  await FakePromise.resolve('ok').then(cb);
-  await FakePromise.resolve('ok').then((v) => { okVal = v; });
-  assert.equal(fired, false);
-  assert.equal(okVal, 'ok');
-  cfg.proactiveAdShield = false;
-  await FakePromise.resolve('ok').then(cb);
-  assert.equal(fired, true);
+  assert.equal(FakePromise.prototype.then, origThen);
 });
 
 test('concatenated 282054944 textContent and visible error-screen recover even when status is OK without interrupting playing video', () => {
@@ -584,4 +579,84 @@ test('cold-load retry recovers once movie_player.loadVideoById mounts and falls 
   assert.equal(reloads.length, 1);
   assert.equal(reloads[0].id, 'vidCold9');
   assert.equal(reloads[0].t, 4);
+});
+
+function makeStyleBag() {
+  const m = new Map();
+  return {
+    setProperty(k, v, p) { m.set(k, { v, p }); this[k === 'pointer-events' ? 'pointerEvents' : k] = v; },
+    removeProperty(k) { m.delete(k); delete this[k === 'pointer-events' ? 'pointerEvents' : k]; },
+    getPropertyValue: (k) => m.get(k)?.v || '',
+    getPropertyPriority: (k) => m.get(k)?.p || '',
+  };
+}
+
+test('playback resume/pause keeps error-screen & .ytp-error hidden until navigation, exhaustion, or preserved error', () => {
+  const winEv = new Map(), docEv = new Map();
+  const errScreen = { ...makeErrorScreenDom({ text: '282054944 En savoir plus', buttons: 1 }), style: makeStyleBag() };
+  const ytpErr = { style: makeStyleBag(), textContent: '282054944', querySelectorAll: () => [] };
+  const ytdPlayer = { hidden: true, hasAttribute: (a) => a === 'hidden' && ytdPlayer.hidden, removeAttribute: (a) => { if (a === 'hidden') ytdPlayer.hidden = false; } };
+  const outer = { hidden: true, hasAttribute: (a) => a === 'hidden' && outer.hidden, removeAttribute: (a) => { if (a === 'hidden') outer.hidden = false; } };
+  const flexy = { isConnected: true, attrs: new Set(['player-unavailable']), hasAttribute(a) { return this.attrs.has(a); }, removeAttribute(a) { this.attrs.delete(a); } };
+  const video = { tagName: 'VIDEO', paused: true, ended: false, readyState: 0 };
+  let pr = makeInterstitialPr({ title: 'Erreur', description: '282054944' });
+  const reloads = [], player = { getPlayerResponse: () => pr, getVideoData: () => ({}), getCurrentTime: () => 0, loadVideoById: (id, t) => reloads.push({ id, t }), querySelector: (s) => (s === 'video' ? video : null) };
+  const doc = {
+    readyState: 'complete',
+    getElementById: (id) => ({ movie_player: player, 'ytd-player': ytdPlayer, 'player-container-outer': outer }[id] || null),
+    querySelector: (s) => (s === 'ytd-watch-flexy[player-unavailable]' ? (flexy.hasAttribute('player-unavailable') ? flexy : null) : s === 'ytd-watch-flexy' ? flexy : (s === 'yt-playability-error-supported-renderers#error-screen' || s === '#error-screen') ? errScreen : s === '#movie_player .ytp-error' ? ytpErr : null),
+    querySelectorAll: () => [],
+    addEventListener: (t, fn) => { (docEv.get(t) || docEv.set(t, []).get(t)).push(fn); }, removeEventListener() {},
+  };
+  const win = { location: { href: 'https://www.youtube.com/watch?v=vidKeep1', pathname: '/watch', origin: 'https://www.youtube.com' }, JSON: { stringify: JSON.stringify, parse: JSON.parse }, MutationObserver: class { observe() {} disconnect() {} }, addEventListener: (t, fn) => { (winEv.get(t) || winEv.set(t, []).get(t)).push(fn); }, removeEventListener() {} };
+  installPlayerShield({ win, doc, config: { ...DEFAULT_CONFIG, enabled: true, proactiveAdShield: true }, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } });
+  assert.equal(reloads.length, 1);
+  for (const el of [errScreen, ytpErr]) { assert.equal(el.style.getPropertyValue('display'), 'none'); assert.equal(el.style.getPropertyPriority('display'), 'important'); assert.equal(el.style.getPropertyValue('visibility'), 'hidden'); assert.equal(el.style.getPropertyValue('pointer-events'), 'none'); }
+  assert.equal(flexy.hasAttribute('player-unavailable'), false);
+  assert.equal(ytdPlayer.hidden, false); assert.equal(outer.hidden, false);
+  video.paused = false; video.readyState = 4;
+  flexy.attrs.add('player-unavailable'); // simulate Polymer re-adding before canplay/playing
+  for (const evName of ['canplay', 'playing', 'pause']) { (docEv.get(evName) || []).forEach((fn) => fn({ target: video })); }
+  assert.equal(flexy.hasAttribute('player-unavailable'), false);
+  assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  assert.equal(ytpErr.style.getPropertyValue('display'), 'none');
+  (winEv.get('yt-navigate-start') || []).forEach((fn) => fn({}));
+  assert.equal(errScreen.style.getPropertyValue('display'), '');
+  assert.equal(ytpErr.style.getPropertyValue('display'), '');
+  // Exhaustion & preserved error also restore visibility
+  const st = { idx: 0, lastPatchedIdx: -1, lastReloadIdx: -1, retries: 0, lastReloadTs: 0, resumeAt: 0, patchedOnce: false, exhausted: false };
+  const rec2 = createShieldDomRecovery({ win, doc, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } }, { isOn: () => true, isActive: () => true, href: () => ({ watch: true, videoId: 'vidKeep2' }), watch: () => ({ player, videoId: 'vidKeep2', startSeconds: 0 }), vidState: () => st, exhaust: () => { st.exhausted = true; }, setVis() {}, clearStall() {} });
+  rec2.reload('vidKeep2', false, 'error');
+  assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  st.exhausted = true; rec2.reload('vidKeep2', false, 'error');
+  assert.equal(errScreen.style.getPropertyValue('display'), '');
+  st.exhausted = false; st.lastReloadTs = 0; rec2.reload('vidKeep2', false, 'error');
+  pr = { videoDetails: { videoId: 'vidKeep2' }, playabilityStatus: { status: 'LOGIN_REQUIRED' } };
+  rec2.checkErr();
+  assert.equal(errScreen.style.getPropertyValue('display'), '');
+});
+
+test('Polymer re-adding player-unavailable while video plays strips it and keeps error-screen hidden without reloading', () => {
+  const obsCallbacks = [];
+  const errScreen = { ...makeErrorScreenDom({ text: '282054944 En savoir plus', buttons: 1 }), style: makeStyleBag() };
+  const flexy = { isConnected: true, attrs: new Set(), hasAttribute(a) { return this.attrs.has(a); }, removeAttribute(a) { this.attrs.delete(a); } };
+  const reloads = [], player = { ...makeRecoveryPlayer({ videoDetails: { videoId: 'vidPlay1' }, playabilityStatus: { status: 'OK' } }, { reloads }), querySelector: (s) => (s === 'video' ? { paused: false, ended: false, readyState: 4 } : null) };
+  const doc = { getElementById: (id) => (id === 'movie_player' ? player : null), querySelector: (s) => (s === 'ytd-watch-flexy[player-unavailable]' ? (flexy.hasAttribute('player-unavailable') ? flexy : null) : s === 'ytd-watch-flexy' ? flexy : (s === 'yt-playability-error-supported-renderers#error-screen' || s === '#error-screen') ? errScreen : null), querySelectorAll: () => [] };
+  const rec = createShieldDomRecovery({ win: { MutationObserver: class { constructor(cb) { obsCallbacks.push(cb); } observe() {} disconnect() {} } }, doc, stats: createStats(), natives: { setTimeout: () => 0, clearTimeout() {} } }, { isOn: () => true, isActive: () => true, href: () => ({ watch: true, videoId: 'vidPlay1' }), watch: () => ({ player, videoId: 'vidPlay1', startSeconds: 0 }), vidState: () => ({ idx: 0, lastPatchedIdx: -1, lastReloadIdx: -1, retries: 0, lastReloadTs: 0, resumeAt: 0, patchedOnce: false, exhausted: false }), exhaust() {}, setVis() {}, clearStall() {} });
+  rec.attachObs();
+  flexy.attrs.add('player-unavailable');
+  obsCallbacks[0]([]);
+  assert.equal(flexy.hasAttribute('player-unavailable'), false);
+  assert.equal(errScreen.style.getPropertyValue('display'), 'none');
+  assert.equal(reloads.length, 0);
+});
+
+test('/api/stats/atr attestation is preserved across telemetry-silencer, dnr-telemetry.json, and payload.js', () => {
+  assert.equal(classifyTelemetryUrl('https://www.youtube.com/api/stats/atr?docid=abc'), null);
+  const dnrRules = JSON.parse(fs.readFileSync(new URL('../extension/dnr-telemetry.json', import.meta.url), 'utf8'));
+  assert.equal(dnrRules.some((r) => String(r.condition?.urlFilter || r.condition?.regexFilter || '').includes('/api/stats/atr')), false);
+  const pr = { videoDetails: { videoId: 'vidAtr12345' }, playabilityStatus: { status: 'OK' }, playbackTracking: { atrUrl: { baseUrl: 'https://www.youtube.com/api/stats/atr' }, qoeUrl: { baseUrl: 'https://www.youtube.com/api/stats/qoe' } } };
+  cleanPlayerResponseObject(pr, 'param_first', true);
+  assert.equal(pr.playbackTracking.atrUrl?.baseUrl, 'https://www.youtube.com/api/stats/atr');
+  assert.equal(pr.playbackTracking.qoeUrl, undefined);
 });

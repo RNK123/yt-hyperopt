@@ -1,17 +1,17 @@
 import { SAFE_YTI_HEADERS, getRequestUrl, isFn, isGooglevideoHost, isStaticCdnOrigin, isStr } from './dom-helpers.js';
 
 const PRESERVE_PATH_RE =
-  /\/(?:api\/(?:timedtext|stats\/(?:watchtime|playback)|jnn\/|drm\/)|youtubei\/v1\/(?:att\/|get_watch|reel\/|player|next|browse|search|feedback|comment|live_chat))/;
+  /\/(?:api\/(?:timedtext|stats\/(?:watchtime|playback|atr)|jnn\/|drm\/)|youtubei\/v1\/(?:att\/|get_watch|reel\/|player|next|browse|search|feedback|comment|live_chat))/;
 
 const JSON_200_PATH_RE = /\/youtubei\/v1\/(?:log_event|log_interaction|pcs\/activeview|error_204)/;
 
 const EMPTY_204_PATH_RE =
-  /\/(?:api\/stats\/(?:qoe|atr|delayplay|ads)|ptracking|get_midroll_info|pagead\/(?:interaction|adview|paralleladview|viewthroughconversion|conversion|gen_204|1p-user-list\/|lvz|ad_status)|pcs\/activeview|(?:csi|error|generate)_204)/;
+  /\/(?:api\/stats\/(?:qoe|delayplay|ads)|ptracking|get_midroll_info|pagead\/(?:interaction|adview|paralleladview|viewthroughconversion|conversion|gen_204|1p-user-list\/|lvz|ad_status)|pcs\/activeview|(?:csi|error|generate)_204)/;
 
 const TELEMETRY_HINT_RE = /log_event|log_interaction|play\.google\.com\/log|stats\/|ptracking|get_midroll_info|activeview|pagead\/|_204/;
 
 const YTI_PRESERVE_PREFIXES = 'att/ get_watch reel/ player next browse search feedback comment live_chat'.split(' ');
-const STATS_EMPTY204_PREFIXES = 'qoe atr delayplay ads'.split(' ');
+const STATS_EMPTY204_PREFIXES = 'qoe delayplay ads'.split(' ');
 const PAGEAD_EMPTY204_PREFIXES = 'interaction adview paralleladview viewthroughconversion conversion gen_204 1p-user-list/ lvz ad_status'.split(' ');
 
 const SPOOF_GET_HEADER_JSON = (name) =>
@@ -188,7 +188,7 @@ function classifyPathRangeFast(rawUrl, ps, pe) {
       const p = ps + 5;
       if (rawUrl.startsWith('stats/', p)) {
         const s = p + 6;
-        if (rawUrl.startsWith('watchtime', s) || rawUrl.startsWith('playback', s)) return null;
+        if (rawUrl.startsWith('watchtime', s) || rawUrl.startsWith('playback', s) || rawUrl.startsWith('atr', s)) return null;
         if (startsWithAnyAt(rawUrl, s, STATS_EMPTY204_PREFIXES) && hasNoOverride(rawUrl, s, pe)) return 'empty204';
       } else if (rawUrl.startsWith('timedtext', p) || rawUrl.startsWith('jnn/', p) || rawUrl.startsWith('drm/', p)) {
         return null;
