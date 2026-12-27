@@ -543,3 +543,41 @@ html[data-ytho-shield-recovering="1"] yt-playability-error-supported-renderers.y
   visibility: hidden !important;
   pointer-events: none !important;
 }
+
+/* 11b. Watch Skeleton Player Box Guard (prevent collapsed/masthead-clipped watch skeleton during cold /watch refresh, e.g. 282054944 SSR) */
+html[data-ytho-enabled="1"] #player.skeleton:not([hidden]):has(~ #watch-page-skeleton):not(:has(#player-placeholder)) #player-api:empty {
+  display: block !important;
+  background-color: #000;
+  border-radius: 12px;
+}
+html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #watch-page-skeleton {
+  padding-top: 80px;
+}
+html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #watch-page-skeleton::before {
+  content: "";
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  background-color: #000;
+}
+@media (min-width: 1000px) {
+  html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #watch-page-skeleton:not(.theater)::before {
+    width: 640px;
+  }
+}
+@media (min-width: 1294px) and (min-height: 630px) {
+  html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #watch-page-skeleton:not(.theater)::before {
+    width: 854px;
+  }
+}
+@media (min-width: 1720px) and (min-height: 980px) {
+  html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #watch-page-skeleton:not(.theater)::before {
+    width: 1280px;
+  }
+}
+html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #watch-page-skeleton.theater::before {
+  max-height: calc(100vh - 169px);
+  min-height: 480px;
+}

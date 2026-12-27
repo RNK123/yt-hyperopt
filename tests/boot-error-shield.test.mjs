@@ -353,3 +353,42 @@ test('SPA nav: Watch->Home keeps 282054944 masked until yt-navigate-finish; Watc
   emit('yt-navigate-start'); emit('yt-navigate-finish');
   assert.equal(attr(), null); assert.equal(errScreen.style.getPropertyValue('display'), '');
 });
+
+test('watch-skeleton player box CSS guard: Section 11b reserves 16:9 dark box when #player-placeholder or #player.skeleton is absent', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
+  for (const s of [
+    'html[data-ytho-enabled="1"] #player.skeleton:not([hidden]):has(~ #watch-page-skeleton):not(:has(#player-placeholder)) #player-api:empty',
+    'html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #watch-page-skeleton',
+    'padding-top: 80px;', '#watch-page-skeleton::before', 'aspect-ratio: 16 / 9;',
+    '#watch-page-skeleton:not(.theater)::before', '#watch-page-skeleton.theater::before',
+  ]) assert.equal(css.includes(s), true, `missing CSS: ${s}`);
+});
+
+test('retry exhaustion unmask: boot guard and dom recovery clear mask and unhide #error-screen when retries exhaust', () => {
+  const mkErr = (h) => {
+    const el = h.makeNode('yt-playability-error-supported-renderers', { id: 'error-screen' });
+    el.textContent = 'Un problème est survenu. 282054944';
+    el.appendChild(h.makeNode('a', { href: 'https://support.google.com/youtube/answer/9999999' }));
+    return (h.doc.errorScreen = el);
+  };
+  const drain = (h, n) => { for (let i = 0; i < n; i++) { const t = h.timers.at(-1); assert.ok(t && !t.cleared); t.cb(); } };
+
+  const hb = makeHarness({ videoId: 'vidExhBoot', pendingError: true });
+  const errB = mkErr(hb), guard = createBootErrorGuard(hb.ctx, hb.env);
+  guard.checkErr(); drain(hb, 59);
+  assert.equal(hb.doc.documentElement.getAttribute(PS_SHIELD_RECOVERING_ATTR), '1');
+  assert.equal(errB.style.getPropertyValue('display'), 'none');
+  drain(hb, 1);
+  assert.equal(hb.doc.documentElement.getAttribute(PS_SHIELD_RECOVERING_ATTR), null);
+  assert.equal(errB.style.getPropertyValue('display'), '');
+  assert.equal(hb.env.hasPendingError(), false);
+  guard.dispose();
+
+  const hd = makeHarness({ videoId: 'vidExhDom', pendingError: true });
+  const errD = mkErr(hd), rec = createShieldDomRecovery(hd.ctx, hd.env);
+  rec.checkErr(); drain(hd, 23);
+  assert.equal(hd.doc.documentElement.getAttribute(PS_SHIELD_RECOVERING_ATTR), '1');
+  drain(hd, 1);
+  assert.equal(hd.doc.documentElement.getAttribute(PS_SHIELD_RECOVERING_ATTR), null);
+  assert.equal(errD.style.getPropertyValue('display'), '');
+});

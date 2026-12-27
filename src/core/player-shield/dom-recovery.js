@@ -127,7 +127,13 @@ export function createShieldDomRecovery(ctx, env) {
   let observedYtpError = null;
   let hiddenToastCount = 0;
   let pendingResume = null;
-  const errRetry = createErrorRetryController(natives, env, () => checkPlayerErrorState());
+  const errRetry = createErrorRetryController(natives, env, () => checkPlayerErrorState(), {
+    onExhausted: () => {
+      if (!isLiveVideoPlaying(doc?.getElementById?.('movie_player'))) {
+        toggleErrorScreenVisibility(false);
+      }
+    },
+  });
   function clearPendingResume() { pendingResume = null; }
   function verifyPendingResume(video) {
     if (!pendingResume || !env.isActive()) return false;

@@ -126,16 +126,25 @@ export function inspectRecoverableErrorScreenDom(doc, win, { flexyUnavailable = 
   return { matched: false, genuineBlocked: false, errScreen };
 }
 
-export function createErrorRetryController(natives, env, onRetry, { delayMs = 250, maxAttempts = 24 } = {}) {
+export function createErrorRetryController(natives, env, onRetry, { delayMs = 250, maxAttempts = 24, onExhausted = null } = {}) {
   let timer = null;
   let attempts = 0;
   let queued = false;
+  let exhaustedNotified = false;
   function clear() {
     timer = clearTimer(natives, timer);
     attempts = 0;
+    exhaustedNotified = false;
   }
   function arm() {
-    if (timer !== null || !isFn(natives?.setTimeout) || !env.isActive() || !env.href?.()?.watch || attempts >= maxAttempts) return false;
+    if (timer !== null || !isFn(natives?.setTimeout) || !env.isActive() || !env.href?.()?.watch) return false;
+    if (attempts >= maxAttempts) {
+      if (!exhaustedNotified && isFn(onExhausted)) {
+        exhaustedNotified = true;
+        try { onExhausted(); } catch {}
+      }
+      return false;
+    }
     timer = natives.setTimeout(() => {
       timer = null;
       attempts += 1;
@@ -229,7 +238,16 @@ export function createErrorScreenToggler(doc) {
 export function createBootErrorGuard(ctx, env) {
   const { win, doc, stats, natives } = ctx || {};
   const toggleErrorScreenVisibility = createErrorScreenToggler(doc);
-  const errRetry = createErrorRetryController(natives, env, () => checkBootErrorState(), { delayMs: 80, maxAttempts: 60 });
+  const errRetry = createErrorRetryController(natives, env, () => checkBootErrorState(), {
+    delayMs: 80,
+    maxAttempts: 60,
+    onExhausted: () => {
+      if (!isLiveVideoPlaying(doc?.getElementById?.('movie_player'))) {
+        env.clearPendingError?.();
+        toggleErrorScreenVisibility(false);
+      }
+    },
+  });
   let disposed = false;
 
   let spineObs = null;
