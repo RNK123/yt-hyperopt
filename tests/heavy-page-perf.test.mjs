@@ -480,15 +480,40 @@ test('content.css persistent guide transition keeps #contentContainer transparen
     false,
     'Mini-guide must not be forced visible during collapse (prevents icon ghosting/overlap)'
   );
-  assert.match(
-    CONTENT_CSS,
-    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]:not\(\[opened\]\),[\s\S]*?--ytd-guide-collapse-label-opacity:\s*0\s*!important;[\s\S]*?--ytd-guide-collapse-label-transition:\s*70ms cubic-bezier\(0\.4, 0, 1, 1\)\s*!important;/,
-    'Collapsing persistent guide should fade labels quickly to avoid mid-letter clip slicing'
+  assert.equal(
+    CONTENT_CSS.includes('--ytd-guide-collapse-section-rows: 1fr !important'),
+    false,
+    'Never freeze --ytd-guide-collapse-section-rows at 1fr (leaves blank voids and teleports Abonnements on collapse)'
+  );
+  assert.equal(
+    CONTENT_CSS.includes('--ytd-guide-collapse-entry-max-width: 100% !important'),
+    false,
+    'Never force --ytd-guide-collapse-entry-max-width to 100% (slices active pill and breaks 48px collapse)'
+  );
+  assert.equal(
+    CONTENT_CSS.includes('--ytd-guide-collapse-label-opacity: 0 !important'),
+    false,
+    'Never force --ytd-guide-collapse-label-opacity with !important (blanks collapsible section items before fold)'
+  );
+  assert.equal(
+    CONTENT_CSS.includes('ytd-guide-entry-renderer {\n  transition: none !important;'),
+    false,
+    'Preserve native ytd-guide-entry-renderer max-width and hover-grow button transitions'
   );
   assert.match(
     CONTENT_CSS,
-    /@media \(prefers-reduced-motion: reduce\)[\s\S]*?--ytd-guide-collapse-label-transition:\s*0s\s*!important;/,
-    'Reduced motion should disable guide label fade transition'
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]:not\(\[opened\]\),[\s\S]*?--ytd-guide-collapse-label-transition:\s*90ms cubic-bezier\(0\.4, 0, 1, 1\)\s*!important;/,
+    'Collapsing persistent guide should fade labels in sync with 0fr section fold'
+  );
+  assert.match(
+    CONTENT_CSS,
+    /tp-yt-app-drawer\.ytd-app\[mini-guide-transition-enabled\]\[persistent\]\s+ytd-guide-collapsible-section-entry-renderer\[is-collapsible\]\[is-expanded\]\s+#section-items-wrapper\.ytd-guide-collapsible-section-entry-renderer\s*\{\s*transition-duration:\s*180ms\s*!important;/,
+    'Collapsible section wrapper fold must stay synced to 180ms drawer glide'
+  );
+  assert.match(
+    CONTENT_CSS,
+    /@media \(prefers-reduced-motion: reduce\)[\s\S]*?--ytd-guide-collapse-entry-transition:\s*0s\s*!important;[\s\S]*?--ytd-guide-collapse-label-transition:\s*0s\s*!important;/,
+    'Reduced motion should disable guide entry and label transitions'
   );
 });
 

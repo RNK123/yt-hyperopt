@@ -5,7 +5,7 @@ const PO_SIDEBAR_FLIP_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
 const PO_SIDEBAR_MAX_CARDS = 16;
 const PO_SIDEBAR_MAX_SLIDES = 8;
 const PO_SIDEBAR_SNAP_MAX_AGE_MS = 600;
-const PO_SIDEBAR_MAX_WAIT_RAFS = 2;
+const PO_SIDEBAR_MAX_WAIT_RAFS = 8;
 const PO_SIDEBAR_MIN_DELTA_PX = 1;
 const PO_SIDEBAR_MIN_SCALE_DELTA = 0.005;
 
@@ -284,9 +284,7 @@ export function installDeferredSidebarTransition(ctx) {
       let fromTransform;
       let toTransform;
       if (scaled && sx > 0 && sy > 0) {
-        const ratio = sx / sy;
-        const useSy = ratio >= 0.85 && ratio <= 1.18 ? sy : sx;
-        fromTransform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${useSy})`;
+        fromTransform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sx})`;
         toTransform = 'translate3d(0, 0, 0) scale(1, 1)';
       } else {
         fromTransform = `translate3d(${dx}px, ${dy}px, 0)`;
