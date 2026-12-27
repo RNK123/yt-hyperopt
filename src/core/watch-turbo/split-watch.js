@@ -19,6 +19,12 @@ import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes, extractOriginsF
 
 const SPLIT_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
 const SPLIT_BYTES_LOGIN_REQUIRED = [34, 76, 79, 71, 73, 78, 95, 82, 69, 81, 85, 73, 82, 69, 68, 34]; // "LOGIN_REQUIRED"
+const SPLIT_BYTES_STATUS_OK = [34, 115, 116, 97, 116, 117, 115, 34, 58, 34, 79, 75, 34]; // "status":"OK"
+const SPLIT_BYTES_STATUS_OK_SP = [34, 115, 116, 97, 116, 117, 115, 34, 58, 32, 34, 79, 75, 34]; // "status": "OK"
+const SPLIT_BYTES_STATUS_ERROR = [34, 115, 116, 97, 116, 117, 115, 34, 58, 34, 69, 82, 82, 79, 82, 34]; // "status":"ERROR"
+const SPLIT_BYTES_STATUS_ERROR_SP = [34, 115, 116, 97, 116, 117, 115, 34, 58, 32, 34, 69, 82, 82, 79, 82, 34]; // "status": "ERROR"
+const SPLIT_BYTES_BKA_ENF = [34, 98, 107, 97, 69, 110, 102, 111, 114, 99, 101, 109, 101, 110, 116, 77, 101, 115, 115, 97, 103, 101, 86, 105, 101, 119, 77, 111, 100, 101, 108, 34]; // "bkaEnforcementMessageViewModel"
+const SPLIT_BYTES_ENF_VM = [34, 101, 110, 102, 111, 114, 99, 101, 109, 101, 110, 116, 77, 101, 115, 115, 97, 103, 101, 86, 105, 101, 119, 77, 111, 100, 101, 108, 34]; // "enforcementMessageViewModel"
 
 const SPLIT_PLAYER_PREFIX = '[{"responseContext":{},"playerResponse":';
 const SPLIT_PLAYER_SUFFIX =
@@ -71,7 +77,13 @@ async function readSplitPlayerResponse(res, shouldCancel = null, rejectUnplayabl
     if (
       rejectUnplayable &&
       (bytesIncludesAscii(playerBytes, SPLIT_BYTES_UNPLAYABLE) ||
-        bytesIncludesAscii(playerBytes, SPLIT_BYTES_LOGIN_REQUIRED))
+        bytesIncludesAscii(playerBytes, SPLIT_BYTES_LOGIN_REQUIRED) ||
+        ((bytesIncludesAscii(playerBytes, SPLIT_BYTES_STATUS_ERROR) ||
+          bytesIncludesAscii(playerBytes, SPLIT_BYTES_STATUS_ERROR_SP) ||
+          bytesIncludesAscii(playerBytes, SPLIT_BYTES_BKA_ENF) ||
+          bytesIncludesAscii(playerBytes, SPLIT_BYTES_ENF_VM)) &&
+          !bytesIncludesAscii(playerBytes, SPLIT_BYTES_STATUS_OK) &&
+          !bytesIncludesAscii(playerBytes, SPLIT_BYTES_STATUS_OK_SP)))
     ) {
       return { invalid: true };
     }
@@ -82,7 +94,14 @@ async function readSplitPlayerResponse(res, shouldCancel = null, rejectUnplayabl
   if (!wtIsJsonObjectText(playerText)) return { invalid: true };
   if (
     rejectUnplayable &&
-    (playerText.includes('"UNPLAYABLE"') || playerText.includes('"LOGIN_REQUIRED"'))
+    (playerText.includes('"UNPLAYABLE"') ||
+      playerText.includes('"LOGIN_REQUIRED"') ||
+      ((playerText.includes('"status":"ERROR"') ||
+        playerText.includes('"status": "ERROR"') ||
+        playerText.includes('"bkaEnforcementMessageViewModel"') ||
+        playerText.includes('"enforcementMessageViewModel"')) &&
+        !playerText.includes('"status":"OK"') &&
+        !playerText.includes('"status": "OK"')))
   ) {
     return { invalid: true };
   }

@@ -89,7 +89,7 @@ function checkRecoverableErrorNode(el, captchaSel, requireActionControl) {
   const hrefs = Array.from(el.querySelectorAll?.('a[href]') || [], (a) => a.getAttribute?.('href') || '');
   if (hrefs.some((h) => h.includes(SHIELD_GENUINE_ERROR_LINK))) return { matched: false, genuineBlocked: true };
   if (hrefs.some((h) => SHIELD_SUPPORT_HELP_RE.test(h))) return { matched: true, genuineBlocked: false };
-  const rawText = (isStr(el.innerText) && el.innerText.trim()) ? el.innerText : (el.textContent || '');
+  const rawText = isStr(el.textContent) ? el.textContent : (isStr(el.innerText) ? el.innerText : '');
   const hasCode = hasNumericErrorCodeText(rawText);
   if (hrefs.some((h) => h === '/' || h === 'https://www.youtube.com/') && !hasCode) {
     return { matched: false, genuineBlocked: false };
@@ -108,17 +108,19 @@ export function inspectRecoverableErrorScreenDom(doc, win, { flexyUnavailable = 
     if (doc.querySelector?.(`${PS_ERROR_SCREEN_SEL} a[href*="${SHIELD_GENUINE_ERROR_LINK}"]`)) {
       return { matched: false, genuineBlocked: true, errScreen };
     }
-    if (flexyUnavailable || (maskActive && !isElDomHidden(errScreen)) || isErrorElVisiblyRendered(errScreen, win)) {
-      const res = checkRecoverableErrorNode(errScreen, captchaSel, true);
-      if (res.genuineBlocked || res.matched) return { ...res, errScreen };
+    const res = checkRecoverableErrorNode(errScreen, captchaSel, true);
+    if (res.genuineBlocked) return { ...res, errScreen };
+    if (res.matched && (flexyUnavailable || (maskActive && !isElDomHidden(errScreen)) || isErrorElVisiblyRendered(errScreen, win))) {
+      return { ...res, errScreen };
     }
   }
   const ytpErr = doc.querySelector?.(PS_PLAYER_YTP_ERROR_SEL) || null;
   if (ytpErr) {
     if (captchaSel && ytpErr.querySelector?.(captchaSel)) return { matched: false, genuineBlocked: true, errScreen: ytpErr };
-    if (flexyUnavailable || (maskActive && !isElDomHidden(ytpErr)) || isErrorElVisiblyRendered(ytpErr, win)) {
-      const res = checkRecoverableErrorNode(ytpErr, captchaSel, false);
-      if (res.genuineBlocked || res.matched) return { ...res, errScreen: ytpErr };
+    const res = checkRecoverableErrorNode(ytpErr, captchaSel, false);
+    if (res.genuineBlocked) return { ...res, errScreen: ytpErr };
+    if (res.matched && (flexyUnavailable || (maskActive && !isElDomHidden(ytpErr)) || isErrorElVisiblyRendered(ytpErr, win))) {
+      return { ...res, errScreen: ytpErr };
     }
   }
   return { matched: false, genuineBlocked: false, errScreen };
@@ -241,7 +243,22 @@ export function createBootErrorGuard(ctx, env) {
   let observedErrScreen = null;
   let observedMoviePlayer = null;
   let observedYtpError = null;
-
+  let bootScanQueued = false;
+  const PLAYER_CHAIN_IDS = ['ytd-player', 'player-container', 'player-container-inner', 'player-container-outer', 'player', 'primary-inner', 'primary', 'columns'];
+  function getById(id) { return doc?.getElementById?.(id) || doc?.querySelector?.('#' + id) || null; }
+  function queueBootScan() {
+    if (bootScanQueued || disposed || !env.isActive?.()) return;
+    bootScanQueued = true;
+    const run = () => {
+      bootScanQueued = false;
+      if (disposed || !env.isActive?.()) return;
+      attachSpineAndFinders();
+      checkBootErrorState();
+    };
+    const microtask = win?.queueMicrotask || globalThis.queueMicrotask;
+    if (isFn(microtask)) microtask(run);
+    else Promise.resolve().then(run);
+  }
   function disconnectAllSpineAndFinders() {
     try { spineObs?.disconnect?.(); } catch {}
     spineObs = null;
@@ -318,26 +335,38 @@ export function createBootErrorGuard(ctx, env) {
   function attachSpineAndFinders() {
     if (disposed || !doc || !win?.MutationObserver) return;
     attachSpecificObservers();
-    if (observedFlexy && observedErrScreen && observedMoviePlayer) return;
+    if ((observedFlexy && observedErrScreen && observedMoviePlayer) || (observedMoviePlayer && isLiveVideoPlaying(observedMoviePlayer))) {
+      disconnectAllSpineAndFinders();
+      return;
+    }
     if (observedFlexy) {
-      for (const [node, obs] of finderObservers) {
-        if (node?.isConnected === false) {
+      const desiredRoots = new Set();
+      let deepestNode = null;
+      let deepestIdx = -1;
+      for (let i = 0; i < PLAYER_CHAIN_IDS.length; i++) {
+        const el = getById(PLAYER_CHAIN_IDS[i]);
+        if (el) { deepestNode = el; deepestIdx = i; break; }
+      }
+      if (deepestNode) {
+        desiredRoots.add(deepestNode);
+        if (!observedErrScreen && deepestIdx < 2) {
+          const extra = getById('player-container-inner') || getById('player');
+          if (extra) desiredRoots.add(extra);
+        }
+      } else {
+        desiredRoots.add(observedFlexy);
+      }
+      const fbc = getById('full-bleed-container');
+      if (fbc) desiredRoots.add(fbc);
+      for (const [node, obs] of [...finderObservers]) {
+        if (node?.isConnected === false || !desiredRoots.has(node)) {
           try { obs?.disconnect?.(); } catch {}
           finderObservers.delete(node);
         }
       }
-      const finderRoots = [observedFlexy];
-      for (const id of ['full-bleed-container', 'columns', 'primary', 'primary-inner', 'player', 'player-container-outer', 'player-container-inner', 'player-container', 'ytd-player']) {
-        const el = doc.getElementById?.(id) || doc.querySelector?.(`#${id}`) || null;
-        if (el) finderRoots.push(el);
-      }
-      for (const root of finderRoots) {
+      for (const root of desiredRoots) {
         if (finderObservers.has(root)) continue;
-        const obs = new win.MutationObserver(() => {
-          if (disposed || !env.isActive?.()) return;
-          attachSpineAndFinders();
-          checkBootErrorState();
-        });
+        const obs = new win.MutationObserver(queueBootScan);
         try { obs.observe(root, { childList: true }); finderObservers.set(root, obs); } catch {}
       }
       return;
@@ -348,11 +377,7 @@ export function createBootErrorGuard(ctx, env) {
     const nextTarget = pageManager || app || doc.body || doc.documentElement || doc;
     if (nextTarget && nextTarget !== spineTarget) {
       try { spineObs?.disconnect?.(); } catch {}
-      const obs = new win.MutationObserver(() => {
-        if (disposed || !env.isActive?.()) return;
-        attachSpineAndFinders();
-        checkBootErrorState();
-      });
+      const obs = new win.MutationObserver(queueBootScan);
       try { obs.observe(nextTarget, { childList: true }); spineObs = obs; spineTarget = nextTarget; } catch {}
     }
   }
@@ -381,6 +406,7 @@ export function createBootErrorGuard(ctx, env) {
         return;
       }
       if (player && isLiveVideoPlaying(player)) {
+        disconnectAllSpineAndFinders();
         if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) {
           errRetry.clear();
           toggleErrorScreenVisibility(true);

@@ -508,12 +508,6 @@ export function installPlayerShield(ctx) {
     recovery.showErr();
   }, { passive: true });
 
-  onSharedEvent(win, 'yt-navigate-finish', () => {
-    if (!isActiveForCurrentPage() || !getHrefState().watch) return;
-    recovery.attachObs();
-    recovery.checkErr();
-  }, { passive: true });
-
   function armLiveBufferingVideo() {
     if (!doc || !isActiveForCurrentPage() || !getHrefState().watch) return;
     const mp = doc.getElementById?.('movie_player');

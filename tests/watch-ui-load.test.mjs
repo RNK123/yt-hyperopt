@@ -363,11 +363,18 @@ test('watch-ui-load: PolySi ytd-page-manager skips watch view-transition and unb
     cancelJob() {},
     cancelAllJobs() {},
   };
+  const winListeners = new Map();
   const win = {
     location: { href: 'https://www.youtube.com/watch?v=abc', origin: 'https://www.youtube.com', pathname: '/watch', search: '?v=abc' },
     customElements: ce,
     yt: { scheduler: { instance: schedInst } },
-    addEventListener() {},
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    dispatchEvent(ev) {
+      for (const fn of winListeners.get(ev?.type) || []) fn(ev);
+    },
   };
   const doc = {
     readyState: 'complete',
@@ -419,6 +426,7 @@ test('watch-ui-load: PolySi ytd-page-manager skips watch view-transition and unb
   config.disableHeavyTransitions = true;
 
   // 2. Rapid double updatePageData cancels first microtask and executes only second, bypassing schedInst.addJob(fn, 2)!
+  win.dispatchEvent({ type: 'yt-navigate-start', detail: { endpoint: { commandMetadata: { webCommandMetadata: { url: '/watch?v=vid1' } } } } });
   pmc.updatePageData({ page: 'watch', id: 'vid1' });
   pmc.updatePageData({ page: 'watch', id: 'vid2' });
   assert.equal(scheduled.length, 0, 'Watch updatePageData must not block behind priority-2 scheduler queue');

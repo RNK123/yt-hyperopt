@@ -22,7 +22,7 @@ class MockCustomEvent {
   }
 }
 
-test('watch-comments synthetic yt-action includes returnValue: [], optionalAction: false, and 3-element args', () => {
+test('watch-comments: /watch continuationItems pass through unsliced with no synthetic yt-action storms', () => {
   const winListeners = new Map();
   const rafQueue = [];
   const dispatched = [];
@@ -61,9 +61,6 @@ test('watch-comments synthetic yt-action includes returnValue: [], optionalActio
     isConnected: true,
     closest: (sel) => (sel.includes('ytd-comments') ? {} : null),
     dispatchEvent(ev) {
-      // Simulate live YouTube YTD-APP onYtAction_ -> wx.handleAction -> NaI
-      assert.ok(Array.isArray(ev.detail.returnValue), 'returnValue must be an array');
-      ev.detail.returnValue.push('handled');
       dispatched.push(ev);
       return true;
     },
@@ -86,23 +83,16 @@ test('watch-comments synthetic yt-action includes returnValue: [], optionalActio
     });
   }
 
-  // Drain rAF queue to pump remaining sliced comments
+  // Drain rAF queue (only layout/expander batches use it, never comment slicing)
   let guard = 0;
   while (rafQueue.length > 0 && guard++ < 20) {
     const fn = rafQueue.shift();
     fn();
   }
 
-  assert.ok(dispatched.length >= 1, 'should dispatch at least one synthetic yt-append-continuation-items-action');
-  for (const ev of dispatched) {
-    assert.equal(ev.type, 'yt-action');
-    assert.equal(ev.detail.actionName, 'yt-append-continuation-items-action');
-    assert.equal(ev.detail.optionalAction, false);
-    assert.equal(ev.detail.args.length, 3);
-    assert.equal(ev.detail.args[1], target);
-    assert.deepEqual(ev.detail.args[2], {});
-    assert.deepEqual(ev.detail.returnValue, ['handled']);
-  }
+  assert.equal(initialCmd.continuationItems.length, 10, 'continuationItems must pass through unsliced');
+  assert.equal(initialCmd.__ythoSliced, undefined, 'no slicing marker should be attached');
+  assert.equal(dispatched.length, 0, 'no synthetic yt-append-continuation-items-action Polymer storms');
 });
 
 test('cold-feed fallback synthetic yt-action includes returnValue: [], optionalAction: false, and 3-element args', () => {

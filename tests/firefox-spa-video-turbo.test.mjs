@@ -40,6 +40,7 @@ test('1. idle-scheduler: nested priority-2 jobs inside flushMicroJobs are promot
   boost.wrapYt();
 
   const order = [];
+  boost.markNavStart();
   boost.runWithWatchPageDataUpdate(() => {
     win.yt.scheduler.instance.addJob(() => {
       order.push('outer');

@@ -94,6 +94,7 @@ test('idle-scheduler: flushMicroJobs enforces 4ms budget, spills remainder to ui
   };
   const boost = createIdleSchedulerBoost(ctx);
   ctx.wrapYtScheduler();
+  boost.markNavStart();
 
   const order = [];
   const ids = [];

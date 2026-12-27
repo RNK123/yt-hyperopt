@@ -610,9 +610,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
           readRequestBodyJson(win, rt.dec, input, init)
             .then((parsed) => {
               if (parsed) processParsedPlayer(parsed);
-              if (!parsed?.serviceIntegrityDimensions?.poToken) rt.notePoTokenProbeMiss?.();
+              if (parsed && !parsed.serviceIntegrityDimensions?.poToken) rt.notePoTokenProbeMiss?.();
             })
-            .catch(() => rt.notePoTokenProbeMiss?.());
+            .catch(() => {});
         }
         return watchHit;
       }

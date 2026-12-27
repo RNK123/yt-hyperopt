@@ -426,34 +426,24 @@ test('watch-comments: shouldCancelSliceOnReload ignores non-comment RELOAD_CONTI
     dispatchEvent: (ev) => dispatched.push(ev),
   };
 
-  // Start an active comment slice (10 items > headSize 4)
+  // /watch comments reload passes through unsliced without synthetic yt-append-continuation-items-action storms
   const items = Array.from({ length: 10 }, (_, i) => ({ commentThreadRenderer: { id: `c${i}` } }));
-  fireAction(commentsTarget, {
+  const cmd = {
     targetId: 'comments-section',
     slot: 'RELOAD_CONTINUATION_SLOT_BODY',
     continuationItems: items,
-  });
-  assert.equal(rafQueue.filter(Boolean).length, 1, 'comment slice pump should be scheduled');
+  };
+  fireAction(commentsTarget, cmd);
+  assert.equal(cmd.continuationItems.length, 10, '/watch comment reload must pass through unsliced');
+  assert.equal(rafQueue.filter(Boolean).length, 0, 'no comment slice pump should be scheduled on /watch');
 
-  // Non-comment RELOAD_CONTINUATION_SLOT_BODY must NOT cancel the active comment slice
   fireAction(nonCommentsTarget, {
     targetId: 'watch-next-feed',
     slot: 'RELOAD_CONTINUATION_SLOT_BODY',
     continuationItems: [{ compactVideoRenderer: { videoId: 'other' } }],
   });
-  const firstPump = rafQueue.shift();
-  assert.equal(typeof firstPump, 'function', 'non-comment reload must not cancel active comment slice');
-  firstPump();
-  assert.equal(dispatched.length, 1, 'active comment slice should dispatch its next chunk');
-  assert.equal(rafQueue.filter(Boolean).length, 1, 'remaining comment slice should stay scheduled');
-
-  // Comment target reload (or commentThreadRenderer payload) MUST cancel the active comment slice
-  fireAction(commentsTarget, {
-    targetId: 'comments-section',
-    slot: 'RELOAD_CONTINUATION_SLOT_BODY',
-    continuationItems: [{ commentThreadRenderer: { id: 'new' } }],
-  });
-  assert.equal(rafQueue.filter(Boolean).length, 0, 'comment reload must cancel active comment slice');
+  assert.equal(dispatched.length, 0, 'no synthetic yt-append-continuation-items-action events should be dispatched');
+  assert.equal(rafQueue.filter(Boolean).length, 0);
 });
 
 test('timer-scheduler: rebalanceIntervals does not push nearly-due timers forward on unthrottle', () => {

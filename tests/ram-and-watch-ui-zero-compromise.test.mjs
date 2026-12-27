@@ -355,6 +355,7 @@ test('idle-scheduler: promotes <=16ms Polymer frame jobs to microtasks during wa
   boost.wrapYt();
 
   let ran = 0;
+  boost.markNavStart();
   boost.runWithWatchPageDataUpdate(() => {
     win.yt.scheduler.instance.addJob(() => {
       ran += 1;

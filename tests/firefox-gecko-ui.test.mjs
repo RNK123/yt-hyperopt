@@ -440,43 +440,12 @@ test('watch-comments: capture-phase yt-action slices 20-item comments continuati
     },
   });
 
-  // Synchronously mutated in-place to 4 items
-  assert.equal(cmd.continuationItems.length, 4);
-  assert.equal(cmd.__ythoSliced, true);
-  assert.equal(rafs.length, 1);
-
-  // Active scroll defers pumping by up to 220ms (WATCH_COMMENTS_SCROLL_BURST_MS)
-  win.dispatch('scroll');
-  rafs.shift()();
-  assert.equal(dispatched.length, 0, 'must defer chunk pump while scroll is active');
-  assert.equal(timers.length, 1);
-  assert.ok(timers[0].ms > 0 && timers[0].ms <= 220);
-
-  // Once scroll settles (simulate scroll burst expired), drain remaining chunks (4 + 4 + continuation)
-  // Fast-forward by calling pump without active scroll
-  let delivered = 4;
-  let sawCont = false;
-  // Wait for timers/rafs after scroll window expires
-  const origNow = Date.now;
-  Date.now = () => origNow() + 250;
-  try {
-    timers.shift().fn();
-    let guard = 0;
-    while (rafs.length > 0 && guard++ < 10) {
-      rafs.shift()();
-    }
-  } finally {
-    Date.now = origNow;
-  }
-  for (const ev of dispatched) {
-    const chunk = ev.detail.args[0].appendContinuationItemsAction.continuationItems;
-    for (const it of chunk) {
-      if (it.continuationItemRenderer) sawCont = true;
-      else delivered += 1;
-    }
-  }
-  assert.equal(delivered, 12, 'all 12 comments delivered without loss');
-  assert.equal(sawCont, true, 'continuationItemRenderer preserved at tail');
+  // Passed through unsliced so native ytd-item-section-renderer initialCount=4 stamps incrementally
+  assert.equal(cmd.continuationItems.length, 13);
+  assert.equal(cmd.__ythoSliced, undefined);
+  assert.equal(rafs.length, 0);
+  assert.equal(timers.length, 0);
+  assert.equal(dispatched.length, 0);
 });
 
 test('idle-scheduler: pre-DCL yt.scheduler.instance setter trap + 96-job priority 1-3 micro-flush & cancelJob', async () => {
@@ -513,6 +482,7 @@ test('idle-scheduler: pre-DCL yt.scheduler.instance setter trap + 96-job priorit
   // Verify 96 priority 1-3 jobs are promoted during watchPageDataUpdateDepth > 0 and 97th falls through to native
   const ran = [];
   let canceledId = null;
+  idle.markNavStart();
   idle.runWithWatchPageDataUpdate(() => {
     for (let i = 0; i < 96; i++) {
       const prio = (i % 3) + 1; // 1, 2, 3

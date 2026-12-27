@@ -695,16 +695,12 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
               .then((parsed) => {
                 if (parsed) {
                   extractTargetFromGetWatchBody(parsed);
-                  if (!parsed.playerRequest?.serviceIntegrityDimensions?.poToken) {
+                  if (parsed.playerRequest && !parsed.playerRequest.serviceIntegrityDimensions?.poToken) {
                     rt.notePoTokenProbeMiss?.();
                   }
-                } else {
-                  rt.notePoTokenProbeMiss?.();
                 }
               })
-              .catch(() => {
-                rt.notePoTokenProbeMiss?.();
-              });
+              .catch(() => {});
           }
           rt.navW = null;
           return lookupGetWatchCacheOrInFlight(freshNav.target, reqSignal, baseFetch, thisArg, args, {
@@ -726,7 +722,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         if (
           baseCtx &&
           (useSplit || rt.hasSpecNext?.(freshNav.target)) &&
-          (!rt.needsPoTokenCapture?.() || Boolean(freshPoToken)) &&
+          ((!rt.expectsPoToken?.() && !rt.needsPoTokenCapture?.()) || Boolean(freshPoToken)) &&
           !hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) &&
           !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)
         ) {
@@ -735,16 +731,12 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
               .then((parsed) => {
                 if (parsed) {
                   extractTargetFromGetWatchBody(parsed);
-                  if (!parsed.playerRequest?.serviceIntegrityDimensions?.poToken) {
+                  if (parsed.playerRequest && !parsed.playerRequest.serviceIntegrityDimensions?.poToken) {
                     rt.notePoTokenProbeMiss?.();
                   }
-                } else {
-                  rt.notePoTokenProbeMiss?.();
                 }
               })
-              .catch(() => {
-                rt.notePoTokenProbeMiss?.();
-              });
+              .catch(() => {});
           }
           const fastTarget = freshNav.target;
           rt.navW = null;
@@ -758,7 +750,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) => {
         if (parsed) {
           const target = extractTargetFromGetWatchBody(parsed);
-          if (!parsed.playerRequest?.serviceIntegrityDimensions?.poToken) {
+          if (parsed.playerRequest && !parsed.playerRequest.serviceIntegrityDimensions?.poToken) {
             rt.notePoTokenProbeMiss?.();
           }
           if (target && target.videoId && !scannerApi.isLcFor(target.videoId)) {

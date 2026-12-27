@@ -585,17 +585,20 @@ export function createIdleSchedulerBoost(ctx) {
         return origAddJob.call(this, fn, nextPrio, 0);
       }
       // Promote priority-1/2/3 jobs:
-      // - Critical routing (ytd-page-manager) via microtask.
-      // - Cold feed boot, surrounding watch UI (sync hooks + post-video-ready window when schedThreshold < 4),
-      //   and Shorts UI overlay stamping (cold & SPA, bypassing setPriorityThreshold(4)) execute in
-      //   cooperative 4ms MessageChannel time-slices (0ms start delay, <=4ms max task slice)
-      //   so UI renders fast while paint (FCP/LCP) and media/MSE callbacks interleave seamlessly.
+      // - SPA watch/page routing (ytd-page-manager) via microtask.
+      // - Cold feed boot, cold /watch page-data routing (avoiding microtask concatenation onto
+      //   cold-boot Long Tasks), surrounding watch UI (sync hooks + post-video-ready window when
+      //   schedThreshold < 4), and Shorts UI overlay stamping execute in cooperative 4ms
+      //   MessageChannel time-slices (0ms start delay, <=4ms max task slice) so UI renders fast
+      //   while paint (FCP/LCP) and media/MSE callbacks interleave seamlessly.
       const coldFeedActive = isColdFeedBoostActive();
-      const coldWatchStartupGated = navStartedAt === 0 && schedThreshold >= 4 && isWatchOrLivePath();
-      const immediatePromote = watchPageDataUpdateDepth > 0 && !coldWatchStartupGated;
-      const inWatchUiWindow = !immediatePromote && watchUiUpdateDepth === 0 && priority === 3 && isWatchUiWindowActive();
-      const inShortsUiWindow = !immediatePromote && isShortsUiWindowActive();
-      const uiSlicePromote = !immediatePromote && (coldFeedActive || (watchUiUpdateDepth > 0 && !coldWatchStartupGated) || inWatchUiWindow || inShortsUiWindow);
+      const isColdWatch = navStartedAt === 0 && isWatchOrLivePath();
+      const coldWatchStartupGated = isColdWatch && schedThreshold >= 4;
+      const immediatePromote = watchPageDataUpdateDepth > 0 && !isColdWatch;
+      const coldWatchPagePromote = isColdWatch && watchPageDataUpdateDepth > 0 && !coldWatchStartupGated;
+      const inWatchUiWindow = !immediatePromote && !coldWatchPagePromote && watchUiUpdateDepth === 0 && priority === 3 && isWatchUiWindowActive();
+      const inShortsUiWindow = !immediatePromote && !coldWatchPagePromote && isShortsUiWindowActive();
+      const uiSlicePromote = !immediatePromote && (coldFeedActive || coldWatchPagePromote || (watchUiUpdateDepth > 0 && !coldWatchStartupGated) || inWatchUiWindow || inShortsUiWindow);
       const promoteEligible = immediatePromote || uiSlicePromote;
       const delayEligible = inWatchUiWindow
         ? (delayMs === undefined || delayMs === 0)
@@ -614,7 +617,7 @@ export function createIdleSchedulerBoost(ctx) {
           const pendingUiCount = (uiHighFns.length - uiHighHead) + (uiSliceFns.length - uiSliceHead);
           if (pendingUiCount < MAX_UI_SLICE_JOBS) {
             const jobId = --syntheticJobSeq;
-            if (priority === 3) {
+            if (priority === 3 || coldWatchPagePromote) {
               uiHighIds.push(jobId);
               uiHighFns.push(fn);
             } else {

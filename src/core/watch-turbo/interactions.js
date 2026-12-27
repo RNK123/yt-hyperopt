@@ -25,6 +25,7 @@ import {
 import { canUseSplitWatch } from './split-watch.js';
 
 const CARD_FALLBACK_SELECTOR = `${WT_VIDEO_CARD_SELECTOR}, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2`;
+const SHORTS_HOVER_SCROLL_QUIET_MS = 260;
 
 function isSeedlessShortsHref(href, origin) {
   const u = parseOriginUrl(href, origin || 'https://www.youtube.com');
@@ -70,6 +71,8 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
   let lastNonNavDownTs = 0;
   let shortsHoverTimer = null;
   let shortsHoverAnchor = null;
+  let shortsHoverScrollQuietUntil = 0;
+  let lastShortsHoverScrollY = typeof win.scrollY === 'number' ? win.scrollY : 0;
 
   const clearShortsHover = () => {
     if (shortsHoverTimer !== null) {
@@ -77,6 +80,12 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       shortsHoverTimer = null;
     }
     shortsHoverAnchor = null;
+  };
+
+  const onShortsHoverScroll = () => {
+    shortsHoverScrollQuietUntil = Date.now() + SHORTS_HOVER_SCROLL_QUIET_MS;
+    if (typeof win.scrollY === 'number') lastShortsHoverScrollY = win.scrollY;
+    clearShortsHover();
   };
 
   onSharedEvent(doc, 'seeking', () => {
@@ -381,11 +390,23 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       }
     }, { passive: true, capture: true });
 
+    onSharedEvent(win, 'scroll', onShortsHoverScroll, { passive: true });
+    onSharedEvent(win, 'wheel', onShortsHoverScroll, { passive: true });
+
     onSharedEvent(
       doc,
       'pointerover',
       (ev) => {
         if (!config.enabled || !config.warpWatchPrefetch || ev.pointerType === 'touch' || ev.buttons) return;
+        const now = Date.now();
+        const curScrollY = typeof win.scrollY === 'number' ? win.scrollY : lastShortsHoverScrollY;
+        if (curScrollY !== lastShortsHoverScrollY) {
+          lastShortsHoverScrollY = curScrollY;
+          shortsHoverScrollQuietUntil = now + SHORTS_HOVER_SCROLL_QUIET_MS;
+          clearShortsHover();
+          return;
+        }
+        if (now < shortsHoverScrollQuietUntil) return;
         const target = ev.target;
         const el = target && target.nodeType === 3 ? target.parentElement : target;
         let anchor = null;
@@ -419,6 +440,11 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
         shortsHoverTimer = st(() => {
           shortsHoverTimer = null;
           if (!config.enabled || !config.warpWatchPrefetch) return;
+          const curScrollY = typeof win.scrollY === 'number' ? win.scrollY : lastShortsHoverScrollY;
+          if (Date.now() < shortsHoverScrollQuietUntil || curScrollY !== lastShortsHoverScrollY) {
+            shortsHoverAnchor = null;
+            return;
+          }
           if (isSeedless) rt.pfShortsSeq?.({ lowPriority: true });
           else if (shortsTarget) pf.shorts(shortsTarget, null, { lowPriority: true });
         }, 100);
@@ -438,7 +464,10 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
       { passive: true, capture: true }
     );
 
-    onSharedEvent(win, 'yt-navigate-start', clearShortsHover, { passive: true });
+    onSharedEvent(win, 'yt-navigate-start', () => {
+      clearShortsHover();
+      if (typeof win.scrollY === 'number') lastShortsHoverScrollY = win.scrollY;
+    }, { passive: true });
   };
 
   runWhenDomReady(ctx, attachDeferredInteractiveListeners);
