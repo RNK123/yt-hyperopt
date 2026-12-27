@@ -14,6 +14,26 @@ import { plaIsSafeStaticAssetUrl } from './cold-preload.js';
 
 const STREAMING_URL_KEYS = ['serverAbrStreamingUrl', 'hlsManifestUrl', 'dashManifestUrl'];
 
+function extractHttpsOriginAndHost(rawUrl) {
+  if (!isStr(rawUrl) || !rawUrl.startsWith('https://')) return null;
+  let end = rawUrl.length;
+  const slashIdx = rawUrl.indexOf('/', 8);
+  const queryIdx = rawUrl.indexOf('?', 8);
+  const hashIdx = rawUrl.indexOf('#', 8);
+  if (slashIdx !== -1 && slashIdx < end) end = slashIdx;
+  if (queryIdx !== -1 && queryIdx < end) end = queryIdx;
+  if (hashIdx !== -1 && hashIdx < end) end = hashIdx;
+  if (end <= 8) return null;
+  const authority = rawUrl.slice(8, end);
+  if (authority.indexOf('@') !== -1) return null;
+  const colonIdx = authority.indexOf(':');
+  const host = (colonIdx !== -1 ? authority.slice(0, colonIdx) : authority).toLowerCase();
+  if (!host) return null;
+  const port = colonIdx !== -1 ? authority.slice(colonIdx + 1) : '';
+  const origin = !port || port === '443' ? `https://${host}` : `https://${host}:${port}`;
+  return { origin, host };
+}
+
 export function createPageLoadWarmups(
   ctx,
   attachPreconnect,
@@ -109,19 +129,17 @@ export function createPageLoadWarmups(
     const maxOrigins = 2;
     const warmedOrigins = new Set();
     for (let i = 0; i < rawUrls.length && warmedOrigins.size < maxOrigins; i++) {
-      try {
-        const u = new URL(rawUrls[i]);
-        if (u.protocol === 'https:' && isGooglevideoHost(u.hostname) && !warmedOrigins.has(u.origin)) {
-          warmedOrigins.add(u.origin);
-          if (isColdPreDcl) {
-            attachPreconnect(u.origin, true, true);
-          } else if (isFn(warmMediaOrigin)) {
-            warmMediaOrigin(u.origin);
-          } else {
-            attachPreconnect(u.origin, true, true);
-          }
+      const parsed = extractHttpsOriginAndHost(rawUrls[i]);
+      if (parsed && isGooglevideoHost(parsed.host) && !warmedOrigins.has(parsed.origin)) {
+        warmedOrigins.add(parsed.origin);
+        if (isColdPreDcl) {
+          attachPreconnect(parsed.origin, true, true);
+        } else if (isFn(warmMediaOrigin)) {
+          warmMediaOrigin(parsed.origin);
+        } else {
+          attachPreconnect(parsed.origin, true, true);
         }
-      } catch {}
+      }
     }
   }
 
@@ -190,9 +208,6 @@ export function createPageLoadWarmups(
   return {
     onAssetsDiscovered: onPlayerAssetsDiscovered,
     getDiscoveredAssets,
-    preloadCachedStaticAssets() {},
-    scanPolymerScript: () => null,
-    scheduleDeferredPolymerScan() {},
     cancelPostLoadWarmup() {},
     warmMedia: warmInitialMediaOrigin,
     warmMediaFromResp: warmMediaOriginFromResp,

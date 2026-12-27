@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installPageLoadAccelerator } from '../src/core/page-load-accelerator.js';
+import { createPageLoadWarmups } from '../src/core/page-load-accelerator/warmups.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 
@@ -322,4 +323,33 @@ test('page-load-accelerator preconnects i.ytimg.com at document_start on /watch,
   assert.equal(appendedChan.includes('https://yt3.googleusercontent.com'), true);
   assert.equal(appendedChan.includes('https://www.gstatic.com'), true);
   assert.equal(appendedChan.length, 5);
+});
+
+test('warmups extracts googlevideo origins without URL constructor and drops dead stubs', () => {
+  const warmed = [];
+  const warmups = createPageLoadWarmups(
+    { win: { location: { pathname: '/watch' } }, doc: { readyState: 'loading' }, config: { ...DEFAULT_CONFIG }, stats: createStats() },
+    (origin) => warmed.push(origin)
+  );
+
+  assert.equal(warmups.preloadCachedStaticAssets, undefined);
+  assert.equal(warmups.scanPolymerScript, undefined);
+  assert.equal(warmups.scheduleDeferredPolymerScan, undefined);
+  assert.equal(typeof warmups.cancelPostLoadWarmup, 'function');
+  assert.equal(typeof warmups.deferCommentsHint, 'function');
+
+  warmups.warmMediaFromResp({
+    streamingData: {
+      hlsManifestUrl: 'https://user:pass@rr1---sn-a.googlevideo.com/api/manifest',
+      dashManifestUrl: 'http://rr1---sn-a.googlevideo.com/api/manifest',
+      serverAbrStreamingUrl: 'https://RR1---SN-A.GOOGLEVIDEO.COM:443/videoplayback?id=1',
+      adaptiveFormats: [
+        { url: 'https://rr1---sn-a.googlevideo.com/videoplayback?id=v&itag=137', height: 720, mimeType: 'video/mp4' },
+        { url: 'https://rr2---sn-b.googlevideo.com:8443/videoplayback?id=a&itag=140', mimeType: 'audio/mp4' },
+        { url: 'https://evil.example.com/videoplayback?id=e&itag=137', height: 720, mimeType: 'video/mp4' },
+      ],
+    },
+  });
+
+  assert.deepEqual(warmed, ['https://rr1---sn-a.googlevideo.com', 'https://rr2---sn-b.googlevideo.com:8443']);
 });

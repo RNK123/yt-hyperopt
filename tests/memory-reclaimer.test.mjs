@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { installMemoryReclaimer, TRANSPARENT_1X1_GIF } from '../src/core/memory-reclaimer.js';
+import { dom2IsExcludedImgAncestor } from '../src/core/memory-reclaimer/dom-pruner.js';
 import { DEFAULT_CONFIG } from '../src/core/config.js';
 import { createStats } from '../src/core/stats.js';
 
@@ -354,4 +355,27 @@ test('memory-reclaimer IO skips offloadImage during fullscreen/transition and de
   } finally {
     Date.now = realNow;
   }
+});
+
+test('dom2IsExcludedImgAncestor short-circuits on YT-LOCKUP-VIEW-MODEL (YouTube 2026 card container)', () => {
+  let climbedPastLockup = false;
+  const sentinelParent = {
+    get tagName() {
+      climbedPastLockup = true;
+      return 'YTD-WATCH-NEXT-SECONDARY-RESULTS-RENDERER';
+    },
+    get parentElement() {
+      climbedPastLockup = true;
+      return null;
+    },
+  };
+  const lockup = {
+    tagName: 'YT-LOCKUP-VIEW-MODEL',
+    id: '',
+    className: '',
+    parentElement: sentinelParent,
+  };
+  const img = { tagName: 'IMG', id: '', className: '', parentElement: lockup };
+  assert.equal(dom2IsExcludedImgAncestor(img), false);
+  assert.equal(climbedPastLockup, false);
 });

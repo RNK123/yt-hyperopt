@@ -4,7 +4,7 @@ const MR_IMG_SELECTOR = 'img[src]';
 export const MR_IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
 
 const MR_STOP_TAGS = new Set([
-  'YTD-RICH-ITEM-RENDERER', 'YTD-RICH-GRID-ROW', 'YTD-RICH-GRID-RENDERER',
+  'YTD-RICH-ITEM-RENDERER', 'YT-LOCKUP-VIEW-MODEL', 'YTD-RICH-GRID-ROW', 'YTD-RICH-GRID-RENDERER',
   'YTD-COMMENTS', 'YTD-APP', 'BODY', 'HTML',
 ]);
 const MR_EXCLUDED_CLASSES = ['html5-video-player', 'ytp-tooltip-bg', 'ytp-cued-thumbnail-overlay-image', 'reel-video-in-sequence-new'];
