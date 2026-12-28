@@ -243,12 +243,14 @@ export function installSpaHeapGuard(ctx, reclaimer) {
       if (!reason) return;
       const targetUrl = parseNavigableSameOriginUrl(anchor, win);
       if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;
+      const inShorts = (win.location?.pathname || '').startsWith('/shorts/');
+      const inFs = Boolean(doc?.fullscreenElement || doc?.webkitFullscreenElement || doc?.mozFullScreenElement);
+      if (inShorts && inFs) return;
       const now = Date.now();
       if (now - lastHardResetAt < HARD_RESET_COOLDOWN_MS) {
         return;
       }
       lastHardResetAt = now;
-
       ev.preventDefault();
       ev.stopImmediatePropagation?.();
       stats.hardResetsTriggered += 1;

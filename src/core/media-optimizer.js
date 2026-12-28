@@ -23,6 +23,7 @@ export function installMediaOptimizer(ctx) {
   let hiddenTrimTimer = null;
   let activeVideo = null;
   let lastTrimVideo = null;
+  let lastTrimVideoSrc = '';
   let lastTrimCurrentTime = -1;
   let lastMaxFreedSec = 0;
 
@@ -38,6 +39,7 @@ export function installMediaOptimizer(ctx) {
 
   function resetTrimGate() {
     lastTrimVideo = null;
+    lastTrimVideoSrc = '';
     lastTrimCurrentTime = -1;
     lastMaxFreedSec = 0;
   }
@@ -229,6 +231,7 @@ export function installMediaOptimizer(ctx) {
       stopTrimTimer();
       return;
     }
+    if ((win.location?.pathname || '').startsWith('/shorts/')) return;
     const now = Date.now();
     if (now < fullscreenPauseUntil || now < seekCooldownUntil) return;
     if (trackedBuffers.size === 0) {
@@ -254,13 +257,16 @@ export function installMediaOptimizer(ctx) {
     const safeBackMargin = Math.max(config.keepPastBufferSeconds || 15, 10);
     const safeCutoff = currentTime - safeBackMargin;
     if (safeCutoff <= 0) return;
+    const videoSrc = video.currentSrc || video.src || '';
+    const videoSrcObject = video.srcObject || null;
+    if (video === lastTrimVideo && videoSrc !== lastTrimVideoSrc) {
+      resetTrimGate();
+    }
     const minFreedSec = allowPausedHidden && doc.hidden ? 10 : 45;
     if (!force && !allowPausedHidden && video === lastTrimVideo && lastTrimCurrentTime >= 0 && currentTime >= lastTrimCurrentTime) {
       if ((currentTime - lastTrimCurrentTime) + lastMaxFreedSec < minFreedSec) return;
     }
     const minForwardBufferSec = allowPausedHidden && doc.hidden ? 8 : 15;
-    const videoSrc = video.currentSrc || video.src || '';
-    const videoSrcObject = video.srcObject || null;
     let maxFreedThisPass = 0;
     let trimmedThisPass = false;
 
@@ -311,6 +317,7 @@ export function installMediaOptimizer(ctx) {
       }
     }
     lastTrimVideo = video;
+    lastTrimVideoSrc = videoSrc;
     lastTrimCurrentTime = currentTime;
     lastMaxFreedSec = trimmedThisPass ? 0 : maxFreedThisPass;
     if (trackedBuffers.size === 0) {

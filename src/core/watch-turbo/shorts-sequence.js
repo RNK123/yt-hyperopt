@@ -16,8 +16,9 @@ import {
 
 const SHORTS_SEQ_CACHE_TTL_MS = 15_000;
 const SHORTS_SEEDED_SEQ_TTL_MS = 20_000;
-const SHORTS_SEQ_LOOKAHEAD_MAX = 2;
+const SHORTS_SEQ_LOOKAHEAD_MAX = 3;
 const SHORTS_SEQ_POST_NAV_DEFER_MS = 180;
+const SHORTS_OPAQUE_RACE_WINDOW_MS = 120;
 
 export function createShortsSequenceManager(ctx, rt, boost, deps) {
   const { win, config, stats } = ctx;
@@ -34,6 +35,8 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
   let seqFlight = null;
   let seqGen = 0;
   let seedlessNavTs = 0;
+  let lastOpaqueNavTs = 0;
+  let lastOpaqueNavVid = null;
 
   function extractUpcomingShortsFromSeq(parsed, curVid, maxCount = SHORTS_SEQ_LOOKAHEAD_MAX) {
     const entries = parsed?.entries;
@@ -292,7 +295,7 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
         flight.claimed = true;
         seededSeqFlight.delete(flightKey);
         return flight.promise.then((rec) => {
-          if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+          if (reqSignal?.aborted || rt.wGen !== startGen || seqGen !== startSeqGen) return baseFetch.apply(thisArg, args);
           if (rec && (!reqSeqParams || rec.sequenceParams === reqSeqParams)) {
             return serveSeededSequence(flightKey, rec, startGen, startSeqGen);
           }
@@ -356,8 +359,15 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
         }
       } else {
         // 0ms fast path for opaque/gzipped Request bodies when rt.navS identifies the clicked Short
-        const navS = rt.navS && Date.now() - rt.navS.ts < 2500 ? rt.navS : null;
-        if (navS && navS.videoId && navS.sequenceParams) {
+        const nowTs = Date.now();
+        const navS = rt.navS && nowTs - rt.navS.ts < 2500 ? rt.navS : null;
+        const pathVid = extractShortsPathVideoId(win.location?.pathname);
+        const navSGenValid = navS && (navS.gen === undefined || navS.gen === startGen);
+        const pathMatchesNavS = !pathVid || (navS && pathVid === navS.videoId);
+        const activeChainRace = Boolean(navS && lastOpaqueNavVid && lastOpaqueNavVid !== navS.videoId && nowTs - lastOpaqueNavTs < SHORTS_OPAQUE_RACE_WINDOW_MS);
+        if (navS && navS.videoId && navS.sequenceParams && navSGenValid && pathMatchesNavS && !activeChainRace) {
+          lastOpaqueNavVid = navS.videoId;
+          lastOpaqueNavTs = nowTs;
           const hit = lookupSeededSequence(
             navS.videoId,
             navS.sequenceParams,
@@ -441,6 +451,8 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
       seededSeqFlight.clear();
     }
     seedlessNavTs = 0;
+    lastOpaqueNavTs = 0;
+    lastOpaqueNavVid = null;
   }
 
   return {

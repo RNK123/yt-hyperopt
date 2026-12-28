@@ -435,7 +435,7 @@ test('shorts-turbo: reel_watch_sequence speculatively prefetches next 1-2 upcomi
     useUnifiedPointer: false,
   });
 
-  // Trigger reel_watch_sequence -> passes genuine sequence through and non-blockingly prefetches at most 2 upcoming Shorts
+  // Trigger reel_watch_sequence -> passes genuine sequence through and non-blockingly prefetches up to 3 upcoming Shorts for rapid chaining
   const seqRes = await handle.handleFetch('/youtubei/v1/reel/reel_watch_sequence', {
     method: 'POST',
     body: '{}',
@@ -444,10 +444,10 @@ test('shorts-turbo: reel_watch_sequence speculatively prefetches next 1-2 upcomi
   assert.equal(seqJson.entries.length, 3);
   await wait(50);
   const prefetchedReels = networkCalls.filter((c) => c.url.includes('reel_item_watch'));
-  assert.equal(prefetchedReels.length, 2, 'Must prefetch at most 2 upcoming Shorts from reel_watch_sequence');
+  assert.equal(prefetchedReels.length, 3, 'Must prefetch up to 3 upcoming Shorts from reel_watch_sequence for rapid chaining');
   assert.equal(prefetchedReels.some((c) => c.body.includes('seqShort001')), true);
   assert.equal(prefetchedReels.some((c) => c.body.includes('seqShort002')), true);
-  assert.equal(prefetchedReels.some((c) => c.body.includes('seqShort003')), false);
+  assert.equal(prefetchedReels.some((c) => c.body.includes('seqShort003')), true);
 
   // Upcoming Short prefetched from sequence hits 0ms metadata-only cache even when playerRequest.params is omitted
   const callsBeforeHit = networkCalls.length;

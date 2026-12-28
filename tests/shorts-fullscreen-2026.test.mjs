@@ -127,7 +127,7 @@ function makeDoc(locationPath = '/shorts/abc123') {
 test('buildExperimentFlags base flags', () => {
   const f = buildExperimentFlags({ enabled: true, patchYtcfg: true, reduceBlurFilters: true, disableLottieAnimations: true, silenceTelemetry: true });
   assert.equal(f.web_shorts_hide_fullscreen_and_captions_for_ask, false);
-  assert.equal(f.web_shorts_stop_player_on_early_deactivate, true);
+  assert.equal(f.web_shorts_stop_player_on_early_deactivate, false);
   assert.equal(f.web_disable_backdrop_filter, true);
   assert.equal(f.delhi_modern_web_player_disable_frosted_glass, true);
   assert.equal(f.web_enable_rive_animated_like_icon, false);

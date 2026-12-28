@@ -5,23 +5,26 @@ export const MR_IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead
 
 const MR_STOP_TAGS = new Set([
   'YTD-RICH-ITEM-RENDERER', 'YT-LOCKUP-VIEW-MODEL', 'YTD-RICH-GRID-ROW', 'YTD-RICH-GRID-RENDERER',
-  'YTD-COMMENTS', 'YTD-APP', 'BODY', 'HTML',
+  'YTD-COMMENTS', 'YTD-SHORTS', 'YTD-APP', 'BODY', 'HTML',
 ]);
-const MR_EXCLUDED_CLASSES = ['html5-video-player', 'ytp-tooltip-bg', 'ytp-cued-thumbnail-overlay-image', 'reel-video-in-sequence-new'];
+const MR_EXCLUDED_CLASSES = ['html5-video-player', 'ytp-tooltip-bg', 'ytp-cued-thumbnail-overlay-image', 'reel-video-in-sequence-new', 'reel-video-in-sequence-thumbnail'];
 
 export function dom2IsExcludedImgAncestor(img) {
   let el = img;
-  let sawPlayerWrapper = false;
   while (el) {
-    if (el.id === 'movie_player' || el.id === 'shorts-player' || el.tagName === 'YTD-MASTHEAD') return true;
+    if (
+      el.id === 'movie_player' ||
+      el.id === 'shorts-player' ||
+      el.tagName === 'YTD-MASTHEAD' ||
+      el.tagName === 'YTD-REEL-VIDEO-RENDERER' ||
+      el.tagName === 'YTD-REEL-VIDEO-RENDERER-COW'
+    ) return true;
     if (MR_STOP_TAGS.has(el.tagName)) return false;
-    if (sawPlayerWrapper && (el.tagName === 'YTD-REEL-VIDEO-RENDERER' || el.tagName === 'YTD-REEL-VIDEO-RENDERER-COW')) return true;
     const cls = el.className;
     if (typeof cls === 'string' && cls.length > 0 && (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video'))) {
       const cl = el.classList;
       if (cl) {
         for (let i = 0; i < MR_EXCLUDED_CLASSES.length; i++) if (cl.contains(MR_EXCLUDED_CLASSES[i])) return true;
-        if (cl.contains('player-wrapper')) sawPlayerWrapper = true;
       }
     }
     el = el.parentElement;

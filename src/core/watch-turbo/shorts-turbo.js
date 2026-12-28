@@ -21,8 +21,9 @@ import {
 import { claimSplitWatchPlayer } from './split-watch.js';
 import { createShortsSequenceManager } from './shorts-sequence.js';
 
-const SHORTS_CACHE_MAX_ENTRIES = 4;
+const SHORTS_CACHE_MAX_ENTRIES = 6;
 const SHORTS_CACHE_TTL_MS = 30_000;
+const SHORTS_BACK_REUSE_TTL_MS = 20_000;
 const SHORTS_MAX_TRACKED_IDS = 64;
 const SHORTS_BYTES_STREAMING_DATA = [34, 115, 116, 114, 101, 97, 109, 105, 110, 103, 68, 97, 116, 97, 34]; // "streamingData"
 const SHORTS_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
@@ -317,7 +318,14 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   }
 
   function serveCachedShorts(cacheMap, videoId, rec, clearNavS = false) {
-    cacheMap.delete(videoId);
+    const now = Date.now();
+    if (rec && (!rec.expiresAt || rec.expiresAt > now)) {
+      rec.expiresAt = Math.min(rec.expiresAt || now + SHORTS_BACK_REUSE_TTL_MS, now + SHORTS_BACK_REUSE_TTL_MS);
+      cacheMap.delete(videoId);
+      cacheMap.set(videoId, rec);
+    } else {
+      cacheMap.delete(videoId);
+    }
     if (clearNavS) {
       rt.navS = null;
       lastServedShortVid = videoId;

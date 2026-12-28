@@ -740,7 +740,8 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
     }
     onSharedEvent(win, 'yt-navigate-start', () => {
-      if (!initialNavDone && Date.now() - deferredBootAt <= 3000) return;
+      const isShortsNav = (win.location?.pathname || '').startsWith('/shorts/');
+      if (!isShortsNav && !initialNavDone && Date.now() - deferredBootAt <= 3000) return;
       initialNavDone = true;
       ensureInteractionPhaseA();
       ensurePhaseB();

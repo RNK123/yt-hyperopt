@@ -51,7 +51,7 @@ export function buildExperimentFlags(c) {
   const f = {
     web_concurrent_inline_playback_max_players: c.maxInlinePreviewPlayers ?? 0,
     web_shorts_hide_fullscreen_and_captions_for_ask: false,
-    web_shorts_stop_player_on_early_deactivate: true,
+    web_shorts_stop_player_on_early_deactivate: false,
   };
   ytcfgSetF(f, true, 'tuner_should_defer_detach passive_event_listeners M_background_X', 'kevlar_');
   ytcfgSetF(f, true, 'fix_remove_items_by_author_leak fix_remove_items_by_author_ticker_leak prune_all_participants_char_map Buse_emoji_manager_singleton', 'live_chat_');
@@ -59,15 +59,14 @@ export function buildExperimentFlags(c) {
 
   if (c.instantWatchPaint || c.warpHydrationBoost) {
     ytcfgSetF(f, 0, 'exit_ms wait_ms enter_ms enter_fast_ms Eexit_ms Ewait_ms Eenter_ms Enext_deOms Enext_enter_ms Enext_enter_fast_ms Enext_exit_ms Enext_wait_ms', 'web_page_transition_');
-    ytcfgSetF(f, 0, 'swatcheroo_provide_all_data_deOms Bbrowse_page_RD_deOms mBdeOresponse_received_acDs BHcow_overOdefer_max_ms Bcold_open_ND_initial_delay Bcold_open_ND_min_pOms');
-    ytcfgSetF(f, false, 'streamFEdeO400 thumbnail_to_ERD thumbnail_to_ERD_continuous deOscroll_to_top_durFRD Hstop_schedulerSJ_response Hcow_defer_overOuntil_playback seeded_Hidle_initial_data Hshow_overOwhen_renderFfinished Hfade_overlay', 'web_');
+    ytcfgSetF(f, 0, 'swatcheroo_provide_all_data_deOms Bbrowse_page_RD_deOms mBdeOresponse_received_acDs Bcold_open_ND_initial_delay Bcold_open_ND_min_pOms');
+    ytcfgSetF(f, false, 'streamFEdeO400 thumbnail_to_ERD thumbnail_to_ERD_continuous deOscroll_to_top_durFRD Hstop_schedulerSJ_response', 'web_');
     ytcfgSetF(f, false, 'mBHstop_schedulerSJ_response service_worker_push_home_page_prompt service_worker_push_Epage_prompt');
     ytcfgSetF(f, true, 'BHX_service_Cd KC_HX_in_sequence BHearly_continuaD Khome_skeleton Kprevent_polymer_dynamic_font_load');
     Object.assign(f, {
       web_page_transition_type: 'none',
-      prefetch_coordinator_max_inflight_requests: 2,
-      web_shorts_early_continuation_number_prior_to_last_short: 2,
-      web_shorts_overlay_render_priority: 'IMMEDIATE',
+      prefetch_coordinator_max_inflight_requests: 4,
+      web_shorts_early_continuation_number_prior_to_last_short: 4,
     });
   }
 
@@ -132,7 +131,7 @@ export function buildPlayerFlagOverrideMap(c) {
     for (const k in o) m.set(k, String(o[k]));
   };
 
-  ytcfgSetM(m, true, 'vod_stopY_when_U_to_end HstopY_when_U_to_end filter_software_decoded_av1Zlive', 'html5_');
+  ytcfgSetM(m, true, 'vod_stopY_when_U_to_end filter_software_decoded_av1Zlive', 'html5_');
   ytcfgSetM(m, false, 'allow_software_decoded_sdr_av1Zlive allow_multiview_tile_V allow_VFwith_idle_only_TZsabr', 'html5_');
 
   if (c.instantWatchPaint || c.warpHydrationBoost) {
@@ -142,7 +141,6 @@ export function buildPlayerFlagOverrideMap(c) {
     addObj({
       html5_min_readbehind_secs: 10,
       html5_min_readbehind_cap_secs: 15,
-      html5_gapless_ended_transition_buffer_ms: 50,
       html5_preload_wait_time_secs: '0.0',
     });
   }
