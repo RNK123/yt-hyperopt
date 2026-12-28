@@ -555,25 +555,9 @@ export function installDeferredFullscreen(ctx) {
           return true;
         }
       } else {
-        const reqFs = shortsEl?.requestFullscreen || shortsEl?.webkitRequestFullscreen || shortsEl?.mozRequestFullScreen;
+        const reqFs = doc.documentElement?.requestFullscreen || doc.documentElement?.webkitRequestFullscreen || doc.documentElement?.mozRequestFullScreen;
         if (isFn(reqFs)) {
-          try {
-            const p = reqFs.call(shortsEl);
-            if (p && isFn(p.catch)) {
-              p.catch(() => {
-                const fbFn = doc.documentElement?.requestFullscreen || doc.documentElement?.webkitRequestFullscreen || doc.documentElement?.mozRequestFullScreen;
-                if (isFn(fbFn)) {
-                  const p2 = fbFn.call(doc.documentElement);
-                  if (p2 && isFn(p2.catch)) p2.catch(() => {});
-                }
-              });
-            }
-            return true;
-          } catch {}
-        }
-        const fbFn = doc.documentElement?.requestFullscreen || doc.documentElement?.webkitRequestFullscreen || doc.documentElement?.mozRequestFullScreen;
-        if (isFn(fbFn)) {
-          const p = fbFn.call(doc.documentElement);
+          const p = reqFs.call(doc.documentElement);
           if (p && isFn(p.catch)) p.catch(() => {});
           return true;
         }

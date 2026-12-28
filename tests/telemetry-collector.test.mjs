@@ -687,3 +687,20 @@ test('telemetry-collector invalidates delayed user-initiated cold play, deduplic
 
   collector.destroy();
 });
+
+test('telemetry-store retains and reports shortsCommentOpenMs timing bucket', async () => {
+  const mod = loadTelemetryStoreModule();
+  const store = mod.createTelemetryStore({
+    runtime: { getManifest: () => ({ version: '9.9.23' }) },
+    storage: { local: { async get() { return {}; }, async set() {} } },
+  });
+  await store.ingest({
+    ts: Date.now(),
+    newSession: true,
+    timings: { shortsCommentOpenMs: [120, 180, 240] },
+    deltas: {},
+  });
+  const report = await store.getReport();
+  assert.equal(report.timings?.shortsCommentOpenMs?.count, 3);
+  assert.equal(report.timings?.shortsCommentOpenMs?.p50Ms, 180);
+});

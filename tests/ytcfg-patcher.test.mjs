@@ -57,7 +57,7 @@ test('ytcfg-patcher patches 2026 EXPERIMENT_FLAGS, top-level caps, ytcfg.d(), an
   assert.equal(store.EXPERIMENT_FLAGS.web_thumbnail_to_watch_transition, false);
   assert.equal(store.EXPERIMENT_FLAGS.web_thumbnail_to_watch_transition_continuous, false);
   assert.equal(store.EXPERIMENT_FLAGS.desktop_delay_player_resizing, true);
-  assert.equal(store.EXPERIMENT_FLAGS.prefetch_coordinator_max_inflight_requests, 2);
+  assert.equal(store.EXPERIMENT_FLAGS.prefetch_coordinator_max_inflight_requests, 4);
   assert.equal(store.EXPERIMENT_FLAGS.web_imp_prefetch_hover_delay_ms, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_imp_prefetch_pointer_intent_settle_delay_ms, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_watch_clear_data_on_page_dispose, undefined);
@@ -72,12 +72,12 @@ test('ytcfg-patcher patches 2026 EXPERIMENT_FLAGS, top-level caps, ytcfg.d(), an
   assert.equal(store.EXPERIMENT_FLAGS.web_watch_stop_scheduler_on_player_response, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_shorts_stop_scheduler_on_player_response, false);
   assert.equal(store.EXPERIMENT_FLAGS.mweb_shorts_stop_scheduler_on_player_response, false);
-  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_overlay_render_priority, 'IMMEDIATE');
-  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_cow_defer_overlay_until_playback, false);
-  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_cow_overlay_defer_max_ms, 0);
-  assert.equal(store.EXPERIMENT_FLAGS.web_seeded_shorts_idle_initial_data, false);
-  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_show_overlay_when_rendering_finished, false);
-  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_fade_overlay, false);
+  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_overlay_render_priority, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_cow_defer_overlay_until_playback, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_cow_overlay_defer_max_ms, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.web_seeded_shorts_idle_initial_data, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_show_overlay_when_rendering_finished, undefined);
+  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_fade_overlay, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.web_streaming_watch, true);
   assert.equal(store.EXPERIMENT_FLAGS.mweb_streaming_watch, undefined);
   assert.equal(store.EXPERIMENT_FLAGS.wug_networking_gzip_request, true);

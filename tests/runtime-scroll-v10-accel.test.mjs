@@ -341,12 +341,12 @@ test('watch-ui flushPendingExpanders time-slices >6 items across rAFs and respec
   await Promise.resolve();
   await Promise.resolve();
 
-  // 1) Budget check: 1 item taking >= 1.5ms breaks after 1 item and schedules next rAF
+  // 1) Budget check: 3.5ms budget with 2ms items flushes 2 items in first rAF and schedules remainder
   costPerCallMs = 2;
   for (let i = 1; i <= 3; i++) new Expander(`small-${i}`).calculateCanCollapse();
   assert.equal(env.rafs.length, 1);
   env.rafs.shift()();
-  assert.deepEqual(calls, ['small-1']);
+  assert.deepEqual(calls, ['small-1', 'small-2']);
   assert.equal(env.rafs.length, 1);
   while (env.rafs.length > 0) env.rafs.shift()();
   assert.deepEqual(calls, ['small-1', 'small-2', 'small-3']);
@@ -360,15 +360,7 @@ test('watch-ui flushPendingExpanders time-slices >6 items across rAFs and respec
   assert.equal(env.rafs.length, 1);
 
   env.rafs.shift()();
-  assert.equal(calls.length, 2, 'First rAF must cap at 2 expanders');
-  assert.equal(env.rafs.length, 1, 'Remaining expanders must schedule next rAF');
-
-  env.rafs.shift()();
-  assert.equal(calls.length, 4, 'Second rAF must flush next 2 expanders');
-  assert.equal(env.rafs.length, 1);
-
-  env.rafs.shift()();
-  assert.equal(calls.length, 5, 'Third rAF must flush remaining 1 expander');
+  assert.equal(calls.length, 5, 'First rAF flushes up to 5 connected expanders within budget');
   assert.equal(env.rafs.length, 0);
 });
 

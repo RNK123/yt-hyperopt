@@ -1,15 +1,16 @@
 import { isFn, isShortsPath, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
 import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from './patch-utils.js';
+import { createShortsSelfHeal, SHORTS_WATCHDOG_FAST_MS } from './shorts-recovery.js';
 
 const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
 const SHORTS_WHEEL_EXCLUDE_SELECTOR =
   'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, ytd-comments, ytd-macro-markers-list-renderer, tp-yt-paper-dialog, ytd-popup-container, yt-sheet-view-model, yt-dialog-view-model, .ytp-popup, [role="dialog"], [role="menu"], input, textarea, select';
 const SHORTS_WHEEL_COOLDOWN_MS = 50;
+const SHORTS_TRACKPAD_COOLDOWN_MS = 180;
+const SHORTS_DISCRETE_WHEEL_THRESHOLD = 80;
 const SHORTS_WHEEL_PIXEL_THRESHOLD = 24;
 const SHORTS_WHEEL_ACCUM_RESET_MS = 140;
-const SHORTS_WATCHDOG_FAST_MS = 120;
-const SHORTS_WATCHDOG_RECOVERY_MS = 420;
-const SHORTS_SETTLE_MIN_MS = 100;
+const SHORTS_PAUSE_CONTROLS_SELECTOR = '#shorts-player, ytd-shorts-player-controls, desktop-shorts-player-controls, #play-pause-button-shape';
 const SHORTS_SNAP_EPSILON_PX = 4;
 const SHORTS_SCROLLABLE_CACHE_MS = 200;
 const POLYMER_OVERLAY_TAGS = ['tp-yt-iron-dropdown', 'tp-yt-paper-dialog'];
@@ -97,8 +98,18 @@ export function installDeferredShortsSnap(ctx) {
   }, { passive: true });
 
   if (doc && isFn(doc.addEventListener)) {
+    const isEditableTarget = (raw) => {
+      const t = unwrapTextNode(raw);
+      if (!t) return false;
+      const tag = t.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (t.isContentEditable) return true;
+      return Boolean(isFn(t.closest) && t.closest('[contenteditable="true"], [contenteditable=""], input, textarea, select'));
+    };
+
     onSharedEvent(doc, 'keydown', (ev) => {
       if (!config.enabled || activeShortsEntries.size === 0) return;
+      if (isEditableTarget(ev?.target)) return;
       const k = ev?.key;
       const isNavKey = k === 'ArrowDown' || k === 'ArrowUp';
       const isPauseKey = k === ' ' || k === 'Spacebar' || k === 'k' || k === 'K';
@@ -112,7 +123,7 @@ export function installDeferredShortsSnap(ctx) {
         if (isNavKey) {
           entry.onNavActivity();
         } else {
-          entry.setUserPaused(true);
+          entry.markPauseIntent();
         }
       }
     }, { capture: true, passive: true });
@@ -122,7 +133,7 @@ export function installDeferredShortsSnap(ctx) {
       const t = unwrapTextNode(ev?.target);
       if (!t || !isFn(t.closest)) return;
       const isNavBtn = Boolean(t.closest('#navigation-button-down, #navigation-button-up'));
-      const isPlayerClick = !isNavBtn && Boolean(t.closest('#shorts-player'));
+      const isPlayerClick = !isNavBtn && Boolean(t.closest(SHORTS_PAUSE_CONTROLS_SELECTOR));
       if (!isNavBtn && !isPlayerClick) return;
       for (const entry of activeShortsEntries) {
         if (entry.scroller?.isConnected === false) {
@@ -133,7 +144,40 @@ export function installDeferredShortsSnap(ctx) {
         if (isNavBtn) {
           entry.onNavActivity();
         } else {
+          entry.markPauseIntent();
+        }
+      }
+    }, { capture: true, passive: true });
+
+    onSharedEvent(doc, 'pause', (ev) => {
+      if (!config.enabled || activeShortsEntries.size === 0) return;
+      const t = unwrapTextNode(ev?.target);
+      if (!t || t.tagName !== 'VIDEO') return;
+      const now = Date.now();
+      for (const entry of activeShortsEntries) {
+        if (entry.scroller?.isConnected === false) {
+          entry.clearHeal?.();
+          activeShortsEntries.delete(entry);
+          continue;
+        }
+        if (entry.containsNode?.(t) && entry.hasRecentPauseIntent(now)) {
           entry.setUserPaused(true);
+        }
+      }
+    }, { capture: true, passive: true });
+
+    onSharedEvent(doc, 'play', (ev) => {
+      if (!config.enabled || activeShortsEntries.size === 0) return;
+      const t = unwrapTextNode(ev?.target);
+      if (!t || t.tagName !== 'VIDEO') return;
+      for (const entry of activeShortsEntries) {
+        if (entry.scroller?.isConnected === false) {
+          entry.clearHeal?.();
+          activeShortsEntries.delete(entry);
+          continue;
+        }
+        if (entry.containsNode?.(t)) {
+          entry.setUserPaused(false);
         }
       }
     }, { capture: true, passive: true });
@@ -368,6 +412,7 @@ export function installDeferredShortsSnap(ctx) {
     const clearTimer = (ctx?.natives?.clearTimeout || win?.clearTimeout?.bind?.(win) || clearTimeout);
 
     let lastJumpAt = 0;
+    let lastWheelCooldownMs = SHORTS_WHEEL_COOLDOWN_MS;
     let lastProgrammaticSnapAt = 0;
     let pendingFromIndex = null;
     let pendingTargetIndex = null;
@@ -377,17 +422,6 @@ export function installDeferredShortsSnap(ctx) {
     let wheelAccum = 0;
     let lastDeltaAt = 0;
 
-    let lastScrollActivityAt = Date.now();
-    let userPaused = false;
-    let healGen = 0;
-    let fastTimer = null;
-    let recoveryTimer = null;
-
-    const clearHeal = () => {
-      if (fastTimer !== null) { try { clearTimer(fastTimer); } catch {} fastTimer = null; }
-      if (recoveryTimer !== null) { try { clearTimer(recoveryTimer); } catch {} recoveryTimer = null; }
-    };
-
     const resetPending = () => {
       pendingFromIndex = null;
       pendingTargetIndex = null;
@@ -395,128 +429,31 @@ export function installDeferredShortsSnap(ctx) {
       wheelAccum = 0;
     };
 
-    const parseVisibleIdx = (nearest) => {
-      const id = nearest?.slide?.id;
-      if (!isStr(id) || id.trim().length === 0) return null;
-      const n = Number(id);
-      return Number.isInteger(n) && n >= 0 ? n : null;
-    };
-
-    const reconcileShortsIndex = () => {
-      if (shortsEl.cowCarousel) return;
-      const nearest = findNearestShortsSlide(shortsEl, scroller);
-      const visibleIdx = parseVisibleIdx(nearest);
-      if (visibleIdx !== null && Number.isFinite(shortsEl.index) && shortsEl.index !== visibleIdx) {
-        try { shortsEl.onShortsContainerScroll?.(); } catch {}
-        if (shortsEl.index !== visibleIdx) {
-          if (isFn(shortsEl.loadVideo)) {
-            try { shortsEl.loadVideo(visibleIdx); } catch {}
-          } else {
-            try { shortsEl.scrollToVideoThrottle?.fire?.(visibleIdx, 'instant'); } catch {}
-          }
-        }
-      }
-    };
-
-    const getShortsStuckState = () => {
-      const hasError = Boolean(shortsEl.hasError || shortsEl.querySelector?.('.ytp-error, ytd-reel-player-error-renderer:not([hidden])'));
-      if (hasError) return { hasError: true, stuck: false, player: null, overlay: null };
-      const player = (isFn(shortsEl.getPlayer) ? shortsEl.getPlayer() : null) || shortsEl.querySelector?.('#shorts-player') || doc?.getElementById?.('shorts-player') || null;
-      const overlay = shortsEl.querySelector?.('#experiment-overlay, ytd-reel-player-overlay-renderer-cow, ytd-reel-player-overlay-renderer') || null;
-      const stuck = player?.style?.visibility === 'hidden' || shortsEl.playerInPosition === false || overlay?.style?.opacity === '0';
-      return { hasError: false, stuck, player, overlay };
-    };
-
-    const canRunHeal = (gen) => {
-      if (gen !== healGen || !config.enabled || shortsEl.isConnected === false) return false;
-      const path = win.location?.pathname;
-      if (path && !isShortsPath(path)) return false;
-      return Date.now() - lastScrollActivityAt >= SHORTS_SETTLE_MIN_MS;
-    };
-
-    const fastCheck = (gen) => {
-      if (!canRunHeal(gen)) return;
-      reconcileShortsIndex();
-      const st = getShortsStuckState();
-      if (!st.stuck) return;
-      const idx = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
-      try { shortsEl.movePlayerToVideo?.(idx); } catch {}
-      try { shortsEl.unhideCurrentOverlay?.(); } catch {}
-    };
-
-    const recoveryCheck = (gen) => {
-      if (!canRunHeal(gen)) return;
-      reconcileShortsIndex();
-      const st = getShortsStuckState();
-      if (!st.stuck) return;
-      const idx = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
-      if (shortsEl.playerInPosition === false) {
-        try { shortsEl.movePlayerToVideo?.(idx); } catch {}
-      }
-      if (st.player?.style?.visibility === 'hidden') {
-        try { st.player.style.visibility = 'visible'; } catch {}
-      }
-      if (st.overlay?.style?.opacity === '0') {
-        try { st.overlay.style.opacity = '1'; } catch {}
-      }
-      const stickerLayer = shortsEl.querySelector?.('#sticker-layer') || doc?.getElementById?.('sticker-layer') || null;
-      if (stickerLayer?.style?.opacity === '0') {
-        try { stickerLayer.style.opacity = '1'; } catch {}
-      }
-      if (!userPaused) {
-        const video = st.player?.querySelector?.('video') || shortsEl.querySelector?.('#shorts-player video, video') || null;
-        if (video && video.readyState >= 2 && video.paused) {
-          if (isFn(st.player?.playVideo)) {
-            try { st.player.playVideo(); } catch {}
-          } else {
-            try { video.play?.()?.catch?.(() => {}); } catch {}
-          }
-        }
-      }
-    };
-
-    const scheduleHeal = () => {
-      clearHeal();
-      healGen += 1;
-      const gen = healGen;
-      fastTimer = setTimer(() => {
-        fastTimer = null;
-        fastCheck(gen);
-      }, SHORTS_WATCHDOG_FAST_MS);
-      recoveryTimer = setTimer(() => {
-        recoveryTimer = null;
-        recoveryCheck(gen);
-      }, SHORTS_WATCHDOG_RECOVERY_MS);
-    };
-
-    const reset = () => {
-      resetPending();
-      clearHeal();
-      userPaused = false;
-      lastScrollActivityAt = Date.now();
-    };
-
-    navResetCallbacks.add({ scroller, reset });
-
-    activeShortsEntries.add({
+    const heal = createShortsSelfHeal({
+      win,
+      doc,
+      config,
       shortsEl,
       scroller,
-      reset,
+      findNearestSlide: findNearestShortsSlide,
+      setTimer,
+      clearTimer,
       resetPending,
-      scheduleHeal,
-      clearHeal,
-      touch: () => { lastScrollActivityAt = Date.now(); },
-      onNavActivity: () => {
-        lastScrollActivityAt = Date.now();
-        userPaused = false;
-        scheduleHeal();
-      },
-      setUserPaused: (v) => { userPaused = Boolean(v); },
     });
+    const { reset, scheduleHeal, syncIndexResetPause, onJumpCommitted, touch } = heal;
+
+    navResetCallbacks.add({ scroller, reset });
+    activeShortsEntries.add(heal);
 
     scroller.addEventListener(
       'scroll',
-      () => { lastScrollActivityAt = Date.now(); },
+      () => {
+        const now = Date.now();
+        if (now - lastProgrammaticSnapAt >= SHORTS_WATCHDOG_FAST_MS) {
+          touch(now);
+        }
+        syncIndexResetPause();
+      },
       { passive: true }
     );
 
@@ -535,10 +472,9 @@ export function installDeferredShortsSnap(ctx) {
         }
         const now = Date.now();
         if (rawTarget && hasScrollableAncestor(rawTarget, scroller, now)) return;
-        if (now - lastJumpAt < SHORTS_WHEEL_COOLDOWN_MS) {
+        const isDiscrete = (ev.deltaMode || 0) !== 0 || Math.abs(dy) >= SHORTS_DISCRETE_WHEEL_THRESHOLD;
+        if (now - lastJumpAt < lastWheelCooldownMs) {
           ev.preventDefault?.();
-          lastScrollActivityAt = now;
-          userPaused = false;
           return;
         }
 
@@ -555,8 +491,6 @@ export function installDeferredShortsSnap(ctx) {
           lastDeltaAt = now;
           if (Math.abs(wheelAccum) < SHORTS_WHEEL_PIXEL_THRESHOLD) {
             ev.preventDefault?.();
-            lastScrollActivityAt = now;
-            userPaused = false;
             return;
           }
           effectiveDelta = wheelAccum;
@@ -584,21 +518,19 @@ export function installDeferredShortsSnap(ctx) {
               ev.preventDefault?.();
               shortsEl.carouselScrollToIndex(baseIndex, 'instant');
             }
-            lastScrollActivityAt = now;
-            userPaused = false;
             return;
           }
           ev.preventDefault?.();
           lastJumpAt = now;
+          lastWheelCooldownMs = isDiscrete ? SHORTS_WHEEL_COOLDOWN_MS : SHORTS_TRACKPAD_COOLDOWN_MS;
+          lastProgrammaticSnapAt = now;
           pendingFromIndex = rawIndex;
           pendingTargetIndex = nextIndex;
           pendingTargetTop = null;
           pendingTargetAt = now;
           pendingNavGen = shortsNavGen;
           shortsEl.carouselScrollToIndex(nextIndex, 'instant');
-          lastScrollActivityAt = now;
-          userPaused = false;
-          scheduleHeal();
+          onJumpCommitted(now);
           return;
         }
 
@@ -609,13 +541,12 @@ export function installDeferredShortsSnap(ctx) {
             const curSlide = getShortsSlideEl(shortsEl, baseIndex);
             if (curSlide) snapScrollerToSlide(scroller, curSlide, true);
           }
-          lastScrollActivityAt = now;
-          userPaused = false;
           return;
         }
 
         ev.preventDefault?.();
         lastJumpAt = now;
+        lastWheelCooldownMs = isDiscrete ? SHORTS_WHEEL_COOLDOWN_MS : SHORTS_TRACKPAD_COOLDOWN_MS;
         lastProgrammaticSnapAt = now;
         if (shortsEl.shouldUpdateItemHeight || (Number.isFinite(shortsEl.measuredContainerHeight) && (scroller.clientHeight || 0) > 0 && scroller.clientHeight !== shortsEl.measuredContainerHeight)) {
           try { shortsEl.updateItemHeight?.(); } catch {}
@@ -631,9 +562,7 @@ export function installDeferredShortsSnap(ctx) {
         } else {
           snapScrollerToSlide(scroller, targetSlide, false);
         }
-        lastScrollActivityAt = now;
-        userPaused = false;
-        scheduleHeal();
+        onJumpCommitted(now, nextIndex);
       },
       { passive: false }
     );
@@ -641,9 +570,13 @@ export function installDeferredShortsSnap(ctx) {
     scroller.addEventListener(
       'scrollend',
       () => {
-        lastScrollActivityAt = Date.now();
+        const now = Date.now();
+        if (now - lastProgrammaticSnapAt >= SHORTS_WATCHDOG_FAST_MS) {
+          touch(now);
+        }
+        syncIndexResetPause();
         if (!config.enabled || !config.disableHeavyTransitions || shortsEl.cowCarousel) return;
-        if (Date.now() - lastProgrammaticSnapAt < 120) return;
+        if (now - lastProgrammaticSnapAt < 120) return;
         if (Date.now() < (ctx.fsTransitionUntil || 0) || shortsEl.shouldUpdateItemHeight) return;
         const nearest = findNearestShortsSlide(shortsEl, scroller);
         if (nearest) snapScrollerToSlide(scroller, nearest.slide, true, nearest.sr, nearest.tr);

@@ -115,7 +115,7 @@ test('shorts-snap: non-destructive throttle, 50ms cadence, 24px threshold, scrol
   scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
   assert.equal(scrollCalls.length, 1);
 
-  await new Promise((r) => setTimeout(r, 60));
+  await new Promise((r) => setTimeout(r, 190));
   el.index = 1;
   scrollerHub.emit('wheel', { deltaY: 10, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
   scrollerHub.emit('wheel', { deltaY: -10, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} }); // reversal resets accum
@@ -128,6 +128,7 @@ test('shorts-snap: non-destructive throttle, 50ms cadence, 24px threshold, scrol
   // Clean up watchdog timers on nav
   winHub.emit('yt-navigate-start');
 });
+
 
 test('shorts-snap: watchdog heals desynced index and stuck hidden player / 0-opacity overlay (120ms & 420ms) while respecting user pause & error screen', async () => {
   const registry = new Map();
@@ -231,6 +232,7 @@ test('shorts-snap: watchdog heals desynced index and stuck hidden player / 0-opa
   winHub.emit('yt-navigate-start');
 });
 
+
 test('fullscreen + shorts-snap: fullscreenchange on /shorts/ clears Watch attrs, never hides Watch-flexy, and resyncs Shorts in rAF', () => {
   const registry = new Map();
   const winHub = createEventHub();
@@ -330,7 +332,7 @@ test('fullscreen + shorts-snap: fullscreenchange on /shorts/ clears Watch attrs,
   assert.ok(updateItemHeightCalls >= 1, 'updateItemHeight must run in rAF on fullscreenchange');
   assert.deepEqual(scrollCalls[0], { top: 0, behavior: 'instant' });
 
-  // Double-click player surface skips hidden 0x0 native FS button and prefers shortsEl.requestFullscreen()
+  // Double-click player surface skips hidden 0x0 native FS button and calls doc.documentElement.requestFullscreen()
   docHub.emit('dblclick', {
     button: 0,
     target: {
@@ -343,11 +345,12 @@ test('fullscreen + shorts-snap: fullscreenchange on /shorts/ clears Watch attrs,
     },
     preventDefault() {},
   });
-  assert.equal(shortsReqFs, 1);
-  assert.equal(docReqFs, 0);
+  assert.equal(docReqFs, 1);
+  assert.equal(shortsReqFs, 0);
 
   winHub.emit('yt-navigate-start');
 });
+
 
 test('cold-pages: SPA Shorts navigation never defers anchoredPanel/engagementPanels and flushes deferred cinematicContainer on rapid nav', () => {
   const winHub = createEventHub();
@@ -498,4 +501,485 @@ test('dom-write-dedup: Shorts scroll/slide/overlay/panel ResizeObservers are nev
 
   assert.equal(deliveries, 16, 'all 16 Shorts ResizeObserver callbacks must deliver immediately');
   assert.equal(stats.dampenedResizeLoops, 0, 'Shorts ResizeObservers must never be dampened during documentElement fullscreen');
+});
+
+test('fullscreen + shorts-snap: rejected document requestFullscreen does not trigger a secondary requestFullscreen', () => {
+  const registry = new Map();
+  const winHub = createEventHub();
+  const docHub = createEventHub();
+  const win = {
+    location: { pathname: '/shorts/rejectedfs01' },
+    customElements: { define(n, c) { registry.set(n, c); }, get(n) { return registry.get(n); } },
+    getComputedStyle: () => ({ scrollSnapAlign: 'start', scrollPaddingTop: '0px' }),
+    requestAnimationFrame: (cb) => { cb(); return 1; },
+    addEventListener: winHub.addEventListener,
+    removeEventListener: winHub.removeEventListener,
+  };
+
+  let shortsReqFs = 0;
+  let docReqFs = 0;
+  const shortsInstance = {
+    index: 0,
+    isConnected: true,
+    shouldUpdateItemHeight: false,
+    shortsContainer: null,
+    requestFullscreen() { shortsReqFs += 1; return Promise.resolve(); },
+    getActiveReelVideo() { return null; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+  };
+
+  const doc = {
+    fullscreenElement: null,
+    documentElement: {
+      requestFullscreen() {
+        docReqFs += 1;
+        return Promise.reject(new Error('no-activation'));
+      },
+    },
+    addEventListener: docHub.addEventListener,
+    removeEventListener: docHub.removeEventListener,
+    getElementById: () => null,
+    querySelector: (sel) => (sel === 'ytd-shorts' ? shortsInstance : null),
+  };
+
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats() };
+  installDeferredShortsSnap(ctx);
+  installDeferredFullscreen(ctx);
+
+  // Ensure a ytd-shorts ctor exists for fullscreen module's cached route; direct instance enough for dblclick path.
+  docHub.emit('dblclick', {
+    button: 0,
+    target: {
+      nodeType: 1,
+      closest: (sel) => {
+        if (sel === 'ytd-shorts') return shortsInstance;
+        if (sel.startsWith('#shorts-player')) return {};
+        return null;
+      },
+    },
+    preventDefault() {},
+  });
+
+  assert.equal(shortsReqFs, 0);
+  assert.equal(docReqFs, 1);
+});
+
+test('shorts-snap: ad-showing player is excluded from recovery unhide/playVideo', async () => {
+  const registry = new Map();
+  const winHub = createEventHub();
+  const docHub = createEventHub();
+  const win = {
+    location: { pathname: '/shorts/adrec0000001' },
+    customElements: { define(n, c) { registry.set(n, c); }, get(n) { return registry.get(n); } },
+    getComputedStyle: () => ({ overflowY: 'visible', scrollSnapAlign: 'start', scrollPaddingTop: '0px' }),
+    addEventListener: winHub.addEventListener,
+    removeEventListener: winHub.removeEventListener,
+  };
+  const doc = { addEventListener: docHub.addEventListener, removeEventListener: docHub.removeEventListener };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives: { setTimeout, clearTimeout } };
+  installDeferredShortsSnap(ctx);
+
+  const scrollerHub = createEventHub();
+  const scroller = {
+    scrollTop: 0,
+    isConnected: true,
+    addEventListener: scrollerHub.addEventListener,
+    getBoundingClientRect: () => ({ top: 0, height: 800 }),
+    scrollTo(opts) { this.scrollTop = opts.top; },
+  };
+  const slides = [
+    { id: '0', classList: { contains: () => true }, getBoundingClientRect: () => ({ top: 0 - scroller.scrollTop, height: 800 }) },
+    { id: '1', classList: { contains: () => true }, getBoundingClientRect: () => ({ top: 800 - scroller.scrollTop, height: 800 }) },
+  ];
+
+  let playVideoCalls = 0;
+  let movePlayerCalls = 0;
+  let unhideCalls = 0;
+  const video = { readyState: 4, paused: true };
+  const player = {
+    classList: { contains: (c) => c === 'ad-showing' },
+    style: { visibility: 'hidden' },
+    querySelector: (sel) => (sel.includes('video') ? video : null),
+    playVideo() { playVideoCalls += 1; },
+  };
+  const overlay = { style: { opacity: '0' } };
+
+  class YtdShorts {
+    created() {
+      this.index = 0;
+      this.isConnected = true;
+      this.playerInPosition = false;
+      this.hasError = false;
+      this.shortsContainer = scroller;
+    }
+    attached() {}
+    getPlayer() { return player; }
+    loadVideo(idx) { this.index = idx; }
+    movePlayerToVideo() { movePlayerCalls += 1; }
+    unhideCurrentOverlay() { unhideCalls += 1; }
+    getActiveReelVideo(idx) { return slides[idx] || null; }
+    querySelector(sel) {
+      if (sel.includes('experiment-overlay')) return overlay;
+      if (sel.includes('shorts-player')) return player;
+      return null;
+    }
+    querySelectorAll(sel) { return sel === '.reel-video-in-sequence-new' ? slides : []; }
+  }
+  win.customElements.define('ytd-shorts', YtdShorts);
+
+  const el = new YtdShorts();
+  el.created();
+  el.attached();
+
+  scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(player.style.visibility, 'hidden', 'must not unhide during ad');
+  assert.equal(overlay.style.opacity, '0', 'must not restore overlay opacity during ad');
+  assert.equal(playVideoCalls, 0, 'must not force playVideo during ad');
+  // movePlayer may be called by reconcile? getShortsStuckState isAd true returns stuck false, fastCheck returns before movePlayer.
+  assert.equal(movePlayerCalls, 0, 'must not move player during ad');
+  assert.equal(unhideCalls, 0, 'must not unhide overlay during ad');
+
+  winHub.emit('yt-navigate-start');
+});
+
+
+test('shorts-snap: editable keydown targets do not reset userPaused or trigger nav/pause intent', async () => {
+  const registry = new Map();
+  const winHub = createEventHub();
+  const docHub = createEventHub();
+  const win = {
+    location: { pathname: '/shorts/editable01' },
+    customElements: { define(n, c) { registry.set(n, c); }, get(n) { return registry.get(n); } },
+    getComputedStyle: () => ({ overflowY: 'visible', scrollSnapAlign: 'start', scrollPaddingTop: '0px' }),
+    addEventListener: winHub.addEventListener,
+    removeEventListener: winHub.removeEventListener,
+  };
+  const doc = { addEventListener: docHub.addEventListener, removeEventListener: docHub.removeEventListener };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives: { setTimeout, clearTimeout } };
+  installDeferredShortsSnap(ctx);
+
+  const scrollerHub = createEventHub();
+  const scroller = {
+    scrollTop: 0,
+    isConnected: true,
+    addEventListener: scrollerHub.addEventListener,
+    getBoundingClientRect: () => ({ top: 0, height: 800 }),
+    scrollTo(opts) { this.scrollTop = opts.top; },
+  };
+  const slides = [
+    { id: '0', classList: { contains: () => true }, getBoundingClientRect: () => ({ top: 0 - scroller.scrollTop, height: 800 }) },
+    { id: '1', classList: { contains: () => true }, getBoundingClientRect: () => ({ top: 800 - scroller.scrollTop, height: 800 }) },
+  ];
+
+  let playVideoCalls = 0;
+  const video = { readyState: 4, paused: true, tagName: 'VIDEO' };
+  const player = {
+    style: { visibility: 'hidden' },
+    querySelector: (sel) => (sel.includes('video') ? video : null),
+    playVideo() { playVideoCalls += 1; },
+  };
+  const overlay = { style: { opacity: '0' } };
+
+  class YtdShorts {
+    created() {
+      this.index = 0;
+      this.isConnected = true;
+      this.playerInPosition = false;
+      this.hasError = false;
+      this.shortsContainer = scroller;
+    }
+    attached() {}
+    getPlayer() { return player; }
+    loadVideo(idx) { this.index = idx; }
+    movePlayerToVideo() {}
+    unhideCurrentOverlay() {}
+    getActiveReelVideo(idx) { return slides[idx] || null; }
+    querySelector(sel) {
+      if (sel.includes('experiment-overlay')) return overlay;
+      if (sel.includes('shorts-player')) return player;
+      return null;
+    }
+    querySelectorAll(sel) { return sel === '.reel-video-in-sequence-new' ? slides : []; }
+    contains(node) { return node === video || node === player; }
+  }
+  win.customElements.define('ytd-shorts', YtdShorts);
+
+  const el = new YtdShorts();
+  el.created();
+  el.attached();
+
+  // wheel jump to slide 1
+  scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+
+  // set userPaused=true via controls click + pause event
+  docHub.emit('click', { target: { closest: (sel) => (sel.includes('ytd-shorts-player-controls') || sel.includes('#shorts-player') ? {} : null) } });
+  const pauseEvTarget = video;
+  docHub.emit('pause', { target: pauseEvTarget });
+
+  // Now editable keydowns should not reset userPaused
+  const editableTargets = [
+    { tagName: 'INPUT' },
+    { tagName: 'TEXTAREA' },
+    { tagName: 'SELECT' },
+    { tagName: 'DIV', isContentEditable: true },
+  ];
+  for (const t of editableTargets) {
+    docHub.emit('keydown', { key: 'ArrowDown', target: t });
+    docHub.emit('keydown', { key: 'ArrowUp', target: t });
+    docHub.emit('keydown', { key: ' ', target: t });
+    docHub.emit('keydown', { key: 'k', target: t });
+  }
+
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(playVideoCalls, 0, 'userPaused must remain true so recovery does not force playVideo');
+
+  winHub.emit('yt-navigate-start');
+});
+
+
+test('shorts-snap: userPaused tracking via controls click + pause/play and ignored wheels', async () => {
+  const registry = new Map();
+  const winHub = createEventHub();
+  const docHub = createEventHub();
+  const win = {
+    location: { pathname: '/shorts/userpaused01' },
+    customElements: { define(n, c) { registry.set(n, c); }, get(n) { return registry.get(n); } },
+    getComputedStyle: () => ({ overflowY: 'visible', scrollSnapAlign: 'start', scrollPaddingTop: '0px' }),
+    addEventListener: winHub.addEventListener,
+    removeEventListener: winHub.removeEventListener,
+  };
+  const doc = { addEventListener: docHub.addEventListener, removeEventListener: docHub.removeEventListener };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives: { setTimeout, clearTimeout } };
+  installDeferredShortsSnap(ctx);
+
+  const scrollerHub = createEventHub();
+  const scroller = {
+    scrollTop: 0,
+    clientHeight: 800,
+    isConnected: true,
+    addEventListener: scrollerHub.addEventListener,
+    getBoundingClientRect: () => ({ top: 0, height: 800 }),
+    scrollTo(opts) { this.scrollTop = opts.top; },
+  };
+  const makeSlide = (id, offsetTop) => ({
+    id: String(id),
+    _snapAlign: 'start',
+    classList: { contains: (c) => c === 'reel-video-in-sequence-new' },
+    getBoundingClientRect: () => ({ top: offsetTop - scroller.scrollTop, height: 634 }),
+  });
+  const slides = [makeSlide(0, 0), makeSlide(1, 634)];
+
+  let playVideoCalls = 0;
+  const video = { readyState: 4, paused: true, tagName: 'VIDEO' };
+  const player = {
+    style: { visibility: 'hidden' },
+    querySelector: (sel) => (sel.includes('video') ? video : null),
+    playVideo() { playVideoCalls += 1; },
+  };
+  const overlay = { style: { opacity: '0' } };
+
+  class YtdShorts {
+    created() {
+      this.index = 0;
+      this.isConnected = true;
+      this.playerInPosition = false;
+      this.hasError = false;
+      this.shortsContainer = scroller;
+      this.shouldUpdateItemHeight = false;
+      this.measuredContainerHeight = 634;
+    }
+    attached() {}
+    getPlayer() { return player; }
+    loadVideo(idx) { this.index = idx; }
+    movePlayerToVideo() {}
+    unhideCurrentOverlay() {}
+    getActiveReelVideo(idx) { return slides[idx] || null; }
+    querySelector(sel) {
+      if (sel.includes('experiment-overlay')) return overlay;
+      if (sel.includes('shorts-player')) return player;
+      return null;
+    }
+    querySelectorAll(sel) { return sel === '.reel-video-in-sequence-new' ? slides : []; }
+    contains(node) { return node === video || node === player; }
+  }
+  win.customElements.define('ytd-shorts', YtdShorts);
+
+  const el = new YtdShorts();
+  el.created();
+  el.attached();
+
+  // wheel jump to slide 1 (resets userPaused false)
+  scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  el.index = 1;
+
+  // set userPaused=true
+  docHub.emit('click', { target: { closest: (sel) => (sel.includes('ytd-shorts-player-controls') || sel.includes('#shorts-player') ? {} : null) } });
+  docHub.emit('pause', { target: video });
+
+  // ignored wheel events should not reset userPaused
+  // cooldown: immediate second discrete wheel
+  scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  // <24px jitter
+  await new Promise((r) => setTimeout(r, 190));
+  scrollerHub.emit('wheel', { deltaY: 10, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  // top/bottom boundary: at last slide, downward jump has no target
+  scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+
+  // schedule a heal without resetting userPaused
+  await new Promise((r) => setTimeout(r, 50));
+  scrollerHub.emit('scrollend', {});
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(playVideoCalls, 0, 'ignored wheels must not reset userPaused');
+
+  // play event resets userPaused=false
+  docHub.emit('play', { target: video });
+  player.style.visibility = 'hidden';
+  overlay.style.opacity = '0';
+  await new Promise((r) => setTimeout(r, 50));
+  scrollerHub.emit('scrollend', {});
+  await new Promise((r) => setTimeout(r, 450));
+  assert.equal(playVideoCalls, 1, 'play event resets userPaused so recovery can play');
+
+  winHub.emit('yt-navigate-start');
+});
+
+test('shorts-snap: fastCheck at 120ms is not starved by programmatic snap scroll event', async () => {
+  const registry = new Map();
+  const winHub = createEventHub();
+  const docHub = createEventHub();
+  const win = {
+    location: { pathname: '/shorts/fastcheck01' },
+    customElements: { define(n, c) { registry.set(n, c); }, get(n) { return registry.get(n); } },
+    getComputedStyle: () => ({ overflowY: 'visible', scrollSnapAlign: 'start', scrollPaddingTop: '0px' }),
+    addEventListener: winHub.addEventListener,
+    removeEventListener: winHub.removeEventListener,
+  };
+  const doc = { addEventListener: docHub.addEventListener, removeEventListener: docHub.removeEventListener };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives: { setTimeout, clearTimeout } };
+  installDeferredShortsSnap(ctx);
+
+  const scrollerHub = createEventHub();
+  const scroller = {
+    scrollTop: 0,
+    isConnected: true,
+    addEventListener: scrollerHub.addEventListener,
+    getBoundingClientRect: () => ({ top: 0, height: 800 }),
+    scrollTo(opts) { this.scrollTop = opts.top; },
+  };
+  const slides = [
+    { id: '0', classList: { contains: () => true }, getBoundingClientRect: () => ({ top: 0 - scroller.scrollTop, height: 800 }) },
+    { id: '1', classList: { contains: () => true }, getBoundingClientRect: () => ({ top: 800 - scroller.scrollTop, height: 800 }) },
+  ];
+  let movePlayerCalls = 0;
+  let unhideCalls = 0;
+  const player = { style: { visibility: 'hidden' }, querySelector: () => null };
+  const overlay = { style: { opacity: '0' } };
+
+  class YtdShorts {
+    created() {
+      this.index = 0;
+      this.isConnected = true;
+      this.playerInPosition = false;
+      this.hasError = false;
+      this.shortsContainer = scroller;
+    }
+    attached() {}
+    getPlayer() { return player; }
+    loadVideo(idx) { this.index = idx; }
+    movePlayerToVideo() { movePlayerCalls += 1; }
+    unhideCurrentOverlay() { unhideCalls += 1; }
+    getActiveReelVideo(idx) { return slides[idx] || null; }
+    querySelector(sel) {
+      if (sel.includes('experiment-overlay')) return overlay;
+      if (sel.includes('shorts-player')) return player;
+      return null;
+    }
+    querySelectorAll(sel) { return sel === '.reel-video-in-sequence-new' ? slides : []; }
+  }
+  win.customElements.define('ytd-shorts', YtdShorts);
+
+  const el = new YtdShorts();
+  el.created();
+  el.attached();
+
+  scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  // Simulate async programmatic scroll event 30ms later
+  await new Promise((r) => setTimeout(r, 30));
+  scrollerHub.emit('scroll', {});
+  // fastCheck fires at 120ms (total ~160ms from wheel)
+  await new Promise((r) => setTimeout(r, 130));
+  assert.ok(movePlayerCalls >= 1, 'fastCheck must run despite async programmatic scroll event');
+  assert.ok(unhideCalls >= 1, 'fastCheck must unhide overlay despite async programmatic scroll event');
+  winHub.emit('yt-navigate-start');
+});
+
+test('shorts-snap: discrete wheel uses 50ms cooldown while fine trackpad stream uses 180ms cooldown', async () => {
+  const registry = new Map();
+  const winHub = createEventHub();
+  const docHub = createEventHub();
+  const win = {
+    location: { pathname: '/shorts/trackpad01' },
+    customElements: { define(n, c) { registry.set(n, c); }, get(n) { return registry.get(n); } },
+    getComputedStyle: () => ({ overflowY: 'visible', scrollSnapAlign: 'start', scrollPaddingTop: '0px' }),
+    addEventListener: winHub.addEventListener,
+    removeEventListener: winHub.removeEventListener,
+  };
+  const doc = { addEventListener: docHub.addEventListener, removeEventListener: docHub.removeEventListener };
+  const ctx = { win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives: { setTimeout, clearTimeout } };
+  installDeferredShortsSnap(ctx);
+
+  const scrollCalls = [];
+  const scrollerHub = createEventHub();
+  const scroller = {
+    scrollTop: 0,
+    isConnected: true,
+    addEventListener: scrollerHub.addEventListener,
+    getBoundingClientRect: () => ({ top: 0, height: 800 }),
+    scrollTo(opts) { scrollCalls.push(opts.top); this.scrollTop = opts.top; },
+  };
+  const slides = [0, 1, 2, 3, 4].map((i) => ({
+    id: String(i),
+    classList: { contains: () => true },
+    getBoundingClientRect: () => ({ top: i * 800 - scroller.scrollTop, height: 800 }),
+  }));
+
+  class YtdShorts {
+    created() {
+      this.index = 0;
+      this.isConnected = true;
+      this.shortsContainer = scroller;
+    }
+    attached() {}
+    getActiveReelVideo(idx) { return slides[idx] || null; }
+    querySelector() { return null; }
+    querySelectorAll(sel) { return sel === '.reel-video-in-sequence-new' ? slides : []; }
+  }
+  win.customElements.define('ytd-shorts', YtdShorts);
+
+  const el = new YtdShorts();
+  el.created();
+  el.attached();
+
+  // Discrete mouse wheel (deltaY: 120) -> 50ms cooldown
+  scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  assert.equal(scrollCalls.length, 1);
+  await new Promise((r) => setTimeout(r, 65));
+  scrollerHub.emit('wheel', { deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  assert.equal(scrollCalls.length, 2, 'discrete wheel should allow next jump after ~65ms');
+
+  // Fine trackpad stream (deltaMode: 0, deltaY: 40) -> 180ms cooldown
+  await new Promise((r) => setTimeout(r, 200));
+  scrollerHub.emit('wheel', { deltaY: 40, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  assert.equal(scrollCalls.length, 3);
+  await new Promise((r) => setTimeout(r, 65));
+  scrollerHub.emit('wheel', { deltaY: 40, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  assert.equal(scrollCalls.length, 3, 'fine trackpad stream must be blocked within 180ms cooldown');
+  await new Promise((r) => setTimeout(r, 135));
+  scrollerHub.emit('wheel', { deltaY: 40, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  assert.equal(scrollCalls.length, 4, 'fine trackpad stream should allow next jump after ~195ms');
+
+  winHub.emit('yt-navigate-start');
 });

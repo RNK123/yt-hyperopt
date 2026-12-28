@@ -322,7 +322,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (rec && (!rec.expiresAt || rec.expiresAt > now)) {
       rec.expiresAt = Math.min(rec.expiresAt || now + SHORTS_BACK_REUSE_TTL_MS, now + SHORTS_BACK_REUSE_TTL_MS);
       cacheMap.delete(videoId);
-      cacheMap.set(videoId, rec);
+      setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
     } else {
       cacheMap.delete(videoId);
     }

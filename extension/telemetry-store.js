@@ -16,6 +16,7 @@
     'spaNavToFinishMs',
     'spaNavToWatchPlayingMs',
     'spaNavToShortsPlayingMs',
+    'shortsCommentOpenMs',
     'fullscreenEnterMs',
     'fullscreenExitMs',
     'seekMs',

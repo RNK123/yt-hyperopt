@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 // Imports from the provided file paths
 import { buildExperimentFlags, buildPlayerFlagOverrideMap } from '../src/core/ytcfg-patcher/flags.js';
@@ -296,4 +297,12 @@ test('shorts-turbo.js: quick swipe-back reuses LRU cache entry with 0 extra netw
     });
   }
   assert.strictEqual(navPlayingCalls >= 0, true);
+});
+
+test('shorts-turbo.js: serveCachedShorts uses bounded LRU insert (SHORTS_CACHE_MAX_ENTRIES)', () => {
+  const src = readFileSync(new URL('../src/core/watch-turbo/shorts-turbo.js', import.meta.url), 'utf8');
+  const fnMatch = src.match(/function serveCachedShorts\([\s\S]*?\n  \}/);
+  assert.ok(fnMatch, 'serveCachedShorts must exist');
+  assert.match(fnMatch[0], /setBounded\(\s*cacheMap\s*,\s*videoId\s*,\s*rec\s*,\s*SHORTS_CACHE_MAX_ENTRIES\s*\)/);
+  assert.doesNotMatch(fnMatch[0], /cacheMap\.set\(/);
 });

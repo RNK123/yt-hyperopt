@@ -43,9 +43,9 @@ test('cold-load split keeps watch-comments and dom-write-dedup out of Phase A co
   if (fs.existsSync(coreDist) && fs.existsSync(deferredDist)) {
     const coreCode = fs.readFileSync(coreDist, 'utf8');
     const deferredCode = fs.readFileSync(deferredDist, 'utf8');
-    assert.equal(coreCode.includes('#movie_player, #shorts-player, .html5-video-player, #player-container-outer'), false);
+    assert.equal(coreCode.includes('#movie_player, #shorts-player, #shorts-container, #shorts-inner-container, #anchored-panel'), false);
     assert.equal(coreCode.includes('ythoGhostFn'), false);
-    assert.equal(deferredCode.includes('#movie_player, #shorts-player, .html5-video-player, #player-container-outer'), true);
+    assert.equal(deferredCode.includes('#movie_player, #shorts-player, #shorts-container, #shorts-inner-container, #anchored-panel'), true);
     assert.equal(deferredCode.includes('ythoGhostFn'), true);
   }
 });

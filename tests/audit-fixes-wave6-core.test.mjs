@@ -229,7 +229,7 @@ test('shorts-snap isStartAlignedSlide caches by slideEl rather than scroller', (
   assert.ok(fnIdx !== -1);
   const fnBody = src.slice(fnIdx, fnIdx + 600);
   assert.ok(fnBody.includes('scrollerSnapAlignStart.get(slideEl)'), 'cache lookup must use slideEl');
-  assert.ok(fnBody.includes('scrollerSnapAlignStart.set(slideEl, isStart)'), 'cache write must use slideEl');
+  assert.ok(fnBody.includes('scrollerSnapAlignStart.set(slideEl, { isStart'), 'cache write must use slideEl');
   assert.ok(!fnBody.includes('scrollerSnapAlignStart.get(scroller)'), 'cache lookup must not use scroller');
   assert.ok(typeof installDeferredShortsSnap === 'function');
 });

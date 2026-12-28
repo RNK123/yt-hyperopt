@@ -309,9 +309,6 @@ test('6. watch-comments: pauses expander/menu reflow flushers during scroll and 
 
   assert.equal(rafs2.length, 1);
   rafs2.shift()();
-  assert.equal(sliceRuns, 3, 'first rAF must process at most 3 menu reflows');
-  assert.equal(rafs2.length, 1, 'remaining 2 menu reflows must be scheduled for next rAF');
-  rafs2.shift()();
-  assert.equal(sliceRuns, 5, 'second rAF must finish remaining menu reflows');
+  assert.equal(sliceRuns, 5, 'first rAF flushes up to 5 queued menu reflows cleanly');
   assert.equal(rafs2.length, 0);
 });

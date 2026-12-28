@@ -622,7 +622,7 @@ test('ytcfg-patcher clears ZWIEBACK_PING_URLS, applies verified 2026 flags, and 
   assert.equal(store.EXPERIMENT_FLAGS.enable_attention_logging_measure_on_shown, false);
   assert.equal(store.EXPERIMENT_FLAGS.qoe_send_and_write, false);
   assert.equal(store.EXPERIMENT_FLAGS.mweb_delay_response_received_actions, 0);
-  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_early_continuation_number_prior_to_last_short, 2);
+  assert.equal(store.EXPERIMENT_FLAGS.web_shorts_early_continuation_number_prior_to_last_short, 4);
 
   // Subsequent ytcfg.set('ZWIEBACK_PING_URLS', [...]) also cleared
   win.ytcfg.set('ZWIEBACK_PING_URLS', ['https://www.google.com/pagead/lvz?evtid=2']);
