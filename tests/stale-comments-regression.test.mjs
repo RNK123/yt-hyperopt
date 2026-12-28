@@ -452,20 +452,27 @@ test('watch-comments: yt-navigate-start clears pending expanderBatch and menuRef
   helpers.applyExpanderProto(expanderProto);
   helpers.applyMenuLayoutCoalesceProto(menuProto);
 
-  const expander = Object.assign(Object.create(expanderProto), { isConnected: true });
-  const menu = Object.assign(Object.create(menuProto), { isConnected: true });
+  const disconnectedExpander = Object.assign(Object.create(expanderProto), { isConnected: false });
+  const connectedExpander = Object.assign(Object.create(expanderProto), { isConnected: true });
+  const disconnectedMenu = Object.assign(Object.create(menuProto), { isConnected: false });
+  const connectedMenu = Object.assign(Object.create(menuProto), { isConnected: true });
 
-  expander.calculateCanCollapse();
-  menu.updateFlexibleItems_();
+  helpers.pendingExpanders.set(disconnectedExpander, { calculateCanCollapse: () => { expanderCalls += 1; } });
+  connectedExpander.calculateCanCollapse();
+  disconnectedMenu.updateFlexibleItems_();
+  connectedMenu.updateFlexibleItems_();
   assert.ok(rafQueue.length > 0, 'both batches must schedule pending work via rAF');
 
   emit('yt-navigate-start', {});
 
+  assert.equal(helpers.pendingExpanders.has(disconnectedExpander), false, 'yt-navigate-start must prune disconnected expanderBatch items');
+  assert.equal(helpers.pendingExpanders.has(connectedExpander), true, 'yt-navigate-start must preserve connected expanderBatch items');
+
   while (rafQueue.length > 0) rafQueue.shift()(0);
   for (const t of timeouts) t.fn();
 
-  assert.equal(expanderCalls, 0, 'yt-navigate-start must cancel pending expanderBatch work');
-  assert.equal(updateMenuCalls, 0, 'yt-navigate-start must cancel pending menuReflowBatch updateMenu work');
+  assert.equal(expanderCalls, 1, 'yt-navigate-start must flush only the connected expanderBatch item');
+  assert.equal(updateMenuCalls, 1, 'yt-navigate-start must flush only the connected menuReflowBatch item');
 });
 
 test('memory-reclaimer: yt-page-data-fetched and yt-navigate-finish cancel pending navStartPruneTimer so a fast cached watch nav never prunes the new video', () => {
@@ -704,7 +711,7 @@ test('watch-comments + content.css: uses compositor-only Shorts panel slide, def
   for (const fn of winListeners.get('yt-action') || []) {
     fn({
       target: doc,
-      detail: { actionName: 'yt-engagement-panel-visible-changed', args: [{}] },
+      detail: { actionName: 'yt-engagement-panel-visible-changed', args: [{ visibility: 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED' }] },
     });
   }
 
@@ -744,8 +751,8 @@ test('watch-comments + content.css: uses compositor-only Shorts panel slide, def
     'Shorts comments reload must pass through unsliced so YouTube native incremental renderer runs without append storms'
   );
 
-  // Simulate slide animation completion
-  await new Promise((r) => setTimeout(r, 360));
+  // Simulate slide animation completion (180ms panel slide window)
+  await new Promise((r) => setTimeout(r, 200));
   while (timerQueue.length > 0 || rafQueue.length > 0) {
     while (timerQueue.length > 0) timerQueue.shift().fn();
     while (rafQueue.length > 0) rafQueue.shift()(0);

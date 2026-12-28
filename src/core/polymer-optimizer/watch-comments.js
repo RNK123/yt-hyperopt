@@ -3,7 +3,7 @@ import { isFn, isObj, isShortsPath, onSharedEvent } from '../dom-helpers.js';
 const WATCH_UI_MAX_GHOST_COMMENTS = 0;
 const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
 const WATCH_COMMENTS_SCROLL_BURST_MS = 260;
-const WATCH_SHORTS_PANEL_ANIM_MS = 340;
+const WATCH_SHORTS_PANEL_ANIM_MS = 180;
 const WATCH_LAYOUT_TOGGLE_DEFER_MS = 180;
 const WATCH_LAYOUT_TOGGLE_ACTIONS = new Set([
   'yt-set-theater-mode-enabled',
@@ -34,6 +34,30 @@ export function createWatchCommentsHelpers(ctx, deps) {
   const patchedCtrlProtos = new WeakSet();
 
   const isShortsRouteNow = () => isShortsPath(win?.location?.pathname || '');
+
+  const isShortsPanelOpeningAction = (actionName, ev) => {
+    const detail = ev?.detail;
+    const arg = Array.isArray(detail?.args) ? detail.args[0] : null;
+    const vis = detail?.visibility ?? arg?.visibility;
+    if (actionName === 'yt-engagement-panel-visible-changed') {
+      return vis === 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED';
+    }
+    if (actionName === 'yt-toggle-engagement-panel' || actionName === 'yt-change-engagement-panel-visibility-action') {
+      if (vis === 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN' || detail?.open === false || detail?.visible === false || arg?.open === false || arg?.visible === false) {
+        return false;
+      }
+      const shortsEl = isFn(doc?.querySelector) ? doc.querySelector('ytd-shorts') : null;
+      if (shortsEl && isFn(shortsEl.hasAttribute) && shortsEl.hasAttribute('is-watch-while-mode')) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const isInsideShortsComments = (target) => {
+    if (!target || !isFn(target.closest)) return false;
+    return Boolean(target.closest('#anchored-panel, #shorts-panel-container, ytd-shorts ytd-comments'));
+  };
 
   const markShortsPanelAnim = () => {
     if (!config?.enabled || !isShortsRouteNow()) return;
@@ -105,10 +129,26 @@ export function createWatchCommentsHelpers(ctx, deps) {
           deferTimer = null;
         }
       },
+      pruneDisconnected() {
+        for (const [inst] of map) {
+          const host = inst?.hostElement || inst;
+          if (host && host.isConnected === false) map.delete(inst);
+        }
+        if (map.size === 0) {
+          if (rafId !== null) {
+            try { (ctx?.natives?.cancelAnimationFrame || win?.cancelAnimationFrame)?.(rafId); } catch {}
+            rafId = null;
+          }
+          if (deferTimer !== null) {
+            try { (ctx?.natives?.clearTimeout || clearTimeout)(deferTimer); } catch {}
+            deferTimer = null;
+          }
+        }
+      },
     };
   }
 
-  const expanderBatch = createDeferredBatchFlusher(pendingExpanders, 2, 1.5, (inst, calls) => {
+  const expanderBatch = createDeferredBatchFlusher(pendingExpanders, 8, 4, (inst, calls) => {
     for (const m in calls) {
       try { calls[m].call(inst); } catch {}
     }
@@ -164,7 +204,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
   const WATCH_EXPANDER_METHODS = ['calculateCanCollapse', 'calculateIsExpandable_', 'updateTruncation_', 'computeShouldTruncate_'];
   const WATCH_MENU_REFLOW_METHODS = ['onResize', 'recalculateFlexibleItems_', 'updateFlexibleItems_'];
   const pendingMenuReflows = new Map();
-  const menuReflowBatch = createDeferredBatchFlusher(pendingMenuReflows, 3, 2, (inst, calls) => {
+  const menuReflowBatch = createDeferredBatchFlusher(pendingMenuReflows, 6, 3, (inst, calls) => {
     for (const m in calls) {
       const entry = calls[m];
       try { entry.orig.apply(inst, entry.args); } catch {}
@@ -178,6 +218,7 @@ export function createWatchCommentsHelpers(ctx, deps) {
         if (!config.enabled || (!config.instantWatchPaint && !config.disableHeavyTransitions)) return orig.apply(this, arguments);
         const host = this?.hostElement || this;
         if (host && host.isConnected === false) return undefined;
+        if (isShortsRouteNow() && getCommentsDeferRemMs() <= 0) return orig.apply(this, arguments);
         const rafFn = getRaf();
         if (!rafFn) return orig.apply(this, arguments);
         let calls = pendingExpanders.get(this);
@@ -253,15 +294,16 @@ export function createWatchCommentsHelpers(ctx, deps) {
     return patched;
   }
 
-  const onCommentsScrollBurst = () => {
+  const onCommentsScrollBurst = (ev) => {
+    if (isInsideShortsComments(ev?.target)) return;
     commentsScrollActiveUntil = Date.now() + WATCH_COMMENTS_SCROLL_BURST_MS;
   };
   if (isFn(win?.addEventListener)) {
     onSharedEvent(win, 'yt-navigate-start', () => {
       layoutToggleDeferUntil = 0;
       shortsPanelAnimUntil = 0;
-      expanderBatch.clear();
-      menuReflowBatch.clear();
+      expanderBatch.pruneDisconnected();
+      menuReflowBatch.pruneDisconnected();
     }, { passive: true });
     onSharedEvent(win, 'resize', markLayoutToggleDefer, { passive: true });
     onSharedEvent(win, 'scroll', onCommentsScrollBurst, { passive: true });
@@ -273,14 +315,16 @@ export function createWatchCommentsHelpers(ctx, deps) {
       const detail = ev?.detail;
       const actionName = detail?.actionName;
       if (WATCH_SHORTS_PANEL_OPEN_ACTIONS.has(actionName)) {
-        markShortsPanelAnim();
+        if (isShortsPanelOpeningAction(actionName, ev)) markShortsPanelAnim();
         return;
       }
       if (WATCH_LAYOUT_TOGGLE_ACTIONS.has(actionName)) markLayoutToggleDefer();
     }, { capture: true, passive: true });
   }
   if (isFn(doc?.addEventListener)) {
-    onSharedEvent(doc, 'yt-engagement-panel-visible-changed', markShortsPanelAnim, { passive: true });
+    onSharedEvent(doc, 'yt-engagement-panel-visible-changed', (ev) => {
+      if (isShortsPanelOpeningAction('yt-engagement-panel-visible-changed', ev)) markShortsPanelAnim();
+    }, { passive: true });
     onSharedEvent(doc, 'click', (ev) => {
       if (!config?.enabled || !config?.instantWatchPaint) return;
       if (ev?.target?.closest?.('.ytp-size-button, .ytp-fullscreen-button')) markLayoutToggleDefer();

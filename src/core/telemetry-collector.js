@@ -1,37 +1,24 @@
-import { dispatchJsonEvent, isDocumentFullscreen, isFn, isMediaPath, isStr, monoNow } from './dom-helpers.js';
+import { dispatchJsonEvent, isDocumentFullscreen, isFn, isMediaPath, isShortsPath, isStr, monoNow } from './dom-helpers.js';
 
-const TELEMETRY_FLUSH_INTERVAL_MS = 180_000;
-const TELEMETRY_VISIBILITY_FLUSH_THRESHOLD = 10;
-const TELEMETRY_DOM_SAMPLE_INTERVAL_MS = 180_000;
-const TELEMETRY_MAX_PENDING_SAMPLES = 30;
-const TELEMETRY_MAX_PENDING_EVENTS = 20;
-const TELEMETRY_MAX_NAV_MS = 30_000;
-const TELEMETRY_MAX_COLD_LOAD_MS = 60_000;
-const TELEMETRY_MAX_COLD_PLAY_MS = 20_000;
-const TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS = 2_500;
-const TELEMETRY_MAX_FS_MS = 5_000;
-const TELEMETRY_FS_INTENT_WINDOW_MS = 1_500;
-const TELEMETRY_MAX_SEEK_MS = 15_000;
-const TELEMETRY_MAX_REBUFFER_MS = 30_000;
-const TELEMETRY_MIN_REBUFFER_MS = 150;
-const TELEMETRY_MAX_INTERACTION_MS = 10_000;
-const TELEMETRY_EVENT_TIMING_THRESHOLD_MS = 40;
-const TELEMETRY_SLOW_INTERACTION_MS = 100;
+const TELEMETRY_FLUSH_INTERVAL_MS = 180_000, TELEMETRY_VISIBILITY_FLUSH_THRESHOLD = 10, TELEMETRY_DOM_SAMPLE_INTERVAL_MS = 180_000;
+const TELEMETRY_MAX_PENDING_SAMPLES = 30, TELEMETRY_MAX_PENDING_EVENTS = 20;
+const TELEMETRY_MAX_NAV_MS = 30_000, TELEMETRY_MAX_COLD_LOAD_MS = 60_000, TELEMETRY_MAX_COLD_PLAY_MS = 20_000;
+const TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS = 2_500, TELEMETRY_MAX_FS_MS = 5_000, TELEMETRY_FS_INTENT_WINDOW_MS = 1_500;
+const TELEMETRY_MAX_SHORTS_COMMENT_MS = 10_000, TELEMETRY_MAX_SEEK_MS = 15_000, TELEMETRY_MAX_REBUFFER_MS = 30_000;
+const TELEMETRY_MIN_REBUFFER_MS = 150, TELEMETRY_MAX_INTERACTION_MS = 10_000;
+const TELEMETRY_EVENT_TIMING_THRESHOLD_MS = 40, TELEMETRY_SLOW_INTERACTION_MS = 100;
 const NON_DELTA_STAT_KEYS = new Set(['startedAt', 'bucketedIntervalsActive', 'currentlyOffloadedImages', 'fbEnabled', 'fbBrightnessPct']);
 
 function telemetryClassifyPath(pathname) {
   if (!isStr(pathname)) return 'other';
   if (pathname === '/watch' || pathname.startsWith('/watch?')) return 'watch';
   if (pathname.startsWith('/shorts/')) return 'shorts';
-  if (pathname === '/' || pathname === '') return 'home';
-  return 'other';
+  return pathname === '/' || pathname === '' ? 'home' : 'other';
 }
 
 function telemetryPushBounded(arr, value, maxLen) {
   if (!Number.isFinite(value) || value < 0) return;
-  if (arr.length >= maxLen) {
-    arr.shift();
-  }
+  if (arr.length >= maxLen) arr.shift();
   arr.push(Math.round(value));
 }
 
@@ -88,6 +75,7 @@ export function installTelemetryCollector(ctx) {
     spaNavToShortsPlayingMs: [],
     fullscreenEnterMs: [],
     fullscreenExitMs: [],
+    shortsCommentOpenMs: [],
     seekMs: [],
     rebufferMs: [],
     interactionMs: [],
@@ -102,6 +90,7 @@ export function installTelemetryCollector(ctx) {
     lastSpaNavPlayingMs: null,
     lastFullscreenEnterMs: null,
     lastFullscreenExitMs: null,
+    lastShortsCommentOpenMs: null,
     lastSeekMs: null,
     lastRebufferMs: null,
     longTasks: 0,
@@ -249,6 +238,7 @@ export function installTelemetryCollector(ctx) {
     }
     lastCheckedVideo = null;
     lastCheckedPath = '';
+    cancelShortsCommentProbe();
     if (cachedMoviePlayer && cachedMoviePlayer.isConnected === false) {
       cachedMoviePlayer = null;
     }
@@ -374,10 +364,47 @@ export function installTelemetryCollector(ctx) {
     return cachedMoviePlayer;
   }
 
+  let shortsCommentStartAt = null, shortsCommentTimer = null, shortsCommentObserver = null;
+  function cancelShortsCommentProbe() {
+    shortsCommentStartAt = null;
+    if (shortsCommentTimer !== null) { try { (natives?.clearTimeout || win.clearTimeout || clearTimeout)(shortsCommentTimer); } catch {} shortsCommentTimer = null; }
+    if (shortsCommentObserver) { try { shortsCommentObserver.disconnect(); } catch {} shortsCommentObserver = null; }
+  }
+  function startShortsCommentProbe(target) {
+    if (destroyed || doc.hidden || !isFn(target?.closest)) return;
+    const btn = target.closest('#comments-button, #comment-button, button[aria-label*="comment" i], button[aria-label*="commentaire" i]');
+    const shortsEl = btn && btn.closest('ytd-shorts');
+    if (!shortsEl || (isFn(shortsEl.hasAttribute) && shortsEl.hasAttribute('is-watch-while-mode'))) return;
+    cancelShortsCommentProbe();
+    const startAt = (shortsCommentStartAt = monoNow(win));
+    const root = (isFn(shortsEl.querySelector) && shortsEl.querySelector('#anchored-panel')) || shortsEl;
+    const checkVisible = () => {
+      if (destroyed || shortsCommentStartAt !== startAt) return;
+      const panel = root.id === 'anchored-panel' ? root : (isFn(shortsEl.querySelector) && shortsEl.querySelector('#anchored-panel'));
+      if (!panel || !isFn(panel.querySelector)) return;
+      const open = (isFn(shortsEl.hasAttribute) && shortsEl.hasAttribute('is-watch-while-mode')) || (isFn(panel.getAttribute) && panel.getAttribute('visibility') === 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED');
+      if (!open || !panel.querySelector('ytd-comment-thread-renderer, ytd-comment-view-model')) return;
+      tcRecordTiming(pendingTimings.shortsCommentOpenMs, 'lastShortsCommentOpenMs', monoNow(win) - startAt, TELEMETRY_MAX_SHORTS_COMMENT_MS);
+      cancelShortsCommentProbe();
+    };
+    try {
+      if (isFn(win.MutationObserver)) {
+        shortsCommentObserver = new win.MutationObserver(checkVisible);
+        shortsCommentObserver.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['visibility', 'is-watch-while-mode'] });
+        if (root !== shortsEl) shortsCommentObserver.observe(shortsEl, { attributes: true, attributeFilter: ['is-watch-while-mode'] });
+      }
+    } catch { shortsCommentObserver = null; }
+    const setTo = natives?.setTimeout || win.setTimeout || setTimeout;
+    if (isFn(setTo)) shortsCommentTimer = setTo(cancelShortsCommentProbe, TELEMETRY_MAX_SHORTS_COMMENT_MS);
+  }
+
   function onFsPointerIntent(ev) {
     if (!ev?.isTrusted) return;
     if (!coldLoadLcpFinalized) finalizeColdLcp();
     const pathname = win.location?.pathname;
+    if (isStr(pathname) && isShortsPath(pathname) && ev.target) {
+      startShortsCommentProbe(ev.target);
+    }
     if (isStr(pathname) && !isMediaPath(pathname) && !isDocumentFullscreen(doc)) return;
     const target = ev.target;
     if (!target) return;
@@ -829,6 +856,7 @@ export function installTelemetryCollector(ctx) {
     destroyed = true;
     stopFlushTimer();
     cancelPendingFsRaf();
+    cancelShortsCommentProbe();
     if (isFn(natives?.cancelIdleCallback)) {
       if (pendingIdleFlushId !== null) natives.cancelIdleCallback(pendingIdleFlushId);
       if (domSampleIdleId !== null) natives.cancelIdleCallback(domSampleIdleId);

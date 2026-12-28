@@ -15,7 +15,12 @@ html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] :is(#movie_player, #shorts-pla
   filter: var(--ytho-fb-filter, brightness(var(--ytho-fb-bright, 0.55)) contrast(var(--ytho-fb-contrast, 1))) !important;
 }
 html[data-ytho-fb="1"] .reel-video-in-sequence-thumbnail,
-html[data-ytho-fb="1"] .ytdShortsCarouselThumbnail,
+html[data-ytho-fb="1"] .ytdShortsCarouselThumbnail {
+  opacity: var(--ytho-fb-bright, 0.55) !important;
+  filter: none !important;
+}
+html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] .reel-video-in-sequence-thumbnail,
+html[data-ytho-fb="1"][data-ytho-fb-contrast="1"] .ytdShortsCarouselThumbnail,
 html[data-ytho-fb="1"] #shorts-player .ytp-cued-thumbnail-overlay-image,
 html[data-ytho-fb="1"] .html5-video-player .ytp-cued-thumbnail-overlay-image,
 html[data-ytho-fb="1"] #movie_player .ytp-cued-thumbnail-overlay-image {
@@ -175,7 +180,7 @@ html[data-ytho-contain="1"] ytd-comment-replies-renderer ytd-comment-renderer:nt
 }
 html[data-ytho-contain="1"] ytd-item-section-renderer,
 html[data-ytho-contain="1"] ytd-watch-metadata #title,
-html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, yt-lockup-view-model, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-channel-renderer, ytd-playlist-renderer, ytd-shelf-renderer, ytd-c4-tabbed-header-renderer, yt-page-header-renderer, ytd-search, ytd-comments#comments, ytd-comment-thread-renderer, ytd-comment-view-model, ytd-comment-renderer, ytd-comments-entry-point-header-renderer, ytd-watch-next-secondary-results-renderer, #secondary-inner, ytd-rich-grid-row, ytd-masthead, ytd-guide-renderer, ytd-mini-guide-renderer, yt-live-chat-renderer, #below, #secondary, ytd-watch-metadata, #above-the-fold, #top-row, #bottom-row, #owner, #actions, #actions-inner, #description, #description-inner, #comment-teaser, ytd-video-owner-renderer, ytd-menu-renderer, yt-related-chip-cloud-renderer, yt-chip-cloud-chip-renderer, yt-decorated-avatar-view-model, .reel-video-in-sequence-new, ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow, yt-reel-player-overlay-view-model, desktop-shorts-player-controls, reel-action-bar-view-model) {
+html[data-ytho-contain="1"] :is(ytd-rich-item-renderer, ytd-video-renderer, yt-lockup-view-model, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-channel-renderer, ytd-playlist-renderer, ytd-shelf-renderer, ytd-c4-tabbed-header-renderer, yt-page-header-renderer, ytd-search, ytd-comments#comments, ytd-comment-thread-renderer, ytd-comment-view-model, ytd-comment-renderer, ytd-comments-entry-point-header-renderer, ytd-watch-next-secondary-results-renderer, #secondary-inner, ytd-rich-grid-row, ytd-masthead, ytd-guide-renderer, ytd-mini-guide-renderer, yt-live-chat-renderer, #below, #secondary, ytd-watch-metadata, #above-the-fold, #top-row, #bottom-row, #owner, #actions, #actions-inner, #description, #description-inner, #comment-teaser, ytd-video-owner-renderer, ytd-menu-renderer, yt-related-chip-cloud-renderer, yt-chip-cloud-chip-renderer, yt-decorated-avatar-view-model) {
   contain: layout style;
 }
 html[data-ytho-contain="1"] :is(ytd-video-preview, #inline-preview-player, ytd-rich-grid-slim-media),
@@ -210,7 +215,8 @@ html[data-ytho-contain="1"] :is(#chat-container ytd-live-chat-frame[collapsed], 
   content-visibility: hidden !important;
 }
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3),
-html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="shorts-engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3),
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="shorts-engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(-n+10),
+html[data-ytho-contain="1"] ytd-shorts #anchored-panel ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(-n+10),
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] :is(ytd-comments#comments, ytd-comment-replies-renderer),
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="shorts-engagement-panel-comments-section"] :is(ytd-comments#comments, ytd-comment-replies-renderer) {
   content-visibility: visible;
@@ -218,8 +224,14 @@ html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id
   contain: none;
 }
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] :is(ytd-item-section-renderer, ytd-comment-thread-renderer, ytd-comment-view-model, ytd-comment-renderer),
-html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="shorts-engagement-panel-comments-section"] :is(ytd-item-section-renderer, ytd-comment-thread-renderer, ytd-comment-view-model, ytd-comment-renderer) {
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="shorts-engagement-panel-comments-section"] :is(ytd-item-section-renderer, ytd-comment-view-model, ytd-comment-renderer) {
   contain: none;
+}
+html[data-ytho-contain="1"] ytd-shorts #anchored-panel ytd-engagement-panel-section-list-renderer:is([target-id="engagement-panel-comments-section"], [target-id="shorts-engagement-panel-comments-section"]) ytd-comment-thread-renderer:nth-child(n+11),
+html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="shorts-engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+11) {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 110px;
+  contain: layout style;
 }
 
 /* 3. Instant Watch Paint (instantWatchPaint) */
@@ -252,10 +264,6 @@ html[data-ytho-notrans="1"] :is(yt-live-chat-text-message-renderer, yt-live-chat
 }
 html[data-ytho-notrans="1"] :is(#shorts-container, ytd-shorts-carousel) {
   scroll-behavior: auto !important;
-  scroll-snap-type: y mandatory;
-}
-html[data-ytho-notrans="1"] .reel-video-in-sequence-new {
-  scroll-snap-stop: always;
 }
 html[data-ytho-notrans="1"] .ytp-scrubber-button,
 html[data-ytho-notrans="1"] .ytp-bezel,
@@ -391,20 +399,29 @@ html:not([data-ytho-enabled="1"]) #ytho-shorts-fs-wrap {
   background: rgba(255, 255, 255, 0.14);
 }
 
-/* 8b. Compositor-only Shorts engagement panel slide (replaces layout-thrashing right/margin-left 0.3s transitions) */
+/* 8b. Compositor-only Shorts engagement panel slide (replaces layout-thrashing right/margin-left transitions) */
 html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) #anchored-panel {
   right: 96px !important;
   translate: calc(100% + 98px) 0;
   visibility: hidden;
   pointer-events: none;
-  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0.3s !important;
+  transition: translate 0.16s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0.16s !important;
 }
 html[data-ytho-enabled="1"] ytd-shorts[is-watch-while-mode]:not([small-screen-persistent-panel]) #anchored-panel {
   translate: 0 0;
   visibility: visible;
   pointer-events: all;
-  will-change: translate;
-  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0s !important;
+  transition: translate 0.16s cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 0s !important;
+}
+html[data-ytho-enabled="1"] ytd-shorts[is-fullscreen]:not([small-screen-persistent-panel]) #anchored-panel {
+  right: 96px !important;
+  margin-top: 16px;
+  max-height: calc(100vh - 32px);
+}
+html[data-ytho-enabled="1"] ytd-shorts[is-fullscreen][is-watch-while-mode]:not([small-screen-persistent-panel]) #anchored-panel {
+  translate: 0 0;
+  visibility: visible;
+  pointer-events: all;
 }
 /* Pin layout properties ONLY per element's actual YouTube animation axis so [extract-overlay] centering (margin: auto on thumbnail, right: calc(50% - W/2) on #error-screen) is never clobbered */
 html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :is(ytd-reel-video-renderer, ytd-reel-video-renderer-cow, .reel-video-in-sequence-thumbnail, shorts-non-video-content) {
@@ -418,17 +435,17 @@ html[data-ytho-enabled="1"] ytd-shorts[extract-overlay]:not([small-screen-persis
 }
 html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) :where(ytd-reel-video-renderer, ytd-reel-video-renderer-cow, #ads-overlay, .reel-video-in-sequence-thumbnail, #error-screen, shorts-non-video-content) {
   translate: none;
-  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1) !important;
+  transition: translate 0.16s cubic-bezier(0.2, 0, 0, 1) !important;
 }
 html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) .reel-video-in-sequence-thumbnail {
-  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), opacity 0s linear 0.3s !important;
+  transition: translate 0.16s cubic-bezier(0.2, 0, 0, 1) !important;
 }
 html[data-ytho-enabled="1"] ytd-shorts[is-watch-while-mode]:not([small-screen-persistent-panel]) .reel-video-in-sequence-thumbnail {
-  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), opacity 0s linear 0s !important;
+  transition: translate 0.16s cubic-bezier(0.2, 0, 0, 1) !important;
 }
 html[data-ytho-enabled="1"] ytd-shorts:not([small-screen-persistent-panel]) #ads-overlay {
   margin-left: 0 !important;
-  transition: translate 0.3s cubic-bezier(0.2, 0, 0, 1), opacity 0.12s ease-in !important;
+  transition: translate 0.16s cubic-bezier(0.2, 0, 0, 1), opacity 0.12s ease-in !important;
 }
 html[data-ytho-enabled="1"] ytd-shorts[is-watch-while-mode]:not([small-screen-persistent-panel]) :is(ytd-reel-video-renderer:not([small-screen-squeezeback]), ytd-reel-video-renderer-cow:not([small-screen-squeezeback]), #ads-overlay, .reel-video-in-sequence-thumbnail, #error-screen, shorts-non-video-content) {
   translate: calc(var(--anchored-panel-width, 0px) * -0.5 - 24px) 0;
