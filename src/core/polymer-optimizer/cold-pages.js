@@ -106,6 +106,7 @@ function cpGetSets() {
         'action-bar', 'header', 'controls', 'video-title',
       ]),
       shortsDeferSlots: new Set(['engagementPanels', 'anchoredPanel', 'cinematicContainer']),
+      shortsSpaDeferSlots: new Set(['cinematicContainer']),
       channelHeaderPromoteSlots: new Set(['header', 'banner', 'avatar', 'channelHeader', 'tabs', 'content']),
     };
   }
@@ -121,7 +122,7 @@ function cpGetSets() {
  * - Shorts (/shorts/*): ytd-shorts, ytd-reel-video-renderer, ytd-reel-video-renderer-cow
  */
 export function registerColdPagePatches(ctx, deps) {
-  const { win, config } = ctx || {};
+  const { win, doc, config } = ctx || {};
   const {
     patchWatchComponent,
     wrapMethod,
@@ -263,7 +264,7 @@ export function registerColdPagePatches(ctx, deps) {
 
   const armSpaShortsDefer = () => {
     if (!config?.enabled || !config.instantWatchPaint) return;
-    flushSpaShortsDeferred(false);
+    flushSpaShortsDeferred(true);
     spaShortsDeferActive = true;
     const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
     if (isFn(st)) {
@@ -312,6 +313,19 @@ export function registerColdPagePatches(ctx, deps) {
     }, { passive: true });
   }
 
+  if (doc && isFn(doc.addEventListener)) {
+    const spaFlushHandler = (ev) => {
+      if (!Array.isArray(spaShortsDeferred) || spaShortsDeferred.length === 0) return;
+      const t = ev?.target?.nodeType === 3 ? ev.target.parentElement : ev?.target;
+      if (!t || !isFn(t.closest)) return;
+      if (t.closest('#comments-button, #anchored-panel, ytd-engagement-panel-section-list-renderer, [aria-label*="comment" i]')) {
+        flushSpaShortsDeferred(true);
+      }
+    };
+    try { doc.addEventListener('pointerdown', spaFlushHandler, { passive: true }); } catch {}
+    try { doc.addEventListener('click', spaFlushHandler, { passive: true }); } catch {}
+  }
+
   const runShortsUiBoost = (fn) => {
     if (config?.enabled && (config.instantWatchPaint || config.warpHydrationBoost)) {
       if (isFn(ctx?.runWithWatchUiUpdate)) return ctx.runWithWatchUiUpdate(fn);
@@ -330,7 +344,7 @@ export function registerColdPagePatches(ctx, deps) {
       const s = cpGetSets();
       if (s.shortsDeferSlots.has(prop)) {
         if (isColdChromeDeferActive()) return deferColdChromeSlot(this, prop, cid, rec, origApply);
-        if (spaShortsDeferActive && config?.enabled && config.instantWatchPaint) {
+        if (spaShortsDeferActive && config?.enabled && config.instantWatchPaint && s.shortsSpaDeferSlots.has(prop)) {
           return deferSpaShortsSlot(this, prop, cid, rec, origApply);
         }
       }
@@ -372,7 +386,7 @@ export function registerColdPagePatches(ctx, deps) {
       const s = cpGetSets();
       if (s.shortsDeferSlots.has(prop)) {
         if (isColdChromeDeferActive()) return deferColdChromeSlot(this, prop, cid, rec, origApply);
-        if (spaShortsDeferActive && config?.enabled && config.instantWatchPaint) {
+        if (spaShortsDeferActive && config?.enabled && config.instantWatchPaint && s.shortsSpaDeferSlots.has(prop)) {
           return deferSpaShortsSlot(this, prop, cid, rec, origApply);
         }
       }

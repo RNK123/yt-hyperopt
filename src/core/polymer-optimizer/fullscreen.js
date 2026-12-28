@@ -416,6 +416,29 @@ export function installDeferredFullscreen(ctx) {
     if (cachedIsShortsRoute) {
       const fbBtn = doc.getElementById?.(PO_SHORTS_FS_BTN_ID);
       if (fbBtn) syncFallbackShortsFsBtnState(fbBtn);
+      else ensureShortsFullscreenButton();
+      exitNudged = false;
+      coldFsReconciled = false;
+      cleanupColdFsReconcile();
+      cleanupExitDriver();
+      clearFsExiting();
+      const watchHost = getWatchHost();
+      if (watchHost) watchHost.removeAttribute?.('data-ytho-fs-reveal');
+      scheduleFsTooltipSweep();
+      if (isFn(ctx.syncShortsAfterFullscreen)) {
+        ctx.syncShortsAfterFullscreen();
+      } else {
+        const shortsEl = doc?.querySelector?.('ytd-shorts');
+        if (shortsEl) {
+          shortsEl.shouldUpdateItemHeight = true;
+          if (isFn(win?.requestAnimationFrame)) {
+            win.requestAnimationFrame(() => {
+              try { shortsEl.updateItemHeight?.(); } catch {}
+            });
+          }
+        }
+      }
+      return;
     }
     scheduleFsTooltipSweep();
     const host = getWatchHost();
@@ -513,20 +536,47 @@ export function installDeferredFullscreen(ctx) {
     const fsBtn =
       slide?.querySelector?.(PO_SHORTS_FS_BTN_SELECTOR) ||
       shortsEl.querySelector?.(PO_SHORTS_FS_BTN_SELECTOR);
-    if (fsBtn && isFn(fsBtn.click) && !fsBtn.disabled && fsBtn.getAttribute?.('aria-disabled') !== 'true') {
+    let fsBtnVisible = true;
+    if (fsBtn && isFn(fsBtn.getBoundingClientRect)) {
+      const r = fsBtn.getBoundingClientRect();
+      fsBtnVisible = Boolean(r && (r.width > 0 || r.height > 0));
+    }
+    if (fsBtn && fsBtnVisible && isFn(fsBtn.click) && !fsBtn.disabled && fsBtn.getAttribute?.('aria-disabled') !== 'true') {
       fsBtn.click();
       return true;
     }
     try {
       const isFs = isDocumentFullscreen(doc);
-      const fsTarget = isFs ? doc : (doc.documentElement || shortsEl);
-      const fn = isFs
-        ? (doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen)
-        : (fsTarget?.requestFullscreen || fsTarget?.webkitRequestFullscreen || fsTarget?.mozRequestFullScreen);
-      if (isFn(fn)) {
-        const p = fn.call(fsTarget);
-        if (p && isFn(p.catch)) p.catch(() => {});
-        return true;
+      if (isFs) {
+        const fn = doc.exitFullscreen || doc.webkitExitFullscreen || doc.mozCancelFullScreen;
+        if (isFn(fn)) {
+          const p = fn.call(doc);
+          if (p && isFn(p.catch)) p.catch(() => {});
+          return true;
+        }
+      } else {
+        const reqFs = shortsEl?.requestFullscreen || shortsEl?.webkitRequestFullscreen || shortsEl?.mozRequestFullScreen;
+        if (isFn(reqFs)) {
+          try {
+            const p = reqFs.call(shortsEl);
+            if (p && isFn(p.catch)) {
+              p.catch(() => {
+                const fbFn = doc.documentElement?.requestFullscreen || doc.documentElement?.webkitRequestFullscreen || doc.documentElement?.mozRequestFullScreen;
+                if (isFn(fbFn)) {
+                  const p2 = fbFn.call(doc.documentElement);
+                  if (p2 && isFn(p2.catch)) p2.catch(() => {});
+                }
+              });
+            }
+            return true;
+          } catch {}
+        }
+        const fbFn = doc.documentElement?.requestFullscreen || doc.documentElement?.webkitRequestFullscreen || doc.documentElement?.mozRequestFullScreen;
+        if (isFn(fbFn)) {
+          const p = fbFn.call(doc.documentElement);
+          if (p && isFn(p.catch)) p.catch(() => {});
+          return true;
+        }
       }
     } catch {
       // Ignore fullscreen request errors outside valid user activation
@@ -623,8 +673,9 @@ export function installDeferredFullscreen(ctx) {
     'pointerover',
     (ev) => {
       if (!config.enabled || !cachedIsShortsRoute) return;
+      if (doc.getElementById?.(PO_SHORTS_FS_BTN_ID)) return;
       const now = Date.now();
-      if (now - lastShortsFsEnsureTs < 250) return;
+      if (now - lastShortsFsEnsureTs < 1000) return;
       const t = unwrapTextNode(ev?.target);
       if (!t || !isFn(t.closest)) return;
       const controls =

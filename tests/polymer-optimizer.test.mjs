@@ -109,20 +109,20 @@ test('polymer-optimizer snaps Shorts wheel ticks and scrollend instantly without
   assert.equal(prevented, 1);
   assert.deepEqual(scrollCalls, [{ top: 928, behavior: 'instant' }]);
 
-  // 2. Residual tick during 180ms cooldown -> prevented without second jump
+  // 2. Residual tick during 50ms cooldown -> prevented without second jump
   onWheel({ deltaY: 100, deltaX: 0, deltaMode: 0, target: scroller, preventDefault: () => { prevented += 1; } });
   assert.equal(prevented, 2);
   assert.equal(scrollCalls.length, 1);
 
-  await new Promise((r) => setTimeout(r, 200));
+  await new Promise((r) => setTimeout(r, 60));
 
-  // 3. Small trackpad deltas accumulate to >= 40px before jumping
+  // 3. Small trackpad deltas accumulate to >= 24px before jumping
   el.index = 0;
   scroller.scrollTop = 16;
-  onWheel({ deltaY: 15, deltaX: 0, deltaMode: 0, target: scroller, preventDefault: () => { prevented += 1; } });
-  onWheel({ deltaY: 15, deltaX: 0, deltaMode: 0, target: scroller, preventDefault: () => { prevented += 1; } });
+  onWheel({ deltaY: 10, deltaX: 0, deltaMode: 0, target: scroller, preventDefault: () => { prevented += 1; } });
+  onWheel({ deltaY: 10, deltaX: 0, deltaMode: 0, target: scroller, preventDefault: () => { prevented += 1; } });
   assert.equal(scrollCalls.length, 1);
-  onWheel({ deltaY: 15, deltaX: 0, deltaMode: 0, target: scroller, preventDefault: () => { prevented += 1; } });
+  onWheel({ deltaY: 10, deltaX: 0, deltaMode: 0, target: scroller, preventDefault: () => { prevented += 1; } });
   assert.equal(scrollCalls.length, 2);
   assert.deepEqual(scrollCalls[1], { top: 928, behavior: 'instant' });
 
@@ -471,33 +471,38 @@ test('shorts-snap: respects scroll-snap-align start, avoids stale index/throttle
   const onWheel = listeners.get('wheel');
   const onScrollEnd = listeners.get('scrollend');
 
-  // 1. First wheel after fullscreen/maximize refreshes itemHeight, clears shouldUpdateItemHeight,
-  //    cancels pending scrollToVideoThrottle, and snaps to exact start-aligned offset (1038, NOT 1018).
+  // 1. First wheel after fullscreen/maximize refreshes itemHeight, keeps shouldUpdateItemHeight
+  //    intact for YouTube's onShortsContainerScroll, never cancels scrollToVideoThrottle,
+  //    and snaps to exact start-aligned offset (1038, NOT 1018).
   onWheel({ deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
   assert.equal(updateItemHeightCalls, 1);
-  assert.equal(el.shouldUpdateItemHeight, false);
-  assert.equal(throttleStops, 1);
+  assert.equal(el.shouldUpdateItemHeight, true);
+  assert.equal(throttleStops, 0);
   assert.deepEqual(scrollCalls, [{ top: 1038, behavior: 'instant' }]);
 
   // 2. Immediate scrollend right after wheel is a no-op (no double-scrollTo fight)
   onScrollEnd();
   assert.equal(scrollCalls.length, 1);
 
-  // 3. Stale onScroll calling scrollToVideoThrottle.fire(0) while el.index is still 0 is dropped
+  // 3. Stale onScroll calling scrollToVideoThrottle.fire(0) while el.index is still 0 is NOT dropped
+  //    and executes with behavior 'instant'
   el.scrollToVideoThrottle.fire(0);
-  assert.equal(throttleFires.length, 0);
-  assert.equal(throttleStops, 2);
+  assert.deepEqual(throttleFires, [{ idx: 0, beh: 'instant' }]);
+  assert.equal(throttleStops, 0);
 
-  // 4. Rapid second wheel after cooldown while el.index is STILL stale (0) advances to slide 2 (2076), not back to slide 1
-  await new Promise((r) => setTimeout(r, 200));
+  // 4. Rapid second wheel after 60ms cooldown while el.index is STILL stale (0) advances to slide 2 (2076), not back to slide 1
+  await new Promise((r) => setTimeout(r, 60));
   onWheel({ deltaY: 120, deltaX: 0, deltaMode: 0, target: scroller, preventDefault() {} });
+  assert.equal(updateItemHeightCalls, 2);
+  assert.equal(el.shouldUpdateItemHeight, true);
   assert.equal(scrollCalls.length, 2);
   assert.deepEqual(scrollCalls[1], { top: 2076, behavior: 'instant' });
 
   // 5. After el.index catches up to 2, explicit scrollToVideoThrottle.fire(1) still executes with 'instant'
   el.index = 2;
   el.scrollToVideoThrottle.fire(1);
-  assert.deepEqual(throttleFires, [{ idx: 1, beh: 'instant' }]);
+  assert.deepEqual(throttleFires, [{ idx: 0, beh: 'instant' }, { idx: 1, beh: 'instant' }]);
+  assert.equal(throttleStops, 0);
 
   // 6. Later scrollend (> 120ms) when already start-aligned at 2076 is a no-op (no 20px bounce)
   await new Promise((r) => setTimeout(r, 140));

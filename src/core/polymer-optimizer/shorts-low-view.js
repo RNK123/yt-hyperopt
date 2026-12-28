@@ -93,13 +93,7 @@ function advanceShortsSlide(doc, win, dir, preferButtonFallback = false) {
   const effDir = dir < 0 && curIdx !== null && curIdx > 0 ? -1 : 1;
   const targetIdx = curIdx !== null ? curIdx + effDir : null;
 
-  if (shortsEl) {
-    shortsEl.__ythoWheelJump =
-      curIdx !== null && targetIdx !== null && targetIdx >= 0
-        ? { fromIndex: curIdx, targetIndex: targetIdx, at: Date.now() }
-        : null;
-    try { shortsEl.scrollToVideoThrottle?.stop?.(); } catch {}
-  }
+  // (no __ythoWheelJump / throttle stop)
 
   if (!preferButtonFallback && shortsEl?.cowCarousel && isFn(shortsEl.carouselScrollToIndex) && targetIdx !== null) {
     if (!isFn(shortsEl.getShortAtIndex) || Boolean(shortsEl.getShortAtIndex(targetIdx))) {
@@ -130,9 +124,11 @@ function advanceShortsSlide(doc, win, dir, preferButtonFallback = false) {
         if (sr.height > 0 && tr.height > 0) {
           const snapAlign = isFn(win?.getComputedStyle) ? win.getComputedStyle(slide)?.scrollSnapAlign : '';
           const isStart = isStr(snapAlign) && snapAlign.trim().startsWith('start');
+          const scrollPaddingTopRaw = isFn(win?.getComputedStyle) ? win.getComputedStyle(scroller)?.scrollPaddingTop : '';
+          const scrollPaddingTop = isStart ? (parseFloat(scrollPaddingTopRaw) || 0) : 0;
           const centerOffset = !isStart && tr.height < sr.height ? (sr.height - tr.height) / 2 : 0;
           const prevTop = scroller.scrollTop || 0;
-          const top = Math.max(0, Math.round(prevTop + (tr.top - sr.top) - centerOffset));
+          const top = Math.max(0, Math.round(prevTop + (tr.top - sr.top) - centerOffset - scrollPaddingTop));
           if (Math.abs(top - prevTop) > 8) {
             if (isFn(scroller.scrollTo)) {
               scroller.scrollTo({ top, behavior: 'instant' });

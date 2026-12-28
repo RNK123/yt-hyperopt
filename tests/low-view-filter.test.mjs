@@ -743,12 +743,14 @@ test('shorts-low-view handles sidebar pre-seeded Shorts nav from channel, unseri
   const winListeners = new Map();
   const docListeners = new Map();
   const jumps = [];
+  let throttleStops = 0;
   const shortsEl = {
     index: 0,
     cowCarousel: true,
+    scrollToVideoThrottle: { stop() { throttleStops += 1; } },
     getShortAtIndex: (idx) => idx >= 0 && idx < 20,
     carouselScrollToIndex(idx, behavior) {
-      jumps.push({ idx, behavior, jump: shortsEl.__ythoWheelJump });
+      jumps.push({ idx, behavior });
       shortsEl.index = idx;
     },
     __data: {
@@ -840,8 +842,8 @@ test('shorts-low-view handles sidebar pre-seeded Shorts nav from channel, unseri
 
   assert.equal(jumps.length, 1);
   assert.equal(jumps[0].idx, 1);
-  assert.equal(jumps[0].jump?.fromIndex, 0);
-  assert.equal(jumps[0].jump?.targetIndex, 1);
+  assert.equal(jumps[0].behavior, 'instant');
+  assert.equal(throttleStops, 0);
 
   // Enter channel Shorts (exempt): an early yt-page-data-updated before URL switches must NOT wipe exemptSession!
   win.location.pathname = '/@WatchfulMoon-e9u/shorts';
@@ -863,6 +865,7 @@ test('shorts-low-view handles sidebar pre-seeded Shorts nav from channel, unseri
   emitWin('yt-navigate-finish');
   assert.equal(jumps.length, 2);
   assert.equal(jumps[1].idx, 1);
+  assert.equal(throttleStops, 0);
 });
 
 test('bootstrap onFeedParsed ingests reel_watch_sequence unserializedPrefetchData into shortsMetaCache via JSON.parse', async () => {

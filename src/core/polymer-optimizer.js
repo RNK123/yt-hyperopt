@@ -151,28 +151,28 @@ export function installPolymerOptimizer(ctx) {
         ) {
           return 0;
         }
-        if (
-          sawPlayerWrapper &&
-          (tag === 'YTD-REEL-VIDEO-RENDERER' || tag === 'YTD-REEL-VIDEO-RENDERER-COW')
-        ) {
+        if (tag === 'YTD-REEL-VIDEO-RENDERER' || tag === 'YTD-REEL-VIDEO-RENDERER-COW') {
           return 2;
         }
-        if (tag === 'DIV' || !tag) {
-          const cls = el.className;
-          if (isStr(cls) && cls.length > 0 && (cls.includes('player') || cls.includes('ytp-') || cls.includes('reel-video'))) {
-            const cl = el.classList;
-            if (cl) {
-              if (
-                cl.contains('html5-video-player') ||
-                cl.contains('ytp-tooltip-bg') ||
-                cl.contains('ytp-cued-thumbnail-overlay-image') ||
-                cl.contains('reel-video-in-sequence-new')
-              ) {
-                return 2;
-              }
-              if (cl.contains('player-wrapper')) {
-                sawPlayerWrapper = true;
-              }
+        const cls = el.className;
+        if (
+          isStr(cls) &&
+          cls.length > 0 &&
+          (cls.includes('reel-video') || ((tag === 'DIV' || !tag) && (cls.includes('player') || cls.includes('ytp-'))))
+        ) {
+          const cl = el.classList;
+          if (cl) {
+            if (
+              cl.contains('reel-video-in-sequence-thumbnail') ||
+              cl.contains('reel-video-in-sequence-new') ||
+              cl.contains('html5-video-player') ||
+              cl.contains('ytp-tooltip-bg') ||
+              cl.contains('ytp-cued-thumbnail-overlay-image')
+            ) {
+              return 2;
+            }
+            if (cl.contains('player-wrapper')) {
+              sawPlayerWrapper = true;
             }
           }
         }

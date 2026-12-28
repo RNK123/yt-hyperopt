@@ -9,18 +9,35 @@ function getDwdSets() {
       playerIds: new Set([
         'movie_player',
         'shorts-player',
+        'shorts-container',
+        'shorts-inner-container',
+        'anchored-panel',
         'player-container-outer',
         'player-container-inner',
         'full-bleed-container',
         'player-full-bleed-container',
       ]),
-      playerTags: new Set(['YTD-WATCH-FLEXY', 'YTD-WATCH-GRID', 'YTD-PLAYER', 'YTD-SHORTS', 'VIDEO']),
+      playerTags: new Set([
+        'YTD-WATCH-FLEXY',
+        'YTD-WATCH-GRID',
+        'YTD-PLAYER',
+        'YTD-SHORTS',
+        'YTD-SHORTS-CAROUSEL',
+        'YTD-REEL-VIDEO-RENDERER',
+        'YTD-REEL-VIDEO-RENDERER-COW',
+        'YTD-REEL-PLAYER-OVERLAY-RENDERER',
+        'YTD-REEL-PLAYER-OVERLAY-RENDERER-COW',
+        'YT-REEL-PLAYER-OVERLAY-VIEW-MODEL',
+        'REEL-ACTION-BAR-VIEW-MODEL',
+        'DESKTOP-SHORTS-PLAYER-CONTROLS',
+        'VIDEO',
+      ]),
     };
   }
   return dwdSetsCache;
 }
 const DWD_PLAYER_ANCESTOR_SEL =
-  '#movie_player, #shorts-player, .html5-video-player, #player-container-outer, #player-container-inner, #full-bleed-container, #player-full-bleed-container';
+  '#movie_player, #shorts-player, #shorts-container, #shorts-inner-container, #anchored-panel, ytd-shorts, ytd-shorts-carousel, .reel-video-in-sequence-new, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-reel-player-overlay-renderer, ytd-reel-player-overlay-renderer-cow, yt-reel-player-overlay-view-model, reel-action-bar-view-model, desktop-shorts-player-controls, .html5-video-player, #player-container-outer, #player-container-inner, #full-bleed-container, #player-full-bleed-container';
 
 function dwdHasElementInfo(target) {
   return Boolean(target && (target.tagName || target.id || isFn(target.closest)));
@@ -43,7 +60,10 @@ function dwdIsPlayerTarget(target, doc, cache) {
   if (!result) {
     if (target.id && sets.playerIds.has(target.id)) result = true;
     else if (target.tagName && sets.playerTags.has(target.tagName)) result = true;
-    else if (target.classList?.contains?.('html5-video-player')) result = true;
+    else if (
+      target.classList?.contains?.('html5-video-player') ||
+      target.classList?.contains?.('reel-video-in-sequence-new')
+    ) result = true;
     else if (isFn(target.closest) && target.closest(DWD_PLAYER_ANCESTOR_SEL)) result = true;
   }
   if (isConnected && cache && typeof target === 'object') {
