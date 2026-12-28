@@ -534,9 +534,10 @@ test('Shorts comments containment & #shorts-player video preservation regression
     false,
     'Unscoped hidden engagement panel content-visibility breaks Shorts comments refresh'
   );
-  assert.ok(
-    CONTENT_CSS.includes(':not([target-id="engagement-panel-comments-section"])'),
-    'Comments engagement panel must be excluded from content-visibility: hidden'
+  assert.equal(
+    CONTENT_CSS.includes('ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]'),
+    false,
+    'Hidden engagement panels (comments, chapters, transcript) must not use content-visibility: hidden'
   );
   assert.ok(
     CONTENT_CSS.includes('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3)'),

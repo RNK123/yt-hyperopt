@@ -365,7 +365,8 @@ test('content.css: no :hover/:focus-within content-visibility toggles, static ov
 
   assert.equal(CONTENT_CSS.includes('ytd-macro-markers-list-item-renderer'), false);
   assert.equal(CONTENT_CSS.includes('data-ytho-fs-trans'), false, 'Dynamic html[data-ytho-fs-trans] must be removed');
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player, .ytp-chrome-bottom)'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player)'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(.ytp-chrome-bottom, .ytp-chrome-top)'));
   assert.ok(CONTENT_CSS.includes(':is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary)'));
   assert.ok(CONTENT_CSS.includes(':is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below'));
 });

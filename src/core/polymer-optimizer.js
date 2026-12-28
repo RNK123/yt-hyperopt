@@ -10,6 +10,7 @@ export * from './polymer-optimizer/watch-ui.js';
 export * from './polymer-optimizer/fullscreen.js';
 export * from './polymer-optimizer/shorts-snap.js';
 export * from './polymer-optimizer/sidebar-transition.js';
+export * from './polymer-optimizer/ui-animations.js';
 
 function dom2PoSetImgAttr(img, prop, attr, val) {
   if (img[prop] !== val) img[prop] = val;

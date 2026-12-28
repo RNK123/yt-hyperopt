@@ -6,6 +6,7 @@ import { installDeferredFullscreen } from './polymer-optimizer/fullscreen.js';
 import { installDeferredShortsSnap } from './polymer-optimizer/shorts-snap.js';
 import { installDeferredShortsLowView } from './polymer-optimizer/shorts-low-view.js';
 import { installDeferredSidebarTransition } from './polymer-optimizer/sidebar-transition.js';
+import { installDeferredUiAnimations } from './polymer-optimizer/ui-animations.js';
 import { installShieldIframeGuard } from './player-shield/iframe-guard.js';
 import { createShieldDomRecovery, psCreateStallWatchdog } from './player-shield/dom-recovery.js';
 import { plaCreateDeferredWarmups } from './page-load-accelerator/deferred-warmups.js';
@@ -423,9 +424,8 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
 
     if (eager) {
       ensureInteractionPhaseA();
-      if (typeof installDeferredSidebarTransition === 'function') {
-        installDeferredSidebarTransition(ctx);
-      }
+      if (typeof installDeferredSidebarTransition === 'function') installDeferredSidebarTransition(ctx);
+      if (typeof installDeferredUiAnimations === 'function') installDeferredUiAnimations(ctx);
     } else {
       if ((doc.fullscreenElement || doc.webkitFullscreenElement || doc.mozFullScreenElement) && typeof installDeferredFullscreen === 'function') {
         installDeferredFullscreen(ctx);
@@ -439,6 +439,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
       }
       if (isShortsRoute && typeof installDeferredShortsSnap === 'function') coldSteps.push(() => installDeferredShortsSnap(ctx));
       if (typeof installDeferredSidebarTransition === 'function') coldSteps.push(() => installDeferredSidebarTransition(ctx));
+      if (typeof installDeferredUiAnimations === 'function') coldSteps.push(() => installDeferredUiAnimations(ctx));
       if (isShortsRoute && ctx.config?.enabled && ctx.config?.hideLowViewRecs && typeof installDeferredShortsLowView === 'function') {
         coldSteps.push(() => { if (!shortsLowViewHandle) shortsLowViewHandle = installDeferredShortsLowView(ctx); });
       }

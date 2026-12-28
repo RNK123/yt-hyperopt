@@ -211,7 +211,7 @@ html[data-ytho-hidden="1"][data-ytho-contain="1"]:not([data-ytho-scrolled="1"]) 
 html[data-ytho-hidden="1"][data-ytho-contain="1"]:not([data-ytho-scrolled="1"]) :is(ytd-browse #contents, ytd-search #contents, ytd-channel-page #contents),
 html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary),
 html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below,
-html[data-ytho-contain="1"] :is(#chat-container ytd-live-chat-frame[collapsed], ytd-page-manager > :is(ytd-browse, ytd-watch-flexy, ytd-watch-grid, ytd-search, ytd-shorts, ytd-channel-page)[hidden], :is(ytd-watch-flexy, ytd-watch-grid) ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]:not([target-id="engagement-panel-comments-section"])) {
+html[data-ytho-contain="1"] :is(#chat-container ytd-live-chat-frame[collapsed], ytd-page-manager > :is(ytd-browse, ytd-watch-flexy, ytd-watch-grid, ytd-search, ytd-shorts, ytd-channel-page)[hidden]) {
   content-visibility: hidden !important;
 }
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3),
@@ -265,14 +265,12 @@ html[data-ytho-notrans="1"] :is(yt-live-chat-text-message-renderer, yt-live-chat
 html[data-ytho-notrans="1"] :is(#shorts-container, ytd-shorts-carousel) {
   scroll-behavior: auto !important;
 }
-html[data-ytho-notrans="1"] .ytp-scrubber-button,
-html[data-ytho-notrans="1"] .ytp-bezel,
 html[data-ytho-notrans="1"] :is(.ytp-scrubber-container, .ytp-play-progress, .ytp-load-progress, .ytp-hover-progress, .ytp-scrubber-pull-indicator, .ytp-doubletap-ui-legacy) {
   transition-duration: 0s !important;
 }
 html[data-ytho-notrans="1"] .ytp-fullscreen-metadata,
 html[data-ytho-notrans="1"] :is(.ytp-fullscreen-quick-actions, .ytp-fullscreen-grid, .ytp-playlist-menu-button, .ytp-big-mode :is(.ytp-title-channel, .ytp-title-expanded-overlay), #full-bleed-container, #player-full-bleed-container, #masthead-container),
-html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player, .ytp-chrome-bottom) {
+html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player) {
   transition-duration: 0s !important;
   animation-duration: 0s !important;
 }
@@ -351,14 +349,42 @@ html[data-ytho-enabled="1"] ytd-multi-page-menu-renderer:is([menu-style="multi-p
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0);
+    transform: none;
+  }
+}
+@keyframes ytho-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes ytho-dialog-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
   }
 }
 html[data-ytho-enabled="1"] ytd-popup-container tp-yt-iron-dropdown:not([aria-hidden="true"]) > #contentWrapper > ytd-multi-page-menu-renderer {
-  animation: ytho-menu-fade-in 120ms cubic-bezier(0.2, 0, 0, 1) both;
+  animation: ytho-menu-fade-in 120ms cubic-bezier(0.2, 0, 0, 1) backwards;
 }
-html[data-ytho-enabled="1"] ytd-popup-container tp-yt-iron-dropdown:not([aria-hidden="true"]) ytd-multi-page-menu-renderer > :is(#header, #container, #submenu):not([hidden]) {
-  animation: ytho-menu-content-in 140ms cubic-bezier(0.2, 0, 0, 1) both;
+html[data-ytho-enabled="1"] ytd-popup-container tp-yt-iron-dropdown:not([aria-hidden="true"]) ytd-multi-page-menu-renderer > :is(#header, #container, #submenu):not([hidden]),
+html[data-ytho-enabled="1"] ytd-popup-container tp-yt-iron-dropdown:not([aria-hidden="true"]) > #contentWrapper > :is(ytd-menu-popup-renderer, yt-sheet-view-model, yt-contextual-sheet-layout) {
+  animation: ytho-menu-content-in 135ms cubic-bezier(0.2, 0, 0, 1) backwards;
+}
+html[data-ytho-enabled="1"] ytd-popup-container tp-yt-paper-dialog:not([aria-hidden="true"]),
+html[data-ytho-enabled="1"] yt-dialog-view-model {
+  animation: ytho-dialog-in 150ms cubic-bezier(0.2, 0, 0, 1) backwards;
+}
+html[data-ytho-enabled="1"] .ytSearchboxComponentHostIsFocused .ytSearchboxComponentSuggestionsContainer:not([hidden]) {
+  animation: ytho-menu-content-in 120ms cubic-bezier(0.2, 0, 0, 1) backwards;
 }
 
 /* 8. Keep Shorts Fullscreen Button Visible Above 100% Browser Zoom (overrides YouTube's max-height: 723px / max-width: 552px hide rule) */
@@ -513,6 +539,65 @@ html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app:not([persistent]):not([no-t
 html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app:not([persistent]):not([no-transition]) #scrim.tp-yt-app-drawer {
   transition: opacity 240ms cubic-bezier(0.4, 0, 0.2, 1) !important;
 }
+
+/* 8d. Smooth 60fps GPU UI Animations — replace main-thread layout-thrashing transitions across Player, Watch, Overlays, Expanders & Shorts */
+html[data-ytho-notrans="1"] :is(.ytp-chrome-bottom, .ytp-chrome-top) {
+  transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] .ytp-scrubber-button {
+  transition: transform 100ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] .ytp-bezel {
+  animation-duration: 0.4s !important;
+  animation-timing-function: cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] .ytp-settings-menu {
+  will-change: auto !important;
+  transition: opacity 120ms cubic-bezier(0.2, 0, 0, 1), transform 120ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] .ytp-popup-animating {
+  transition-property: opacity, transform !important;
+  transition-duration: 160ms !important;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] .ytp-popup-animating .ytp-panel {
+  transition: transform 160ms cubic-bezier(0.2, 0, 0, 1), opacity 140ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] :is(.ytp-drawer, .ytp-volume-panel, .ytp-delhi-horizontal-volume-controls.ytp-volume-panel, .ytp-volume-slider-active .ytp-volume-panel, .ytdVolumeControlsSliderContainer, .ytdVolumeControlsSliderContainerExpanded, .ytdVolumeControlsSliderContainerVertical, .ytdVolumeControlsSliderContainerVerticalExpanded, .ytdVolumeControlsBackgroundScrim) {
+  transition: opacity 130ms cubic-bezier(0.2, 0, 0, 1), transform 130ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] .ytp-delhi-modern .ytp-chrome-controls .ytp-volume-popover {
+  transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] .ytp-delhi-modern :is(.ytp-tooltip, .ytp-tooltip-text-wrapper, .ytp-tooltip-progress-bar-pill, .ytp-tooltip-bg) {
+  transition: transform 130ms cubic-bezier(0.2, 0, 0, 1), opacity 130ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] :is(.ytp-heat-map-container, .ytp-heat-map-chapter.ytp-heatmap-hover, .ytp-suggested-action-badge, .ytp-cards-teaser-dismissible .ytp-cards-teaser-text, .ytp-watermark, .ytp-paid-content-overlay, .ytp-offline-slate-bar) {
+  transition: opacity 130ms cubic-bezier(0.2, 0, 0, 1), transform 130ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] :is(.ytp-player-content, .html5-video-container-transitioning, .caption-window:is(.ytp-caption-window-top, .ytp-caption-window-bottom), .ytp-chrome-controls .ytp-button[aria-pressed]::after, ytd-watch-flexy[rounded-player] :is(#ytd-player, #error-screen), .player-container-background.ytd-watch-flexy) {
+  transition-duration: 0s !important;
+}
+html[data-ytho-enabled="1"] :is(ytd-watch-flexy, ytd-watch-grid) ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"] {
+  animation: ytho-panel-in 150ms cubic-bezier(0.2, 0, 0, 1) backwards;
+}
+html[data-ytho-notrans="1"] :is(ytd-watch-flexy[squeezeback] #panels-full-bleed-container ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"], ytd-watch-flexy[fixed-panels] #chat, #fixed-side-menu.ytd-watch-flexy, #columns.side-rail-transitioning::after, #secondary.side-rail-transitioning::after, .picker.modal-dialog, .ytInlineExpanderViewModelBody, .ytAccordionViewModelContent, .ytAccordionViewModelHeaderIcon, .ytAccordionItemViewModelMini .ytAccordionItemViewModelLabel, ytd-rich-shelf-renderer #contents, .ytdFeedCustomizationFormViewModelHost, .ytShoppingTimelyShelfContentViewModelHost, .ytdMiniplayerComponentAnimatingPlaylistExpand, ytd-network-status-banner.ytd-app, ytd-subscribe-button-renderer[animated-action-enabled][subscribed][is-animating], .ytSubscribeButtonViewModelHostCanAnimateWidth, .ytSearchboxComponentHostUnifiedAnimated, .ytSearchboxComponentInputContainerUnifiedAnimated, ytd-rich-item-renderer[rich-grid-hover-highlight], .ytdRichItemRendererRichGridHoverHighlight, .ytCardViewModelRaised, .ytCardViewModelCardSelected) {
+  transition-duration: 0s !important;
+}
+html[data-ytho-notrans="1"] tp-yt-paper-toast {
+  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1), opacity 150ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] tp-yt-paper-tooltip #tooltip {
+  transition: opacity 110ms cubic-bezier(0.2, 0, 0, 1), transform 110ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] ytd-shorts :is(.ytdReelPlayerOverlayRendererHost, .ytdReelVideoRendererHost, .ytdReelVideoRendererStickerLayer, .ytdReelVideoRendererCinematicContainer, .sticker-layer.ytd-reel-video-renderer, .ytdShortsNavButtonsHost, .ytdShortsNavButtonsWatchWhileMode, .navigation-container.ytd-shorts, .ytdShortsCarouselThumbnail) {
+  transition-property: translate, transform, opacity !important;
+  transition-duration: 160ms !important;
+  transition-timing-function: cubic-bezier(0.2, 0, 0, 1) !important;
+}
+html[data-ytho-notrans="1"] ytd-shorts :is(.ytdShortsNavButtonsNavigationButton, .navigation-button.ytd-shorts) {
+  transition: opacity 140ms cubic-bezier(0.2, 0, 0, 1), transform 140ms cubic-bezier(0.2, 0, 0, 1) !important;
+}
 @media (prefers-reduced-motion: reduce) {
   html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app[mini-guide-transition-enabled][persistent] {
     --ytd-guide-collapse-entry-transition: 0s !important;
@@ -528,9 +613,18 @@ html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app:not([persistent]):not([no-t
   html[data-ytho-enabled="1"] tp-yt-app-drawer.ytd-app:not([persistent]):not([no-transition]) :is(#contentContainer.tp-yt-app-drawer, #scrim.tp-yt-app-drawer) {
     transition-duration: 1ms !important;
   }
-  html[data-ytho-enabled="1"] ytd-popup-container tp-yt-iron-dropdown:not([aria-hidden="true"]) > #contentWrapper > ytd-multi-page-menu-renderer,
-  html[data-ytho-enabled="1"] ytd-popup-container tp-yt-iron-dropdown:not([aria-hidden="true"]) ytd-multi-page-menu-renderer > :is(#header, #container, #submenu):not([hidden]) {
+  html[data-ytho-enabled="1"] ytd-popup-container tp-yt-iron-dropdown:not([aria-hidden="true"]) > #contentWrapper > :is(ytd-multi-page-menu-renderer, ytd-menu-popup-renderer, yt-sheet-view-model, yt-contextual-sheet-layout),
+  html[data-ytho-enabled="1"] ytd-popup-container tp-yt-iron-dropdown:not([aria-hidden="true"]) ytd-multi-page-menu-renderer > :is(#header, #container, #submenu):not([hidden]),
+  html[data-ytho-enabled="1"] ytd-popup-container tp-yt-paper-dialog:not([aria-hidden="true"]),
+  html[data-ytho-enabled="1"] yt-dialog-view-model,
+  html[data-ytho-enabled="1"] .ytSearchboxComponentHostIsFocused .ytSearchboxComponentSuggestionsContainer:not([hidden]),
+  html[data-ytho-enabled="1"] :is(ytd-watch-flexy, ytd-watch-grid) ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_EXPANDED"],
+  html[data-ytho-notrans="1"] .ytp-bezel {
     animation: none !important;
+  }
+  html[data-ytho-notrans="1"] :is(.ytp-chrome-bottom, .ytp-chrome-top, .ytp-scrubber-button, .ytp-settings-menu, .ytp-popup-animating, .ytp-popup-animating .ytp-panel, .ytp-drawer, .ytp-volume-panel, .ytp-delhi-modern .ytp-chrome-controls .ytp-volume-popover, .ytp-delhi-modern :is(.ytp-tooltip, .ytp-tooltip-text-wrapper, .ytp-tooltip-progress-bar-pill, .ytp-tooltip-bg), .ytp-heat-map-container, .ytp-heat-map-chapter.ytp-heatmap-hover, .ytp-suggested-action-badge, .ytp-cards-teaser-dismissible .ytp-cards-teaser-text, .ytp-watermark, .ytp-paid-content-overlay, .ytp-offline-slate-bar, tp-yt-paper-toast, tp-yt-paper-tooltip #tooltip),
+  html[data-ytho-notrans="1"] ytd-shorts :is(.ytdReelPlayerOverlayRendererHost, .ytdReelVideoRendererHost, .ytdReelVideoRendererStickerLayer, .ytdReelVideoRendererCinematicContainer, .sticker-layer.ytd-reel-video-renderer, .ytdShortsNavButtonsHost, .ytdShortsNavButtonsWatchWhileMode, .navigation-container.ytd-shorts, .ytdShortsCarouselThumbnail, .ytdShortsNavButtonsNavigationButton, .navigation-button.ytd-shorts) {
+    transition-duration: 0s !important;
   }
 }
 
