@@ -151,20 +151,28 @@ export function findMatchingWatchKey(
 export function getWatchLookupKeys(target, hintStartTimeSecs = null) {
   const vid = target.videoId;
   const pl = target.playlistId;
-  const idx = target.playlistIndex;
+  const rawIdx = target.playlistIndex;
+  const idx = wtZeroBasedPlaylistIndex(target);
   const t = target.startTimeSecs;
-  const hasIdx = idx !== null && idx !== undefined;
+  const hasIdx = idx !== null;
   const keys = [];
+  const pushKey = (k) => {
+    if (!keys.includes(k)) keys.push(k);
+  };
   const pushVariants = (tVal) => {
-    keys.push(getWatchCacheKey(vid, pl, idx, tVal));
+    pushKey(getWatchCacheKey(vid, pl, idx, tVal));
     if (hasIdx) {
-      // URL ?index=N is 1-based while watchNextRequest/ep.index is 0-based (check both +1 and -1)
-      keys.push(getWatchCacheKey(vid, pl, idx + 1, tVal));
-      if (idx > 0) keys.push(getWatchCacheKey(vid, pl, idx - 1, tVal));
-      keys.push(getWatchCacheKey(vid, pl, null, tVal));
+      // Canonical key[0] uses 0-based playlistIndex; keep ±1 variants for lookup drift only.
+      pushKey(getWatchCacheKey(vid, pl, idx + 1, tVal));
+      if (idx > 0) pushKey(getWatchCacheKey(vid, pl, idx - 1, tVal));
+      if (rawIdx !== idx) {
+        pushKey(getWatchCacheKey(vid, pl, rawIdx + 1, tVal));
+        if (rawIdx > 0) pushKey(getWatchCacheKey(vid, pl, rawIdx - 1, tVal));
+      }
+      pushKey(getWatchCacheKey(vid, pl, null, tVal));
     } else if (pl) {
       // Anchor ep.index === 0 may have cached under idx=0 while get_watch omitted playlistIndex
-      keys.push(getWatchCacheKey(vid, pl, 0, tVal));
+      pushKey(getWatchCacheKey(vid, pl, 0, tVal));
     }
   };
   pushVariants(t);

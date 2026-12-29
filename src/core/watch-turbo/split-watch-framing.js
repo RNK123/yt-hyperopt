@@ -145,32 +145,107 @@ export function splitWatchFrameChunk(encoder, payload, isNext) {
   return encoder.encode(`${prefixStr}${text}${suffixStr}`);
 }
 
+function extractRawWatchNextSlice(rawText) {
+  const len = rawText.length;
+  let i = 0;
+  while (i < len && rawText.charCodeAt(i) <= 32) i++;
+  if (i >= len) return undefined;
+  const rootCode = rawText.charCodeAt(i);
+  const isRootArray = rootCode === 91; // '['
+  if (!isRootArray && rootCode !== 123) return undefined; // '{'
+  const targetDepth = isRootArray ? 2 : 1;
+  const key = '"watchNextResponse"';
+  const keyLen = key.length;
+  let depth = 0;
+  let inStr = false;
+  let escaped = false;
+  while (i < len) {
+    const ch = rawText.charCodeAt(i);
+    if (inStr) {
+      if (escaped) escaped = false;
+      else if (ch === 92) escaped = true; // '\'
+      else if (ch === 34) inStr = false; // '"'
+      i++;
+      continue;
+    }
+    if (ch === 34) {
+      if (depth === targetDepth && rawText.startsWith(key, i)) {
+        let j = i + keyLen;
+        while (j < len && rawText.charCodeAt(j) <= 32) j++;
+        if (rawText.charCodeAt(j) === 58) { // ':'
+          j++;
+          while (j < len && rawText.charCodeAt(j) <= 32) j++;
+          if (rawText.charCodeAt(j) === 123) { // '{'
+            const objStart = j;
+            let subDepth = 1;
+            let subInStr = false;
+            let subEsc = false;
+            j++;
+            while (j < len && subDepth > 0) {
+              const sc = rawText.charCodeAt(j);
+              if (subInStr) {
+                if (subEsc) subEsc = false;
+                else if (sc === 92) subEsc = true;
+                else if (sc === 34) subInStr = false;
+              } else if (sc === 34) {
+                subInStr = true;
+              } else if (sc === 123) {
+                subDepth++;
+              } else if (sc === 125) {
+                subDepth--;
+              }
+              j++;
+            }
+            if (subDepth === 0 && !subInStr) {
+              return rawText.slice(objStart, j);
+            }
+            return undefined;
+          }
+        }
+      }
+      inStr = true;
+      i++;
+      continue;
+    }
+    if (ch === 123 || ch === 91) depth++;
+    else if (ch === 125 || ch === 93) {
+      depth--;
+      if (depth < 0) return undefined;
+    }
+    i++;
+  }
+  return depth === 0 && !inStr ? null : undefined;
+}
+
 export function extractWatchNextFromGetWatchText(rawText, config, stats, ctx) {
   if (!isStr(rawText) || rawText.length < 2) return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch {
-    return null;
-  }
-  let wnObj = null;
-  if (Array.isArray(parsed)) {
-    for (let i = 0; i < parsed.length; i++) {
-      const item = parsed[i];
-      if (item && typeof item === 'object' && item.watchNextResponse && typeof item.watchNextResponse === 'object') {
-        wnObj = item.watchNextResponse;
-        break;
-      }
+  let bodyText = extractRawWatchNextSlice(rawText);
+  if (bodyText === null) return null;
+  if (bodyText === undefined) {
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      return null;
     }
-  } else if (parsed && typeof parsed === 'object' && parsed.watchNextResponse && typeof parsed.watchNextResponse === 'object') {
-    wnObj = parsed.watchNextResponse;
-  }
-  if (!wnObj) return null;
-  let bodyText;
-  try {
-    bodyText = JSON.stringify(wnObj);
-  } catch {
-    return null;
+    let wnObj = null;
+    if (Array.isArray(parsed)) {
+      for (let i = 0; i < parsed.length; i++) {
+        const item = parsed[i];
+        if (item && typeof item === 'object' && item.watchNextResponse && typeof item.watchNextResponse === 'object') {
+          wnObj = item.watchNextResponse;
+          break;
+        }
+      }
+    } else if (parsed && typeof parsed === 'object' && parsed.watchNextResponse && typeof parsed.watchNextResponse === 'object') {
+      wnObj = parsed.watchNextResponse;
+    }
+    if (!wnObj) return null;
+    try {
+      bodyText = JSON.stringify(wnObj);
+    } catch {
+      return null;
+    }
   }
   if (!wtIsJsonObjectText(bodyText)) return null;
   const needStringTrim = Boolean(config?.trimWatchPayload && !ctx?.hasJsonParseHook);

@@ -254,7 +254,7 @@ export function installMediaOptimizer(ctx) {
     if (video.seeking || video.readyState < minReadyState || (video.duration !== Infinity && (!Number.isFinite(video.duration) || video.duration <= 0))) return;
 
     const currentTime = video.currentTime;
-    const safeBackMargin = Math.max(config.keepPastBufferSeconds || 15, 10);
+    const safeBackMargin = Math.max(config.keepPastBufferSeconds || 25, 10);
     const safeCutoff = currentTime - safeBackMargin;
     if (safeCutoff <= 0) return;
     const videoSrc = video.currentSrc || video.src || '';
@@ -262,7 +262,7 @@ export function installMediaOptimizer(ctx) {
     if (video === lastTrimVideo && videoSrc !== lastTrimVideoSrc) {
       resetTrimGate();
     }
-    const minFreedSec = allowPausedHidden && doc.hidden ? 10 : 45;
+    const minFreedSec = allowPausedHidden && doc.hidden ? 10 : 60;
     if (!force && !allowPausedHidden && video === lastTrimVideo && lastTrimCurrentTime >= 0 && currentTime >= lastTrimCurrentTime) {
       if ((currentTime - lastTrimCurrentTime) + lastMaxFreedSec < minFreedSec) return;
     }
@@ -367,7 +367,7 @@ export function installMediaOptimizer(ctx) {
         stopTrimTimer();
         if (config.enabled && config.trimMediaBuffer) {
           pruneDeadBuffers();
-          const safeBackMargin = Math.max(config.keepPastBufferSeconds || 15, 10);
+          const safeBackMargin = Math.max(config.keepPastBufferSeconds || 25, 10);
           if (trackedBuffers.size > 0 && hasTrimmableBufferCandidate(safeBackMargin, 10)) {
             const sched = natives.setTimeout || setTimeout;
             hiddenTrimTimer = sched.call(win, () => {

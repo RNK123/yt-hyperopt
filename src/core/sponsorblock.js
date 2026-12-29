@@ -533,7 +533,11 @@ export function installSponsorBlock(ctx) {
         syncMarkersAndCheck(found);
       });
       videoWaitObserver = mo;
-      mo.observe(doc.body, { childList: true, subtree: true });
+      const observeRoot =
+        getOrRefreshPlayer() ||
+        doc.querySelector?.('#movie_player, #player-container, ytd-player, ytd-shorts') ||
+        doc.body;
+      mo.observe(observeRoot, { childList: true, subtree: true });
       retryTimer = natives.setTimeout(() => { retryTimer = null; stopMo(); }, 10000);
     }
   }

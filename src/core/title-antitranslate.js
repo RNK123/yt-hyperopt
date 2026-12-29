@@ -444,6 +444,11 @@ export function installTitleAntiTranslate(ctx) {
       activeVideoScanNeeded = false;
       scanActiveVideo();
     }
+    if (watchNavPending) {
+      fullScanNeeded = true;
+      pendingRoots.clear();
+      return;
+    }
     if (isShortsPath(win.location?.pathname)) {
       fullScanNeeded = false;
       pendingRoots.clear();
@@ -555,6 +560,12 @@ export function installTitleAntiTranslate(ctx) {
         }
         if (doc.hidden) {
           pendingHiddenScan = true;
+          fullScanNeeded = true;
+          activeVideoScanNeeded = true;
+          pendingRoots.clear();
+          return;
+        }
+        if (watchNavPending) {
           fullScanNeeded = true;
           activeVideoScanNeeded = true;
           pendingRoots.clear();

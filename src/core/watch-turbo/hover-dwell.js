@@ -195,7 +195,7 @@ export function wtExtractPreviewWatchTargetFromWalk(walk, lastHover = null) {
       indexIsZeroBased: typeof we?.index === 'number',
     };
   }
-  if (lastHover && lastHover.target?.videoId && Date.now() - lastHover.ts < 10_000) {
+  if (lastHover && lastHover.target?.videoId && Date.now() - lastHover.ts < 2_000) {
     return lastHover.target;
   }
   return null;
