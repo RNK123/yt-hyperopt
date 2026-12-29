@@ -76,7 +76,7 @@ export function installNetPipeline(ctx, handlers) {
   }
 
   function wrapFeedResponseJson(promise, endpoint = null, reqVideoId = null) {
-    if (!isFn(promise?.then)) return promise;
+    if (!isFn(promise?.then) || ctx.hasJsonParseHook === true) return promise;
     const { config } = ctx;
     if (!config?.enabled || (!config?.trimWatchPayload && !config?.hideLowViewRecs)) return promise;
     const hasFeed = isFn(ctx.onFeedParsed);
@@ -206,7 +206,11 @@ export function installNetPipeline(ctx, handlers) {
         const cur = activeAsyncCalls.get(wrapper);
         if (!cur) return;
         const pos = cur.indexOf(entry);
-        if (pos !== -1) cur.splice(pos, 1);
+        if (pos !== -1) {
+          const last = cur.length - 1;
+          if (pos !== last) cur[pos] = cur[last];
+          cur.pop();
+        }
         if (cur.length === 0) activeAsyncCalls.delete(wrapper);
       };
       res.then(release, release);

@@ -130,11 +130,28 @@ export function installPageLoadAccelerator(ctx) {
         attachPreconnect(c.origin, c.anonymous, false, c.key);
       }
     });
-  } else {
-    for (let i = 0; i < CDN_ORIGINS.length; i++) {
-      const c = CDN_ORIGINS[i];
+  } else if (isColdChannelBoot) {
+    for (const idx of [0, 2]) {
+      const c = CDN_ORIGINS[idx];
       attachPreconnect(c.origin, c.anonymous, false, c.key);
     }
+    runWhenDomReady(ctx, () => {
+      for (const idx of [1, 3]) {
+        const c = CDN_ORIGINS[idx];
+        attachPreconnect(c.origin, c.anonymous, false, c.key);
+      }
+    });
+  } else {
+    for (const idx of [0, 3]) {
+      const c = CDN_ORIGINS[idx];
+      attachPreconnect(c.origin, c.anonymous, false, c.key);
+    }
+    runWhenDomReady(ctx, () => {
+      for (const idx of [1, 2]) {
+        const c = CDN_ORIGINS[idx];
+        attachPreconnect(c.origin, c.anonymous, false, c.key);
+      }
+    });
   }
 
   let menuHeightFactory = typeof plaCreateMenuHeightManager === 'function' ? plaCreateMenuHeightManager : null;
@@ -353,7 +370,7 @@ export function installPageLoadAccelerator(ctx) {
     }
   }
 
-  warmups.warmAvatar();
+  if (isChannelPath(bootPath)) warmups.warmAvatar();
 
   return {
     handleFetch,

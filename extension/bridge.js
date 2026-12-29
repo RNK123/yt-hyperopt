@@ -394,21 +394,24 @@
 
   // Initial boot handshake + sync
   if (ext?.storage?.local?.get) {
-    Promise.all([
-      Promise.resolve(ext.storage.local.get(CONFIG_STORAGE_KEY)).catch(() => null),
-      waitForCoreReady(),
-    ])
-      .then(async ([data]) => {
+    Promise.resolve(ext.storage.local.get(CONFIG_STORAGE_KEY))
+      .catch(() => null)
+      .then(async (data) => {
         const storedCfg = data?.[CONFIG_STORAGE_KEY];
-        if (storedCfg && typeof storedCfg === 'object') {
-          cachedStoredConfig = cloneCfg(storedCfg);
-          const mainDigest = document.documentElement?.getAttribute?.('data-ytho-cfg');
-          if (mainDigest && mainDigest === computeCfgDigest(storedCfg)) {
-            lastAppliedConfig = cloneCfg(storedCfg);
-            return;
-          }
-          await applyStoredConfigToMain(storedCfg);
+        if (!storedCfg || typeof storedCfg !== 'object') return;
+        cachedStoredConfig = cloneCfg(storedCfg);
+        const mainDigest = document.documentElement?.getAttribute?.('data-ytho-cfg');
+        if (mainDigest && mainDigest === computeCfgDigest(storedCfg)) {
+          lastAppliedConfig = cloneCfg(storedCfg);
+          return;
         }
+        await waitForCoreReady();
+        const readyDigest = document.documentElement?.getAttribute?.('data-ytho-cfg');
+        if (readyDigest && readyDigest === computeCfgDigest(storedCfg)) {
+          lastAppliedConfig = cloneCfg(storedCfg);
+          return;
+        }
+        await applyStoredConfigToMain(storedCfg);
       })
       .catch(() => {});
   }

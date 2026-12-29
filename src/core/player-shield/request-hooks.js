@@ -177,6 +177,31 @@ export function installShieldRequestHooks(ctx, env) {
       if (!config.enabled || (typeof text === 'string' && text.length < 24)) {
         return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
       }
+      if (typeof text === 'string') {
+        const wantShortsMeta = Boolean(config.hideLowViewRecs && ctx.onShortsMetaParsed);
+        const wantTrim = Boolean(config.trimWatchPayload || config.hideLowViewRecs);
+        const wantMenus = Boolean(config.cleanMenus && ctx.onMenuParsed);
+        const mayMatch =
+          text.includes('playabilityStatus') ||
+          text.includes('playerResponse') ||
+          text.includes('captions') ||
+          (wantShortsMeta && (text.includes('videoDetails') || text.includes('overlay'))) ||
+          (wantTrim &&
+            ((ctx.onWatchNextParsed &&
+              (text.includes('watchNextResponse') ||
+                text.includes('twoColumnWatchNextResults') ||
+                text.includes('singleColumnWatchNextResults'))) ||
+              (ctx.onFeedParsed &&
+                (text.includes('contents') ||
+                  text.includes('onResponseReceived') ||
+                  text.includes('overlay') ||
+                  text.includes('entries') ||
+                  text.includes('reelWatchSequenceResponse'))))) ||
+          (wantMenus && (text.includes('actions') || text.includes('items')));
+        if (!mayMatch) {
+          return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
+        }
+      }
       const res = arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
       if (res === null || typeof res !== 'object') return res;
       if (Array.isArray(res)) {

@@ -341,6 +341,7 @@ export function installPlayerShield(ctx) {
   }
   function scheduleDeferredErrCheck() {
     if (!isFn(natives?.setTimeout)) return;
+    if (domRecoveryAttached && !pendingErrorRecovery) return;
     clearDeferredErrCheck();
     deferredErrCheckTimer = natives.setTimeout(() => {
       deferredErrCheckTimer = null;
@@ -463,7 +464,7 @@ export function installPlayerShield(ctx) {
   }
 
   function handleFetchResponse(urlStr, promise, endpoint = null) {
-    if (!isFn(promise?.then) || !isPlayerEp(urlStr, endpoint) || !config.enabled) return promise;
+    if (!isFn(promise?.then) || !isPlayerEp(urlStr, endpoint) || !config.enabled || ctx.hasJsonParseHook === true) return promise;
     return promise.then((res) => wrapShieldResponse(res));
   }
 

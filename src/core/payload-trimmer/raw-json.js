@@ -8,7 +8,49 @@ const FEED_AD_SUBSTRING_SRC =
   'adSlotRenderer|adSlotViewModel|promotedSparkles|displayAdRenderer|bannerPromoRenderer|statementBannerRenderer|brandVideoSingletonRenderer|primetimePromoRenderer|mealbarPromoRenderer|compactPromotedVideoRenderer|compactPromotedItemRenderer|inFeedAdLayoutRenderer|inFeedAdLayoutViewModel|adInlinePlaybackMetaBlock|pageTopAdLayoutRenderer|carouselAdRenderer|videoMastheadAdV3Renderer|premiumSpotlightBannerRenderer|adBadgeViewModel|adButtonViewModel|adDisclosureBannerViewModel|inlineSurveyRenderer|searchPyvRenderer|promotedVideoRenderer|merchandiseShelfRenderer|ticketShelfRenderer|brandVideoShelfRenderer|actionCompanionAdRenderer|imageCompanionAdRenderer|feedNudgeRenderer|defaultPromoPanelRenderer|compactTextPromoRenderer|imageBannerViewModel|statementBannerViewModel|bannerPromoViewModel|feedNudgeViewModel|promoBannerViewModel|brandVideoSingletonViewModel';
 export const FEED_AD_SUBSTRING_RE = new RegExp(FEED_AD_SUBSTRING_SRC);
 export const FEED_AD_OR_AMBIENT_SUBSTRING_RE = new RegExp(`${FEED_AD_SUBSTRING_SRC}|cinematicContainerRenderer`);
-
+     function ptHasFeedAdSubstring(s, includeAmbient) {
+       return (
+         s.includes('adSlotRenderer') ||
+         s.includes('adSlotViewModel') ||
+         s.includes('inFeedAdLayoutRenderer') ||
+         s.includes('inFeedAdLayoutViewModel') ||
+         (includeAmbient && s.includes('cinematicContainerRenderer')) ||
+         s.includes('promotedSparkles') ||
+         s.includes('displayAdRenderer') ||
+         s.includes('bannerPromoRenderer') ||
+         s.includes('mealbarPromoRenderer') ||
+         s.includes('feedNudgeRenderer') ||
+         s.includes('inlineSurveyRenderer') ||
+         s.includes('statementBannerRenderer') ||
+         s.includes('brandVideoSingletonRenderer') ||
+         s.includes('primetimePromoRenderer') ||
+         s.includes('compactPromotedVideoRenderer') ||
+         s.includes('compactPromotedItemRenderer') ||
+         s.includes('adInlinePlaybackMetaBlock') ||
+         s.includes('pageTopAdLayoutRenderer') ||
+         s.includes('carouselAdRenderer') ||
+         s.includes('videoMastheadAdV3Renderer') ||
+         s.includes('premiumSpotlightBannerRenderer') ||
+         s.includes('adBadgeViewModel') ||
+         s.includes('adButtonViewModel') ||
+         s.includes('adDisclosureBannerViewModel') ||
+         s.includes('searchPyvRenderer') ||
+         s.includes('promotedVideoRenderer') ||
+         s.includes('merchandiseShelfRenderer') ||
+         s.includes('ticketShelfRenderer') ||
+         s.includes('brandVideoShelfRenderer') ||
+         s.includes('actionCompanionAdRenderer') ||
+         s.includes('imageCompanionAdRenderer') ||
+         s.includes('defaultPromoPanelRenderer') ||
+         s.includes('compactTextPromoRenderer') ||
+         s.includes('imageBannerViewModel') ||
+         s.includes('statementBannerViewModel') ||
+         s.includes('bannerPromoViewModel') ||
+         s.includes('feedNudgeViewModel') ||
+         s.includes('promoBannerViewModel') ||
+         s.includes('brandVideoSingletonViewModel')
+       );
+     }
 const hasWatchNextMarker = (s) => s.includes('twoColumnWatchNextResults') || s.includes('singleColumnWatchNextResults');
 
 import {
@@ -509,8 +551,7 @@ export function trimBrowseOrSearchPayload(rawJsonText, config, opts = null) {
   );
   if (!maybeLowViewHome) {
     if (!config.trimWatchPayload) return { text: rawJsonText, trimmedItems: 0 };
-    const re = config.disableAmbientMode ? FEED_AD_OR_AMBIENT_SUBSTRING_RE : FEED_AD_SUBSTRING_RE;
-    if (!re.test(rawJsonText)) {
+    if (!ptHasFeedAdSubstring(rawJsonText, Boolean(config.disableAmbientMode))) {
       return { text: rawJsonText, trimmedItems: 0 };
     }
   }
