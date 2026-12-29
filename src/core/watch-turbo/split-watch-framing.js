@@ -13,7 +13,7 @@ const SPLIT_BYTES_STATUS_ERROR_SP = [34, 115, 116, 97, 116, 117, 115, 34, 58, 32
 const SPLIT_BYTES_BKA_ENF = [34, 98, 107, 97, 69, 110, 102, 111, 114, 99, 101, 109, 101, 110, 116, 77, 101, 115, 115, 97, 103, 101, 86, 105, 101, 119, 77, 111, 100, 101, 108, 34]; // "bkaEnforcementMessageViewModel"
 const SPLIT_BYTES_ENF_VM = [34, 101, 110, 102, 111, 114, 99, 101, 109, 101, 110, 116, 77, 101, 115, 115, 97, 103, 101, 86, 105, 101, 119, 77, 111, 100, 101, 108, 34]; // "enforcementMessageViewModel"
 
-const SPLIT_NEXT_TIMEOUT_MS = 8000;
+const SPLIT_NEXT_TIMEOUT_MS = 3500;
 
 const SPLIT_PLAYER_PREFIX = '[{"responseContext":{},"playerResponse":';
 const SPLIT_PLAYER_SUFFIX =
@@ -40,6 +40,7 @@ export function canUseSplitWatch(win, rt) {
 
 export function shouldUseSplitWatch(win, rt) {
   if (!rt || (!rt.bufferedGw && !isFirefoxEnv(win))) return false;
+  if (rt.splitNextBackoffUntil && Date.now() < rt.splitNextBackoffUntil) return false;
   return canUseSplitWatch(win, rt);
 }
 
@@ -144,6 +145,54 @@ export function splitWatchFrameChunk(encoder, payload, isNext) {
   return encoder.encode(`${prefixStr}${text}${suffixStr}`);
 }
 
+export function extractWatchNextFromGetWatchText(rawText, config, stats, ctx) {
+  if (!isStr(rawText) || rawText.length < 2) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  let wnObj = null;
+  if (Array.isArray(parsed)) {
+    for (let i = 0; i < parsed.length; i++) {
+      const item = parsed[i];
+      if (item && typeof item === 'object' && item.watchNextResponse && typeof item.watchNextResponse === 'object') {
+        wnObj = item.watchNextResponse;
+        break;
+      }
+    }
+  } else if (parsed && typeof parsed === 'object' && parsed.watchNextResponse && typeof parsed.watchNextResponse === 'object') {
+    wnObj = parsed.watchNextResponse;
+  }
+  if (!wnObj) return null;
+  let bodyText;
+  try {
+    bodyText = JSON.stringify(wnObj);
+  } catch {
+    return null;
+  }
+  if (!wtIsJsonObjectText(bodyText)) return null;
+  const needStringTrim = Boolean(config?.trimWatchPayload && !ctx?.hasJsonParseHook);
+  if (needStringTrim) {
+    bodyText = wtTrimPayloadAndCount(trimWatchNextPayload, bodyText, config, stats).text;
+  }
+  return { bodyText, bodyBytes: null };
+}
+
+export function splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisArg, args, reqSignal) {
+  if (reqSignal?.aborted || !isFn(baseFetch)) return Promise.resolve(null);
+  return Promise.resolve()
+    .then(() => baseFetch.apply(thisArg, args))
+    .then(async (res) => {
+      if (reqSignal?.aborted || !res || res.status !== 200 || !isFn(res.text)) return null;
+      const rawText = await res.text();
+      if (reqSignal?.aborted) return null;
+      return extractWatchNextFromGetWatchText(rawText, config, stats, ctx);
+    })
+    .catch(() => null);
+}
+
 export function splitWatchBuildStreamResponse(
   win,
   ctx,
@@ -201,15 +250,30 @@ export function splitWatchBuildStreamResponse(
         } catch {}
       });
 
+      const isValidNext = (res) =>
+        Boolean(res && (wtIsJsonObjectBytes(res.bodyBytes) || wtIsJsonObjectText(res.bodyText)));
+      const nextMeta = opts.nextMeta || null;
+      const fallbackGetWatchFn = opts.fallbackGetWatchFn || null;
       const resolveNext = () =>
         Promise.resolve(nextPromise)
           .catch(() => null)
-          .then((res) => {
-            const hasValidRes = Boolean(res && (wtIsJsonObjectBytes(res.bodyBytes) || wtIsJsonObjectText(res.bodyText)));
-            if (hasValidRes || cancelled || reqSignal?.aborted || !isFn(retryNextFn)) {
-              return res;
+          .then(async (res) => {
+            if (isValidNext(res) || cancelled || reqSignal?.aborted) return res;
+            const skipHangingRetry = Boolean(nextMeta?.timedOut && isFn(fallbackGetWatchFn));
+            if (!skipHangingRetry && isFn(retryNextFn)) {
+              if (nextMeta?.authRefreshPromise) {
+                try { await nextMeta.authRefreshPromise; } catch {}
+              }
+              if (cancelled || reqSignal?.aborted) return null;
+              const retried = await Promise.resolve(retryNextFn()).catch(() => null);
+              if (isValidNext(retried) || cancelled || reqSignal?.aborted) return retried;
             }
-            return Promise.resolve(retryNextFn()).catch(() => null);
+            if (cancelled || reqSignal?.aborted) return null;
+            if (!opts.isSpeculative) rt?.markSplitNextFailed?.();
+            if (isFn(fallbackGetWatchFn)) {
+              return Promise.resolve(fallbackGetWatchFn()).catch(() => null);
+            }
+            return null;
           });
 
       const enqueueNextAndClose = (nextRes, hasNextBytes) => {
@@ -228,8 +292,10 @@ export function splitWatchBuildStreamResponse(
             ctrl.enqueue(splitWatchFrameChunk(encoder, nextRes.bodyText, true));
           }
           ctrl.close();
-        } catch {
-          // Ignore already-closed/errored stream
+        } catch (err) {
+          if (!cancelled && !reqSignal?.aborted) {
+            try { ctrl.error(err); } catch {}
+          }
         }
       };
 
@@ -280,7 +346,7 @@ export function splitWatchBuildStreamResponse(
   });
 }
 
-export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyStr, priority, signal, startGen, isClaimedFn) {
+export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyStr, priority, signal, startGen, isClaimedFn, meta = null) {
   const timeoutMs = typeof ctx?.splitNextTimeoutMs === 'number' && ctx.splitNextTimeoutMs > 0
     ? ctx.splitNextTimeoutMs
     : SPLIT_NEXT_TIMEOUT_MS;
@@ -292,6 +358,7 @@ export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, ne
   const timerId = reqCtrl && isFn(setTimer)
     ? setTimer(() => {
         timedOut = true;
+        if (meta) meta.timedOut = true;
         wtSafeAbort(reqCtrl);
       }, timeoutMs)
     : null;
@@ -313,7 +380,11 @@ export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, ne
     .then(async (res) => {
       if (timedOut || !res || res.status !== 200) {
         if (!timedOut && res && (res.status === 401 || res.status === 403)) {
-          rt.onAuthRejected?.(res.status);
+          const refreshP = rt.onAuthRejected?.(res.status);
+          if (meta) {
+            meta.authRejected = res.status;
+            if (refreshP && isFn(refreshP.then)) meta.authRefreshPromise = refreshP;
+          }
         }
         return null;
       }

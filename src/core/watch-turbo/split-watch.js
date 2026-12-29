@@ -16,7 +16,7 @@ import { extractOriginsFromPlayerObj } from './stream-scanner.js';
 
 import {
   readSplitPlayerResponse, extractCleanSplitHeaders, splitWatchPreparePlayer, splitWatchBuildStreamResponse,
-  splitWatchFetchNext, getSplitFramingBytes, canUseSplitWatch, shouldUseSplitWatch,
+  splitWatchFetchNext, splitWatchFallbackGetWatch, getSplitFramingBytes, canUseSplitWatch, shouldUseSplitWatch,
 } from './split-watch-framing.js';
 
 export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, opts) {
@@ -31,6 +31,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
   const getNextBodyStr = () => nextBodyStr || (nextBodyStr = JSON.stringify({ context, ...watchNextRequest }));
   const nextPriority = opts.nextPriority || 'auto';
   const signal = abortController?.signal || null;
+  const nextMeta = { timedOut: false, authRejected: 0, authRefreshPromise: null };
   const { playerOpts, shieldPatched } = splitWatchPreparePlayer(
     ctx,
     context,
@@ -44,6 +45,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
 
   const splitState = {
     videoId: target.videoId,
+    nextMeta,
     playerRes: null,
     gvOrigins: [],
     shieldPatched,
@@ -110,7 +112,8 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
       prio,
       signal,
       startGen,
-      () => entry.claimed
+      () => entry.claimed,
+      freshHeaders ? null : nextMeta
     );
 
   const nextPromise =
@@ -120,7 +123,15 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
 
   splitState.playerPromise = playerPromise;
   splitState.nextPromise = nextPromise;
-  splitState.retryNextFn = () => fetchNext('auto', true);
+  splitState.retryNextFn = async () => {
+    if (nextMeta.authRefreshPromise) {
+      try { await nextMeta.authRefreshPromise; } catch {}
+    } else if (rt.isLoggedIn?.() && !rt.cap?.hasAuth && isFn(rt.refreshAuth)) {
+      try { await rt.refreshAuth({ force: true }); } catch {}
+    }
+    if (splitState.cancelled || signal?.aborted) return null;
+    return fetchNext('auto', true);
+  };
 
   const combinedPromise = Promise.all([playerPromise, nextPromise])
     .then(([pText, nRes]) => {
@@ -277,7 +288,7 @@ export function claimSplitWatch(
   targetVideoId,
   serveRec
 ) {
-  const { win, stats } = ctx;
+  const { win, config, stats } = ctx;
   const st = entry.splitState;
   if (!st || reqSignal?.aborted) {
     if (st) st.cancelled = true;
@@ -303,6 +314,8 @@ export function claimSplitWatch(
       abortController: st.abortController,
       shieldPatched: st.shieldPatched,
       gvOrigins: st.gvOrigins,
+      nextMeta: st.nextMeta,
+      fallbackGetWatchFn: () => splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisArg, args, reqSignal),
     });
   };
   if (st.playerRes) {
@@ -502,6 +515,7 @@ export function synthesizeColdSplitWatch(
 
   const abortController = wtCreateAbortController(win);
   const signal = abortController?.signal || null;
+  const nextMeta = { timedOut: false, authRejected: 0, authRefreshPromise: null };
   const detachReqAbort = abortController
     ? wtBindAbortSignal(reqSignal, () => {
         if (isSpeculative) rt.ytSpecGw?.delete(videoId);
@@ -534,7 +548,8 @@ export function synthesizeColdSplitWatch(
       prio,
       signal,
       startGen,
-      () => true
+      () => true,
+      freshHeaders ? null : nextMeta
     );
 
   const fallbackMiss = () => {
@@ -550,7 +565,10 @@ export function synthesizeColdSplitWatch(
 
   return playerPromise
     .then(async (pRes) => {
-      if (!pRes || pRes.status !== 200 || reqSignal?.aborted) return fallbackMiss();
+      if (!pRes || pRes.status !== 200 || reqSignal?.aborted) {
+        if (pRes && (pRes.status === 401 || pRes.status === 403)) rt.onAuthRejected?.(pRes.status);
+        return fallbackMiss();
+      }
       const parsedPlayer = await readSplitPlayerResponse(pRes, () => Boolean(reqSignal?.aborted), true);
       if (parsedPlayer.invalid || parsedPlayer.cancelled) return fallbackMiss();
       const { playerRes, gvOrigins } = parsedPlayer;
@@ -568,8 +586,16 @@ export function synthesizeColdSplitWatch(
         videoId,
         playerRes,
         nextPromise,
-        () => fetchNext('auto', true),
-        { reqSignal, abortController, shieldPatched, gvOrigins, isSpeculative }
+        async () => {
+          if (nextMeta.authRefreshPromise) {
+            try { await nextMeta.authRefreshPromise; } catch {}
+          } else if (rt.isLoggedIn?.() && !rt.cap?.hasAuth && isFn(rt.refreshAuth)) {
+            try { await rt.refreshAuth({ force: true }); } catch {}
+          }
+          if (reqSignal?.aborted || signal?.aborted) return null;
+          return fetchNext('auto', true);
+        },
+        { reqSignal, abortController, shieldPatched, gvOrigins, isSpeculative, nextMeta, fallbackGetWatchFn: isSpeculative ? null : () => splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisArg, args, reqSignal) }
       );
     })
     .catch(fallbackMiss);

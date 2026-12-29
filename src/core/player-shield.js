@@ -207,6 +207,26 @@ export function installPlayerShield(ctx) {
   let navGen = 0;
   let maskedNavGen = -1;
   let pendingNavErrReset = false;
+  const SPA_NAV_DEFER_MAX_MS = typeof ctx.spaNavDeferMs === 'number' && ctx.spaNavDeferMs > 0 ? ctx.spaNavDeferMs : 2500;
+  let spaNavInFlight = false;
+  let spaNavDeferTimer = null;
+  function clearSpaNavDeferTimer() {
+    spaNavDeferTimer = clearTimer(natives, spaNavDeferTimer);
+  }
+  function deferNavReload() {
+    if (!spaNavInFlight || spaNavDeferTimer !== null) return;
+    if (!isFn(natives?.setTimeout)) {
+      spaNavInFlight = false;
+      return;
+    }
+    const startGen = navGen;
+    spaNavDeferTimer = natives.setTimeout(() => {
+      spaNavDeferTimer = null;
+      if (navGen !== startGen) return;
+      spaNavInFlight = false;
+      if (isActiveForCurrentPage() && getHrefState().watch) recovery.checkErr();
+    }, SPA_NAV_DEFER_MAX_MS);
+  }
   function markCurrentNavMasked() {
     maskedNavGen = navGen;
     pendingNavErrReset = false;
@@ -230,6 +250,8 @@ export function installPlayerShield(ctx) {
     hasPendingError: () => Boolean(pendingErrorRecovery),
     clearPendingError: () => { pendingErrorRecovery = false; },
     markMasked: markCurrentNavMasked,
+    isSpaNavInFlight: () => spaNavInFlight,
+    deferNavReload,
   };
   if (typeof createShieldDomRecovery === 'function') {
     recovery = createShieldDomRecovery(ctx, sharedEnv);
@@ -519,6 +541,8 @@ export function installPlayerShield(ctx) {
   onSharedEvent(win, 'yt-navigate-start', () => {
     hasSpaNavigated = true;
     navGen += 1;
+    spaNavInFlight = true;
+    clearSpaNavDeferTimer();
     pendingNavErrReset = true;
     pendingWaitingVideo = null;
     pendingErrorRecovery = false;
@@ -548,6 +572,8 @@ export function installPlayerShield(ctx) {
 
   onSharedEvent(win, 'yt-navigate-finish', () => {
     hasSpaNavigated = true;
+    spaNavInFlight = false;
+    clearSpaNavDeferTimer();
     pendingWaitingVideo = null;
     watchdog.clearStall();
     const hs = getHrefState();
@@ -580,6 +606,8 @@ export function installPlayerShield(ctx) {
       pendingWaitingVideo = null;
       pendingNavErrReset = false;
       maskedNavGen = -1;
+      spaNavInFlight = false;
+      clearSpaNavDeferTimer();
       watchdog.clearStall();
       recovery.clearResume();
       setVisibilityVisible(false);

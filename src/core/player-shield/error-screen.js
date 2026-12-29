@@ -538,6 +538,11 @@ export function createBootErrorGuard(ctx, env) {
       }
       env.markMasked?.();
       toggleErrorScreenVisibility(true);
+      if (env.isSpaNavInFlight?.()) {
+        env.deferNavReload?.();
+        errRetry.clear();
+        return;
+      }
       if (!player || !isFn(player.loadVideoById)) {
         errRetry.arm();
         return;

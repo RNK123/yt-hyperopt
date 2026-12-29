@@ -221,7 +221,7 @@ export function psWrapTextEncode(teProto, config, { isActive, patchJsonStringBod
         if (
           isActive() &&
           input.includes('"context"') &&
-          (input.includes('"contentPlaybackContext"') || input.includes('"adSignalsInfo"'))
+          (input.includes('"contentPlaybackContext"') || input.includes('"playbackContext"') || input.includes('"adSignalsInfo"'))
         ) {
           const next = patchJsonStringBody(input, true);
           if (next !== input) {

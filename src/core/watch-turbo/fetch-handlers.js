@@ -124,7 +124,9 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
             try {
               controller.enqueue(rec.chunk2Bytes);
               controller.close();
-            } catch {}
+            } catch (err) {
+              try { controller.error(err); } catch {}
+            }
           });
         },
       });

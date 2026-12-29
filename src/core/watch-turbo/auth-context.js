@@ -274,7 +274,7 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
   }
 
   function handleAuthRejected(status) {
-    if (status !== 401 && status !== 403) return;
+    if (status !== 401 && status !== 403) return null;
     if (authSource === 'generated') {
       captured.hasAuth = false;
       authGeneratedAt = 0;
@@ -282,7 +282,17 @@ export function createWatchTurboAuthContext(ctx, onAuthKeyChanged) {
       authGeneratedWithUid = false;
       if (captured.headers) delete captured.headers.authorization;
       generatedAuthBackoffUntil = Date.now() + 60_000;
+      return null;
     }
+    if (authSource === 'captured' || captured.hasAuth || captured.headers?.authorization) {
+      if (sapisidRefreshPromise) return sapisidRefreshPromise;
+      captured.hasAuth = false;
+      lastHeaderCaptureAt = 0;
+      authSource = '';
+      if (captured.headers) delete captured.headers.authorization;
+      return refreshSapisidAuth({ force: true });
+    }
+    return isLoggedIn() ? refreshSapisidAuth({ force: true }) : null;
   }
 
   function refreshSapisidAuth({ force = false } = {}) {

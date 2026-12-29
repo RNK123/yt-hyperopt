@@ -196,6 +196,10 @@ export function installWatchTurbo(ctx) {
     markBufferedGw: () => {
       rt.bufferedGw = true;
     },
+    splitNextBackoffUntil: 0,
+    markSplitNextFailed: () => {
+      rt.splitNextBackoffUntil = Date.now() + 30_000;
+    },
     capPoToken: (sid) => {
       auth.capturePoToken(sid);
       if (auth.captured.poToken) poTokenProbeMisses = 0;

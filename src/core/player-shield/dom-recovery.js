@@ -94,6 +94,14 @@ export function createShieldDomRecovery(ctx, env) {
     if (!player || !isFn(player.loadVideoById)) return false;
     const st = env.vidState(targetId);
     if (!st) return false;
+    if (env.isSpaNavInFlight?.()) {
+      if (reason === 'error') {
+        env.markMasked?.();
+        toggleErrorScreenVisibility(true);
+      }
+      env.deferNavReload?.();
+      return false;
+    }
     const res = psPerformShieldReload({
       ctx, win, doc, stats, natives, env, player, targetId, st,
       startSeconds: info.startSeconds || 0,
@@ -154,6 +162,13 @@ export function createShieldDomRecovery(ctx, env) {
         if (!vid) return;
         const st = env.vidState(vid);
         if (!st) return;
+        if (env.isSpaNavInFlight?.()) {
+          env.markMasked?.();
+          toggleErrorScreenVisibility(true);
+          env.deferNavReload?.();
+          errRetry.clear();
+          return;
+        }
         // Advance if current mode already sent a patched request OR a prior retry could not patch (YAHI/CHANNEL skip)
         const shouldAdvance = (st.patchedOnce && st.idx === st.lastPatchedIdx) || (!st.patchedOnce && st.retries > 0);
         if (triggerPlayerReload(vid, shouldAdvance, 'error')) errRetry.clear();
