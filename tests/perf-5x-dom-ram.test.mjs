@@ -319,8 +319,8 @@ test('dom-pruner: mrPruneActiveContainer uses O(log N) binary search, guards uni
   assert.equal(mrPruneActiveContainer({ innerHeight: 800, scrollY: 0 }, {}, createStats(), zeroEl, { children: zeroKids }, 20, 32), 0);
 });
 
-test('memory-reclaimer: prefers getElementsByTagName(img), defers verifyImageNotExcluded to idle, avoids scrollHeight, prunes watch sections on nav-start, and defaults imageOffloadMarginPx=1200', () => {
-  assert.equal(DEFAULT_CONFIG.imageOffloadMarginPx, 1200);
+test('memory-reclaimer: prefers getElementsByTagName(img), defers verifyImageNotExcluded to idle, avoids scrollHeight, prunes watch sections on nav-start, and defaults imageOffloadMarginPx=2000', () => {
+  assert.equal(DEFAULT_CONFIG.imageOffloadMarginPx, 2000);
 
   const winListeners = new Map();
   const timers = [];
@@ -459,7 +459,7 @@ test('memory-reclaimer: prefers getElementsByTagName(img), defers verifyImageNot
     natives,
   });
 
-  assert.equal(ioOptions.rootMargin, '1200px 0px');
+  assert.equal(ioOptions.rootMargin, '2000px 0px');
 
   // 1. IO callback does NOT synchronously run verifyImageNotExcluded (naturalWidth reads stay 0 until idle flush)
   ioCallback([{ isIntersecting: false, target: fakeImg }]);

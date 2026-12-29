@@ -360,14 +360,14 @@ test('memory-reclaimer purgeNow uses single-pass partitions and respects 15s pos
     ioCb([{ target: img, isIntersecting: true }]);
     assert.equal(stats.imagesRestored, 1);
 
-    // Re-exit viewport at +10s (inside 15s cooldown): must NOT re-offload.
+    // Re-exit viewport at +10s (inside 60s cooldown): must NOT re-offload.
     fakeNow += 10_000;
     ioCb([{ target: img, isIntersecting: false }]);
     idleCb?.();
     assert.equal(stats.imagesOffloaded, 1);
 
-    // After 15s cooldown (+16s total): offloading resumes.
-    fakeNow += 6_000;
+    // After 60s cooldown (+61s total): offloading resumes.
+    fakeNow += 51_000;
     ioCb([{ target: img, isIntersecting: false }]);
     idleCb?.();
     assert.equal(stats.imagesOffloaded, 2);

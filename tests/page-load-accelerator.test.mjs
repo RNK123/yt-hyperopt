@@ -308,11 +308,16 @@ test('page-load-accelerator preconnects i.ytimg.com at document_start on /watch,
   assert.equal(appendedWatch.length, 4);
 
   const appendedChan = [];
+  const chanDocListeners = new Map();
   const docChan = {
     readyState: 'loading',
     head: { appendChild: (el) => appendedChan.push(el.href) },
     createElement: () => ({ rel: '', href: '', setAttribute() {}, addEventListener() {} }),
-    addEventListener() {},
+    addEventListener: (t, fn) => {
+      const list = chanDocListeners.get(t) || [];
+      list.push(fn);
+      chanDocListeners.set(t, list);
+    },
     querySelectorAll: () => [],
   };
   const winChan = {
@@ -321,7 +326,13 @@ test('page-load-accelerator preconnects i.ytimg.com at document_start on /watch,
   };
   installPageLoadAccelerator({ win: winChan, doc: docChan, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives });
   assert.equal(appendedChan.includes('https://yt3.googleusercontent.com'), true);
+  assert.equal(appendedChan.includes('https://i.ytimg.com'), true);
+  assert.equal(appendedChan.includes('https://yt3.ggpht.com'), true);
+  assert.equal(appendedChan.includes('https://www.gstatic.com'), false);
+  docChan.readyState = 'interactive';
+  for (const fn of chanDocListeners.get('DOMContentLoaded') || []) fn();
   assert.equal(appendedChan.includes('https://www.gstatic.com'), true);
+  assert.equal(appendedChan.includes('https://fonts.gstatic.com'), true);
   assert.equal(appendedChan.length, 5);
 });
 

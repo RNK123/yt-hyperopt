@@ -316,13 +316,13 @@ test('memory-reclaimer disconnects detached preview host, prefers querySelectorA
   while (ricQueue.length) ricQueue.shift()();
   assert.equal(img.getAttribute('src'), 'https://i.ytimg.com/vi/xyz/hqdefault.jpg');
 
-  // Hidden-tab visible offload timer is 20_000ms (not 1_000ms)
+  // Hidden-tab visible offload timer is 60_000ms (not 1_000ms)
   doc.hidden = true;
   for (const fn of docListeners.get('visibilitychange') || []) fn();
-  assert.ok(timers.some((t) => !t.cleared && t.delay === 20_000));
+  assert.ok(timers.some((t) => !t.cleared && t.delay === 60_000));
 });
 
-test('media-optimizer omits timeupdate listener and enforces 45s visible minFreedSec', () => {
+test('media-optimizer omits timeupdate listener and enforces 60s visible minFreedSec', () => {
   const docListeners = new Map();
   let removed = 0;
   const video = {
@@ -335,7 +335,7 @@ test('media-optimizer omits timeupdate listener and enforces 45s visible minFree
     currentTime: 100,
     getBoundingClientRect: () => ({ width: 640, height: 360 }),
   };
-  let bufStart = 55; // safeCutoff = 100 - 15 = 85 => freedSec = 30 (< 45)
+  let bufStart = 30; // safeCutoff = 100 - 15 = 85 => freedSec = 55 (< 60)
   class MockMediaSource {
     constructor() { this.readyState = 'open'; }
     addSourceBuffer() {
@@ -371,7 +371,7 @@ test('media-optimizer omits timeupdate listener and enforces 45s visible minFree
   handle.trimNow();
   assert.equal(removed, 0);
 
-  bufStart = 30; // freedSec = 85 - 30 = 55 (>= 45)
+  bufStart = 20; // freedSec = 85 - 20 = 65 (>= 60)
   handle.trimNow();
   assert.equal(removed, 1);
 });

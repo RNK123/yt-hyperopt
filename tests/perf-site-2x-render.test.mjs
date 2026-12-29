@@ -160,7 +160,7 @@ test('memory-reclaimer: runScrollReclaim prunes Polymer-managed Browse tail at t
 
     const fireScrollReclaim = () => {
       for (const fn of winListeners.get('scroll') || []) fn();
-      now += 1600;
+      now += 2100;
       for (const t of timers.splice(0)) if (!t.cleared) t.fn();
       for (const idle of idles.splice(0)) if (!idle.cancelled) idle.fn();
     };
@@ -933,7 +933,7 @@ test('memory-reclaimer: isRow rich-grid pruning, tightened hidden pages (6/8), a
 
     const triggerScroll = () => {
       for (const fn of winListeners.get('scroll') || []) fn();
-      now += 1600;
+      now += 2100;
       for (const t of timers.splice(0)) if (!t.cleared) t.fn();
       for (const idle of idles.splice(0)) if (!idle.cancelled) idle.fn();
     };
