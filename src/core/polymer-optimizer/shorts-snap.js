@@ -13,6 +13,7 @@ export function installDeferredShortsSnap(ctx) {
   if (!win?.customElements || !isFn(win.customElements.define)) return;
   ctx.__ythoShortsSnapInstalled = true;
   const boundShortsScrollers = new WeakSet();
+  const shortsJumpControllers = new WeakMap();
   const scrollerSnapAlignStart = new WeakMap();
   const scrollerPaddingCache = new WeakMap();
   const scrollerSlideMetrics = new WeakMap();
@@ -390,8 +391,23 @@ export function installDeferredShortsSnap(ctx) {
       setTimer,
       clearTimer,
       resetPending,
+      onIndexChanged: (idx) => {
+        try { ctx.onShortsActiveIndexChanged?.(idx); } catch {}
+      },
     });
     const { reset, scheduleHeal, syncIndexResetPause, onJumpCommitted, touch } = heal;
+    shortsJumpControllers.set(shortsEl, {
+      onExternalJump({ fromIdx = null, targetIdx = null, targetTop = null, now = Date.now() } = {}) {
+        lastProgrammaticSnapAt = now;
+        pendingFromIndex = fromIdx;
+        pendingTargetIndex = targetIdx;
+        pendingTargetTop = targetTop;
+        pendingTargetAt = now;
+        pendingNavGen = shortsNavGen;
+        wheelAccum = 0;
+        onJumpCommitted(now, targetIdx, { autoSkip: true });
+      },
+    });
     navResetCallbacks.add({ scroller, parentNode: scroller.parentNode, reset });
     heal.parentNode = scroller.parentNode;
     activeShortsEntries.add(heal);
@@ -576,6 +592,17 @@ export function installDeferredShortsSnap(ctx) {
     }
   }
   ctx.syncShortsAfterFullscreen = syncShortsAfterFullscreen;
+  ctx.notifyShortsAutoJump = (shortsEl, opts) => {
+    if (!shortsEl) return false;
+    let ctrl = shortsJumpControllers.get(shortsEl);
+    if (!ctrl) {
+      attachShortsWheelSnap(shortsEl);
+      ctrl = shortsJumpControllers.get(shortsEl);
+    }
+    if (!ctrl) return false;
+    ctrl.onExternalJump(opts);
+    return true;
+  };
   if (doc && isFn(doc.addEventListener)) {
     const fsHandler = () => {
       syncShortsAfterFullscreen();
