@@ -299,13 +299,14 @@ export function installDeferredSidebarTransition(ctx) {
   const attachColWatcher = (grid, initialCols, cardTargets, initialGridWidth) => {
     stopColWatcher();
     if (!grid || !win.ResizeObserver || cardTargets.length === 0) return;
+    if (Date.now() < (ctx.fsTransitionUntil || 0)) return;
     activeGrid = grid;
     activeCols = initialCols;
     activeCardEls = cardTargets.map((t) => t.el);
     let lastGridWidth = initialGridWidth || 0;
     try {
       colResizeObserver = new win.ResizeObserver(() => {
-        if (!activeGrid || !config.enabled || poSidebarReducedMotion(win)) {
+        if (!activeGrid || !config.enabled || poSidebarReducedMotion(win) || Date.now() < (ctx.fsTransitionUntil || 0)) {
           stopColWatcher();
           return;
         }

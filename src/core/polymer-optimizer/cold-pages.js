@@ -486,10 +486,10 @@ export function cpCreateHeroGate(win, host, heroMeta, heroCapMs) {
   let cachedHasMinItems = false;
   let runningItemCount = 0;
 
-  const countNodeItems = (node) => {
+  const countNodeItems = (node, allowSubtree = true) => {
     if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) return 0;
     if (isFn(node.matches) && node.matches(heroMeta.itemSelector)) return 1;
-    if (isFn(node.querySelectorAll)) return node.querySelectorAll(heroMeta.itemSelector).length;
+    if (allowSubtree && isFn(node.querySelectorAll)) return node.querySelectorAll(heroMeta.itemSelector).length;
     return 0;
   };
 
@@ -500,14 +500,14 @@ export function cpCreateHeroGate(win, host, heroMeta, heroCapMs) {
       const removed = rec?.removedNodes;
       if (removed) {
         for (let j = 0; j < removed.length; j++) {
-          runningItemCount -= countNodeItems(removed[j]);
+          runningItemCount -= countNodeItems(removed[j], false);
         }
         if (runningItemCount < 0) runningItemCount = 0;
       }
       const added = rec?.addedNodes;
       if (added) {
         for (let j = 0; j < added.length; j++) {
-          runningItemCount += countNodeItems(added[j]);
+          runningItemCount += countNodeItems(added[j], true);
         }
       }
     }

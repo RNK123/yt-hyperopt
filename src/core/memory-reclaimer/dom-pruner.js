@@ -190,7 +190,9 @@ function mrHasInitializedRect(rect) {
   return true;
 }
 
-export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount, highWater) {
+export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount, highWater, opts = null) {
+  const scrollQuietMs = opts?.scrollQuietMs > 0 ? opts.scrollQuietMs : 2000;
+  if (opts?.lastScrollAt > 0 && Date.now() - opts.lastScrollAt < scrollQuietMs) return 0;
   const kids = container?.children;
   if (!kids || kids.length === 0) return 0;
   if (!Array.isArray(el?.data?.contents) || !isFn(el.splice) || el.data.contents.length !== kids.length) return 0;
@@ -198,6 +200,16 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
   if (endIdx <= highWater) return 0;
   const vh = Number(win?.innerHeight) || 0;
   if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return 0;
+
+  const budget = opts?.budget || null;
+  let probes = 0;
+  const maxProbes = opts?.maxProbes > 0 ? opts.maxProbes : 8;
+  const readRect = (node) => {
+    if (probes >= maxProbes || (budget && budget.remaining <= 0)) return undefined;
+    probes += 1;
+    if (budget) budget.remaining -= 1;
+    return node?.getBoundingClientRect?.();
+  };
 
   const scrollY = Number(win?.scrollY) || Number(doc?.documentElement?.scrollTop) || Number(doc?.body?.scrollTop) || 0;
   // When scrolled down (scrollY > 120), only prune tail items strictly far below the viewport
@@ -207,7 +219,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
       ? Math.max(Math.round(vh * 2.5), 2200)
       : vh + Math.max(Math.round(vh * 1.5), 1400);
 
-  const lastRect = kids[endIdx - 1]?.getBoundingClientRect?.();
+  const lastRect = readRect(kids[endIdx - 1]);
   if (!mrHasInitializedRect(lastRect) || lastRect.top <= cutoffTop) return 0;
 
   // Fast-path: estimate the cutoff index from container top & last item height to avoid O(log N) layout reads.
@@ -215,7 +227,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
   let hi = endIdx - 1;
   const span = hi - lo;
   if (span > 4) {
-    const startRect = kids[lo]?.getBoundingClientRect?.();
+    const startRect = readRect(kids[lo]);
     if (mrHasInitializedRect(startRect)) {
       if (startRect.top > cutoffTop) {
         return mrRemoveActiveRange(doc, stats, el, kids, lo, endIdx);
@@ -223,12 +235,12 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
       const totalHeight = lastRect.top - startRect.top;
       if (totalHeight > 0) {
         const est = Math.min(hi, Math.max(lo, lo + Math.floor(((cutoffTop - startRect.top) / totalHeight) * span)));
-        const estRect = kids[est]?.getBoundingClientRect?.();
+        const estRect = readRect(kids[est]);
         if (mrHasInitializedRect(estRect)) {
           if (estRect.top > cutoffTop) {
             hi = est;
             if (est > lo) {
-              const prevRect = kids[est - 1]?.getBoundingClientRect?.();
+              const prevRect = readRect(kids[est - 1]);
               if (mrHasInitializedRect(prevRect) && prevRect.top <= cutoffTop) {
                 return mrRemoveActiveRange(doc, stats, el, kids, est, endIdx);
               }
@@ -237,7 +249,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
           } else {
             lo = est + 1;
             if (lo <= hi) {
-              const nextRect = kids[lo]?.getBoundingClientRect?.();
+              const nextRect = readRect(kids[lo]);
               if (mrHasInitializedRect(nextRect) && nextRect.top > cutoffTop) {
                 return mrRemoveActiveRange(doc, stats, el, kids, lo, endIdx);
               }
@@ -249,8 +261,10 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
     }
   }
   while (lo < hi) {
+    if (probes >= maxProbes || (budget && budget.remaining <= 0)) return 0;
     const mid = (lo + hi) >>> 1;
-    const rect = kids[mid]?.getBoundingClientRect?.();
+    const rect = readRect(kids[mid]);
+    if (rect === undefined) return 0;
     if (mrHasInitializedRect(rect) && rect.top > cutoffTop) {
       hi = mid;
     } else {
@@ -261,7 +275,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
   return tailStart < endIdx ? mrRemoveActiveRange(doc, stats, el, kids, tailStart, endIdx) : 0;
 }
 
-export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil, allowFeedTrim = true) {
+export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil, allowFeedTrim = true, lastScrollAt = 0) {
   if (!page || page.tagName === 'YTD-SHORTS' || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
   if (Date.now() < seekPauseUntil || isDocumentFullscreen(doc)) return;
   // On live /watch pages, never remove comments or #secondary suggestions — rely on
@@ -271,17 +285,21 @@ export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil, allo
     return;
   }
   if (!allowFeedTrim) return;
+  if (lastScrollAt > 0 && Date.now() - lastScrollAt < 2000) return;
+  const opts = { lastScrollAt, scrollQuietMs: 2000, maxProbes: 8, budget: { remaining: 16 } };
   for (const g of mrQueryAllOrOne(page, 'ytd-rich-grid-renderer')) {
     const gBox = g.querySelector?.('#contents');
     const isRow = Boolean(
       (Array.isArray(g.data?.contents) && g.data.contents[0]?.richGridRow) ||
       gBox?.children?.[0]?.tagName === 'YTD-RICH-GRID-ROW'
     );
-    mrPruneActiveContainer(win, doc, stats, g, gBox, isRow ? 6 : 20, isRow ? 10 : 32);
+    mrPruneActiveContainer(win, doc, stats, g, gBox, isRow ? 6 : 20, isRow ? 10 : 32, opts);
+    if (opts.budget.remaining <= 0) return;
   }
   if (page.tagName === 'YTD-SEARCH') {
     for (const s of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) {
-      mrPruneActiveContainer(win, doc, stats, s, s.querySelector?.('#contents'), 20, 32);
+      mrPruneActiveContainer(win, doc, stats, s, s.querySelector?.('#contents'), 20, 32, opts);
+      if (opts.budget.remaining <= 0) return;
     }
   }
 }

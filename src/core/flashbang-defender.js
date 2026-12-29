@@ -431,17 +431,17 @@ export function installFlashbangDefender(ctx) {
     btn.addEventListener('wheel', handleButtonWheel, { passive: false });
   }
 
+  let wheelRaf = null;
   function handleButtonWheel(e) {
     const dy = typeof e?.deltaY === 'number' ? e.deltaY : 0;
     if (dy === 0) return;
-    e.preventDefault?.();
-    e.stopPropagation?.();
-    const next = clampBrightness(getEffectiveState().brightPct + (dy < 0 ? FB_WHEEL_STEP : -FB_WHEEL_STEP));
-    updatePreview({ brightness: next });
-    syncFilterState();
-    updateButtonVisual();
-    syncPopoverControls();
+    e.preventDefault?.(); e.stopPropagation?.();
+    updatePreview({ brightness: clampBrightness(getEffectiveState().brightPct + (dy < 0 ? FB_WHEEL_STEP : -FB_WHEEL_STEP)) });
     scheduleSliderSave();
+    const raf = isFn(natives?.requestAnimationFrame) ? natives.requestAnimationFrame.bind(win) : win.requestAnimationFrame?.bind(win);
+    if (!raf) { syncFilterState(); updateButtonVisual(); syncPopoverControls(); return; }
+    if (wheelRaf !== null) return;
+    wheelRaf = raf(() => { wheelRaf = null; syncFilterState(); updateButtonVisual(); syncPopoverControls(); });
   }
 
   function ensurePlayerButton() {

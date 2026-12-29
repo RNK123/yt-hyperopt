@@ -5,7 +5,7 @@ const WATCH_UI_SET_ACTIVE_PANEL_ITEM = 'yt-set-active-panel-item-action';
 const WATCH_UI_SYNCED_ITEM_UPDATE = 'yt-synced-panel-active-item-update';
 const WATCH_UI_MARKER_ITEM_SELECTOR = 'ytd-macro-markers-list-item-renderer, macro-markers-panel-item-view-model';
 const watchPanelsMarkerCache = new WeakMap();
-
+function watchUiExtractVideoId(win) { const s = win?.location?.search; if (!s || typeof s !== 'string') return ''; const m = /[?&]v=([\w-]+)/.exec(s); return m ? m[1] : ''; }
 function watchUiFindPanelByTargetId(host, doc, targetId) {
   if (!targetId) return null;
   const root = isFn(host?.querySelector) || isFn(host?.querySelectorAll)
@@ -40,7 +40,12 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
   const pendingActivePanelItems = new Map();
   const lastActivePanelItems = new Map();
   const panelByTargetId = new Map();
+  const panelListByTargetId = new Map();
   let panelIndexHost = null;
+  let panelIndexVideoId = '';
+  let cachedLists = null;
+  let cachedListsHost = null;
+  let cachedListsAll = false;
   let awaitingPanelsStamp = false;
   let replayingActivePanelItem = false;
   let replayScheduled = false;
@@ -52,20 +57,40 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
 
   const invalidatePanelIndex = () => {
     panelByTargetId.clear();
+    panelListByTargetId.clear();
     panelIndexHost = null;
+    panelIndexVideoId = watchUiExtractVideoId(win);
+    cachedLists = null;
+    cachedListsHost = null;
+    cachedListsAll = false;
   };
 
   function getIndexedPanel(host, targetId) {
     if (!targetId) return null;
-    if (panelIndexHost !== host) invalidatePanelIndex();
+    const vid = watchUiExtractVideoId(win);
+    if (panelIndexHost !== host || (vid && panelIndexVideoId && panelIndexVideoId !== vid)) invalidatePanelIndex();
     const cached = panelByTargetId.get(targetId);
     if (cached && cached.isConnected !== false) return cached;
     const found = watchUiFindPanelByTargetId(host, doc, targetId);
     if (found) {
       panelIndexHost = host;
+      if (vid) panelIndexVideoId = vid;
       panelByTargetId.set(targetId, found);
     } else if (cached) {
       panelByTargetId.delete(targetId);
+      panelListByTargetId.delete(targetId);
+    }
+    return found;
+  }
+
+  function getIndexedPanelList(panel, targetId) {
+    if (!panel) return null;
+    const cached = targetId ? panelListByTargetId.get(targetId) : null;
+    if (cached && cached.isConnected !== false) return cached;
+    const found = isFn(panel.querySelector) ? panel.querySelector('ytd-macro-markers-list-renderer') : null;
+    if (targetId) {
+      if (found) panelListByTargetId.set(targetId, found);
+      else if (cached) panelListByTargetId.delete(targetId);
     }
     return found;
   }
@@ -265,7 +290,7 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
         scheduleReplay(host);
         continue;
       }
-      const list = isFn(panel.querySelector) ? panel.querySelector('ytd-macro-markers-list-renderer') : null;
+      const list = getIndexedPanelList(panel, panelTargetId);
       if (!list) continue;
       reconciledLists.add(list);
       const listCtrl = list.polymerController || list.inst || list;
@@ -276,10 +301,26 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     }
     const root = isFn(host?.querySelectorAll) ? host : (isFn(doc?.querySelectorAll) ? doc : null);
     if (!root) return;
+    const vid = watchUiExtractVideoId(win);
     const selector = includeAllPanels
       ? 'ytd-engagement-panel-section-list-renderer ytd-macro-markers-list-renderer'
       : `ytd-engagement-panel-section-list-renderer[visibility="${WATCH_UI_EXPANDED_VIS}"] ytd-macro-markers-list-renderer`;
-    const lists = root.querySelectorAll(selector);
+    let lists;
+    if (
+      cachedLists &&
+      cachedListsHost === root &&
+      cachedListsAll === includeAllPanels &&
+      (!vid || panelIndexVideoId === vid) &&
+      cachedLists.every((el) => el && el.isConnected !== false)
+    ) {
+      lists = cachedLists;
+    } else {
+      lists = Array.from(root.querySelectorAll(selector));
+      cachedLists = lists;
+      cachedListsHost = root;
+      cachedListsAll = includeAllPanels;
+      if (vid) panelIndexVideoId = vid;
+    }
     for (let i = 0; i < lists.length; i++) {
       const list = lists[i];
       if (!list || reconciledLists.has(list)) continue;
@@ -316,6 +357,9 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
       clearReplayRetry();
       awaitingPanelsStamp = true;
       onNavigateReset?.();
+    }, { passive: true });
+    onSharedEvent(win, 'yt-navigate-finish', () => {
+      invalidatePanelIndex();
     }, { passive: true });
   }
 

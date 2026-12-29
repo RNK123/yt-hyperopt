@@ -421,7 +421,7 @@ export function installMemoryReclaimer(ctx) {
       lastScrollScanHeight = pageHeight;
       scanImages(activePage);
     }
-    mrPruneActivePageDom(win, doc, stats, activePage, getPauseUntil(), Boolean(config.smartSpaHeapReset));
+    mrPruneActivePageDom(win, doc, stats, activePage, getPauseUntil(), Boolean(config.smartSpaHeapReset), lastScrollAt);
     if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) cleanPreviewPlayers();
   }
 
@@ -519,7 +519,7 @@ export function installMemoryReclaimer(ctx) {
             };
             runSlice();
           }
-        }, 20_000);
+        }, 60_000);
       }
     } else {
       if (rootHiddenSet) {

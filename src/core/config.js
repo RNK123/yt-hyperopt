@@ -13,7 +13,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   cssContainment: true,
   reduceBlurFilters: true,
   offloadOffscreenImages: true,
-  imageOffloadMarginPx: 1200,
+  imageOffloadMarginPx: 2000,
   pruneLiveChat: true,
   maxLiveChatMessages: 80,
   silenceTelemetry: true,

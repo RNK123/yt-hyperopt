@@ -2,7 +2,7 @@ import { isFn } from '../dom-helpers.js';
 import { mrCreateBatchedRestoreScheduler } from './dom-pruner.js';
 
 export function mrCreateImageOffloadManager({ win, doc, config, stats, natives, savedImages, restoredAt, offloadedImages, offloadedIndex, verifiedNonExcluded, getPauseUntil, getLastScrollAt, cancelHiddenOffloadSlices, clearTimer, isDocumentFullscreen, dom2IsExcludedImgAncestor, excludeSelector, transparentGif, getImgElements }) {
-  const POST_RESTORE_COOLDOWN_MS = 15_000;
+  const POST_RESTORE_COOLDOWN_MS = 60_000;
   const OFFLOAD_SCROLL_QUIET_MS = 2000;
   const deferredRestoreQueue = new Set();
   const pendingOffloadQueue = new Set();
