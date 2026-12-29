@@ -358,10 +358,10 @@ export function installPlayerShield(ctx) {
         st.exhausted = true;
         if (isWatchPage && isActiveWatchTarget()) resetActiveShieldUi();
       } else {
-        if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
-          st.idx += 1;
-        }
         if (isWatchPage && isActiveWatchTarget()) {
+          if (st.patchedOnce && st.idx === st.lastPatchedIdx) {
+            st.idx += 1;
+          }
           markCurrentNavMasked();
           recovery.maskErr?.();
           if (!domRecoveryAttached) {

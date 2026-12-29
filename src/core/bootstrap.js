@@ -167,7 +167,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   }
 
   const timerHandle = installTimerScheduler(ctx);
-  if (!isBlankSubFrame && typeof installDomWriteDedup === 'function') {
+  if (!isBlankSubFrame && !ctx.__ythoDwdInstalled && typeof installDomWriteDedup === 'function') {
     installDomWriteDedup(ctx);
     ctx.__ythoDwdInstalled = true;
   }

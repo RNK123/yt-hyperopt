@@ -261,7 +261,7 @@ test('static regression assertions', () => {
   const cold = fs.readFileSync('src/core/polymer-optimizer/cold-pages.js', 'utf8');
   assert.ok(cold.includes("'ytd-shorts-player-controls'"));
   assert.ok(cold.includes("'ytd-reel-player-overlay-renderer-cow'"));
-  const snap = fs.readFileSync('src/core/polymer-optimizer/shorts-snap.js', 'utf8');
+  const snap = fs.readFileSync('src/core/polymer-optimizer/shorts-snap-constants.js', 'utf8') + '\n' + fs.readFileSync('src/core/polymer-optimizer/shorts-snap.js', 'utf8');
   assert.ok(snap.includes("'YTD-SHORTS-PLAYER-CONTROLS'"));
   assert.ok(snap.includes("'YTD-REEL-PLAYER-OVERLAY-RENDERER-COW'"));
 });

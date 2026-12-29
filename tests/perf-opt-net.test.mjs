@@ -18,7 +18,8 @@ import { hasLinkedCommentParam, storeBoundedGetWatch } from '../src/core/watch-t
 import { extractBrowseTargetFromAnchor } from '../src/core/watch-turbo/extractors.js';
 import { createWatchTurboFetchHandlers } from '../src/core/watch-turbo/fetch-handlers.js';
 import { attachWatchTurboInteractions } from '../src/core/watch-turbo/interactions.js';
-import { shouldUseSplitWatch, startSplitWatchPrefetch } from '../src/core/watch-turbo/split-watch.js';
+import { startSplitWatchPrefetch } from '../src/core/watch-turbo/split-watch.js';
+import { shouldUseSplitWatch } from '../src/core/watch-turbo/split-watch-framing.js';
 
 test('payload-trimmer: cinematicContainerRenderer only triggers browse parse when disableAmbientMode is true', () => {
   assert.equal(FEED_AD_SUBSTRING_RE.test('{"pageVisualEffects":[{"cinematicContainerRenderer":{}}]}'), false);

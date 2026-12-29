@@ -133,7 +133,10 @@ test('telemetry-store rejects prototype/unknown keys, invalid Date timestamps, a
 });
 
 test('background.js handles waking tabs events before hydrateOnWakeup finishes and guards missing tabs.discard on Firefox Android', async () => {
-  const bgSrc = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
+  const bgSrc =
+    fs.readFileSync(path.join(ROOT, 'src/background/caches.js'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
   let resolveSessionGet;
   const sessionStore = { ytHyperOptBgInit: { autoDiscardEnabled: true }, ytHyperOptTabActivity: { '42': 1000 } };
   const tabListeners = {};

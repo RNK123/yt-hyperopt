@@ -25,9 +25,13 @@ test('telemetry: onNavigateStart resets lastCheckedVideo/Path', () => {
 // 3. title-antitranslate pruneTrackedElements
 test('title-antitranslate: lazy prune + cap eviction', () => {
   const src = readFileSync('src/core/title-antitranslate.js', 'utf8');
+  const applySrc = readFileSync('src/core/title-antitranslate/apply-title.js', 'utf8');
   assert.match(src, /if \(!force && trackedElements\.size < TAT_MAX_TRACKED && trackedInsertsSincePrune < 64\) return;/);
   assert.match(src, /if \(trackedElements\.size > TAT_MAX_TRACKED\) \{/);
-  assert.match(src, /trackedInsertsSincePrune \+= 1; if \(trackedElements\.size > TAT_MAX_TRACKED \|\| trackedInsertsSincePrune >= 64\) \{ pruneTrackedElements\(true\); \}/);
+  assert.match(
+    applySrc,
+    /let trackedInserts = getTrackedInsertsSincePrune\(\) \+ 1;\s*setTrackedInsertsSincePrune\(trackedInserts\);\s*if \(trackedElements\.size > TAT_MAX_TRACKED \|\| trackedInserts >= 64\) \{\s*pruneTrackedElements\(true\);\s*\}/
+  );
 });
 
 // 4. memory-reclaimer strict equality

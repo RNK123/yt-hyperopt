@@ -24,6 +24,8 @@ import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { deriveCrxKeyInfo, generateCrxKeyPair, loadCrxPrivateKey } from './build/crx3.mjs';
+import { findFirefoxProfiles } from './build/firefox-profiles.mjs';
+export { findFirefoxProfiles };
 import {
   compareVersions,
   isValidUpdateBaseUrl,
@@ -173,6 +175,17 @@ export function extractZipSafe(zipBuf, destDir) {
     return { extractedFiles: entries.size, destDir: absDest };
   } catch (err) {
     fs.rmSync(stageDir, { recursive: true, force: true });
+    if (fs.existsSync(backupDir)) {
+      if (fs.existsSync(absDest)) {
+        fs.rmSync(backupDir, { recursive: true, force: true });
+      } else {
+        try {
+          fs.renameSync(backupDir, absDest);
+        } catch (rollbackErr) {
+          console.error(`Failed to restore backup "${backupDir}" after extraction failure: ${rollbackErr.message}`);
+        }
+      }
+    }
     throw err;
   }
 }
@@ -201,44 +214,6 @@ export function readInstalledVersion(targetPath) {
     return null;
   }
   return null;
-}
-
-export function findFirefoxProfiles(homeDir = os.homedir()) {
-  const roots = [
-    path.join(homeDir, '.config', 'mozilla', 'firefox'),
-    path.join(homeDir, '.mozilla', 'firefox'),
-  ];
-  const found = [];
-  const seen = new Set();
-  for (const root of roots) {
-    if (!fs.existsSync(root)) continue;
-    const iniPath = path.join(root, 'profiles.ini');
-    const activePaths = new Set();
-    if (fs.existsSync(iniPath)) {
-      const ini = fs.readFileSync(iniPath, 'utf8');
-      for (const m of ini.matchAll(/^Default=(.+)$/gm)) {
-        const rel = m[1].trim();
-        if (rel && rel !== '1' && rel !== '0') {
-          activePaths.add(path.isAbsolute(rel) ? rel : path.join(root, rel));
-        }
-      }
-    }
-    if (activePaths.size === 0) {
-      for (const d of fs.readdirSync(root)) {
-        if (/backup|crashrecovery/i.test(d)) continue;
-        const full = path.join(root, d);
-        if (fs.existsSync(path.join(full, 'prefs.js'))) activePaths.add(full);
-      }
-    }
-    for (const p of activePaths) {
-      const resolved = path.resolve(p);
-      if (!seen.has(resolved) && fs.existsSync(path.join(resolved, 'prefs.js'))) {
-        seen.add(resolved);
-        found.push(resolved);
-      }
-    }
-  }
-  return found;
 }
 
 export function getChromiumBrowserDirs(homeDir = os.homedir()) {

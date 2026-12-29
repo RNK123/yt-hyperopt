@@ -1,4 +1,5 @@
 import { isFn, isMediaPath, isShortsPath, onSharedEvent } from '../dom-helpers.js';
+import { wtIdleCreateUiSliceQueue } from './idle-ui-slice.js';
 
 const COLD_FEED_POST_DCL_CAP_MS = 1000;
 
@@ -41,25 +42,9 @@ export function createIdleSchedulerBoost(ctx) {
   const microFns = [];
   let microFlushScheduled = false;
   let microFlushPromotedCount = 0;
-  const uiHighIds = [];
-  const uiHighFns = [];
-  let uiHighHead = 0;
-  const uiSliceIds = [];
-  const uiSliceFns = [];
-  let uiSliceHead = 0;
-  let uiSliceScheduled = false;
-  let uiSliceScrollTimer = null;
-  let uiSlicePort1 = null;
-  let uiSlicePort2 = null;
-  let scrollActiveUntil = 0;
-  let nativeAddJobRef = null;
-  let nativeSchedInst = null;
-  const rehomedJobIds = new Map();
-  const cancelledJobIds = new Set();
-  const SCROLL_PAUSE_MS = 220;
   const MAX_PROMOTED_MICRO_JOBS_PER_FLUSH = 96;
   const MAX_UI_SLICE_JOBS = 256;
-  const UI_SLICE_BUDGET_MS = 4;
+  const UI_SLICE_BUDGET_MS = 6;
 
   const enqueueMicrotask =
     typeof win.queueMicrotask === 'function'
@@ -69,162 +54,13 @@ export function createIdleSchedulerBoost(ctx) {
         : (fn) => Promise.resolve().then(fn);
 
   const nowMs = () => (isFn(win?.performance?.now) ? win.performance.now() : Date.now());
+  const uiSliceQueue = wtIdleCreateUiSliceQueue({
+    ctx: { ...ctx, __wtIdleUiPaintedAt: () => watchUiPaintedAt }, win, enqueueMicrotask, nowMs,
+    hasMicroJobs: () => microIds.length > 0,
+  });
+  const rehomedJobIds = uiSliceQueue.rehomed;
+  const cancelledJobIds = uiSliceQueue.cancelled;
 
-  function hasPendingUiSliceJobs() {
-    return uiHighHead < uiHighFns.length || uiSliceHead < uiSliceFns.length;
-  }
-
-  function clearUiSliceJobs() {
-    uiHighIds.length = 0;
-    uiHighFns.length = 0;
-    uiHighHead = 0;
-    uiSliceIds.length = 0;
-    uiSliceFns.length = 0;
-    uiSliceHead = 0;
-    uiSliceScheduled = false;
-    if (uiSliceScrollTimer !== null) {
-      try { (ctx.natives?.clearTimeout || win?.clearTimeout || clearTimeout)(uiSliceScrollTimer); } catch {}
-      uiSliceScrollTimer = null;
-    }
-    if (microIds.length === 0) cancelledJobIds.clear();
-  }
-
-  // Hand uncancelled watch-UI slice jobs back to YouTube's native scheduler on nav start
-  // instead of silently dropping them (Polymer wraps updates in `()=>{y();f.scheduledJobs.delete(p)}`,
-  // so dropping without YouTube's cancelJob/cancelAllJobs can wedge reused elements like ytd-comments).
-  function rehomeUiSliceJobs() {
-    if (isFn(nativeAddJobRef) && nativeSchedInst && hasPendingUiSliceJobs()) {
-      const rehomeQueue = (ids, fns, head, prio) => {
-        for (let i = head; i < fns.length; i++) {
-          const cb = fns[i];
-          const synId = ids[i];
-          fns[i] = null;
-          ids[i] = 0;
-          if (!cb) continue;
-          if (synId < 0 && cancelledJobIds.delete(synId)) continue;
-          try {
-            const wrapped = () => {
-              rehomedJobIds.delete(synId);
-              cb();
-            };
-            const natId = nativeAddJobRef.call(nativeSchedInst, wrapped, prio, 0);
-            if (synId < 0 && natId !== undefined && natId !== null) {
-              if (rehomedJobIds.size >= 256) {
-                rehomedJobIds.delete(rehomedJobIds.keys().next().value);
-              }
-              rehomedJobIds.set(synId, natId);
-            }
-          } catch {}
-        }
-      };
-      rehomeQueue(uiHighIds, uiHighFns, uiHighHead, 3);
-      rehomeQueue(uiSliceIds, uiSliceFns, uiSliceHead, 1);
-    }
-    clearUiSliceJobs();
-  }
-
-  function scheduleUiSliceFlush() {
-    if (uiSliceScheduled || !hasPendingUiSliceJobs()) return;
-    uiSliceScheduled = true;
-    if (!uiSlicePort2 && isFn(win?.MessageChannel)) {
-      try {
-        const mc = new win.MessageChannel();
-        uiSlicePort1 = mc.port1;
-        uiSlicePort2 = mc.port2;
-        uiSlicePort1.onmessage = flushUiSliceJobs;
-        uiSlicePort1.unref?.();
-        uiSlicePort2.unref?.();
-      } catch {
-        uiSlicePort1 = null;
-        uiSlicePort2 = null;
-      }
-    }
-    if (uiSlicePort2) {
-      try {
-        uiSlicePort2.postMessage(0);
-        return;
-      } catch {}
-    }
-    const st = ctx.natives?.setTimeout || win?.setTimeout;
-    if (isFn(st)) {
-      st(flushUiSliceJobs, 0);
-    } else {
-      enqueueMicrotask(flushUiSliceJobs);
-    }
-  }
-
-  function flushUiSliceJobs() {
-    uiSliceScheduled = false;
-    if (!hasPendingUiSliceJobs()) {
-      clearUiSliceJobs();
-      return;
-    }
-    if (watchUiPaintedAt > 0 && scrollActiveUntil > 0) {
-      const scrollRem = scrollActiveUntil - Date.now();
-      if (scrollRem > 0) {
-        const st = ctx.natives?.setTimeout || win?.setTimeout;
-        if (isFn(st)) {
-          uiSliceScheduled = true;
-          uiSliceScrollTimer = st(() => {
-            uiSliceScrollTimer = null;
-            uiSliceScheduled = false;
-            if (hasPendingUiSliceJobs()) flushUiSliceJobs();
-          }, Math.min(SCROLL_PAUSE_MS, scrollRem));
-          return;
-        }
-      } else {
-        scrollActiveUntil = 0;
-      }
-    }
-    const startMs = nowMs();
-    let ran = 0;
-    try {
-      while (hasPendingUiSliceJobs()) {
-        let cb = null;
-        let id = 0;
-        if (uiHighHead < uiHighFns.length) {
-          const idx = uiHighHead++;
-          id = uiHighIds[idx];
-          cb = uiHighFns[idx];
-          uiHighFns[idx] = null;
-          uiHighIds[idx] = 0;
-        } else {
-          const idx = uiSliceHead++;
-          id = uiSliceIds[idx];
-          cb = uiSliceFns[idx];
-          uiSliceFns[idx] = null;
-          uiSliceIds[idx] = 0;
-        }
-        if (!cb || (id < 0 && cancelledJobIds.delete(id))) continue;
-        try {
-          cb();
-        } catch (err) {
-          win.yt?.logging?.errors?.log?.(err);
-        }
-        ran += 1;
-        if (hasPendingUiSliceJobs() && ran >= 1 && nowMs() - startMs >= UI_SLICE_BUDGET_MS) {
-          break;
-        }
-      }
-    } finally {
-      if (uiHighHead >= uiHighFns.length) {
-        uiHighIds.length = 0;
-        uiHighFns.length = 0;
-        uiHighHead = 0;
-      }
-      if (uiSliceHead >= uiSliceFns.length) {
-        uiSliceIds.length = 0;
-        uiSliceFns.length = 0;
-        uiSliceHead = 0;
-      }
-      if (!hasPendingUiSliceJobs() && microIds.length === 0 && cancelledJobIds.size > 0) {
-        cancelledJobIds.clear();
-      }
-      if (hasPendingUiSliceJobs()) {
-        scheduleUiSliceFlush();
-      }
-    }
-  }
 
   function flushMicroJobs() {
     watchPageDataUpdateDepth += 1;
@@ -245,24 +81,15 @@ export function createIdleSchedulerBoost(ctx) {
           win.yt?.logging?.errors?.log?.(err);
         }
         if (i < microFns.length && nowMs() - startMs >= UI_SLICE_BUDGET_MS) {
-          const remCount = microFns.length - i;
-          const base = uiHighFns.length;
-          uiHighIds.length = base + remCount;
-          uiHighFns.length = base + remCount;
-          let writeIdx = base;
           for (let j = i; j < microFns.length; j++) {
             const remCb = microFns[j];
             const remId = microIds[j];
             microFns[j] = null;
             microIds[j] = 0;
             if (!remCb || (remId < 0 && cancelledJobIds.delete(remId))) continue;
-            uiHighIds[writeIdx] = remId;
-            uiHighFns[writeIdx] = remCb;
-            writeIdx++;
+            uiSliceQueue.enqueue(remCb, true, remId);
             spilled = true;
           }
-          uiHighIds.length = writeIdx;
-          uiHighFns.length = writeIdx;
           break;
         }
       }
@@ -272,10 +99,10 @@ export function createIdleSchedulerBoost(ctx) {
       microFlushPromotedCount = 0;
       microIds.length = 0;
       microFns.length = 0;
-      if (!spilled && !hasPendingUiSliceJobs() && cancelledJobIds.size > 0) {
+      if (!spilled && !uiSliceQueue.hasPending() && cancelledJobIds.size > 0) {
         cancelledJobIds.clear();
       }
-      if (spilled) scheduleUiSliceFlush();
+      if (spilled) uiSliceQueue.schedule();
     }
   }
 
@@ -391,7 +218,7 @@ export function createIdleSchedulerBoost(ctx) {
       }
     }, { passive: true });
     const onWatchScrollActivity = () => {
-      if (isWatchOrLivePath()) scrollActiveUntil = Date.now() + SCROLL_PAUSE_MS;
+      if (isWatchOrLivePath()) uiSliceQueue.setScrollActiveUntil(Date.now() + 220);
     };
     onSharedEvent(win, 'scroll', onWatchScrollActivity, { passive: true });
     onSharedEvent(win, 'wheel', onWatchScrollActivity, { passive: true });
@@ -399,7 +226,7 @@ export function createIdleSchedulerBoost(ctx) {
 
   function markNavStart() {
     disarmColdFeedBoost();
-    rehomeUiSliceJobs();
+    uiSliceQueue.rehome();
     navVideoReady = false;
     navStartedAt = Date.now();
     watchUiWindowUntil = 0;
@@ -580,8 +407,7 @@ export function createIdleSchedulerBoost(ctx) {
     // YouTube's scheduler.js initializes yt.scheduler.instance = {} before populating addJob/cancelJob/etc.,
     // so install one-shot self-replacing setter traps when methods are not yet attached.
     installSchedulerMethodWrap(inst, 'addJob', (origAddJob) => {
-      nativeAddJobRef = origAddJob;
-      nativeSchedInst = inst;
+      uiSliceQueue.setNativeScheduler(origAddJob, inst);
       return function hyperAddJob(fn, priority, delayMs) {
       if (
         boostUntil === 0 &&
@@ -631,18 +457,11 @@ export function createIdleSchedulerBoost(ctx) {
         isFn(fn)
       ) {
         if (uiSlicePromote) {
-          const pendingUiCount = (uiHighFns.length - uiHighHead) + (uiSliceFns.length - uiSliceHead);
+          const pendingUiCount = uiSliceQueue.pendingCount();
           if (pendingUiCount < MAX_UI_SLICE_JOBS) {
             const jobId = --syntheticJobSeq;
-            if (priority === 3 || coldWatchPagePromote) {
-              uiHighIds.push(jobId);
-              uiHighFns.push(fn);
-            } else {
-              uiSliceIds.push(jobId);
-              uiSliceFns.push(fn);
-            }
+            uiSliceQueue.enqueue(fn, priority === 3 || coldWatchPagePromote, jobId);
             stats.schedulerJobsPromoted += 1;
-            scheduleUiSliceFlush();
             return jobId;
           }
           return arguments.length <= 3
@@ -674,7 +493,7 @@ export function createIdleSchedulerBoost(ctx) {
         if (Date.now() >= boostUntil) {
           boostUntil = 0;
         } else {
-          if (scrollActiveUntil > 0 && Date.now() < scrollActiveUntil) {
+          if (uiSliceQueue.isScrollActive()) {
             return origAddJob.call(this, fn, priority, delayMs);
           }
           const activeVideo = getActiveVideo();
@@ -718,12 +537,7 @@ export function createIdleSchedulerBoost(ctx) {
           rehomedJobIds.delete(jobId);
           return origCancelJob.call(this, natId);
         }
-        if (jobId >= syntheticJobSeq && jobId < -900_000_000) {
-          if (microIds.length > 0 || hasPendingUiSliceJobs()) {
-            cancelledJobIds.add(jobId);
-            return;
-          }
-        }
+        if (jobId >= syntheticJobSeq && jobId < -900_000_000 && uiSliceQueue.cancel(jobId)) return;
       }
       return arguments.length === 1 ? origCancelJob.call(this, jobId) : origCancelJob.apply(this, arguments);
     });
@@ -734,7 +548,7 @@ export function createIdleSchedulerBoost(ctx) {
       microFlushPromotedCount = 0;
       rehomedJobIds.clear();
       cancelledJobIds.clear();
-      clearUiSliceJobs();
+      uiSliceQueue.clear();
       return origCancelAll.apply(this, arguments);
     });
   }

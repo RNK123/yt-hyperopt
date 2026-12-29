@@ -1,4 +1,5 @@
 import { attachFullscreenListeners, bumpDeadline, clearTimer, extractCurrentVideoId, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
+import { mrCreateImageOffloadManager } from './memory-reclaimer/image-offload.js';
 import {
   MR_IMG_EXCLUDE_SELECTOR,
   dom2IsExcludedImgAncestor,
@@ -31,8 +32,6 @@ export function installMemoryReclaimer(ctx) {
 
   const savedImages = new WeakMap();
   const restoredAt = new WeakMap();
-  const POST_RESTORE_COOLDOWN_MS = 15_000;
-  const OFFLOAD_SCROLL_QUIET_MS = 2000;
   const SCROLL_RECLAIM_QUIET_MS = 400;
   const offloadedImages = new Set();
   const offloadedIndex = mrCreateOffloadedImageIndex(offloadedImages);
@@ -42,16 +41,9 @@ export function installMemoryReclaimer(ctx) {
     cachedPageManager = doc.querySelector?.('ytd-page-manager') || null;
     return cachedPageManager;
   }
-  const deferredRestoreQueue = new Set();
-  const pendingOffloadQueue = new Set();
-  let deferredRestoreTimer = null;
-  let pendingOffloadIdleId = null;
-  let pendingOffloadDelayTimer = null;
   let offloadedWhileTabHidden = false;
   const verifiedNonExcluded = new WeakSet();
   const purgedHiddenPages = new WeakSet();
-  let observedImages = new WeakSet();
-  let io = null;
   let domObserver = null;
   let observedChatItems = null;
   let scanScheduled = false;
@@ -95,251 +87,11 @@ export function installMemoryReclaimer(ctx) {
   // Native MV3 content.css applies all CSS rules at document_start keyed on html[data-ytho-*="1"]
   const syncCssAttributes = () => syncYthoCssAttributes(ctx);
 
-  function getSavedImage(img) {
-    if (!img) return undefined;
-    const v = img.__ythoSaved;
-    return v !== undefined ? v : savedImages.get(img);
-  }
-
-  function setSavedImage(img, val) {
-    try { img.__ythoSaved = val; } catch { savedImages.set(img, val); }
-  }
-
-  function deleteSavedImage(img) {
-    if (img.__ythoSaved !== undefined) {
-      try { img.__ythoSaved = undefined; } catch {}
-    }
-    savedImages.delete(img);
-  }
-
-  function verifyImageNotExcluded(img) {
-    if (img.__ythoOk === true || verifiedNonExcluded.has(img)) return true;
-    const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
-    const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
-    const excluded = (w > 0 && w <= 24 && h > 0 && h <= 24) || (img.parentElement !== undefined
-      ? dom2IsExcludedImgAncestor(img)
-      : Boolean(isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : MR_IMG_EXCLUDE_SELECTOR)));
-    if (excluded) {
-      io?.unobserve?.(img);
-      return false;
-    }
-    try { img.__ythoOk = true; } catch { verifiedNonExcluded.add(img); }
-    return true;
-  }
-
-  function offloadImage(img) {
-    if (!img || img.__ythoSaved !== undefined || savedImages.has(img) || img.tagName !== 'IMG') return;
-    const src = img.getAttribute('src');
-    if (!src) return;
-    const c0 = src.charCodeAt(0);
-    if ((c0 === 100 && src.startsWith('data:')) || (c0 === 98 && src.startsWith('blob:'))) return;
-    if (img.__ythoOk !== true && !verifiedNonExcluded.has(img) && !verifyImageNotExcluded(img)) return;
-    const srcset = img.getAttribute('srcset');
-    setSavedImage(img, srcset ? { src, srcset } : src);
-    img.setAttribute('data-ytho-offloaded', '1');
-    img.setAttribute('src', TRANSPARENT_1X1_GIF);
-    if (srcset) img.removeAttribute('srcset');
-    offloadedIndex.track(img);
-    stats.imagesOffloaded += 1;
-    stats.currentlyOffloadedImages += 1;
-  }
-
-  function restoreImage(img) {
-    const saved = getSavedImage(img);
-    if (!saved) return;
-    if (img.getAttribute('src') === TRANSPARENT_1X1_GIF) {
-      if (!img.__ythoAsyncDec) {
-        try {
-          if (!img.decoding || img.decoding === 'auto') img.decoding = 'async';
-          img.__ythoAsyncDec = true;
-        } catch {}
-      }
-      if (typeof saved === 'string') {
-        img.setAttribute('src', saved);
-      } else {
-        img.setAttribute('src', saved.src);
-        if (saved.srcset) img.setAttribute('srcset', saved.srcset);
-      }
-      stats.imagesRestored += 1;
-      restoredAt.set(img, Date.now());
-    }
-    deleteSavedImage(img);
-    offloadedIndex.untrack(img);
-    img.removeAttribute('data-ytho-offloaded');
-    if (stats.currentlyOffloadedImages > 0) stats.currentlyOffloadedImages -= 1;
-  }
-
-  function clearPendingOffloads() {
-    if (pendingOffloadIdleId !== null) {
-      natives.cancelIdleCallback?.call(win, pendingOffloadIdleId);
-      pendingOffloadIdleId = null;
-    }
-    pendingOffloadDelayTimer = clearTimer(natives, pendingOffloadDelayTimer, win);
-    pendingOffloadQueue.clear();
-  }
-
-  function flushPendingOffloads() {
-    pendingOffloadIdleId = null;
-    if (pendingOffloadQueue.size === 0) return;
-    const now = Date.now();
-    if (!config.enabled || !config.offloadOffscreenImages || now < getPauseUntil() || isDocumentFullscreen(doc)) {
-      pendingOffloadQueue.clear();
-      return;
-    }
-    if (!doc.hidden && lastScrollAt > 0 && now - lastScrollAt < OFFLOAD_SCROLL_QUIET_MS) {
-      const waitMs = Math.max(120, OFFLOAD_SCROLL_QUIET_MS - (now - lastScrollAt));
-      if (pendingOffloadDelayTimer === null && isFn(natives?.setTimeout)) {
-        pendingOffloadDelayTimer = natives.setTimeout.call(win, () => {
-          pendingOffloadDelayTimer = null;
-          if (pendingOffloadQueue.size === 0) return;
-          if (isFn(natives?.requestIdleCallback)) {
-            pendingOffloadIdleId = natives.requestIdleCallback(flushPendingOffloads, { timeout: 800 });
-          } else {
-            flushPendingOffloads();
-          }
-        }, waitMs);
-      }
-      return;
-    }
-    for (const img of pendingOffloadQueue) {
-      if (!img || img.isConnected === false) continue;
-      if (!doc.hidden) {
-        const lastRestored = restoredAt.get(img);
-        if (lastRestored !== undefined && now - lastRestored < POST_RESTORE_COOLDOWN_MS) continue;
-      }
-      offloadImage(img);
-    }
-    pendingOffloadQueue.clear();
-  }
-
-  function clearDeferredRestores() {
-    deferredRestoreTimer = clearTimer(natives, deferredRestoreTimer, win);
-    deferredRestoreQueue.clear();
-  }
-
-  function flushDeferredRestores() {
-    deferredRestoreTimer = null;
-    if (!config.enabled || !config.offloadOffscreenImages) { deferredRestoreQueue.clear(); return; }
-    const remaining = getPauseUntil() - Date.now();
-    if (remaining > 0) { scheduleDeferredRestoreFlush(remaining + 250); return; }
-    if (deferredRestoreQueue.size === 0) return;
-    for (const img of deferredRestoreQueue) {
-      if (img && img.isConnected !== false) restoreImage(img);
-    }
-    deferredRestoreQueue.clear();
-  }
-
-  function scheduleDeferredRestoreFlush(delayMs) {
-    if (deferredRestoreTimer === null) {
-      deferredRestoreTimer = natives.setTimeout.call(win, flushDeferredRestores, Math.max(250, delayMs || 250));
-    }
-  }
-
-  function queueDeferredRestore(img) {
-    if (!img || (img.__ythoSaved === undefined && !savedImages.has(img))) return;
-    deferredRestoreQueue.add(img);
-    scheduleDeferredRestoreFlush(Math.max(0, getPauseUntil() - Date.now()) + 250);
-  }
-
-  const { clearPendingRestores, scheduleBatchedRestore, deletePendingRestore } =
-    mrCreateBatchedRestoreScheduler(win, config, savedImages, restoreImage);
-
-  function restoreAllOffloaded() {
-    clearPendingRestores();
-    clearDeferredRestores();
-    clearPendingOffloads();
-    cancelHiddenOffloadSlices();
-    if (offloadedImages.size > 0) {
-      for (const img of offloadedImages) {
-        if (img && img.isConnected !== false) restoreImage(img);
-        else offloadedImages.delete(img);
-      }
-      stats.currentlyOffloadedImages = 0;
-      return;
-    }
-    if (!isFn(doc.querySelectorAll)) return;
-    const imgs = doc.querySelectorAll('img[data-ytho-offloaded="1"]');
-    for (let i = 0; i < imgs.length; i++) restoreImage(imgs[i]);
-    stats.currentlyOffloadedImages = 0;
-  }
-
-  function setupIntersectionObserver() {
-    clearPendingRestores();
-    clearDeferredRestores();
-    clearPendingOffloads();
-    cancelHiddenOffloadSlices();
-    if (io) { io.disconnect(); io = null; }
-    observedImages = new WeakSet();
-    resetScrollScanState();
-    if (!config.enabled || !config.offloadOffscreenImages) { restoreAllOffloaded(); return; }
-    if (!isFn(win.IntersectionObserver)) return;
-    const hasRic = isFn(natives?.requestIdleCallback);
-    io = new win.IntersectionObserver((entries) => {
-      const pauseUntil = getPauseUntil();
-      const inTransition = pauseUntil > 0 && Date.now() < pauseUntil;
-      const fs = isDocumentFullscreen(doc);
-      for (let i = 0; i < entries.length; i++) {
-        const entry = entries[i];
-        const target = entry.target;
-        if (entry.isIntersecting) {
-          if (pendingOffloadQueue.size > 0) pendingOffloadQueue.delete(target);
-          if (inTransition) queueDeferredRestore(target);
-          else scheduleBatchedRestore(target);
-        } else if (!inTransition && !fs) {
-          if (deferredRestoreQueue.size > 0) deferredRestoreQueue.delete(target);
-          deletePendingRestore(target);
-          if (hasRic) {
-            const lastRestored = !doc.hidden ? restoredAt.get(target) : undefined;
-            if (
-              target &&
-              target.__ythoSaved === undefined &&
-              !savedImages.has(target) &&
-              (lastRestored === undefined || Date.now() - lastRestored >= POST_RESTORE_COOLDOWN_MS)
-            ) {
-              pendingOffloadQueue.add(target);
-            }
-          } else {
-            offloadImage(target);
-          }
-        }
-      }
-      if (hasRic && pendingOffloadQueue.size > 0 && pendingOffloadIdleId === null && pendingOffloadDelayTimer === null) {
-        pendingOffloadIdleId = natives.requestIdleCallback(flushPendingOffloads, { timeout: 800 });
-      }
-    }, { rootMargin: `${config.imageOffloadMarginPx}px 0px` });
-  }
-
-  function observeImage(img) {
-    if (!config.enabled || !config.offloadOffscreenImages || !img) return;
-    if (!io) setupIntersectionObserver();
-    if (!io || observedImages.has(img)) return;
-    observedImages.add(img);
-    io.observe(img);
-  }
-
-  function scanImages(root = doc, force = false) {
-    if (!config.enabled || !config.offloadOffscreenImages) return;
-    if (!io) setupIntersectionObserver();
-    if (!io) return;
-    if (!force && Date.now() < getPauseUntil()) return;
-    if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
-    const usedTagName = Boolean(isFn(root?.getElementsByTagName));
-    const imgs = mrGetImgElements(root);
-    for (let i = 0; i < imgs.length; i++) {
-      const img = imgs[i];
-      if (!img || observedImages.has(img)) continue;
-      if (usedTagName && (isFn(img.hasAttribute) ? !img.hasAttribute('src') : !img.getAttribute?.('src'))) continue;
-      if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto')) {
-        const excluded = img.parentElement !== undefined
-          ? dom2IsExcludedImgAncestor(img)
-          : Boolean(img.closest?.(MR_IMG_EXCLUDE_SELECTOR));
-        if (!excluded) img.decoding = 'async';
-        img.__ythoImgHinted = true;
-      }
-      observedImages.add(img);
-      io.observe(img);
-    }
-  }
+  const { offloadImage, restoreImage, clearPendingRestores, clearPendingOffloads, clearDeferredRestores, setupIntersectionObserver, observeImage, scanImages, restoreVisibleOffloaded } = mrCreateImageOffloadManager({
+    win, doc, config, stats, natives, savedImages, restoredAt, offloadedImages, offloadedIndex, verifiedNonExcluded,
+    getPauseUntil, getLastScrollAt: () => lastScrollAt, cancelHiddenOffloadSlices, clearTimer, isDocumentFullscreen, dom2IsExcludedImgAncestor,
+    excludeSelector: MR_IMG_EXCLUDE_SELECTOR, transparentGif: TRANSPARENT_1X1_GIF, getImgElements: mrGetImgElements,
+  });
 
   function getLiveChatEl(key, sel) {
     if (!chatEls[key] || !chatEls[key].isConnected) chatEls[key] = doc.querySelector?.(sel) || null;
@@ -470,29 +222,6 @@ export function installMemoryReclaimer(ctx) {
     mrCleanPreviewPlayers(doc, config, stopAndReleaseVideo);
   }
 
-  function restoreVisibleOffloaded(scanAfter = false, forceReobserve = false, preVisiblePages = null) {
-    if (!config.enabled || (!preVisiblePages && !isFn(doc.querySelectorAll))) return;
-    const visiblePages = preVisiblePages || doc.querySelectorAll('ytd-page-manager > :not([hidden])');
-    const shouldOffload = Boolean(config.offloadOffscreenImages);
-    if (shouldOffload) offloadedIndex.pruneDisconnected();
-    const reobserveImg = (img) => {
-      if (!io) { restoreImage(img); return; }
-      if (forceReobserve || !observedImages.has(img)) {
-        if (forceReobserve) io.unobserve?.(img);
-        observedImages.add(img);
-        io.observe(img);
-      }
-    };
-    for (let i = 0; i < visiblePages.length; i++) {
-      const page = visiblePages[i];
-      purgedHiddenPages.delete(page);
-      if (!shouldOffload) continue;
-      offloadedIndex.forEachOnPage(page, reobserveImg);
-      if (scanAfter) scanImages(page);
-    }
-    if (shouldOffload && scanAfter && visiblePages.length === 0) scanImages(doc);
-  }
-
   function pruneStaleWatchOnNavStart(sameVideo = false) {
     if (!config.enabled || !isFn(doc.querySelector)) return;
     const watchPage =
@@ -549,6 +278,7 @@ export function installMemoryReclaimer(ctx) {
         reclaimHiddenPageResources(hiddenPages[i]);
       }
       if (!doc.hidden) {
+        for (let i = 0; i < visiblePages.length; i++) purgedHiddenPages.delete(visiblePages[i]);
         restoreVisibleOffloaded(Boolean(config.offloadOffscreenImages), false, visiblePages);
       } else {
         clearExcessResourceTimings(40);

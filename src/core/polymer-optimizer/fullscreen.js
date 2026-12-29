@@ -259,7 +259,7 @@ export function installDeferredFullscreen(ctx) {
     if (getDocFsEl() !== doc.documentElement) return;
     let attempts = 0;
     let delayMs = 100;
-    const maxAttempts = 25;
+    const maxAttempts = 12;
     const tick = () => {
       coldFsReconcileTimer = null;
       attempts += 1;
@@ -338,7 +338,7 @@ export function installDeferredFullscreen(ctx) {
       try { h.calculateNormalPlayerSize_?.(); } catch {}
     }
     const player = doc?.getElementById?.('movie_player');
-    if (player) {
+    if (player && !(isFn(player.isFullscreen) && player.isFullscreen())) {
       try { player.setSize?.(); } catch {}
     }
   };
@@ -381,25 +381,15 @@ export function installDeferredFullscreen(ctx) {
       }
     }
 
-    if (isFn(win.addEventListener)) {
-      exitResizeListener = () => {
-        if (!hasHostFullscreenAttr(host)) {
-          triggerDrive();
-        }
-      };
-      win.addEventListener('resize', exitResizeListener, { passive: true, once: true });
-    }
-
-    // 2-rAF fallback if attribute mutation already occurred or isn't observed
-    if (isFn(win.requestAnimationFrame)) {
-      exitDriverRafId = win.requestAnimationFrame(() => {
+    if (!exitAttrObserver) {
+      if (isFn(win.requestAnimationFrame)) {
         exitDriverRafId = win.requestAnimationFrame(() => {
           exitDriverRafId = null;
           if (!driven && !isDocumentFullscreen(doc)) triggerDrive();
         });
-      });
-    } else {
-      scheduleTimeout(() => { if (!driven && !isDocumentFullscreen(doc)) triggerDrive(); }, 16);
+      } else {
+        scheduleTimeout(() => { if (!driven && !isDocumentFullscreen(doc)) triggerDrive(); }, 16);
+      }
     }
 
     exitCleanupTimer = scheduleTimeout(cleanupExitDriver, PO_FS_EXIT_BOOST_MS);
@@ -478,20 +468,8 @@ export function installDeferredFullscreen(ctx) {
     ctx.fsExitUntil = bumpDeadline(ctx.fsExitUntil || 0, PO_FS_EXIT_BOOST_MS);
     host.removeAttribute?.('data-ytho-fs-reveal');
     const willDriveResize = Boolean(config.enabled && config.disableHeavyTransitions);
-    const needFsExiting = Boolean(config.enabled && config.cssContainment && host.isConnected !== false);
-    if (needFsExiting) {
-      clearFsExiting();
-      fsExitingActive = true;
-      host.setAttribute?.('data-ytho-fs-exiting', '1');
-    }
-    const scheduled = willDriveResize ? scheduleFsExitResizeDriver(host) : false;
-    if (needFsExiting && !scheduled) {
-      if (isFn(win.requestAnimationFrame)) {
-        fsExitingRafId = win.requestAnimationFrame(() => { fsExitingRafId = null; clearFsExiting(); });
-      } else {
-        scheduleTimeout(clearFsExiting, 16);
-      }
-    }
+    clearFsExiting();
+    if (willDriveResize) scheduleFsExitResizeDriver(host);
   };
 
   attachFullscreenListeners(doc, config, onFsChange, markFsTransition);
@@ -537,9 +515,15 @@ export function installDeferredFullscreen(ctx) {
       slide?.querySelector?.(PO_SHORTS_FS_BTN_SELECTOR) ||
       shortsEl.querySelector?.(PO_SHORTS_FS_BTN_SELECTOR);
     let fsBtnVisible = true;
-    if (fsBtn && isFn(fsBtn.getBoundingClientRect)) {
-      const r = fsBtn.getBoundingClientRect();
-      fsBtnVisible = Boolean(r && (r.width > 0 || r.height > 0));
+    if (fsBtn) {
+      if (isFn(fsBtn.checkVisibility)) {
+        fsBtnVisible = Boolean(fsBtn.checkVisibility());
+      } else if ('offsetParent' in fsBtn) {
+        fsBtnVisible = fsBtn.offsetParent !== null;
+      } else if (isFn(fsBtn.getBoundingClientRect)) {
+        const r = fsBtn.getBoundingClientRect();
+        fsBtnVisible = Boolean(r && (r.width > 0 || r.height > 0));
+      }
     }
     if (fsBtn && fsBtnVisible && isFn(fsBtn.click) && !fsBtn.disabled && fsBtn.getAttribute?.('aria-disabled') !== 'true') {
       fsBtn.click();
@@ -662,9 +646,7 @@ export function installDeferredFullscreen(ctx) {
       if (now - lastShortsFsEnsureTs < 1000) return;
       const t = unwrapTextNode(ev?.target);
       if (!t || !isFn(t.closest)) return;
-      const controls =
-        t.closest('ytd-shorts-player-controls') ||
-        t.closest('ytd-reel-video-renderer, ytd-reel-video-renderer-cow')?.querySelector?.('ytd-shorts-player-controls');
+      const controls = t.closest('ytd-shorts-player-controls');
       if (!controls) return;
       lastShortsFsEnsureTs = now;
       ensureShortsFullscreenButton(controls);

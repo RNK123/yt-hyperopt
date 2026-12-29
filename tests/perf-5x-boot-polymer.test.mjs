@@ -447,9 +447,11 @@ test('7. shorts-snap: short-circuits wheel scrollability check inside #shorts-pl
 });
 
 test('8. js-minifier: hoists NON_EXPR_END_KW Set out of canEndExprToken() while preserving ASI semantics', () => {
-  const minifierSrc = fs.readFileSync(path.join(ROOT, 'scripts/build/js-minifier.mjs'), 'utf8');
+  const minifierSrc = fs.readFileSync(path.join(ROOT, 'scripts/build/js-minifier/utils.mjs'), 'utf8');
+  const constantsSrc = fs.readFileSync(path.join(ROOT, 'scripts/build/js-minifier/constants.mjs'), 'utf8');
   const fnMatch = minifierSrc.match(/function canEndExprToken[\s\S]*?\n\}/);
   assert.ok(fnMatch, 'canEndExprToken must exist');
+  assert.ok(constantsSrc.includes('export const NON_EXPR_END_KW = new Set('), 'NON_EXPR_END_KW must be hoisted into constants.mjs');
   assert.equal(fnMatch[0].includes('new Set('), false, 'canEndExprToken must not allocate a new Set on every token');
 
   const sample = `

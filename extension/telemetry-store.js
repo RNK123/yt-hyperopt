@@ -513,29 +513,23 @@
         if (!Array.isArray(incoming) || incoming.length === 0) continue;
         const target = state.timings[bucket];
         const verTarget = verEntry?.timings?.[bucket] || null;
+        const dailyAcc = DAILY_TIMING_ACC.find((entry) => entry[0] === bucket) || null;
+        const maxVal = bucket === 'coldLoadToPlayingMs' ? 20_000 : Infinity;
         for (let i = 0; i < incoming.length; i += 1) {
           const v = Number(incoming[i]);
-          if (Number.isFinite(v) && v >= 0) {
+          if (Number.isFinite(v) && v >= 0 && v <= maxVal) {
             const rounded = Math.round(v);
             target.push(rounded);
             if (verTarget) verTarget.push(rounded);
+            if (dailyAcc) {
+              day[dailyAcc[1]] = (day[dailyAcc[1]] || 0) + rounded;
+              day[dailyAcc[2]] = (day[dailyAcc[2]] || 0) + 1;
+            }
             changed = true;
           }
         }
         capArray(target, MAX_TIMING_SAMPLES);
         if (verTarget) capArray(verTarget, MAX_VERSION_TIMING_SAMPLES);
-      }
-      for (const [bucket, sumKey, nKey] of DAILY_TIMING_ACC) {
-        const incoming = batch.timings[bucket];
-        if (!Array.isArray(incoming) || incoming.length === 0) continue;
-        const maxDailyVal = bucket === 'coldLoadToPlayingMs' ? 20_000 : Infinity;
-        for (let i = 0; i < incoming.length; i += 1) {
-          const v = Number(incoming[i]);
-          if (Number.isFinite(v) && v >= 0 && v <= maxDailyVal) {
-            day[sumKey] = (day[sumKey] || 0) + Math.round(v);
-            day[nKey] = (day[nKey] || 0) + 1;
-          }
-        }
       }
     }
 
@@ -615,9 +609,13 @@
     }
 
     if (Array.isArray(batch.events) && batch.events.length > 0) {
-      for (let i = 0; i < batch.events.length; i += 1) {
+      const startIdx = Math.max(0, batch.events.length - MAX_RECENT_EVENTS);
+      for (let i = startIdx; i < batch.events.length; i += 1) {
         const ev = batch.events[i];
         if (!ev || typeof ev !== 'object') continue;
+        if (state.recentEvents.length >= MAX_RECENT_EVENTS) {
+          state.recentEvents.splice(0, state.recentEvents.length - MAX_RECENT_EVENTS + 1);
+        }
         state.recentEvents.push({
           ts: Number.isFinite(ev.ts) ? ev.ts : ts,
           mod: typeof ev.mod === 'string' ? ev.mod.slice(0, 32) : 'core',
@@ -627,7 +625,6 @@
         });
         changed = true;
       }
-      capArray(state.recentEvents, MAX_RECENT_EVENTS);
     }
 
     if (!changed) return false;
@@ -636,7 +633,12 @@
     return true;
   }
 
-  const PERSIST_DEBOUNCE_MS = 15000;
+  // Chromium MV3 service workers do not reliably fire runtime.onSuspend before termination;
+  // use a shorter debounce there so recent telemetry is persisted promptly.
+  const IS_CHROMIUM_SW =
+    typeof globalThis.ServiceWorkerGlobalScope === 'function' ||
+    !globalThis.browser?.runtime?.onSuspend;
+  const PERSIST_DEBOUNCE_MS = IS_CHROMIUM_SW ? 2500 : 15000;
 
   function createTelemetryStore(ext) {
     let cachedState = null;

@@ -1,4 +1,5 @@
 import { extractCurrentVideoId, hasAnyKey, isFn, isShortsPath, onSharedEvent } from './dom-helpers.js';
+import { BOOT_DEF_WATCH_TURBO_KEYS, isMediaPathname, bdInstallInteractionWakeups, bdInstallPhaseBWakeups, bdStageColdMedia } from './bootstrap-deferred/media-staging.js';
 import { installDomWriteDedup } from './dom-write-dedup.js';
 import { installDeferredWatchComments } from './polymer-optimizer/watch-comments.js';
 import { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
@@ -20,21 +21,20 @@ import { installTitleAntiTranslate } from './title-antitranslate.js';
 import { installSpaHeapGuard } from './spa-heap-guard.js';
 import { installTelemetryCollector } from './telemetry-collector.js';
 
-const BOOT_DEF_WATCH_TURBO_KEYS = new Set(['enabled', 'warpWatchPrefetch', 'warpBrowsePrefetch', 'predictiveWatchUi']);
-const HOVER_WAKEUP_EVENTS_DEFAULT = ['pointerover', 'mouseover'];
-const INTERACTION_WAKEUP_EVENTS = [
-  'pointerdown', 'mousedown',
-  'touchstart', 'keydown', 'wheel', 'click', 'submit',
-  'fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange',
-];
-const PHASE_B_WAKEUP_EVENTS = ['scroll', 'wheel', 'click', 'keydown', 'touchstart'];
-const isMediaPathname = (p) =>
-  p === '/watch' || p.startsWith('/shorts') || p.startsWith('/live') || p.startsWith('/embed');
 
 export function bootHyperOptDeferred(win = globalThis, opts = null) {
   const boot = win?.[Symbol.for('ytho.boot.v1')];
   if (!boot || boot.deferredBooted) return false;
   boot.deferredBooted = true;
+  try {
+    return runBootHyperOptDeferred(win, boot, opts);
+  } catch (err) {
+    boot.deferredBooted = false;
+    throw err;
+  }
+}
+
+function runBootHyperOptDeferred(win, boot, opts) {
   const eager = Boolean(opts?.eager);
 
   const { ctx, isSubFrame, isBlankSubFrame, domReadyFlushed, playerShield, pageLoad, netPipeline } = boot;
@@ -378,34 +378,7 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
     }
     if (isMediaRoute || eager) {
       if (isColdWatchRoute) {
-        let mediaStagedDone = false;
-        let mediaStageTimer = null;
-        const runStagedMediaOptimizer = () => {
-          if (mediaStagedDone) return;
-          mediaStagedDone = true;
-          if (mediaStageTimer !== null && isFn(natives.clearTimeout)) {
-            try { natives.clearTimeout(mediaStageTimer); } catch {}
-            mediaStageTimer = null;
-          }
-          try { doc?.removeEventListener?.('playing', onMediaStageReady, true); } catch {}
-          try { doc?.removeEventListener?.('loadeddata', onMediaStageReady, true); } catch {}
-          ensureMediaOptimizer();
-        };
-        const onMediaStageReady = (ev) => {
-          const targetEl = ev?.target;
-          if (targetEl?.tagName && targetEl.tagName !== 'VIDEO') return;
-          if (isFn(targetEl?.closest) && targetEl.closest('#inline-preview-player')) return;
-          runStagedMediaOptimizer();
-        };
-        if (doc && isFn(doc.addEventListener)) {
-          doc.addEventListener('playing', onMediaStageReady, { capture: true, passive: true });
-          doc.addEventListener('loadeddata', onMediaStageReady, { capture: true, passive: true });
-        }
-        if (isFn(natives.setTimeout)) {
-          mediaStageTimer = natives.setTimeout(runStagedMediaOptimizer, 2500);
-        } else {
-          runStagedMediaOptimizer();
-        }
+        bdStageColdMedia({ doc, natives, ensureMediaOptimizer });
       } else if (domReadyFlushed() || isMediaRoute) {
         ensureMediaOptimizer();
       } else {
@@ -454,125 +427,14 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         else while (coldIdx < coldSteps.length) coldSteps[coldIdx++]();
       }
       if (isFn(win?.addEventListener)) {
-        const captureOpts = { capture: true, passive: true };
-        let hoverWakeTimer = null;
-        let asyncPhaseATimer = null;
-        const isNavOrPlaybackIntent = (ev) => {
-          if (!ev || ev.type === 'yt-navigate-start') return true;
-          if (ev.type === 'keydown') {
-            const k = ev.key;
-            if (
-              k !== 'Enter' &&
-              k !== ' ' &&
-              k !== 'Spacebar' &&
-              k !== 'k' &&
-              k !== 'K' &&
-              k !== 'j' &&
-              k !== 'J' &&
-              k !== 'l' &&
-              k !== 'L' &&
-              k !== 'ArrowLeft' &&
-              k !== 'ArrowRight'
-            ) {
-              return false;
-            }
-          }
-          const target = ev.target;
-          if (!target || !isFn(target.closest)) return true;
-          if (
-            target.closest(
-              '#guide-button, .ytp-size-button, .ytp-miniplayer-button, .ytp-settings-button, .ytp-subtitles-button, .ytp-autonav-toggle-button, .ytp-fullscreen-button, .ytp-mute-button, ytd-searchbox, #search-icon-legacy, ytd-topbar-menu-button-renderer, ytd-notification-topbar-button-renderer, ytd-menu-renderer'
-            )
-          ) {
-            return false;
-          }
-          if (ev.type === 'keydown') return true;
-          return Boolean(
-            target.closest(
-              'a[href], ytd-thumbnail, yt-thumbnail-view-model, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, yt-lockup-view-model, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2, ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer, ytd-guide-entry-renderer, ytd-mini-guide-entry-renderer, #logo, ytd-topbar-logo-renderer, video, .html5-video-container, .ytp-play-button, .ytp-progress-bar-container, .ytp-cued-thumbnail-overlay, .ytp-large-play-button, .ytp-next-button, .ytp-prev-button'
-            )
-          );
-        };
-        const onFirstInteraction = (ev) => {
-          if (hoverWakeTimer !== null && isFn(natives.clearTimeout)) {
-            try { natives.clearTimeout(hoverWakeTimer); } catch {}
-            hoverWakeTimer = null;
-          }
-          const evType = ev?.type;
-          const isGuideToggle =
-            (evType === 'click' ||
-              evType === 'pointerdown' ||
-              evType === 'mousedown' ||
-              evType === 'touchstart' ||
-              (evType === 'keydown' && (ev?.key === 'Enter' || ev?.key === ' ' || ev?.key === 'Spacebar'))) &&
-            Boolean(isFn(ev?.target?.closest) && ev.target.closest('#guide-button'));
-          if (isGuideToggle) {
-            ctx.notifySidebarTransition?.(600);
-          }
-          if (isNavOrPlaybackIntent(ev)) {
-            if (asyncPhaseATimer !== null && isFn(natives.clearTimeout)) {
-              try { natives.clearTimeout(asyncPhaseATimer); } catch {}
-              asyncPhaseATimer = null;
-            }
-            ensureInteractionPhaseA({ sync: true });
-            return;
-          }
-          if (interactionPhaseAInstalled || asyncPhaseATimer !== null) return;
-          if (isFn(natives.setTimeout)) {
-            asyncPhaseATimer = natives.setTimeout(() => {
-              asyncPhaseATimer = null;
-              ensureInteractionPhaseA({ sync: false });
-            }, isGuideToggle ? 300 : 0);
-          } else {
-            ensureInteractionPhaseA({ sync: false });
-          }
-        };
-        const onHoverInteraction = () => {
-          if (interactionPhaseAInstalled) return;
-          const curScrollY = win?.scrollY || 0;
-          if (curScrollY !== lastHoverScrollY) {
-            lastHoverScrollY = curScrollY;
-            const until = Date.now() + SCROLL_QUIET_MS;
-            if (until > activeScrollUntil) activeScrollUntil = until;
-          }
-          const rem = activeScrollUntil - Date.now();
-          if (rem > 0 && isFn(natives.setTimeout)) {
-            if (hoverWakeTimer !== null) return;
-            const waitHoverQuiet = () => {
-              hoverWakeTimer = null;
-              if (interactionPhaseAInstalled) return;
-              const nextRem = activeScrollUntil - Date.now();
-              if (nextRem > 0) {
-                hoverWakeTimer = natives.setTimeout(waitHoverQuiet, nextRem);
-                return;
-              }
-              ensureInteractionPhaseA({ hover: true });
-            };
-            hoverWakeTimer = natives.setTimeout(waitHoverQuiet, rem);
-            return;
-          }
-          ensureInteractionPhaseA({ hover: true });
-        };
-        for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
-          win.addEventListener(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts);
-        }
-        const hoverWakeupEvents = isFn(win?.PointerEvent) ? ['pointerover'] : HOVER_WAKEUP_EVENTS_DEFAULT;
-        for (let i = 0; i < hoverWakeupEvents.length; i++) {
-          win.addEventListener(hoverWakeupEvents[i], onHoverInteraction, captureOpts);
-        }
-        onSharedEvent(win, 'yt-navigate-start', onFirstInteraction, captureOpts);
-        disposeInteractionWakeups = () => {
-          if (hoverWakeTimer !== null && isFn(natives.clearTimeout)) {
-            try { natives.clearTimeout(hoverWakeTimer); } catch {}
-            hoverWakeTimer = null;
-          }
-          for (let i = 0; i < INTERACTION_WAKEUP_EVENTS.length; i++) {
-            try { win.removeEventListener?.(INTERACTION_WAKEUP_EVENTS[i], onFirstInteraction, captureOpts); } catch {}
-          }
-          for (let i = 0; i < hoverWakeupEvents.length; i++) {
-            try { win.removeEventListener?.(hoverWakeupEvents[i], onHoverInteraction, captureOpts); } catch {}
-          }
-        };
+        disposeInteractionWakeups = bdInstallInteractionWakeups({
+          win, natives, ctx, ensureInteractionPhaseA,
+          isInstalled: () => interactionPhaseAInstalled,
+          getScrollUntil: () => activeScrollUntil,
+          setScrollUntil: (value) => { activeScrollUntil = value; },
+          getLastHoverScrollY: () => lastHoverScrollY,
+          setLastHoverScrollY: (value) => { lastHoverScrollY = value; },
+        });
       }
       const armWatchTurboEarly = () => {
         if (watchTurboInstalled) return;
@@ -684,34 +546,10 @@ export function bootHyperOptDeferred(win = globalThis, opts = null) {
         try { win.removeEventListener?.('scroll', onScrollActivity, phaseBOpts); } catch {}
         try { win.removeEventListener?.('wheel', onScrollActivity, phaseBOpts); } catch {}
       };
-      const onPhaseBWakeup = () => {
-        if (disposePhaseBWakeups) {
-          disposePhaseBWakeups();
-          disposePhaseBWakeups = null;
-        }
-        if (isFn(natives.setTimeout)) {
-          const waitScrollQuiet = () => {
-            if (phaseBInstalled) return;
-            const rem = activeScrollUntil - Date.now();
-            if (rem > 0) {
-              natives.setTimeout(waitScrollQuiet, rem);
-              return;
-            }
-            scheduleIdleTask(ensurePhaseB, 1200);
-          };
-          natives.setTimeout(waitScrollQuiet, 60);
-        } else {
-          ensurePhaseB();
-        }
-      };
-      for (let i = 0; i < PHASE_B_WAKEUP_EVENTS.length; i++) {
-        win.addEventListener(PHASE_B_WAKEUP_EVENTS[i], onPhaseBWakeup, phaseBOpts);
-      }
-      disposePhaseBWakeups = () => {
-        for (let i = 0; i < PHASE_B_WAKEUP_EVENTS.length; i++) {
-          try { win.removeEventListener?.(PHASE_B_WAKEUP_EVENTS[i], onPhaseBWakeup, phaseBOpts); } catch {}
-        }
-      };
+      disposePhaseBWakeups = bdInstallPhaseBWakeups({
+        win, natives, ensurePhaseB, scheduleIdleTask, getScrollUntil: () => activeScrollUntil,
+        isInstalled: () => phaseBInstalled,
+      });
       onSharedEvent(win, 'pagehide', () => ensurePhaseB({ sync: true }), { passive: true });
     }
     if (doc && isFn(doc.addEventListener)) {

@@ -269,7 +269,10 @@ test('5a. prefetch: non-streaming prefetchGetWatch scans bytes directly without 
 });
 
 test('5b. background.js: debounces persistTabActivity and flushes on runtime.onSuspend', async () => {
-  const src = fs.readFileSync(path.resolve('extension/background.js'), 'utf8');
+  const src =
+    fs.readFileSync(path.resolve('src/background/caches.js'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.resolve('extension/background.js'), 'utf8');
   let sessionSetCalls = 0;
   let lastSaved = null;
   let onActivatedCb = null;
@@ -358,7 +361,7 @@ test('5b. background.js: debounces persistTabActivity and flushes on runtime.onS
   await new Promise((r) => setImmediate(r));
 
   assert.equal(sessionSetCalls, 1, 'rapid tab switches after first write should be debounced');
-  assert.ok(timers.some((t) => !t.cleared && t.ms === 1500), 'should schedule 1500ms debounce timer');
+  assert.ok(timers.some((t) => !t.cleared && t.ms === 500), 'should schedule 500ms Chromium SW debounce timer');
 
   // Trigger onSuspend -> should flush pending tab activity immediately
   onSuspendCb();

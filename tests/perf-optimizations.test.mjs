@@ -21,7 +21,10 @@ import { trimInitialDataObject } from '../src/core/payload-trimmer.js';
 import { readPopupSource } from '../src/popup/files.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
-const BG_SRC = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
+const BG_SRC =
+  fs.readFileSync(path.join(ROOT, 'src/background/caches.js'), 'utf8') +
+  '\n' +
+  fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
 const LIVE_CHAT_SRC = fs.readFileSync(path.join(ROOT, 'extension/live-chat.js'), 'utf8');
 const POPUP_SRC = readPopupSource(ROOT);
 const CONTENT_CSS = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');

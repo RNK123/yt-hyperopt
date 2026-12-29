@@ -8,128 +8,31 @@ import {
   poWrapMethod,
 } from './patch-utils.js';
 import { createWatchCommentsHelpers } from './watch-comments.js';
-import { poEnsureWritableSlot, poHasOwn, poResetRenderJob, registerColdFeedPatches } from './cold-feed.js';
+import { registerColdFeedPatches } from './cold-feed.js';
+import { poEnsureWritableSlot, poHasOwn, poResetRenderJob } from './cold-feed-helpers.js';
 import { WATCH_UI_EXPANDED_VIS, createActivePanelItemSync } from './watch-panels.js';
-
+import {
+  WATCH_META_ADS_SLOT,
+  WATCH_UI_MICROFORMAT_SLOT,
+  flexyHasVisibleFullBleedPanels,
+  flexyFlushDeferredPanelsLocation,
+  getWatchUiSets,
+  watchUiMarkOwn,
+  watchUiHasExpandedPanelData,
+  watchUiHasExpandedPanelDom,
+  watchUiIsContainerHidden,
+  watchUiPromoteSlot,
+  watchUiDeferSlot,
+  watchUiFlushPendingCid,
+  watchUiFlushAllPending,
+} from './watch-ui-helpers.js';
 const WATCH_UI_FS_POLISH_WINDOW_MS = 32;
-
-const WATCH_META_ADS_SLOT = 'videoPrimaryInfoRenderer.videoActionsDuringAds';
-const WATCH_UI_MICROFORMAT_SLOT = 'playerData.microformat';
-let watchUiSetsCache = null;
-function getWatchUiSets() {
-  if (watchUiSetsCache) return watchUiSetsCache;
-  const s = (a) => new Set(a);
-  return (watchUiSetsCache = {
-    panelSlots: s(['engagementPanels', 'inlineEngagementPanels']),
-    hiddenFlexySlots: s(['info', 'meta', 'fixedSideMenu']),
-    deferredAdSlots: s(['playerAds', 'data.survey', 'merchandise', 'ticketShelf', 'ticket', 'offerModule', 'donation', 'shoppingTimelyShelf', 'clarifyBox']),
-    cardDeadPreviewSlots: s(['movingThumbnail', 'inlinePlayback', 'hoverOverlays']),
-    cardDeadPreviewCids: s(['mouseover-overlay', 'hover-overlays']),
-    flexyPromoteSlots: s(['watchMetadata', 'primary', 'secondary', 'related', 'watchNextResults', 'secondaryResults', 'videoPrimaryInfo', 'videoSecondaryInfo', 'commentsEntryPointTeaser']),
-    flexyPromoteCids: s(['watch-metadata', 'above-the-fold', 'primary', 'primary-inner', 'secondary', 'secondary-inner', 'related']),
-    metaPromoteSlots: s(['videoPrimaryInfoRenderer.videoActions', 'videoSecondaryInfoRenderer.subscribeButton', 'commentsEntryPointHeaderRenderer', 'title', 'videoPrimaryInfoRenderer', 'videoPrimaryInfoRenderer.title', 'videoPrimaryInfoRenderer.viewCount', 'videoSecondaryInfoRenderer', 'videoSecondaryInfoRenderer.owner', 'owner', 'videoOwner', 'description', 'topRow', 'bottomRow', 'aboveTheFold', 'actions', 'subscribeButton', 'commentTeaser']),
-    metaPromoteCids: s(['menu', 'subscribe-button', 'title', 'owner', 'top-row', 'bottom-row', 'description', 'description-inner', 'actions', 'actions-inner', 'comment-teaser']),
-    structuredDescSlots: s(['stampedItems', 'videoSummary', 'merchShelf', 'ticketShelf']),
-    panelOpenActions: s(['changeEngagementPanelVisibilityAction', 'showEngagementPanelEndpoint', 'scrollToEngagementPanelCommand', 'updateEngagementPanelContentCommand', 'yt-show-engagement-panel', 'yt-toggle-engagement-panel', 'yt-change-engagement-panel-visibility-action', 'yt-scroll-to-engagement-panel-command', 'yt-activate-engagement-panel', 'yt-update-engagement-panel-action', 'yt-update-engagement-panel-content-command', 'yt-live-chat-toggle', 'yt-set-live-chat-collapsed', 'yt-show-playlist-panel']),
-    panelCids: s(['panels', 'inline-panels']),
-  });
-}
-
-function flexyHasVisibleFullBleedPanels(ctrl, host) {
-  if (ctrl?.liveChatPresentAndExpanded || ctrl?.fixedPanelExpanded || ctrl?.engagementPanelExpanded ||
-    ctrl?.panelExpanded || ctrl?.isCommentsPanelVisible || ctrl?.watchNextPanelExpanded) return true;
-  if (watchUiHasExpandedPanelDom(ctrl, host, 'panels') || watchUiHasExpandedPanelDom(ctrl, host, 'inline-panels')) return true;
-  const chat = ctrl?.$?.['chat-container'];
-  return Boolean(isFn(chat?.querySelector) ? chat.querySelector('ytd-live-chat-frame:not([collapsed]):not([hidden])')
-    : (isFn(host?.querySelector) && host.querySelector('#chat-container ytd-live-chat-frame:not([collapsed]):not([hidden])')));
-}
-
-function flexyFlushDeferredPanelsLocation(ctrl) {
-  const snap = ctrl?.__ythoFsPanelsDeferred;
-  if (!snap) return false;
-  ctrl.__ythoFsPanelsDeferred = null;
-  if (isFn(snap.orig)) { snap.orig.call(ctrl); return true; }
-  return false;
-}
-
-function watchUiMarkOwn(obj, key) {
-  if (!isObj(obj) || poHasOwn(obj, key)) return false;
-  try { Object.defineProperty(obj, key, { value: true, configurable: true }); } catch {}
-  return true;
-}
-
-function watchUiHasExpandedPanelData(val) {
-  if (!val) return false;
-  if (Array.isArray(val)) {
-    for (let i = 0; i < val.length; i++) if (val[i]?.engagementPanelSectionListRenderer?.visibility === WATCH_UI_EXPANDED_VIS) return true;
-    return false;
-  }
-  return val?.engagementPanelSectionListRenderer?.visibility === WATCH_UI_EXPANDED_VIS;
-}
-
-function watchUiHasExpandedPanelDom(ctrl, host, cid) {
-  if (!cid) return false;
-  const container = ctrl?.$?.[cid] || (isFn(host?.querySelector) ? host.querySelector(`#${cid}`) : null);
-  return Boolean(container && isFn(container.querySelector) && container.querySelector(`[visibility="${WATCH_UI_EXPANDED_VIS}"]`));
-}
-
-function watchUiIsContainerHidden(ctrl, host, cid) {
-  if (!cid) return false;
-  const el = ctrl?.$?.[cid] || (isFn(host?.querySelector) ? host.querySelector(`#${cid}`) : null);
-  return Boolean(el && el.hidden === true);
-}
-
-function watchUiPromoteSlot(ctrl, prop) {
-  const slot = poEnsureWritableSlot(ctrl, prop);
-  if (!slot) return null;
-  const hasLowInit = typeof slot.initialRenderPriority === 'number' && slot.initialRenderPriority < 4;
-  const hasLowRender = typeof slot.renderPriority === 'number' && slot.renderPriority < 4;
-  if (hasLowInit || hasLowRender) {
-    if (hasLowInit || slot.initialRenderPriority === undefined) slot.initialRenderPriority = 4;
-    if (hasLowRender || slot.renderPriority === undefined) slot.renderPriority = 4;
-  }
-  return slot;
-}
-
-function watchUiDeferSlot(ctrl, prop, cid, prioMap, forceSlotWrite = false) {
-  if (!cid) return;
-  const slot = poEnsureWritableSlot(ctrl, prop);
-  if (!slot) return;
-  if (forceSlotWrite || prioMap[cid] !== 0) {
-    delete slot.initialRenderPriority;
-    slot.renderPriority = 0;
-    if (prioMap[cid] !== 0) { poResetRenderJob(ctrl, cid); prioMap[cid] = 0; }
-  }
-}
-
-function watchUiFlushPendingCid(ctrl, cid, origApply) {
-  const pending = ctrl?.__ythoPendingStamp;
-  if (!pending || !pending.has(cid)) return false;
-  const entry = pending.get(cid);
-  pending.delete(cid);
-  const slot = poEnsureWritableSlot(ctrl, entry.prop);
-  if (slot) { delete slot.initialRenderPriority; slot.renderPriority = undefined; }
-  poResetRenderJob(ctrl, cid);
-  if (ctrl?.__ythoJobPrio) delete ctrl.__ythoJobPrio[cid];
-  origApply.call(ctrl, entry.prop, entry.cid, entry.rec);
-  return true;
-}
-
-function watchUiFlushAllPending(ctrl, origApply, filterCids = null) {
-  const pending = ctrl?.__ythoPendingStamp;
-  if (!pending || pending.size === 0) return;
-  const cids = filterCids || Array.from(pending.keys());
-  for (let i = 0; i < cids.length; i++) watchUiFlushPendingCid(ctrl, cids[i], origApply);
-}
-
 function registerWatchUiPatches(ctx, pendingTags, helpers) {
   const { win, doc, config } = ctx;
   const { wrapMethod, patchPolymerTarget, isInFsPolishWindow, deferAfterFsPolish, extraTagPatches } = helpers;
-
   let activeFlexyCtrl = null;
   const runWatchUiBoost = (fn) => (isFn(ctx?.runWithWatchUiUpdate) ? ctx.runWithWatchUiUpdate(fn) : isFn(ctx?.runWithWatchPageDataUpdate) ? ctx.runWithWatchPageDataUpdate(fn) : fn());
   const runWatchHeroMetaBoost = (fn) => (isFn(ctx?.isVideoLoading) && !ctx.isVideoLoading() && isFn(ctx?.runWithWatchPageDataUpdate) ? ctx.runWithWatchPageDataUpdate(fn) : runWatchUiBoost(fn));
-
   const fallbackPatchedCtrlProtos = new WeakSet();
   let cHelpers = null;
   const initCommentHelpers = (factory) => {
@@ -149,7 +52,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   }
   const panelSync = createActivePanelItemSync(win, doc, config, () => activeFlexyCtrl, () => cHelpers?.pendingExpanders?.clear());
   const getTargetSidebarInitialCount = () => Math.max(6, Number(config.maxInitialSidebarItems) || 12) + 2;
-
   function applyStamperSlotPolicy(ctrl, prop, cid, rec, origApply, wantIdle) {
     const slot = poEnsureWritableSlot(ctrl, prop);
     if (!slot) return origApply.call(ctrl, prop, cid, rec);
@@ -175,7 +77,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     if (!wantIdle && pending.has(cid)) watchUiFlushPendingCid(ctrl, cid, origApply);
     return origApply.call(ctrl, prop, cid, rec);
   }
-
   function wrapStampDomArray(target, isFlexy = false) {
     wrapMethod(target, 'stampDomArray_', (orig) => function hyperStampDone(_arr, cid) {
       if (cid) this.__ythoPendingStamp?.delete(cid);
@@ -184,7 +85,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       return res;
     });
   }
-
   function bindFlexyPanelFlushListener(ctrl, host) {
     const target = host || ctrl?.hostElement || ctrl;
     if (!target || !isFn(target.addEventListener) || !watchUiMarkOwn(target, '__ythoFlexyFlushBound')) return;
@@ -214,7 +114,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       }
     }, { capture: true, passive: true });
   }
-
   function wrapFsPolishMethod(target, method, slotKey) {
     wrapMethod(target, method, (orig) => function hyperFsPolishWrap() {
       if (config.enabled && config.disableHeavyTransitions && isFn(isInFsPolishWindow) && isInFsPolishWindow() && isFn(deferAfterFsPolish)) {
@@ -228,7 +127,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
   }
   const applyMastheadProto = (target) => wrapFsPolishMethod(target, 'updateMastheadBackgroundOpacity', '__ythoFsMastheadOpacity');
   const applyAppProto = (target) => wrapFsPolishMethod(target, 'updateNetworkStatusBannerDisplayStatus', '__ythoFsNetBanner');
-
   function applyPageManagerProto(target) {
     wrapMethod(target, 'shouldRunWatchNextLoadedTransition', (orig) => function hyperSkipWatchViewTransition() {
       return config.enabled && (config.instantWatchPaint || config.disableHeavyTransitions) ? false : orig.apply(this, arguments);
@@ -252,7 +150,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       });
     }
   }
-
   function applyWatchFlexyProto(target) {
     wrapStampDomArray(target, true);
     wrapWithWatchDataBoost(target, ['pageDataChanged', 'dataChanged', 'dataChanged_', 'watchNextDataChanged_', 'videoDataChanged_', 'playerDataChanged_', 'loadPage', 'loadPage_', 'updatePageData_']);
@@ -281,10 +178,8 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (s.hiddenFlexySlots.has(prop)) return applyStamperSlotPolicy(this, prop, cid, rec, origApply, active && watchUiIsContainerHidden(this, host, cid));
       return origApply.apply(this, arguments);
     });
-
     const flushDeferredFullBleed = (ctrl, host) =>
       Boolean(ctrl.__ythoFsPanelsDeferred && flexyHasVisibleFullBleedPanels(ctrl, host) && flexyFlushDeferredPanelsLocation(ctrl));
-
     wrapMethod(target, 'updateEngagementPanelExpanded_', (orig) => function hyperFlexyPanelExpanded() {
       activeFlexyCtrl = this;
       const origApply = this.__ythoOrigStamperApply;
@@ -296,7 +191,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       panelSync.onPanelVisibilityOrExpand(host, flushedFs);
       return res;
     });
-
     wrapMethod(target, 'onYtEngagementPanelVisibleChanged', (orig) => function hyperFlexyPanelVisibleChanged() {
       const host = this.hostElement || this;
       const flushedPre = flushDeferredFullBleed(this, host);
@@ -305,7 +199,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       panelSync.onPanelVisibilityOrExpand(host, flushedFs);
       return res;
     });
-
     wrapMethod(target, 'updatePanelsLocation', (orig) => function hyperFlexyUpdatePanelsLocation() {
       if (!config.enabled || !config.disableHeavyTransitions) {
         if (this.__ythoFsPanelsDeferred) this.__ythoFsPanelsDeferred = null;
@@ -352,7 +245,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       return res;
     });
   }
-
   function primeFlexyInstance(ctrl, host) {
     if (!ctrl) return;
     activeFlexyCtrl = ctrl;
@@ -382,7 +274,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     if (mf) watchUiDeferSlot(ctrl, WATCH_UI_MICROFORMAT_SLOT, mf.id || mf.container, prioMap);
     for (const prop of s.flexyPromoteSlots) if (isObj(sd[prop])) watchUiPromoteSlot(ctrl, prop);
   }
-
   function applyStructuredDescProto(target) {
     wrapStampDomArray(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperSdcStamper(prop, cid, rec) {
@@ -399,7 +290,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     wrapMethod(target, 'onHiddenChanged', flushIfVisible);
     wrapMethod(target, 'panelContentVisibleChanged', flushIfVisible);
   }
-
   function primeStructuredDescInstance(ctrl, host) {
     if (!ctrl || !config.enabled || !config.instantWatchPaint) return;
     const el = host || ctrl.hostElement || ctrl;
@@ -409,7 +299,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     const prioMap = (ctrl.__ythoJobPrio ||= Object.create(null));
     for (const prop of getWatchUiSets().structuredDescSlots) watchUiDeferSlot(ctrl, prop, sd[prop]?.id || sd[prop]?.container, prioMap);
   }
-
   // Override initialCount for the watch sidebar and cap watch comments initial stamping,
   // remembering the original so it is restored when disabled or reused elsewhere.
   function setSidebarInitialCount(inst, apply, targetCount = null) {
@@ -421,7 +310,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       inst.__ythoInitCountSaved = false;
     }
   }
-
   function wrapWithWatchDataBoost(target, methods, boostFn = runWatchUiBoost) {
     for (let i = 0; i < methods.length; i++) {
       wrapMethod(target, methods[i], (orig) => function hyperAroundVideoFast() {
@@ -430,7 +318,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       });
     }
   }
-
   function applySecondaryResultsProto(target) {
     wrapMethod(target, 'setInitialItemsOnDataChanged', (orig) => function hyperSecInitCount() {
       setSidebarInitialCount(this, Boolean(config.enabled && config.instantWatchPaint));
@@ -452,11 +339,9 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     });
     wrapWithWatchDataBoost(target, ['dataChanged', 'ytRendererBehaviorDataObserver_']);
   }
-
   function applyAroundVideoFastProto(target) {
     wrapWithWatchDataBoost(target, ['dataChanged', 'pageDataChanged', 'ytRendererBehaviorDataObserver_', 'rendererStamperApplyChangeRecord_']);
   }
-
   function applyCompactSidebarCardProto(target) {
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperCompactCardStamper(prop, cid) {
       const s = getWatchUiSets();
@@ -467,7 +352,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       return origApply.apply(this, arguments);
     });
   }
-
   function primeCompactSidebarCardInstance(ctrl) {
     if (!ctrl || !config.enabled || (config.maxInlinePreviewPlayers ?? 0) !== 0 || !isObj(ctrl.stampDom)) return;
     for (const prop of getWatchUiSets().cardDeadPreviewSlots) {
@@ -475,7 +359,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (slot) { delete slot.initialRenderPriority; slot.renderPriority = 0; }
     }
   }
-
   function buildWatchComponentPatcher(tag, applyCtrlProto, applyCtrlInstance = null, hookControllerDiscovery = false) {
     const installGhostTrap = Boolean(cHelpers && (applyCtrlProto === cHelpers.applyGhostCommentsProto || applyCtrlProto === cHelpers.applyItemSectionProto));
     const canTeardownTraps = !hookControllerDiscovery && !installGhostTrap;
@@ -578,12 +461,10 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
         if (hookControllerDiscovery) cHelpers?.patchOwnWatchMethods(host);
         return ctrlProtoPatched;
       };
-
       patchPolymerTarget(ctor, (target) => {
         applyCtrlProto(target);
         if (applyCtrlInstance) wrapCtrlInstanceHooks(target);
       });
-
       if (installGhostTrap && isObj(proto)) cHelpers?.installGhostCommentsProtoTrap(proto);
       if (isObj(proto)) {
         for (const cProp of ['polymerController', 'inst']) {
@@ -652,7 +533,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
           }
         }
       }
-
       if (doc && doc.readyState !== 'loading' && isFn(doc.querySelectorAll)) {
         if (mountedSyncBatch) {
           mountedSyncBatch.set(tag, syncHostController);
@@ -666,7 +546,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       }
     };
   }
-
   const mountedSyncBatchState = { queue: new Map(), scheduled: false };
   const lateMountedSyncQueue = mountedSyncBatchState.queue;
   let lateMountedSyncScheduled = false;
@@ -688,13 +567,11 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     const mounted = doc.querySelectorAll(Array.from(entries.keys()).join(','));
     for (let i = 0; i < mounted.length; i++) entries.get(mounted[i]?.tagName?.toLowerCase?.())?.(mounted[i]);
   }
-
   function patchWatchComponent(tag, applyCtrlProto, applyCtrlInstance = null, isExtra = false, hookControllerDiscovery = false) {
     const registerPatch = buildWatchComponentPatcher(tag, applyCtrlProto, applyCtrlInstance, hookControllerDiscovery);
     if (isExtra && extraTagPatches) extraTagPatches.set(tag, registerPatch);
     else pendingTags[tag] = registerPatch;
   }
-
   function wrapWinPolymerForComments(ch) {
     if (!ch || !isFn(win?.Polymer) || win.Polymer.__ytHyperOptWrapped) return;
     const origPolymer = win.Polymer;
@@ -707,7 +584,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     };
     try { Object.assign(wrappedPolymer, origPolymer); Object.defineProperty(wrappedPolymer, '__ytHyperOptWrapped', { value: true }); win.Polymer = wrappedPolymer; } catch {}
   }
-
   const WATCH_META_METHODS = ['dataChanged', 'pageDataChanged', 'videoDataChanged_', 'watchNextDataChanged_', 'ytRendererBehaviorDataObserver_', 'videoPrimaryInfoRendererChanged', 'videoSecondaryInfoRendererChanged', 'structuredDescriptionContentRendererChanged'];
   function applyWatchMetadataProto(target) {
     wrapWithWatchDataBoost(target, WATCH_META_METHODS, runWatchHeroMetaBoost);
@@ -725,7 +601,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       return origApply.apply(this, arguments);
     });
   }
-
   function primeWatchMetadataInstance(ctrl) {
     if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
     if (config.instantWatchPaint) for (const prop of getWatchUiSets().metaPromoteSlots) watchUiPromoteSlot(ctrl, prop);
@@ -734,7 +609,6 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       if (adsSlot) { delete adsSlot.initialRenderPriority; adsSlot.renderPriority = 0; }
     }
   }
-
   const initPath = win?.location?.pathname;
   const deferWatchTags = typeof initPath === 'string' && !initPath.startsWith('/watch') && !initPath.startsWith('/live/');
   patchWatchComponent('ytd-masthead', applyMastheadProto, null, true);
@@ -755,11 +629,9 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
       return res;
     });
   }
-
   function primeMacroMarkersListInstance(ctrl) {
     if (ctrl && config.enabled) panelSync.reconcileMarkerList(ctrl, Boolean(ctrl.panelContentVisible));
   }
-
   patchWatchComponent('ytd-structured-description-content-renderer', applyStructuredDescProto, primeStructuredDescInstance, deferWatchTags);
   patchWatchComponent('ytd-macro-markers-list-renderer', applyMacroMarkersListProto, primeMacroMarkersListInstance, true);
   patchWatchComponent('ytd-watch-next-secondary-results-renderer', applySecondaryResultsProto, null, deferWatchTags);
@@ -805,14 +677,12 @@ function registerWatchUiPatches(ctx, pendingTags, helpers) {
     };
   }
 }
-
 export function installDeferredWatchUi(ctx) {
   const { win, doc, config } = ctx || {};
   const ce = win?.customElements;
   if (!ce) return;
   if (ctx.__ythoWatchUiInstalled) return;
   ctx.__ythoWatchUiInstalled = true;
-
   let localFsPolishUntil = 0;
   const getFsPolishUntil = () => (isObj(ctx) && typeof ctx.fsPolishUntil === 'number' ? ctx.fsPolishUntil : localFsPolishUntil);
   if (!ctx?.__ythoFsInstalled && ctx?.fsPolishUntil === undefined) {
@@ -823,14 +693,12 @@ export function installDeferredWatchUi(ctx) {
   }
   const isInFsPolishWindow = () => { const until = getFsPolishUntil(); return until > 0 && Date.now() < until; };
   const deferAfterFsPolish = (instance, slotKey, invoke) => poDeferAfterFsPolish(win, getFsPolishUntil, instance, slotKey, invoke);
-
   const pendingTags = Object.create(null);
   const extraMap = new Map();
   registerWatchUiPatches(ctx, pendingTags, {
     markPatched: poMarkPatched, wrapMethod: poWrapMethod, patchPolymerTarget: poPatchPolymerTarget,
     isInFsPolishWindow, deferAfterFsPolish, extraTagPatches: extraMap,
   });
-
   const isPreComplete = doc?.readyState === 'loading' || doc?.readyState === 'interactive';
   const pendingMap = new Map();
   for (const tag of Object.keys(pendingTags)) pendingMap.set(tag, pendingTags[tag]);
@@ -851,18 +719,15 @@ export function installDeferredWatchUi(ctx) {
     }
   }
   if (pendingMap.size === 0 && extraMap.size === 0) return;
-
   // On loading/interactive documents (including document_end before deferred Polymer runs),
   // synchronously hook ce.define for pendingMap ONLY so Polymer constructors are patched
   // BEFORE customElements.define upgrades initial <ytd-watch-flexy>/<ytd-watch-metadata>.
   const useSyncDefineForPending = Boolean(isPreComplete && pendingMap.size > 0 && isFn(ce.define));
   const whenDefinedTargets = useSyncDefineForPending ? extraMap : new Map([...extraMap, ...pendingMap]);
-
   if (isFn(ce.whenDefined)) {
     for (const [tag, patch] of whenDefinedTargets) { try { ce.whenDefined(tag).then(() => { const ctor = ce.get?.(tag); if (ctor) patch(ctor); }, () => {}); } catch {} }
     if (!useSyncDefineForPending) return;
   }
-
   const defineTargets = isFn(ce.whenDefined) ? pendingMap : new Map([...extraMap, ...pendingMap]);
   if (defineTargets.size > 0 && isFn(ce.define)) {
     const rawDefine = ce.define;

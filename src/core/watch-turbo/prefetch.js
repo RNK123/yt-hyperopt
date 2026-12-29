@@ -25,7 +25,8 @@ import {
   wtTrimPayloadAndCount,
   wtZeroBasedPlaylistIndex,
 } from './body-utils.js';
-import { canUseSplitWatch, shouldUseSplitWatch, startSplitWatchPrefetch } from './split-watch.js';
+import { startSplitWatchPrefetch } from './split-watch.js';
+import { canUseSplitWatch, shouldUseSplitWatch } from './split-watch-framing.js';
 import { createBrowsePrefetcher } from './predictive-browse.js';
 
 export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
@@ -170,8 +171,13 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       }
       return;
     }
-    // A speculative hover /next for the same target is already cached or in flight.
-    if (rt.hasSpecNext?.(target)) return;
+    // Skip redundant /next prefetch if split-watch or /get_watch already caches or is fetching this target.
+    if (
+      (rt.gwC?.size > 0 && findMatchingWatchKey(rt.gwC, target, null, true)) ||
+      (rt.gwF?.size > 0 && findMatchingWatchKey(rt.gwF, target, null, false))
+    ) {
+      return;
+    }
 
     const payload = {
       context: rt.ctx(),
@@ -303,7 +309,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     const lookupKeys = getWatchLookupKeys(target);
     const key = lookupKeys[0];
     const cachedHitKey =
-      rt.gwC.size > 0
+      rt.gwC?.size > 0
         ? findMatchingWatchKey(rt.gwC, target, null, true, Date.now(), (r) => !r.claimedPlayer && !r.claimedNext)
         : null;
     if (cachedHitKey) {
@@ -418,12 +424,8 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
 
     rt.actPf += 1;
     entry.lowPriority = lowPriority;
-    const preloadedNextPromise = canUseSplitWatch(win, rt)
-      ? rt.claimSpecNext?.(target, abortController?.signal || null, { countHit: !lowPriority })
-      : null;
     if (
       shouldUseSplitWatch(win, rt) ||
-      preloadedNextPromise ||
       (preferSplit && canUseSplitWatch(win, rt)) ||
       (!rt.isStream?.() && canUseSplitWatch(win, rt))
     ) {
@@ -434,7 +436,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
         target,
         key,
         { context, playerRequest, watchNextRequest },
-        { urgent, priority, lowPriority, startGen, abortController, entry, releaseSlot, preloadedNextPromise, nextPriority }
+        { urgent, priority, lowPriority, startGen, abortController, entry, releaseSlot, nextPriority }
       );
       rt.gwF.set(key, entry);
       return true;

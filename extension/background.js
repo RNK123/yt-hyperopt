@@ -41,7 +41,7 @@ try {
       cleanMenus: true, maxInitialSidebarItems: 10, proactiveAdShield: true, sponsorBlock: true,
       sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
       flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, disableAutoTranslateTitles: true,
-      jsHeapResetMB: 850, elementPoolCap: 16, maxInlinePreviewPlayers: 0,
+      jsHeapResetMB: 850, elementPoolCap: 16, maxInlinePreviewPlayers: 0, minRecViews: 500,
     });
     const SB_CATEGORIES = new Set(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic', 'preview', 'filler']);
     const CODEC_POLICIES = new Set(['auto', 'blockAV1', 'forceH264']);
@@ -50,7 +50,7 @@ try {
       ['maxLiveChatMessages', 30, 500], ['spaNavResetThreshold', 0, 100], ['domNodeResetThreshold', 0, 100000],
       ['keepPastBufferSeconds', 10, 300], ['autoDiscardMinutes', 2, 240], ['maxInitialSidebarItems', 6, 40],
       ['flashbangBrightness', 20, 95], ['flashbangContrast', 80, 130], ['jsHeapResetMB', 0, 4096],
-      ['elementPoolCap', 0, 75], ['maxInlinePreviewPlayers', 0, 12],
+      ['elementPoolCap', 0, 75], ['maxInlinePreviewPlayers', 0, 12], ['minRecViews', 50, 100000],
     ];
     const clampInt = (val, min, max, fb) => { const n = Number(val); return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fb; };
     const sanitizeConfig = (raw) => {
@@ -101,117 +101,19 @@ try {
     (typeof createFallbackConfigApi === 'function' ? createFallbackConfigApi() : null);
   const { CURRENT_CONFIG_VERSION, sanitizeConfig, migrateConfig } = configApi;
 
-  function makeQueue() {
-    let chain = Promise.resolve();
-    return (task) => (chain = chain.then(task, task));
-  }
+  const __BG_CACHES__ = globalThis.__YTHO_BG_CACHES__ || {};
+  const makeQueue = __BG_CACHES__.makeQueue;
+  const makeThrottledWriter = __BG_CACHES__.makeThrottledWriter;
+  const createSessionCache = __BG_CACHES__.createSessionCache;
+  const fetchWithTimeout = __BG_CACHES__.fetchWithTimeout;
+  const computeSha256Prefix4 = __BG_CACHES__.computeSha256Prefix4;
+  const getEncodedCategories = __BG_CACHES__.getEncodedCategories;
+  const normalizeCategories = __BG_CACHES__.normalizeCategories;
+  const createBackgroundCaches = __BG_CACHES__.createBackgroundCaches;
+  const IS_CHROMIUM_SW = Boolean(__BG_CACHES__.IS_CHROMIUM_SW);
 
-  function makeThrottledWriter(delayMs, writeFn) {
-    let timer = null, lastWriteAt = 0, pending = null;
-    const clear = () => { if (timer !== null && typeof globalThis.clearTimeout === 'function') { globalThis.clearTimeout(timer); timer = null; } };
-    const flush = (now = Date.now()) => {
-      clear();
-      if (pending === null) return Promise.resolve();
-      const val = pending; pending = null; lastWriteAt = now;
-      return writeFn(val, now);
-    };
-    const schedule = (val, now = Date.now()) => {
-      pending = val;
-      if (typeof globalThis.setTimeout !== 'function' || now - lastWriteAt >= delayMs) return flush(now);
-      if (timer === null) timer = globalThis.setTimeout(() => { timer = null; flush().catch(() => {}); }, delayMs);
-      return Promise.resolve();
-    };
-    return { schedule, flush };
-  }
-
-  const TEXT_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
   const sbInFlight = new Map();
   const titleInFlight = new Map();
-
-  function createSessionCache(storageKey, maxEntries, normalizeStored, toResult, sortEvict = false) {
-    const l1 = new Map();
-    const enqueue = makeQueue();
-    let hydratedFlag = false;
-    let hydratePromise = null;
-    const setL1 = (k, v) => {
-      if (l1.has(k)) l1.delete(k);
-      l1.set(k, v);
-      while (l1.size > maxEntries) {
-        const oldest = l1.keys().next().value;
-        if (oldest === undefined) break;
-        l1.delete(oldest);
-      }
-    };
-    const ensureHydrated = () => {
-      if (hydratedFlag) return Promise.resolve();
-      if (hydratePromise) return hydratePromise;
-      return (hydratePromise = (async () => {
-        try {
-          const store = (await ext?.storage?.session?.get?.(storageKey))?.[storageKey];
-          if (store && typeof store === 'object') {
-            const now = Date.now();
-            for (const [k, v] of Object.entries(store)) {
-              if (!l1.has(k)) {
-                const norm = normalizeStored(k, v, now);
-                if (norm) setL1(k, norm);
-              }
-            }
-          }
-        } catch {}
-        hydratedFlag = true;
-        hydratePromise = null;
-      })());
-    };
-    let dirty = false;
-    const writer = makeThrottledWriter(1500, (_v, now) =>
-      enqueue(async () => {
-        if (!dirty || !ext?.storage?.session?.set) return;
-        try {
-          if (!hydratedFlag) await ensureHydrated();
-          if (!dirty) return;
-          const entries = [];
-          for (const [k, v] of l1.entries()) {
-            if (v && Number.isFinite(v.expiresAt) && v.expiresAt > now) entries.push([k, v]);
-            else l1.delete(k);
-          }
-          if (sortEvict && entries.length > maxEntries) {
-            entries.sort((a, b) => a[1].expiresAt - b[1].expiresAt);
-            entries.splice(0, entries.length - maxEntries);
-          }
-          dirty = false;
-          await ext.storage.session.set({ [storageKey]: Object.fromEntries(entries) });
-        } catch {
-          dirty = true;
-        }
-      })
-    );
-    const getFresh = (k, now) => {
-      const e = l1.get(k);
-      if (!e) return null;
-      if (e.expiresAt > now) return toResult(e);
-      l1.delete(k);
-      return null;
-    };
-    const put = (k, entry, now) => {
-      setL1(k, entry);
-      dirty = true;
-      writer.schedule(true, now).catch(() => {});
-    };
-    return { isHydrated: () => hydratedFlag, ensureHydrated, getFresh, put, flush: () => writer.flush() };
-  }
-
-  async function fetchWithTimeout(url, timeoutMs) {
-    const ac = typeof globalThis.AbortController === 'function' ? new globalThis.AbortController() : null;
-    const tid =
-      ac && typeof globalThis.setTimeout === 'function'
-        ? globalThis.setTimeout(() => { try { ac.abort(); } catch {} }, timeoutMs)
-        : null;
-    try {
-      return await globalThis.fetch(url, ac ? { credentials: 'omit', signal: ac.signal } : { credentials: 'omit' });
-    } finally {
-      if (tid !== null && typeof globalThis.clearTimeout === 'function') globalThis.clearTimeout(tid);
-    }
-  }
 
   const telemetryStore =
     globalThis.__YTHO_TELEMETRY_STORE__?.createTelemetryStore
@@ -373,8 +275,7 @@ try {
       try {
         const cfg = await migrateStoredConfigIfNeeded();
         if (updateChecker) {
-          await updateChecker.getState().catch(() => {});
-          await updateChecker.syncAlarm().catch(() => {});
+          await Promise.all([updateChecker.getState().catch(() => {}), updateChecker.syncAlarm().catch(() => {})]);
         }
         await syncAllFromConfig(cfg, true);
       } finally {
@@ -429,7 +330,7 @@ try {
     })());
   }
 
-  const tabActivityWriter = makeThrottledWriter(1500, (map) =>
+  const tabActivityWriter = makeThrottledWriter(IS_CHROMIUM_SW ? 500 : 1500, (map) =>
     enqueueTabActivity(async () => {
       try { if (ext?.storage?.session?.set) await ext.storage.session.set({ [TAB_ACTIVITY_KEY]: { ...map } }); } catch {}
     })
@@ -541,51 +442,30 @@ try {
   attachTabListeners();
 
   // --- SponsorBlock cross-tab proxy + L1/L2 cache ---
-  const sbCache = createSessionCache(
-    SB_CACHE_KEY,
-    SB_MAX_ENTRIES,
-    (_k, v, now) => (v && typeof v === 'object' && Number.isFinite(v.expiresAt) && v.expiresAt > now && Array.isArray(v.segments) ? v : null),
-    (e) => ({ ok: true, segments: e.segments }),
-    true
-  );
-
-  async function computeSha256Prefix4(videoId) {
-    const subtle = globalThis.crypto?.subtle;
-    if (!subtle || typeof subtle.digest !== 'function' || !TEXT_ENCODER) return null;
-    const bytes = TEXT_ENCODER.encode(String(videoId));
-    const buf = await subtle.digest('SHA-256', bytes);
-    const arr = new Uint8Array(buf);
-    if (arr.length < 2) return '';
-    return ((arr[0] << 8) | arr[1]).toString(16).padStart(4, '0');
-  }
-
-  const CAT_CACHE_MAX = 8;
-  const encodedCatCache = new Map();
-  function getEncodedCategories(catsKey, cats) {
-    let encoded = encodedCatCache.get(catsKey);
-    if (encoded !== undefined) {
-      encodedCatCache.delete(catsKey);
-      encodedCatCache.set(catsKey, encoded);
-      return encoded;
-    }
-    encoded = encodeURIComponent(JSON.stringify(cats));
-    if (encodedCatCache.size >= CAT_CACHE_MAX) {
-      const oldest = encodedCatCache.keys().next().value;
-      if (oldest !== undefined) encodedCatCache.delete(oldest);
-    }
-    encodedCatCache.set(catsKey, encoded);
-    return encoded;
-  }
-  function normalizeCategories(rawCats) {
-    if (!Array.isArray(rawCats) || rawCats.length === 0) return [];
-    const out = [];
-    for (let i = 0; i < rawCats.length; i++) {
-      const c = rawCats[i];
-      if (typeof c === 'string' && c.length > 0 && !out.includes(c)) out.push(c);
-    }
-    if (out.length > 1) out.sort();
-    return out;
-  }
+  const bgCaches = (typeof createBackgroundCaches === 'function')
+    ? createBackgroundCaches(ext, {
+        sb: {
+          key: SB_CACHE_KEY,
+          maxEntries: SB_MAX_ENTRIES,
+          normalizeStored: (_k, v, now) => (v && typeof v === 'object' && Number.isFinite(v.expiresAt) && v.expiresAt > now && Array.isArray(v.segments) ? v : null),
+          toResult: (e) => ({ ok: true, segments: e.segments }),
+          sortEvict: true,
+        },
+        title: {
+          key: TITLE_CACHE_KEY,
+          maxEntries: TITLE_MAX_ENTRIES,
+          normalizeStored: (k, v, now) => {
+            const exp = Number(v?.expiresAt) || 0;
+            if (!TITLE_VIDEO_ID_RE.test(k) || exp <= now) return null;
+            return { title: typeof v.title === 'string' && v.title ? v.title : null, notFound: Boolean(v.notFound), expiresAt: exp };
+          },
+          toResult: (e) => ({ ok: true, title: e.title, notFound: Boolean(e.notFound) }),
+          sortEvict: false,
+        },
+      })
+    : {};
+  const sbCache = bgCaches.sbCache;
+  const titleCache = bgCaches.titleCache;
 
   async function fetchSponsorBlockSegments(videoId, rawCategories) {
     if (!videoId || typeof videoId !== 'string' || videoId.length > 64) return { ok: false };
@@ -637,16 +517,6 @@ try {
   }
 
   // --- Original Video Title Cross-Tab Cache (oEmbed) ---
-  const titleCache = createSessionCache(
-    TITLE_CACHE_KEY,
-    TITLE_MAX_ENTRIES,
-    (k, v, now) => {
-      const exp = Number(v?.expiresAt) || 0;
-      if (!TITLE_VIDEO_ID_RE.test(k) || exp <= now) return null;
-      return { title: typeof v.title === 'string' && v.title ? v.title : null, notFound: Boolean(v.notFound), expiresAt: exp };
-    },
-    (e) => ({ ok: true, title: e.title, notFound: Boolean(e.notFound) })
-  );
 
   async function fetchOriginalVideoTitle(videoId) {
     if (typeof videoId !== 'string' || !TITLE_VIDEO_ID_RE.test(videoId)) return { ok: false, title: null, notFound: false };
@@ -695,9 +565,20 @@ try {
     sbCache.flush().catch(() => {});
     titleCache.flush().catch(() => {});
   });
+  let configSyncTimer = null;
+  let pendingConfig = null;
   ext?.storage?.onChanged?.addListener?.((changes, areaName) => {
     if (areaName !== 'local' || !changes?.[CONFIG_STORAGE_KEY]) return;
-    syncAllFromConfig(changes[CONFIG_STORAGE_KEY].newValue).catch(() => {});
+    pendingConfig = changes[CONFIG_STORAGE_KEY].newValue;
+    if (configSyncTimer !== null) clearTimeout(configSyncTimer);
+    const sync = () => {
+      configSyncTimer = null;
+      const cfg = pendingConfig;
+      pendingConfig = null;
+      syncAllFromConfig(cfg).catch(() => {});
+    };
+    configSyncTimer = typeof setTimeout === 'function' ? setTimeout(sync, 50) : null;
+    if (configSyncTimer === null) sync();
   });
 
   function replyAsync(promise, sendResponse, fallback, wrapReport = false) {
@@ -770,7 +651,7 @@ try {
       try {
         const stored = await readStoredConfigRaw();
         const cfg = sanitizeConfig(stored);
-        autoDiscardEnabled = Boolean(cfg.enabled && cfg.autoDiscardBackgroundTabs);
+        await syncAllFromConfig(cfg, true);
         if (!autoDiscardEnabled) return void (await syncDiscardAlarm(cfg));
 
         const maxIdleMs = (Number(cfg.autoDiscardMinutes) || 20) * 60_000;

@@ -5,12 +5,13 @@
  * and parses Chromium LevelDB (.ldb + .log) directly from disk without locking.
  *
  * Usage:
- *   node scripts/read-telemetry.mjs [--browser=all|firefox|brave|helium] [--json] [--raw]
+ *   node scripts/read-telemetry.mjs [--browser=all|firefox|chrome|chromium|brave|helium] [--json] [--raw]
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { findFirefoxProfiles } from './build/firefox-profiles.mjs';
 
 const HOME = os.homedir();
 const TELEMETRY_STORE_KEY = 'ytHyperOptTelemetry';
@@ -117,48 +118,6 @@ function encodeFirefoxIdbStringKey(str) {
   out[0] = 0x30;
   for (let i = 0; i < str.length; i++) out[i + 1] = str.charCodeAt(i) + 1;
   return out;
-}
-
-function findFirefoxProfiles() {
-  const roots = [
-    path.join(HOME, '.config', 'mozilla', 'firefox'),
-    path.join(HOME, '.mozilla', 'firefox'),
-  ];
-  const found = [];
-  for (const root of roots) {
-    if (!fs.existsSync(root)) continue;
-    const iniPath = path.join(root, 'profiles.ini');
-    const activePaths = new Set();
-    if (fs.existsSync(iniPath)) {
-      const ini = fs.readFileSync(iniPath, 'utf8');
-      for (const m of ini.matchAll(/^Default=(.+)$/gm)) {
-        const rel = m[1].trim();
-        if (rel && rel !== '1' && rel !== '0') {
-          activePaths.add(path.isAbsolute(rel) ? rel : path.join(root, rel));
-        }
-      }
-      for (const section of ini.split(/\r?\n(?=\[)/)) {
-        const pathMatch = /^Path=(.+)$/m.exec(section);
-        if (!pathMatch) continue;
-        const pVal = pathMatch[1].trim();
-        if (!pVal) continue;
-        const relMatch = /^IsRelative=(\d)$/m.exec(section);
-        const isRel = relMatch ? relMatch[1] !== '0' : !path.isAbsolute(pVal);
-        activePaths.add(isRel ? path.join(root, pVal) : pVal);
-      }
-    }
-    if (activePaths.size === 0) {
-      for (const d of fs.readdirSync(root)) {
-        if (/backup|crashrecovery/i.test(d)) continue;
-        const full = path.join(root, d);
-        if (fs.existsSync(path.join(full, 'prefs.js'))) activePaths.add(full);
-      }
-    }
-    for (const p of activePaths) {
-      if (fs.existsSync(path.join(p, 'prefs.js'))) found.push(p);
-    }
-  }
-  return found;
 }
 
 function readFirefoxTelemetry(key) {
@@ -670,6 +629,8 @@ function main() {
   for (const [name, dir] of [
     ['brave', path.join(HOME, '.config', 'BraveSoftware', 'Brave-Browser')],
     ['helium', path.join(HOME, '.config', 'net.imput.helium')],
+    ['chromium', path.join(HOME, '.config', 'chromium')],
+    ['chrome', path.join(HOME, '.config', 'google-chrome')],
   ]) {
     if (opts.browser === 'all' || opts.browser === name) {
       items.push(...readChromiumTelemetry(name, dir, TELEMETRY_STORE_KEY));

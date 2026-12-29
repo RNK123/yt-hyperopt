@@ -94,10 +94,14 @@ test('idle-scheduler cancelJob uses O(1) lookup, skips cancelled rehomed jobs, a
     new URL('../src/core/watch-turbo/idle-scheduler.js', import.meta.url),
     'utf8',
   );
+  const uiSliceSrc = fs.readFileSync(
+    new URL('../src/core/watch-turbo/idle-ui-slice.js', import.meta.url),
+    'utf8',
+  );
   assert.ok(!/microIds\.indexOf\(/.test(src), 'microIds.indexOf should be removed');
   assert.ok(!/uiHighIds\.indexOf\(/.test(src), 'uiHighIds.indexOf should be removed');
   assert.ok(!/uiSliceIds\.indexOf\(/.test(src), 'uiSliceIds.indexOf should be removed');
-  assert.ok(/rehomedJobIds\.size\s*>=\s*256/.test(src), 'rehomedJobIds should evict oldest at cap');
+  assert.ok(/rehomed\.size\s*>=\s*256/.test(uiSliceSrc), 'rehomedJobIds should evict oldest at cap');
 
   const winTarget = makeEventTarget();
   const microtasks = [];
@@ -341,11 +345,11 @@ test('page-load-accelerator attachPreconnect enforces MAX_PRECONNECT_ENTRIES whe
 
 test('raw-json ptRangeMatchesAdPanel intentionally preserves g flag for lastIndex search', () => {
   const src = fs.readFileSync(
-    new URL('../src/core/payload-trimmer/raw-json.js', import.meta.url),
+    new URL('../src/core/payload-trimmer/raw-json-utils.js', import.meta.url),
     'utf8',
   );
   assert.ok(
-    src.includes("const AD_PANEL_G_RE = new RegExp(AD_PANEL_RE.source, 'g');"),
+    src.includes("export const AD_PANEL_G_RE = new RegExp(AD_PANEL_RE.source, 'g');"),
     'AD_PANEL_G_RE must keep g flag so lastIndex = start is honored by exec()',
   );
 });

@@ -192,7 +192,7 @@ test('watch-ui replayPendingActivePanelItems ensures detail.returnValue is an ar
 });
 
 test('title-antitranslate selectors include 2026 camelCase lockup title and ytd-reel-video-renderer-cow', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'src/core/title-antitranslate.js'), 'utf8');
+  const src = fs.readFileSync(path.join(ROOT, 'src/core/title-antitranslate/constants.js'), 'utf8');
   assert.ok(
     src.includes("'a.ytLockupMetadataViewModelTitle[href]'"),
     'TAT_FEED_CARD_SELECTOR must include 2026 camelCase a.ytLockupMetadataViewModelTitle[href]'

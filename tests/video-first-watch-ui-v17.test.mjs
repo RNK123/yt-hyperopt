@@ -11,7 +11,7 @@ import { trimWatchNextObject } from '../src/core/payload-trimmer/feed-ads.js';
 import { installWatchTurbo } from '../src/core/watch-turbo.js';
 import { createPageLoadWarmups } from '../src/core/page-load-accelerator/warmups.js';
 
-test('pure watch-ui scheduling: cooperative 4ms MessageChannel time-slicing runs with 0ms start delay, yields between slices, and cancels cleanly', () => {
+test('pure watch-ui scheduling: cooperative 6ms MessageChannel time-slicing runs with 0ms start delay, yields between slices, and cancels cleanly', () => {
   const posted = [];
   let now = 100;
   const microtasks = [];
@@ -66,10 +66,10 @@ test('pure watch-ui scheduling: cooperative 4ms MessageChannel time-slicing runs
   let cancelId = 0;
 
   boost.runWithWatchUiUpdate(() => {
-    // Job 1 consumes 5ms (> 4ms slice budget), forcing a cooperative yield before Job 2
+    // Job 1 consumes 7ms (> 6ms slice budget), forcing a cooperative yield before Job 2
     win.yt.scheduler.instance.addJob(() => {
       order.push('ui-1');
-      now += 5;
+      now += 7;
     }, 2, 0);
     cancelId = win.yt.scheduler.instance.addJob(() => {
       cancelledRan += 1;
@@ -85,7 +85,7 @@ test('pure watch-ui scheduling: cooperative 4ms MessageChannel time-slicing runs
   assert.equal(microtasks.length, 0);
   win.yt.scheduler.instance.cancelJob(cancelId);
 
-  // First slice runs ui-1, exceeds 4ms budget, and yields before ui-2 so video/media tasks interleave
+  // First slice runs ui-1, exceeds 6ms budget, and yields before ui-2 so video/media tasks interleave
   posted.shift()();
   assert.deepEqual(order, ['ui-1']);
   assert.equal(posted.length, 1, 'remaining watch UI jobs must yield to a fresh 0ms MessageChannel slice');

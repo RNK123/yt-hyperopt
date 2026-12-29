@@ -364,7 +364,13 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
         const pathVid = extractShortsPathVideoId(win.location?.pathname);
         const navSGenValid = navS && (navS.gen === undefined || navS.gen === startGen);
         const pathMatchesNavS = !pathVid || (navS && pathVid === navS.videoId);
-        const activeChainRace = Boolean(navS && lastOpaqueNavVid && lastOpaqueNavVid !== navS.videoId && nowTs - lastOpaqueNavTs < SHORTS_OPAQUE_RACE_WINDOW_MS);
+        const activeChainRace = Boolean(
+          navS &&
+          !pathVid &&
+          lastOpaqueNavVid &&
+          lastOpaqueNavVid !== navS.videoId &&
+          nowTs - lastOpaqueNavTs < SHORTS_OPAQUE_RACE_WINDOW_MS
+        );
         if (navS && navS.videoId && navS.sequenceParams && navSGenValid && pathMatchesNavS && !activeChainRace) {
           lastOpaqueNavVid = navS.videoId;
           lastOpaqueNavTs = nowTs;

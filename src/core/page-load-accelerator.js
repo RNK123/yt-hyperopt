@@ -367,7 +367,6 @@ export function installPageLoadAccelerator(ctx) {
     warmMediaFromResp: warmups.warmMediaFromResp,
     deferWatchCommentsHint: warmups.deferCommentsHint,
     preloadSpaThumbs: () => 0,
-    preloadWatchHero: () => 0,
     preloadWatchPoster: (pr) => getColdPreload().preloadWatchPoster(pr),
     trimMenuObject: (obj, key) => getMenuHeights(true).trimObj(obj, key),
     attachMenuHeightManager,

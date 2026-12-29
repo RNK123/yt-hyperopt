@@ -165,26 +165,24 @@ test('P0-3: fullscreen enter checks ctrl.engagementPanelExpanded without DOM que
   for (const fn of docListeners.get('fullscreenchange') || []) fn();
   assert.equal(qsaCalls, 0, 'FS enter must not call host.querySelector when ctrl.engagementPanelExpanded is boolean');
 
-  // Trigger FS exit (host has no fullscreen attr -> coalesced 1-rAF path)
+  // Trigger FS exit (host has no fullscreen attr -> simplified 1-rAF resize driver, no fs-exiting hack)
   fsEl = null;
   order.length = 0;
   rafQueue.length = 0;
   for (const fn of docListeners.get('fullscreenchange') || []) fn();
-  assert.equal(rafQueue.length, 1, 'FS exit must schedule 1 coalesced rAF instead of 2 separate rAFs');
+  assert.equal(rafQueue.length, 1, 'FS exit must schedule 1 coalesced resize rAF');
   rafQueue.shift()();
-  const rmIdx = order.indexOf('rm:data-ytho-fs-exiting');
   const calcIdx = order.indexOf('calcSize');
   const setSizeIdx = order.indexOf('playerSetSize');
-  assert.ok(rmIdx !== -1 && calcIdx !== -1 && setSizeIdx !== -1);
-  assert.ok(rmIdx < calcIdx && calcIdx < setSizeIdx, `Expected rm:data-ytho-fs-exiting before calcSize & playerSetSize, got ${order.join(', ')}`);
+  assert.ok(calcIdx !== -1 && setSizeIdx !== -1);
+  assert.ok(calcIdx < setSizeIdx, `Expected calcSize before playerSetSize, got ${order.join(', ')}`);
+  assert.equal(attrs.has('data-ytho-fs-exiting'), false, 'FS exit must not set data-ytho-fs-exiting');
 
-  // Duplicate FS exit event within PO_FS_EXIT_BOOST_MS must still schedule fallback rAF to clear data-ytho-fs-exiting
+  // Duplicate FS exit event within PO_FS_EXIT_BOOST_MS must not re-drive resize or set fs-exiting
   rafQueue.length = 0;
   for (const fn of docListeners.get('fullscreenchange') || []) fn();
-  assert.equal(attrs.get('data-ytho-fs-exiting'), '1');
-  assert.equal(rafQueue.length, 1, 'duplicate FS exit must schedule fallback rAF to clear data-ytho-fs-exiting');
-  rafQueue.shift()();
-  assert.equal(attrs.has('data-ytho-fs-exiting'), false, 'data-ytho-fs-exiting must be cleared after duplicate FS exit');
+  assert.equal(attrs.has('data-ytho-fs-exiting'), false, 'data-ytho-fs-exiting must never be applied');
+  assert.equal(rafQueue.length, 0, 'duplicate FS exit within boost must skip redundant resize rAF');
 
   // 2) watch-ui updatePanelsLocation uses ctrl.$ instead of host.querySelector
   let flexyQsCalls = 0;

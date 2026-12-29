@@ -47,6 +47,7 @@ export const CORE_BOOT_FILES = [
   'src/core/page-load-accelerator.js',
   'src/core/net-pipeline.js',
   'src/core/timer-scheduler.js',
+  'src/core/watch-turbo/idle-ui-slice.js',
   'src/core/watch-turbo/idle-scheduler.js',
   'src/core/bootstrap.js',
 ];
@@ -57,18 +58,24 @@ export const CORE_DEFERRED_FILES = [
   'src/core/polymer-optimizer/watch-comments.js',
   'src/core/polymer-optimizer/watch-panels.js',
   'src/core/polymer-optimizer/cold-pages.js',
+  'src/core/polymer-optimizer/cold-feed-helpers.js',
   'src/core/polymer-optimizer/cold-feed.js',
+  'src/core/polymer-optimizer/watch-ui-helpers.js',
   'src/core/polymer-optimizer/watch-ui.js',
   'src/core/polymer-optimizer/fullscreen.js',
   'src/core/polymer-optimizer/shorts-recovery.js',
+  'src/core/polymer-optimizer/shorts-snap-constants.js',
   'src/core/polymer-optimizer/shorts-snap.js',
   'src/core/polymer-optimizer/shorts-low-view.js',
   'src/core/polymer-optimizer/sidebar-transition.js',
   'src/core/polymer-optimizer/ui-animations.js',
   'src/core/player-shield/iframe-guard.js',
+  'src/core/player-shield/stall-watchdog.js',
   'src/core/player-shield/dom-recovery.js',
   'src/core/payload-trimmer/deferred-feed.js',
   'src/core/payload-trimmer/menus.js',
+  'src/core/payload-trimmer/raw-json-utils.js',
+  'src/core/payload-trimmer/raw-feed-splice.js',
   'src/core/payload-trimmer/raw-json.js',
   'src/core/page-load-accelerator/menu-height.js',
   'src/core/page-load-accelerator/deferred-warmups.js',
@@ -76,6 +83,7 @@ export const CORE_DEFERRED_FILES = [
   'src/core/watch-turbo/extractors.js',
   'src/core/watch-turbo/hover-dwell.js',
   'src/core/watch-turbo/body-utils.js',
+  'src/core/watch-turbo/split-watch-framing.js',
   'src/core/watch-turbo/auth-context.js',
   'src/core/watch-turbo/stream-scanner.js',
   'src/core/watch-turbo/history-cache.js',
@@ -85,18 +93,27 @@ export const CORE_DEFERRED_FILES = [
   'src/core/watch-turbo/predictive-browse.js',
   'src/core/watch-turbo/prefetch.js',
   'src/core/watch-turbo/browse-search-handler.js',
+  'src/core/watch-turbo/watch-next-handler.js',
   'src/core/watch-turbo/fetch-handlers.js',
   'src/core/watch-turbo/interactions.js',
   'src/core/watch-turbo.js',
   'src/core/media-optimizer.js',
   'src/core/memory-reclaimer/dom-pruner.js',
+  'src/core/memory-reclaimer/image-offload.js',
   'src/core/memory-reclaimer.js',
+  'src/core/sponsorblock/segment-utils.js',
+  'src/core/sponsorblock/bridge.js',
   'src/core/sponsorblock.js',
   'src/core/flashbang-defender.js',
+  'src/core/title-antitranslate/constants.js',
   'src/core/title-antitranslate/dom-utils.js',
+  'src/core/title-antitranslate/apply-title.js',
+  'src/core/title-antitranslate/query-active.js',
   'src/core/title-antitranslate.js',
   'src/core/spa-heap-guard.js',
+  'src/core/telemetry-collector/observers.js',
   'src/core/telemetry-collector.js',
+  'src/core/bootstrap-deferred/media-staging.js',
   'src/core/bootstrap-deferred.js',
 ];
 
@@ -105,18 +122,24 @@ const ALLOWED_BOOT_TO_DEFERRED = new Set([
   'src/core/polymer-optimizer/watch-comments.js',
   'src/core/polymer-optimizer/watch-panels.js',
   'src/core/polymer-optimizer/cold-pages.js',
+  'src/core/polymer-optimizer/cold-feed-helpers.js',
   'src/core/polymer-optimizer/cold-feed.js',
+  'src/core/polymer-optimizer/watch-ui-helpers.js',
   'src/core/polymer-optimizer/watch-ui.js',
   'src/core/polymer-optimizer/fullscreen.js',
   'src/core/polymer-optimizer/shorts-recovery.js',
+  'src/core/polymer-optimizer/shorts-snap-constants.js',
   'src/core/polymer-optimizer/shorts-snap.js',
   'src/core/polymer-optimizer/shorts-low-view.js',
   'src/core/polymer-optimizer/sidebar-transition.js',
   'src/core/polymer-optimizer/ui-animations.js',
   'src/core/player-shield/iframe-guard.js',
+  'src/core/player-shield/stall-watchdog.js',
   'src/core/player-shield/dom-recovery.js',
   'src/core/payload-trimmer/deferred-feed.js',
   'src/core/payload-trimmer/menus.js',
+  'src/core/payload-trimmer/raw-json-utils.js',
+  'src/core/payload-trimmer/raw-feed-splice.js',
   'src/core/payload-trimmer/raw-json.js',
   'src/core/page-load-accelerator/menu-height.js',
   'src/core/page-load-accelerator/deferred-warmups.js',
@@ -425,9 +448,13 @@ export function runBuild(options = {}) {
     'popup.html': minifyHtml(fs.readFileSync(path.join(EXT_SRC, 'popup.html'), 'utf8')),
     'popup.js': minifyJs(`(() => {\n${stripBuildBlocks(readPopupSource(ROOT))}\n})();\n`),
   };
-  for (const name of ['bridge.js', 'telemetry-store.js', 'updater.js', 'background.js', 'live-chat.js']) {
+  for (const name of ['bridge.js', 'telemetry-store.js', 'updater.js', 'live-chat.js']) {
     filesMap[name] = minifyJs(stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, name), 'utf8')));
   }
+  filesMap['background.js'] = minifyJs(
+    `${stripBuildBlocks(fs.readFileSync(path.join(ROOT, 'src/background/caches.js'), 'utf8'))}
+${stripBuildBlocks(fs.readFileSync(path.join(EXT_SRC, 'background.js'), 'utf8'))}`
+  );
 
   const { browser_specific_settings: rawBss, ...chromiumBase } = manifestPkg;
   const firefoxGecko = {

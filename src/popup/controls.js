@@ -171,7 +171,9 @@ function createToggleItem([key, titleText, descText], rowClass) {
     const countSpan = createEl(
       'span',
       'sb-cat-count',
-      `Catégories (${currentConfig.sponsorBlockCategories.length}/${SPONSORBLOCK_CATEGORIES.length})`
+      configHydrated || Array.isArray(currentConfig.sponsorBlockCategories)
+        ? `Catégories (${currentConfig.sponsorBlockCategories.length}/${SPONSORBLOCK_CATEGORIES.length})`
+        : 'Catégories'
     );
     appendChildren(trigger, countSpan, createEl('span', 'sb-cat-chevron', null, { 'aria-hidden': 'true' }));
     trigger.addEventListener('click', () => {

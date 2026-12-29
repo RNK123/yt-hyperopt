@@ -12,7 +12,10 @@ async function storageGetConfig() {
 async function storageSetConfig(cfg) {
   try {
     await ext?.storage?.local?.set?.({ [CONFIG_STORAGE_KEY]: cfg });
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function sendToTab(type, payload) {
@@ -39,14 +42,15 @@ function enqueueConfigWrite(task) {
 
 function commitConfig(next, syncPayload, writeSeq) {
   return enqueueConfigWrite(async () => {
-    cachedStoredConfig = next;
-    const [, snap] = await Promise.all([
+    const [ok, snap] = await Promise.all([
       storageSetConfig(next),
       sendToTab('UPDATE_CONFIG', syncPayload),
     ]);
+    if (ok) cachedStoredConfig = next;
     if (snap) {
       renderSnapshot(snap, {
         ignoreConfig: writeSeq !== undefined && configMutationSeq !== writeSeq,
+        writeSeq,
       });
     }
   });
@@ -55,6 +59,7 @@ function commitConfig(next, syncPayload, writeSeq) {
 function updateConfig(partial) {
   configMutationSeq += 1;
   const writeSeq = configMutationSeq;
+  const prevConfig = currentConfig;
   currentConfig = { ...currentConfig, ...partial };
   return enqueueConfigWrite(async () => {
     const stored =
@@ -69,13 +74,17 @@ function updateConfig(partial) {
       : cloneDefaultConfig();
     const merged = { ...base, ...partial };
     const next = SHARED_CONFIG_API?.sanitizeConfig ? SHARED_CONFIG_API.sanitizeConfig(merged) : merged;
-    cachedStoredConfig = next;
-    const [, snap] = await Promise.all([
+    const [ok, snap] = await Promise.all([
       storageSetConfig(next),
       sendToTab('UPDATE_CONFIG', partial),
     ]);
+    if (ok) cachedStoredConfig = next;
+    else if (configMutationSeq === writeSeq) currentConfig = prevConfig;
     if (snap) {
-      renderSnapshot(snap, { ignoreConfig: configMutationSeq !== writeSeq });
+      renderSnapshot(snap, {
+        ignoreConfig: configMutationSeq !== writeSeq,
+        writeSeq,
+      });
     }
   });
 }
@@ -98,7 +107,7 @@ function replaceConfig(fullConfig) {
 }
 
 function handleToggleChange(key, checked) {
-  currentConfig[key] = Boolean(checked);
+  updateConfig({ [key]: Boolean(checked) });
   if (key === 'enabled') updateHeaderAndDisabledState();
   else if (key === 'sponsorBlock') {
     updateSponsorBlockCategoriesUI();
@@ -112,7 +121,6 @@ function handleToggleChange(key, checked) {
     if (key === 'autoDiscardBackgroundTabs') updateAutoDiscardDelayUI();
     if (key === 'hideLowViewRecs') updateMinRecViewsUI();
   }
-  updateConfig({ [key]: Boolean(checked) });
 }
 
 function cancelScheduledAdvancedBuild() {
@@ -159,6 +167,8 @@ function selectTab(targetTab, shouldFocus) {
 
   setClass(panelEssential, 'hidden', !isEssential);
   setClass(panelAdvanced, 'hidden', isEssential);
+  setAttr(panelEssential, 'aria-hidden', isEssential ? 'false' : 'true');
+  setAttr(panelAdvanced, 'aria-hidden', isEssential ? 'true' : 'false');
   if (mainContent) mainContent.scrollTop = 0;
 
   if (isLiveStatsVisible()) {

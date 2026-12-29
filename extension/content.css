@@ -43,9 +43,6 @@ html[data-ytho-fb="1"][dark] ytd-app {
   vertical-align: top !important;
   background: transparent !important;
 }
-#yt-hyperopt-fb-btn:hover {
-  background: transparent !important;
-}
 #yt-hyperopt-fb-btn::before {
   content: "" !important;
   position: absolute !important;
@@ -209,10 +206,11 @@ html[data-ytho-hidden="1"] :is(ytd-ghost-grid-renderer .ghost-card, tp-yt-paper-
 }
 html[data-ytho-hidden="1"][data-ytho-contain="1"]:not([data-ytho-scrolled="1"]) :is(ytd-watch-flexy :is(#below, #secondary), ytd-watch-grid :is(#below, #secondary), yt-live-chat-item-list-renderer #item-scroller),
 html[data-ytho-hidden="1"][data-ytho-contain="1"]:not([data-ytho-scrolled="1"]) :is(ytd-browse #contents, ytd-search #contents, ytd-channel-page #contents),
-html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary),
-html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below,
 html[data-ytho-contain="1"] :is(#chat-container ytd-live-chat-frame[collapsed], ytd-page-manager > :is(ytd-browse, ytd-watch-flexy, ytd-watch-grid, ytd-search, ytd-shorts, ytd-channel-page)[hidden]) {
   content-visibility: hidden !important;
+}
+html[data-ytho-contain="1"] :is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary) {
+  visibility: hidden !important;
 }
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3),
 html[data-ytho-contain="1"] ytd-engagement-panel-section-list-renderer[target-id="shorts-engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(-n+10),
@@ -622,8 +620,9 @@ html[data-ytho-notrans="1"] ytd-shorts :is(.ytdShortsNavButtonsNavigationButton,
   html[data-ytho-notrans="1"] .ytp-bezel {
     animation: none !important;
   }
-  html[data-ytho-notrans="1"] :is(.ytp-chrome-bottom, .ytp-chrome-top, .ytp-scrubber-button, .ytp-settings-menu, .ytp-popup-animating, .ytp-popup-animating .ytp-panel, .ytp-drawer, .ytp-volume-panel, .ytp-delhi-modern .ytp-chrome-controls .ytp-volume-popover, .ytp-delhi-modern :is(.ytp-tooltip, .ytp-tooltip-text-wrapper, .ytp-tooltip-progress-bar-pill, .ytp-tooltip-bg), .ytp-heat-map-container, .ytp-heat-map-chapter.ytp-heatmap-hover, .ytp-suggested-action-badge, .ytp-cards-teaser-dismissible .ytp-cards-teaser-text, .ytp-watermark, .ytp-paid-content-overlay, .ytp-offline-slate-bar, tp-yt-paper-toast, tp-yt-paper-tooltip #tooltip),
-  html[data-ytho-notrans="1"] ytd-shorts :is(.ytdReelPlayerOverlayRendererHost, .ytdReelVideoRendererHost, .ytdReelVideoRendererStickerLayer, .ytdReelVideoRendererCinematicContainer, .sticker-layer.ytd-reel-video-renderer, .ytdShortsNavButtonsHost, .ytdShortsNavButtonsWatchWhileMode, .navigation-container.ytd-shorts, .ytdShortsCarouselThumbnail, .ytdShortsNavButtonsNavigationButton, .navigation-button.ytd-shorts) {
+  html[data-ytho-notrans="1"] :is(.ytp-chrome-bottom, .ytp-chrome-top, .ytp-scrubber-button, .ytp-settings-menu, .ytp-popup-animating, .ytp-popup-animating .ytp-panel, .ytp-drawer, .ytp-volume-panel, .ytp-delhi-horizontal-volume-controls.ytp-volume-panel, .ytp-volume-slider-active .ytp-volume-panel, .ytdVolumeControlsSliderContainer, .ytdVolumeControlsSliderContainerExpanded, .ytdVolumeControlsSliderContainerVertical, .ytdVolumeControlsSliderContainerVerticalExpanded, .ytdVolumeControlsBackgroundScrim, .ytp-delhi-modern .ytp-chrome-controls .ytp-volume-popover, .ytp-delhi-modern :is(.ytp-tooltip, .ytp-tooltip-text-wrapper, .ytp-tooltip-progress-bar-pill, .ytp-tooltip-bg), .ytp-heat-map-container, .ytp-heat-map-chapter.ytp-heatmap-hover, .ytp-suggested-action-badge, .ytp-cards-teaser-dismissible .ytp-cards-teaser-text, .ytp-watermark, .ytp-paid-content-overlay, .ytp-offline-slate-bar, tp-yt-paper-toast, tp-yt-paper-tooltip #tooltip),
+  html[data-ytho-notrans="1"] ytd-shorts :is(.ytdReelPlayerOverlayRendererHost, .ytdReelVideoRendererHost, .ytdReelVideoRendererStickerLayer, .ytdReelVideoRendererCinematicContainer, .sticker-layer.ytd-reel-video-renderer, .ytdShortsNavButtonsHost, .ytdShortsNavButtonsWatchWhileMode, .navigation-container.ytd-shorts, .ytdShortsCarouselThumbnail, .ytdShortsNavButtonsNavigationButton, .navigation-button.ytd-shorts),
+  .ytp-progress-bar > #yt-hyperopt-sb-bar {
     transition-duration: 0s !important;
   }
 }

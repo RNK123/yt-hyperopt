@@ -57,7 +57,7 @@ test('ytcfg-patcher: removes cold player/preload deferral flags and defers secon
   assert.ok(store.WEB_PLAYER_CONTEXT_CONFIGS.WEB_PLAYER_CONTEXT_CONFIG_ID_KEVLAR_CHANNEL_TRAILER.serializedExperimentFlags.includes('html5_preload_ads=false'));
 });
 
-test('idle-scheduler: flushMicroJobs enforces 4ms budget, spills remainder to uiHighFns in FIFO order, and supports cancelJob', async () => {
+test('idle-scheduler: flushMicroJobs enforces 6ms budget, spills remainder to uiHighFns in FIFO order, and supports cancelJob', async () => {
   let now = 0;
   const microQueue = [];
   const sliceTimers = [];
@@ -109,10 +109,10 @@ test('idle-scheduler: flushMicroJobs enforces 4ms budget, spills remainder to ui
     }
   });
 
-  // Drain the single microtask flush: with 2ms per job and 4ms budget, only 2 jobs run synchronously
+  // Drain the single microtask flush: with 2ms per job and 6ms budget, 3 jobs run synchronously
   assert.equal(microQueue.length, 1);
   microQueue.shift()();
-  assert.deepEqual(order, [0, 1], 'flushMicroJobs must stop at 4ms budget and spill remaining jobs');
+  assert.deepEqual(order, [0, 1, 2], 'flushMicroJobs must stop at 6ms budget and spill remaining jobs');
   assert.ok(sliceTimers.length >= 1, 'spilled jobs must schedule cooperative uiHighFns slice');
 
   // Cancel spilled job #4 before slices run

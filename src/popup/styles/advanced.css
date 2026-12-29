@@ -405,9 +405,6 @@
   transform: translateY(0.5px);
 }
 
-.btn:disabled {
-  box-shadow: none;
-}
 
 .btn-secondary {
   background: var(--surface);

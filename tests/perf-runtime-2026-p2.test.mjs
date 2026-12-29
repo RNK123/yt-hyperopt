@@ -313,7 +313,10 @@ test('P2-2: telemetry-store coalesces burst ingest() writes, serves in-memory ge
 });
 
 test('P2-2b: background.js flushes debounced telemetryStore writes on runtime.onSuspend', async () => {
-  const bgSrc = fs.readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
+  const bgSrc =
+    fs.readFileSync(new URL('../src/background/caches.js', import.meta.url), 'utf8') +
+    '\n' +
+    fs.readFileSync(new URL('../extension/background.js', import.meta.url), 'utf8');
   const suspendListeners = [];
   const messageListeners = [];
   const backing = {};

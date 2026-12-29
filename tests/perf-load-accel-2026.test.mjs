@@ -314,10 +314,8 @@ test('L2 regression: aborting reqSignal during deferNextTimer macrotask yield er
       watchNextRequest: { videoId: 'abortDefer1' },
     }),
   });
-  // Wait a microtask tick so nextPromise resolves and queues microtask chunk 2 (no setTimeout macrotask)
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
+  // Wait enough microtask ticks so nextPromise validates via .catch().then() and queues microtask chunk 2
+  for (let i = 0; i < 20 && microtasks.length === 0; i += 1) await Promise.resolve();
   assert.equal(scheduled.length, 0, 'Split-watch must not schedule setTimeout(0) macrotasks');
   assert.equal(microtasks.length, 1, 'Chunk 2 delivery should be queued via queueMicrotask');
 
@@ -620,7 +618,10 @@ test('L9: Shorts prefetches abort on nav-away and extractBrowseTargetFromAnchor 
 
 // L10: background.js tabs.onUpdated early return, SB 8s timeout, and L2 burst coalescing
 test('L10: background.js early-returns tabs.onUpdated when !autoDiscardEnabled, aborts hung SB fetch, and coalesces burst L2 writes', async () => {
-  const code = fs.readFileSync(BG_PATH, 'utf8');
+  const code =
+    fs.readFileSync(path.resolve(__dirname, '../src/background/caches.js'), 'utf8') +
+    '\n' +
+    fs.readFileSync(BG_PATH, 'utf8');
   let onUpdatedCb = null;
   let onMessageCb = null;
   let urlCtorCalls = 0;
@@ -703,9 +704,9 @@ test('L10: background.js early-returns tabs.onUpdated when !autoDiscardEnabled, 
   await sendMsg({ type: 'SB_FETCH_SEGMENTS', videoId: 'burstVid001', categories: ['sponsor'] });
   await sendMsg({ type: 'SB_FETCH_SEGMENTS', videoId: 'burstVid002', categories: ['sponsor'] });
   await wait(10);
-  assert.equal(sessionSetCalls, 1, 'Second rapid SB miss within 1500ms must coalesce into trailing L2 write');
-  const trailingTimer = scheduledTimeouts.find((t) => t.ms === 1500 && !t.cleared);
-  assert.ok(trailingTimer, 'Trailing 1500ms L2 write timer must be scheduled');
+  assert.equal(sessionSetCalls, 1, 'Second rapid SB miss within 500ms must coalesce into trailing L2 write');
+  const trailingTimer = scheduledTimeouts.find((t) => t.ms === 500 && !t.cleared);
+  assert.ok(trailingTimer, 'Trailing 500ms Chromium SW L2 write timer must be scheduled');
   trailingTimer.fn();
   await wait(10);
   assert.equal(sessionSetCalls, 2);

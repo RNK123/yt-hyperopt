@@ -262,8 +262,27 @@ function renderUpdateState(state) {
   }
 }
 
+function configKeyChanged(prev, next, key) {
+  if (key === 'sponsorBlockCategories') {
+    const a = normalizeCategories(prev && prev.sponsorBlockCategories);
+    const b = normalizeCategories(next && next.sponsorBlockCategories);
+    if (a.length !== b.length) return true;
+    for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return true;
+    return false;
+  }
+  if (key === 'autoDiscardMinutes') {
+    return clampAutoDiscardMinutes(prev && prev.autoDiscardMinutes) !== clampAutoDiscardMinutes(next && next.autoDiscardMinutes);
+  }
+  if (key === 'minRecViews') {
+    return clampMinRecViews(prev && prev.minRecViews) !== clampMinRecViews(next && next.minRecViews);
+  }
+  return (prev ? prev[key] : undefined) !== (next ? next[key] : undefined);
+}
+
 function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false, skipSbUiUpdate = false) {
   const source = cfg && typeof cfg === 'object' ? cfg : {};
+  const prevConfig = currentConfig;
+  const wasHydrated = configHydrated;
   const merged = mergeWithDefaults
     ? { ...cloneDefaultConfig(), ...source }
     : { ...currentConfig, ...source };
@@ -276,16 +295,25 @@ function applyConfigToControls(cfg, mergeWithDefaults, skipKpis = false, skipSbU
   configHydrated = true;
 
   for (const [key, cb] of checkboxes) {
-    cb.checked = Boolean(currentConfig[key]);
+    const nextChecked = Boolean(currentConfig[key]);
+    if (cb.checked !== nextChecked) cb.checked = nextChecked;
   }
-  if (codecSelect && currentConfig.codecPolicy) {
+  if (codecSelect && currentConfig.codecPolicy && codecSelect.value !== currentConfig.codecPolicy) {
     codecSelect.value = currentConfig.codecPolicy;
   }
 
-  updateGroupCounts();
-  if (!skipSbUiUpdate) updateSponsorBlockCategoriesUI();
-  updateAutoDiscardDelayUI();
-  updateMinRecViewsUI();
+  const anyToggleChanged = !wasHydrated || [...checkboxes.keys()].some((k) => configKeyChanged(prevConfig, currentConfig, k));
+  if (anyToggleChanged) updateGroupCounts();
+
+  const sbChanged = !wasHydrated || configKeyChanged(prevConfig, currentConfig, 'sponsorBlock') || configKeyChanged(prevConfig, currentConfig, 'sponsorBlockCategories');
+  if (!skipSbUiUpdate && sbChanged) updateSponsorBlockCategoriesUI();
+
+  const autoDiscardChanged = !wasHydrated || configKeyChanged(prevConfig, currentConfig, 'autoDiscardBackgroundTabs') || configKeyChanged(prevConfig, currentConfig, 'autoDiscardMinutes');
+  if (autoDiscardChanged) updateAutoDiscardDelayUI();
+
+  const minRecViewsChanged = !wasHydrated || configKeyChanged(prevConfig, currentConfig, 'hideLowViewRecs') || configKeyChanged(prevConfig, currentConfig, 'minRecViews');
+  if (minRecViewsChanged) updateMinRecViewsUI();
+
   updateHeaderAndDisabledState();
   if (!skipKpis && hasLiveSnapshot && lastStats) {
     renderKpis(lastStats, currentConfig);
@@ -318,7 +346,10 @@ function renderSnapshot(snap, options) {
   if (btnPurge) btnPurge.disabled = false;
   if (btnReload) btnReload.disabled = false;
 
-  const canSyncConfig = !ignoreConfig && (fromPoll ? pendingConfigWrites === 0 : pendingConfigWrites <= 1);
+  const writeSeq = options && options.writeSeq;
+  const canSyncConfig = !ignoreConfig && (writeSeq !== undefined
+    ? writeSeq === configMutationSeq
+    : pendingConfigWrites === 0);
   if (snap.config && typeof snap.config === 'object' && canSyncConfig) {
     if (!configHydrated || !isConfigShallowEqual(currentConfig, snap.config)) {
       applyConfigToControls(snap.config, false, true, skipNextSbUiSync && snap.config.sponsorBlock === currentConfig.sponsorBlock);

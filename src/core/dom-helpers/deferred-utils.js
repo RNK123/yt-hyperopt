@@ -21,7 +21,12 @@ export function scheduleIdle(natives, fn, timeout = 1000, fallbackMs = 0, win = 
 }
 
 export function addBoundedSet(set, val, max) {
-  if (set.size >= max) set.clear();
+  if (max <= 0) return;
+  if (set.has(val)) return;
+  if (set.size >= max) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
   set.add(val);
 }
 

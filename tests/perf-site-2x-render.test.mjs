@@ -368,7 +368,7 @@ test('content.css: no :hover/:focus-within content-visibility toggles, static ov
   assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(.ytp-chrome-bottom, .ytp-chrome-top)'));
   assert.ok(CONTENT_CSS.includes(':is(ytd-watch-flexy, ytd-watch-grid)[fullscreen]:not([data-ytho-fs-reveal="1"]) :is(#below, #secondary)'));
-  assert.ok(CONTENT_CSS.includes(':is(ytd-watch-flexy, ytd-watch-grid)[data-ytho-fs-exiting="1"] #below'));
+  assert.equal(CONTENT_CSS.includes('data-ytho-fs-exiting'), false, 'data-ytho-fs-exiting content-visibility hack must be removed');
 });
 
 test('polymer-optimizer: never mutates html[data-ytho-fs-trans], scopes fs-reveal/fs-exiting on ytd-watch-flexy, nudges stuck player on exit, and gates dblclick on Shorts route', async () => {
@@ -440,11 +440,11 @@ test('polymer-optimizer: never mutates html[data-ytho-fs-trans], scopes fs-revea
   for (const fn of winListeners.get('wheel') || []) fn({ deltaY: 120 });
   assert.equal(flexyAttrs.get('data-ytho-fs-reveal'), '1');
 
-  // Exit fullscreen -> clears fs-reveal, sets fs-exiting for 1 rAF, drives player size in rAF
+  // Exit fullscreen -> clears fs-reveal, never sets fs-exiting, drives player size in rAF
   doc.fullscreenElement = null;
   for (const fn of docListeners.get('fullscreenchange') || []) fn();
   assert.equal(flexyAttrs.get('data-ytho-fs-reveal'), undefined);
-  assert.equal(flexyAttrs.get('data-ytho-fs-exiting'), '1');
+  assert.equal(flexyAttrs.get('data-ytho-fs-exiting'), undefined);
   assert.ok(rafs.length >= 1);
   while (rafs.length > 0) rafs.shift()();
   assert.equal(calcSizeCalls, 1);

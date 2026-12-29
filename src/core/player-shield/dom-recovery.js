@@ -1,5 +1,5 @@
-import { clearTimer, isFn, isStr } from '../dom-helpers.js';
-import { PS_CAPTCHA_GUARD_SEL, PS_PLAYER_YTP_ERROR_SEL, createErrorRetryController, createErrorScreenToggler, findErrorScreenEl, inspectRecoverableErrorScreenDom, isLiveVideoPlaying, keepErrorScreenHiddenInDom, psScrubStaleUboUaTag } from './error-screen.js';
+import { isFn, isStr } from '../dom-helpers.js';
+import { PS_CAPTCHA_GUARD_SEL, PS_PLAYER_YTP_ERROR_SEL, createErrorRetryController, createErrorScreenToggler, findErrorScreenEl, inspectRecoverableErrorScreenDom, isLiveVideoPlaying, keepErrorScreenHiddenInDom, psScrubStaleUboUaTag, psPerformShieldReload, psReadCurrentTime } from './error-screen.js';
 import { SHIELD_MODES, SHIELD_POST_PATCH_EARLY_STALL_MS, SHIELD_POST_PATCH_SEEK_STALL_MS, SHIELD_RELOAD_COOLDOWN_MS, SHIELD_SEEK_STALL_MS, SHIELD_STALL_PATCHED_MS, SHIELD_STALL_UNPATCHED_MS, isInterruptionSnackbarText, isPreservedPlayerResponse, isRecoverablePlayabilityError } from './payload.js';
 const PS_TOAST_RE = /snackbar|toast|notification/i;
 const PS_TOAST_TITLE_SEL =
@@ -23,87 +23,8 @@ const PS_BACKDROP_SEL = 'tp-yt-iron-overlay-backdrop';
 const PS_ENFORCEMENT_DISMISS_SEL =
   '#dismiss-button button, button[aria-label*="Close" i], button[aria-label*="Fermer" i], button[aria-label*="Dismiss" i], yt-button-view-model#dismiss-button button';
 const PS_ENFORCEMENT_RESUME_WINDOW_MS = 2500;
-function psReadCurrentTime(player, video = null) {
-  try {
-    if (isFn(player?.getCurrentTime)) {
-      const pt = player.getCurrentTime();
-      if (Number.isFinite(pt) && pt > 0) return pt;
-    }
-  } catch {}
-  try {
-    const v = video || player?.querySelector?.('video');
-    if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) return v.currentTime;
-  } catch {}
-  return 0;
-}
-function isBufferHealthEmpty(st) {
-  const raw = st?.buffer_health_seconds;
-  if (!isStr(raw)) return false;
-  if (raw === '0.00 s' || raw === '0,00 s') return true;
-  const val = parseFloat(raw.replace(',', '.'));
-  return Number.isFinite(val) && val >= 0 && val <= 0.1;
-}
-function hasHealthyForwardBuffer(video) {
-  if (!video || !video.buffered || video.buffered.length === 0) return false;
-  try {
-    const ct = Number(video.currentTime) || 0;
-    const len = video.buffered.length;
-    for (let i = 0; i < len; i++) {
-      const start = video.buffered.start(i);
-      const end = video.buffered.end(i);
-      if (ct >= start - 0.25 && ct <= end) {
-        return end - ct >= 0.25;
-      }
-    }
-    return false;
-  } catch {
-    return true;
-  }
-}
-function isPlayerBufferingEmpty(player, requireZeroRes = false) {
-  try {
-    if (!player?.getPlayerStateObject?.()?.isBuffering) return false;
-    const st = player.getStatsForNerds?.();
-    return isBufferHealthEmpty(st) && (!requireZeroRes || st?.resolution === '0x0');
-  } catch {
-    return false;
-  }
-}
-function isPlayerStalledAtStart(player) {
-  if (!player) return false;
-  try {
-    const v = player.querySelector?.('video');
-    if (v && v.readyState >= 1 && hasHealthyForwardBuffer(v)) return false;
-    return isPlayerBufferingEmpty(player, true);
-  } catch {
-    return false;
-  }
-}
-function isVideoActivelyPaused(video, player) {
-  if (!video?.paused) return false;
-  try {
-    const pso = player?.getPlayerStateObject?.();
-    if (pso && !pso.isPaused && pso.isBuffering && (pso.isOrWillBePlaying || pso.isUnstarted)) {
-      return false;
-    }
-  } catch {}
-  return true;
-}
-function isPlayerEarlyStartStall(player, startSeconds = 0) {
-  if (!player) return false;
-  try {
-    if (!isPlayerBufferingEmpty(player, false)) return false;
-    const v = player.querySelector?.('video');
-    if (isVideoActivelyPaused(v, player)) return false;
-    if (v && v.readyState >= 2 && hasHealthyForwardBuffer(v)) return false;
-    const rawCur = isFn(player.getCurrentTime) ? player.getCurrentTime() : v?.currentTime;
-    const cur = Number.isFinite(rawCur) ? rawCur : 0;
-    const baseStart = Number.isFinite(startSeconds) && startSeconds > 0 ? startSeconds : 0;
-    return cur <= baseStart + 1.5;
-  } catch {
-    return false;
-  }
-}
+import { isBufferHealthEmpty, hasHealthyForwardBuffer, isPlayerBufferingEmpty, isPlayerStalledAtStart, isVideoActivelyPaused, isPlayerEarlyStartStall } from './stall-watchdog.js';
+export * from './stall-watchdog.js';
 export function createShieldDomRecovery(ctx, env) {
   const { win, doc, stats, natives } = ctx;
   const toggleErrorScreenVisibility = createErrorScreenToggler(doc);
@@ -164,70 +85,27 @@ export function createShieldDomRecovery(ctx, env) {
     if (pr.attempts >= 2) pendingResume = null;
     return false;
   }
-  function maybeRestorePlaylist(player) {
-    const href = win.location?.href || '';
-    if ((!href.includes('&list=') && !href.includes('?list=')) || !isFn(player?.getPlaylistId)) return;
-    try {
-      if (player.getPlaylistId() !== null) return;
-      const mgr = doc?.querySelector?.('yt-playlist-manager');
-      const data = mgr?.getPlaylistData?.();
-      if (data) { mgr.setPlaylistData?.(data); mgr.setPlayerPlaybackControlData?.({ playlistPanelRenderer: data }); }
-    } catch {}
-  }
-  function scrubStaleUboUaTag() {
-    psScrubStaleUboUaTag(win, env.isActive);
-  }
   function triggerPlayerReload(videoId, advance, reason) {
     if (!env.isActive()) return false;
     const info = env.watch();
     const targetId = videoId || info.videoId;
+    if (!targetId) return false;
     const player = info.player;
-    if (!targetId || !player || !isFn(player.loadVideoById)) return false;
+    if (!player || !isFn(player.loadVideoById)) return false;
     const st = env.vidState(targetId);
     if (!st) return false;
-    if (st.exhausted) { toggleErrorScreenVisibility(false); return false; }
-    const now = Date.now();
-    if (now - st.lastReloadTs < SHIELD_RELOAD_COOLDOWN_MS) return false;
-    const isNoneMode = SHIELD_MODES[st.idx] === 'none';
-    const effectiveAdvance = advance || (isNoneMode && st.lastReloadIdx === st.idx);
-    if (effectiveAdvance && st.idx < SHIELD_MODES.length - 1) {
-      st.idx += 1;
-    } else if (effectiveAdvance || st.retries >= SHIELD_MODES.length) {
-      st.exhausted = true;
-      env.setVis(false);
-      toggleErrorScreenVisibility(false);
-      return false;
-    }
-    st.retries += 1;
-    st.lastReloadTs = now;
-    st.lastReloadIdx = st.idx;
-    if (SHIELD_MODES[st.idx] === 'none') env.setVis(false);
-    else scrubStaleUboUaTag();
-    if (reason === 'error') { env.markMasked?.(); toggleErrorScreenVisibility(true); }
-    env.clearStall();
-    try {
-      const t = info.startSeconds || 0;
-      const loadedId = player.getVideoData?.()?.video_id || player.getPlayerResponse?.()?.videoDetails?.videoId || null;
-      const sameVideoLoaded = !loadedId || loadedId === targetId;
-      const stalledAtStart = reason === 'error' && isPlayerStalledAtStart(player);
-      const curTime = sameVideoLoaded && !stalledAtStart ? psReadCurrentTime(player) : 0;
-      const savedResume = Number.isFinite(st.resumeAt) && st.resumeAt > 1 ? st.resumeAt : 0;
-      const resumeAt = Number.isFinite(curTime) && curTime > 1 ? Math.floor(curTime) : (savedResume || t);
-      if (resumeAt > 1) {
-        st.resumeAt = resumeAt;
-        pendingResume = { videoId: targetId, time: resumeAt, armedAt: now, attempts: 0 };
-      } else {
-        pendingResume = null;
-      }
-      ctx.onShieldReloadVideo?.(targetId);
-      player.loadVideoById(targetId, resumeAt);
-      stats.playerShieldRecoveries += 1;
-      ctx.recordDiagEvent?.('player-shield', 'recovery', `reason=${reason || 'unknown'} mode=${SHIELD_MODES[st.idx]} retry=${st.retries}`);
-      natives.setTimeout(() => maybeRestorePlaylist(player), 400);
-      return true;
-    } catch {
-      return false;
-    }
+    const res = psPerformShieldReload({
+      ctx, win, doc, stats, natives, env, player, targetId, st,
+      startSeconds: info.startSeconds || 0,
+      advance,
+      reason,
+      stalledAtStart: reason === 'error' && isPlayerStalledAtStart(player),
+      onMasked: () => { env.markMasked?.(); toggleErrorScreenVisibility(true); },
+      onExhausted: () => toggleErrorScreenVisibility(false),
+      onBeforeReload: () => env.clearStall(),
+      onPendingResume: (prState) => { pendingResume = prState; },
+    });
+    return res.ok;
   }
   const keepErrorScreenHidden = () => { if (env.isActive()) keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL, Boolean(env.href?.()?.watch)); };
   function checkPlayerErrorState() {
@@ -249,6 +127,13 @@ export function createShieldDomRecovery(ctx, env) {
       const pr = player.getPlayerResponse?.();
       const status = pr?.playabilityStatus?.status;
       if (isPreservedPlayerResponse(pr)) {
+        errRetry.clear();
+        env.exhaust(pr?.videoDetails?.videoId || env.watch().videoId);
+        env.setVis(false);
+        toggleErrorScreenVisibility(false);
+        return;
+      }
+      if (status === 'ERROR' && !isRecoverablePlayabilityError(pr) && !domErr.matched) {
         errRetry.clear();
         env.exhaust(pr?.videoDetails?.videoId || env.watch().videoId);
         env.setVis(false);
@@ -748,13 +633,18 @@ export function createShieldDomRecovery(ctx, env) {
         });
         try { ytpErrorObserver.observe(ytpErrEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] }); observedYtpError = ytpErrEl; } catch {}
       }
-      if (observedPopupHost && (observedSnackbarHost || insidePopup) && (!isWatch || (observedFlexy && observedErrorScreen))) {
+      const bothHostsBound = Boolean(observedPopupHost && (observedSnackbarHost || insidePopup));
+      if (bothHostsBound && (!isWatch || (observedFlexy && observedErrorScreen))) {
         clearLazyHostObservers();
-      } else {
-        if (doc.body) watchLazyHostRoot(doc.body);
-        const appHost = doc.querySelector?.('ytd-app') || null;
-        if (appHost && appHost !== doc.body) watchLazyHostRoot(appHost);
+      } else if (bothHostsBound && doc.body && lazyHostObservers.has(doc.body)) {
+        const obs = lazyHostObservers.get(doc.body);
+        try { obs?.disconnect?.(); } catch {}
+        lazyHostObservers.delete(doc.body);
+      } else if (!bothHostsBound && doc.body) {
+        watchLazyHostRoot(doc.body);
       }
+      const appHost = doc.querySelector?.('ytd-app') || null;
+      if (appHost && appHost !== doc.body) watchLazyHostRoot(appHost);
     } catch {}
   }
   function detachScopedObservers() {
@@ -770,7 +660,7 @@ export function createShieldDomRecovery(ctx, env) {
     snackbarObserver = observedSnackbarHost = popupObserver = observedPopupHost = flexyObserver = observedFlexy = errorScreenObserver = observedErrorScreen = moviePlayerObserver = observedMoviePlayer = ytpErrorObserver = observedYtpError = null;
   }
   return {
-    scrubUa: scrubStaleUboUaTag,
+    scrubUa: () => psScrubStaleUboUaTag(win, env.isActive),
     reload: triggerPlayerReload,
     maskErr: () => { if (env.isActive()) { toggleErrorScreenVisibility(true); attachScopedObservers(); } },
     checkErr: checkPlayerErrorState,
@@ -786,106 +676,4 @@ export function createShieldDomRecovery(ctx, env) {
     attachObs: attachScopedObservers,
     detachObs: detachScopedObservers,
   };
-}
-export function psCreateStallWatchdog(ctx, env) {
-  const { doc, natives } = ctx;
-  let stallTimer = null;
-  let pendingColdVideo = null;
-  let seekSeq = 0;
-  function clearStall() {
-    pendingColdVideo = null;
-    stallTimer = clearTimer(natives, stallTimer);
-  }
-  function onSeek(video) {
-    seekSeq += 1;
-    if (stallTimer === null) return;
-    clearStall();
-    if (video && !video.paused && !video.ended && video.isConnected !== false) {
-      armWait(video);
-    }
-  }
-  function isColdInitialBlocked(st, video) {
-    if (env.hasSpaNav() || st.patchedOnce) return false;
-    if (doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) {
-      pendingColdVideo = video;
-      return true;
-    }
-    return false;
-  }
-  function armWait(video) {
-    if (!env.isActive() || stallTimer !== null) return;
-    if (!env.href().watch || video.ended || video.closest?.('#inline-preview-player')) return;
-    const { player, videoId, startSeconds } = env.watch();
-    if (!videoId || isVideoActivelyPaused(video, player)) return;
-    const st = env.vidState(videoId);
-    if (st.exhausted) return;
-    const isSeeking = Boolean(video.seeking);
-    if (!isSeeking && isColdInitialBlocked(st, video)) return;
-    if (isSeeking && doc?.hidden) {
-      pendingColdVideo = video;
-      return;
-    }
-    let delayMs;
-    let earlyStartStall = false;
-    let earlyStartTime = 0;
-    const armedSeekSeq = seekSeq;
-    const armedSeekTime = isSeeking ? psReadCurrentTime(player, video) : 0;
-    if (st.patchedOnce) {
-      if (isSeeking) delayMs = SHIELD_POST_PATCH_SEEK_STALL_MS;
-      else if (isPlayerStalledAtStart(player)) delayMs = SHIELD_STALL_PATCHED_MS;
-      else if (isPlayerEarlyStartStall(player, startSeconds)) {
-        earlyStartStall = true;
-        earlyStartTime = psReadCurrentTime(player, video);
-        delayMs = SHIELD_POST_PATCH_EARLY_STALL_MS;
-      } else return;
-    } else {
-      delayMs = isSeeking ? SHIELD_SEEK_STALL_MS : SHIELD_STALL_UNPATCHED_MS;
-    }
-    const myTimerId = natives.setTimeout(() => {
-      if (stallTimer !== myTimerId) return;
-      stallTimer = null;
-      if (!env.isActive() || video.ended) return;
-      const cur = env.watch();
-      if (!cur.videoId || cur.videoId !== videoId || !cur.player || isVideoActivelyPaused(video, cur.player)) return;
-      const curSt = env.vidState(videoId);
-      if (isPlayerStalledAtStart(cur.player)) {
-        if (isColdInitialBlocked(curSt, video)) return;
-        env.reload(videoId, curSt.patchedOnce && curSt.idx === curSt.lastPatchedIdx, 'stall');
-        return;
-      }
-      if (hasHealthyForwardBuffer(video)) return;
-      if (!curSt.patchedOnce) {
-        if (isPlayerBufferingEmpty(cur.player)) {
-          if (isSeeking) {
-            if (!video.seeking || seekSeq !== armedSeekSeq) return;
-            const curNow = psReadCurrentTime(cur.player, video);
-            if (Math.abs(curNow - armedSeekTime) >= 0.5) return;
-            env.reload(videoId, false, 'seek_stall');
-          } else {
-            if (isColdInitialBlocked(curSt, video)) return;
-            env.reload(videoId, false, 'stall');
-          }
-        }
-      } else if (isSeeking && video.seeking && seekSeq === armedSeekSeq && isPlayerBufferingEmpty(cur.player)) {
-        const curNow = psReadCurrentTime(cur.player, video);
-        if (Math.abs(curNow - armedSeekTime) < 0.5) {
-          env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'seek_stall');
-        }
-      } else if (earlyStartStall && isPlayerEarlyStartStall(cur.player, cur.startSeconds)) {
-        const curNow = psReadCurrentTime(cur.player, video);
-        if (Math.abs(curNow - earlyStartTime) < 0.25) {
-          env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'early_stall');
-        }
-      }
-    }, delayMs);
-    stallTimer = myTimerId;
-  }
-  function rearmPending() {
-    if (!pendingColdVideo || doc?.hidden || (doc?.readyState && doc.readyState !== 'complete')) return;
-    const video = pendingColdVideo;
-    pendingColdVideo = null;
-    if (video.isConnected === false || !env.isActive()) return;
-    armWait(video);
-  }
-  return { clearStall, onSeek, armWait, rearmPending };
 }

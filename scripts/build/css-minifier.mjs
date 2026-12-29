@@ -215,6 +215,7 @@ export function minifyCss(source) {
       const start = i;
       const openIdx = source.indexOf('(', i);
       let j = openIdx + 1;
+      let parenDepth = 1;
       let quote = '';
       while (j < len) {
         const c = source[j];
@@ -227,9 +228,13 @@ export function minifyCss(source) {
         } else if (c === '"' || c === '\'') {
           quote = c;
           j += 1;
-        } else if (c === ')') {
+        } else if (c === '(') {
+          parenDepth += 1;
           j += 1;
-          break;
+        } else if (c === ')') {
+          parenDepth -= 1;
+          j += 1;
+          if (parenDepth === 0) break;
         } else {
           j += 1;
         }

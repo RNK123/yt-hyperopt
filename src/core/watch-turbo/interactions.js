@@ -22,7 +22,7 @@ import {
   wtResolveAnchorFromWalk,
   wtWalkAncestors,
 } from './body-utils.js';
-import { canUseSplitWatch } from './split-watch.js';
+import { canUseSplitWatch } from './split-watch-framing.js';
 
 const CARD_FALLBACK_SELECTOR = `${WT_VIDEO_CARD_SELECTOR}, ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2`;
 const SHORTS_HOVER_SCROLL_QUIET_MS = 260;
@@ -135,10 +135,10 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
   const activateBrowseNav = (browseTarget, anchorHref = null) => {
     const browseKey = getBrowseCacheKey(browseTarget.browseId, browseTarget.params);
     rt.clrNav(true);
-    rt.navB = browseKey ? { key: browseKey, ts: Date.now() } : null;
+    const isSelfRefresh = wtIsHomeOrSubsPath(browseKey, win.location?.pathname || '');
+    rt.navB = browseKey ? { key: browseKey, ts: Date.now(), fromCrossRoute: !isSelfRefresh } : null;
     boost.boost?.(1500);
     boost.wrapYt?.();
-    const isSelfRefresh = wtIsHomeOrSubsPath(browseKey, win.location?.pathname || '');
     if (config.warpBrowsePrefetch && (isSelfRefresh || !rt.hasFreshExplicitBrowseCache?.(browseKey))) {
       pf.browse(browseTarget, anchorHref, { urgent: true });
     }

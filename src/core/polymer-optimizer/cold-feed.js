@@ -1,7 +1,6 @@
 import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
 import { extractDeferredColdPageItems } from '../payload-trimmer/feed-ads.js';
 import {
-  COLD_PAGES_INITIAL_ITEMS,
   cpCreateHeroGate,
   cpGetHeroMetaForKind,
   cpIsAppRoutePath,
@@ -9,144 +8,27 @@ import {
   cpSplitGenericContents,
   registerColdPagePatches,
 } from './cold-pages.js';
-
-const COLD_FEED_INITIAL_ITEMS = COLD_PAGES_INITIAL_ITEMS;
-const COLD_FEED_SLICE_SIZE = 8;
-const COLD_FEED_SCROLL_DEFER_MS = 120;
-const COLD_FEED_HERO_POLL_MS = 25;
-const COLD_FEED_HERO_CAP_MS = 280;
-const COLD_CHROME_POST_DCL_CAP_MS = 350;
-const COLD_FEED_ORPHAN_GUARD_MS = 2500;
-const COLD_FEED_HIDDEN_DRAIN_MS = 1000;
-let coldFeedSetsCache = null;
-function getColdFeedSets() {
-  if (!coldFeedSetsCache) {
-    coldFeedSetsCache = {
-      heroPromoteSlots: new Set([
-        'contents', 'tabs', 'primary', 'content', 'data.contents', 'data.tabs',
-        'contentImage', 'metadata', 'thumbnail', 'details', 'lockupViewModel',
-      ]),
-      heroPromoteCids: new Set(['contents', 'tabs', 'primary', 'content', 'thumbnail', 'details', 'meta']),
-      appDeferSlots: new Set([
-        'guide', 'mini-guide', 'miniGuide', 'popup', 'popupContainer',
-        'miniplayer', 'miniplayerData', 'hotkeyDialog', 'hotkey-dialog',
-        'footer', 'snackbar', 'toast', 'thirdPartyManager', 'mdx', 'popup-container',
-      ]),
-      appDeferCids: new Set(['guide', 'mini-guide', 'popup', 'miniplayer', 'hotkey-dialog', 'footer', 'popup-container']),
-      gridHeaderSlots: new Set(['header', 'data.header', 'subHeader', 'topBanner', 'nudge', 'reflowHeader']),
-      gridHeaderCids: new Set(['header', 'chips-wrapper', 'sub-header', 'top-banner']),
-      browseDeferSlots: new Set(['data.alerts', 'data.microformat', 'alerts', 'microformat']),
-      cardDeferSlots: new Set(['menu', 'thumbnailOverlays', 'hoverOverlays', 'inlinePlayback', 'movingThumbnail']),
-      cardDeferCids: new Set(['menu', 'mouseover-overlay', 'hover-overlays']),
-    };
-  }
-  return coldFeedSetsCache;
-}
-const COLD_CHROME_WAKE_EVENTS = ['pointerdown', 'click', 'keydown'];
-
-export function poHasOwn(obj, key) {
-  return Boolean(obj && Object.prototype.hasOwnProperty.call(obj, key));
-}
-
-export function poEnsureWritableSlot(ctrl, prop, cacheKey = '__ythoClonedSlots') {
-  const sd = ctrl?.stampDom;
-  if (!isObj(sd) || !isObj(sd[prop])) return null;
-  if (!poHasOwn(ctrl, 'stampDom')) {
-    try { ctrl.stampDom = { ...sd }; } catch { return sd[prop]; }
-  }
-  if (!ctrl[cacheKey]) ctrl[cacheKey] = Object.create(null);
-  if (!ctrl[cacheKey][prop]) {
-    ctrl.stampDom[prop] = { ...ctrl.stampDom[prop] };
-    ctrl[cacheKey][prop] = true;
-  }
-  return ctrl.stampDom[prop];
-}
-
-function coldFeedSaveOrigSlot(ctrl, prop, slot) {
-  if (!ctrl || !slot) return;
-  if (!ctrl.__ythoColdOrigSlots) ctrl.__ythoColdOrigSlots = Object.create(null);
-  if (ctrl.__ythoColdOrigSlots[prop]) return;
-  ctrl.__ythoColdOrigSlots[prop] = {
-    hasInit: poHasOwn(slot, 'initialRenderPriority'),
-    init: slot.initialRenderPriority,
-    hasPrio: poHasOwn(slot, 'renderPriority'),
-    prio: slot.renderPriority,
-  };
-}
-
-export function poResetRenderJob(ctrl, cid) {
-  const map = ctrl?.renderJobsMap_;
-  if (!map || !cid || !map[cid]) return;
-  try { map[cid].cancel?.(); } catch {}
-  delete map[cid];
-}
-
-function coldFeedDeferSlotPriority(ctrl, prop, saveOrig = false) {
-  const slot = poEnsureWritableSlot(ctrl, prop, '__ythoColdClonedSlots');
-  if (!slot) return null;
-  if (saveOrig) coldFeedSaveOrigSlot(ctrl, prop, slot);
-  slot.initialRenderPriority = 0;
-  slot.renderPriority = 0;
-  return slot;
-}
-
-function coldFeedPromoteSlotPriority(ctrl, prop, promotedList = null) {
-  const slot = poEnsureWritableSlot(ctrl, prop, '__ythoColdClonedSlots');
-  if (!slot) return null;
-  coldFeedSaveOrigSlot(ctrl, prop, slot);
-  if (promotedList && !ctrl.__ythoColdPromoted?.[prop]) {
-    if (!ctrl.__ythoColdPromoted) ctrl.__ythoColdPromoted = Object.create(null);
-    ctrl.__ythoColdPromoted[prop] = true;
-    promotedList.push({ ctrl, prop });
-  }
-  slot.initialRenderPriority = 3;
-  slot.renderPriority = 3;
-  return slot;
-}
-
-function coldFeedRestoreSlotPriority(ctrl, prop, cid = null) {
-  const slot = poEnsureWritableSlot(ctrl, prop, '__ythoColdClonedSlots');
-  if (slot) {
-    const orig = ctrl?.__ythoColdOrigSlots?.[prop];
-    if (orig) {
-      if (orig.hasInit) slot.initialRenderPriority = orig.init;
-      else delete slot.initialRenderPriority;
-      if (orig.hasPrio) slot.renderPriority = orig.prio;
-      else slot.renderPriority = undefined;
-    } else {
-      delete slot.initialRenderPriority;
-      slot.renderPriority = undefined;
-    }
-  }
-  if (cid) poResetRenderJob(ctrl, cid);
-}
-
-function coldFeedIsRenderableCard(item) {
-  return Boolean(item && (item.richItemRenderer !== undefined || item.richGridRow !== undefined));
-}
-
-function coldFeedSplitInitialContents(contents) {
-  const head = [];
-  const tail = [];
-  const contTail = [];
-  let cardCount = 0;
-  for (let i = 0; i < contents.length; i++) {
-    const it = contents[i];
-    if (it?.continuationItemRenderer !== undefined) {
-      contTail.push(it);
-      continue;
-    }
-    if (cardCount < COLD_FEED_INITIAL_ITEMS && coldFeedIsRenderableCard(it)) {
-      head.push(it);
-      cardCount += 1;
-    } else {
-      tail.push(it);
-    }
-  }
-  if (contTail.length > 0) tail.push(...contTail);
-  return { head, tail };
-}
-
+import {
+  COLD_FEED_INITIAL_ITEMS,
+  COLD_FEED_SLICE_SIZE,
+  COLD_FEED_SCROLL_DEFER_MS,
+  COLD_FEED_HERO_POLL_MS,
+  COLD_FEED_HERO_CAP_MS,
+  COLD_CHROME_POST_DCL_CAP_MS,
+  COLD_FEED_ORPHAN_GUARD_MS,
+  COLD_FEED_HIDDEN_DRAIN_MS,
+  COLD_CHROME_WAKE_EVENTS,
+  getColdFeedSets,
+  poHasOwn,
+  poEnsureWritableSlot,
+  coldFeedSaveOrigSlot,
+  poResetRenderJob,
+  coldFeedDeferSlotPriority,
+  coldFeedPromoteSlotPriority,
+  coldFeedRestoreSlotPriority,
+  coldFeedIsRenderableCard,
+  coldFeedSplitInitialContents,
+} from './cold-feed-helpers.js';
 export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, watchUiApplyAppProto = null, poPatchPolymerTarget = null) {
   const { win, doc, config } = ctx || {};
   const initPath = win?.location?.pathname || '';
@@ -168,7 +50,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   const promotedHeroSlots = [];
   const primedDeferredChrome = [];
   const deferredChromeMap = new Map();
-
   const isColdHeroStampActive = () =>
     Boolean(
       coldHeroBoostActive &&
@@ -178,7 +59,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       cpIsColdNonMediaPath(win?.location?.pathname || '') &&
       (!isFn(ctx?.isColdFeedBoostActive) || ctx.isColdFeedBoostActive())
     );
-
   const isColdChromeDeferActive = () =>
     Boolean(
       coldChromeDeferActive &&
@@ -187,7 +67,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       config.instantWatchPaint &&
       cpIsAppRoutePath(win?.location?.pathname || '')
     );
-
   const runWithColdHeroBoost = (fn) => {
     if (isColdHeroStampActive()) {
       if (isFn(ctx?.runWithWatchUiUpdate)) return ctx.runWithWatchUiUpdate(fn);
@@ -195,7 +74,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     return fn();
   };
-
   const disarmColdHeroBoost = () => {
     if (coldHeroBoostActive) {
       coldHeroBoostActive = false;
@@ -207,11 +85,9 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     ctx?.disarmColdFeedBoost?.();
   };
-
   const onChromeWakeInteraction = () => {
     flushDeferredChrome(true);
   };
-
   let chromeWakeBound = false;
   const unbindChromeWakeListeners = () => {
     if (!chromeWakeBound || !isFn(win?.removeEventListener)) return;
@@ -220,7 +96,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       try { win.removeEventListener(COLD_CHROME_WAKE_EVENTS[i], onChromeWakeInteraction, true); } catch {}
     }
   };
-
   const bindChromeWakeListeners = () => {
     if (chromeWakeBound || !isFn(win?.addEventListener)) return;
     chromeWakeBound = true;
@@ -228,7 +103,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       try { win.addEventListener(COLD_CHROME_WAKE_EVENTS[i], onChromeWakeInteraction, { capture: true, passive: true }); } catch {}
     }
   };
-
   function flushDeferredChrome(reStamp = true) {
     const hadPending = coldChromeDeferActive || primedDeferredChrome.length > 0 || deferredChromeMap.size > 0;
     coldChromeDeferActive = false;
@@ -260,7 +134,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       }
     }
   }
-
   const scheduleDeferredChromeRestore = () => {
     if (!coldChromeDeferActive && deferredChromeMap.size === 0 && primedDeferredChrome.length === 0) return;
     if (deferredChromeMap.size === 0 && primedDeferredChrome.length === 0) {
@@ -278,14 +151,12 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       flushDeferredChrome(true);
     }
   };
-
   if (isObj(ctx)) {
     const prevOnWatchHero = ctx.onWatchHeroUiPainted;
     ctx.onWatchHeroUiPainted = isFn(prevOnWatchHero)
       ? () => { prevOnWatchHero(); scheduleDeferredChromeRestore(); }
       : scheduleDeferredChromeRestore;
   }
-
   if (coldChromeDeferActive) {
     bindChromeWakeListeners();
     const armChromeSafetyCap = () => {
@@ -304,7 +175,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       doc.addEventListener('DOMContentLoaded', armChromeSafetyCap, { once: true });
     }
   }
-
   const deferColdChromeSlot = (ctrl, prop, cid, rec, origApply) => {
     const slot = coldFeedDeferSlotPriority(ctrl, prop, true);
     if (!slot) return origApply.call(ctrl, prop, cid, rec);
@@ -320,7 +190,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     });
     return origApply.call(ctrl, prop, cid, rec);
   };
-
   const primeColdChromeSlot = (ctrl, prop) => {
     const slot = coldFeedDeferSlotPriority(ctrl, prop, true);
     if (!slot) return;
@@ -328,7 +197,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     if (cid) poResetRenderJob(ctrl, cid);
     primedDeferredChrome.push({ ctrl, prop, cid });
   };
-
   const cancelColdFeedSlice = () => {
     coldFeedSliceGen += 1;
     for (const cancel of activeCancelers) {
@@ -336,11 +204,9 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     activeCancelers.clear();
   };
-
   const onColdFeedScroll = () => {
     coldFeedScrollActiveUntil = Date.now() + COLD_FEED_SCROLL_DEFER_MS;
   };
-
   if (isFn(win?.addEventListener)) {
     onSharedEvent(win, 'yt-navigate-start', () => {
       coldFeedNavigated = true;
@@ -365,14 +231,12 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     onSharedEvent(win, 'scroll', onColdFeedScroll, { passive: true });
     onSharedEvent(win, 'wheel', onColdFeedScroll, { passive: true });
   }
-
   function restoreOrphanTail(entry) {
     if (!entry || entry.consumed || entry.deferred.length === 0) return;
     entry.consumed = true;
     if (Array.isArray(entry.contents)) entry.contents.push(...entry.deferred);
     entry.deferred.length = 0;
   }
-
   // Safety net: if the container never consumed the pre-sliced tail, re-pump it or restore the array.
   function armOrphanTailGuard(entry) {
     const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
@@ -390,7 +254,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       if (pendingColdTail === entry) pendingColdTail = null;
     }, COLD_FEED_ORPHAN_GUARD_MS);
   }
-
   if (isObj(ctx)) {
     ctx.onColdHomeInitialData = (initialData) => {
       if (
@@ -416,7 +279,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       return plan;
     };
   }
-
   function scheduleColdFeedPump(self, host, queue, targetId, myGen, kind = 'richGrid') {
     const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
     if (!isFn(raf)) return;
@@ -424,7 +286,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     const st = ctx?.natives?.setTimeout || win?.setTimeout || setTimeout;
     const ct = ctx?.natives?.clearTimeout || clearTimeout;
     const heroMeta = cpGetHeroMetaForKind(kind);
-
     let localRaf = null;
     let localTimer = null;
     let hiddenDrainTimer = null;
@@ -433,7 +294,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     let heroObsRaf = null;
     const pumpRec = { self, queue };
     activePumps.add(pumpRec);
-
     const clearHeroObserver = () => {
       if (heroObsRaf !== null) { try { caf?.(heroObsRaf); } catch {} heroObsRaf = null; }
       if (heroObserver) { try { heroObserver.disconnect(); } catch {} heroObserver = null; }
@@ -466,13 +326,11 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       activePumps.delete(pumpRec);
     };
     activeCancelers.add(cleanupPump);
-
     const onHeroDone = () => {
       disarmColdHeroBoost();
       ctx?.releaseColdHomeGate?.();
       scheduleDeferredChromeRestore();
     };
-
     const appendChunk = () => {
       const chunk = queue.splice(0, COLD_FEED_SLICE_SIZE);
       if (queue.length === 1 && queue[0]?.continuationItemRenderer !== undefined) {
@@ -510,7 +368,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       }
       if (queue.length === 0) activePumps.delete(pumpRec);
     };
-
     const pumpNext = () => {
       localRaf = null;
       if (myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) {
@@ -536,7 +393,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         cleanupPump();
       }
     };
-
     // Background tabs throttle rAF: drain via timer so tail items and continuations are never lost.
     if (doc?.hidden === true && isFn(st)) {
       hiddenDrainTimer = st(() => {
@@ -548,7 +404,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         cleanupPump();
       }, COLD_FEED_HIDDEN_DRAIN_MS);
     }
-
     const hasHeroQuery = Boolean(isFn(host?.querySelector) && isFn(host?.querySelectorAll) && isFn(st));
     if (!hasHeroQuery) {
       // Wait two animation frames so initial hero cold paint completes first.
@@ -561,10 +416,8 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       });
       return;
     }
-
     let pumpStarted = false;
     let boundHeroImg = null;
-
     const startPump = () => {
       if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) return;
       if (host && host.isConnected === false) return;
@@ -578,7 +431,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       onHeroDone();
       localRaf = raf(pumpNext);
     };
-
     const bindHeroImgListener = (knownImg = undefined) => {
       if (pumpStarted) return;
       try {
@@ -600,7 +452,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         };
       } catch {}
     };
-
     const heroGate = cpCreateHeroGate(win, host, heroMeta, COLD_FEED_HERO_CAP_MS);
     const tryStartOrObserve = () => {
       if (pumpStarted || myGen !== coldFeedSliceGen || !config.enabled || queue.length === 0) {
@@ -654,7 +505,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       tryStartOrObserve();
     });
   }
-
   function tryConsumePreSlicedOrLiveSlice(self, kind, initialKeep, liveSliceThreshold, orig, origArgs) {
     lastColdContainers.set(kind, self);
     const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
@@ -667,7 +517,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       Array.isArray(self.data?.contents) &&
       (isFn(self.push) || isFn(self.handleAppendContinuationItemsAction)) &&
       isFn(raf);
-
     if (canSlice) {
       let preEntry = (isObj(self.data) && preSlicedContainers.get(self.data)) || null;
       if (
@@ -689,7 +538,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
         scheduleColdFeedPump(self, host, preEntry.deferred, self.data?.targetId || preEntry.targetId || null, coldFeedSliceGen, kind);
         return res;
       }
-
       if (self.data.contents.length > liveSliceThreshold) {
         self.__ythoColdSliced = true;
         const origData = self.data;
@@ -719,7 +567,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     return runWithColdHeroBoost(() => orig.apply(self, origArgs));
   }
-
   function applyColdAppProto(target) {
     if (isFn(watchUiApplyAppProto)) watchUiApplyAppProto(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdAppStamper(prop, cid, rec) {
@@ -732,7 +579,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       return origApply.apply(this, arguments);
     });
   }
-
   function primeColdAppInstance(ctrl) {
     if (!ctrl || !isColdChromeDeferActive() || !isObj(ctrl.stampDom)) return;
     const sd = ctrl.stampDom;
@@ -745,7 +591,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       }
     }
   }
-
   function primeHeroContainerInstance(ctrl) {
     if (!ctrl || !isColdHeroStampActive() || !isObj(ctrl.stampDom)) return;
     const sd = ctrl.stampDom;
@@ -753,16 +598,13 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       if (isObj(sd[prop])) coldFeedPromoteSlotPriority(ctrl, prop, promotedHeroSlots);
     }
   }
-
   const isTrimPayloadEnabled = () => Boolean(config.enabled && (config.trimWatchPayload || config.trimPayloads));
-
   const wrapColdHeroDataChanged = (target) => {
     wrapMethod(target, 'dataChanged', (orig) => function hyperColdHeroDataChanged() {
       if (!isColdHeroStampActive()) return orig.apply(this, arguments);
       return runWithColdHeroBoost(() => orig.apply(this, arguments));
     });
   };
-
   function applyBrowseProto(target) {
     wrapColdHeroDataChanged(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperBrowseStamper(prop, cid, rec) {
@@ -781,7 +623,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       return runWithColdHeroBoost(() => origApply.apply(this, arguments));
     });
   }
-
   function primeBrowseInstance(ctrl) {
     if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
     if (isTrimPayloadEnabled() && ctrl.stampDom['data.survey']) coldFeedDeferSlotPriority(ctrl, 'data.survey');
@@ -792,7 +633,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     primeHeroContainerInstance(ctrl);
   }
-
   function applyTwoColBrowseProto(target) {
     wrapColdHeroDataChanged(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdTwoColStamper(prop, cid) {
@@ -806,7 +646,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       return runWithColdHeroBoost(() => origApply.apply(this, arguments));
     });
   }
-
   function applyHeroCardProto(target) {
     wrapColdHeroDataChanged(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdHeroCardStamper(prop, cid, rec) {
@@ -821,7 +660,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       return runWithColdHeroBoost(() => origApply.apply(this, arguments));
     });
   }
-
   function primeHeroCardInstance(ctrl) {
     if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
     if (isColdChromeDeferActive()) {
@@ -831,7 +669,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     primeHeroContainerInstance(ctrl);
   }
-
   function applyRichGridProto(target) {
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperRichGridStamper(prop, cid, rec) {
       if (isTrimPayloadEnabled() && (prop === 'mastheadData' || cid === 'masthead-ad')) {
@@ -848,12 +685,10 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
       }
       return runWithColdHeroBoost(() => origApply.apply(this, arguments));
     });
-
     wrapMethod(target, 'dataChanged', (orig) => function hyperColdRichGridDataChanged() {
       return tryConsumePreSlicedOrLiveSlice(this, 'richGrid', COLD_FEED_INITIAL_ITEMS, 10, orig, arguments);
     });
   }
-
   function primeRichGridInstance(ctrl) {
     if (!ctrl || !config.enabled || !isObj(ctrl.stampDom)) return;
     if (isTrimPayloadEnabled() && ctrl.stampDom.mastheadData) coldFeedDeferSlotPriority(ctrl, 'mastheadData');
@@ -864,7 +699,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     primeHeroContainerInstance(ctrl);
   }
-
   const deferFeedTags = !isColdFeedRouteAtBoot;
   const deferAppTag = !isColdChromeRouteAtBoot;
   const deferLockupTag = !isColdFeedRouteAtBoot && !isColdWatchRouteAtBoot;
@@ -876,7 +710,6 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
   patchWatchComponent('ytd-rich-item-renderer', applyHeroCardProto, primeHeroCardInstance, deferFeedTags);
   patchWatchComponent('ytd-rich-grid-media', applyHeroCardProto, primeHeroCardInstance, deferFeedTags);
   patchWatchComponent('yt-lockup-view-model', applyHeroCardProto, primeHeroCardInstance, deferLockupTag);
-
   if (isFn(poPatchPolymerTarget)) {
     registerColdPagePatches(ctx, {
       patchWatchComponent,

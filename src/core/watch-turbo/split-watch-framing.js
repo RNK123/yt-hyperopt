@@ -1,0 +1,345 @@
+import { SAFE_YTI_HEADERS, forEachHeader, isFn, isStr, makeAbortError } from '../dom-helpers.js';
+import { extractGooglevideoOrigins } from './extractors.js';
+import { concatUint8Chunks, wtBindAbortSignal, wtCreateAbortController, wtSafeAbort, wtIsJsonObjectBytes, wtIsJsonObjectText, wtTrimPayloadAndCount } from './body-utils.js';
+import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
+import { trimWatchNextPayload } from '../payload-trimmer.js';
+
+const SPLIT_BYTES_UNPLAYABLE = [34, 85, 78, 80, 76, 65, 89, 65, 66, 76, 69, 34]; // "UNPLAYABLE"
+const SPLIT_BYTES_LOGIN_REQUIRED = [34, 76, 79, 71, 73, 78, 95, 82, 69, 81, 85, 73, 82, 69, 68, 34]; // "LOGIN_REQUIRED"
+const SPLIT_BYTES_STATUS_OK = [34, 115, 116, 97, 116, 117, 115, 34, 58, 34, 79, 75, 34]; // "status":"OK"
+const SPLIT_BYTES_STATUS_OK_SP = [34, 115, 116, 97, 116, 117, 115, 34, 58, 32, 34, 79, 75, 34]; // "status": "OK"
+const SPLIT_BYTES_STATUS_ERROR = [34, 115, 116, 97, 116, 117, 115, 34, 58, 34, 69, 82, 82, 79, 82, 34]; // "status":"ERROR"
+const SPLIT_BYTES_STATUS_ERROR_SP = [34, 115, 116, 97, 116, 117, 115, 34, 58, 32, 34, 69, 82, 82, 79, 82, 34]; // "status": "ERROR"
+const SPLIT_BYTES_BKA_ENF = [34, 98, 107, 97, 69, 110, 102, 111, 114, 99, 101, 109, 101, 110, 116, 77, 101, 115, 115, 97, 103, 101, 86, 105, 101, 119, 77, 111, 100, 101, 108, 34]; // "bkaEnforcementMessageViewModel"
+const SPLIT_BYTES_ENF_VM = [34, 101, 110, 102, 111, 114, 99, 101, 109, 101, 110, 116, 77, 101, 115, 115, 97, 103, 101, 86, 105, 101, 119, 77, 111, 100, 101, 108, 34]; // "enforcementMessageViewModel"
+
+const SPLIT_NEXT_TIMEOUT_MS = 8000;
+
+const SPLIT_PLAYER_PREFIX = '[{"responseContext":{},"playerResponse":';
+const SPLIT_PLAYER_SUFFIX =
+  ',"responseType":"STREAMING_WATCH_RESPONSE_TYPE_PLAYER_RESPONSE","subStreamResponseCompleted":true}';
+const SPLIT_NEXT_PREFIX = ',{"responseContext":{},"watchNextResponse":';
+const SPLIT_NEXT_SUFFIX =
+  ',"responseType":"STREAMING_WATCH_RESPONSE_TYPE_WATCH_NEXT_RESPONSE","subStreamResponseCompleted":true}]';
+
+const firefoxEnvCache = new WeakMap();
+function isFirefoxEnv(win) {
+  if (!win || typeof win !== 'object') return false;
+  let cached = firefoxEnvCache.get(win);
+  if (cached === undefined) {
+    cached = /Firefox\//i.test(String(win.navigator?.userAgent || ''));
+    firefoxEnvCache.set(win, cached);
+  }
+  return cached;
+}
+
+export function canUseSplitWatch(win, rt) {
+  if (!rt || !isFn(win?.ReadableStream) || !isFn(win?.Response)) return false;
+  return Boolean(rt.enc?.());
+}
+
+export function shouldUseSplitWatch(win, rt) {
+  if (!rt || (!rt.bufferedGw && !isFirefoxEnv(win))) return false;
+  return canUseSplitWatch(win, rt);
+}
+
+const SPLIT_FRAMING_STRS = [
+  [SPLIT_PLAYER_PREFIX, SPLIT_PLAYER_SUFFIX],
+  [SPLIT_NEXT_PREFIX, SPLIT_NEXT_SUFFIX],
+];
+const cachedSplitFraming = [null, null];
+export function getSplitFramingBytes(encoder, isNext) {
+  const idx = isNext ? 1 : 0;
+  return (
+    cachedSplitFraming[idx] ||
+    (cachedSplitFraming[idx] = {
+      prefix: encoder.encode(SPLIT_FRAMING_STRS[idx][0]),
+      suffix: encoder.encode(SPLIT_FRAMING_STRS[idx][1]),
+    })
+  );
+}
+
+export async function readSplitPlayerResponse(res, shouldCancel = null, rejectUnplayable = false) {
+  if (isFn(res.arrayBuffer)) {
+    const playerBytes = new Uint8Array(await res.arrayBuffer());
+    if (!wtIsJsonObjectBytes(playerBytes)) return { invalid: true };
+    if (
+      rejectUnplayable &&
+      (bytesIncludesAscii(playerBytes, SPLIT_BYTES_UNPLAYABLE) ||
+        bytesIncludesAscii(playerBytes, SPLIT_BYTES_LOGIN_REQUIRED) ||
+        ((bytesIncludesAscii(playerBytes, SPLIT_BYTES_STATUS_ERROR) ||
+          bytesIncludesAscii(playerBytes, SPLIT_BYTES_STATUS_ERROR_SP) ||
+          bytesIncludesAscii(playerBytes, SPLIT_BYTES_BKA_ENF) ||
+          bytesIncludesAscii(playerBytes, SPLIT_BYTES_ENF_VM)) &&
+          !bytesIncludesAscii(playerBytes, SPLIT_BYTES_STATUS_OK) &&
+          !bytesIncludesAscii(playerBytes, SPLIT_BYTES_STATUS_OK_SP)))
+    ) {
+      return { invalid: true };
+    }
+    if (shouldCancel?.()) return { cancelled: true };
+    return { playerRes: playerBytes, gvOrigins: extractGooglevideoOriginsFromBytes(playerBytes, 2) };
+  }
+  const playerText = await res.text();
+  if (!wtIsJsonObjectText(playerText)) return { invalid: true };
+  if (
+    rejectUnplayable &&
+    (playerText.includes('"UNPLAYABLE"') ||
+      playerText.includes('"LOGIN_REQUIRED"') ||
+      ((playerText.includes('"status":"ERROR"') ||
+        playerText.includes('"status": "ERROR"') ||
+        playerText.includes('"bkaEnforcementMessageViewModel"') ||
+        playerText.includes('"enforcementMessageViewModel"')) &&
+        !playerText.includes('"status":"OK"') &&
+        !playerText.includes('"status": "OK"')))
+  ) {
+    return { invalid: true };
+  }
+  if (shouldCancel?.()) return { cancelled: true };
+  return { playerRes: playerText, gvOrigins: extractGooglevideoOrigins(playerText, 2) };
+}
+
+export function extractCleanSplitHeaders(input, init, rt) {
+  const out = {};
+  const accept = (k, v) => {
+    if (v == null) return;
+    const lower = String(k).toLowerCase();
+    if (!SAFE_YTI_HEADERS.has(lower)) return;
+    const val = String(v).trim();
+    if (val) out[lower] = val;
+  };
+  const src = init?.headers || (!isStr(input) && input?.headers) || null;
+  if (src && !isFn(src.next)) forEachHeader(src, accept);
+  const fallback = rt.authHdr();
+  for (const [k, v] of Object.entries(fallback)) {
+    if (!out[k] && v != null) out[k] = v;
+  }
+  out['content-type'] = 'application/json';
+  return out;
+}
+
+export function splitWatchPreparePlayer(ctx, context, playerRequest, speculative, headers, priority, signal) {
+  const rawPlayerBody = { context, ...playerRequest };
+  const patchedPlayerBody = ctx.patchPlaybackPayload
+    ? ctx.patchPlaybackPayload(rawPlayerBody, { speculative })
+    : rawPlayerBody;
+  const playerOpts = {
+    method: 'POST',
+    credentials: 'include',
+    priority,
+    headers,
+    body: JSON.stringify(patchedPlayerBody),
+  };
+  if (signal) playerOpts.signal = signal;
+  return { playerOpts, shieldPatched: patchedPlayerBody !== rawPlayerBody };
+}
+
+export function splitWatchFrameChunk(encoder, payload, isNext) {
+  const bodyBytes = payload instanceof Uint8Array ? payload : payload?.bodyBytes || null;
+  if (bodyBytes) {
+    const { prefix, suffix } = getSplitFramingBytes(encoder, isNext);
+    return concatUint8Chunks([prefix, bodyBytes, suffix], prefix.byteLength + bodyBytes.byteLength + suffix.byteLength);
+  }
+  const [prefixStr, suffixStr] = SPLIT_FRAMING_STRS[isNext ? 1 : 0];
+  const text = isStr(payload) ? payload : payload?.bodyText || '';
+  return encoder.encode(`${prefixStr}${text}${suffixStr}`);
+}
+
+export function splitWatchBuildStreamResponse(
+  win,
+  ctx,
+  rt,
+  com,
+  videoId,
+  playerRes,
+  nextPromise,
+  retryNextFn,
+  opts
+) {
+  const RS = win.ReadableStream || globalThis.ReadableStream;
+  const encoder = rt.enc();
+  if (opts.shieldPatched && videoId && !opts.isSpeculative) {
+    ctx.onShieldPrefetchClaimed?.(videoId);
+  }
+  if (Array.isArray(opts.gvOrigins) && opts.gvOrigins.length > 0) {
+    com.emitGv(opts.gvOrigins);
+  }
+  const reqSignal = opts.reqSignal || null;
+  const abortController = opts.abortController || null;
+
+  let cancelled = false;
+  let detachAbort = () => {};
+  const enqueueNextMicrotask =
+    typeof win.queueMicrotask === 'function'
+      ? (fn) => win.queueMicrotask(fn)
+      : typeof globalThis.queueMicrotask === 'function'
+        ? (fn) => globalThis.queueMicrotask(fn)
+        : (fn) => Promise.resolve().then(fn);
+
+  const stream = new RS({
+    start(ctrl) {
+      try {
+        if (playerRes instanceof Uint8Array) {
+          const { prefix, suffix } = getSplitFramingBytes(encoder, false);
+          ctrl.enqueue(prefix);
+          ctrl.enqueue(playerRes);
+          ctrl.enqueue(suffix);
+        } else {
+          ctrl.enqueue(splitWatchFrameChunk(encoder, playerRes, false));
+        }
+        playerRes = null;
+      } catch (err) {
+        detachAbort();
+        ctrl.error(err);
+        return;
+      }
+
+      detachAbort = wtBindAbortSignal(reqSignal, () => {
+        cancelled = true;
+        wtSafeAbort(abortController);
+        try {
+          ctrl.error(reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win));
+        } catch {}
+      });
+
+      const resolveNext = () =>
+        Promise.resolve(nextPromise)
+          .catch(() => null)
+          .then((res) => {
+            const hasValidRes = Boolean(res && (wtIsJsonObjectBytes(res.bodyBytes) || wtIsJsonObjectText(res.bodyText)));
+            if (hasValidRes || cancelled || reqSignal?.aborted || !isFn(retryNextFn)) {
+              return res;
+            }
+            return Promise.resolve(retryNextFn()).catch(() => null);
+          });
+
+      const enqueueNextAndClose = (nextRes, hasNextBytes) => {
+        if (cancelled || reqSignal?.aborted) {
+          detachAbort();
+          return;
+        }
+        detachAbort();
+        try {
+          if (hasNextBytes) {
+            const { prefix, suffix } = getSplitFramingBytes(encoder, true);
+            ctrl.enqueue(prefix);
+            ctrl.enqueue(nextRes.bodyBytes);
+            ctrl.enqueue(suffix);
+          } else {
+            ctrl.enqueue(splitWatchFrameChunk(encoder, nextRes.bodyText, true));
+          }
+          ctrl.close();
+        } catch {
+          // Ignore already-closed/errored stream
+        }
+      };
+
+      resolveNext()
+        .then((nextRes) => {
+          if (cancelled || reqSignal?.aborted) {
+            detachAbort();
+            return;
+          }
+          const hasNextBytes = Boolean(nextRes && wtIsJsonObjectBytes(nextRes.bodyBytes));
+          const hasNextText = Boolean(nextRes && wtIsJsonObjectText(nextRes.bodyText));
+          if (!hasNextBytes && !hasNextText) {
+            detachAbort();
+            if (opts.isSpeculative && videoId) rt.ytSpecGw?.delete(videoId);
+            try {
+              ctrl.error(new Error('Split watch next failed'));
+            } catch {
+              // Ignore already-errored stream
+            }
+            return;
+          }
+          enqueueNextMicrotask(() => {
+            enqueueNextAndClose(nextRes, hasNextBytes);
+          });
+        })
+        .catch((err) => {
+          detachAbort();
+          if (opts.isSpeculative && videoId) rt.ytSpecGw?.delete(videoId);
+          if (cancelled || reqSignal?.aborted) return;
+          try {
+            ctrl.error(err || new Error('Split watch next failed'));
+          } catch {
+            // Ignore already-errored stream
+          }
+        });
+    },
+    cancel() {
+      cancelled = true;
+      detachAbort();
+      wtSafeAbort(abortController);
+    },
+  });
+
+  return new win.Response(stream, {
+    status: 200,
+    statusText: 'OK',
+    headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+  });
+}
+
+export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, nextBodyStr, priority, signal, startGen, isClaimedFn) {
+  const timeoutMs = typeof ctx?.splitNextTimeoutMs === 'number' && ctx.splitNextTimeoutMs > 0
+    ? ctx.splitNextTimeoutMs
+    : SPLIT_NEXT_TIMEOUT_MS;
+  const reqCtrl = wtCreateAbortController(ctx?.win);
+  const detachSignal = reqCtrl && signal ? wtBindAbortSignal(signal, () => wtSafeAbort(reqCtrl, signal.reason)) : () => {};
+  const setTimer = ctx?.win?.setTimeout || setTimeout;
+  const clearTimer = ctx?.win?.clearTimeout || clearTimeout;
+  let timedOut = false;
+  const timerId = reqCtrl && isFn(setTimer)
+    ? setTimer(() => {
+        timedOut = true;
+        wtSafeAbort(reqCtrl);
+      }, timeoutMs)
+    : null;
+  const cleanup = () => {
+    if (timerId !== null && isFn(clearTimer)) clearTimer(timerId);
+    detachSignal();
+  };
+  const opts = {
+    method: 'POST',
+    credentials: 'include',
+    priority,
+    headers,
+    body: nextBodyStr,
+  };
+  const activeSignal = reqCtrl?.signal || signal;
+  if (activeSignal) opts.signal = activeSignal;
+  return rt
+    .nf(nextUrl, opts)
+    .then(async (res) => {
+      if (timedOut || !res || res.status !== 200) {
+        if (!timedOut && res && (res.status === 401 || res.status === 403)) {
+          rt.onAuthRejected?.(res.status);
+        }
+        return null;
+      }
+      if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
+        return null;
+      }
+      const needStringTrim = Boolean(config.trimWatchPayload && !ctx.hasJsonParseHook);
+      if (!needStringTrim && isFn(res.arrayBuffer)) {
+        const buf = await res.arrayBuffer();
+        const bodyBytes = new Uint8Array(buf);
+        if (!wtIsJsonObjectBytes(bodyBytes)) return null;
+        if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
+          return null;
+        }
+        return { bodyText: null, bodyBytes };
+      }
+      const rawNextText = await res.text();
+      if (!wtIsJsonObjectText(rawNextText)) return null;
+      if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
+        return null;
+      }
+      const bodyText = needStringTrim
+        ? wtTrimPayloadAndCount(trimWatchNextPayload, rawNextText, config, stats).text
+        : rawNextText;
+      return { bodyText, bodyBytes: null };
+    })
+    .catch(() => null)
+    .finally(cleanup);
+}

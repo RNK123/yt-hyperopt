@@ -2,7 +2,7 @@
 // Kept in its own module so dom-recovery.js stays within the repo's 900-line modularity budget.
 
 import { clearTimer, getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
-import { SHIELD_GENUINE_ERROR_LINK, SHIELD_MODES, SHIELD_RELOAD_COOLDOWN_MS, SHIELD_SUPPORT_HELP_RE, SHIELD_UBO_UA_TAG_RE, isPreservedPlayerResponse, isRecoverablePlayabilityError, stripUboUaTag } from './payload.js';
+import { SHIELD_GENUINE_ERROR_LINK, SHIELD_MODES, SHIELD_RELOAD_COOLDOWN_MS, SHIELD_SUPPORT_HELP_RE, SHIELD_UBO_UA_TAG_RE, getShieldReloadCooldownMs, isPreservedPlayerResponse, isRecoverablePlayabilityError, stripUboUaTag } from './payload.js';
 
 export const PS_ERROR_SCREEN_SEL = 'yt-playability-error-supported-renderers#error-screen';
 const PS_WATCH_ERROR_SCREEN_SEL = 'ytd-watch-flexy yt-playability-error-supported-renderers#error-screen, ytd-watch-grid yt-playability-error-supported-renderers#error-screen, ytd-watch-flexy #error-screen, ytd-watch-grid #error-screen';
@@ -39,6 +39,81 @@ export function psScrubStaleUboUaTag(win, isActive) {
     const client = getYtcfgValue(win, 'INNERTUBE_CONTEXT')?.client;
     if (isStr(client?.userAgent) && SHIELD_UBO_UA_TAG_RE.test(client.userAgent)) client.userAgent = stripUboUaTag(client.userAgent);
   } catch {}
+}
+
+export function psReadCurrentTime(player, video = null) {
+  try {
+    if (isFn(player?.getCurrentTime)) {
+      const pt = player.getCurrentTime();
+      if (Number.isFinite(pt) && pt > 0) return pt;
+    }
+  } catch {}
+  try {
+    const v = video || player?.querySelector?.('video');
+    if (v && Number.isFinite(v.currentTime) && v.currentTime > 0) return v.currentTime;
+  } catch {}
+  return 0;
+}
+
+export function psMaybeRestorePlaylist(win, doc, player) {
+  const href = win?.location?.href || '';
+  if ((!href.includes('&list=') && !href.includes('?list=')) || !isFn(player?.getPlaylistId)) return;
+  try {
+    if (player.getPlaylistId() !== null) return;
+    const mgr = doc?.querySelector?.('yt-playlist-manager');
+    const data = mgr?.getPlaylistData?.();
+    if (data) { mgr.setPlaylistData?.(data); mgr.setPlayerPlaybackControlData?.({ playlistPanelRenderer: data }); }
+  } catch {}
+}
+
+export function psPerformShieldReload({ ctx, win, doc, stats, natives, env, player, targetId, st, startSeconds = 0, advance = false, reason = 'error', stalledAtStart = false, onMasked = null, onExhausted = null, onBeforeReload = null, onPendingResume = null } = {}) {
+  if (!targetId || !player || !isFn(player.loadVideoById)) return { ok: false, cooldown: false, exhausted: false };
+  const now = Date.now();
+  if (st) {
+    if (st.exhausted) { onExhausted?.(); return { ok: false, cooldown: false, exhausted: true }; }
+    const cooldownMs = getShieldReloadCooldownMs(st.retries || 0);
+    if (now - (st.lastReloadTs || 0) < cooldownMs) return { ok: false, cooldown: true, exhausted: false };
+    const isNoneMode = SHIELD_MODES[st.idx] === 'none';
+    const effectiveAdvance = advance || (isNoneMode && st.lastReloadIdx === st.idx);
+    if (effectiveAdvance && st.idx < SHIELD_MODES.length - 1) {
+      st.idx += 1;
+    } else if (effectiveAdvance || (st.retries || 0) >= SHIELD_MODES.length) {
+      st.exhausted = true;
+      env?.setVis?.(false);
+      onExhausted?.();
+      return { ok: false, cooldown: false, exhausted: true };
+    }
+    st.retries = (st.retries || 0) + 1;
+    st.lastReloadTs = now;
+    st.lastReloadIdx = st.idx;
+    if (SHIELD_MODES[st.idx] === 'none') env?.setVis?.(false);
+    else psScrubStaleUboUaTag(win, env?.isActive);
+  } else {
+    psScrubStaleUboUaTag(win, env?.isActive);
+  }
+  if (reason === 'error') onMasked?.();
+  onBeforeReload?.();
+  try {
+    const loadedId = player.getVideoData?.()?.video_id || player.getPlayerResponse?.()?.videoDetails?.videoId || null;
+    const sameVideoLoaded = !loadedId || loadedId === targetId;
+    const curTime = sameVideoLoaded && !stalledAtStart ? psReadCurrentTime(player) : 0;
+    const savedResume = st && Number.isFinite(st.resumeAt) && st.resumeAt > 1 ? st.resumeAt : 0;
+    const resumeAt = Number.isFinite(curTime) && curTime > 1 ? Math.floor(curTime) : (savedResume || startSeconds || 0);
+    if (resumeAt > 1) {
+      if (st) st.resumeAt = resumeAt;
+      onPendingResume?.({ videoId: targetId, time: resumeAt, armedAt: now, attempts: 0 });
+    } else {
+      onPendingResume?.(null);
+    }
+    ctx?.onShieldReloadVideo?.(targetId);
+    player.loadVideoById(targetId, resumeAt);
+    if (stats) stats.playerShieldRecoveries += 1;
+    ctx?.recordDiagEvent?.('player-shield', 'recovery', `reason=${reason || 'error'} mode=${SHIELD_MODES[st?.idx ?? 0]} retry=${st?.retries ?? 1}`);
+    natives?.setTimeout?.(() => psMaybeRestorePlaylist(win, doc, player), 400);
+    return { ok: true, cooldown: false, exhausted: false };
+  } catch {
+    return { ok: false, cooldown: false, exhausted: false };
+  }
 }
 
 export function isElDomHidden(el) {
@@ -255,6 +330,8 @@ export function createBootErrorGuard(ctx, env) {
     },
   });
   let disposed = false;
+  let pendingBootResume = null;
+  const PS_RESUME_VERIFY_TTL_MS = 20000;
 
   let spineObs = null;
   let spineTarget = null;
@@ -432,6 +509,15 @@ export function createBootErrorGuard(ctx, env) {
         toggleErrorScreenVisibility(false);
         return;
       }
+      const effectivePr = pr || initPr;
+      if (effectivePr?.playabilityStatus?.status === 'ERROR' && !isRecoverablePlayabilityError(effectivePr) && !domErr.matched) {
+        errRetry.clear();
+        env.clearPendingError?.();
+        env.exhaust?.(effectivePr?.videoDetails?.videoId || info.videoId);
+        env.setVis?.(false);
+        toggleErrorScreenVisibility(false);
+        return;
+      }
       if (player && isLiveVideoPlaying(player)) {
         disconnectAllSpineAndFinders();
         if (toggleErrorScreenVisibility.isHidden() || domErr.matched || flexyUnavailable) {
@@ -462,37 +548,49 @@ export function createBootErrorGuard(ctx, env) {
         return;
       }
       const st = env.vidState?.(vid);
-      if (st) {
-        if (st.exhausted) { toggleErrorScreenVisibility(false); return; }
-        const now = Date.now();
-        if (now - (st.lastReloadTs || 0) < SHIELD_RELOAD_COOLDOWN_MS) { errRetry.arm(); return; }
-        const isNoneMode = SHIELD_MODES[st.idx] === 'none';
-        const shouldAdvance = (st.patchedOnce && st.idx === st.lastPatchedIdx) || (!st.patchedOnce && st.retries > 0);
-        const effectiveAdvance = shouldAdvance || (isNoneMode && st.lastReloadIdx === st.idx);
-        if (effectiveAdvance && st.idx < SHIELD_MODES.length - 1) {
-          st.idx += 1;
-        } else if (effectiveAdvance || (st.retries || 0) >= SHIELD_MODES.length) {
-          st.exhausted = true;
-          env.setVis?.(false);
-          toggleErrorScreenVisibility(false);
-          return;
-        }
-        st.retries = (st.retries || 0) + 1;
-        st.lastReloadTs = now;
-        st.lastReloadIdx = st.idx;
-        if (SHIELD_MODES[st.idx] === 'none') env.setVis?.(false);
-        else psScrubStaleUboUaTag(win, env.isActive);
-      } else {
-        psScrubStaleUboUaTag(win, env.isActive);
-      }
-      ctx.onShieldReloadVideo?.(vid);
-      player.loadVideoById(vid, info.startSeconds || 0);
-      if (stats) stats.playerShieldRecoveries += 1;
-      ctx.recordDiagEvent?.('player-shield', 'recovery', `reason=error mode=${SHIELD_MODES[st?.idx ?? 0]} retry=${st?.retries ?? 1}`);
+      const shouldAdvance = st ? ((st.patchedOnce && st.idx === st.lastPatchedIdx) || (!st.patchedOnce && st.retries > 0)) : false;
+      const res = psPerformShieldReload({
+        ctx, win, doc, stats, natives, env, player, targetId: vid, st,
+        startSeconds: info.startSeconds || 0,
+        advance: shouldAdvance,
+        reason: 'error',
+        stalledAtStart: true,
+        onExhausted: () => toggleErrorScreenVisibility(false),
+        onPendingResume: (prState) => { pendingBootResume = prState; },
+      });
+      if (res.cooldown) { errRetry.arm(); return; }
+      if (!res.ok) return;
       env.clearPendingError?.();
       errRetry.clear();
     } catch {}
   }
+
+  function verifyBootResume(video) {
+    if (!pendingBootResume) return false;
+    const pr = pendingBootResume;
+    if (Date.now() - pr.armedAt > PS_RESUME_VERIFY_TTL_MS) { pendingBootResume = null; return false; }
+    const info = env.watch?.() || {};
+    const player = info.player || doc?.getElementById?.('movie_player') || null;
+    const videoId = info.videoId;
+    if (!videoId || videoId !== pr.videoId) { pendingBootResume = null; return false; }
+    const cur = psReadCurrentTime(player, video);
+    if (cur >= pr.time - 2) {
+      pendingBootResume = null;
+      const st = env.vidState?.(videoId);
+      if (st) st.resumeAt = 0;
+      return false;
+    }
+    if (pr.attempts < 2 && cur <= 2) {
+      pr.attempts += 1;
+      try {
+        if (isFn(player?.seekTo)) { player.seekTo(pr.time, true); return true; }
+        if (video && typeof video.currentTime === 'number') { video.currentTime = pr.time; return true; }
+      } catch {}
+    }
+    if (pr.attempts >= 2) pendingBootResume = null;
+    return false;
+  }
+  function clearBootResume() { pendingBootResume = null; }
 
   function attachWatchNodes() {
     if (disposed) return;
@@ -518,8 +616,8 @@ export function createBootErrorGuard(ctx, env) {
     maskErr,
     showErr: () => toggleErrorScreenVisibility(false),
     keepErrHidden: () => { if (env.isActive?.()) keepErrorScreenHiddenInDom(doc, win, toggleErrorScreenVisibility, PS_CAPTCHA_GUARD_SEL, Boolean(env.href?.()?.watch)); },
-    verifyResume: () => false,
-    clearResume: () => {},
+    verifyResume: verifyBootResume,
+    clearResume: clearBootResume,
     attachObs: attachWatchNodes,
     detachObs: () => { errRetry.clear(); disconnectAll(); toggleErrorScreenVisibility(false); },
     dispose,

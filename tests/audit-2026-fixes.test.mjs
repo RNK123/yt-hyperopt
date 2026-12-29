@@ -1965,7 +1965,10 @@ test('flashbang-defender clears pending preview on external updateConfig, syncs 
 
 test('extension bridge.js, popup.js, and background.js work under Chromium chrome.* namespace with sendResponse', async () => {
   const bridgeSrc = fs.readFileSync(path.join(ROOT, 'extension/bridge.js'), 'utf8');
-  const bgSrc = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
+  const bgSrc =
+    fs.readFileSync(path.join(ROOT, 'src/background/caches.js'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
 
   let onMessageCb = null;
   const saved = [];

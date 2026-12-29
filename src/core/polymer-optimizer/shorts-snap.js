@@ -1,65 +1,17 @@
 import { isFn, isShortsPath, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
 import { poDeferAfterFsPolish, poMarkPatched, poPatchPolymerTarget, poWrapMethod } from './patch-utils.js';
 import { createShortsSelfHeal, SHORTS_WATCHDOG_FAST_MS } from './shorts-recovery.js';
-
-const SHORTS_CINEMATIC_METHODS = ['initCinematicController', 'moveCinematicsToVideo'];
-const SHORTS_WHEEL_EXCLUDE_SELECTOR =
-  'ytd-engagement-panel-section-list-renderer, #anchored-panel, #shorts-panel-container, ytd-comments, ytd-macro-markers-list-renderer, tp-yt-paper-dialog, ytd-popup-container, yt-sheet-view-model, yt-dialog-view-model, .ytp-popup, [role="dialog"], [role="menu"], input, textarea, select';
-const SHORTS_WHEEL_COOLDOWN_MS = 50;
-const SHORTS_TRACKPAD_COOLDOWN_MS = 180;
-const SHORTS_DISCRETE_WHEEL_THRESHOLD = 80;
-const SHORTS_WHEEL_PIXEL_THRESHOLD = 24;
-const SHORTS_WHEEL_ACCUM_RESET_MS = 140;
-const SHORTS_PAUSE_CONTROLS_SELECTOR = '#shorts-player, ytd-shorts-player-controls, desktop-shorts-player-controls, #play-pause-button-shape';
-const SHORTS_SNAP_EPSILON_PX = 4;
-const SHORTS_SCROLLABLE_CACHE_MS = 200;
-const POLYMER_OVERLAY_TAGS = ['tp-yt-iron-dropdown', 'tp-yt-paper-dialog'];
-const SHORTS_NON_SCROLLABLE_TAGS = new Set([
-  'VIDEO',
-  'SVG',
-  'PATH',
-  'IMG',
-  'CANVAS',
-  'BUTTON',
-  'A',
-  'SPAN',
-  'YT-ICON',
-  'YT-ICON-SHAPE',
-  'YT-ICON-WRAPPER',
-  'YT-TOUCH-FEEDBACK-SHAPE',
-  'YT-ATTRIBUTED-STRING',
-  'BUTTON-VIEW-MODEL',
-  'LIKE-BUTTON-VIEW-MODEL',
-  'TOGGLE-BUTTON-VIEW-MODEL',
-  'PIVOT-BUTTON-VIEW-MODEL',
-  'YT-DECORATED-AVATAR-VIEW-MODEL',
-  'YT-AVATAR-SHAPE',
-  'VOLUME-CONTROLS',
-  'YTD-REEL-PLAYER-OVERLAY-RENDERER',
-  'YTD-REEL-PLAYER-OVERLAY-RENDERER-COW',
-  'YT-REEL-PLAYER-OVERLAY-VIEW-MODEL',
-  'REEL-ACTION-BAR-VIEW-MODEL',
-  'YT-REEL-METAPANEL-VIEW-MODEL',
-  'YT-SHORTS-VIDEO-TITLE-VIEW-MODEL',
-  'SHORTS-VIDEO-TITLE-VIEW-MODEL',
-  'YTD-SHORTS-PLAYER-CONTROLS',
-  'DESKTOP-SHORTS-PLAYER-CONTROLS',
-  'REEL-PLAYER-HEADER-RENDERER',
-  'YTD-REEL-PLAYER-HEADER-RENDERER',
-  'YT-SHORTS-SUGGESTED-ACTION-VIEW-MODEL',
-  'YTD-REEL-VIDEO-RENDERER',
-  'YTD-REEL-VIDEO-RENDERER-COW',
-  'YTD-SHORTS',
-  'YTD-APP',
-  'YTD-PAGE-MANAGER',
-]);
-
+import {
+  SHORTS_CINEMATIC_METHODS, SHORTS_WHEEL_EXCLUDE_SELECTOR, SHORTS_WHEEL_COOLDOWN_MS,
+  SHORTS_TRACKPAD_COOLDOWN_MS, SHORTS_DISCRETE_WHEEL_THRESHOLD, SHORTS_WHEEL_PIXEL_THRESHOLD,
+  SHORTS_WHEEL_ACCUM_RESET_MS, SHORTS_PAUSE_CONTROLS_SELECTOR, SHORTS_SNAP_EPSILON_PX,
+  SHORTS_SCROLLABLE_CACHE_MS, SHORTS_SLIDE_CACHE_MS, POLYMER_OVERLAY_TAGS, SHORTS_NON_SCROLLABLE_TAGS,
+} from './shorts-snap-constants.js';
 export function installDeferredShortsSnap(ctx) {
   if (!ctx || ctx.__ythoShortsSnapInstalled) return;
   const { win, doc, config } = ctx;
   if (!win?.customElements || !isFn(win.customElements.define)) return;
   ctx.__ythoShortsSnapInstalled = true;
-
   const boundShortsScrollers = new WeakSet();
   const scrollerSnapAlignStart = new WeakMap();
   const scrollerPaddingCache = new WeakMap();
@@ -67,36 +19,39 @@ export function installDeferredShortsSnap(ctx) {
   const scrollableNodeCache = new WeakMap();
   const activeShortsEntries = new Set();
   const navResetCallbacks = new Set();
+  const shortsSlideListCache = new WeakMap();
   const initPath = win.location?.pathname;
   let shortsNavGen = 0;
   let shortsResizeGen = 0;
-
+  let shortsResizeTimer = null;
   onSharedEvent(win, 'resize', () => {
-    shortsResizeGen += 1;
+    const setResizeTimer = ctx?.natives?.setTimeout || win?.setTimeout?.bind?.(win) || setTimeout;
+    const clearResizeTimer = ctx?.natives?.clearTimeout || win?.clearTimeout?.bind?.(win) || clearTimeout;
+    if (shortsResizeTimer !== null) {
+      try { clearResizeTimer(shortsResizeTimer); } catch {}
+    }
+    shortsResizeTimer = setResizeTimer(() => {
+      shortsResizeTimer = null;
+      shortsResizeGen += 1;
+    }, 100);
   }, { passive: true });
-
   const getFsPolishUntil = () => ctx.fsPolishUntil || 0;
   const isInFsPolishWindow = () => getFsPolishUntil() > 0 && Date.now() < getFsPolishUntil();
-
   onSharedEvent(win, 'yt-navigate-start', () => {
     shortsNavGen += 1;
     for (const entry of navResetCallbacks) {
       try { entry.reset(); } catch {}
-      if (entry.scroller?.isConnected === false) {
+      if (entry.scroller?.isConnected === false || !entry.scroller?.parentNode || entry.scroller.parentNode !== entry.parentNode) {
         navResetCallbacks.delete(entry);
       }
     }
     for (const entry of activeShortsEntries) {
-      if (entry.scroller?.isConnected === false) {
+      try { entry.clearHeal?.(); } catch {}
+      if (entry.scroller?.isConnected === false || !entry.scroller?.parentNode || entry.scroller.parentNode !== entry.parentNode) {
         activeShortsEntries.delete(entry);
-        continue;
-      }
-      if (!isShortsPath(win.location?.pathname || '')) {
-        try { entry.clearHeal?.(); } catch {}
       }
     }
   }, { passive: true });
-
   if (doc && isFn(doc.addEventListener)) {
     const isEditableTarget = (raw) => {
       const t = unwrapTextNode(raw);
@@ -106,7 +61,6 @@ export function installDeferredShortsSnap(ctx) {
       if (t.isContentEditable) return true;
       return Boolean(isFn(t.closest) && t.closest('[contenteditable="true"], [contenteditable=""], input, textarea, select'));
     };
-
     onSharedEvent(doc, 'keydown', (ev) => {
       if (!config.enabled || activeShortsEntries.size === 0) return;
       if (isEditableTarget(ev?.target)) return;
@@ -127,7 +81,6 @@ export function installDeferredShortsSnap(ctx) {
         }
       }
     }, { capture: true, passive: true });
-
     onSharedEvent(doc, 'click', (ev) => {
       if (!config.enabled || activeShortsEntries.size === 0) return;
       const t = unwrapTextNode(ev?.target);
@@ -148,7 +101,6 @@ export function installDeferredShortsSnap(ctx) {
         }
       }
     }, { capture: true, passive: true });
-
     onSharedEvent(doc, 'pause', (ev) => {
       if (!config.enabled || activeShortsEntries.size === 0) return;
       const t = unwrapTextNode(ev?.target);
@@ -165,7 +117,6 @@ export function installDeferredShortsSnap(ctx) {
         }
       }
     }, { capture: true, passive: true });
-
     onSharedEvent(doc, 'play', (ev) => {
       if (!config.enabled || activeShortsEntries.size === 0) return;
       const t = unwrapTextNode(ev?.target);
@@ -182,7 +133,6 @@ export function installDeferredShortsSnap(ctx) {
       }
     }, { capture: true, passive: true });
   }
-
   function wrapShortsScrollThrottle(instance) {
     poWrapMethod(instance?.scrollToVideoThrottle, 'fire', (origFire) => function hyperInstantShortsScroll(index, behavior) {
       if (config.enabled && config.disableHeavyTransitions) {
@@ -193,7 +143,6 @@ export function installDeferredShortsSnap(ctx) {
       return origFire.apply(this, arguments);
     });
   }
-
   function hasScrollableAncestor(node, boundary, now = Date.now()) {
     let el = unwrapTextNode(node);
     if (!el || el.tagName === 'VIDEO' || el.id === 'shorts-player') return false;
@@ -250,7 +199,6 @@ export function installDeferredShortsSnap(ctx) {
     }
     return result;
   }
-
   function getShortsSlideEl(shortsEl, index) {
     if (isFn(shortsEl?.getActiveReelVideo)) {
       const active = shortsEl.getActiveReelVideo(index);
@@ -260,7 +208,6 @@ export function installDeferredShortsSnap(ctx) {
     }
     return shortsEl?.querySelector?.(`.reel-video-in-sequence-new[id="${index}"]`) || null;
   }
-
   function getScrollerScrollPaddingTop(scroller) {
     const cached = scrollerPaddingCache.get(scroller);
     if (cached && cached.gen === shortsResizeGen) return cached.padding;
@@ -270,7 +217,6 @@ export function installDeferredShortsSnap(ctx) {
     scrollerPaddingCache.set(scroller, { gen: shortsResizeGen, padding });
     return padding;
   }
-
   function isStartAlignedSlide(scroller, slideEl) {
     if (!slideEl) return false;
     const cached = scrollerSnapAlignStart.get(slideEl);
@@ -289,7 +235,6 @@ export function installDeferredShortsSnap(ctx) {
     scrollerSnapAlignStart.set(slideEl, { isStart, gen: shortsResizeGen });
     return isStart;
   }
-
   function computeSnapTop(scroller, slideEl, preSr = null, preTr = null) {
     const sr = preSr || (isFn(scroller?.getBoundingClientRect) ? scroller.getBoundingClientRect() : null);
     const tr = preTr || (isFn(slideEl?.getBoundingClientRect) ? slideEl.getBoundingClientRect() : null);
@@ -304,7 +249,6 @@ export function installDeferredShortsSnap(ctx) {
     }
     return null;
   }
-
   function scrollScrollerInstant(scroller, top) {
     if (isFn(scroller.scrollTo)) {
       scroller.scrollTo({ top, behavior: 'instant' });
@@ -312,7 +256,6 @@ export function installDeferredShortsSnap(ctx) {
       scroller.scrollTop = top;
     }
   }
-
   function snapScrollerToSlide(scroller, slideEl, onlyIfMisaligned = false, preSr = null, preTr = null) {
     if (!scroller || !slideEl) return false;
     const nextTop = computeSnapTop(scroller, slideEl, preSr, preTr);
@@ -329,9 +272,8 @@ export function installDeferredShortsSnap(ctx) {
     }
     return false;
   }
-
   function findNearestShortsSlide(shortsEl, scroller) {
-    if (!isFn(scroller?.getBoundingClientRect)) return null;
+    if (!shortsEl || !isFn(scroller?.getBoundingClientRect)) return null;
     const cachedMetrics = scrollerSlideMetrics.get(scroller);
     if (cachedMetrics && cachedMetrics.gen === shortsResizeGen && cachedMetrics.step > 0) {
       const estIdx = Math.max(0, Math.round((scroller.scrollTop || 0) / cachedMetrics.step));
@@ -353,7 +295,6 @@ export function installDeferredShortsSnap(ctx) {
     let best = null;
     let bestRect = null;
     let bestDist = Infinity;
-
     const consider = (el) => {
       if (!el || !isFn(el.getBoundingClientRect)) return;
       const tr = el.getBoundingClientRect();
@@ -365,7 +306,6 @@ export function installDeferredShortsSnap(ctx) {
         bestRect = tr;
       }
     };
-
     const rawIdx = Number(shortsEl?.index);
     if (Number.isInteger(rawIdx) && rawIdx >= 0) {
       const curSlide = getShortsSlideEl(shortsEl, rawIdx);
@@ -384,8 +324,24 @@ export function installDeferredShortsSnap(ctx) {
         }
       }
     }
-
-    const slides = shortsEl?.querySelectorAll?.('.reel-video-in-sequence-new');
+    let slideCache = shortsSlideListCache.get(shortsEl);
+    if (
+      slideCache &&
+      (slideCache.gen !== shortsNavGen ||
+        Date.now() - slideCache.ts >= SHORTS_SLIDE_CACHE_MS ||
+        !slideCache.slides[0]?.isConnected)
+    ) {
+      slideCache = null;
+      shortsSlideListCache.delete(shortsEl);
+    }
+    if (!slideCache) {
+      const queriedSlides = shortsEl?.querySelectorAll?.('.reel-video-in-sequence-new');
+      slideCache = queriedSlides
+        ? { gen: shortsNavGen, slides: Array.from(queriedSlides), ts: Date.now() }
+        : null;
+      if (slideCache) shortsSlideListCache.set(shortsEl, slideCache);
+    }
+    const slides = slideCache?.slides;
     if (!slides || slides.length === 0) return best ? { slide: best, sr, tr: bestRect } : null;
     const scanRange = (lo, hi) => {
       for (let i = lo; i <= hi; i++) consider(slides[i]);
@@ -397,7 +353,6 @@ export function installDeferredShortsSnap(ctx) {
     scanRange(0, Math.min(slides.length - 1, 8));
     return best ? { slide: best, sr, tr: bestRect } : null;
   }
-
   function attachShortsWheelSnap(shortsEl) {
     const scroller =
       shortsEl?.shortsContainer ||
@@ -407,10 +362,8 @@ export function installDeferredShortsSnap(ctx) {
       return;
     }
     boundShortsScrollers.add(scroller);
-
     const setTimer = (ctx?.natives?.setTimeout || win?.setTimeout?.bind?.(win) || setTimeout);
     const clearTimer = (ctx?.natives?.clearTimeout || win?.clearTimeout?.bind?.(win) || clearTimeout);
-
     let lastJumpAt = 0;
     let lastWheelCooldownMs = SHORTS_WHEEL_COOLDOWN_MS;
     let lastProgrammaticSnapAt = 0;
@@ -421,14 +374,12 @@ export function installDeferredShortsSnap(ctx) {
     let pendingNavGen = -1;
     let wheelAccum = 0;
     let lastDeltaAt = 0;
-
     const resetPending = () => {
       pendingFromIndex = null;
       pendingTargetIndex = null;
       pendingTargetTop = null;
       wheelAccum = 0;
     };
-
     const heal = createShortsSelfHeal({
       win,
       doc,
@@ -441,10 +392,9 @@ export function installDeferredShortsSnap(ctx) {
       resetPending,
     });
     const { reset, scheduleHeal, syncIndexResetPause, onJumpCommitted, touch } = heal;
-
-    navResetCallbacks.add({ scroller, reset });
+    navResetCallbacks.add({ scroller, parentNode: scroller.parentNode, reset });
+    heal.parentNode = scroller.parentNode;
     activeShortsEntries.add(heal);
-
     scroller.addEventListener(
       'scroll',
       () => {
@@ -456,7 +406,6 @@ export function installDeferredShortsSnap(ctx) {
       },
       { passive: true }
     );
-
     scroller.addEventListener(
       'wheel',
       (ev) => {
@@ -465,7 +414,6 @@ export function installDeferredShortsSnap(ctx) {
         const dy = Number(ev.deltaY) || 0;
         const dx = Number(ev.deltaX) || 0;
         if (dy === 0 || Math.abs(dx) > Math.abs(dy)) return;
-
         const rawTarget = unwrapTextNode(ev.target);
         if (rawTarget && isFn(rawTarget.closest) && rawTarget.closest(SHORTS_WHEEL_EXCLUDE_SELECTOR)) {
           return;
@@ -477,7 +425,6 @@ export function installDeferredShortsSnap(ctx) {
           ev.preventDefault?.();
           return;
         }
-
         let effectiveDelta;
         if ((ev.deltaMode || 0) === 0 && Math.abs(dy) < SHORTS_WHEEL_PIXEL_THRESHOLD) {
           if (
@@ -500,7 +447,6 @@ export function installDeferredShortsSnap(ctx) {
           lastDeltaAt = now;
           effectiveDelta = dy;
         }
-
         const dir = effectiveDelta > 0 ? 1 : -1;
         const rawIndex = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
         const usePending =
@@ -511,7 +457,6 @@ export function installDeferredShortsSnap(ctx) {
           (pendingTargetTop === null || Math.abs((scroller.scrollTop || 0) - pendingTargetTop) <= 40);
         const baseIndex = usePending ? pendingTargetIndex : rawIndex;
         const nextIndex = baseIndex + dir;
-
         if (shortsEl.cowCarousel && isFn(shortsEl.carouselScrollToIndex)) {
           if (isFn(shortsEl.getShortAtIndex) && !shortsEl.getShortAtIndex(nextIndex)) {
             if (dir < 0) {
@@ -533,7 +478,6 @@ export function installDeferredShortsSnap(ctx) {
           onJumpCommitted(now);
           return;
         }
-
         const targetSlide = getShortsSlideEl(shortsEl, nextIndex);
         if (!targetSlide) {
           if (dir < 0) {
@@ -543,7 +487,6 @@ export function installDeferredShortsSnap(ctx) {
           }
           return;
         }
-
         ev.preventDefault?.();
         lastJumpAt = now;
         lastWheelCooldownMs = isDiscrete ? SHORTS_WHEEL_COOLDOWN_MS : SHORTS_TRACKPAD_COOLDOWN_MS;
@@ -566,7 +509,6 @@ export function installDeferredShortsSnap(ctx) {
       },
       { passive: false }
     );
-
     scroller.addEventListener(
       'scrollend',
       () => {
@@ -584,10 +526,8 @@ export function installDeferredShortsSnap(ctx) {
       },
       { passive: true }
     );
-
     // initial? no
   }
-
   function syncShortsAfterFullscreen() {
     shortsResizeGen += 1;
     for (const entry of activeShortsEntries) {
@@ -635,9 +575,7 @@ export function installDeferredShortsSnap(ctx) {
       }
     }
   }
-
   ctx.syncShortsAfterFullscreen = syncShortsAfterFullscreen;
-
   if (doc && isFn(doc.addEventListener)) {
     const fsHandler = () => {
       syncShortsAfterFullscreen();
@@ -646,7 +584,6 @@ export function installDeferredShortsSnap(ctx) {
       try { doc.addEventListener(type, fsHandler, { passive: true }); } catch {}
     }
   }
-
   function applyShortsMethods(target) {
     for (let i = 0; i < SHORTS_CINEMATIC_METHODS.length; i++) {
       poWrapMethod(target, SHORTS_CINEMATIC_METHODS[i], (orig) => function hyperShortsNoAmbient() {
@@ -667,7 +604,6 @@ export function installDeferredShortsSnap(ctx) {
       return res;
     });
   }
-
   function rewriteSmoothScrollMethod(ctor, method) {
     const proto = ctor?.prototype;
     if (!poMarkPatched(proto)) return;
@@ -684,7 +620,6 @@ export function installDeferredShortsSnap(ctx) {
       return orig.apply(this, arguments);
     });
   }
-
   function applyOverlayMethods(target) {
     poWrapMethod(target, 'refit', (orig) => function hyperOverlayRefit() {
       if (!config.enabled || !config.disableHeavyTransitions) {
@@ -704,7 +639,6 @@ export function installDeferredShortsSnap(ctx) {
       return orig.apply(this, arguments);
     });
   }
-
   const ce = win.customElements;
   const hasWhenDefined = isFn(ce.whenDefined);
   const isShortsNow = () => isShortsPath(win.location?.pathname);
@@ -721,7 +655,6 @@ export function installDeferredShortsSnap(ctx) {
     poPatchPolymerTarget(ctor, applyShortsMethods);
     bindMountedShorts();
   };
-
   const shortsEntries = [
     ['ytd-shorts', patchShortsCtor, isInitialShorts],
     ['ytd-reel-video-renderer', (ctor) => rewriteSmoothScrollMethod(ctor, 'scrollIntoView'), isInitialShorts],
@@ -730,7 +663,6 @@ export function installDeferredShortsSnap(ctx) {
   for (let i = 0; i < POLYMER_OVERLAY_TAGS.length; i++) {
     shortsEntries.push([POLYMER_OVERLAY_TAGS[i], (ctor) => poPatchPolymerTarget(ctor, applyOverlayMethods), false]);
   }
-
   // Share installPolymerOptimizer's single self-unwrapping customElements hook when available
   // so we never stack a second ce.define wrapper when ce.whenDefined is absent.
   if (isFn(ctx.__ythoRegPolyTag)) {
@@ -740,12 +672,10 @@ export function installDeferredShortsSnap(ctx) {
     if (isFn(ce.get) && (isInitialShorts || isShortsNow())) bindMountedShorts();
     return;
   }
-
   const tagPatches = new Map();
   for (let i = 0; i < shortsEntries.length; i++) {
     tagPatches.set(shortsEntries[i][0], shortsEntries[i][1]);
   }
-
   if (isFn(ce.get)) {
     for (const [tag, patch] of tagPatches) {
       const existing = ce.get(tag);
@@ -756,9 +686,7 @@ export function installDeferredShortsSnap(ctx) {
     }
     if (isInitialShorts || isShortsNow()) bindMountedShorts();
   }
-
   if (tagPatches.size === 0) return;
-
   if (hasWhenDefined) {
     for (const [tag, patch] of tagPatches) {
       try {
@@ -771,7 +699,6 @@ export function installDeferredShortsSnap(ctx) {
     tagPatches.clear();
     return;
   }
-
   // Standalone fallback when called without installPolymerOptimizer and without ce.whenDefined
   const rawDefine = ce.define;
   const nativeDefine =
@@ -779,7 +706,6 @@ export function installDeferredShortsSnap(ctx) {
       ? rawDefine.bind(ce)
       : (n, c, o) => (o !== undefined ? rawDefine.call(ce, n, c, o) : rawDefine.call(ce, n, c));
   const hadOwnDefine = Object.prototype.hasOwnProperty.call(ce, 'define');
-
   function maybeRestoreDefine() {
     if (tagPatches.size > 0 || ce.define !== hyperShortsDefine) return;
     try {
@@ -791,7 +717,6 @@ export function installDeferredShortsSnap(ctx) {
       }
     } catch {}
   }
-
   function hyperShortsDefine(name, ctor, options) {
     const patch = tagPatches.get(name);
     if (patch !== undefined) {
@@ -801,6 +726,5 @@ export function installDeferredShortsSnap(ctx) {
     }
     return options !== undefined ? nativeDefine(name, ctor, options) : nativeDefine(name, ctor);
   }
-
   ce.define = hyperShortsDefine;
 }

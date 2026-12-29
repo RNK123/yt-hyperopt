@@ -120,28 +120,25 @@ test('interactions pointerover normalizes Text nodes and checks shadow host befo
 });
 
 test('bootHyperOptDeferred guide toggle keys match Enter, Space, Spacebar on #guide-button', () => {
-  const src = readSrc('src/core/bootstrap-deferred.js');
+  const src = readSrc('src/core/bootstrap-deferred/media-staging.js');
 
-  const guideKeysIdx = src.indexOf("ev?.key === 'Enter' || ev?.key === ' ' || ev?.key === 'Spacebar'");
-  assert.ok(guideKeysIdx !== -1, 'isGuideToggle matches Enter, space, and legacy Spacebar');
+  const guideKeysIdx = src.indexOf("['Enter', ' ', 'Spacebar'].includes(ev?.key)");
+  assert.ok(guideKeysIdx !== -1, 'guide toggle matches Enter, space, and legacy Spacebar');
 
-  const isGuideToggleBlock = src.slice(src.indexOf('const isGuideToggle ='), src.indexOf('if (isGuideToggle)'));
+  const guideBlock = src.slice(src.indexOf('const guide ='), src.indexOf('if (guide)'));
   assert.ok(
-    /evType === 'keydown' && \(ev\?\.key === 'Enter' \|\| ev\?\.key === ' ' \|\| ev\?\.key === 'Spacebar'\)/.test(isGuideToggleBlock),
-    'keydown branch of isGuideToggle covers all three key values'
+    guideBlock.includes("['Enter', ' ', 'Spacebar'].includes(ev?.key)"),
+    'keydown branch covers all three key values'
   );
-  assert.ok(isGuideToggleBlock.includes("closest('#guide-button')"), 'guide toggle is gated on #guide-button');
+  assert.ok(guideBlock.includes("closest('#guide-button')"), 'guide toggle is gated on #guide-button');
+  assert.ok(
+    guideBlock.includes("type === 'click'") && guideBlock.includes("type === 'pointerdown'"),
+    'guide toggle covers click and pointer activation paths'
+  );
 
   const notifyIdx = src.indexOf('ctx.notifySidebarTransition?.(600)');
   assert.ok(notifyIdx !== -1, 'sidebar transition is notified');
-  assert.ok(notifyIdx > src.indexOf('const isGuideToggle ='), 'notification follows guide toggle detection');
-
-  const keydownGuardIdx = src.indexOf("(evType === 'keydown' && (ev?.key === 'Enter'");
-  assert.ok(keydownGuardIdx !== -1);
-  assert.ok(
-    src.slice(keydownGuardIdx - 200, keydownGuardIdx).includes("'click' ||"),
-    'isGuideToggle covers both click and keyboard activation paths'
-  );
+  assert.ok(notifyIdx > src.indexOf('const guide ='), 'notification follows guide toggle detection');
 
   // bootHyperOptDeferred stays importable and rejects a missing boot record deterministically.
   assert.equal(bootHyperOptDeferred({}, null), false);

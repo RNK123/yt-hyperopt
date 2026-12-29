@@ -287,7 +287,7 @@ test('owned optimizations preserve invariants (bridge, background, live-chat, me
   const bridge = read('extension/bridge.js');
   assert.match(bridge, /latest \|\| \(fallback !== null \? sanitizeConfigSubset\(fallback\) : null\) \|\| \{\}/);
 
-  const bg = read('extension/background.js');
+  const bg = read('src/background/caches.js') + '\n' + read('extension/background.js');
   assert.match(bg, /let dirty = false;/);
   assert.match(bg, /if \(!dirty \|\| !ext\?\.storage\?\.session\?\.set\) return;/);
 

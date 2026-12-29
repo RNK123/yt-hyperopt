@@ -11,7 +11,11 @@ export const SHIELD_SUPPORT_HELP_RE = /(?:^|\/\/)support\.google\.com\/youtube(?
 export const SHIELD_UBO_UA_TAG_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/i;
 const SHIELD_UBO_UA_TAG_G_RE = /;\s*(?:channel|oaeb|eafg|yaf4)\b/gi;
 export const SHIELD_MAX_TRACKED_VIDEOS = 32;
-export const SHIELD_RELOAD_COOLDOWN_MS = 250;
+export const SHIELD_RELOAD_COOLDOWN_MS = 450;
+export function getShieldReloadCooldownMs(retries = 0) {
+  const n = Number.isFinite(retries) && retries > 0 ? Math.min(retries, 3) : 0;
+  return SHIELD_RELOAD_COOLDOWN_MS + n * 150;
+}
 export const SHIELD_STALL_UNPATCHED_MS = 5000;
 export const SHIELD_STALL_PATCHED_MS = 1500;
 export const SHIELD_POST_PATCH_EARLY_STALL_MS = 2500;

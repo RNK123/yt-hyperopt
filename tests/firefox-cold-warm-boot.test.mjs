@@ -540,7 +540,7 @@ test('D9: preloadWatchPoster skips duplicate when SSR <head> already preloads Wa
   assert.equal(appended.filter((el) => el.rel === 'preload' && el.as === 'image').length, 0);
 });
 
-test('D10: warmMediaOriginFromResp preconnects up to 2 distinct googlevideo origins with zero /generate_204 fetch pings', () => {
+test('D10: warmMediaOriginFromResp preconnects up to 4 distinct googlevideo origins with zero /generate_204 fetch pings', () => {
   const fetchUrls = [];
   const appended = [];
   const pla = installPageLoadAccelerator({
@@ -580,6 +580,7 @@ test('D10: warmMediaOriginFromResp preconnects up to 2 distinct googlevideo orig
     [
       'https://rr1---sn-a.googlevideo.com',
       'https://rr2---sn-b.googlevideo.com',
+      'https://rr3---sn-c.googlevideo.com',
     ]
   );
 });

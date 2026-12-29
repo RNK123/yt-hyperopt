@@ -118,15 +118,17 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
       return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     }
     const curPath = win.location?.pathname || '';
-    const isPopstate = rt.popUntil > 0 && Date.now() < rt.popUntil;
+    const nowTs = Date.now();
+    const isPopstate = rt.popUntil > 0 && nowTs < rt.popUntil;
+    const isCrossRouteNav = Boolean(rt.navB && rt.navB.key === browseId && rt.navB.fromCrossRoute && nowTs - rt.navB.ts < 2500);
     const authKey = rt.authKey();
-    if (!isPopstate && wtIsHomeOrSubsPath(browseId, curPath)) {
+    if (!isPopstate && !isCrossRouteNav && wtIsHomeOrSubsPath(browseId, curPath)) {
       if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
       // Claim an in-flight OR freshly completed (<=2500ms) pointerdown/hover prefetch
       // (e.g. Watch->Home where pushState updates pathname to '/' before fetch('/browse')),
       // while still invalidating stale completed cache entries on genuine '/' self-refresh.
       const cachedRec = rt.brC.size > 0 ? rt.brC.get(browseId) : null;
-      const hasFreshPrefetch = Boolean(cachedRec && Date.now() - (cachedRec.ts || 0) <= 2500);
+      const hasFreshPrefetch = Boolean(cachedRec && nowTs - (cachedRec.ts || 0) <= 2500);
       if (!(rt.brF.size > 0 && rt.brF.has(browseId)) && !hasFreshPrefetch) {
         if (rt.brC.size > 0) rt.brC.delete(browseId);
         return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));

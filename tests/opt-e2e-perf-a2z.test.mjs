@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 
 test('Fix #1 bootstrap-deferred distinguishes nav/playback vs UI chrome', () => {
-  const src = read('src/core/bootstrap-deferred.js');
+  const src = read('src/core/bootstrap-deferred.js') + '\n' + read('src/core/bootstrap-deferred/media-staging.js');
   assert.match(src, /yt-navigate-start/);
   assert.match(src, /\.ytp-play-button/);
   assert.match(src, /#guide-button/);
@@ -29,7 +29,7 @@ test('Fix #2 chromium split-watch and idle-scheduler behavior', () => {
 
 test('Fix #3 serveOrLookupBrowse freshness handling', () => {
   const src = read('src/core/watch-turbo/browse-search-handler.js');
-  assert.match(src, /Date\.now\(\) - \(cachedRec\.ts \|\| 0\) <= 2500/);
+  assert.match(src, /nowTs - \(cachedRec\.ts \|\| 0\) <= 2500/);
   assert.match(src, /rt\.brC\.delete\(browseId\)/);
 });
 

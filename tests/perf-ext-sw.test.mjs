@@ -11,6 +11,11 @@ function loadScript(relPath, context) {
   vm.runInContext(code, context, { filename: relPath });
 }
 
+function loadBackground(context) {
+  loadScript('src/background/caches.js', context);
+  loadScript('extension/background.js', context);
+}
+
 test('background.js scales discard alarm periodInMinutes and skips redundant storage.session writes', async () => {
   const alarms = new Map();
   const alarmCalls = [];
@@ -87,7 +92,7 @@ test('background.js scales discard alarm periodInMinutes and skips redundant sto
   });
 
   context.globalThis = context;
-  loadScript('extension/background.js', context);
+  loadBackground(context);
 
   // Wait for hydrateOnWakeup microtasks
   await new Promise((r) => setTimeout(r, 20));

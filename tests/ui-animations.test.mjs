@@ -228,6 +228,12 @@ test('installDeferredUiAnimations: fixes setScrollTop frame drops, upgrades watc
   assert.equal(centeredCbCalls, 1);
   assert.equal(waapiCalls.filter((c) => c.target === 'sec').length, 1);
 
+  // 4b) startCenteredPlayerTransition preserves orig on playlist watch pages
+  flexyCtrl.playlist = { id: 'PLtest' };
+  assert.equal(flexyCtrl.startCenteredPlayerTransition(() => { centeredCbCalls += 1; }), true);
+  assert.equal(origCenteredCalls, 1);
+  delete flexyCtrl.playlist;
+
   // 5) tp-yt-iron-collapse.updateSize skips forced reflow (animate=false) + GPU WAAPI reveal on open
   collapseEl.updateSize('auto', true);
   assert.deepEqual(collapseArgs.at(-1), { size: 'auto', animate: false });

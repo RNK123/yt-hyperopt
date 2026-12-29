@@ -211,8 +211,17 @@ export function installDeferredUiAnimations(ctx) {
 
     poWrapMethod(target, 'startCenteredPlayerTransition', (orig) => function hyperCenteredTransition(cb) {
       if (!config?.enabled || !config?.disableHeavyTransitions) return orig.apply(this, arguments);
-      try { this.cleanUpDismissiblePanelsTransition_?.(); } catch {}
       const host = this.hostElement || this;
+      const hasPlaylist = Boolean(
+        this.playlist ||
+        this.hasPlaylist_ ||
+        host?.hasAttribute?.('playlist') ||
+        host?.querySelector?.('ytd-playlist-panel-renderer:not([hidden])')
+      );
+      if (hasPlaylist || arguments.length > 1 || (!isFn(this.onWindowResized_) && !isFn(this.schedulePlayerSizeUpdate_))) {
+        return orig.apply(this, arguments);
+      }
+      try { this.cleanUpDismissiblePanelsTransition_?.(); } catch {}
       if (!this.isAttached || !this.active || host?.hidden || !this.defaultTwoColumnLayout) return false;
       try {
         if (isFn(this.onWindowResized_)) this.onWindowResized_({ detail: { force: true } });

@@ -1,26 +1,11 @@
 import { dispatchJsonEvent, isDocumentFullscreen, isFn, isMediaPath, isShortsPath, isStr, monoNow } from './dom-helpers.js';
+import { tcAttachEventTimingDeferred, tcAttachEventTimingObserver, tcAttachLongTaskObserver, tcAttachPaintAndLcpObservers, tcClassifyPath, tcSampleLiveDomCount, telemetryPushBounded } from './telemetry-collector/observers.js';
 
-const TELEMETRY_FLUSH_INTERVAL_MS = 180_000, TELEMETRY_VISIBILITY_FLUSH_THRESHOLD = 10, TELEMETRY_DOM_SAMPLE_INTERVAL_MS = 180_000;
-const TELEMETRY_MAX_PENDING_SAMPLES = 30, TELEMETRY_MAX_PENDING_EVENTS = 20;
-const TELEMETRY_MAX_NAV_MS = 30_000, TELEMETRY_MAX_COLD_LOAD_MS = 60_000, TELEMETRY_MAX_COLD_PLAY_MS = 20_000;
-const TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS = 2_500, TELEMETRY_MAX_FS_MS = 5_000, TELEMETRY_FS_INTENT_WINDOW_MS = 1_500;
-const TELEMETRY_MAX_SHORTS_COMMENT_MS = 10_000, TELEMETRY_MAX_SEEK_MS = 15_000, TELEMETRY_MAX_REBUFFER_MS = 30_000;
-const TELEMETRY_MIN_REBUFFER_MS = 150, TELEMETRY_MAX_INTERACTION_MS = 10_000;
-const TELEMETRY_EVENT_TIMING_THRESHOLD_MS = 40, TELEMETRY_SLOW_INTERACTION_MS = 100;
+const TELEMETRY_FLUSH_INTERVAL_MS = 180_000, TELEMETRY_VISIBILITY_FLUSH_THRESHOLD = 10, TELEMETRY_DOM_SAMPLE_INTERVAL_MS = 180_000, TELEMETRY_MAX_PENDING_SAMPLES = 30, TELEMETRY_MAX_PENDING_EVENTS = 20;
+const TELEMETRY_MAX_NAV_MS = 30_000, TELEMETRY_MAX_COLD_LOAD_MS = 60_000, TELEMETRY_MAX_COLD_PLAY_MS = 20_000, TELEMETRY_COLD_PLAY_INTERACTION_GRACE_MS = 2_500;
+const TELEMETRY_MAX_FS_MS = 5_000, TELEMETRY_FS_INTENT_WINDOW_MS = 1_500, TELEMETRY_MAX_SHORTS_COMMENT_MS = 10_000, TELEMETRY_MAX_SEEK_MS = 15_000;
+const TELEMETRY_MAX_REBUFFER_MS = 30_000, TELEMETRY_MIN_REBUFFER_MS = 150, TELEMETRY_MAX_INTERACTION_MS = 10_000, TELEMETRY_EVENT_TIMING_THRESHOLD_MS = 40, TELEMETRY_SLOW_INTERACTION_MS = 100;
 const NON_DELTA_STAT_KEYS = new Set(['startedAt', 'bucketedIntervalsActive', 'currentlyOffloadedImages', 'fbEnabled', 'fbBrightnessPct']);
-
-function telemetryClassifyPath(pathname) {
-  if (!isStr(pathname)) return 'other';
-  if (pathname === '/watch' || pathname.startsWith('/watch?')) return 'watch';
-  if (pathname.startsWith('/shorts/')) return 'shorts';
-  return pathname === '/' || pathname === '' ? 'home' : 'other';
-}
-
-function telemetryPushBounded(arr, value, maxLen) {
-  if (!Number.isFinite(value) || value < 0) return;
-  if (arr.length >= maxLen) arr.shift();
-  arr.push(Math.round(value));
-}
 
 export function installTelemetryCollector(ctx) {
   const { win, doc, stats, natives } = ctx;
@@ -186,7 +171,7 @@ export function installTelemetryCollector(ctx) {
     if (isFn(target.closest)) {
       if (target.closest('#inline-preview-player')) ok = false;
       else {
-        const kind = telemetryClassifyPath(path);
+        const kind = tcClassifyPath(path);
         if (kind === 'shorts' && target.closest('#movie_player')) ok = false;
         else if (kind === 'watch' && target.closest('#shorts-player')) ok = false;
       }
@@ -226,6 +211,8 @@ export function installTelemetryCollector(ctx) {
 
   function onNavigateStart() {
     finalizeColdLcp();
+    lastDomNodes = null;
+    lastDomSampleAt = 0;
     sampleVideoQuality(lastTrackedVideo);
     if (lastTrackedVideo) {
       const st = getVideoState(lastTrackedVideo);
@@ -250,6 +237,8 @@ export function installTelemetryCollector(ctx) {
   }
 
   function onNavigateFinish() {
+    lastDomNodes = null;
+    lastDomSampleAt = 0;
     if (activeNavStartMs === null) {
       if (!coldLoadFinishCaptured && !coldLoadInvalidated) {
         coldLoadFinishCaptured = true;
@@ -279,7 +268,7 @@ export function installTelemetryCollector(ctx) {
         sessionSummary.rebuffers += 1;
       }
     }
-    const kind = telemetryClassifyPath(win.location?.pathname || '');
+    const kind = tcClassifyPath(win.location?.pathname || '');
 
     if (activeNavStartMs !== null && !activeNavPlayRecorded) {
       if (activeNavInvalidated) {
@@ -536,17 +525,18 @@ export function installTelemetryCollector(ctx) {
 
     let domNodes = null;
     try {
+      const nowMs = Date.now();
       const cached = ctx.getCachedDomCount?.();
       if (Number.isFinite(cached) && cached > 0) {
         domNodes = cached;
         lastDomNodes = cached;
-        lastDomSampleAt = Date.now();
+        lastDomSampleAt = nowMs;
       } else {
-        domNodes = lastDomNodes;
+        domNodes = lastDomSampleAt > 0 && nowMs - lastDomSampleAt < 300_000 ? lastDomNodes : null;
         scheduleIdleDomSample();
       }
     } catch {
-      domNodes = lastDomNodes;
+      domNodes = lastDomSampleAt > 0 && Date.now() - lastDomSampleAt < 300_000 ? lastDomNodes : null;
     }
 
     const batch = {
@@ -601,16 +591,10 @@ export function installTelemetryCollector(ctx) {
       () => {
         domSampleIdleId = null;
         if (destroyed || doc.hidden) return;
-        try {
-          const list = isFn(doc?.getElementsByTagName)
-            ? doc.getElementsByTagName('*')
-            : (isFn(doc?.querySelectorAll) ? doc.querySelectorAll('*') : null);
-          if (list && Number.isFinite(list.length)) {
-            lastDomNodes = list.length;
-            lastDomSampleAt = Date.now();
-          }
-        } catch {
-          // Ignore sampling errors
+        const count = tcSampleLiveDomCount(doc);
+        if (count !== null) {
+          lastDomNodes = count;
+          lastDomSampleAt = Date.now();
         }
       },
       { timeout: 2000 }
@@ -734,120 +718,46 @@ export function installTelemetryCollector(ctx) {
     try { target.addEventListener?.(ev, fn, opts); } catch {}
   }
 
-  function attachPerfObserver(type, opts, onEntries) {
-    try {
-      if (!isFn(win.PerformanceObserver)) return null;
-      const supported = win.PerformanceObserver.supportedEntryTypes;
-      if (Array.isArray(supported) && !supported.includes(type)) return null;
-      const obs = new win.PerformanceObserver((list) => {
-        const entries = list?.getEntries?.();
-        if (entries) onEntries(entries, obs);
-      });
-      obs.observe(opts);
-      return obs;
-    } catch {
-      return null;
-    }
-  }
+  longTaskObserver = tcAttachLongTaskObserver(win, (dur) => { pendingLongTasks += 1; sessionSummary.longTasks += 1; if (dur > pendingMaxLongTaskMs) pendingMaxLongTaskMs = dur; if (dur > sessionSummary.maxLongTaskMs) sessionSummary.maxLongTaskMs = Math.round(dur); });
 
-  const onLongTaskEntries = (entries) => {
-    for (let i = 0; i < entries.length; i += 1) {
-      const dur = entries[i]?.duration;
-      if (Number.isFinite(dur) && dur > 0) {
-        pendingLongTasks += 1;
-        sessionSummary.longTasks += 1;
-        if (dur > pendingMaxLongTaskMs) pendingMaxLongTaskMs = dur;
-        if (dur > sessionSummary.maxLongTaskMs) sessionSummary.maxLongTaskMs = Math.round(dur);
-      }
-    }
-  };
-  longTaskObserver =
-    attachPerfObserver('longtask', { type: 'longtask', buffered: true }, onLongTaskEntries) ||
-    attachPerfObserver('longtask', { entryTypes: ['longtask'] }, onLongTaskEntries);
-
-  paintObserver = attachPerfObserver('paint', { type: 'paint', buffered: true }, (entries, obs) => {
-    if (coldLoadFcpCaptured || coldLoadInvalidated) {
-      try { obs.disconnect(); } catch {}
-      paintObserver = null;
-      return;
-    }
-    for (let i = 0; i < entries.length; i += 1) {
-      const e = entries[i];
-      if (e?.name === 'first-contentful-paint' && Number.isFinite(e.startTime) && e.startTime >= 0) {
-        coldLoadFcpCaptured = true;
-        tcRecordTiming(pendingTimings.coldLoadFcpMs, 'coldLoadFcpMs', e.startTime, TELEMETRY_MAX_COLD_LOAD_MS);
-        try { obs.disconnect(); } catch {}
-        paintObserver = null;
-        break;
-      }
-    }
+  tcAttachPaintAndLcpObservers(win, {
+    maxColdLoadMs: TELEMETRY_MAX_COLD_LOAD_MS,
+    isFcpDone: () => coldLoadFcpCaptured || coldLoadInvalidated,
+    isLcpDone: () => coldLoadLcpFinalized || coldLoadInvalidated,
+    onFcp: (t) => {
+      coldLoadFcpCaptured = true;
+      tcRecordTiming(pendingTimings.coldLoadFcpMs, 'coldLoadFcpMs', t, TELEMETRY_MAX_COLD_LOAD_MS);
+    },
+    onLcp: (t) => { lastLcpMs = t; },
+    setPaintObserver: (obs) => { paintObserver = obs; },
+    setLcpObserver: (obs) => { lcpObserver = obs; },
   });
 
-  lcpObserver = attachPerfObserver('largest-contentful-paint', { type: 'largest-contentful-paint', buffered: true }, (entries, obs) => {
-    if (coldLoadLcpFinalized || coldLoadInvalidated) {
-      try { obs.disconnect(); } catch {}
-      lcpObserver = null;
-      return;
-    }
-    for (let i = 0; i < entries.length; i += 1) {
-      const t = entries[i]?.startTime;
-      if (Number.isFinite(t) && t >= 0 && t <= TELEMETRY_MAX_COLD_LOAD_MS) {
-        lastLcpMs = t;
-      }
-    }
-  });
-
-  function attachEventTimingObserver() {
+  const attachEventTimingObserver = () => {
     if (destroyed || eventTimingObserver) return;
-    eventTimingObserver = attachPerfObserver(
-      'event',
-      { type: 'event', durationThreshold: TELEMETRY_EVENT_TIMING_THRESHOLD_MS, buffered: true },
-      (entries) => {
-        for (let i = 0; i < entries.length; i += 1) {
-          const e = entries[i];
-          const iid = Number(e?.interactionId) || 0;
-          if (iid <= 0) continue;
-          const dur = Number(e?.duration);
-          if (!Number.isFinite(dur) || dur < TELEMETRY_EVENT_TIMING_THRESHOLD_MS || dur > TELEMETRY_MAX_INTERACTION_MS) continue;
-          const rounded = Math.round(dur);
-          if (iid === lastInteractionId) {
-            if (rounded > lastInteractionDur) {
-              lastInteractionDur = rounded;
-              const arr = pendingTimings.interactionMs;
-              if (arr.length > 0) arr[arr.length - 1] = rounded;
-              if (!lastInteractionCountedSlow && rounded >= TELEMETRY_SLOW_INTERACTION_MS) {
-                lastInteractionCountedSlow = true;
-                pendingSlowInteractions += 1;
-                sessionSummary.slowInteractions += 1;
-              }
-            }
-          } else {
-            lastInteractionId = iid;
-            lastInteractionDur = rounded;
-            lastInteractionCountedSlow = rounded >= TELEMETRY_SLOW_INTERACTION_MS;
-            telemetryPushBounded(pendingTimings.interactionMs, rounded, TELEMETRY_MAX_PENDING_SAMPLES);
-            if (lastInteractionCountedSlow) {
-              pendingSlowInteractions += 1;
-              sessionSummary.slowInteractions += 1;
-            }
-          }
-          if (rounded > pendingMaxInteractionMs) pendingMaxInteractionMs = rounded;
-          if (rounded > sessionSummary.maxInteractionMs) sessionSummary.maxInteractionMs = rounded;
-        }
-      }
-    );
-  }
+    eventTimingObserver = tcAttachEventTimingObserver({
+      win,
+      thresholdMs: TELEMETRY_EVENT_TIMING_THRESHOLD_MS,
+      maxInteractionMs: TELEMETRY_MAX_INTERACTION_MS,
+      slowInteractionMs: TELEMETRY_SLOW_INTERACTION_MS,
+      maxSamples: TELEMETRY_MAX_PENDING_SAMPLES,
+      getDestroyed: () => destroyed,
+      getLastInteractionId: () => lastInteractionId,
+      setLastInteractionId: (value) => { lastInteractionId = value; },
+      getLastInteractionDur: () => lastInteractionDur,
+      setLastInteractionDur: (value) => { lastInteractionDur = value; },
+      getLastInteractionCountedSlow: () => lastInteractionCountedSlow,
+      setLastInteractionCountedSlow: (value) => { lastInteractionCountedSlow = value; },
+      pendingTimings,
+      onSlowInteraction: () => { pendingSlowInteractions += 1; sessionSummary.slowInteractions += 1; },
+      onMaxInteraction: (value) => {
+        if (value > pendingMaxInteractionMs) pendingMaxInteractionMs = value;
+        if (value > sessionSummary.maxInteractionMs) sessionSummary.maxInteractionMs = value;
+      },
+    });
+  };
 
-  if (doc?.readyState === 'loading' && isFn(doc?.addEventListener)) {
-    const onFirstTrigger = () => {
-      attachEventTimingObserver();
-    };
-    addTrackedListener(doc, 'pointerdown', onFirstTrigger, { passive: true, capture: true, once: true });
-    addTrackedListener(doc, 'keydown', onFirstTrigger, { passive: true, capture: true, once: true });
-    addTrackedListener(doc, 'DOMContentLoaded', onFirstTrigger, { once: true });
-  } else {
-    attachEventTimingObserver();
-  }
+  tcAttachEventTimingDeferred(doc, (t, ev, fn, o) => { listeners.push([t, ev, fn, o]); try { t.addEventListener?.(ev, fn, o); } catch {} }, attachEventTimingObserver);
 
   startFlushTimer();
 
@@ -866,10 +776,7 @@ export function installTelemetryCollector(ctx) {
     for (const obs of [longTaskObserver, paintObserver, lcpObserver, eventTimingObserver]) {
       try { obs?.disconnect(); } catch {}
     }
-    longTaskObserver = null;
-    paintObserver = null;
-    lcpObserver = null;
-    eventTimingObserver = null;
+    longTaskObserver = paintObserver = lcpObserver = eventTimingObserver = null;
     lastTrackedVideo = null;
     lastCheckedVideo = null;
     lastCheckedPath = '';

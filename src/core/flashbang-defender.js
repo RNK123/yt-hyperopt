@@ -61,7 +61,9 @@ export function installFlashbangDefender(ctx) {
   let lastBrightStr = '';
   let lastContrastStr = '';
   let lastFilterStr = '';
-
+  let cachedActiveReel = null;
+  let cachedActiveReelTs = 0;
+  const FB_ACTIVE_REEL_CACHE_TTL_MS = 1500;
   function applyConfigChange(partial) {
     if (isFn(ctx.onConfigChange)) ctx.onConfigChange(partial);
     else Object.assign(config, partial);
@@ -504,22 +506,32 @@ export function installFlashbangDefender(ctx) {
   }
 
   function findShortsActionsContainer() {
+    const now = Date.now();
+    if (cachedActiveReel && now - cachedActiveReelTs < FB_ACTIVE_REEL_CACHE_TTL_MS &&
+      cachedActiveReel.isConnected !== false && isFn(cachedActiveReel.hasAttribute) &&
+      cachedActiveReel.hasAttribute('is-active')) {
+      return isFn(cachedActiveReel.querySelector) ? (cachedActiveReel.querySelector(SHORTS_BAR_SELECTOR) || null) : null;
+    }
+
     const firstReelById = doc.getElementById?.('reel-video-renderer');
-    if (
-      firstReelById &&
-      isFn(firstReelById.hasAttribute) &&
-      firstReelById.hasAttribute('is-active') &&
-      isFn(firstReelById.querySelector)
-    ) {
+    if (firstReelById && isFn(firstReelById.hasAttribute) &&
+      firstReelById.hasAttribute('is-active') && isFn(firstReelById.querySelector)) {
+      cachedActiveReel = firstReelById;
+      cachedActiveReelTs = now;
       const hit = firstReelById.querySelector(SHORTS_BAR_SELECTOR);
       if (hit) return hit;
     }
+
     if (isFn(doc.querySelector)) {
       const fast = doc.querySelector('ytd-reel-video-renderer[is-active] reel-action-bar-view-model');
       if (fast) return fast;
       const shortsRoot = doc.querySelector('ytd-shorts');
       if (shortsRoot && isFn(shortsRoot.querySelector)) {
         const activeReel = shortsRoot.querySelector('ytd-reel-video-renderer[is-active], ytd-reel-video-renderer-cow[is-active]');
+        if (activeReel) {
+          cachedActiveReel = activeReel;
+          cachedActiveReelTs = now;
+        }
         const hit = activeReel?.querySelector?.(SHORTS_BAR_SELECTOR) || shortsRoot.querySelector(SHORTS_BAR_SELECTOR);
         if (hit) return hit;
       }

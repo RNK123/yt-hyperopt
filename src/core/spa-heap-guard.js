@@ -261,6 +261,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   );
 
   function hardReloadPreservingTime() {
+    if (cachedDomAt <= 0) sampleDomCount();
     let url;
     try {
       url = new URL(win.location.href);

@@ -1,6 +1,8 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
 import {
   buildPopupPreviewHtml,
   collectBundleReport,
@@ -23,7 +25,26 @@ describe('dev-server pure helpers', () => {
     assert.equal(resolveSafeDistFile(base, '../package.json'), null);
     assert.equal(resolveSafeDistFile(base, '..%2F..%2Fetc/passwd'), null);
     assert.equal(resolveSafeDistFile(base, ''), null);
+    assert.equal(resolveSafeDistFile(base, '%E0%A4%A'), null);
     assert.equal(resolveSafeDistFile(base, 'popup.js'), path.resolve(base, 'popup.js'));
+  });
+
+  it('blocks symlinks escaping dist directory', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ytho-dev-safe-'));
+    const distDir = path.join(tmpRoot, 'dist');
+    const secretFile = path.join(tmpRoot, 'secret.txt');
+    const linkFile = path.join(distDir, 'leak.txt');
+    const okFile = path.join(distDir, 'ok.txt');
+    try {
+      fs.mkdirSync(distDir, { recursive: true });
+      fs.writeFileSync(secretFile, 'secret');
+      fs.writeFileSync(okFile, 'ok');
+      fs.symlinkSync(secretFile, linkFile);
+      assert.equal(resolveSafeDistFile(distDir, 'leak.txt'), null);
+      assert.equal(resolveSafeDistFile(distDir, 'ok.txt'), fs.realpathSync(okFile));
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 
   it('injects preview-shim.js before config-shared.js in popup HTML', () => {

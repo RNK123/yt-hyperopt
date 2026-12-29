@@ -584,7 +584,7 @@ export function wtIsJsonObjectBytes(bytes) {
 }
 
 export function wtCreateAbortController(win) {
-  const AC = win.AbortController || globalThis.AbortController;
+  const AC = win?.AbortController || globalThis.AbortController;
   return isFn(AC) ? new AC() : null;
 }
 

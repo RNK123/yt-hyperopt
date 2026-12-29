@@ -403,10 +403,11 @@
       });
 
       // Auto-apply native Chromium staged update immediately if no YouTube video is currently playing audio.
+      // Keep sessionReadyVersion until onExtensionUpdated() clears it on next boot so a failed/blocked
+      // reload does not lose the native-ready marker.
       if (cfg.autoApply && typeof ext?.runtime?.reload === 'function') {
         const playing = await hasAudibleYouTubeTab(ext);
         if (!playing) {
-          await writeSessionReadyVersion(null);
           try {
             ext.runtime.reload();
           } catch {}
@@ -436,13 +437,6 @@
       const state = await getState();
       if (state.nativeReadyVersion && typeof ext?.runtime?.reload === 'function') {
         const readyVer = state.nativeReadyVersion;
-        await writeSessionReadyVersion(null);
-        const prevStatus = (await readUpdateStatus()) || {};
-        await writeUpdateStatus({
-          ...prevStatus,
-          nativeReadyVersion: null,
-          nativeDownloading: false,
-        });
         try {
           ext.runtime.reload();
           return { ok: true, reloading: true, version: readyVer };

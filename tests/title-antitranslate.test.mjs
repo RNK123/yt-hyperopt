@@ -329,7 +329,10 @@ test('installTitleAntiTranslate makes zero fetches when disabled, enforces concu
 });
 
 test('MV3 bridge + background.js TITLE_FETCH_ORIGINAL caches across requests and flushes session L2 cache', async () => {
-  const bgSrc = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
+  const bgSrc =
+    fs.readFileSync(path.join(ROOT, 'src/background/caches.js'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
   const bridgeSrc = fs.readFileSync(path.join(ROOT, 'extension/bridge.js'), 'utf8');
 
   let bgFetchCalls = 0;

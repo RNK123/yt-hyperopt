@@ -62,7 +62,7 @@ test('telemetry-store removes Node-only unref and serves getReport() from memory
 });
 
 test('background.js guards session init marker, deduplicates URL check, coalesces tab activity, and caches SB categories in a bounded Map', async () => {
-  const src = readText('extension/background.js');
+  const src = readText('src/background/caches.js') + '\n' + readText('extension/background.js');
   assert.ok(src.includes('lastInitSessionValue'), 'persistInitSessionMarker must guard last written value');
   assert.ok(src.includes('CAT_CACHE_MAX = 8') && src.includes('encodedCatCache = new Map()'));
   assert.equal(
@@ -299,7 +299,7 @@ test('scripts/lint.mjs includes circular ESM import detection and passes on repo
 });
 
 test('js-minifier avoids rescanning findOuterIifeBody in loop and css-minifier drops dead identity replace', () => {
-  const jsMinSrc = readText('scripts/build/js-minifier.mjs');
+  const jsMinSrc = readText('scripts/build/js-minifier/dead-code.mjs');
   const fnBody = jsMinSrc.match(/function stripDeadTopLevelIifeDecls[\s\S]*?\n\}/)?.[0] || '';
   assert.equal(
     (fnBody.match(/findOuterIifeBody\(/g) || []).length,

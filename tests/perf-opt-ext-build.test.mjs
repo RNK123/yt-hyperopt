@@ -34,7 +34,10 @@ test('DNR telemetry rules preserve full host parity for /pcs/activeview and /err
 });
 
 test('background.js: early-returns non-audible/non-complete tabs.onUpdated, skips double hydrate, and flushes sbL2Writer on onSuspend', async () => {
-  const bgSrc = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
+  const bgSrc =
+    fs.readFileSync(path.join(ROOT, 'src/background/caches.js'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
   let sessionGetCount = 0;
   let sessionSetCount = 0;
   const sessionStore = { ytHyperOptBgInit: { autoDiscardEnabled: false } };

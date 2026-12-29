@@ -142,12 +142,16 @@ export function installNetPipeline(ctx, handlers) {
       const eInput = unwrapRef(entry.input);
       const eInit = unwrapRef(entry.init);
       if ((entry.hasInputObj && eInput === undefined) || (entry.hasInitObj && eInit === undefined)) {
-        list.splice(i, 1);
+        const last = list.length - 1;
+        if (i !== last) list[i] = list[last];
+        list.pop();
         i -= 1;
         continue;
       }
       if (eInput === input && eInit === init) {
-        list.splice(i, 1);
+        const last = list.length - 1;
+        if (i !== last) list[i] = list[last];
+        list.pop();
         if (list.length === 0) activeAsyncCalls.delete(wrapper);
         return true;
       }

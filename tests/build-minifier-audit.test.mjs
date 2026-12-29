@@ -51,3 +51,20 @@ test('css-minifier: string and url() literals are verbatim', () => {
     '.a{background:url( data:image/svg+xml;charset=utf-8,%3Csvg/%3E ) no-repeat;margin:0 .5em}'
   );
 });
+
+test('css-minifier: url() scanner tracks nested paren depth in unquoted URLs', () => {
+  const input = '.a { background-image: url(/img/sprite(1).png); color: #ffffff; }';
+  assert.equal(minifyCss(input).trim(), '.a{background-image:url(/img/sprite(1).png);color:#fff}');
+});
+
+test('js-minifier: ASI boundaries survive mangled/folded replacement tokens', () => {
+  for (const src of [
+    '(() => { let flagValue = true\nconst nextVal = 2\nglobalThis.out = [flagValue, nextVal]; })();',
+    '(() => { let myVal = undefined\nconst res = [myVal, 1]\nglobalThis.out = res; })();',
+    '(() => { function g() { return 1 }\nlet x = false\nif (x) globalThis.out = 0\nelse globalThis.out = g(); })();',
+    '(() => { const flag = true\nconst fn = (a) => a + 1\nglobalThis.out = flag ? fn(2) : 0; })();',
+  ]) {
+    const { ref, got, min } = runMinified(src);
+    assert.equal(got, ref, min);
+  }
+});

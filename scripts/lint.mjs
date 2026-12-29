@@ -44,8 +44,12 @@ const importGraph = new Map();
 
 function checkImport(spec, full, rel) {
   if (!spec.startsWith('.')) return;
-  const resolved = path.resolve(path.dirname(full), spec);
-  if (!fs.existsSync(resolved)) {
+  const base = path.resolve(path.dirname(full), spec);
+  const candidates = path.extname(spec)
+    ? [base]
+    : [base, `${base}.js`, `${base}.mjs`, `${base}.json`, path.join(base, 'index.js'), path.join(base, 'index.mjs')];
+  const resolved = candidates.find((candidate) => fs.existsSync(candidate));
+  if (!resolved) {
     errors.push(`${rel}: broken relative import "${spec}"`);
     return;
   }
@@ -56,6 +60,60 @@ function checkImport(spec, full, rel) {
     importGraph.set(rel, edges);
   }
   edges.push(targetRel);
+}
+
+function checkDuplicateObjectKeys(tokens, rel) {
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].type !== 'punct' || tokens[i].value !== '{') continue;
+    const prev = tokens[i - 1];
+    const isObject =
+      prev?.type === 'ident' && ['return', 'yield', 'throw'].includes(prev.value)
+      || prev?.type === 'punct' && ['=', '(', '[', ',', '?', ':'].includes(prev.value);
+    if (!isObject) continue;
+
+    const keys = new Set();
+    let braceDepth = 0;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let expectKey = true;
+    for (let j = i + 1; j < tokens.length; j += 1) {
+      const t = tokens[j];
+      if (t.type === 'punct') {
+        if (t.value === '{') { braceDepth += 1; expectKey = false; continue; }
+        if (t.value === '}') {
+          if (braceDepth === 0) break;
+          braceDepth -= 1;
+          continue;
+        }
+        if (t.value === '(') { parenDepth += 1; expectKey = false; continue; }
+        if (t.value === ')') { if (parenDepth > 0) parenDepth -= 1; continue; }
+        if (t.value === '[') { bracketDepth += 1; expectKey = false; continue; }
+        if (t.value === ']') { if (bracketDepth > 0) bracketDepth -= 1; continue; }
+        if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0 && t.value === ',') {
+          expectKey = true;
+          continue;
+        }
+      }
+      if (!expectKey || braceDepth !== 0 || parenDepth !== 0 || bracketDepth !== 0) continue;
+      if (t.type === 'punct' && t.value === '...') {
+        expectKey = false;
+        continue;
+      }
+      if (!['ident', 'str', 'num'].includes(t.type)) {
+        expectKey = false;
+        continue;
+      }
+      const colon = tokens[j + 1];
+      if (colon?.type !== 'punct' || colon.value !== ':') {
+        expectKey = false;
+        continue;
+      }
+      const key = t.type === 'str' ? t.value.slice(1, -1) : t.value;
+      if (keys.has(key)) warnings.push(`${rel}:${t.line}: duplicate object key "${key}"`);
+      keys.add(key);
+      expectKey = false;
+    }
+  }
 }
 
 function detectImportCycles() {
@@ -117,7 +175,23 @@ for (const rel of files) {
   if (rel.endsWith('.json')) {
     jsonCount++;
     try {
-      JSON.parse(fs.readFileSync(full, 'utf8'));
+      const data = JSON.parse(fs.readFileSync(full, 'utf8'));
+      if (rel.replace(/\\/g, '/') === 'extension/dnr-telemetry.json') {
+        const ids = new Set();
+        if (!Array.isArray(data)) {
+          errors.push(`${rel}: DNR rules must be an array`);
+        } else {
+          for (const [index, rule] of data.entries()) {
+            if (!Number.isInteger(rule?.id) || rule.id <= 0) {
+              errors.push(`${rel}: rule ${index + 1} has a non-positive integer id`);
+            } else if (ids.has(rule.id)) {
+              errors.push(`${rel}: duplicate DNR rule id ${rule.id}`);
+            } else {
+              ids.add(rule.id);
+            }
+          }
+        }
+      }
     } catch (err) {
       errors.push(`${rel}: invalid JSON — ${err.message}`);
     }
@@ -134,6 +208,11 @@ for (const rel of files) {
 
   const raw = fs.readFileSync(full, 'utf8');
   const tokens = tokenizeJs(raw);
+  try {
+    checkDuplicateObjectKeys(tokens, rel);
+  } catch {
+    // conservative: skip if scan fails
+  }
   const isSource = SOURCE_ROOTS.has(rel.split(path.sep)[0]);
 
   for (let i = 0; i < tokens.length; i++) {
@@ -196,8 +275,8 @@ for (const rel of files) {
 
   if (isSource) {
     const lineCount = raw.split('\n').length;
-    if (lineCount > 900) {
-      warnings.push(`${rel}: ${lineCount} lines (> 900 line modularity budget)`);
+    if (lineCount > 800) {
+      warnings.push(`${rel}: ${lineCount} lines (> 800 line modularity budget)`);
     }
   }
 }

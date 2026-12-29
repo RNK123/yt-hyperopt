@@ -94,7 +94,12 @@ test('1. MV3 background SW attaches tab listeners synchronously at boot, detache
 
   const ctx = vm.createContext(sandbox);
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'extension/telemetry-store.js'), 'utf8'), ctx);
-  vm.runInContext(fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8'), ctx);
+  vm.runInContext(
+    fs.readFileSync(path.join(ROOT, 'src/background/caches.js'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8'),
+    ctx
+  );
 
   // Synchronously attached at top level per MV3 spec
   assert.equal(onActivated.addCalls.length, 1);
@@ -109,7 +114,7 @@ test('1. MV3 background SW attaches tab listeners synchronously at boot, detache
 
   // Enable autoDiscardBackgroundTabs via storage.onChanged -> re-attaches idempotently
   onChanged.emit({ ytHyperOptConfig: { newValue: { enabled: true, autoDiscardBackgroundTabs: true } } }, 'local');
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 80));
   assert.equal(onActivated.listeners.size, 1);
   assert.equal(onUpdated.listeners.size, 1);
   assert.equal(onRemoved.listeners.size, 1);
@@ -117,7 +122,7 @@ test('1. MV3 background SW attaches tab listeners synchronously at boot, detache
   // Repeated enable does not double-attach
   const prevAdds = onActivated.addCalls.length;
   onChanged.emit({ ytHyperOptConfig: { newValue: { enabled: true, autoDiscardBackgroundTabs: true } } }, 'local');
-  await new Promise((r) => setTimeout(r, 20));
+  await new Promise((r) => setTimeout(r, 80));
   assert.equal(onActivated.addCalls.length, prevAdds);
 });
 

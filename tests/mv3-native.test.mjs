@@ -13,7 +13,10 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const CONTENT_CSS = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
 const DNR_RULES = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/dnr-telemetry.json'), 'utf8'));
 const MANIFEST = JSON.parse(fs.readFileSync(path.join(ROOT, 'extension/manifest.json'), 'utf8'));
-const BG_SRC = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
+const BG_SRC =
+  fs.readFileSync(path.join(ROOT, 'src/background/caches.js'), 'utf8') +
+  '\n' +
+  fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
 const BRIDGE_SRC = fs.readFileSync(path.join(ROOT, 'extension/bridge.js'), 'utf8');
 const LIVE_CHAT_SRC = fs.readFileSync(path.join(ROOT, 'extension/live-chat.js'), 'utf8');
 const CONFIG_SHARED_PATH = path.join(ROOT, 'dist/firefox-extension/config-shared.js');
