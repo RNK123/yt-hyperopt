@@ -111,33 +111,24 @@ function makeShieldCtx({ hasJsonParseHook = false, setTimeoutImpl = null, doc = 
   return ctx;
 }
 
-// 1. player-shield.js: skip wrapShieldResponse when ctx.hasJsonParseHook === true
-test('player-shield handleFetchResponse skips wrapShieldResponse when hasJsonParseHook is true', async () => {
+// 1. player-shield.js: wrapShieldResponse must still run when ctx.hasJsonParseHook === true (Response.json bypasses JSON.parse)
+test('player-shield handleFetchResponse wraps even when hasJsonParseHook is true', async () => {
   const ctx = makeShieldCtx();
   const shield = installPlayerShield(ctx);
   // Request hooks set ctx.hasJsonParseHook = true during install
   assert.equal(ctx.hasJsonParseHook, true);
 
-  const rawRes = { status: 200, json: async () => ({ ok: true }), clone() { return this; } };
-  const inputPromise = Promise.resolve(rawRes);
-  const outPromise = shield.handleFetchResponse('https://www.youtube.com/youtubei/v1/player', inputPromise, 'player');
-  assert.equal(outPromise, inputPromise);
-  const resolved = await outPromise;
-  assert.equal(resolved.__ytHyperOptShielded, undefined);
-
-  // Fallback: when hasJsonParseHook is absent/false, handleFetchResponse wraps .json()
-  ctx.hasJsonParseHook = false;
-  const fallbackRes = { status: 200, json: async () => ({ playabilityStatus: { status: 'OK' } }), clone() { return this; } };
+  const rawRes = { status: 200, json: async () => ({ playabilityStatus: { status: 'OK' } }), clone() { return this; } };
   const wrapped = await shield.handleFetchResponse(
     'https://www.youtube.com/youtubei/v1/player',
-    Promise.resolve(fallbackRes),
+    Promise.resolve(rawRes),
     'player'
   );
   assert.equal(wrapped.__ytHyperOptShielded, true);
 });
 
 // 2a. net-pipeline.js: skip wrapFeedResponseJson when ctx.hasJsonParseHook === true
-test('net-pipeline skips wrapFeedResponseJson when hasJsonParseHook is true and wraps when absent', async () => {
+test('net-pipeline wraps feed Response.json even when hasJsonParseHook is true', async () => {
   const makeEnv = (hasHook) => {
     const rawRes = {
       status: 200,
@@ -163,7 +154,7 @@ test('net-pipeline skips wrapFeedResponseJson when hasJsonParseHook is true and 
 
   const withHook = makeEnv(true);
   const resWithHook = await withHook.win.fetch('https://www.youtube.com/youtubei/v1/browse', { method: 'POST', body: '{}' });
-  assert.equal(resWithHook.__ytHyperOptFeedTrimmed, undefined);
+  assert.equal(resWithHook.__ytHyperOptFeedTrimmed, true);
 
   const withoutHook = makeEnv(false);
   const resWithoutHook = await withoutHook.win.fetch('https://www.youtube.com/youtubei/v1/browse', { method: 'POST', body: '{}' });

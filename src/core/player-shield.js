@@ -464,7 +464,7 @@ export function installPlayerShield(ctx) {
   }
 
   function handleFetchResponse(urlStr, promise, endpoint = null) {
-    if (!isFn(promise?.then) || !isPlayerEp(urlStr, endpoint) || !config.enabled || ctx.hasJsonParseHook === true) return promise;
+    if (!isFn(promise?.then) || !isPlayerEp(urlStr, endpoint) || !config.enabled) return promise;
     return promise.then((res) => wrapShieldResponse(res));
   }
 
