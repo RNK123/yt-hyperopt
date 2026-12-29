@@ -37,6 +37,7 @@ export function installNetPipeline(ctx, handlers) {
   let onWatchTurbo = isFn(watchTurbo?.handleFetch) ? watchTurbo.handleFetch : null;
   const onShieldOut = isFn(playerShield?.handleOutboundFetch) ? playerShield.handleOutboundFetch : null;
   const onShieldRes = isFn(playerShield?.handleFetchResponse) ? playerShield.handleFetchResponse : null;
+  const onEmptyTimedtext = isFn(playerShield?.handleEmptyTimedtext) ? playerShield.handleEmptyTimedtext : null;
 
   function extractReqVideoId(init) {
     const body = init?.body;
@@ -278,7 +279,13 @@ export function installNetPipeline(ctx, handlers) {
     }
 
     const endpoint = getApiEndpoint(urlStr);
-    if (!endpoint) return callDownstream(this, input, init, arguments);
+    if (!endpoint) {
+      const resPromise = callDownstream(this, input, init, arguments);
+      if (isSameOrigin && onEmptyTimedtext && typeof urlStr === 'string' && urlStr.includes('/api/timedtext') && !urlStr.includes('&pot=') && !urlStr.includes('?pot=') && isFn(resPromise?.then)) {
+        resPromise.then((res) => { if (res && res.status === 200 && res.headers?.get?.('content-length') === '0') { try { onEmptyTimedtext(urlStr); } catch {} } }, () => {});
+      }
+      return resPromise;
+    }
 
     const isPlayerEp = endpoint === 'player' || endpoint === 'get_watch';
     const isFeedEp =

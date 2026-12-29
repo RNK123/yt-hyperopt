@@ -964,6 +964,7 @@ test('cold-home Phase 2: pre-ingestion onColdHomeInitialData 6-card slice, hero 
       this.stampDom = {
         guide: { id: 'guide', initialRenderPriority: 3, renderPriority: 3 },
         'mini-guide': { id: 'mini-guide', initialRenderPriority: 3, renderPriority: 3 },
+        miniplayer: { id: 'miniplayer', initialRenderPriority: 3, renderPriority: 3 },
       };
     }
     rendererStamperApplyChangeRecord_(prop) { appStamps.push({ prop, prio: this.stampDom[prop].renderPriority }); }
@@ -1012,7 +1013,9 @@ test('cold-home Phase 2: pre-ingestion onColdHomeInitialData 6-card slice, hero 
   pm.updatePageData({ page: 'browse' });
   const app = new FakeApp();
   app.rendererStamperApplyChangeRecord_('guide', 'guide', { path: 'guide' });
-  assert.equal(app.stampDom.guide.renderPriority, 0, 'ytd-app guide slot deferred to prio 0 during cold hero stamp');
+  assert.equal(app.stampDom.guide.renderPriority, 3, 'guide NOT deferred on cold Home');
+  app.rendererStamperApplyChangeRecord_('miniplayer', 'miniplayer', { path: 'miniplayer' });
+  assert.equal(app.stampDom.miniplayer.renderPriority, 0, 'miniplayer deferred to prio 0 during cold hero stamp');
 
   const browse = new FakeBrowse();
   browse.rendererStamperApplyChangeRecord_('contents', 'contents', { path: 'contents' });
@@ -1051,9 +1054,9 @@ test('cold-home Phase 2: pre-ingestion onColdHomeInitialData 6-card slice, hero 
   assert.equal(finalCards.length, 31, 'all 31 cards restored losslessly from pre-sliced tail');
   assert.equal(finalSections.length, 1, 'richSectionRenderer restored in tail');
   assert.equal(finalConts.length, 1, 'continuationItemRenderer preserved at end');
-  assert.equal(app.stampDom.guide.renderPriority, 3, 'ytd-app guide slot priority restored after hero ready');
+  assert.equal(app.stampDom.miniplayer.renderPriority, 3, 'miniplayer slot priority restored after hero ready');
   assert.equal(grid.stampDom.header.renderPriority, 3, 'ytd-rich-grid-renderer header slot priority restored after hero ready');
-  assert.ok(appStamps.some((s) => s.prop === 'guide' && s.prio === 3), 'deferred guide slot re-stamped on restore');
+  assert.ok(appStamps.some((s) => s.prop === 'miniplayer' && s.prio === 3), 'deferred miniplayer slot re-stamped on restore');
   dclCb?.();
 });
 

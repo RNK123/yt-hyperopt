@@ -432,7 +432,7 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
 const SHIELD_TIMEDTEXT_EXP_RE = /(?:^|[?&])exp=([^&]*)/;
 const SHIELD_TIMEDTEXT_SPARAMS_RE = /(?:^|[?&])sparams=([^&]*)/;
 
-function restoreCaptionTrackPotExp(pr) {
+export function restoreCaptionTrackPotExp(pr) {
   const tracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks;
   if (!Array.isArray(tracks) || tracks.length === 0) return false;
   let modified = false;
@@ -458,6 +458,32 @@ function restoreCaptionTrackPotExp(pr) {
   }
   return modified;
 }
+
+
+export function restoreCaptionTracksInResponse(obj) {
+  let modified = false;
+  if (Array.isArray(obj)) {
+    for (let i = 0; i < obj.length; i++) {
+      const item = obj[i];
+      if (isObj(item?.playerResponse)) {
+        if (restoreCaptionTrackPotExp(item.playerResponse)) modified = true;
+      } else if (isObj(item) && item.captions !== undefined) {
+        if (restoreCaptionTrackPotExp(item)) modified = true;
+      }
+    }
+    return modified;
+  }
+  if (isObj(obj)) {
+    if (isObj(obj.playerResponse)) {
+      if (restoreCaptionTrackPotExp(obj.playerResponse)) modified = true;
+    }
+    if (obj.captions !== undefined) {
+      if (restoreCaptionTrackPotExp(obj)) modified = true;
+    }
+  }
+  return modified;
+}
+
 
 function cleanSinglePlayerResponse(pr, mode, isWatchPage) {
   if (!isObj(pr)) return { unplayable: false, preserve: false, cleaned: false, videoId: null };
@@ -593,6 +619,6 @@ export function cleanPlayerResponseObject(obj, mode = 'param_first', isWatchPage
   }
 
   if (isObj(obj.playerResponse)) return cleanSinglePlayerResponse(obj.playerResponse, mode, isWatchPage);
-  if (obj.playabilityStatus !== undefined || obj.playerConfig !== undefined || obj.auxiliaryUi !== undefined) return cleanSinglePlayerResponse(obj, mode, isWatchPage);
+  if (obj.playabilityStatus !== undefined || obj.playerConfig !== undefined || obj.auxiliaryUi !== undefined || obj.captions !== undefined) return cleanSinglePlayerResponse(obj, mode, isWatchPage);
   return { unplayable: false, preserve: false, cleaned: false, videoId: null };
 }

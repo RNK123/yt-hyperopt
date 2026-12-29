@@ -37,7 +37,7 @@ export function installShieldIframeGuard(win, config, hooks = null) {
             if (patched) { nextInput = patched.input; nextInit = patched.init; }
           }
           const promise = arguments.length <= 1 ? nativeCwFetch.call(cw, nextInput) : nativeCwFetch.call(cw, nextInput, nextInit);
-          return handleFetchResponse ? handleFetchResponse(urlStr, promise) : promise;
+          return (config.enabled && handleFetchResponse) ? handleFetchResponse(urlStr, promise) : promise;
         },
         true
       );
@@ -62,9 +62,9 @@ export function installShieldIframeGuard(win, config, hooks = null) {
             };
             cwXhrProto.send = function hyperShieldCwXhrSend(body) {
               const url = cwXhrUrls.get(this);
-              if (url && isPlayerApiUrl(url) && body != null && handleXhrSend) {
-                const nextBody = handleXhrSend(url, body);
-                if (nextBody !== body) return nativeCwSend.call(this, nextBody);
+              if (url && isPlayerApiUrl(url) && handleXhrSend) {
+                const nextBody = handleXhrSend(url, body, this, cwXhrProto);
+                if (body != null && nextBody !== body) return nativeCwSend.call(this, nextBody);
               }
               return nativeCwSend.apply(this, arguments);
             };
@@ -80,7 +80,6 @@ export function installShieldIframeGuard(win, config, hooks = null) {
             const res = nativeCwParse.apply(this, arguments);
             if (
               config.enabled &&
-              config.proactiveAdShield &&
               handleParsedResponse &&
               isObj(res) &&
               (!isStr(text) || text.length >= 20)
@@ -88,12 +87,12 @@ export function installShieldIframeGuard(win, config, hooks = null) {
               if (Array.isArray(res)) {
                 const lim = Math.min(res.length, 8);
                 for (let i = 0; i < lim; i++) {
-                  if (isObj(res[i]) && res[i].playerResponse !== undefined) {
+                  if (isObj(res[i]) && (res[i].playerResponse !== undefined || res[i].captions !== undefined)) {
                     handleParsedResponse(res);
                     break;
                   }
                 }
-              } else if (res.playabilityStatus !== undefined || res.playerResponse !== undefined) {
+              } else if (res.playabilityStatus !== undefined || res.playerResponse !== undefined || res.captions !== undefined) {
                 handleParsedResponse(res);
               }
             }
@@ -155,6 +154,9 @@ export function installShieldIframeGuard(win, config, hooks = null) {
     }
   }
 
+  const shouldPatchIframes = () =>
+    Boolean(config.enabled && (config.proactiveAdShield || handleParsedResponse || handleFetchResponse || handleXhrSend));
+
   // Zero-overhead iframe-only interception: hook HTMLIFrameElement.prototype.contentWindow / contentDocument
   // getters so non-iframe DOM insertions (appendChild/insertBefore/append/prepend/replaceWith) pay zero JS cost.
   const iframeProto = win?.HTMLIFrameElement?.prototype;
@@ -168,7 +170,7 @@ export function installShieldIframeGuard(win, config, hooks = null) {
           enumerable: cwDesc.enumerable ?? true,
           get: function hyperShieldContentWindow() {
             const cw = origContentWindowGet.call(this);
-            if (cw && cw !== win && config.enabled && config.proactiveAdShield && !patchedWindows.has(cw)) {
+            if (cw && cw !== win && shouldPatchIframes() && !patchedWindows.has(cw)) {
               patchIframeWindow(this, cw);
             }
             return cw;
@@ -186,7 +188,7 @@ export function installShieldIframeGuard(win, config, hooks = null) {
           enumerable: cdDesc.enumerable ?? true,
           get: function hyperShieldContentDocument() {
             const cd = origContentDocumentGet.call(this);
-            if (cd && config.enabled && config.proactiveAdShield) {
+            if (cd && shouldPatchIframes()) {
               const cw = cd.defaultView;
               if (cw && cw !== win && !patchedWindows.has(cw)) {
                 patchIframeWindow(this, cw);
@@ -200,13 +202,13 @@ export function installShieldIframeGuard(win, config, hooks = null) {
   }
 
   function watchCreatedIframe(el) {
-    if (!el || !config.enabled || !config.proactiveAdShield) return;
+    if (!el || !shouldPatchIframes()) return;
     if (isFn(el.addEventListener)) {
       try {
         el.addEventListener(
           'load',
           () => {
-            if (config.enabled && config.proactiveAdShield) {
+            if (shouldPatchIframes()) {
               patchIframeWindow(el);
               if (hasNativeFrames && win.frames.length > 0) patchNewFrames();
             }
@@ -217,7 +219,7 @@ export function installShieldIframeGuard(win, config, hooks = null) {
     }
     if (typeof queueMicrotask === 'function') {
       queueMicrotask(() => {
-        if (config.enabled && config.proactiveAdShield) {
+        if (shouldPatchIframes()) {
           const cw = patchIframeWindow(el);
           if (!cw && hasNativeFrames && win.frames.length > 0) patchNewFrames();
         }
@@ -239,8 +241,7 @@ export function installShieldIframeGuard(win, config, hooks = null) {
           (tagName === 'iframe' ||
             tagName === 'IFRAME' ||
             (isStr(tagName) && tagName.length === 6 && tagName.toLowerCase() === 'iframe')) &&
-          config.enabled &&
-          config.proactiveAdShield
+          shouldPatchIframes()
         ) {
           watchCreatedIframe(el);
         }

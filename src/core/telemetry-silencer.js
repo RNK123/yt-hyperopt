@@ -546,9 +546,10 @@ export function installTelemetrySilencer(ctx) {
         }
         return;
       }
-      if (st.url && isFn(ctx.onXhrSend) && arguments.length > 0 && arguments[0] != null) {
-        const nextBody = ctx.onXhrSend(st.url, arguments[0]);
-        if (nextBody !== arguments[0]) {
+      if (st.url && isFn(ctx.onXhrSend)) {
+        const origBody = arguments.length > 0 ? arguments[0] : null;
+        const nextBody = ctx.onXhrSend(st.url, origBody, this);
+        if (arguments.length > 0 && origBody != null && nextBody !== origBody) {
           arguments[0] = nextBody;
         }
       }

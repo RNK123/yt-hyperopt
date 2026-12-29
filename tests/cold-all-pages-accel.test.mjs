@@ -230,7 +230,7 @@ test('cold Search (/results): hero promotion, chrome deferral, lossless rAF pump
 
   // Define Search & App & ItemSection components pre-upgrade
   class MockApp {
-    constructor() { this.stampDom = { guide: { id: 'guide', renderPriority: 2 } }; }
+    constructor() { this.stampDom = { guide: { id: 'guide', renderPriority: 2 }, miniplayer: { id: 'miniplayer', renderPriority: 2 } }; }
     rendererStamperApplyChangeRecord_() {}
   }
   class MockSearch {
@@ -256,10 +256,12 @@ test('cold Search (/results): hero promotion, chrome deferral, lossless rAF pump
   ce.define('ytd-search', MockSearch);
   ce.define('ytd-item-section-renderer', MockItemSection);
 
-  // App defers guide chrome during cold Search
+  // App does not defer guide on cold Search, but defers miniplayer
   const app = new MockApp();
   app.rendererStamperApplyChangeRecord_('guide', 'guide', { path: 'guide' });
-  assert.equal(app.stampDom.guide.renderPriority, 0, 'ytd-app guide deferred on cold Search');
+  assert.equal(app.stampDom.guide.renderPriority, 2, 'guide NOT deferred on cold Search');
+  app.rendererStamperApplyChangeRecord_('miniplayer', 'miniplayer', { path: 'miniplayer' });
+  assert.equal(app.stampDom.miniplayer.renderPriority, 0, 'miniplayer deferred on cold Search');
 
   // Search promotes primaryContents and defers secondaryContents
   const search = new MockSearch();
@@ -292,7 +294,7 @@ test('cold Search (/results): hero promotion, chrome deferral, lossless rAF pump
   // Drain rAFs -> pumps all 12 deferred items losslessly
   while (rafs.length > 0) rafs.shift()();
   assert.equal(isr.data.contents.length, 18, 'all 18 search results pumped losslessly');
-  assert.equal(app.stampDom.guide.renderPriority, 2, 'deferred app chrome restored after hero');
+  assert.equal(app.stampDom.miniplayer.renderPriority, 2, 'deferred app chrome restored after hero');
 
   // Verify watch-comments marker coexistence: MockItemSection.prototype has __ythoColdIsrPatched, NOT __ytHyperOptPatched blocking watch-comments
   assert.equal(MockItemSection.prototype.__ythoColdIsrPatched, true);

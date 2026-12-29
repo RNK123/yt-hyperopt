@@ -166,9 +166,7 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
 
     let targetItem = null;
     let firstQueriedItem = null;
-    if (sc?.activeItem && sc.activeItem.isConnected !== false && (!isFn(listEl?.contains) || listEl.contains(sc.activeItem))) {
-      targetItem = sc.activeItem;
-    } else if (targetIdx !== null && targetIdx >= 0) {
+    if (targetIdx !== null && targetIdx >= 0) {
       if (isFn(sc?.getItemByIndex)) {
         try { targetItem = sc.getItemByIndex(targetIdx) || null; } catch {}
       }
@@ -192,11 +190,19 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
         if (items.length > 0) firstQueriedItem = items[0];
         if (items.length > targetIdx) targetItem = items[targetIdx];
       }
-      if (targetItem && sc && !sc.activeItem) {
-        try { sc.activeItem = targetItem; } catch {}
-      }
+    }
+    if (
+      !targetItem &&
+      sc?.activeItem &&
+      sc.activeItem.isConnected !== false &&
+      (!isFn(listEl?.contains) || listEl.contains(sc.activeItem))
+    ) {
+      targetItem = sc.activeItem;
     }
     if (!targetItem) return false;
+    if (sc && sc.activeItem !== targetItem) {
+      try { sc.activeItem = targetItem; } catch {}
+    }
 
     // Read scrollTop/clientHeight BEFORE dispatchSyncedItemUpdate to avoid read-after-write layout flush.
     const container = (ensureScroll && sc && !sc.browsingMode && sc.contentVisible !== false && isFn(sc.scrollToItem))
@@ -206,13 +212,18 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
       container && container.scrollTop === 0 && (typeof container.clientHeight !== 'number' || container.clientHeight > 0)
     );
 
-    if (!isMarkerItemActive(targetItem)) {
-      if (isFn(listEl?.querySelectorAll)) {
-        const stale = listEl.querySelectorAll('ytd-macro-markers-list-item-renderer[active], macro-markers-panel-item-view-model[active]');
-        for (let i = 0; i < stale.length; i++) {
-          if (stale[i] && stale[i] !== targetItem) dispatchSyncedItemUpdate(stale[i], false);
+    if (isFn(listEl?.querySelectorAll)) {
+      const stale = listEl.querySelectorAll('ytd-macro-markers-list-item-renderer[active], macro-markers-panel-item-view-model[active]');
+      for (let i = 0; i < stale.length; i++) {
+        if (stale[i] && stale[i] !== targetItem) {
+          dispatchSyncedItemUpdate(stale[i], false);
+          if (isFn(stale[i].hasAttribute) && stale[i].hasAttribute('active') && isFn(stale[i].removeAttribute)) {
+            try { stale[i].removeAttribute('active'); } catch {}
+          }
         }
       }
+    }
+    if (!isMarkerItemActive(targetItem)) {
       dispatchSyncedItemUpdate(targetItem, true);
     }
 
@@ -339,3 +350,5 @@ export function createActivePanelItemSync(win, doc, config, getActiveFlexyCtrl, 
     },
   };
 }
+
+export const createWatchPanelsController = createActivePanelItemSync;

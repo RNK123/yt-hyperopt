@@ -360,10 +360,10 @@ test('content.css: no :hover/:focus-within content-visibility toggles, static ov
     false,
     ':hover must NOT toggle content-visibility (causes Gecko 1-frame card/thumbnail flicker on scroll)'
   );
-  assert.equal(CONTENT_CSS.includes(':focus-within'), false, ':focus-within must NOT toggle content-visibility');
+  assert.doesNotMatch(CONTENT_CSS, /:focus-within[^{]*\{[^}]*content-visibility\s*:/);
   assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 600px;'), 'Feed cards with content-visibility: auto should use static overflow-clip-margin');
 
-  assert.equal(CONTENT_CSS.includes('ytd-macro-markers-list-item-renderer'), false);
+  assert.doesNotMatch(CONTENT_CSS, /ytd-macro-markers-list-item-renderer[^{]*\{[^}]*content-visibility\s*:/);
   assert.equal(CONTENT_CSS.includes('data-ytho-fs-trans'), false, 'Dynamic html[data-ytho-fs-trans] must be removed');
   assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(ytd-watch-flexy, #player-container-outer, #player-container-inner, .html5-video-player)'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] :is(.ytp-chrome-bottom, .ytp-chrome-top)'));

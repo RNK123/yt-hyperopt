@@ -35,6 +35,9 @@ export function createIdleSchedulerBoost(ctx) {
   let watchUiUpdateDepth = 0;
   let watchUiWindowUntil = 0;
   let shortsUiWindowUntil = isShortsPath(initPath) ? Date.now() + 3500 : 0;
+  const MAX_ICON_HYDRATION_JOBS = 180;
+  let iconHydrationUntil = Date.now() + 4500;
+  let iconJobsPromoted = 0;
   let watchUiPaintedAt = 0;
   let schedThreshold = 0;
   let syntheticJobSeq = -900_000_000;
@@ -109,6 +112,8 @@ export function createIdleSchedulerBoost(ctx) {
   function activateBoost(ms = 2500) {
     const until = Date.now() + ms;
     if (until > boostUntil) boostUntil = until;
+    const iconUntil = Date.now() + Math.max(ms, 3000);
+    if (iconUntil > iconHydrationUntil) iconHydrationUntil = iconUntil;
   }
 
   function disarmColdFeedBoost() {
@@ -229,6 +234,8 @@ export function createIdleSchedulerBoost(ctx) {
     uiSliceQueue.rehome();
     navVideoReady = false;
     navStartedAt = Date.now();
+    iconHydrationUntil = navStartedAt + 3500;
+    iconJobsPromoted = 0;
     watchUiWindowUntil = 0;
     shortsUiWindowUntil = (isCurrentShortsPath() || ctx.isShortsNavActive?.()) ? navStartedAt + 2500 : 0;
     watchUiPaintedAt = 0;
@@ -411,6 +418,7 @@ export function createIdleSchedulerBoost(ctx) {
       return function hyperAddJob(fn, priority, delayMs) {
       if (
         boostUntil === 0 &&
+        iconHydrationUntil === 0 &&
         !(ctx.fsExitUntil > 0) &&
         watchPageDataUpdateDepth === 0 &&
         watchUiUpdateDepth === 0 &&
@@ -478,6 +486,29 @@ export function createIdleSchedulerBoost(ctx) {
             microFlushScheduled = true;
             enqueueMicrotask(flushMicroJobs);
           }
+          return jobId;
+        }
+      }
+      if (
+        priority === 0 &&
+        delayMs === 10 &&
+        iconHydrationUntil > 0 &&
+        config.enabled &&
+        (config.instantWatchPaint || config.warpHydrationBoost) &&
+        isFn(fn)
+      ) {
+        if (Date.now() >= iconHydrationUntil) {
+          iconHydrationUntil = 0;
+        } else if (
+          iconJobsPromoted < MAX_ICON_HYDRATION_JOBS &&
+          schedThreshold < 4 &&
+          !uiSliceQueue.isScrollActive() &&
+          uiSliceQueue.pendingCount() < MAX_UI_SLICE_JOBS
+        ) {
+          const jobId = --syntheticJobSeq;
+          iconJobsPromoted += 1;
+          stats.schedulerJobsPromoted += 1;
+          uiSliceQueue.enqueue(fn, false, jobId);
           return jobId;
         }
       }

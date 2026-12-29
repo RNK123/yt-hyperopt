@@ -184,7 +184,7 @@ export function installShieldRequestHooks(ctx, env) {
         if (len === 0) return res;
         const first = res[0];
         if (first === null || typeof first !== 'object') return res;
-        const wantPlayer = config.proactiveAdShield;
+        const wantPlayer = config.enabled;
         const wantWn = Boolean((config.trimWatchPayload || config.hideLowViewRecs) && ctx.onWatchNextParsed);
         if (!wantPlayer && !wantWn) return res;
         const lim = len < 8 ? len : 8;
@@ -193,7 +193,7 @@ export function installShieldRequestHooks(ctx, env) {
         for (let i = 0; i < lim; i++) {
           const item = res[i];
           if (item !== null && typeof item === 'object') {
-            if (wantPlayer && item.playerResponse !== undefined) hasPlayer = true;
+            if (wantPlayer && (item.playerResponse !== undefined || item.captions !== undefined)) hasPlayer = true;
             if (wantWn && item.watchNextResponse !== undefined) hasWatchNext = true;
           }
         }
@@ -205,7 +205,7 @@ export function installShieldRequestHooks(ctx, env) {
         if (res.expiration !== undefined && res.responseContext === undefined && res.playabilityStatus === undefined) {
           return res;
         }
-        if (config.proactiveAdShield && (res.playabilityStatus !== undefined || res.playerResponse !== undefined)) {
+        if (config.enabled && (res.playabilityStatus !== undefined || res.playerResponse !== undefined || res.captions !== undefined)) {
           handleParsedResponse(res);
         }
         if (

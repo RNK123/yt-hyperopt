@@ -172,35 +172,46 @@ export function wtPreparseJson(ctx, rt, raw) {
         : NATIVE_JSON_PARSE;
     const obj = parseFn(text);
     if (!isObj(obj)) return null;
-    if (!ctx?.hasJsonParseHook && ctx?.config?.enabled && (ctx?.config?.trimWatchPayload || ctx?.config?.hideLowViewRecs)) {
-      const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
-      if (
-        isFn(ctx.onFeedParsed) &&
-        !trimmedFeeds.has(obj) &&
-        (obj.contents?.twoColumnBrowseResultsRenderer !== undefined ||
-          obj.contents?.singleColumnBrowseResultsRenderer !== undefined ||
-          obj.contents?.twoColumnSearchResultsRenderer !== undefined ||
-          obj.onResponseReceivedActions !== undefined ||
-          obj.overlay?.reelPlayerOverlayRenderer !== undefined ||
-          (Array.isArray(obj.entries) && obj.responseContext !== undefined) ||
-          isObj(obj.reelWatchSequenceResponse))
-      ) {
-        trimmedFeeds.add(obj);
-        ctx.onFeedParsed(obj);
+    if (!ctx?.hasJsonParseHook && ctx?.config?.enabled) {
+      if (ctx?.config?.trimWatchPayload || ctx?.config?.hideLowViewRecs) {
+        const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
+        if (
+          isFn(ctx.onFeedParsed) &&
+          !trimmedFeeds.has(obj) &&
+          (obj.contents?.twoColumnBrowseResultsRenderer !== undefined ||
+            obj.contents?.singleColumnBrowseResultsRenderer !== undefined ||
+            obj.contents?.twoColumnSearchResultsRenderer !== undefined ||
+            obj.onResponseReceivedActions !== undefined ||
+            obj.overlay?.reelPlayerOverlayRenderer !== undefined ||
+            (Array.isArray(obj.entries) && obj.responseContext !== undefined) ||
+            isObj(obj.reelWatchSequenceResponse))
+        ) {
+          trimmedFeeds.add(obj);
+          ctx.onFeedParsed(obj);
+        }
+        if (
+          isFn(ctx.onWatchNextParsed) &&
+          (obj.contents?.twoColumnWatchNextResults !== undefined ||
+            obj.contents?.singleColumnWatchNextResults !== undefined)
+        ) {
+          ctx.onWatchNextParsed(obj);
+        }
+        if (
+          ctx.config.hideLowViewRecs &&
+          isFn(ctx.onShortsMetaParsed) &&
+          (obj.videoDetails?.videoId !== undefined || obj.playerResponse?.videoDetails?.videoId !== undefined)
+        ) {
+          try { ctx.onShortsMetaParsed(obj); } catch {}
+        }
       }
       if (
-        isFn(ctx.onWatchNextParsed) &&
-        (obj.contents?.twoColumnWatchNextResults !== undefined ||
-          obj.contents?.singleColumnWatchNextResults !== undefined)
+        isFn(ctx.onPlayerResponseParsed) &&
+        (obj.playabilityStatus !== undefined ||
+          obj.playerResponse !== undefined ||
+          obj.captions !== undefined ||
+          (Array.isArray(obj) && isObj(obj[0]) && obj[0].playerResponse !== undefined))
       ) {
-        ctx.onWatchNextParsed(obj);
-      }
-      if (
-        ctx.config.hideLowViewRecs &&
-        isFn(ctx.onShortsMetaParsed) &&
-        (obj.videoDetails?.videoId !== undefined || obj.playerResponse?.videoDetails?.videoId !== undefined)
-      ) {
-        try { ctx.onShortsMetaParsed(obj); } catch {}
+        try { ctx.onPlayerResponseParsed(obj); } catch {}
       }
     }
     return obj;
@@ -314,7 +325,7 @@ export function wtSetBoundedRecord(map, key, rec, maxEntries) {
 
 // Build a synthetic Response for single-use cached entries with a one-shot zero-parse .json() fast path,
 // keeping native bytes/bodyText intact if YouTube calls .text(), .arrayBuffer(), or .clone() instead.
-export function wtMakeFastCachedResponse(win, rec) {
+export function wtMakeFastCachedResponse(win, rec, ctx = null) {
   const rawParsed = rec.parsedObj;
   const isLazy = Boolean(rawParsed && rawParsed.__ythoLazyPreparse && isFn(rawParsed.resolve));
   const res = rec.bytes
@@ -336,9 +347,22 @@ export function wtMakeFastCachedResponse(win, rec) {
             const cur = parsed;
             parsed = null;
             const obj = cur.__ythoLazyPreparse && isFn(cur.resolve) ? cur.resolve() : cur;
-            if (obj !== null && typeof obj === 'object') return Promise.resolve(obj);
+            if (obj !== null && typeof obj === 'object') {
+              if (isFn(ctx?.onPlayerResponseParsed)) try { ctx.onPlayerResponseParsed(obj); } catch {}
+              return Promise.resolve(obj);
+            }
           }
-          if (origJson) return origJson.call(this);
+          if (origJson) {
+            if (isFn(ctx?.onPlayerResponseParsed)) {
+              return origJson.call(this).then((data) => {
+                if (isObj(data)) {
+                  try { ctx.onPlayerResponseParsed(data); } catch {}
+                }
+                return data;
+              });
+            }
+            return origJson.call(this);
+          }
           return Promise.reject(new TypeError('Body has already been consumed'));
         },
       });

@@ -243,7 +243,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
     ctx.onShieldPrefetchClaimed = (videoId) => playerShieldHandle.markPrefetchClaimed(videoId);
-    ctx.onXhrSend = (urlStr, body) => playerShieldHandle.handleXhrSend(urlStr, body);
+    ctx.onXhrSend = (urlStr, body, xhr) => playerShieldHandle.handleXhrSend(urlStr, body, xhr);
     const idleBoost = createIdleSchedulerBoost(ctx);
     ctx.idleBoost = idleBoost;
     ctx.runWithWatchPageDataUpdate = idleBoost.runWithWatchPageDataUpdate;

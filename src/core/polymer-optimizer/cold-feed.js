@@ -1,4 +1,4 @@
-import { isFn, isObj, onSharedEvent } from '../dom-helpers.js';
+import { isFn, isMediaPath, isObj, onSharedEvent } from '../dom-helpers.js';
 import { extractDeferredColdPageItems } from '../payload-trimmer/feed-ads.js';
 import {
   cpCreateHeroGate,
@@ -567,12 +567,15 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     }
     return runWithColdHeroBoost(() => orig.apply(self, origArgs));
   }
+  const shouldDeferAppSlot = (s, prop, cid, container = null) =>
+    s.appDeferSlots.has(prop) || s.appDeferCids.has(cid) || (container && s.appDeferCids.has(container)) ||
+    (isMediaPath(win?.location?.pathname || '') && (s.mediaAppDeferSlots.has(prop) || s.mediaAppDeferCids.has(cid) || (container && s.mediaAppDeferCids.has(container))));
   function applyColdAppProto(target) {
     if (isFn(watchUiApplyAppProto)) watchUiApplyAppProto(target);
     wrapMethod(target, 'rendererStamperApplyChangeRecord_', (origApply) => function hyperColdAppStamper(prop, cid, rec) {
       if (isColdChromeDeferActive()) {
         const s = getColdFeedSets();
-        if (s.appDeferSlots.has(prop) || s.appDeferCids.has(cid)) {
+        if (shouldDeferAppSlot(s, prop, cid)) {
           return deferColdChromeSlot(this, prop, cid, rec, origApply);
         }
       }
@@ -586,7 +589,7 @@ export function registerColdFeedPatches(ctx, patchWatchComponent, wrapMethod, wa
     for (const prop of Object.keys(sd)) {
       const slot = sd[prop];
       if (!isObj(slot)) continue;
-      if (s.appDeferSlots.has(prop) || s.appDeferCids.has(slot.id) || s.appDeferCids.has(slot.container)) {
+      if (shouldDeferAppSlot(s, prop, slot.id, slot.container)) {
         primeColdChromeSlot(ctrl, prop);
       }
     }

@@ -507,7 +507,7 @@ test('RT-08b: content.css uses static overflow-clip-margin on feed cards without
     'hover must never toggle content-visibility (triggers Gecko 1-frame card/thumbnail blanking)'
   );
   assert.ok(CONTENT_CSS.includes('overflow-clip-margin: 600px;'));
-  assert.equal(CONTENT_CSS.includes(':focus-within'), false);
+  assert.doesNotMatch(CONTENT_CSS, /:focus-within[^{]*\{[^}]*content-visibility\s*:/);
 });
 
 test('RT-08c: content.css omits contain:layout on lockup metadata wrappers and scopes feed lockup nth-child(n+7) off /watch sidebar', () => {
