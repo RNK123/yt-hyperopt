@@ -50,12 +50,14 @@ export function createShortsSelfHeal(opts) {
     setTimer,
     clearTimer,
     resetPending,
+    onIndexChanged,
   } = opts;
 
   let lastScrollActivityAt = Date.now();
   let lastPauseIntentAt = 0;
   let lastKnownIndex = Number.isFinite(shortsEl.index) ? shortsEl.index : null;
   let userPaused = false;
+  let pendingAutoSkipResume = false;
   let healGen = 0;
   let fastTimer = null;
   let recoveryTimer = null;
@@ -78,6 +80,7 @@ export function createShortsSelfHeal(opts) {
           try { shortsEl.scrollToVideoThrottle?.fire?.(visibleIdx, 'instant'); } catch {}
         }
       }
+      syncIndexResetPause();
     }
   };
 
@@ -102,21 +105,26 @@ export function createShortsSelfHeal(opts) {
     if (!canRunHeal(gen)) return;
     reconcileShortsIndex();
     const st = poGetShortsStuckState(shortsEl, doc);
-    if (!st.stuck) return;
+    const shouldResume = pendingAutoSkipResume;
+    pendingAutoSkipResume = false;
+    if (st.hasError || st.isAd) return;
+    if (!st.stuck && !shouldResume) return;
     const idx = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
-    if (shortsEl.playerInPosition === false) {
-      try { shortsEl.movePlayerToVideo?.(idx); } catch {}
-    }
-    if (st.player?.style?.visibility === 'hidden') {
-      try { st.player.style.visibility = 'visible'; } catch {}
-    }
-    if (st.overlay?.style?.opacity === '0') {
-      try { st.overlay.style.opacity = '1'; } catch {}
-    }
-    const stickerLayer =
-      shortsEl.querySelector?.('#sticker-layer') || doc?.getElementById?.('sticker-layer') || null;
-    if (stickerLayer?.style?.opacity === '0') {
-      try { stickerLayer.style.opacity = '1'; } catch {}
+    if (st.stuck) {
+      if (shortsEl.playerInPosition === false) {
+        try { shortsEl.movePlayerToVideo?.(idx); } catch {}
+      }
+      if (st.player?.style?.visibility === 'hidden') {
+        try { st.player.style.visibility = 'visible'; } catch {}
+      }
+      if (st.overlay?.style?.opacity === '0') {
+        try { st.overlay.style.opacity = '1'; } catch {}
+      }
+      const stickerLayer =
+        shortsEl.querySelector?.('#sticker-layer') || doc?.getElementById?.('sticker-layer') || null;
+      if (stickerLayer?.style?.opacity === '0') {
+        try { stickerLayer.style.opacity = '1'; } catch {}
+      }
     }
     if (!userPaused) {
       const video =
@@ -151,6 +159,7 @@ export function createShortsSelfHeal(opts) {
     resetPending();
     clearHeal();
     userPaused = false;
+    pendingAutoSkipResume = false;
     lastPauseIntentAt = 0;
     lastKnownIndex = Number.isFinite(shortsEl.index) ? shortsEl.index : null;
     lastScrollActivityAt = Date.now();
@@ -162,6 +171,9 @@ export function createShortsSelfHeal(opts) {
       lastKnownIndex = curIdx;
       userPaused = false;
       lastPauseIntentAt = 0;
+      if (isFn(onIndexChanged)) {
+        try { onIndexChanged(curIdx); } catch {}
+      }
     }
   };
 
@@ -172,10 +184,11 @@ export function createShortsSelfHeal(opts) {
     scheduleHeal();
   };
 
-  const onJumpCommitted = (now, nextIndex = null) => {
+  const onJumpCommitted = (now, nextIndex = null, jumpOpts = null) => {
     lastScrollActivityAt = now;
     userPaused = false;
     lastPauseIntentAt = 0;
+    pendingAutoSkipResume = Boolean(jumpOpts?.autoSkip);
     if (nextIndex !== null) lastKnownIndex = nextIndex;
     scheduleHeal();
   };
@@ -199,6 +212,9 @@ export function createShortsSelfHeal(opts) {
       if (isFn(shortsEl.contains)) return Boolean(shortsEl.contains(node));
       return true;
     },
-    setUserPaused: (v) => { userPaused = Boolean(v); },
+    setUserPaused: (v) => {
+      userPaused = Boolean(v);
+      if (userPaused) pendingAutoSkipResume = false;
+    },
   };
 }

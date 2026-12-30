@@ -578,8 +578,22 @@ function runBootHyperOptDeferred(win, boot, opts) {
         win.addEventListener('load', armInitialNavTimer, { once: true, passive: true });
       }
     }
-    onSharedEvent(win, 'yt-navigate-start', () => {
-      const isShortsNav = (win.location?.pathname || '').startsWith('/shorts/');
+    onSharedEvent(win, 'yt-navigate-start', (ev) => {
+      const destUrl =
+        ev?.detail?.url ||
+        ev?.detail?.endpoint?.commandMetadata?.webCommandMetadata?.url ||
+        '';
+      const isShortsDest =
+        (typeof destUrl === 'string' && destUrl.startsWith('/shorts')) ||
+        Boolean(ev?.detail?.endpoint?.reelWatchEndpoint);
+      const isShortsNav = isShortsDest || (win.location?.pathname || '').startsWith('/shorts/');
+      if (isShortsDest && ctx.config?.enabled) {
+        if (typeof installDeferredShortsSnap === 'function') installDeferredShortsSnap(ctx);
+        if (ctx.config?.hideLowViewRecs && !shortsLowViewHandle && typeof installDeferredShortsLowView === 'function') {
+          shortsLowViewHandle = installDeferredShortsLowView(ctx);
+          shortsLowViewHandle?.onNavigateStart?.(ev);
+        }
+      }
       if (!isShortsNav && !initialNavDone && Date.now() - deferredBootAt <= 3000) return;
       initialNavDone = true;
       ensureInteractionPhaseA();
