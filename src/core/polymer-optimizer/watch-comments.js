@@ -1,4 +1,5 @@
 import { isFn, isObj, isShortsPath, onSharedEvent } from '../dom-helpers.js';
+import { wcgIsStaleCommentCommand } from '../watch-comment-guard.js';
 
 const WATCH_UI_MAX_GHOST_COMMENTS = 0;
 const WATCH_UI_COMMENTS_INITIAL_COUNT = 4;
@@ -311,9 +312,19 @@ export function createWatchCommentsHelpers(ctx, deps) {
     onSharedEvent(win, 'yt-set-theater-mode-enabled', markLayoutToggleDefer, { passive: true });
     onSharedEvent(win, 'yt-watch-theater-mode-changed', markLayoutToggleDefer, { passive: true });
     onSharedEvent(win, 'yt-action', (ev) => {
-      if (!config.enabled || !config.instantWatchPaint) return;
+      if (!config.enabled) return;
       const detail = ev?.detail;
       const actionName = detail?.actionName;
+      if (
+        (actionName === 'yt-reload-continuation-items-command' ||
+          actionName === 'yt-append-continuation-items-action') &&
+        (wcgIsStaleCommentCommand(detail?.args?.[0], win, ctx) ||
+          wcgIsStaleCommentCommand(detail?.args?.[1], win, ctx))
+      ) {
+        try { ev.stopImmediatePropagation?.(); } catch {}
+        return;
+      }
+      if (!config.instantWatchPaint) return;
       if (WATCH_SHORTS_PANEL_OPEN_ACTIONS.has(actionName)) {
         if (isShortsPanelOpeningAction(actionName, ev)) markShortsPanelAnim();
         return;
@@ -333,6 +344,12 @@ export function createWatchCommentsHelpers(ctx, deps) {
 
   function applyItemSectionProto(target) {
     applyGhostCommentsProto(target);
+    for (const method of ['handleReloadContinuationItemsCommand', 'handleAppendContinuationItemsAction']) {
+      wrapMethod(target, method, (orig) => function hyperDropStaleCommentContinuation(cmd) {
+        if (config.enabled && wcgIsStaleCommentCommand(cmd, win, ctx)) return undefined;
+        return orig.apply(this, arguments);
+      });
+    }
     wrapMethod(target, 'setInitialItemsOnDataChanged', (orig) => function hyperSecIsrInitCount() {
       let apply = false;
       let targetCount = null;

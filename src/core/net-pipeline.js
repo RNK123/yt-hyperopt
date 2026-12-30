@@ -78,11 +78,13 @@ export function installNetPipeline(ctx, handlers) {
   function wrapFeedResponseJson(promise, endpoint = null, reqVideoId = null) {
     if (!isFn(promise?.then)) return promise;
     const { config } = ctx;
-    if (!config?.enabled || (!config?.trimWatchPayload && !config?.hideLowViewRecs)) return promise;
-    const hasFeed = isFn(ctx.onFeedParsed);
-    const hasWn = isFn(ctx.onWatchNextParsed);
+    const wantTrim = Boolean(config?.trimWatchPayload || config?.hideLowViewRecs);
+    const wantCommentGuard = endpoint === 'next' && Boolean(ctx.commentGuard);
+    if (!config?.enabled || (!wantTrim && !wantCommentGuard)) return promise;
+    const hasFeed = wantTrim && isFn(ctx.onFeedParsed);
+    const hasWn = wantTrim && isFn(ctx.onWatchNextParsed);
     const wantShortsMeta = endpoint === 'reel/reel_item_watch' && Boolean(config?.hideLowViewRecs && isFn(ctx.onShortsMetaParsed));
-    if (!hasFeed && !hasWn && !wantShortsMeta) return promise;
+    if (!hasFeed && !hasWn && !wantShortsMeta && !wantCommentGuard) return promise;
     const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
     const trimmedWn = ctx.trimmedWatchNextObjs || (ctx.trimmedWatchNextObjs = new WeakSet());
     const isNextEp = endpoint === 'next';
@@ -96,11 +98,11 @@ export function installNetPipeline(ctx, handlers) {
             if (data && typeof data === 'object') {
               if (
                 isNextEp &&
-                hasWn &&
                 (data.contents?.twoColumnWatchNextResults !== undefined ||
                   data.contents?.singleColumnWatchNextResults !== undefined)
               ) {
-                if (!trimmedWn.has(data)) {
+                ctx.commentGuard?.ingestWatchNext?.(data);
+                if (hasWn && !trimmedWn.has(data)) {
                   trimmedWn.add(data);
                   try { ctx.onWatchNextParsed(data); } catch {}
                 }
@@ -330,7 +332,9 @@ export function installNetPipeline(ctx, handlers) {
 
     const res = onWatchTurbo
       ? onWatchTurbo(effInput, effInit, urlStr, baseFetch, this, null, endpoint)
-      : callFetch(baseFetch, this, effInput, effInit);
+      : endpoint === 'next' && ctx.config?.enabled && ctx.commentGuard
+        ? ctx.commentGuard.guardColdNextFetch(effInput, effInit, baseFetch, this, null)
+        : callFetch(baseFetch, this, effInput, effInit);
     if (isPlayerEp) {
       const shielded = onShieldRes ? onShieldRes(urlStr, res, endpoint) : res;
       return wrapShortsPlayerMetaJson(shielded);

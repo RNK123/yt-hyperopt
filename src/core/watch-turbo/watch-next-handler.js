@@ -1,5 +1,6 @@
 import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { extractCurrentVideoId, isFn, isObj, isStr, makeAbortError, makeJsonResponse, setBounded } from '../dom-helpers.js';
+import { wcgExtractJsonContinuationToken, wcgWrapContinuationResponse } from '../watch-comment-guard.js';
 import { wt2ReadJsonStr, wtMakeFastCachedResponse } from './constants.js';
 import { canInspectOpaqueBody, findMatchingKey, findMatchingWatchKey, getRequestSignal, isJsonResponse, makeTextRecord, parseInitJsonBody, readRequestBodyJson, wtNextLookupKeys, wtTrimPayloadAndCount } from './body-utils.js';
 
@@ -98,7 +99,21 @@ export function createWatchNextHandler(ctx, rt, scannerApi, hist, boost) {
     return null;
   }
 
-  function processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args) {
+  function getExpectedWatchVid() {
+    if (ctx.commentGuard) {
+      return ctx.commentGuard.getExpectedVideoId();
+    }
+    return extractCurrentVideoId(win.location?.href);
+  }
+
+  function resolveContinuationOwnerVid(token, syncCurVid) {
+    if (ctx.commentGuard) {
+      return ctx.commentGuard.resolveOwnerVid(token, syncCurVid).ownerVid;
+    }
+    return syncCurVid || extractCurrentVideoId(win.location?.href) || null;
+  }
+
+  function processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args, syncCurVid = null, navigatingAway = false) {
     if (isObj(parsed)) {
       rt.capCtx(parsed);
       rt.cap.apiUrl = urlStr;
@@ -164,22 +179,43 @@ export function createWatchNextHandler(ctx, rt, scannerApi, hist, boost) {
           return res;
         });
       }
+      return baseFetch.apply(thisArg, args);
     }
 
     if (parsed && parsed.continuation) {
-      const curVid = extractCurrentVideoId(win.location?.href);
-      if (curVid) return guardWatchNextContinuation(baseFetch.apply(thisArg, args), curVid);
+      const ownerVid = resolveContinuationOwnerVid(parsed.continuation, syncCurVid);
+      if (ownerVid) {
+        return guardWatchNextContinuation(() => baseFetch.apply(thisArg, args), ownerVid, { isExplicitContinuation: true });
+      }
+    } else if (!parsed && syncCurVid && !navigatingAway) {
+      return guardWatchNextContinuation(() => baseFetch.apply(thisArg, args), syncCurVid, { isExplicitContinuation: false });
     }
 
     return baseFetch.apply(thisArg, args);
   }
 
-  function guardWatchNextContinuation(fetchPromise, startVid) {
-    if (!startVid || !fetchPromise || !isFn(fetchPromise.then)) return fetchPromise;
+  function guardWatchNextContinuation(fetchThunkOrPromise, startVid, opts = null) {
+    if (!startVid) {
+      return isFn(fetchThunkOrPromise) ? fetchThunkOrPromise() : fetchThunkOrPromise;
+    }
+    if (ctx.commentGuard) {
+      return ctx.commentGuard.guardContinuationFetch(fetchThunkOrPromise, startVid, {
+        ...(opts || {}),
+        externalAborters: rt.watchNextContAborters,
+        getExpectedVid: getExpectedWatchVid,
+      });
+    }
     const aborters = rt.watchNextContAborters;
     let aborted = false;
-    const isStale = () => aborted || extractCurrentVideoId(win.location?.href) !== startVid;
-    if (isStale()) return Promise.reject(makeAbortError());
+    const isStale = () => aborted || getExpectedWatchVid() !== startVid;
+    if (isStale()) {
+      if (!isFn(fetchThunkOrPromise) && fetchThunkOrPromise && isFn(fetchThunkOrPromise.then)) {
+        fetchThunkOrPromise.then((res) => { try { res?.body?.cancel?.().catch?.(() => {}); } catch {} }, () => {});
+      }
+      return Promise.reject(makeAbortError(win));
+    }
+    const fetchPromise = isFn(fetchThunkOrPromise) ? fetchThunkOrPromise() : fetchThunkOrPromise;
+    if (!fetchPromise || !isFn(fetchPromise.then)) return fetchPromise;
     let settled = false;
     let entry = null;
     return new Promise((resolve, reject) => {
@@ -194,7 +230,7 @@ export function createWatchNextHandler(ctx, rt, scannerApi, hist, boost) {
           if (settled) return;
           settled = true;
           cleanup();
-          reject(makeAbortError());
+          reject(makeAbortError(win));
         },
       };
       if (aborters) aborters.add(entry);
@@ -208,11 +244,16 @@ export function createWatchNextHandler(ctx, rt, scannerApi, hist, boost) {
           if (isStale()) {
             settled = true;
             try { res?.body?.cancel?.().catch?.(() => {}); } catch {}
-            reject(makeAbortError());
+            reject(makeAbortError(win));
             return;
           }
           settled = true;
-          resolve(res);
+          resolve(
+            wcgWrapContinuationResponse(res, win, startVid, isStale, {
+              ...(opts || {}),
+              getExpectedVid: getExpectedWatchVid,
+            })
+          );
         },
         (err) => {
           if (settled) return;
@@ -226,59 +267,67 @@ export function createWatchNextHandler(ctx, rt, scannerApi, hist, boost) {
 
   function handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, args) {
     rt.cap.apiUrl = urlStr;
+    const syncCurVid = extractCurrentVideoId(win.location?.href);
     if (init && isStr(init.body)) {
       const body = init.body;
-      if (rt.cap.context) {
-        if (body.includes('"continuation"')) {
-          const curVid = extractCurrentVideoId(win.location?.href);
-          return curVid
-            ? guardWatchNextContinuation(baseFetch.call(thisArg, input, init), curVid)
-            : baseFetch.call(thisArg, input, init);
-        } else if (!body.includes('"playlist')) {
-          const videoId = wt2ReadJsonStr(body, '"videoId"');
-          if (videoId) {
-            if (rt.hiC.size > 0) hist.invFeed();
-            if (config.warpWatchPrefetch && !scannerApi.isLcFor(videoId)) {
-              if (rt.nextC.size > 0 || rt.nextF.size > 0 || rt.gwC.size > 0 || rt.gwF.size > 0) {
-                return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
-              }
-            }
-            if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
-              return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args);
-            }
-            return baseFetch.call(thisArg, input, init);
+      if (body.includes('"continuation"')) {
+        let token = wt2ReadJsonStr(body, '"continuation"') || wcgExtractJsonContinuationToken(body);
+        if (!rt.cap.context || !token) {
+          const parsedBody = parseInitJsonBody(init);
+          if (isObj(parsedBody)) {
+            rt.capCtx(parsedBody);
+            if (!token && isStr(parsedBody.continuation)) token = parsedBody.continuation;
           }
+        }
+        const ownerVid = resolveContinuationOwnerVid(token, syncCurVid);
+        return ownerVid
+          ? guardWatchNextContinuation(() => baseFetch.call(thisArg, input, init), ownerVid, { isExplicitContinuation: true })
+          : baseFetch.call(thisArg, input, init);
+      }
+      if (rt.cap.context && !body.includes('"playlist')) {
+        const videoId = wt2ReadJsonStr(body, '"videoId"');
+        if (videoId) {
+          if (rt.hiC.size > 0) hist.invFeed();
+          if (config.warpWatchPrefetch && !scannerApi.isLcFor(videoId)) {
+            if (rt.nextC.size > 0 || rt.nextF.size > 0 || rt.gwC.size > 0 || rt.gwF.size > 0) {
+              return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args, syncCurVid, false);
+            }
+          }
+          if (!ctx.hasJsonParseHook && config.trimWatchPayload) {
+            return processParsedWatchNext({ videoId }, urlStr, baseFetch, thisArg, args, syncCurVid, false);
+          }
+          return baseFetch.call(thisArg, input, init);
         }
       }
       if (rt.cap.context && rt.nextC.size === 0 && rt.nextF.size === 0 && rt.gwC.size === 0 && rt.gwF.size === 0 && (ctx.hasJsonParseHook || !config.trimWatchPayload)) {
         return baseFetch.call(thisArg, input, init);
       }
-      return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args);
+      return processParsedWatchNext(parseInitJsonBody(init), urlStr, baseFetch, thisArg, args, syncCurVid, false);
     }
 
-    // Always inspect opaque /youtubei/v1/next request bodies before claiming watch-next caches:
-    // YouTube sends comments, replies, sort changes, and sidebar pagination as opaque POSTs to /next
-    // with { continuation }, which must never be served a cached watch-next page payload.
+    // Always inspect opaque /youtubei/v1/next request bodies before claiming watch-next caches
+    // or while navigating/popstate so stale comments continuations never bypass guarding.
     const hasAnyNextCache =
       rt.nextC.size > 0 ||
       rt.nextF.size > 0 ||
       rt.gwC.size > 0 ||
       rt.gwF.size > 0;
+    const hasNavWatchAway = Boolean(
+      rt.navW && Date.now() - rt.navW.ts < 2000 && rt.navW.target?.videoId && rt.navW.target.videoId !== syncCurVid
+    );
+    const isPopWindow = Date.now() < rt.popUntil;
+    const isCgNavPending = Boolean(ctx.commentGuard?.isNavPending?.());
+    const navigatingAway = Boolean(rt.navPending || isCgNavPending || hasNavWatchAway || isPopWindow);
+    const inspectOpaqueForGuard = Boolean(syncCurVid && (isCgNavPending || hasNavWatchAway || isPopWindow));
 
-    if (hasAnyNextCache && canInspectOpaqueBody(input, init)) {
+    if ((hasAnyNextCache || inspectOpaqueForGuard) && canInspectOpaqueBody(input, init)) {
       return readRequestBodyJson(win, rt.dec, input, init).then((parsed) =>
-        processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args)
+        processParsedWatchNext(parsed, urlStr, baseFetch, thisArg, args, syncCurVid, navigatingAway)
       );
     }
 
-    const curVid = extractCurrentVideoId(win.location?.href);
-    const navigatingAway = Boolean(
-      rt.navPending ||
-      (rt.navW && Date.now() - rt.navW.ts < 2000 && rt.navW.target?.videoId && rt.navW.target.videoId !== curVid) ||
-      Date.now() < rt.popUntil
-    );
-    if (curVid && !navigatingAway) {
-      return guardWatchNextContinuation(baseFetch.apply(thisArg, args), curVid);
+    if (syncCurVid && !navigatingAway) {
+      return guardWatchNextContinuation(() => baseFetch.apply(thisArg, args), syncCurVid, { isExplicitContinuation: false });
     }
 
     return baseFetch.apply(thisArg, args);

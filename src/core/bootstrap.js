@@ -10,6 +10,7 @@ import { installPageLoadAccelerator } from './page-load-accelerator.js';
 import { installNetPipeline } from './net-pipeline.js';
 import { installTimerScheduler } from './timer-scheduler.js';
 import { installDomWriteDedup } from './dom-write-dedup.js';
+import { createWatchCommentGuard } from './watch-comment-guard.js';
 import { extractShortsPlayerMeta, stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
 /* @ytho-strip-start */
 import { bootHyperOptDeferred } from './bootstrap-deferred.js';
@@ -239,6 +240,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   if (!isSubFrame) {
     ctx.recordDiagEvent = bufferEarlyDiagEvent;
     ctx.unifiedInitialPrHook = true;
+    ctx.commentGuard = createWatchCommentGuard(ctx);
     ytcfgHandle = installYtcfgPatcher(ctx);
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
@@ -362,6 +364,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       pageLoadHandle.onPlayerAssetsDiscovered(jsUrl, cssUrl);
     ctx.onWarmPlayerAssets = () => pageLoadHandle.warmPlayerAssetsForIntent();
     ctx.onWatchNextParsed = (wnObj) => {
+      ctx.commentGuard?.ingestWatchNext?.(wnObj);
       const res = trimWatchNextObject(wnObj, config);
       if (res.trimmedItems > 0) {
         stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;

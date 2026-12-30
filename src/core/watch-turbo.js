@@ -220,6 +220,7 @@ export function installWatchTurbo(ctx) {
     },
     watchNextContAborters: new Set(),
     abortWatchNextConts: (keepVid = null) => {
+      ctx.commentGuard?.abortInFlight?.(keepVid);
       if (rt.watchNextContAborters.size === 0) return;
       const entries = Array.from(rt.watchNextContAborters);
       for (let i = 0; i < entries.length; i++) {
@@ -465,7 +466,7 @@ export function installWatchTurbo(ctx) {
     const prevNavS = rt.navS;
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
     const curWatchVid = extractCurrentVideoId(win.location?.href);
-    const destWatchVid = rt.navW?.target?.videoId || extractCurrentVideoId(navUrl);
+    const destWatchVid = rt.navW?.target?.videoId || extractCurrentVideoId(navUrl, win.location?.origin || 'https://www.youtube.com');
     if (!curWatchVid || !destWatchVid || destWatchVid !== curWatchVid) {
       rt.abortWatchNextConts(destWatchVid || null);
     }

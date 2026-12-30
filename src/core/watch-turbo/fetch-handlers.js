@@ -583,9 +583,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
         : callFetch(baseFetch, thisArg, input, init, args);
     }
     if (c0 === 110 && ep === 'next') {
-      return config.warpWatchPrefetch || config.trimWatchPayload
-        ? handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, callArgs)
-        : callFetch(baseFetch, thisArg, input, init, args);
+      return handleWatchNextFetch(input, init, urlStr, baseFetch, thisArg, callArgs);
     }
 
     if (isHistoryMutationEndpoint(ep)) {
