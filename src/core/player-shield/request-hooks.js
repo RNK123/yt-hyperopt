@@ -181,10 +181,16 @@ export function installShieldRequestHooks(ctx, env) {
         const wantShortsMeta = Boolean(config.hideLowViewRecs && ctx.onShortsMetaParsed);
         const wantTrim = Boolean(config.trimWatchPayload || config.hideLowViewRecs);
         const wantMenus = Boolean(config.cleanMenus && ctx.onMenuParsed);
+        const commentGuard = ctx.commentGuard;
         const mayMatch =
           text.includes('playabilityStatus') ||
           text.includes('playerResponse') ||
           text.includes('captions') ||
+          (commentGuard &&
+            (text.includes('watchNextResponse') ||
+              text.includes('twoColumnWatchNextResults') ||
+              text.includes('singleColumnWatchNextResults') ||
+              commentGuard.hasRecentText(text))) ||
           (wantShortsMeta && (text.includes('videoDetails') || text.includes('overlay'))) ||
           (wantTrim &&
             ((ctx.onWatchNextParsed &&
@@ -223,12 +229,33 @@ export function installShieldRequestHooks(ctx, env) {
           }
         }
         if (hasPlayer) handleParsedResponse(res);
-        if (hasWatchNext) {
-          for (let i = 0; i < lim; i++) trimWnOnce(res[i]?.watchNextResponse);
+        if (hasWatchNext || ctx.commentGuard) {
+          for (let i = 0; i < lim; i++) {
+            const wnItem = res[i]?.watchNextResponse;
+            if (!wnItem) continue;
+            ctx.commentGuard?.ingestWatchNext?.(wnItem);
+            if (hasWatchNext) trimWnOnce(wnItem);
+          }
         }
       } else {
         if (res.expiration !== undefined && res.responseContext === undefined && res.playabilityStatus === undefined) {
           return res;
+        }
+        if (ctx.commentGuard) {
+          if (res.watchNextResponse !== undefined) {
+            ctx.commentGuard.ingestWatchNext(res.watchNextResponse);
+          } else if (
+            res.contents !== undefined &&
+            res.contents !== null &&
+            typeof res.contents === 'object' &&
+            (res.contents.twoColumnWatchNextResults !== undefined || res.contents.singleColumnWatchNextResults !== undefined)
+          ) {
+            ctx.commentGuard.ingestWatchNext(res);
+          }
+          if (typeof text === 'string') {
+            const ownerVid = ctx.commentGuard.consumeRecentTextOwner(text);
+            if (ownerVid) ctx.commentGuard.ingestAndStampResponse(res, ownerVid);
+          }
         }
         if (config.enabled && (res.playabilityStatus !== undefined || res.playerResponse !== undefined || res.captions !== undefined)) {
           handleParsedResponse(res);

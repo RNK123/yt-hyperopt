@@ -325,7 +325,7 @@ export function installMemoryReclaimer(ctx) {
       const curVid = extractCurrentVideoId(win?.location?.href);
       const destVid =
         (typeof ep?.watchEndpoint?.videoId === 'string' && ep.watchEndpoint.videoId) ||
-        extractCurrentVideoId(destUrl);
+        extractCurrentVideoId(destUrl, win?.location?.origin || 'https://www.youtube.com');
       const sameVideo = Boolean(curVid && destVid && destVid === curVid);
       const sched = isFn(natives?.setTimeout) ? (fn, ms) => natives.setTimeout.call(win, fn, ms) : setTimeout;
       navStartPruneTimer = sched(() => {
