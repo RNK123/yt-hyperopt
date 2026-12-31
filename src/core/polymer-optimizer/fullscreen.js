@@ -415,6 +415,11 @@ export function installDeferredFullscreen(ctx) {
       const watchHost = getWatchHost();
       if (watchHost) watchHost.removeAttribute?.('data-ytho-fs-reveal');
       scheduleFsTooltipSweep();
+      if (!isDocumentFullscreen(doc)) {
+        ctx.fsExitUntil = bumpDeadline(ctx.fsExitUntil || 0, PO_FS_EXIT_BOOST_MS);
+        const fbBtn = doc.getElementById?.(PO_SHORTS_FS_BTN_ID);
+        if (fbBtn) syncFallbackShortsFsBtnState(fbBtn);
+      }
       if (isFn(ctx.syncShortsAfterFullscreen)) {
         ctx.syncShortsAfterFullscreen();
       } else {

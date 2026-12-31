@@ -25,13 +25,13 @@ export function installDeferredShortsSnap(ctx) {
   let shortsNavGen = 0;
   let shortsResizeGen = 0;
   let shortsResizeTimer = null;
+  let shortsFsDeferredTimer = null;
+  let shortsFsDeferRetries = 0;
+  const setFsTimer = ctx?.natives?.setTimeout || win?.setTimeout?.bind?.(win) || setTimeout;
+  const clearFsTimer = ctx?.natives?.clearTimeout || win?.clearTimeout?.bind?.(win) || clearTimeout;
   onSharedEvent(win, 'resize', () => {
-    const setResizeTimer = ctx?.natives?.setTimeout || win?.setTimeout?.bind?.(win) || setTimeout;
-    const clearResizeTimer = ctx?.natives?.clearTimeout || win?.clearTimeout?.bind?.(win) || clearTimeout;
-    if (shortsResizeTimer !== null) {
-      try { clearResizeTimer(shortsResizeTimer); } catch {}
-    }
-    shortsResizeTimer = setResizeTimer(() => {
+    if (shortsResizeTimer !== null) { try { clearFsTimer(shortsResizeTimer); } catch {} }
+    shortsResizeTimer = setFsTimer(() => {
       shortsResizeTimer = null;
       shortsResizeGen += 1;
     }, 100);
@@ -39,6 +39,9 @@ export function installDeferredShortsSnap(ctx) {
   const getFsPolishUntil = () => ctx.fsPolishUntil || 0;
   const isInFsPolishWindow = () => getFsPolishUntil() > 0 && Date.now() < getFsPolishUntil();
   onSharedEvent(win, 'yt-navigate-start', () => {
+    if (shortsFsDeferredTimer !== null) { try { clearFsTimer(shortsFsDeferredTimer); } catch {} shortsFsDeferredTimer = null; }
+    ctx.__ythoShortsFsDeferredTimer = null;
+    shortsFsDeferRetries = 0;
     shortsNavGen += 1;
     for (const entry of navResetCallbacks) {
       try { entry.reset(); } catch {}
@@ -86,8 +89,9 @@ export function installDeferredShortsSnap(ctx) {
       if (!config.enabled || activeShortsEntries.size === 0) return;
       const t = unwrapTextNode(ev?.target);
       if (!t || !isFn(t.closest)) return;
+      const isFsBtn = Boolean(t.closest('#fullscreen-button-shape, .ytdShortsPlayerControlsFullscreenButtonShape, .ytp-fullscreen-button, #ytho-shorts-fs-btn'));
       const isNavBtn = Boolean(t.closest('#navigation-button-down, #navigation-button-up'));
-      const isPlayerClick = !isNavBtn && Boolean(t.closest(SHORTS_PAUSE_CONTROLS_SELECTOR));
+      const isPlayerClick = !isNavBtn && !isFsBtn && Boolean(t.closest(SHORTS_PAUSE_CONTROLS_SELECTOR));
       if (!isNavBtn && !isPlayerClick) return;
       for (const entry of activeShortsEntries) {
         if (entry.scroller?.isConnected === false) {
@@ -381,6 +385,7 @@ export function installDeferredShortsSnap(ctx) {
       pendingTargetTop = null;
       wheelAccum = 0;
     };
+    const getFsTransitionUntil = () => ctx.fsTransitionUntil || 0;
     const heal = createShortsSelfHeal({
       win,
       doc,
@@ -391,6 +396,7 @@ export function installDeferredShortsSnap(ctx) {
       setTimer,
       clearTimer,
       resetPending,
+      getFsTransitionUntil,
       onIndexChanged: (idx) => {
         try { ctx.onShortsActiveIndexChanged?.(idx); } catch {}
       },
@@ -427,6 +433,7 @@ export function installDeferredShortsSnap(ctx) {
       (ev) => {
         if (!config.enabled || !config.disableHeavyTransitions) return;
         if (!ev || ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey) return;
+        if (Date.now() < (ctx.fsTransitionUntil || 0)) return;
         const dy = Number(ev.deltaY) || 0;
         const dx = Number(ev.deltaX) || 0;
         if (dy === 0 || Math.abs(dx) > Math.abs(dy)) return;
@@ -528,6 +535,7 @@ export function installDeferredShortsSnap(ctx) {
     scroller.addEventListener(
       'scrollend',
       () => {
+        if (Date.now() < (ctx.fsTransitionUntil || 0)) return;
         const now = Date.now();
         if (now - lastProgrammaticSnapAt >= SHORTS_WATCHDOG_FAST_MS) {
           touch(now);
@@ -535,7 +543,7 @@ export function installDeferredShortsSnap(ctx) {
         syncIndexResetPause();
         if (!config.enabled || !config.disableHeavyTransitions || shortsEl.cowCarousel) return;
         if (now - lastProgrammaticSnapAt < 120) return;
-        if (Date.now() < (ctx.fsTransitionUntil || 0) || shortsEl.shouldUpdateItemHeight) return;
+        if (shortsEl.shouldUpdateItemHeight) return;
         const nearest = findNearestShortsSlide(shortsEl, scroller);
         if (nearest) snapScrollerToSlide(scroller, nearest.slide, true, nearest.sr, nearest.tr);
         scheduleHeal();
@@ -545,15 +553,38 @@ export function installDeferredShortsSnap(ctx) {
     // initial? no
   }
   function syncShortsAfterFullscreen() {
-    shortsResizeGen += 1;
+    if (shortsFsDeferredTimer !== null) { try { clearFsTimer(shortsFsDeferredTimer); } catch {} shortsFsDeferredTimer = null; }
+    ctx.__ythoShortsFsDeferredTimer = null;
     for (const entry of activeShortsEntries) {
       if (entry.scroller?.isConnected === false) {
         activeShortsEntries.delete(entry);
         continue;
       }
-      try { entry.touch?.(); } catch {}
+      try { entry.resetForFullscreenTransition?.(); } catch {}
       try { entry.resetPending?.(); } catch {}
+      try { entry.touch?.(); } catch {}
     }
+
+    const now = Date.now();
+    const fsUntil = ctx.fsTransitionUntil || 0;
+    if (fsUntil > now) {
+      if (shortsFsDeferRetries >= 12) return; // protects against synchronous setTimeout mocks (no stack overflow)
+      shortsFsDeferRetries += 1;
+      let syncFired = false;
+      let inSet = true;
+      const timerId = setFsTimer(() => {
+        if (inSet) syncFired = true;
+        shortsFsDeferredTimer = null;
+        ctx.__ythoShortsFsDeferredTimer = null;
+        syncShortsAfterFullscreen();
+      }, Math.max(60, fsUntil - now + 60));
+      inSet = false;
+      if (!syncFired) { shortsFsDeferredTimer = timerId; ctx.__ythoShortsFsDeferredTimer = timerId; }
+      return;
+    }
+    shortsFsDeferRetries = 0;
+
+    shortsResizeGen += 1;
     const path = win.location?.pathname;
     if (!path || isShortsPath(path)) {
       const els = new Set();
@@ -562,28 +593,28 @@ export function installDeferredShortsSnap(ctx) {
       }
       const mounted = isFn(doc?.querySelector) ? doc.querySelector('ytd-shorts') : null;
       if (mounted) els.add(mounted);
-      for (const shortsEl of els) {
-        shortsEl.shouldUpdateItemHeight = true;
-        const scroller =
-          shortsEl.shortsContainer ||
-          shortsEl.pageScrollElement ||
-          shortsEl.querySelector?.('#shorts-container');
-        const runRaf = () => {
-          try { shortsEl.updateItemHeight?.(); } catch {}
-          const idx = Number.isFinite(shortsEl.index) ? shortsEl.index : 0;
-          const slide = getShortsSlideEl(shortsEl, idx);
-          if (slide && scroller) snapScrollerToSlide(scroller, slide, true);
-          for (const e of activeShortsEntries) {
-            if (e.shortsEl === shortsEl) {
-              try { e.scheduleHeal?.(); } catch {}
-            }
+      const connectedEls = new Set([...els].filter((se) => se && se.isConnected !== false));
+      const navGen = shortsNavGen;
+      const runRaf = () => {
+        if (navGen !== shortsNavGen) return;
+        for (const shortsEl of connectedEls) {
+          if (!shortsEl || shortsEl.isConnected === false) continue;
+          if (!isShortsPath(win.location?.pathname)) return;
+          const scroller =
+            shortsEl.shortsContainer ||
+            shortsEl.pageScrollElement ||
+            shortsEl.querySelector?.('#shorts-container');
+          try { shortsEl.shouldUpdateItemHeight = true; } catch {}
+          if (scroller && (scroller.clientHeight || 0) > 0) {
+            try { shortsEl.updateItemHeight?.(); } catch {}
           }
-        };
-        if (isFn(ctx?.natives?.requestAnimationFrame)) {
-          ctx.natives.requestAnimationFrame(runRaf);
-        } else if (isFn(win?.requestAnimationFrame)) {
-          win.requestAnimationFrame(runRaf);
         }
+      };
+      const raf = ctx?.natives?.requestAnimationFrame || win?.requestAnimationFrame;
+      if (isFn(raf)) {
+        raf(runRaf);
+      } else {
+        runRaf();
       }
     } else {
       for (const entry of activeShortsEntries) {
@@ -605,6 +636,9 @@ export function installDeferredShortsSnap(ctx) {
   };
   if (doc && isFn(doc.addEventListener)) {
     const fsHandler = () => {
+      if (!config.enabled) return;
+      if (ctx.__ythoFsInstalled) return;
+      ctx.fsTransitionUntil = Math.max(ctx.fsTransitionUntil || 0, Date.now() + 1000);
       syncShortsAfterFullscreen();
     };
     for (const type of ['fullscreenchange', 'webkitfullscreenchange', 'mozfullscreenchange']) {

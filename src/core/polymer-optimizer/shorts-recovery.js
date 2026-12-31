@@ -50,8 +50,10 @@ export function createShortsSelfHeal(opts) {
     setTimer,
     clearTimer,
     resetPending,
+    getFsTransitionUntil,
     onIndexChanged,
   } = opts;
+  const getFsUntil = isFn(getFsTransitionUntil) ? getFsTransitionUntil : () => 0;
 
   let lastScrollActivityAt = Date.now();
   let lastPauseIntentAt = 0;
@@ -88,6 +90,9 @@ export function createShortsSelfHeal(opts) {
     if (gen !== healGen || !config.enabled || shortsEl.isConnected === false) return false;
     const path = win.location?.pathname;
     if (path && !isShortsPath(path)) return false;
+    if (Date.now() < (getFsUntil() || 0)) return false;
+    const docFs = doc?.fullscreenElement || doc?.webkitFullscreenElement || doc?.mozFullScreenElement;
+    if (docFs) return false;
     return Date.now() - lastScrollActivityAt >= SHORTS_SETTLE_MIN_MS;
   };
 
@@ -165,6 +170,13 @@ export function createShortsSelfHeal(opts) {
     lastScrollActivityAt = Date.now();
   };
 
+  const resetForFullscreenTransition = () => {
+    clearHeal();
+    lastPauseIntentAt = 0;
+    pendingAutoSkipResume = false;
+    userPaused = false;
+  };
+
   const syncIndexResetPause = () => {
     const curIdx = Number.isFinite(shortsEl.index) ? shortsEl.index : null;
     if (curIdx !== null && curIdx !== lastKnownIndex) {
@@ -198,6 +210,7 @@ export function createShortsSelfHeal(opts) {
     scroller,
     reset,
     resetPending,
+    resetForFullscreenTransition,
     scheduleHeal,
     clearHeal,
     touch: (now = Date.now()) => { lastScrollActivityAt = now; },

@@ -233,7 +233,7 @@ test('shorts-snap: watchdog heals desynced index and stuck hidden player / 0-opa
 });
 
 
-test('fullscreen + shorts-snap: fullscreenchange on /shorts/ clears Watch attrs, never hides Watch-flexy, and resyncs Shorts in rAF', () => {
+test('fullscreen + shorts-snap: fullscreenchange on /shorts/ clears Watch attrs, never hides Watch-flexy, and resyncs Shorts in rAF', async () => {
   const registry = new Map();
   const winHub = createEventHub();
   const docHub = createEventHub();
@@ -264,6 +264,7 @@ test('fullscreen + shorts-snap: fullscreenchange on /shorts/ clears Watch attrs,
   const scrollerHub = createEventHub();
   const scroller = {
     scrollTop: 40,
+    clientHeight: 900,
     isConnected: true,
     addEventListener: scrollerHub.addEventListener,
     getBoundingClientRect: () => ({ top: 0, height: 900 }),
@@ -326,11 +327,17 @@ test('fullscreen + shorts-snap: fullscreenchange on /shorts/ clears Watch attrs,
   docHub.emit('fullscreenchange');
   assert.equal(watchAttrs.has('data-ytho-fs-exiting'), false, 'must never apply Watch-flexy exit hiding on Shorts');
   assert.equal(watchAttrs.has('data-ytho-fs-reveal'), false, 'stale Watch fs-reveal attr must be cleared');
-  assert.equal(shortsInstance.shouldUpdateItemHeight, true);
 
+  // During the FS transition window: no immediate updateItemHeight/scrollTo.
+  assert.equal(updateItemHeightCalls, 0, 'updateItemHeight must be deferred during FS transition');
+  assert.equal(scrollCalls.length, 0, 'FS sync must not scrollTo during transition');
+
+  // Advance past the transition window, then flush deferred timer + rAF.
+  await new Promise((r) => setTimeout(r, 1150));
   while (rafQueue.length > 0) rafQueue.shift()();
-  assert.ok(updateItemHeightCalls >= 1, 'updateItemHeight must run in rAF on fullscreenchange');
-  assert.deepEqual(scrollCalls[0], { top: 0, behavior: 'instant' });
+  assert.ok(updateItemHeightCalls >= 1, 'updateItemHeight must run after FS transition window');
+  assert.equal(shortsInstance.shouldUpdateItemHeight, true);
+  assert.equal(scrollCalls.length, 0, 'FS sync must never call scrollTo');
 
   // Double-click player surface skips hidden 0x0 native FS button and calls doc.documentElement.requestFullscreen()
   docHub.emit('dblclick', {
