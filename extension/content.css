@@ -695,3 +695,8 @@ html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #wa
   max-height: calc(100vh - 169px);
   min-height: 480px;
 }
+
+/* hideInfoPanels: encarts info / clarifications / panneaux de connaissance */
+html[data-ytho-hide-info-panels="1"] :is(ytd-info-panel-container-renderer, ytd-info-panel-content-renderer, ytd-info-panel-section-renderer, ytd-clarification-renderer, ytd-knowledge-panel-renderer, ytd-emergency-onebox-renderer, ytd-info-panel-renderer, yt-info-panel-container-view-model, yt-clarification-view-model, yt-knowledge-panel-view-model) {
+  display: none !important;
+}

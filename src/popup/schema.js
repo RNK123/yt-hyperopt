@@ -13,7 +13,7 @@ const FALLBACK_DEFAULT_CONFIG = Object.freeze({
   codecPolicy: 'auto', autoDiscardBackgroundTabs: false, autoDiscardMinutes: 20, cdnPreconnect: true,
   disableRipples: true, disableHeavyTransitions: true,
   warpWatchPrefetch: true, warpBrowsePrefetch: true, warpHydrationBoost: true,
-  instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true, cleanMenus: true, maxInitialSidebarItems: 10,
+  instantWatchPaint: true, predictiveWatchUi: false, trimWatchPayload: true, hideInfoPanels: true, cleanMenus: true, maxInitialSidebarItems: 10,
   proactiveAdShield: true, sponsorBlock: true,
   sponsorBlockCategories: Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro', 'music_offtopic']),
   flashbangDefender: true, flashbangBrightness: 55, flashbangContrast: 100, disableAutoTranslateTitles: true,
@@ -66,6 +66,7 @@ const ADVANCED_GROUPS = [
     ['disableRipples', 'Couper les effets d’onde', 'Supprime les animations ripple sur les boutons'],
     ['disableLottieAnimations', 'Couper les animations Lottie', 'Allège les icônes animées et effets SVG'],
     ['hideLowViewRecs', 'Masquer vidéos peu vues', 'Filtre les recommandations à très peu de vues (Accueil, colonne droite et Shorts)'],
+    ['hideInfoPanels', 'Masquer les encarts d’information', 'Supprime les encarts info, clarifications et panneaux de connaissance'],
   ]],
   ['memory', 'Mémoire & Lecteur', false, [
     ['offloadOffscreenImages', 'Décharger miniatures hors écran', 'Libère la RAM des images non visibles'],

@@ -1,5 +1,5 @@
 import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, isObj } from '../dom-helpers.js';
-import { AD_PANEL_RE, FEED_AD_KEY_SET } from './feed-ads.js';
+import { AD_PANEL_RE, FEED_AD_KEY_SET, INFO_PANEL_SUBSTRING_RE } from './feed-ads.js';
 import {
   FEED_AD_PREV_CH_MASK, parseJsonSafe, ptApplyRanges, ptExpandCommaRange, ptFindJsonClose, ptJoinBounds, ptRangeMatchesAdPanel,
   ptSkipWs, ptSpliceServiceTracking,
@@ -97,6 +97,7 @@ export function ptSpliceEngagementPanelsAt(raw, epIdx, len, ranges) {
 
 export function ptTrySpliceFeedAds(raw, config) {
   if (config?.hideLowViewRecs) return null;
+  if (config?.hideInfoPanels !== false && INFO_PANEL_SUBSTRING_RE.test(raw)) return null;
   const len = raw.length;
   // Minified YouTube JSON always starts with '{"'; pretty-printed JSON falls back cleanly to JSON.parse.
   if (len < 2 || raw.charCodeAt(0) !== 123 || raw.charCodeAt(1) !== 34) return null;

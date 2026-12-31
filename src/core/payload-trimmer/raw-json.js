@@ -1,6 +1,6 @@
 import { NATIVE_JSON_STRINGIFY, isObj, isStr } from '../dom-helpers.js';
 import {
-  COMMERCIAL_SHELF_KEY_SET, FEED_AD_KEY_SET, PROMOTED_ITEM_KEY_SET, SIDEBAR_STRUCTURAL_KEY_SET,
+  COMMERCIAL_SHELF_KEY_SET, FEED_AD_KEY_SET, INFO_PANEL_SUBSTRING_RE, PROMOTED_ITEM_KEY_SET, SIDEBAR_STRUCTURAL_KEY_SET,
   getWatchNextContainer, ptTrimJsonPayload, stripAdsFromFeedData, trimWatchNextObject,
 } from './feed-ads.js';
 
@@ -61,6 +61,7 @@ import {
 import { ptSpliceEngagementPanelsAt, ptTrySpliceFeedAds } from './raw-feed-splice.js';
 function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length, outRanges = null) {
   if (config?.hideLowViewRecs) return null;
+  if (config?.hideInfoPanels !== false && INFO_PANEL_SUBSTRING_RE.test(raw)) return null;
   const len = rangeEnd;
   if (len - rangeStart < 2 || raw.charCodeAt(rangeStart) !== 123 || raw.charCodeAt(rangeStart + 1) !== 34) return null;
   const stripMovingThumbs = (config?.maxInlinePreviewPlayers ?? 0) === 0;
@@ -420,16 +421,17 @@ function ptTrySpliceWatchNext(raw, config, rangeStart = 0, rangeEnd = raw.length
 }
 
 export function trimWatchNextPayload(rawJsonText, config) {
-  const wantTrim = Boolean(config?.trimWatchPayload || config?.hideLowViewRecs);
+  const wantTrim = Boolean(config?.trimWatchPayload || config?.hideLowViewRecs || config?.hideInfoPanels);
   if (!config?.enabled || !wantTrim || !rawJsonText || !isStr(rawJsonText) || !hasWatchNextMarker(rawJsonText)) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
   const spliced = ptTrySpliceWatchNext(rawJsonText, config);
   if (spliced !== null) return spliced;
+  const flagKey = config?.trimWatchPayload ? 'trimWatchPayload' : (config?.hideLowViewRecs ? 'hideLowViewRecs' : 'hideInfoPanels');
   return ptTrimJsonPayload(
     rawJsonText,
     config,
-    config.trimWatchPayload ? 'trimWatchPayload' : 'hideLowViewRecs',
+    flagKey,
     null,
     (data) => (isObj(data) ? trimWatchNextObject(data, config) : null)
   );
@@ -516,13 +518,14 @@ function ptTrySpliceGetWatch(raw, config) {
 }
 
 export function trimGetWatchPayload(rawJsonText, config) {
-  const wantTrim = Boolean(config?.trimWatchPayload || config?.hideLowViewRecs);
+  const wantTrim = Boolean(config?.trimWatchPayload || config?.hideLowViewRecs || config?.hideInfoPanels);
   if (!config?.enabled || !wantTrim || !rawJsonText || !isStr(rawJsonText) || !hasWatchNextMarker(rawJsonText)) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
   const spliced = ptTrySpliceGetWatch(rawJsonText, config);
   if (spliced !== null) return spliced;
-  return ptTrimJsonPayload(rawJsonText, config, config.trimWatchPayload ? 'trimWatchPayload' : 'hideLowViewRecs', null, (parsed) => {
+  const flagKey = config?.trimWatchPayload ? 'trimWatchPayload' : (config?.hideLowViewRecs ? 'hideLowViewRecs' : 'hideInfoPanels');
+  return ptTrimJsonPayload(rawJsonText, config, flagKey, null, (parsed) => {
     if (!Array.isArray(parsed) || parsed.length === 0) return null;
     let totalTrimmed = 0;
     let totalUiTrimmed = 0;
@@ -539,7 +542,7 @@ export function trimGetWatchPayload(rawJsonText, config) {
 }
 
 export function trimBrowseOrSearchPayload(rawJsonText, config, opts = null) {
-  const wantTrim = Boolean(config?.trimWatchPayload || config?.hideLowViewRecs);
+  const wantTrim = Boolean(config?.trimWatchPayload || config?.hideLowViewRecs || config?.hideInfoPanels);
   if (!config?.enabled || !wantTrim || !rawJsonText || !isStr(rawJsonText)) {
     return { text: rawJsonText, trimmedItems: 0 };
   }
@@ -550,17 +553,26 @@ export function trimBrowseOrSearchPayload(rawJsonText, config, opts = null) {
         rawJsonText.includes('browse-feedFEwhat_to_watch'))
   );
   if (!maybeLowViewHome) {
-    if (!config.trimWatchPayload) return { text: rawJsonText, trimmedItems: 0 };
-    if (!ptHasFeedAdSubstring(rawJsonText, Boolean(config.disableAmbientMode))) {
-      return { text: rawJsonText, trimmedItems: 0 };
+    let needTrim = false;
+    if (config.trimWatchPayload) {
+      if (!ptHasFeedAdSubstring(rawJsonText, Boolean(config.disableAmbientMode))) {
+        needTrim = false;
+      } else {
+        needTrim = true;
+      }
     }
+    if (!needTrim && config.hideInfoPanels && INFO_PANEL_SUBSTRING_RE.test(rawJsonText)) {
+      needTrim = true;
+    }
+    if (!needTrim) return { text: rawJsonText, trimmedItems: 0 };
   }
   const spliced = ptTrySpliceFeedAds(rawJsonText, config);
   if (spliced !== null) return spliced;
+  const flagKey = config.trimWatchPayload ? 'trimWatchPayload' : (config.hideLowViewRecs ? 'hideLowViewRecs' : 'hideInfoPanels');
   return ptTrimJsonPayload(
     rawJsonText,
     config,
-    config.trimWatchPayload ? 'trimWatchPayload' : 'hideLowViewRecs',
+    flagKey,
     null,
     (data) => (isObj(data) ? stripAdsFromFeedData(data, config, opts) : null)
   );

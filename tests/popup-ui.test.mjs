@@ -639,7 +639,7 @@ test('master switch toggles #main-content.is-disabled and #status-pill.is-paused
   assert.equal(h.els.get('status-text').textContent, 'Actif');
 });
 
-test('all 22 active boolean toggles are rendered (unused/cheat options removed), wired, and update advanced group counters dynamically', async () => {
+test('all 23 active boolean toggles are rendered (unused/cheat options removed), wired, and update advanced group counters dynamically', async () => {
   const h = createPopupHarness({
     snapshot: { stats: makeSampleStats(), config: { ...DEFAULT_CONFIG } },
   });
@@ -665,6 +665,7 @@ test('all 22 active boolean toggles are rendered (unused/cheat options removed),
     'disableRipples',
     'disableLottieAnimations',
     'hideLowViewRecs',
+    'hideInfoPanels',
     // Advanced: Mémoire & Lecteur (4)
     'offloadOffscreenImages',
     'pruneLiveChat',
@@ -709,8 +710,8 @@ test('all 22 active boolean toggles are rendered (unused/cheat options removed),
   const getGroupCounts = () =>
     advDetails.map((d) => d.queryAll((n) => n.classList.contains('adv-count'))[0].textContent);
 
-  // Initial defaults: speed=4/4 (confirmed-click warpWatchPrefetch & warpBrowsePrefetch enabled), ui=5/6, memory=4/4, privacy=1/2
-  assert.deepEqual(getGroupCounts(), ['4/4', '5/6', '4/4', '1/2']);
+  // Initial defaults: speed=4/4 (confirmed-click warpWatchPrefetch & warpBrowsePrefetch enabled), ui=6/7, memory=4/4, privacy=1/2
+  assert.deepEqual(getGroupCounts(), ['4/4', '6/7', '4/4', '1/2']);
 
   // Verify every single one of the 22 toggles exists, matches DEFAULT_CONFIG, and persists on change
   for (const key of expected22Keys) {
@@ -728,8 +729,8 @@ test('all 22 active boolean toggles are rendered (unused/cheat options removed),
     assert.equal(sent.payload[key], nextVal, `UPDATE_CONFIG missing ${key}=${nextVal}`);
   }
 
-  // After inverting every toggle, counts invert cleanly: 0/4, 1/6, 0/4, 1/2
-  assert.deepEqual(getGroupCounts(), ['0/4', '1/6', '0/4', '1/2']);
+  // After inverting every toggle, counts invert cleanly: 0/4, 1/7, 0/4, 1/2
+  assert.deepEqual(getGroupCounts(), ['0/4', '1/7', '0/4', '1/2']);
   assert.equal(advDetails[0].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
   assert.equal(advDetails[1].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), false);
   assert.equal(advDetails[2].queryAll((n) => n.classList.contains('adv-count'))[0].classList.contains('is-zero'), true);
@@ -1110,9 +1111,9 @@ test('full 44-key reset via config-shared.js replaces storage without residual k
   );
   assert.equal(h.els.get('toggle-enabled').checked, false);
 
-  // Full 46-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 46 DEFAULT_CONFIG keys restored)
+  // Full 47-key reset via #btn-reset replaces storage completely (no legacyStaleKey, all 47 DEFAULT_CONFIG keys restored)
   const expectedKeys = Object.keys(DEFAULT_CONFIG).sort();
-  assert.equal(expectedKeys.length, 46);
+  assert.equal(expectedKeys.length, 47);
 
   h.els.get('btn-reset').dispatch('click');
   await flushMicrotasks();

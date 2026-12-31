@@ -34,6 +34,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   instantWatchPaint: true,
   predictiveWatchUi: false,
   trimWatchPayload: true,
+  hideInfoPanels: true,
   cleanMenus: true,
   maxInitialSidebarItems: 10,
   proactiveAdShield: true,

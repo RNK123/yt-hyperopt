@@ -46,9 +46,9 @@ test('v17 defaults: confirmed-click launch, zero speculative prefetching, zero U
   assert.equal(migratedFromV16.warpBrowsePrefetch, true);
   assert.equal(migratedFromV16.predictiveWatchUi, false);
 
-  // Popup exposes 21 genuine feature toggles (5 essential + 16 advanced) without fake predictiveWatchUi
+  // Popup exposes 22 genuine feature toggles (5 essential + 17 advanced) without fake predictiveWatchUi
   const popupKeys = loadPopupToggleKeys();
-  assert.equal(popupKeys.length, 21);
+  assert.equal(popupKeys.length, 22);
   assert.equal(popupKeys.includes('predictiveWatchUi'), false);
   assert.equal(popupKeys.includes('disableAutoTranslateTitles'), true);
   assert.equal(popupKeys.includes('hideLowViewRecs'), true);

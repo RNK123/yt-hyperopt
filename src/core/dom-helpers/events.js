@@ -215,6 +215,7 @@ const YTHO_CSS_ATTR_FLAGS = [
   ['data-ytho-noripples', 'disableRipples'], ['data-ytho-noblur', 'reduceBlurFilters'],
   ['data-ytho-noambient', 'disableAmbientMode'], ['data-ytho-cleanmenus', 'cleanMenus'],
   ['data-ytho-trim', 'trimWatchPayload'],
+  ['data-ytho-hide-info-panels', 'hideInfoPanels'],
 ];
 
 export function syncYthoCssAttributes(ctx) {
