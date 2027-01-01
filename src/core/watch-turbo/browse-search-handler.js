@@ -1,4 +1,4 @@
-import { isFn, isObj, isStr } from '../dom-helpers.js';
+import { isFn, isObj, isStr, makeAbortError } from '../dom-helpers.js';
 import { getBrowseCacheKey, wt2ReadJsonStr, wtIsHomeOrSubsPath, wtMakeFastCachedResponse } from './constants.js';
 import {
   canInspectOpaqueBody,
@@ -9,7 +9,8 @@ import {
   parseInitJsonBody,
   readRequestBodyJson,
   wtHasFreshExplicitBrowseHist,
-  wtWaitFlightWithAbort,
+  wtCancelBodySafe,
+  wtWaitFlightWithTimeoutAndAbort,
 } from './body-utils.js';
 import { hasFreshHomeRec } from './predictive-browse.js';
 
@@ -49,8 +50,11 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
 
   function lookupBrowseCacheOrInFlight(browseId, baseFetch, thisArg, args, histKey = null, preAuthKey = null) {
     const reqSignal = getRequestSignal(args[0], args[1]);
-    if (!browseId || reqSignal?.aborted) {
+    if (!browseId) {
       return baseFetch.apply(thisArg, args);
+    }
+    if (reqSignal?.aborted) {
+      return Promise.reject(makeAbortError(win));
     }
 
     const authKey = preAuthKey !== null ? preAuthKey : rt.authKey();
@@ -84,27 +88,44 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
           ? baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey))
           : baseFetch.apply(thisArg, args);
       }
-      return wtWaitFlightWithAbort(p, reqSignal, flight?.abortController).then(({ aborted, rec }) => {
-        if (aborted || reqSignal?.aborted) {
-          rec?.rawRes?.body?.cancel?.().catch?.(() => {});
-          return baseFetch.apply(thisArg, args);
-        }
-        if (rec) {
-          rt.brC.delete(browseId);
-          if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
-          rt.navB = null;
-          stats.browseHits += 1;
-          if (rec.rawRes) {
-            return hist.tap(rec.rawRes, histKey);
-          }
-          if (histKey) hist.recText(histKey, rec);
-          return toBrowseResp(rec);
-        }
+      let fellBack = false;
+      const fallbackOnce = () => {
+        if (fellBack) return Promise.reject(makeAbortError(win));
+        fellBack = true;
         if (histKey) {
           return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
         }
         return baseFetch.apply(thisArg, args);
-      });
+      };
+      return wtWaitFlightWithTimeoutAndAbort(p, reqSignal, flight?.abortController, 5000).then(
+        (rec) => {
+          if (reqSignal?.aborted) {
+            wtCancelBodySafe(rec?.rawRes);
+            return Promise.reject(makeAbortError(win));
+          }
+          if (rec) {
+            rt.brC.delete(browseId);
+            if (browseId === 'FEwhat_to_watch') rt.homeRec = null;
+            rt.navB = null;
+            stats.browseHits += 1;
+            if (rec.rawRes) {
+              return hist.tap(rec.rawRes, histKey);
+            }
+            if (histKey) hist.recText(histKey, rec);
+            return toBrowseResp(rec);
+          }
+          if (histKey) {
+            return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+          }
+          return baseFetch.apply(thisArg, args);
+        },
+        (err) => {
+          if (reqSignal?.aborted) {
+            return Promise.reject(makeAbortError(win));
+          }
+          return fallbackOnce();
+        }
+      );
     }
 
     if (histKey) {
@@ -206,7 +227,7 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     const q = parsed.query.trim();
     if (!q) return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, null));
     const reqSignal = getRequestSignal(args[0], args[1]);
-    if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+    if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
     const authKey = rt.authKey();
     const sKey = `${q}::${authKey}`;
     const histKey = `search:${sKey}`;
@@ -223,22 +244,40 @@ export function createBrowseSearchHandlers(ctx, rt, hist) {
     if (flight) {
       rt.srF.delete(sKey);
       flight.claimed = true;
-      return wtWaitFlightWithAbort(flight.promise, reqSignal, flight.abortController).then(({ aborted, rec }) => {
-        if (aborted || reqSignal?.aborted) {
-          rec?.rawRes?.body?.cancel?.().catch?.(() => {});
-          return baseFetch.apply(thisArg, args);
-        }
-        if (rec) {
-          rt.srC.delete(sKey);
-          stats.browseHits += 1;
-          if (rec.rawRes) {
-            return hist.tap(rec.rawRes, histKey);
-          }
-          hist.recText(histKey, rec);
-          return toSearchResp(rec);
-        }
+      const p = isFn(flight?.then) ? flight : flight?.promise;
+      if (!p) {
         return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
-      });
+      }
+      let fellBack = false;
+      const fallbackOnce = () => {
+        if (fellBack) return Promise.reject(makeAbortError(win));
+        fellBack = true;
+        return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+      };
+      return wtWaitFlightWithTimeoutAndAbort(p, reqSignal, flight?.abortController, 5000).then(
+        (rec) => {
+          if (reqSignal?.aborted) {
+            wtCancelBodySafe(rec?.rawRes);
+            return Promise.reject(makeAbortError(win));
+          }
+          if (rec) {
+            rt.srC.delete(sKey);
+            stats.browseHits += 1;
+            if (rec.rawRes) {
+              return hist.tap(rec.rawRes, histKey);
+            }
+            hist.recText(histKey, rec);
+            return toSearchResp(rec);
+          }
+          return baseFetch.apply(thisArg, args).then((res) => hist.tap(res, histKey));
+        },
+        (err) => {
+          if (reqSignal?.aborted) {
+            return Promise.reject(makeAbortError(win));
+          }
+          return fallbackOnce();
+        }
+      );
     }
     if (Date.now() < rt.popUntil) {
       const histHit = hist.lookup(histKey);

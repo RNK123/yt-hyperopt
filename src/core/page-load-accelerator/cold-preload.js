@@ -25,6 +25,90 @@ export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
     link.setAttribute?.('fetchpriority', 'high');
   }
   head.appendChild(link);
+
+  // Lifetime hardening: a retained <link rel=preload> can keep Gecko's load group
+  // (spinner / black player) busy if it never finishes. Detach it shortly after
+  // injection, and immediately on load/error/abort/SPA navigation. Removing the
+  // element after consumption (or after the short delay) is harmless: the
+  // fetched resource stays in the HTTP/cache and is reused.
+  try {
+    const w =
+      (doc && doc.defaultView) ||
+      (typeof window !== 'undefined' ? window : null) ||
+      globalThis;
+    const setTimeoutFn = isFn(w?.setTimeout)
+      ? w.setTimeout.bind(w)
+      : isFn(globalThis.setTimeout)
+        ? globalThis.setTimeout.bind(globalThis)
+        : null;
+    if (setTimeoutFn) {
+      const clearTimeoutFn = isFn(w?.clearTimeout)
+        ? w.clearTimeout.bind(w)
+        : isFn(globalThis.clearTimeout)
+          ? globalThis.clearTimeout.bind(globalThis)
+          : null;
+      let removed = false;
+      let timer = null;
+      const linkListeners = [];
+      const navListeners = [];
+      const clearTimer = () => {
+        if (timer !== null) {
+          try {
+            clearTimeoutFn?.(timer);
+          } catch {}
+          timer = null;
+        }
+      };
+      const removeLink = () => {
+        if (removed) return;
+        removed = true;
+        clearTimer();
+        for (let i = 0; i < linkListeners.length; i++) {
+          const [target, ev, fn] = linkListeners[i];
+          try {
+            target.removeEventListener?.(ev, fn);
+          } catch {}
+        }
+        linkListeners.length = 0;
+        for (let i = 0; i < navListeners.length; i++) {
+          const [target, ev, fn] = navListeners[i];
+          try {
+            target.removeEventListener?.(ev, fn);
+          } catch {}
+        }
+        navListeners.length = 0;
+        try {
+          if (isFn(link.remove)) link.remove();
+          else if (head && isFn(head.removeChild)) head.removeChild(link);
+        } catch {}
+      };
+      const addLinkEvent = (ev, fn) => {
+        linkListeners.push([link, ev, fn]);
+        try {
+          link.addEventListener?.(ev, fn, { once: true });
+        } catch {}
+      };
+      const addNavEvent = (ev) => {
+        const fn = () => removeLink();
+        navListeners.push([w, ev, fn]);
+        try {
+          w.addEventListener?.(ev, fn, { once: true });
+        } catch {}
+      };
+
+      addLinkEvent('load', () => removeLink());
+      addLinkEvent('error', () => removeLink());
+      addLinkEvent('abort', () => removeLink());
+      for (const ev of ['yt-navigate-start', 'popstate', 'pagehide']) {
+        addNavEvent(ev);
+      }
+      timer = setTimeoutFn(() => removeLink(), 3500);
+      try {
+        timer?.unref?.();
+      } catch {}
+    }
+  } catch {}
+
   return link;
 }
 

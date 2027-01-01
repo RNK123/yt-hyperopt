@@ -1,7 +1,7 @@
 import { isFn, isStr } from '../dom-helpers.js';
 import { MAX_GET_WATCH_SCAN_BYTES, wtIsAsciiHostByte } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
-import { cancelReader, hasLinkedCommentParam, toUint8Array } from './body-utils.js';
+import { cancelReader, hasLinkedCommentParam, toUint8Array, wtReadWithIdleTimeout } from './body-utils.js';
 
 // ASCII byte codes for '.googlevideo.com' (16 bytes)
 const GV_BYTES = [46, 103, 111, 111, 103, 108, 101, 118, 105, 100, 101, 111, 46, 99, 111, 109];
@@ -365,13 +365,14 @@ export function createStreamScanner(ctx, rt) {
     };
   }
 
-  function tapGetWatchClone(res) {
+  function tapGetWatchClone(res, reqSignal = null) {
     const warmOrigin = getWarmOriginFn();
     if (!res || !isFn(res.clone) || !config.cdnPreconnect || !warmOrigin) return;
     const startWatchGen = rt.wGen;
     if (recentGvOrigins.length >= 2 && Date.now() - lastGvEmittedAt < 20_000) {
       return;
     }
+    if (reqSignal?.aborted) return;
     let cloned;
     try {
       cloned = res.clone();
@@ -387,23 +388,38 @@ export function createStreamScanner(ctx, rt) {
           lastGvEmittedAt = Date.now();
         }
       }, 131_072);
-      const shouldStop = () => !config.enabled || rt.wGen !== startWatchGen || scanner.isDone();
-      if (shouldStop()) {
+      const shouldStop = () => !config.enabled || reqSignal?.aborted || rt.wGen !== startWatchGen || scanner.isDone();
+      const onAbort = () => {
+        try { cancelReader(reader); } catch {}
+      };
+      if (reqSignal && isFn(reqSignal.addEventListener)) {
+        try { reqSignal.addEventListener('abort', onAbort, { once: true }); }
+        catch { try { reqSignal.addEventListener('abort', onAbort); } catch {} }
+      }
+      if (reqSignal?.aborted || shouldStop()) {
+        try { reqSignal?.removeEventListener?.('abort', onAbort); } catch {}
         cancelReader(reader);
         return;
       }
       (async () => {
         try {
           while (true) {
-            const { value, done } = await reader.read();
+            if (shouldStop()) { cancelReader(reader); return; }
+            const readResult = await wtReadWithIdleTimeout(win, reader, 2500);
+            if (readResult && readResult.timedOut) { cancelReader(reader); return; }
+            const rr = readResult || {};
+            const { value, done } = rr;
             if (done) break;
             if (shouldStop()) { cancelReader(reader); return; }
             if (value) scanner.feed(value);
             if (shouldStop()) { cancelReader(reader); return; }
           }
-          if (config.enabled && rt.wGen === startWatchGen) scanner.finish();
+          if (!reqSignal?.aborted && config.enabled && rt.wGen === startWatchGen) scanner.finish();
         } catch {
           // Ignore clone read failures
+        } finally {
+          try { reqSignal?.removeEventListener?.('abort', onAbort); } catch {}
+          cancelReader(reader);
         }
       })();
       return;

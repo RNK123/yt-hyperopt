@@ -219,8 +219,11 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
   }
 
   function lookupGetWatchCacheOrInFlight(target, reqSignal, baseFetch, thisArg, args, opts = null) {
-    if (!target || !target.videoId || reqSignal?.aborted || scannerApi.isLcFor(target.videoId)) {
+    if (!target || !target.videoId || scannerApi.isLcFor(target.videoId)) {
       return baseFetch.apply(thisArg, args);
+    }
+    if (reqSignal?.aborted) {
+      return Promise.reject(makeAbortError(win));
     }
 
     const hintT = opts?.hintStartTimeSecs || null;
@@ -342,7 +345,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
               ctx.onShieldPrefetchClaimed?.(target.videoId);
             }
             stats.getWatchHits += 1;
-            scannerApi.tapClone(res);
+            scannerApi.tapClone(res, reqSignal);
             return res;
           }
           res?.body?.cancel?.()?.catch?.(() => {});

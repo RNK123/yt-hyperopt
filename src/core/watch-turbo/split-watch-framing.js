@@ -255,72 +255,121 @@ export function extractWatchNextFromGetWatchText(rawText, config, stats, ctx) {
   return { bodyText, bodyBytes: null };
 }
 
-export function splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisArg, args, reqSignal) {
-  if (reqSignal?.aborted || !isFn(baseFetch)) return Promise.resolve(null);
+export function splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisArg, args, reqSignal, externalSignal = null) {
+  if (reqSignal?.aborted || externalSignal?.aborted || !isFn(baseFetch)) return Promise.resolve(null);
+  const win = ctx?.win || null;
   const timeoutMs = 4500;
-  const setTimer = ctx?.win?.setTimeout || setTimeout;
-  const clearTimer = ctx?.win?.clearTimeout || clearTimeout;
-  return Promise.resolve()
-    .then(() => baseFetch.apply(thisArg, args))
-    .then(async (res) => {
-      if (reqSignal?.aborted || !res || res.status !== 200 || !isFn(res.text)) {
-        try { res?.body?.cancel?.(); } catch {}
-        return null;
+  const setTimer = win?.setTimeout || setTimeout;
+  const clearTimer = win?.clearTimeout || clearTimeout;
+  const fbCtrl = wtCreateAbortController(win);
+  let timerId = null;
+  let activeRes = null;
+  let cleanupDone = false;
+  let detachReq = () => {};
+  let detachExt = () => {};
+  const cancelActiveBody = () => {
+    if (!activeRes) return;
+    const r = activeRes;
+    activeRes = null;
+    try {
+      const p = r?.body?.cancel?.();
+      if (p && isFn(p.catch)) p.catch(() => {});
+    } catch {}
+  };
+  const cleanup = () => {
+    if (cleanupDone) return;
+    cleanupDone = true;
+    if (timerId !== null && isFn(clearTimer)) {
+      try { clearTimer(timerId); } catch {}
+    }
+    timerId = null;
+    try { detachReq(); } catch {}
+    try { detachExt(); } catch {}
+  };
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (ok) resolve(value);
+      else {
+        cancelActiveBody();
+        resolve(null);
       }
-      let timerId = null;
-      let detach = () => {};
-      try {
-        const rawText = await new Promise((resolve, reject) => {
-          let done = false;
-          const finish = (fn, val) => {
-            if (done) return;
-            done = true;
-            if (timerId !== null && isFn(clearTimer)) {
-              try { clearTimer(timerId); } catch {}
-            }
-            detach();
-            fn(val);
-          };
-          const onAbort = () => {
-            const reason = reqSignal?.reason;
-            const err = reason instanceof Error ? reason : makeAbortError(ctx?.win || globalThis);
-            if (err && err.name !== 'AbortError') err.name = 'AbortError';
-            finish(reject, err);
-          };
-          if (reqSignal?.aborted) {
-            onAbort();
+    };
+    const abortWith = (reason) => {
+      const err = reason instanceof Error && reason.name === 'AbortError' ? reason : makeAbortError(win || globalThis);
+      wtSafeAbort(fbCtrl, err);
+      finish(false, err);
+    };
+    const onTimeout = () => {
+      const err = new Error('Fallback get_watch timed out');
+      err.name = 'TimeoutError';
+      wtSafeAbort(fbCtrl, err);
+      finish(false, err);
+    };
+    if (reqSignal?.aborted) {
+      abortWith(reqSignal.reason);
+      return;
+    }
+    if (externalSignal?.aborted) {
+      abortWith(externalSignal.reason);
+      return;
+    }
+    detachExt = wtBindAbortSignal(externalSignal, () => abortWith(externalSignal?.reason || makeAbortError(win || globalThis)));
+    detachReq = wtBindAbortSignal(reqSignal, () => abortWith(reqSignal?.reason || makeAbortError(win || globalThis)));
+    timerId = isFn(setTimer) ? setTimer(onTimeout, timeoutMs) : null;
+    Promise.resolve()
+      .then(() => baseFetch.apply(thisArg, args))
+      .then(
+        (res) => {
+          if (settled) {
+            try {
+              const p = res?.body?.cancel?.();
+              if (p && isFn(p.catch)) p.catch(() => {});
+            } catch {}
             return;
           }
-          if (reqSignal && isFn(reqSignal.addEventListener)) {
-            const h = () => onAbort();
-            reqSignal.addEventListener('abort', h, { once: true });
-            detach = () => {
-              try { reqSignal.removeEventListener('abort', h); } catch {}
-            };
+          if (reqSignal?.aborted || externalSignal?.aborted) {
+            activeRes = res;
+            abortWith(reqSignal?.reason || externalSignal?.reason || makeAbortError(win || globalThis));
+            return;
           }
-          timerId = isFn(setTimer)
-            ? setTimer(() => {
-                const err = new Error('Fallback get_watch text timed out');
-                err.name = 'TimeoutError';
-                finish(reject, err);
-              }, timeoutMs)
-            : null;
-          Promise.resolve(res.text()).then(
-            (txt) => finish(resolve, txt),
-            (err) => finish(reject, err)
-          );
-        });
-        if (reqSignal?.aborted) {
-          try { res?.body?.cancel?.(); } catch {}
-          return null;
+          if (!res || res.status !== 200 || !isFn(res.text)) {
+            try {
+              const p = res?.body?.cancel?.();
+              if (p && isFn(p.catch)) p.catch(() => {});
+            } catch {}
+            finish(true, null);
+            return;
+          }
+          activeRes = res;
+          Promise.resolve()
+            .then(() => res.text())
+            .then(
+              (txt) => {
+                if (settled) return;
+                if (reqSignal?.aborted || externalSignal?.aborted) {
+                  abortWith(reqSignal?.reason || externalSignal?.reason || makeAbortError(win || globalThis));
+                  return;
+                }
+                const out = extractWatchNextFromGetWatchText(txt, config, stats, ctx);
+                finish(true, out);
+              },
+              () => {
+                activeRes = null;
+                finish(true, null);
+              }
+            );
+        },
+        () => {
+          activeRes = null;
+          finish(true, null);
         }
-        return extractWatchNextFromGetWatchText(rawText, config, stats, ctx);
-      } catch {
-        try { res?.body?.cancel?.(); } catch {}
-        return null;
-      }
-    })
-    .catch(() => null);
+      );
+  });
 }
 
 export function splitWatchBuildStreamResponse(
@@ -346,7 +395,7 @@ export function splitWatchBuildStreamResponse(
   const abortController = opts.abortController || null;
 
   const SPLIT_STREAM_NEXT_CAP_MS = 6000;
-  const SPLIT_STREAM_FALLBACK_CAP_MS = 2500;
+  const SPLIT_STREAM_FALLBACK_CAP_MS = 4500;
   const setTimer = win.setTimeout || setTimeout;
   const clearTimer = win.clearTimeout || clearTimeout;
 
@@ -492,30 +541,40 @@ export function splitWatchBuildStreamResponse(
 
       const runFallbackBounded = () => {
         if (!isFn(fallbackGetWatchFn)) return Promise.resolve(null);
+        const fbCtrl = wtCreateAbortController(win);
         return new Promise((resolve) => {
           let settled = false;
           let fbTimer = null;
+          const clearFbTimer = () => {
+            if (fbTimer !== null && isFn(clearTimer)) {
+              try { clearTimer(fbTimer); } catch {}
+            }
+            fbTimer = null;
+          };
           const settle = (val) => {
             if (settled) return;
             settled = true;
-            if (fbTimer !== null && isFn(clearTimer)) {
-              try { clearTimer(fbTimer); } catch {}
-            }
-            fbTimer = null;
+            clearFbTimer();
             resolve(val);
           };
-          abortCapTimer = () => {
-            if (fbTimer !== null && isFn(clearTimer)) {
-              try { clearTimer(fbTimer); } catch {}
-            }
-            fbTimer = null;
-            settled = true;
-            resolve(null);
+          const abortFb = (err) => {
+            wtSafeAbort(fbCtrl, err || makeAbortError(win));
+            settle(null);
           };
-          fbTimer = isFn(setTimer) ? setTimer(() => settle(null), SPLIT_STREAM_FALLBACK_CAP_MS) : null;
+          abortCapTimer = () => abortFb();
+          fbTimer = isFn(setTimer)
+            ? setTimer(() => {
+                const err = new Error('Split watch fallback timed out');
+                err.name = 'TimeoutError';
+                abortFb(err);
+              }, SPLIT_STREAM_FALLBACK_CAP_MS)
+            : null;
           Promise.resolve()
-            .then(() => fallbackGetWatchFn())
-            .then(settle, () => settle(null));
+            .then(() => fallbackGetWatchFn(fbCtrl?.signal || null))
+            .then(settle, () => settle(null))
+            .finally(() => {
+              clearFbTimer();
+            });
         });
       };
 
@@ -587,11 +646,23 @@ export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, ne
       }
     } catch {}
   };
+  let activeRes = null;
+  const detachBodyAbort = activeSignal
+    ? wtBindAbortSignal(activeSignal, () => cancelBodySafe(activeRes))
+    : () => {};
+  const fullCleanup = () => {
+    cleanup();
+    try { detachBodyAbort(); } catch {}
+    if (timedOut || activeSignal?.aborted) cancelBodySafe(activeRes);
+    activeRes = null;
+  };
   return rt
     .nf(nextUrl, opts)
     .then(async (res) => {
-      if (timedOut || !res || res.status !== 200) {
+      activeRes = res || null;
+      if (timedOut || activeSignal?.aborted || !res || res.status !== 200) {
         if (res) cancelBodySafe(res);
+        activeRes = null;
         if (!timedOut && res && (res.status === 401 || res.status === 403)) {
           const refreshP = rt.onAuthRejected?.(res.status);
           if (meta) {
@@ -603,6 +674,7 @@ export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, ne
       }
       if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
         cancelBodySafe(res);
+        activeRes = null;
         return null;
       }
       const needStringTrim = Boolean(config.trimWatchPayload && !ctx.hasJsonParseHook);
@@ -626,5 +698,5 @@ export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, ne
       return { bodyText, bodyBytes: null };
     })
     .catch(() => null)
-    .finally(cleanup);
+    .finally(fullCleanup);
 }

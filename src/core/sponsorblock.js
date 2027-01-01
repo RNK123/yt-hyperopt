@@ -1,6 +1,7 @@
 import { clearTimer, dispatchJsonEvent, extractCurrentVideoId, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isObj, isShortsHref, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
-import { SB_CONFIG_KEYS, SB_CACHE_TTL_MS, CATEGORY_META, TEXT_ENCODER, computeHashPrefix, dom2SbSortedMeta, dom2GetSbSortedMeta, findActiveSegment, SB_MAX_IN_FLIGHT, filterValidSegments } from './sponsorblock/segment-utils.js';
+import { SB_CONFIG_KEYS, SB_CACHE_TTL_MS, CATEGORY_META, TEXT_ENCODER, dom2SbSortedMeta, dom2GetSbSortedMeta, findActiveSegment, SB_MAX_IN_FLIGHT, filterValidSegments } from './sponsorblock/segment-utils.js';
 import { requestSegmentsViaBridge } from './sponsorblock/bridge.js';
+import { sbFetchDirectSegments } from './sponsorblock-direct-fetch.js';
 export * from './sponsorblock/segment-utils.js';
 
 export function installSponsorBlock(ctx) {
@@ -589,7 +590,12 @@ export function installSponsorBlock(ctx) {
     const p = (async () => {
       try {
         // Prefer MV3 extension bridge -> background.js cross-tab cache (no DOMContentLoaded delay)
-        const bridgePromise = requestSegmentsViaBridge(win, doc, natives, videoId, catsArr);
+        let bridgePromise = null;
+        try {
+          bridgePromise = requestSegmentsViaBridge(win, doc, natives, videoId, catsArr);
+        } catch {
+          bridgePromise = null;
+        }
         if (bridgePromise) {
           const res = await bridgePromise;
           if (!res || !res.ok) return [];
@@ -604,23 +610,14 @@ export function installSponsorBlock(ctx) {
           await waitForDomContentLoaded();
           if (!config.enabled || !config.sponsorBlock) return [];
         }
-        const prefix = await computeHashPrefix(videoId, win.crypto?.subtle);
-        if (!prefix) return [];
-        const cats = encodeURIComponent(JSON.stringify(catsArr));
-        const url = `https://sponsor.ajay.app/api/skipSegments/${prefix}?categories=${cats}`;
-        const res = await nativeFetch(url, { priority: 'low' });
-        if (res.status === 404) {
+        const result = await sbFetchDirectSegments({ videoId, catsArr, nativeFetch, win, natives });
+        if (result.status === 'notFound') {
           setCache(cacheKey, [], SB_NEGATIVE_CACHE_TTL_MS);
           return [];
         }
-        if (!res.ok) {
-          return [];
-        }
-        const json = await res.json();
-        const match = Array.isArray(json) ? json.find((x) => x && x.videoID === videoId) : null;
-        const segments = filterValidSegments(match && Array.isArray(match.segments) ? match.segments : []);
-        setCache(cacheKey, segments);
-        return segments;
+        if (result.status !== 'ok') return [];
+        setCache(cacheKey, result.segments);
+        return result.segments;
       } catch {
         return [];
       } finally {

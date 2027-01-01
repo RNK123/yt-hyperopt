@@ -284,21 +284,52 @@ export function tatRequestTitleViaBridge(win, natives, videoId, reqId, timeoutMs
   return promise;
 }
 
+const TAT_DIRECT_FETCH_TIMEOUT_MS = 5000;
+
+function tatCancelBodySafe(res) {
+  if (!res) return;
+  try {
+    const maybePromise = res.body?.cancel?.();
+    if (maybePromise && isFn(maybePromise.catch)) maybePromise.catch(() => {});
+  } catch {}
+}
+
 export async function tatFetchTitleDirect(win, natives, videoId, navSignal = null) {
   if (!isFn(natives.fetch) || navSignal?.aborted) return { ok: false, title: null, notFound: false };
   const url = `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${videoId}`)}&format=json`;
   let ctrl = null;
   let timeoutId = null;
   let onNavAbort = null;
+  let timeoutReject = null;
+  let res = null;
+  let bodyConsumed = false;
+  let timedOut = false;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeoutReject = reject;
+  });
+  timeoutPromise.catch(() => {});
+  const cancelBody = () => {
+    if (!res || bodyConsumed) return;
+    bodyConsumed = true;
+    tatCancelBodySafe(res);
+  };
+  const raceTimeout = (promise) => (timeoutId !== null ? Promise.race([promise, timeoutPromise]) : promise);
   try {
     if (typeof win.AbortController === 'function' && isFn(natives.setTimeout)) {
       ctrl = new win.AbortController();
       timeoutId = natives.setTimeout(() => {
+        timeoutId = null;
+        timedOut = true;
         try { ctrl.abort(); } catch {}
-      }, 6000);
+        cancelBody();
+        try { timeoutReject?.(new Error('tat-direct-timeout')); } catch {}
+      }, TAT_DIRECT_FETCH_TIMEOUT_MS);
       if (navSignal && isFn(navSignal.addEventListener)) {
         onNavAbort = () => {
+          timedOut = true;
           try { ctrl.abort(); } catch {}
+          cancelBody();
+          try { timeoutReject?.(new Error('tat-nav-abort')); } catch {}
         };
         navSignal.addEventListener('abort', onNavAbort, { once: true });
       }
@@ -306,16 +337,36 @@ export async function tatFetchTitleDirect(win, natives, videoId, navSignal = nul
     const opts = { credentials: 'omit', priority: 'low' };
     if (ctrl) opts.signal = ctrl.signal;
     else if (navSignal) opts.signal = navSignal;
-    const res = await natives.fetch(url, opts);
+    const fetchPromise = natives.fetch(url, opts);
+    fetchPromise.then((lateRes) => {
+      if (timedOut) tatCancelBodySafe(lateRes);
+    }, () => {});
+    res = await raceTimeout(fetchPromise);
     if (!res) return { ok: false, title: null, notFound: false };
     if (res.status === 401 || res.status === 403 || res.status === 404) {
+      cancelBody();
       return { ok: true, title: null, notFound: true };
     }
-    if (!res.ok) return { ok: false, title: null, notFound: false };
-    const data = await res.json();
+    if (!res.ok) {
+      cancelBody();
+      return { ok: false, title: null, notFound: false };
+    }
+    if (!isFn(res.json)) {
+      cancelBody();
+      return { ok: false, title: null, notFound: false };
+    }
+    bodyConsumed = true;
+    let data;
+    try {
+      data = await raceTimeout(res.json());
+    } catch {
+      tatCancelBodySafe(res);
+      return { ok: false, title: null, notFound: false };
+    }
     const title = isStr(data?.title) && data.title.trim() ? data.title.trim() : null;
     return { ok: true, title, notFound: !title };
   } catch {
+    cancelBody();
     return { ok: false, title: null, notFound: false };
   } finally {
     if (onNavAbort && navSignal && isFn(navSignal.removeEventListener)) {

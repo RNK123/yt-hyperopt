@@ -106,6 +106,7 @@ export const CORE_DEFERRED_FILES = [
   'src/core/memory-reclaimer.js',
   'src/core/sponsorblock/segment-utils.js',
   'src/core/sponsorblock/bridge.js',
+  'src/core/sponsorblock-direct-fetch.js',
   'src/core/sponsorblock.js',
   'src/core/flashbang-defender.js',
   'src/core/title-antitranslate/constants.js',

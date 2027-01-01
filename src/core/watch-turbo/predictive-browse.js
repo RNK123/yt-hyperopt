@@ -12,6 +12,7 @@ import {
   buildYtiContext,
   getFreshCache,
   makeTextRecord,
+  wtCancelBodySafe,
   wtCreateAbortController,
   wtMakeBytesRecord,
   wtTrimPayloadAndCount,
@@ -105,6 +106,15 @@ export function createBrowsePrefetcher(ctx, rt) {
     const abortController = wtCreateAbortController(win);
     const entry = { promise: null, claimed: false, abortController };
     rt.actPf += 1;
+    let abortTimer = null;
+    if (abortController) {
+      const st = win?.setTimeout || globalThis.setTimeout;
+      if (isFn(st)) {
+        abortTimer = st(() => {
+          try { abortController.abort(); } catch {}
+        }, 6000);
+      }
+    }
     const fire = () => {
       const fetchOpts = {
         method: 'POST',
@@ -129,6 +139,7 @@ export function createBrowsePrefetcher(ctx, rt) {
           if (handleAuthReject && res && (res.status === 401 || res.status === 403)) {
             rt.onAuthRejected?.(res.status);
           }
+          wtCancelBodySafe(res);
           return null;
         }
         if (entry.claimed) {
@@ -136,22 +147,29 @@ export function createBrowsePrefetcher(ctx, rt) {
           return { rawRes: res };
         }
         let rec;
-        if (ctx.hasJsonParseHook && isFn(res.arrayBuffer)) {
-          const buf = await res.arrayBuffer();
-          if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
-            return null;
+        try {
+          if (ctx.hasJsonParseHook && isFn(res.arrayBuffer)) {
+            const buf = await res.arrayBuffer();
+            if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
+              wtCancelBodySafe(res);
+              return null;
+            }
+            const bytes = new Uint8Array(buf);
+            rec = wtMakeBytesRecord(res, bytes, ttlMs, !entry.claimed ? { parsedObj: wtScheduleIdlePreparse(ctx, rt, bytes) } : null);
+          } else {
+            const rawText = await res.text();
+            if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
+              wtCancelBodySafe(res);
+              return null;
+            }
+            const bodyText = ctx.hasJsonParseHook
+              ? rawText
+              : wtTrimPayloadAndCount(trimBrowseOrSearchPayload, rawText, config, stats).text;
+            rec = makeTextRecord(res, bodyText, ttlMs, !entry.claimed ? { parsedObj: wtScheduleIdlePreparse(ctx, rt, bodyText) } : null);
           }
-          const bytes = new Uint8Array(buf);
-          rec = wtMakeBytesRecord(res, bytes, ttlMs, !entry.claimed ? { parsedObj: wtScheduleIdlePreparse(ctx, rt, bytes) } : null);
-        } else {
-          const rawText = await res.text();
-          if (!entry.claimed && (!config.enabled || !config.warpBrowsePrefetch || rt.bGen !== startGen)) {
-            return null;
-          }
-          const bodyText = ctx.hasJsonParseHook
-            ? rawText
-            : wtTrimPayloadAndCount(trimBrowseOrSearchPayload, rawText, config, stats).text;
-          rec = makeTextRecord(res, bodyText, ttlMs, !entry.claimed ? { parsedObj: wtScheduleIdlePreparse(ctx, rt, bodyText) } : null);
+        } catch {
+          wtCancelBodySafe(res);
+          return null;
         }
         if (!entry.claimed) {
           wtSetBoundedRecord(cacheMap, key, rec, maxEntries);
@@ -162,6 +180,11 @@ export function createBrowsePrefetcher(ctx, rt) {
       })
       .catch(() => null)
       .finally(() => {
+        if (abortTimer !== null) {
+          const ct = win?.clearTimeout || globalThis.clearTimeout;
+          try { if (isFn(ct)) ct(abortTimer); } catch {}
+          abortTimer = null;
+        }
         rt.actPf = Math.max(0, rt.actPf - 1);
         if (flightMap.get(key) === entry) flightMap.delete(key);
       });

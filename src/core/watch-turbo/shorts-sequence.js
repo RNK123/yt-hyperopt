@@ -1,17 +1,21 @@
 import { NATIVE_JSON_PARSE, NATIVE_JSON_STRINGIFY, extractCurrentVideoId, getYtcfgValue, isFn, isStr } from '../dom-helpers.js';
 import { isShortsAdEntry } from '../payload-trimmer/feed-ads.js';
 import { wt2ReadJsonStr, wtMakeFastCachedResponse } from './constants.js';
+import { makeAbortError } from '../dom-helpers/deferred-utils.js';
 import {
   canInspectOpaqueBody,
   getFreshCache,
   getRequestSignal,
   makeTextRecord,
   readRequestBodyJson,
+  wtBindAbortSignal,
+  wtCancelBodySafe,
   wtCreateAbortController,
   wtIsJsonObjectBytes,
   wtIsJsonObjectText,
   wtMakeBytesRecord,
   wtSafeAbort,
+  wtWaitFlightWithTimeoutAndAbort,
 } from './body-utils.js';
 
 const SHORTS_SEQ_CACHE_TTL_MS = 15_000;
@@ -154,6 +158,24 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
     const startGen = rt.wGen;
     const startSeqGen = seqGen;
     const abortController = wtCreateAbortController(win);
+    let abortTimer = null;
+    let inflightRes = null;
+    const cancelInflight = () => { wtCancelBodySafe(inflightRes); };
+    if (abortController) {
+      const st = win.setTimeout || globalThis.setTimeout;
+      if (isFn(st)) {
+        let timerArmed = false;
+        abortTimer = st(() => {
+          if (!timerArmed) return;
+          try { abortController.abort(); } catch {}
+          cancelInflight();
+        }, 6000);
+        timerArmed = true;
+      }
+      try {
+        abortController.signal?.addEventListener?.('abort', cancelInflight, { once: true });
+      } catch {}
+    }
     const flightEntry = {
       promise: null,
       abortController,
@@ -172,17 +194,58 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
       priority: lowPriority ? 'low' : 'high',
     };
     if (abortController) fetchOpts.signal = abortController.signal;
+    const readBodyWithAbort = (res) => {
+      const isBin = isFn(res.arrayBuffer);
+      const bodyPromise = isBin ? res.arrayBuffer() : res.text();
+      const signal = abortController?.signal;
+      if (!signal) return bodyPromise.then((raw) => ({ isBin, raw }));
+      if (signal.aborted) {
+        wtCancelBodySafe(res);
+        return Promise.reject(makeAbortError(win));
+      }
+      return new Promise((resolve, reject) => {
+        let done = false;
+        const onAbort = () => {
+          if (done) return;
+          done = true;
+          wtCancelBodySafe(res);
+          reject(makeAbortError(win));
+        };
+        try { signal.addEventListener('abort', onAbort, { once: true }); } catch {
+          // If we can't listen, fall back to the body promise.
+        }
+        Promise.resolve(bodyPromise).then(
+          (raw) => {
+            if (done) return;
+            done = true;
+            try { signal.removeEventListener?.('abort', onAbort); } catch {}
+            resolve({ isBin, raw });
+          },
+          (err) => {
+            if (done) return;
+            done = true;
+            try { signal.removeEventListener?.('abort', onAbort); } catch {}
+            reject(err);
+          }
+        );
+      });
+    };
 
     rt.actPf += 1;
     flightEntry.promise = rt.nf
       .call(win, seqUrl, fetchOpts)
       .then((res) => {
-        if (!res || res.status !== 200) {
-          if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
+        inflightRes = res;
+        if (abortController?.signal?.aborted) {
+          wtCancelBodySafe(res);
           return null;
         }
-        const isBin = isFn(res.arrayBuffer);
-        return (isBin ? res.arrayBuffer() : res.text()).then((raw) => {
+        if (!res || res.status !== 200) {
+          if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
+          wtCancelBodySafe(res);
+          return null;
+        }
+        return readBodyWithAbort(res).then(({ isBin, raw }) => {
           if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen || seqGen !== startSeqGen) return null;
           const bytes = isBin ? (raw ? new Uint8Array(raw) : null) : null;
           const bodyText = isBin ? null : raw;
@@ -214,6 +277,13 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
       })
       .catch(() => null)
       .finally(() => {
+        if (abortTimer !== null) {
+          try { (win.clearTimeout || globalThis.clearTimeout)(abortTimer); } catch {}
+          abortTimer = null;
+        }
+        if (abortController?.signal) {
+          try { abortController.signal.removeEventListener?.('abort', cancelInflight); } catch {}
+        }
         rt.actPf = Math.max(0, rt.actPf - 1);
         if (seqFlight === flightEntry) seqFlight = null;
       });
@@ -294,13 +364,28 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
         seedlessNavTs = 0;
         flight.claimed = true;
         seededSeqFlight.delete(flightKey);
-        return flight.promise.then((rec) => {
-          if (reqSignal?.aborted || rt.wGen !== startGen || seqGen !== startSeqGen) return baseFetch.apply(thisArg, args);
-          if (rec && (!reqSeqParams || rec.sequenceParams === reqSeqParams)) {
-            return serveSeededSequence(flightKey, rec, startGen, startSeqGen);
-          }
+        let fellBack = false;
+        const fallbackOnce = () => {
+          if (fellBack) return Promise.reject(makeAbortError(win));
+          fellBack = true;
           return baseFetch.apply(thisArg, args);
-        });
+        };
+        return wtWaitFlightWithTimeoutAndAbort(flight.promise, reqSignal, flight.abortController, 5000).then(
+          (rec) => {
+            if (reqSignal?.aborted || rt.wGen !== startGen || seqGen !== startSeqGen) {
+              if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+              return fallbackOnce();
+            }
+            if (rec && (!reqSeqParams || rec.sequenceParams === reqSeqParams)) {
+              return serveSeededSequence(flightKey, rec, startGen, startSeqGen);
+            }
+            return fallbackOnce();
+          },
+          () => {
+            if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+            return fallbackOnce();
+          }
+        );
       }
     }
     return null;
@@ -333,15 +418,27 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
         flight.claimed = true;
         seqFlight = null;
         seedlessNavTs = 0;
-        return flight.promise.then((rec) => {
-          if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
-          if (rec) {
-            stats.getWatchHits += 1;
-            boost.boost(2500);
-            return wtMakeFastCachedResponse(win, rec);
-          }
+        let fellBack = false;
+        const fallbackOnce = () => {
+          if (fellBack) return Promise.reject(makeAbortError(win));
+          fellBack = true;
           return baseFetch.apply(thisArg, args);
-        });
+        };
+        return wtWaitFlightWithTimeoutAndAbort(flight.promise, reqSignal, flight.abortController, 5000).then(
+          (rec) => {
+            if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+            if (rec) {
+              stats.getWatchHits += 1;
+              boost.boost(2500);
+              return wtMakeFastCachedResponse(win, rec);
+            }
+            return fallbackOnce();
+          },
+          () => {
+            if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+            return fallbackOnce();
+          }
+        );
       }
     }
 
@@ -426,12 +523,48 @@ export function createShortsSequenceManager(ctx, rt, boost, deps) {
             if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen || seqGen !== startSeqGen) return;
             const cloned = res.clone();
             schedulePostSeqUpcomingPrefetch(() => {
-              cloned
-                .json()
+              let settled = false;
+              let timerId = null;
+              const detach = wtBindAbortSignal(reqSignal, () => {
+                if (settled) return;
+                settled = true;
+                if (timerId !== null) {
+                  try { (win.clearTimeout || globalThis.clearTimeout)(timerId); } catch {}
+                  timerId = null;
+                }
+                wtCancelBodySafe(cloned);
+              });
+              const finish = () => {
+                if (settled) return false;
+                settled = true;
+                if (timerId !== null) {
+                  try { (win.clearTimeout || globalThis.clearTimeout)(timerId); } catch {}
+                  timerId = null;
+                }
+                try { detach(); } catch {}
+                return true;
+              };
+              const st = win.setTimeout || globalThis.setTimeout;
+              if (isFn(st)) {
+                timerId = st(() => {
+                  if (!finish()) return;
+                  wtCancelBodySafe(cloned);
+                }, 3000);
+              }
+              if (reqSignal?.aborted) {
+                if (finish()) wtCancelBodySafe(cloned);
+                return;
+              }
+              Promise.resolve()
+                .then(() => cloned.json())
                 .then((parsed) => {
+                  if (!finish()) return;
                   prefetchUpcomingFromSequence(parsed, startGen, startSeqGen, false);
                 })
-                .catch(() => {});
+                .catch(() => {
+                  if (!finish()) return;
+                  wtCancelBodySafe(cloned);
+                });
             }, startGen, startSeqGen);
           })
           .catch(() => {});

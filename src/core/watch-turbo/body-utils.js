@@ -600,7 +600,7 @@ export function emitRecordOrigins(scanner, rec) {
 export function tapResponseClone(ctx, scanner, promise, reqSignal, shouldTap = true) {
   if (!shouldTap || !ctx.onPreconnectOrigin || reqSignal?.aborted || !isFn(promise?.then)) return promise;
   return promise.then((res) => {
-    if (res && res.status === 200 && !reqSignal?.aborted) scanner.tapClone(res);
+    if (res && res.status === 200 && !reqSignal?.aborted) scanner.tapClone(res, reqSignal);
     return res;
   });
 }

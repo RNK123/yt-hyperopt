@@ -2,6 +2,7 @@ import { NATIVE_JSON_STRINGIFY, addBoundedSet, extractCurrentVideoId, getYtcfgVa
 import { wt2ReadJsonBool, wt2ReadJsonStr, wtMakeFastCachedResponse, wtScheduleIdlePreparse } from './constants.js';
 import { extractGooglevideoOrigins } from './extractors.js';
 import { bytesIncludesAscii, extractGooglevideoOriginsFromBytes } from './stream-scanner.js';
+import { makeAbortError } from '../dom-helpers/deferred-utils.js';
 import {
   buildYtiContext,
   canInspectOpaqueBody,
@@ -14,9 +15,12 @@ import {
   parseInitJsonBody,
   readRequestBodyJson,
   tapResponseClone,
+  wtBindAbortSignal,
+  wtCancelBodySafe,
   wtCreateAbortController,
   wtMakeBytesRecord,
   wtSafeAbort,
+  wtWaitFlightWithTimeoutAndAbort,
 } from './body-utils.js';
 import { claimSplitWatchPlayer } from './split-watch.js';
 import { createShortsSequenceManager } from './shorts-sequence.js';
@@ -44,13 +48,9 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     return vid && vid.length >= 6 && vid.length <= 20 ? vid : null;
   }
 
-  function markShortId(videoId) {
-    if (isStr(videoId) && videoId) addBoundedSet(rt.shIds, videoId, SHORTS_MAX_TRACKED_IDS);
-  }
+  function markShortId(videoId) { if (isStr(videoId) && videoId) addBoundedSet(rt.shIds, videoId, SHORTS_MAX_TRACKED_IDS); }
 
-  function recordSeen(set, videoId) {
-    if (videoId) addBoundedSet(set, videoId, SHORTS_MAX_TRACKED_IDS);
-  }
+  function recordSeen(set, videoId) { if (videoId) addBoundedSet(set, videoId, SHORTS_MAX_TRACKED_IDS); }
 
   function buildShortsContext(baseCtx, videoId) {
     const client = baseCtx?.client;
@@ -74,7 +74,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   function abortOtherShortsInFlight(keepVideoId, lowPriorityOnly = false) {
     for (const map of [seqMgr.seededSeqFlight, rt.shF, rt.shPF]) {
       for (const [k, entry] of map.entries()) {
-        if (!entry || entry.claimed || (keepVideoId && k === keepVideoId)) continue;
+        if (!entry || (keepVideoId && k === keepVideoId)) continue;
         if (lowPriorityOnly && !entry.lowPriority) continue;
         wtSafeAbort(entry.abortController);
         map.delete(k);
@@ -122,8 +122,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     const headers = rt.authHdr();
     const startGen = rt.wGen;
 
-    const disablePlayerResponse =
-      typeof rt.cap.shortsDisablePr === 'boolean' ? rt.cap.shortsDisablePr : !rt.isMob();
+    const disablePlayerResponse = typeof rt.cap.shortsDisablePr === 'boolean' ? rt.cap.shortsDisablePr : !rt.isMob();
     const effectivePlayerParams = cleanPlayerParams || rt.cap.shortsDefaultPlayerParams || null;
 
     let launched = false;
@@ -146,6 +145,24 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     };
     const launchChannel = (url, bodyObj, cacheMap, flightMap, flightEntry, handleBody, fetchPriority = null) => {
       const abortController = wtCreateAbortController(win);
+      let abortTimer = null;
+      let inflightRes = null;
+      const cancelInflight = () => { wtCancelBodySafe(inflightRes); };
+      if (abortController) {
+        const st = win.setTimeout || globalThis.setTimeout;
+        if (isFn(st)) {
+          let timerArmed = false;
+          abortTimer = st(() => {
+            if (!timerArmed) return;
+            try { abortController.abort(); } catch {}
+            cancelInflight();
+          }, 6000);
+          timerArmed = true;
+        }
+        try {
+          abortController.signal?.addEventListener?.('abort', cancelInflight, { once: true });
+        } catch {}
+      }
       flightEntry.abortController = abortController;
       flightEntry.claimed = false;
       flightEntry.lowPriority = lowPriority;
@@ -159,15 +176,53 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         priority: fetchPriority || (lowPriority ? 'low' : 'high'),
       };
       if (abortController) fetchOpts.signal = abortController.signal;
+      const readBodyWithAbort = (res) => {
+        const isBin = isFn(res.arrayBuffer);
+        const bodyPromise = isBin ? res.arrayBuffer() : res.text();
+        const signal = abortController?.signal;
+        if (!signal) return bodyPromise.then((raw) => ({ isBin, raw }));
+        if (signal.aborted) { wtCancelBodySafe(res); return Promise.reject(makeAbortError(win)); }
+        return new Promise((resolve, reject) => {
+          let done = false;
+          const onAbort = () => {
+            if (done) return;
+            done = true;
+            wtCancelBodySafe(res);
+            reject(makeAbortError(win));
+          };
+          try { signal.addEventListener('abort', onAbort, { once: true }); } catch {
+            // If we can't listen, fall back to the body promise.
+          }
+          Promise.resolve(bodyPromise).then(
+            (raw) => {
+              if (done) return;
+              done = true;
+              try { signal.removeEventListener?.('abort', onAbort); } catch {}
+              resolve({ isBin, raw });
+            },
+            (err) => {
+              if (done) return;
+              done = true;
+              try { signal.removeEventListener?.('abort', onAbort); } catch {}
+              reject(err);
+            }
+          );
+        });
+      };
       flightEntry.promise = rt.nf
         .call(win, url, fetchOpts)
         .then((res) => {
-          if (!res || res.status !== 200) {
-            if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
+          inflightRes = res;
+          if (abortController?.signal?.aborted) {
+            wtCancelBodySafe(res);
             return null;
           }
-          const isBin = isFn(res.arrayBuffer);
-          return (isBin ? res.arrayBuffer() : res.text()).then((raw) => {
+          if (!res || res.status !== 200) {
+            if (res && (res.status === 401 || res.status === 403)) rt.onAuthRejected?.(res.status);
+            wtCancelBodySafe(res);
+            return null;
+          }
+          return readBodyWithAbort(res).then(({ isBin, raw }) => {
             if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) return null;
             const rec = handleBody(res, isBin ? (raw ? new Uint8Array(raw) : null) : null, isBin ? null : raw, !flightEntry.claimed);
             if (rec && !flightEntry.claimed) setBounded(cacheMap, videoId, rec, SHORTS_CACHE_MAX_ENTRIES);
@@ -176,6 +231,13 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         })
         .catch(() => null)
         .finally(() => {
+          if (abortTimer !== null) {
+            try { (win.clearTimeout || globalThis.clearTimeout)(abortTimer); } catch {}
+            abortTimer = null;
+          }
+          if (abortController?.signal) {
+            try { abortController.signal.removeEventListener?.('abort', cancelInflight); } catch {}
+          }
           rt.actPf = Math.max(0, rt.actPf - 1);
           if (flightMap.get(videoId) === flightEntry) flightMap.delete(videoId);
         });
@@ -298,9 +360,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   }
 
   function extractShortsRequestMeta(parsed) {
-    if (!isObj(parsed)) {
-      return { videoId: null, requirePlayerResponse: false, params: null, playerParams: null };
-    }
+    if (!isObj(parsed)) return { videoId: null, requirePlayerResponse: false, params: null, playerParams: null };
     rt.capCtx(parsed);
     const vid = parsed.playerRequest?.videoId || parsed.input?.videoId || parsed.videoId;
     const videoId = isStr(vid) && vid ? vid : null;
@@ -356,9 +416,8 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     checkParams = true
   ) {
     const reqSignal = getRequestSignal(args[0], args[1]);
-    if (!videoId || reqSignal?.aborted) {
-      return baseFetch.apply(thisArg, args);
-    }
+    if (!videoId) return baseFetch.apply(thisArg, args);
+    if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
     const normReqParams = reqParams || null;
     const normPlayerParams = reqPlayerParams || null;
 
@@ -383,17 +442,29 @@ export function createShortsTurbo(ctx, rt, com, boost) {
       }
       flightEntry.claimed = true;
       rt.shF.delete(videoId);
-      return flightEntry.promise.then((rec) => {
-        if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
-        if (
-          rec &&
-          !(requirePlayerResponse && rec.disablePlayerResponse) &&
-          !shortsParamsMismatch(rec, checkParams, normReqParams, requirePlayerResponse, normPlayerParams)
-        ) {
-          return serveCachedShorts(rt.shC, videoId, rec, true);
-        }
+      let fellBack = false;
+      const fallbackOnce = () => {
+        if (fellBack) return Promise.reject(makeAbortError(win));
+        fellBack = true;
         return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
-      });
+      };
+      return wtWaitFlightWithTimeoutAndAbort(flightEntry.promise, reqSignal, flightEntry.abortController, 5000).then(
+        (rec) => {
+          if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+          if (
+            rec &&
+            !(requirePlayerResponse && rec.disablePlayerResponse) &&
+            !shortsParamsMismatch(rec, checkParams, normReqParams, requirePlayerResponse, normPlayerParams)
+          ) {
+            return serveCachedShorts(rt.shC, videoId, rec, true);
+          }
+          return fallbackOnce();
+        },
+        () => {
+          if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+          return fallbackOnce();
+        }
+      );
     }
 
     return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, requirePlayerResponse);
@@ -515,9 +586,8 @@ export function createShortsTurbo(ctx, rt, com, boost) {
   }
 
   function lookupShortsPlayerCache(videoId, playerParams, reqSignal, baseFetch, thisArg, args, isShort) {
-    if (!videoId || reqSignal?.aborted) {
-      return baseFetch.apply(thisArg, args);
-    }
+    if (!videoId) return baseFetch.apply(thisArg, args);
+    if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
     const normParams = playerParams || null;
     const cached = rt.shPC.size > 0 ? getFreshCache(rt.shPC, videoId) : null;
     if (cached && (cached.playerParams || null) === normParams) {
@@ -528,13 +598,25 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     if (flight && (flight.playerParams || null) === normParams) {
       flight.claimed = true;
       rt.shPF.delete(videoId);
-      return flight.promise.then((rec) => {
-        if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
-        if (rec && (rec.playerParams || null) === normParams) {
-          return serveCachedShorts(rt.shPC, videoId, rec, false);
-        }
+      let fellBack = false;
+      const fallbackOnce = () => {
+        if (fellBack) return Promise.reject(makeAbortError(win));
+        fellBack = true;
         return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, isShort);
-      });
+      };
+      return wtWaitFlightWithTimeoutAndAbort(flight.promise, reqSignal, flight.abortController, 5000).then(
+        (rec) => {
+          if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+          if (rec && (rec.playerParams || null) === normParams) {
+            return serveCachedShorts(rt.shPC, videoId, rec, false);
+          }
+          return fallbackOnce();
+        },
+        () => {
+          if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+          return fallbackOnce();
+        }
+      );
     }
 
     return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, isShort);
@@ -669,10 +751,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
     return tapResponseClone(ctx, com, baseFetch.apply(thisArg, args), reqSignal, onShortsRoute);
   }
 
-  function abortInFlight() {
-    seqMgr.abortSeedlessFlight();
-    abortOtherShortsInFlight(null, false);
-  }
+  function abortInFlight() { seqMgr.abortSeedlessFlight(); abortOtherShortsInFlight(null, false); }
 
   rt.pfShortsSeq = seqMgr.prefetchSequence;
 
@@ -692,11 +771,7 @@ export function createShortsTurbo(ctx, rt, com, boost) {
         abortInFlight();
       }
     },
-    onShortsNavFinish(curVid) {
-      if (curVid) markShortId(curVid);
-    },
-    resetSequence() {
-      seqMgr.reset(true);
-    },
+    onShortsNavFinish(curVid) { if (curVid) markShortId(curVid); },
+    resetSequence() { seqMgr.reset(true); },
   };
 }

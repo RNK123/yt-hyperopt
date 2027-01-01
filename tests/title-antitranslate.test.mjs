@@ -153,7 +153,8 @@ function makeEnv({ pathname = '/watch', href = 'https://www.youtube.com/watch?v=
   const stats = createStats();
   const natives = {
     fetch: fetchImpl || (async () => ({ ok: false, status: 500 })),
-    setTimeout: (fn, ms) => globalThis.setTimeout(fn, Math.min(ms, 10)),
+    // Keep multi-second safety timeouts intact while keeping short debounce timers fast
+    setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms >= 1000 ? ms : Math.min(ms, 10)),
     clearTimeout: (id) => globalThis.clearTimeout(id),
   };
 

@@ -411,12 +411,14 @@ test('L3: handleSearchFetch hits srC, in-flight srF (with AbortController), and 
     signal: reqAc.signal,
   });
   const pSlow = win.fetch(opaqueSlowReq);
+  const pSlowHandled = pSlow.catch((err) => err);
   await wait(10);
   reqAc.abort();
   await wait(10);
   assert.equal(abortedSignals, 1, 'Aborting consumer search Request must abort in-flight prefetch');
   resolveSlowSearch?.();
-  await pSlow.catch(() => {});
+  const slowErr = await pSlowHandled;
+  assert.equal(slowErr?.name, 'AbortError');
 });
 
 // L5: ytcfg.set(obj) invokes onAuthConfigReady AFTER origSet stores config
