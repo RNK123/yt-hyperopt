@@ -358,6 +358,7 @@ test('spa-heap-guard: validates URL & PiP/comment drafts before threshold checks
     let prevented = false;
     docListeners.get('click')({
       defaultPrevented: false,
+      isTrusted: true,
       button: 0,
       ctrlKey: false,
       shiftKey: false,

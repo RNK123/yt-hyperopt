@@ -11,13 +11,15 @@ import {
   wtCreateAbortController,
   wtSafeAbort,
   wtTrimPayloadAndCount,
+  wtWaitFlightWithTimeoutAndAbort,
 } from './body-utils.js';
 import { extractOriginsFromPlayerObj } from './stream-scanner.js';
-
 import {
   readSplitPlayerResponse, extractCleanSplitHeaders, splitWatchPreparePlayer, splitWatchBuildStreamResponse,
   splitWatchFetchNext, splitWatchFallbackGetWatch, getSplitFramingBytes, canUseSplitWatch, shouldUseSplitWatch,
 } from './split-watch-framing.js';
+
+const SPLIT_CLAIM_PLAYER_TIMEOUT_MS = 4500;
 
 export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, opts) {
   const { config, stats } = ctx;
@@ -292,7 +294,7 @@ export function claimSplitWatch(
   const st = entry.splitState;
   if (!st || reqSignal?.aborted) {
     if (st) st.cancelled = true;
-    wtSafeAbort(entry.abortController);
+    wtSafeAbort(st.abortController || entry.abortController);
     return baseFetch.apply(thisArg, args);
   }
   const vid = targetVideoId || st.videoId || null;
@@ -303,6 +305,15 @@ export function claimSplitWatch(
     return Promise.resolve(serveRec(st.rec, vid));
   }
   if (st.failed || st.cancelled) return baseFetch.apply(thisArg, args);
+
+  let fallbackPromise = null;
+  const fallbackOnce = () => {
+    if (fallbackPromise) return fallbackPromise;
+    st.cancelled = true;
+    wtSafeAbort(st.abortController || entry.abortController);
+    fallbackPromise = Promise.resolve().then(() => baseFetch.apply(thisArg, args));
+    return fallbackPromise;
+  };
 
   const serveSplit = (pRes) => {
     entry.markPrefetched?.();
@@ -318,19 +329,29 @@ export function claimSplitWatch(
       fallbackGetWatchFn: () => splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisArg, args, reqSignal),
     });
   };
+
   if (st.playerRes) {
     const pRes = st.playerRes;
     st.playerRes = null;
-    return Promise.resolve(serveSplit(pRes));
-  }
-  return st.playerPromise.then((pRes) => {
-    if (!pRes || reqSignal?.aborted || st.failed || st.cancelled) {
-      st.cancelled = true;
-      wtSafeAbort(st.abortController);
-      return baseFetch.apply(thisArg, args);
+    try {
+      return Promise.resolve(serveSplit(pRes));
+    } catch {
+      return Promise.resolve(fallbackOnce());
     }
-    return serveSplit(pRes);
-  });
+  }
+
+  return wtWaitFlightWithTimeoutAndAbort(st.playerPromise, reqSignal, st.abortController, SPLIT_CLAIM_PLAYER_TIMEOUT_MS)
+    .then((pRes) => {
+      if (!pRes || reqSignal?.aborted || st.failed || st.cancelled) {
+        return fallbackOnce();
+      }
+      try {
+        return serveSplit(pRes);
+      } catch {
+        return fallbackOnce();
+      }
+    })
+    .catch(() => fallbackOnce());
 }
 
 export function claimSplitWatchPlayer(
@@ -431,6 +452,14 @@ export function claimSplitWatchPlayer(
       entry.releaseSlot?.();
       rt.gwF.delete(inFlightKey);
     }
+    let fallbackPromise = null;
+    const fallbackOnce = () => {
+      if (fallbackPromise) return fallbackPromise;
+      st.cancelled = true;
+      wtSafeAbort(st.abortController || entry.abortController);
+      fallbackPromise = Promise.resolve().then(() => baseFetch.apply(thisArg, args));
+      return fallbackPromise;
+    };
     if (st.done && st.rec?.splitChunks?.pBytes) {
       const { pBytes, pParsedObj = null } = st.rec.splitChunks;
       st.rec.claimedPlayer = true;
@@ -440,31 +469,45 @@ export function claimSplitWatchPlayer(
         st.rec.splitChunks.pParsedObj = null;
       }
       stats.getWatchCacheHits = (stats.getWatchCacheHits || 0) + 1;
-      return Promise.resolve(
-        servePayload(
-          pBytes,
-          st.rec.googlevideoOrigins,
-          st.rec.shieldPatched,
-          st.rec.statusText || 'OK',
-          st.rec.contentType || 'application/json; charset=UTF-8',
-          pParsedObj
-        )
-      );
+      try {
+        return Promise.resolve(
+          servePayload(
+            pBytes,
+            st.rec.googlevideoOrigins,
+            st.rec.shieldPatched,
+            st.rec.statusText || 'OK',
+            st.rec.contentType || 'application/json; charset=UTF-8',
+            pParsedObj
+          )
+        );
+      } catch {
+        return fallbackOnce();
+      }
     }
     if (st.playerRes) {
       const pRes = st.playerRes;
       st.playerRes = null;
       entry.markPrefetched?.();
-      return Promise.resolve(servePayload(pRes, st.gvOrigins, st.shieldPatched));
-    }
-    return st.playerPromise.then((pRes) => {
-      if (!pRes || reqSignal?.aborted || st.failed || st.cancelled) {
-        return baseFetch.apply(thisArg, args);
+      try {
+        return Promise.resolve(servePayload(pRes, st.gvOrigins, st.shieldPatched));
+      } catch {
+        return fallbackOnce();
       }
-      st.playerRes = null;
-      entry.markPrefetched?.();
-      return servePayload(pRes, st.gvOrigins, st.shieldPatched);
-    });
+    }
+    return wtWaitFlightWithTimeoutAndAbort(st.playerPromise, reqSignal, st.abortController, SPLIT_CLAIM_PLAYER_TIMEOUT_MS)
+      .then((pRes) => {
+        if (!pRes || reqSignal?.aborted || st.failed || st.cancelled) {
+          return fallbackOnce();
+        }
+        st.playerRes = null;
+        entry.markPrefetched?.();
+        try {
+          return servePayload(pRes, st.gvOrigins, st.shieldPatched);
+        } catch {
+          return fallbackOnce();
+        }
+      })
+      .catch(() => fallbackOnce());
   }
 
   return null;
@@ -552,25 +595,34 @@ export function synthesizeColdSplitWatch(
       freshHeaders ? null : nextMeta
     );
 
+  let fallbackPromise = null;
   const fallbackMiss = () => {
+    if (fallbackPromise) return fallbackPromise;
     detachReqAbort();
     wtSafeAbort(abortController);
     if (isSpeculative) rt.ytSpecGw?.delete(videoId);
     else stats.getWatchMisses = (stats.getWatchMisses || 0) + 1;
-    return baseFetch.apply(thisArg, args);
+    fallbackPromise = Promise.resolve().then(() => baseFetch.apply(thisArg, args));
+    return fallbackPromise;
   };
 
   const playerPromise = rt.nf(playerUrl, playerOpts);
   const nextPromise = claimedNextPromise || fetchNext(nextPriority);
+  const SPLIT_COLD_PLAYER_TIMEOUT_MS = 4500;
 
-  return playerPromise
+  return wtWaitFlightWithTimeoutAndAbort(playerPromise, reqSignal, abortController, SPLIT_COLD_PLAYER_TIMEOUT_MS)
     .then(async (pRes) => {
       if (!pRes || pRes.status !== 200 || reqSignal?.aborted) {
         if (pRes && (pRes.status === 401 || pRes.status === 403)) rt.onAuthRejected?.(pRes.status);
         return fallbackMiss();
       }
-      const parsedPlayer = await readSplitPlayerResponse(pRes, () => Boolean(reqSignal?.aborted), true);
-      if (parsedPlayer.invalid || parsedPlayer.cancelled) return fallbackMiss();
+      const parsedPlayer = await wtWaitFlightWithTimeoutAndAbort(
+        readSplitPlayerResponse(pRes, () => Boolean(reqSignal?.aborted || signal?.aborted), true),
+        reqSignal,
+        abortController,
+        SPLIT_COLD_PLAYER_TIMEOUT_MS
+      );
+      if (parsedPlayer?.invalid || parsedPlayer?.cancelled) return fallbackMiss();
       const { playerRes, gvOrigins } = parsedPlayer;
       detachReqAbort();
       if (!isSpeculative) {
@@ -598,5 +650,5 @@ export function synthesizeColdSplitWatch(
         { reqSignal, abortController, shieldPatched, gvOrigins, isSpeculative, nextMeta, fallbackGetWatchFn: isSpeculative ? null : () => splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisArg, args, reqSignal) }
       );
     })
-    .catch(fallbackMiss);
+    .catch(() => fallbackMiss());
 }

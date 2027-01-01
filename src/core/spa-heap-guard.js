@@ -232,6 +232,7 @@ export function installSpaHeapGuard(ctx, reclaimer) {
   doc.addEventListener(
     'click',
     (ev) => {
+      if (!ev.isTrusted) return;
       if (!config.enabled || !config.smartSpaHeapReset) return;
       if (ev.defaultPrevented || ev.button !== 0) return;
       if (ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return;

@@ -43,6 +43,7 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
   let prevented = false;
   const clickHandler = listeners.get('click');
   clickHandler({
+    isTrusted: true,
     defaultPrevented: false,
     button: 0,
     ctrlKey: false,
@@ -67,6 +68,7 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
   // Same-video timestamp link and '#' must NOT trigger hard reload
   prevented = false;
   clickHandler({
+    isTrusted: true,
     defaultPrevented: false,
     button: 0,
     ctrlKey: false,
@@ -92,6 +94,7 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
   domScanCount = 0;
   let closestCalled = false;
   clickHandler({
+    isTrusted: true,
     defaultPrevented: false,
     button: 0,
     ctrlKey: false,
@@ -106,6 +109,7 @@ test('spa-heap-guard triggers hard assign when threshold reached and no queue ac
   // Clicking an anchor link when uncached schedules idle DOM sampling without blocking synchronously
   prevented = false;
   clickHandler({
+    isTrusted: true,
     defaultPrevented: false,
     button: 0,
     ctrlKey: false,
@@ -166,6 +170,7 @@ test('spa-heap-guard coalesces rapid double-click resets and emits diagnostic re
   );
 
   const clickEv = () => ({
+    isTrusted: true,
     defaultPrevented: false,
     button: 0,
     ctrlKey: false,

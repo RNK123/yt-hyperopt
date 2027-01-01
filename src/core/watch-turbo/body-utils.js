@@ -9,6 +9,8 @@ import {
   wtCancelRecordPreparse,
 } from './constants.js';
 export * from './hover-dwell.js';
+export * from './wait-utils.js';
+import { wtSafeAbort } from './wait-utils.js';
 
 export function isHistoryMutationEndpoint(ep) {
   const c0 = ep.charCodeAt(0);
@@ -236,8 +238,17 @@ export function wakeStreamPull(st) {
 
 export function cancelStreamState(st) {
   if (!st) return;
+  const onDone = st.onDone;
   st.onDone = null;
   st.cancelled = true;
+  try {
+    onDone?.();
+  } catch {
+    // Ignore listener detach errors
+  }
+  const abortController = st.abortController || null;
+  st.abortController = null;
+  if (abortController) wtSafeAbort(abortController);
   st.controller = null;
   st.chunks.length = 0;
   wakeStreamPull(st);
@@ -249,7 +260,7 @@ export function cancelStreamState(st) {
 }
 
 export function cancelReader(reader) {
-  reader.cancel().catch(() => {});
+  try { reader?.cancel?.()?.catch?.(() => {}); } catch {}
 }
 
 export function makeGetWatchRecord(
@@ -474,13 +485,59 @@ export async function readRequestBodyJson(win, getTextDecoder, input, init) {
     return null;
   }
   if (!input || isStr(input) || input.body === null || !isFn(input.clone)) return null;
+  const reqSignal = getRequestSignal(input, init);
+  let cloned = null;
+  let timerId = null;
+  let abortHandler = null;
   try {
-    const cloned = input.clone();
-    const buf = await cloned.arrayBuffer();
+    cloned = input.clone();
+    let raceResult;
+    try {
+      raceResult = await Promise.race([
+        cloned.arrayBuffer().then((buf) => ({ kind: 'buf', buf })),
+        new Promise((resolve) => {
+          timerId = setTimeout(() => resolve({ kind: 'timeout' }), 450);
+          abortHandler = () => {
+            if (timerId !== null) {
+              clearTimeout(timerId);
+              timerId = null;
+            }
+            try {
+              cloned?.body?.cancel?.()?.catch?.(() => {});
+            } catch {}
+            resolve({ kind: 'abort' });
+          };
+          if (reqSignal) {
+            if (reqSignal.aborted) abortHandler();
+            else if (isFn(reqSignal.addEventListener)) reqSignal.addEventListener('abort', abortHandler, { once: true });
+          }
+        }),
+      ]);
+    } finally {
+      if (timerId !== null) {
+        clearTimeout(timerId);
+        timerId = null;
+      }
+      if (reqSignal && abortHandler && isFn(reqSignal.removeEventListener)) {
+        try {
+          reqSignal.removeEventListener('abort', abortHandler);
+        } catch {}
+      }
+    }
+    if (!raceResult || raceResult.kind !== 'buf') {
+      try {
+        cloned?.body?.cancel?.()?.catch?.(() => {});
+      } catch {}
+      return null;
+    }
+    const buf = raceResult.buf;
     if (!buf || buf.byteLength === 0) return null;
     const hdrs = init && init.headers ? init.headers : input.headers;
     return await decodeJsonBytes(win, getTextDecoder, new Uint8Array(buf), hasGzipEncodingHeader(hdrs));
   } catch {
+    try {
+      cloned?.body?.cancel?.()?.catch?.(() => {});
+    } catch {}
     return null;
   }
 }
@@ -589,61 +646,6 @@ export function wtIsJsonObjectBytes(bytes) {
     return b === 123;
   }
   return false;
-}
-
-export function wtCreateAbortController(win) {
-  const AC = win?.AbortController || globalThis.AbortController;
-  return isFn(AC) ? new AC() : null;
-}
-
-export function wtSafeAbort(ac, reason) {
-  try {
-    reason !== undefined ? ac?.abort?.(reason) : ac?.abort?.();
-  } catch {}
-}
-
-export function wtBindAbortSignal(reqSignal, onAbort) {
-  if (!reqSignal) return () => {};
-  if (reqSignal.aborted) {
-    onAbort();
-    return () => {};
-  }
-  if (!isFn(reqSignal.addEventListener)) return () => {};
-  let active = true;
-  const handler = () => {
-    if (!active) return;
-    active = false;
-    onAbort();
-  };
-  reqSignal.addEventListener('abort', handler, { once: true });
-  return () => {
-    if (active && isFn(reqSignal.removeEventListener)) reqSignal.removeEventListener('abort', handler);
-    active = false;
-  };
-}
-
-export function wtWaitFlightWithAbort(promise, reqSignal, abortController) {
-  if (!reqSignal || (!reqSignal.aborted && !isFn(reqSignal.addEventListener))) {
-    return promise.then((rec) => ({ aborted: false, rec }));
-  }
-  return new Promise((resolve) => {
-    let settled = false;
-    let detach = () => {};
-    const finish = (val) => {
-      if (settled) return;
-      settled = true;
-      detach();
-      resolve(val);
-    };
-    detach = wtBindAbortSignal(reqSignal, () => {
-      wtSafeAbort(abortController);
-      finish({ aborted: true });
-    });
-    promise.then(
-      (rec) => finish({ aborted: false, rec }),
-      () => finish({ aborted: false, rec: null })
-    );
-  });
 }
 
 export function wtMakeBytesRecord(res, bytes, ttlMs, extra = null) {

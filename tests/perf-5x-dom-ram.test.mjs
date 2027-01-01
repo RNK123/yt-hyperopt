@@ -233,6 +233,7 @@ test('spa-heap-guard: click never runs synchronous soft reclaim or DOM scan, sch
   const fireClick = (href) => {
     let prevented = false;
     docListeners.get('click')({
+      isTrusted: true,
       defaultPrevented: false,
       button: 0,
       ctrlKey: false,

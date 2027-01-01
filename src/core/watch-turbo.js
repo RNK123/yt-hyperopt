@@ -380,6 +380,16 @@ export function installWatchTurbo(ctx) {
 
   function releaseAndClearMap(m) {
     if (m.size === 0) return;
+    if (m === nextInFlight && rt.nextAbortControllers && rt.nextAbortControllers.size > 0) {
+      const toAbort = [];
+      for (const k of rt.nextAbortControllers.keys()) {
+        if (m.has(k)) {
+          toAbort.push(rt.nextAbortControllers.get(k));
+          rt.nextAbortControllers.delete(k);
+        }
+      }
+      for (let i = 0; i < toAbort.length; i++) wtSafeAbort(toAbort[i]);
+    }
     if (m instanceof Map) {
       for (const rec of m.values()) wtCancelRecordPreparse(rec);
     }
@@ -391,6 +401,11 @@ export function installWatchTurbo(ctx) {
     cancelUnclaimedGetWatchStreams();
     shorts?.abortInFlight?.();
     for (let i = 0; i < wt2WatchClearMaps.length; i++) releaseAndClearMap(wt2WatchClearMaps[i]);
+    if (rt.nextAbortControllers && rt.nextAbortControllers.size > 0) {
+      const pending = [...rt.nextAbortControllers.values()];
+      rt.nextAbortControllers.clear();
+      for (let i = 0; i < pending.length; i++) wtSafeAbort(pending[i]);
+    }
     shorts?.resetSequence?.();
   }
 

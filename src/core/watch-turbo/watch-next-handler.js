@@ -2,7 +2,7 @@ import { trimWatchNextPayload } from '../payload-trimmer.js';
 import { extractCurrentVideoId, isFn, isObj, isStr, makeAbortError, makeJsonResponse, setBounded } from '../dom-helpers.js';
 import { wcgExtractJsonContinuationToken, wcgWrapContinuationResponse } from '../watch-comment-guard.js';
 import { wt2ReadJsonStr, wtMakeFastCachedResponse } from './constants.js';
-import { canInspectOpaqueBody, findMatchingKey, findMatchingWatchKey, getRequestSignal, isJsonResponse, makeTextRecord, parseInitJsonBody, readRequestBodyJson, wtNextLookupKeys, wtTrimPayloadAndCount } from './body-utils.js';
+import { canInspectOpaqueBody, findMatchingKey, findMatchingWatchKey, getRequestSignal, isJsonResponse, makeTextRecord, parseInitJsonBody, readRequestBodyJson, wtNextLookupKeys, wtTrimPayloadAndCount, wtSafeAbort, wtWaitFlightWithTimeoutAndAbort } from './body-utils.js';
 
 export function createWatchNextHandler(ctx, rt, scannerApi, hist, boost) {
   const { win, config, stats } = ctx;
@@ -89,12 +89,23 @@ export function createWatchNextHandler(ctx, rt, scannerApi, hist, boost) {
         else { st.rec.splitChunks.nBytes = null; st.rec.splitChunks.nParsedObj = null; }
         return Promise.resolve(serveSplitNextPayload(nBytes, st.rec.statusText || 'OK', st.rec.contentType || 'application/json; charset=UTF-8', nParsedObj));
       }
-      return Promise.resolve(st.nextPromise).then((nextRes) => {
-        if (reqSignal?.aborted || !nextRes || (!nextRes.bodyBytes && !nextRes.bodyText)) {
+      return wtWaitFlightWithTimeoutAndAbort(
+        Promise.resolve(st.nextPromise),
+        reqSignal,
+        st.abortController || entry.abortController || null,
+        5000
+      ).then(
+        (nextRes) => {
+          if (reqSignal?.aborted || !nextRes || (!nextRes.bodyBytes && !nextRes.bodyText)) {
+            return baseFetch.apply(thisArg, args);
+          }
+          return serveSplitNextPayload(nextRes);
+        },
+        () => {
+          if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
           return baseFetch.apply(thisArg, args);
         }
-        return serveSplitNextPayload(nextRes);
-      });
+      );
     }
     return null;
   }
@@ -147,14 +158,25 @@ export function createWatchNextHandler(ctx, rt, scannerApi, hist, boost) {
         if (inFlightKey) {
           markNavNextClaimed();
           const inFlightPromise = rt.nextF.get(inFlightKey);
+          const abortCtrl = rt.nextAbortControllers?.get?.(inFlightKey) || null;
           rt.nextF.delete(inFlightKey);
-          return inFlightPromise.then((rec) => {
-            if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
-            if (rec) {
-              return serveWatchNextRecord(inFlightKey, rec);
-            }
+          rt.nextAbortControllers?.delete?.(inFlightKey);
+          if (!inFlightPromise || typeof inFlightPromise.then !== 'function') {
             return baseFetch.apply(thisArg, args);
-          });
+          }
+          return wtWaitFlightWithTimeoutAndAbort(inFlightPromise, reqSignal, abortCtrl, 5000).then(
+            (rec) => {
+              if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
+              if (rec) {
+                return serveWatchNextRecord(inFlightKey, rec);
+              }
+              return baseFetch.apply(thisArg, args);
+            },
+            () => {
+              if (reqSignal?.aborted) return Promise.reject(makeAbortError(win));
+              return baseFetch.apply(thisArg, args);
+            }
+          );
         }
 
         const hintT =

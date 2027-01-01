@@ -15,6 +15,8 @@ import {
   tapResponseClone,
   wakeStreamPull,
   wtBindAbortSignal,
+  wtSafeAbort,
+  wtWaitFlightWithTimeoutAndAbort,
   wtBuildWatchRequestPayloads,
   wtClaimPrefetchedNext,
 } from './body-utils.js';
@@ -283,17 +285,35 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       rt.gwF.delete(inFlightKey);
       rt.navW = null;
       boost.boost(2500);
-      const claimBody = () =>
-        entry.bodyPromise.then((rec) => {
-          if (reqSignal?.aborted) return baseFetch.apply(thisArg, args);
-          if (rec) {
-            rt.gwC.delete(inFlightKey);
-            stats.getWatchHits += 1;
-            return serveGetWatchRecord(rec, target.videoId);
-          }
-          return baseFetch.apply(thisArg, args);
-        });
+      const claimBody = () => {
+        if (!entry.bodyPromise) return null;
+        return wtWaitFlightWithTimeoutAndAbort(entry.bodyPromise, reqSignal, entry.abortController, 6000)
+          .then((rec) => {
+            if (reqSignal?.aborted) {
+              if (entry.streamState && !entry.streamState.done) cancelStreamState(entry.streamState);
+              return Promise.reject(makeAbortError(win));
+            }
+            if (rec) {
+              rt.gwC.delete(inFlightKey);
+              stats.getWatchHits += 1;
+              return serveGetWatchRecord(rec, target.videoId);
+            }
+            return baseFetch.apply(thisArg, args);
+          }, (err) => {
+            if (reqSignal?.aborted) {
+              return Promise.reject(err && err.name === 'AbortError' ? err : makeAbortError(win));
+            }
+            if (entry.streamState && !entry.streamState.done) cancelStreamState(entry.streamState);
+            try { wtSafeAbort(entry.abortController); } catch {}
+            if (!entry._fallbackUsed) {
+              entry._fallbackUsed = true;
+              return baseFetch.apply(thisArg, args);
+            }
+            return Promise.reject(err);
+          });
+      };
       const claimActiveEntry = () => {
+        if (entry._fallbackUsed) return baseFetch.apply(thisArg, args);
         if (entry.splitState) {
           return claimSplitWatch(
             ctx, rt, scannerApi, entry, inFlightKey, reqSignal, baseFetch, thisArg, args, target.videoId, serveGetWatchRecord
@@ -308,24 +328,37 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       };
       const immediateClaim = claimActiveEntry();
       if (immediateClaim) return immediateClaim;
-      return entry.promise.then((res) => {
-        if (reqSignal?.aborted) {
-          res?.body?.cancel?.().catch(() => {});
-          if (entry.streamState && !entry.streamState.done) {
-            cancelStreamState(entry.streamState);
+      return wtWaitFlightWithTimeoutAndAbort(entry.promise, reqSignal, entry.abortController, 6000)
+        .then((res) => {
+          if (reqSignal?.aborted) {
+            res?.body?.cancel?.()?.catch?.(() => {});
+            if (entry.streamState && !entry.streamState.done) {
+              cancelStreamState(entry.streamState);
+            }
+            return Promise.reject(makeAbortError(win));
           }
-          return baseFetch.apply(thisArg, args);
-        }
-        if (res && res.status === 200) {
-          if (entry.shieldPatched && target.videoId) {
-            ctx.onShieldPrefetchClaimed?.(target.videoId);
+          if (res && res.status === 200) {
+            if (entry.shieldPatched && target.videoId) {
+              ctx.onShieldPrefetchClaimed?.(target.videoId);
+            }
+            stats.getWatchHits += 1;
+            scannerApi.tapClone(res);
+            return res;
           }
-          stats.getWatchHits += 1;
-          scannerApi.tapClone(res);
-          return res;
-        }
-        return claimActiveEntry() || baseFetch.apply(thisArg, args);
-      });
+          res?.body?.cancel?.()?.catch?.(() => {});
+          return claimActiveEntry() || baseFetch.apply(thisArg, args);
+        }, (err) => {
+          if (reqSignal?.aborted) {
+            return Promise.reject(err && err.name === 'AbortError' ? err : makeAbortError(win));
+          }
+          if (entry.streamState && !entry.streamState.done) cancelStreamState(entry.streamState);
+          try { wtSafeAbort(entry.abortController); } catch {}
+          if (!entry._fallbackUsed) {
+            entry._fallbackUsed = true;
+            return baseFetch.apply(thisArg, args);
+          }
+          return Promise.reject(err);
+        });
     }
 
     const isSpaWatchNav = Boolean(rt.navW?.target?.videoId === target.videoId);

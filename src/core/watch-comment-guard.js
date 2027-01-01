@@ -424,7 +424,11 @@ export function createWatchCommentGuard(ctx) {
 
   function guardContinuationFetch(fetchThunkOrPromise, ownerVid, opts = null) {
     if (!ownerVid) {
-      return isFn(fetchThunkOrPromise) ? fetchThunkOrPromise() : fetchThunkOrPromise;
+      try {
+        return isFn(fetchThunkOrPromise) ? fetchThunkOrPromise() : fetchThunkOrPromise;
+      } catch (err) {
+        return Promise.reject(err);
+      }
     }
     const getExpectedVid = opts?.getExpectedVid || getExpectedVideoId;
     const externalAborters = opts?.externalAborters || null;
@@ -437,7 +441,12 @@ export function createWatchCommentGuard(ctx) {
       }
       return Promise.reject(wcgMakeAbortError(win));
     }
-    const fetchPromise = isFn(fetchThunkOrPromise) ? fetchThunkOrPromise() : fetchThunkOrPromise;
+    let fetchPromise;
+    try {
+      fetchPromise = isFn(fetchThunkOrPromise) ? fetchThunkOrPromise() : fetchThunkOrPromise;
+    } catch (err) {
+      return Promise.reject(err);
+    }
     if (!fetchPromise || !isFn(fetchPromise.then)) return fetchPromise;
 
     let settled = false;
@@ -509,19 +518,90 @@ export function createWatchCommentGuard(ctx) {
       return guardContinuationFetch(callBase, syncCurVid, { isExplicitContinuation: false });
     }
     if (state.navPending && input && !isStr(input) && input.body !== null && isFn(input.clone)) {
+      let cloned = null;
       try {
-        const cloned = input.clone();
-        if (isFn(cloned?.text)) {
-          return cloned.text().then((txt) => {
-            if (isStr(txt) && txt.includes('"continuation"')) {
-              const tok = wcgExtractJsonContinuationToken(txt);
-              const { ownerVid } = resolveOwnerVid(tok, syncCurVid);
-              if (ownerVid) return guardContinuationFetch(callBase, ownerVid, { isExplicitContinuation: true });
+        cloned = input.clone();
+      } catch {
+        cloned = null;
+      }
+      if (cloned && isFn(cloned.text)) {
+        const reqSignal = input.signal || init?.signal || null;
+        const setT = win?.setTimeout || setTimeout;
+        const clearT = win?.clearTimeout || clearTimeout;
+        return new Promise((resolve) => {
+          let settled = false;
+          let timerId = null;
+          let detach = () => {};
+          const cleanup = () => {
+            if (timerId !== null && isFn(clearT)) {
+              try { clearT(timerId); } catch {}
             }
-            return callBase();
-          }, callBase);
-        }
-      } catch {}
+            timerId = null;
+            try { detach(); } catch {}
+            detach = () => {};
+          };
+          const resolveSafe = (producer) => {
+            let out;
+            try {
+              out = producer();
+            } catch (err) {
+              resolve(Promise.reject(err));
+              return;
+            }
+            resolve(out);
+          };
+          const finish = (producer) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolveSafe(producer);
+          };
+          const failToBase = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            wcgCancelBodySafe(cloned);
+            resolveSafe(callBase);
+          };
+          if (reqSignal?.aborted) {
+            failToBase();
+            return;
+          }
+          if (reqSignal && isFn(reqSignal.addEventListener)) {
+            const onAbort = () => failToBase();
+            try {
+              reqSignal.addEventListener('abort', onAbort, { once: true });
+              detach = () => {
+                try { reqSignal.removeEventListener?.('abort', onAbort); } catch {}
+              };
+            } catch {}
+          }
+          if (isFn(setT)) {
+            timerId = setT(() => failToBase(), 450);
+          }
+          let textPromise;
+          try {
+            textPromise = cloned.text();
+          } catch {
+            failToBase();
+            return;
+          }
+          Promise.resolve(textPromise).then(
+            (txt) => {
+              if (settled) return;
+              finish(() => {
+                if (isStr(txt) && txt.includes('"continuation"')) {
+                  const tok = wcgExtractJsonContinuationToken(txt);
+                  const { ownerVid } = resolveOwnerVid(tok, syncCurVid);
+                  if (ownerVid) return guardContinuationFetch(callBase, ownerVid, { isExplicitContinuation: true });
+                }
+                return callBase();
+              });
+            },
+            () => failToBase()
+          );
+        });
+      }
     }
     return callBase();
   }

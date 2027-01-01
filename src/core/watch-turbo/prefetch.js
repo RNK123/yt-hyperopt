@@ -28,6 +28,7 @@ import {
 import { startSplitWatchPrefetch } from './split-watch.js';
 import { canUseSplitWatch, shouldUseSplitWatch } from './split-watch-framing.js';
 import { createBrowsePrefetcher } from './predictive-browse.js';
+import { wtCancelBodySafe as cancelBodySafe, wtMakeTimeoutError as makeTimeoutError, wtReadWithIdleTimeout } from './wait-utils.js';
 
 export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
   const { win, config, stats } = ctx;
@@ -93,6 +94,11 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
   function runWatchTextPrefetch({ apiUrl, payload, priority, cacheMap, flightMap, key, ttlMs, maxEntries, handleAuthReject = false, transformText = null, onStored = null, urgent = false }) {
     const startGen = rt.wGen;
     const abortController = wtCreateAbortController(win);
+    let abortTimer = null;
+    if (abortController) {
+      const st = win.setTimeout || globalThis.setTimeout;
+      if (isFn(st)) abortTimer = st(() => { try { abortController.abort(); } catch {} }, 6000);
+    }
     rt.actPf += 1;
     const fetchOpts = {
       method: 'POST',
@@ -106,20 +112,30 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     try {
       rawPromise = rt.nf(apiUrl, fetchOpts);
     } catch {
+      if (abortTimer !== null) {
+        try { (win.clearTimeout || globalThis.clearTimeout)(abortTimer); } catch {}
+      }
       rt.actPf = Math.max(0, rt.actPf - 1);
       return;
     }
     if (!rawPromise || !isFn(rawPromise.then)) {
+      if (abortTimer !== null) {
+        try { (win.clearTimeout || globalThis.clearTimeout)(abortTimer); } catch {}
+      }
       rt.actPf = Math.max(0, rt.actPf - 1);
       return;
     }
     const p = rawPromise
       .then(async (res) => {
-        if (abortController?.signal?.aborted) return null;
+        if (abortController?.signal?.aborted) {
+          cancelBodySafe(res);
+          return null;
+        }
         if (!res || res.status !== 200) {
           if (handleAuthReject && res && (res.status === 401 || res.status === 403)) {
             rt.onAuthRejected?.(res.status);
           }
+          cancelBodySafe(res);
           return null;
         }
         let rec;
@@ -148,12 +164,19 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       })
       .catch(() => null)
       .finally(() => {
+        if (abortTimer !== null) {
+          try { (win.clearTimeout || globalThis.clearTimeout)(abortTimer); } catch {}
+          abortTimer = null;
+        }
         rt.actPf = Math.max(0, rt.actPf - 1);
         if (flightMap.get(key) === p) flightMap.delete(key);
         if (textFlightMeta.get(key)?.promise === p) textFlightMeta.delete(key);
+        if (rt.nextAbortControllers?.get?.(key) === abortController) rt.nextAbortControllers.delete(key);
       });
     flightMap.set(key, p);
     textFlightMeta.set(key, { flightMap, promise: p, abortController, urgent: Boolean(urgent) });
+    if (!rt.nextAbortControllers) rt.nextAbortControllers = new Map();
+    if (abortController) rt.nextAbortControllers.set(key, abortController);
   }
 
   function prefetchWatchNext(target, { urgent = false } = {}) {
@@ -398,6 +421,13 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     );
 
     const abortController = wtCreateAbortController(win);
+    let abortTimer = null;
+    if (abortController) {
+      const st = win.setTimeout || globalThis.setTimeout;
+      if (isFn(st)) {
+        abortTimer = st(() => { try { abortController.abort(); } catch {} }, 8000);
+      }
+    }
     const entry = {
       promise: null,
       bodyPromise: null,
@@ -415,6 +445,10 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     const releaseSlot = () => {
       if (released) return;
       released = true;
+      if (abortTimer !== null) {
+        try { (win.clearTimeout || globalThis.clearTimeout)(abortTimer); } catch {}
+        abortTimer = null;
+      }
       rt.actPf = Math.max(0, rt.actPf - 1);
       if (rt.gwF.get(key) === entry) {
         rt.gwF.delete(key);
@@ -463,6 +497,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
           if (res && (res.status === 401 || res.status === 403)) {
             rt.onAuthRejected?.(res.status);
           }
+          cancelBodySafe(res);
           releaseSlot();
           return null;
         }
@@ -471,14 +506,19 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
           return res;
         }
         if (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen) {
-          res.body?.cancel?.().catch(() => {});
+          cancelBodySafe(res);
           releaseSlot();
           return null;
         }
         if (canStreamResponse(win, res)) {
+          if (abortTimer !== null) {
+            try { (win.clearTimeout || globalThis.clearTimeout)(abortTimer); } catch {}
+            abortTimer = null;
+          }
           const reader = res.body.getReader();
           const st = {
             reader,
+            abortController,
             videoId: target.videoId,
             chunks: [],
             totalBytes: 0,
@@ -544,15 +584,40 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
                     return;
                   }
                   if (ds > 0) break;
+                  let pullTimedOut = false;
                   await new Promise((resolve) => {
-                    st.pullResolve = resolve;
+                    let settled = false;
+                    let bpTimer = null;
+                    const finish = (isTimeout) => {
+                      if (settled) return;
+                      settled = true;
+                      if (bpTimer !== null) {
+                        try { (win.clearTimeout || globalThis.clearTimeout)(bpTimer); } catch {}
+                        bpTimer = null;
+                      }
+                      pullTimedOut = isTimeout;
+                      resolve();
+                    };
+                    st.pullResolve = () => finish(false);
+                    const stFn = win.setTimeout || globalThis.setTimeout;
+                    if (isFn(stFn)) bpTimer = stFn(() => finish(true), 5000);
                   });
+                  st.pullResolve = null;
+                  if (pullTimedOut) {
+                    cancelReader(reader);
+                    throw makeTimeoutError('get_watch stream backpressure timeout');
+                  }
                   if (st.cancelled) {
                     cancelReader(reader);
                     return;
                   }
                 }
-                const { value, done } = await reader.read();
+                const readOut = await wtReadWithIdleTimeout(win, reader, 5000);
+                if (readOut.timedOut) {
+                  cancelReader(reader);
+                  throw makeTimeoutError('get_watch stream idle timeout');
+                }
+                const { value, done } = readOut;
                 if (done) break;
                 if (st.cancelled) {
                   cancelReader(reader);
@@ -619,6 +684,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
               st.failed = true;
               st.error = err;
               st.chunks.length = 0;
+              cancelReader(reader);
               if (st.controller) {
                 const ctrl = st.controller;
                 st.controller = null;

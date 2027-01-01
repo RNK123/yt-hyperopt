@@ -140,6 +140,7 @@ test('spa-heap-guard.js: skips hard reload in Shorts fullscreen (mozFullScreenEl
   const mkClickEv = () => ({
     button: 0,
     defaultPrevented: false,
+    isTrusted: true,
     ctrlKey: false,
     shiftKey: false,
     altKey: false,

@@ -257,13 +257,68 @@ export function extractWatchNextFromGetWatchText(rawText, config, stats, ctx) {
 
 export function splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisArg, args, reqSignal) {
   if (reqSignal?.aborted || !isFn(baseFetch)) return Promise.resolve(null);
+  const timeoutMs = 4500;
+  const setTimer = ctx?.win?.setTimeout || setTimeout;
+  const clearTimer = ctx?.win?.clearTimeout || clearTimeout;
   return Promise.resolve()
     .then(() => baseFetch.apply(thisArg, args))
     .then(async (res) => {
-      if (reqSignal?.aborted || !res || res.status !== 200 || !isFn(res.text)) return null;
-      const rawText = await res.text();
-      if (reqSignal?.aborted) return null;
-      return extractWatchNextFromGetWatchText(rawText, config, stats, ctx);
+      if (reqSignal?.aborted || !res || res.status !== 200 || !isFn(res.text)) {
+        try { res?.body?.cancel?.(); } catch {}
+        return null;
+      }
+      let timerId = null;
+      let detach = () => {};
+      try {
+        const rawText = await new Promise((resolve, reject) => {
+          let done = false;
+          const finish = (fn, val) => {
+            if (done) return;
+            done = true;
+            if (timerId !== null && isFn(clearTimer)) {
+              try { clearTimer(timerId); } catch {}
+            }
+            detach();
+            fn(val);
+          };
+          const onAbort = () => {
+            const reason = reqSignal?.reason;
+            const err = reason instanceof Error ? reason : makeAbortError(ctx?.win || globalThis);
+            if (err && err.name !== 'AbortError') err.name = 'AbortError';
+            finish(reject, err);
+          };
+          if (reqSignal?.aborted) {
+            onAbort();
+            return;
+          }
+          if (reqSignal && isFn(reqSignal.addEventListener)) {
+            const h = () => onAbort();
+            reqSignal.addEventListener('abort', h, { once: true });
+            detach = () => {
+              try { reqSignal.removeEventListener('abort', h); } catch {}
+            };
+          }
+          timerId = isFn(setTimer)
+            ? setTimer(() => {
+                const err = new Error('Fallback get_watch text timed out');
+                err.name = 'TimeoutError';
+                finish(reject, err);
+              }, timeoutMs)
+            : null;
+          Promise.resolve(res.text()).then(
+            (txt) => finish(resolve, txt),
+            (err) => finish(reject, err)
+          );
+        });
+        if (reqSignal?.aborted) {
+          try { res?.body?.cancel?.(); } catch {}
+          return null;
+        }
+        return extractWatchNextFromGetWatchText(rawText, config, stats, ctx);
+      } catch {
+        try { res?.body?.cancel?.(); } catch {}
+        return null;
+      }
     })
     .catch(() => null);
 }
@@ -290,8 +345,14 @@ export function splitWatchBuildStreamResponse(
   const reqSignal = opts.reqSignal || null;
   const abortController = opts.abortController || null;
 
+  const SPLIT_STREAM_NEXT_CAP_MS = 6000;
+  const SPLIT_STREAM_FALLBACK_CAP_MS = 2500;
+  const setTimer = win.setTimeout || setTimeout;
+  const clearTimer = win.clearTimeout || clearTimeout;
+
   let cancelled = false;
   let detachAbort = () => {};
+  let cleanupStream = () => {};
   const enqueueNextMicrotask =
     typeof win.queueMicrotask === 'function'
       ? (fn) => win.queueMicrotask(fn)
@@ -301,6 +362,22 @@ export function splitWatchBuildStreamResponse(
 
   const stream = new RS({
     start(ctrl) {
+      let finished = false;
+      let nextCapTimer = null;
+      let abortCapTimer = () => {};
+      const clearNextCap = () => {
+        if (nextCapTimer !== null && isFn(clearTimer)) {
+          try { clearTimer(nextCapTimer); } catch {}
+        }
+        nextCapTimer = null;
+      };
+      cleanupStream = () => {
+        clearNextCap();
+        abortCapTimer();
+        try {
+          detachAbort();
+        } catch {}
+      };
       try {
         if (playerRes instanceof Uint8Array) {
           const { prefix, suffix } = getSplitFramingBytes(encoder, false);
@@ -319,6 +396,7 @@ export function splitWatchBuildStreamResponse(
 
       detachAbort = wtBindAbortSignal(reqSignal, () => {
         cancelled = true;
+        cleanupStream();
         wtSafeAbort(abortController);
         try {
           ctrl.error(reqSignal.reason !== undefined ? reqSignal.reason : makeAbortError(win));
@@ -351,64 +429,115 @@ export function splitWatchBuildStreamResponse(
             return null;
           });
 
-      const enqueueNextAndClose = (nextRes, hasNextBytes) => {
-        if (cancelled || reqSignal?.aborted) {
-          detachAbort();
-          return;
-        }
-        detachAbort();
+      const failStream = (err) => {
+        if (finished) return;
+        finished = true;
+        cleanupStream();
+        if (opts.isSpeculative && videoId) rt.ytSpecGw?.delete(videoId);
+        if (cancelled || reqSignal?.aborted) return;
         try {
-          if (hasNextBytes) {
-            const { prefix, suffix } = getSplitFramingBytes(encoder, true);
-            ctrl.enqueue(prefix);
-            ctrl.enqueue(nextRes.bodyBytes);
-            ctrl.enqueue(suffix);
-          } else {
-            ctrl.enqueue(splitWatchFrameChunk(encoder, nextRes.bodyText, true));
-          }
-          ctrl.close();
-        } catch (err) {
-          if (!cancelled && !reqSignal?.aborted) {
-            try { ctrl.error(err); } catch {}
-          }
+          ctrl.error(err || new Error('Split watch next failed'));
+        } catch {
+          // Ignore already-errored stream
         }
       };
 
-      resolveNext()
-        .then((nextRes) => {
-          if (cancelled || reqSignal?.aborted) {
-            detachAbort();
-            return;
-          }
-          const hasNextBytes = Boolean(nextRes && wtIsJsonObjectBytes(nextRes.bodyBytes));
-          const hasNextText = Boolean(nextRes && wtIsJsonObjectText(nextRes.bodyText));
-          if (!hasNextBytes && !hasNextText) {
-            detachAbort();
-            if (opts.isSpeculative && videoId) rt.ytSpecGw?.delete(videoId);
-            try {
-              ctrl.error(new Error('Split watch next failed'));
-            } catch {
-              // Ignore already-errored stream
-            }
-            return;
-          }
-          enqueueNextMicrotask(() => {
-            enqueueNextAndClose(nextRes, hasNextBytes);
-          });
-        })
-        .catch((err) => {
-          detachAbort();
-          if (opts.isSpeculative && videoId) rt.ytSpecGw?.delete(videoId);
+      const finishWithNext = (nextRes) => {
+        if (finished) return;
+        const hasNextBytes = Boolean(nextRes && wtIsJsonObjectBytes(nextRes.bodyBytes));
+        const hasNextText = Boolean(nextRes && wtIsJsonObjectText(nextRes.bodyText));
+        if (!hasNextBytes && !hasNextText) {
+          failStream(new Error('Split watch next failed'));
+          return;
+        }
+        finished = true;
+        enqueueNextMicrotask(() => {
+          cleanupStream();
           if (cancelled || reqSignal?.aborted) return;
           try {
-            ctrl.error(err || new Error('Split watch next failed'));
-          } catch {
-            // Ignore already-errored stream
+            if (hasNextBytes) {
+              const { prefix, suffix } = getSplitFramingBytes(encoder, true);
+              ctrl.enqueue(prefix);
+              ctrl.enqueue(nextRes.bodyBytes);
+              ctrl.enqueue(suffix);
+            } else {
+              ctrl.enqueue(splitWatchFrameChunk(encoder, nextRes.bodyText, true));
+            }
+            ctrl.close();
+          } catch (err) {
+            if (!cancelled && !reqSignal?.aborted) {
+              try { ctrl.error(err); } catch {}
+            }
           }
         });
+      };
+
+      const resolveNextBounded = () =>
+        new Promise((resolve) => {
+          let settled = false;
+          const settle = (val) => {
+            if (settled) return;
+            settled = true;
+            clearNextCap();
+            resolve(val);
+          };
+          nextCapTimer = isFn(setTimer)
+            ? setTimer(() => {
+                nextCapTimer = null;
+                settle({ splitWatchCapTimedOut: true });
+              }, SPLIT_STREAM_NEXT_CAP_MS)
+            : null;
+          resolveNext().then(settle, () => settle(null));
+        });
+
+      const runFallbackBounded = () => {
+        if (!isFn(fallbackGetWatchFn)) return Promise.resolve(null);
+        return new Promise((resolve) => {
+          let settled = false;
+          let fbTimer = null;
+          const settle = (val) => {
+            if (settled) return;
+            settled = true;
+            if (fbTimer !== null && isFn(clearTimer)) {
+              try { clearTimer(fbTimer); } catch {}
+            }
+            fbTimer = null;
+            resolve(val);
+          };
+          abortCapTimer = () => {
+            if (fbTimer !== null && isFn(clearTimer)) {
+              try { clearTimer(fbTimer); } catch {}
+            }
+            fbTimer = null;
+            settled = true;
+            resolve(null);
+          };
+          fbTimer = isFn(setTimer) ? setTimer(() => settle(null), SPLIT_STREAM_FALLBACK_CAP_MS) : null;
+          Promise.resolve()
+            .then(() => fallbackGetWatchFn())
+            .then(settle, () => settle(null));
+        });
+      };
+
+      resolveNextBounded()
+        .then((nextRes) => {
+          if (finished || cancelled || reqSignal?.aborted) return;
+          if (nextRes && nextRes.splitWatchCapTimedOut) {
+            abortCapTimer();
+            wtSafeAbort(abortController);
+            return runFallbackBounded().then((fb) => {
+              if (finished || cancelled || reqSignal?.aborted) return;
+              if (fb && isValidNext(fb)) finishWithNext(fb);
+              else failStream(makeAbortError(win));
+            });
+          }
+          finishWithNext(nextRes);
+        })
+        .catch((err) => failStream(err || new Error('Split watch next failed')));
     },
     cancel() {
       cancelled = true;
+      cleanupStream();
       detachAbort();
       wtSafeAbort(abortController);
     },
@@ -450,10 +579,19 @@ export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, ne
   };
   const activeSignal = reqCtrl?.signal || signal;
   if (activeSignal) opts.signal = activeSignal;
+  const cancelBodySafe = (res) => {
+    try {
+      if (res && res.body && isFn(res.body.cancel)) {
+        const p = res.body.cancel();
+        if (p && isFn(p.catch)) p.catch(() => {});
+      }
+    } catch {}
+  };
   return rt
     .nf(nextUrl, opts)
     .then(async (res) => {
       if (timedOut || !res || res.status !== 200) {
+        if (res) cancelBodySafe(res);
         if (!timedOut && res && (res.status === 401 || res.status === 403)) {
           const refreshP = rt.onAuthRejected?.(res.status);
           if (meta) {
@@ -464,6 +602,7 @@ export function splitWatchFetchNext(ctx, rt, config, stats, nextUrl, headers, ne
         return null;
       }
       if (!isClaimedFn() && (!config.enabled || !config.warpWatchPrefetch || rt.wGen !== startGen)) {
+        cancelBodySafe(res);
         return null;
       }
       const needStringTrim = Boolean(config.trimWatchPayload && !ctx.hasJsonParseHook);

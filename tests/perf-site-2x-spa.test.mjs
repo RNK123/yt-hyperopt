@@ -432,6 +432,7 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
     let prevented = false;
     listeners.get('click')({
       defaultPrevented: false,
+      isTrusted: true,
       button: 0,
       ctrlKey: false,
       shiftKey: false,
@@ -495,6 +496,7 @@ test('spa-heap-guard: preserves querySelectorAll(*) live-list avoidance, reclaim
   let prevented2 = false;
   listeners2.get('click')({
     defaultPrevented: false,
+    isTrusted: true,
     button: 0,
     ctrlKey: false,
     shiftKey: false,
