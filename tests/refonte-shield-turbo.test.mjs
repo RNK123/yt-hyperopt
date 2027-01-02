@@ -237,14 +237,14 @@ test('storeBoundedGetWatch drops oversized entry before mutating existing cache'
   assert.equal(map.has('keep'), true);
 });
 
-test('wtWaitFlightWithTimeoutAndAbort rejects when abortController is already aborted at settle', async () => {
+test('wtWaitFlightWithTimeoutAndAbort resolves settled promise even if sibling abortController aborts', async () => {
   const ac = new AbortController();
   let resolveInner;
   const inner = new Promise((r) => { resolveInner = r; });
   const waited = wtWaitFlightWithTimeoutAndAbort(inner, null, ac, 5000);
   ac.abort();
   resolveInner('late-value');
-  await assert.rejects(waited, { name: 'AbortError' });
+  assert.equal(await waited, 'late-value');
 });
 
 test('idle-ui-slice bounds cancelled set to 512 entries', () => {

@@ -1,7 +1,7 @@
 import { isFn } from './dom-helpers.js';
 import { computeHashPrefix, filterValidSegments } from './sponsorblock/segment-utils.js';
 
-export const SB_DIRECT_FETCH_TIMEOUT_MS = 5000;
+export const SB_DIRECT_FETCH_TIMEOUT_MS = 4500;
 
 export function sbCancelBodySafe(res) {
   if (!res) return;

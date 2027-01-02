@@ -189,7 +189,12 @@ export function installShieldRequestHooks(ctx, env) {
         if (tlen < 24) {
           return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
         }
-        const firstCode = text.charCodeAt(0);
+        let firstIdx = 0;
+        let firstCode = text.charCodeAt(0);
+        while (firstIdx < tlen && (firstCode === 32 || firstCode === 9 || firstCode === 10 || firstCode === 13)) {
+          firstIdx += 1;
+          firstCode = text.charCodeAt(firstIdx);
+        }
         if (firstCode !== 123 && firstCode !== 91) {
           return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
         }

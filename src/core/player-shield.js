@@ -452,7 +452,7 @@ export function installPlayerShield(ctx) {
   }
 
   function wrapShieldResponse(res) {
-    if (!res || psShieldedResponses.has(res) || !isActiveForCurrentPage()) return res;
+    if (!res || psShieldedResponses.has(res) || !config.enabled || getHrefState().excluded) return res;
     if (!isFn(res.json)) return res;
     const origJson = res.json.bind(res);
     const origClone = isFn(res.clone) ? res.clone.bind(res) : null;

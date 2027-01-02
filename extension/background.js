@@ -300,8 +300,6 @@ try {
               lastInitSessionValue = autoDiscardEnabled;
               hydrated = true;
               syncTabListeners();
-              const cfg = await migrateStoredConfigIfNeeded();
-              await syncAllFromConfig(cfg, true);
               return;
             }
           } catch {}

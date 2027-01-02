@@ -29,7 +29,7 @@ export function mergeAdjacentDeclarations(tokens) {
       !forHeaderMask[i] &&
       isStmtStart &&
       t.type === 'ident' &&
-      (t.value === 'const' || t.value === 'let') &&
+      (t.value === 'const' || t.value === 'let' || t.value === 'var') &&
       !(prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.'))
     ) {
       const kw = t.value;

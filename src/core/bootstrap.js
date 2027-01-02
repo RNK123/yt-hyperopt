@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
+import { getConfigKeySets, getSafeLocalStorage, loadConfig, saveConfig, sanitizeConfig, migrateConfig } from './config.js';
 import { createStats } from './stats.js';
 import { dispatchJsonEvent, hasAnyKey, hookWindowObjectProp, isFn, isMediaPath, isShortsPath, isStr, monoNow, onSharedEvent, setBounded, syncYthoCssAttributes, whenDocRootReady } from './dom-helpers.js';
 import { installYtcfgPatcher } from './ytcfg-patcher.js';
@@ -17,11 +17,6 @@ import { bootHyperOptDeferred } from './bootstrap-deferred.js';
 /* @ytho-strip-end */
 
 const BOOT_HANDOFF_SYM = Symbol.for('ytho.boot.v1');
-
-let bootConfigKeys = null;
-function getBootConfigKeys() {
-  return bootConfigKeys || (bootConfigKeys = Object.freeze(Object.keys(DEFAULT_CONFIG).sort()));
-}
 
 function fnvMixStr(h, s) {
   for (let i = 0; i < s.length; i++) {
@@ -46,7 +41,7 @@ function fnvMixVal(h, v) {
 
 function bootComputeCfgDigest(cfg, useDefaultKeys = false) {
   if (!cfg || typeof cfg !== 'object') return '';
-  const sortedDefault = getBootConfigKeys();
+  const sortedDefault = getConfigKeySets().configKeys;
   let keys = sortedDefault;
   if (!useDefaultKeys) {
     let ownCount = 0;
@@ -75,28 +70,6 @@ function bootComputeCfgDigest(cfg, useDefaultKeys = false) {
   return (h >>> 0).toString(36);
 }
 
-let boot2KeySets = null;
-function boot2GetKeySets() {
-  if (!boot2KeySets) {
-    boot2KeySets = {
-      ytcfg: new Set([
-        'enabled', 'patchYtcfg', 'disableAmbientMode', 'disableLottieAnimations', 'silenceTelemetry',
-        'instantWatchPaint', 'disableHeavyTransitions', 'reduceBlurFilters',
-        'trimWatchPayload', 'warpHydrationBoost', 'warpWatchPrefetch', 'elementPoolCap', 'maxInlinePreviewPlayers',
-      ]),
-      timer: new Set(['enabled', 'timerScheduler', 'backgroundIntervalFloorMs']),
-      shield: new Set(['enabled', 'proactiveAdShield']),
-      flashbang: new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']),
-      cssAttrs: new Set([
-        'enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions',
-        'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus', 'trimWatchPayload',
-      ]),
-      configKeys: getBootConfigKeys(),
-    };
-  }
-  return boot2KeySets;
-}
-
 export function bootHyperOpt(win = globalThis, bootOpts = null) {
   if (win.__YT_HYPEROPT_BOOTED__) {
     return win.__YT_HYPEROPT__;
@@ -118,12 +91,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     cancelIdleCallback: isFn(win.cancelIdleCallback) ? win.cancelIdleCallback.bind(win) : null,
   };
 
-  let storage = null;
-  try {
-    storage = win.localStorage;
-  } catch {
-    storage = null;
-  }
+  const storage = getSafeLocalStorage(win);
 
   const config = loadConfig(storage);
   const stats = createStats();
@@ -167,12 +135,12 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     );
   }
 
-  const timerHandle = installTimerScheduler(ctx);
+  const timerHandle = isBlankSubFrame ? null : installTimerScheduler(ctx);
   if (!isBlankSubFrame && !ctx.__ythoDwdInstalled && typeof installDomWriteDedup === 'function') {
     installDomWriteDedup(ctx);
     ctx.__ythoDwdInstalled = true;
   }
-  const telemetryHandle = installTelemetrySilencer(ctx);
+  const telemetryHandle = isBlankSubFrame ? null : installTelemetrySilencer(ctx);
 
   let ytcfgHandle = null;
   let playerShieldHandle = null;
@@ -240,7 +208,9 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   if (!isSubFrame) {
     ctx.recordDiagEvent = bufferEarlyDiagEvent;
     ctx.unifiedInitialPrHook = true;
-    ctx.commentGuard = createWatchCommentGuard(ctx);
+    const bootPath = win.location?.pathname || '';
+    const ensureCommentGuard = () => ctx.commentGuard || (ctx.commentGuard = createWatchCommentGuard(ctx));
+    if (isMediaPath(bootPath)) ensureCommentGuard();
     ytcfgHandle = installYtcfgPatcher(ctx);
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
@@ -288,8 +258,8 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     ctx.isShortsNavActive = () => false;
     ctx.onWatchTargetHint = (videoId) => { earlyWatchTargetHint = videoId; };
     pageLoadHandle = installPageLoadAccelerator(ctx);
-    const shortsMetaCache = (ctx.shortsMetaCache = new Map());
-    const shortsMetaSeenObjs = new WeakSet();
+    let shortsMetaCache = null;
+    let shortsMetaSeenObjs = null;
     function ingestShortsSequenceEntries(entries) {
       if (!Array.isArray(entries) || entries.length === 0) return;
       for (let i = 0; i < entries.length; i++) {
@@ -309,6 +279,10 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     }
     ctx.onShortsMetaParsed = (obj, fallbackVideoId = null) => {
       if (!config.enabled || !config.hideLowViewRecs || !obj || typeof obj !== 'object') return;
+      if (!shortsMetaCache) {
+        shortsMetaCache = ctx.shortsMetaCache = new Map();
+        shortsMetaSeenObjs = new WeakSet();
+      }
       if (shortsMetaSeenObjs.has(obj)) return;
       const hasTopEntries = Array.isArray(obj.entries);
       const hasNestedEntries = Array.isArray(obj.reelWatchSequenceResponse?.entries);
@@ -336,7 +310,6 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       setBounded(shortsMetaCache, videoId, merged, 128);
       ctx.onShortsMetaUpdated?.(videoId, merged);
     };
-    const bootPath = win.location?.pathname || '';
     if (isMediaPath(bootPath) || isShortsPath(bootPath)) {
       hookWindowObjectProp(
         win,
@@ -364,7 +337,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       pageLoadHandle.onPlayerAssetsDiscovered(jsUrl, cssUrl);
     ctx.onWarmPlayerAssets = () => pageLoadHandle.warmPlayerAssetsForIntent();
     ctx.onWatchNextParsed = (wnObj) => {
-      ctx.commentGuard?.ingestWatchNext?.(wnObj);
+      ensureCommentGuard()?.ingestWatchNext?.(wnObj);
       const res = trimWatchNextObject(wnObj, config);
       if (res.trimmedItems > 0) {
         stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
@@ -410,7 +383,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     const next = sanitizeConfig({ ...config, ...(partial || {}) });
     const changedKeys = new Set();
     const changedPartial = {};
-    const keySets = boot2GetKeySets();
+    const keySets = getConfigKeySets();
     const configKeys = keySets.configKeys;
     for (let i = 0; i < configKeys.length; i++) {
       const k = configKeys[i];
@@ -441,7 +414,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     if (hasAnyKey(changedKeys, keySets.ytcfg)) ytcfgHandle?.updateConfig();
     if (hasAnyKey(changedKeys, keySets.shield)) playerShieldHandle?.updateConfig();
     pageLoadHandle?.updateConfig?.(changedKeys);
-    if (hasAnyKey(changedKeys, keySets.timer)) timerHandle.updateConfig();
+    if (hasAnyKey(changedKeys, keySets.timer)) timerHandle?.updateConfig();
     if (!isSubFrame && !deferredHandlers?.hasFlashbang?.() && hasAnyKey(changedKeys, keySets.flashbang)) {
       syncEarlyFlashbang();
     }

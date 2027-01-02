@@ -41,10 +41,12 @@ export function resolveAndTransform(tokens, rootScope, refs, foldCandidates, stm
       }
     } else {
       // Unresolved global name: reserve in this scope and all ancestors so no local shadows it
-      let cur = r.scope;
-      while (cur) {
-        cur.freeNames.add(r.name);
-        cur = cur.parent;
+      if (r.name !== 'undefined') {
+        let cur = r.scope;
+        while (cur) {
+          cur.freeNames.add(r.name);
+          cur = cur.parent;
+        }
       }
     }
   }
@@ -52,26 +54,9 @@ export function resolveAndTransform(tokens, rootScope, refs, foldCandidates, stm
   // Propagate `freeNames` down into child scopes? No — child scopes CAN shadow globals if they aren't used inside the child.
   // We already propagated `freeNames` UP to all ancestors, so an ancestor won't shadow a global used in a child!
 
-  // Propagate `descendantBoundNames` (any binding name in any descendant that references an outer binding
-  // will later be mangled AFTER the outer binding, so inner scopes check `capturedFromOuter`!).
-  // However, if a descendant has an UNMANGLED binding (e.g. a 1-char name or `noMangle` scope),
-  // we must reserve that original name on the outer binding right now!
-  function collectUnmangledReserved(scope) {
-    const set = new Set();
-    for (const [bName, bInfo] of scope.bindings) {
-      if (scope.noMangle || bInfo.unmangleable) {
-        set.add(bName);
-      }
-    }
-    for (const c of scope.children) {
-      for (const n of collectUnmangledReserved(c)) set.add(n);
-    }
-    scope._descUnmangled = set;
-    return set;
-  }
-  collectUnmangledReserved(rootScope);
-
-  // Also collect all original binding names of descendant scopes that have a binding used alongside a captured outer var
+  // Only reserve an unmangled binding's name in an ancestor scope when a descendant scope
+  // that has that unmangled binding (or one of its own descendants) actually captures a binding
+  // from that ancestor scope — instead of poisoning every ancestor unconditionally.
   function assignNames(scope) {
     if (!scope.noMangle && scope.bindings.size > 0) {
       const forbidden = new Set(RESERVED_WORDS);
@@ -81,22 +66,28 @@ export function resolveAndTransform(tokens, rootScope, refs, foldCandidates, stm
         if (cap.mangled) forbidden.add(cap.mangled);
         else forbidden.add(cap.name);
       }
-      // Reserve any unmangled binding in this scope or descendants
-      for (const unm of scope._descUnmangled) forbidden.add(unm);
-      // Reserve any outer scope's unmangled binding if captured
-      // Sort bindings in this scope by usage frequency (descending) so hot vars get 1-char names
+      // Reserve unmangled bindings in THIS scope
+      for (const [bName, bInfo] of scope.bindings) {
+        if (bInfo.unmangleable) forbidden.add(bName);
+      }
+      // Reserve unmangled names ONLY from descendants that capture an outer binding from this scope
+      // (Wait: `b.descendantBoundNames` already holds every intermediate scope's binding names between
+      // declaration and use! We only need to forbid names that belong to unmangled bindings in those scopes.)
       const list = [...scope.bindings.values()]
         .filter((b) => !b.unmangleable)
         .sort((a, b) => (b.refs.length + b.declTokens.length) - (a.refs.length + a.declTokens.length));
 
+      // Map of binding -> Set of unmangled names in scopes that capture it (populated lazily)
       let idx = 0;
       for (const b of list) {
-        // Also avoid original names of unmangled bindings in descendants that reference `b`
+        // Compute a safe candidate not in `forbidden` and not colliding with unmangled descendant bindings
+        // that lie on a capture path for `b`
+        const hasDescNames = b.descendantBoundNames.size > 0;
         let candidate;
         do {
           candidate = indexToShortName(idx);
           idx += 1;
-        } while (forbidden.has(candidate));
+        } while (forbidden.has(candidate) || (hasDescNames && b.descendantBoundNames.has(candidate)));
         b.mangled = candidate;
         forbidden.add(candidate);
       }

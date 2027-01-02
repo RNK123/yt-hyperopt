@@ -41,7 +41,7 @@ test('sbFetchDirectSegments cancels unconsumed body on res.json() failure', asyn
   });
   assert.equal(out.status, 'failed');
   assert.equal(cancelled, 1, 'unconsumed body must be cancelled when res.json() throws');
-  assert.equal(SB_DIRECT_FETCH_TIMEOUT_MS, 5000);
+  assert.equal(SB_DIRECT_FETCH_TIMEOUT_MS, 4500);
 });
 
 test('sbFetchDirectSegments arms timeout even when AbortController is unavailable', async () => {
@@ -73,7 +73,7 @@ test('sbFetchDirectSegments arms timeout even when AbortController is unavailabl
       natives: { setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout },
     });
     assert.equal(out.status, 'ok');
-    assert.equal(scheduledMs, 5000, 'timeout must be armed even without AbortController');
+    assert.equal(scheduledMs, 4500, 'timeout must be armed even without AbortController');
     assert.ok(cleared >= 2, 'timeout must be cleared immediately after each Promise.race');
   } finally {
     globalThis.AbortController = origAC;

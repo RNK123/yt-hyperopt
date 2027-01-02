@@ -256,9 +256,18 @@ export function minifyCss(source) {
 
 export function minifyHtml(source) {
   if (typeof source !== 'string' || !source) return '';
-  return source
-    .replace(/<!--[\s\S]*?-->/g, '')
+  const preserved = [];
+  const masked = source.replace(/<(pre|textarea|code)\b[^>]*>[\s\S]*?<\/\1>/gi, (m) => {
+    const idx = preserved.length;
+    preserved.push(m);
+    return `\u0000H${idx}\u0000`;
+  });
+  const minified = masked
+    .replace(/<!--(?!\[if)[\s\S]*?-->/g, '')
     .replace(/>\s+</g, '><')
     .replace(/\s{2,}/g, ' ')
     .trim();
+  return preserved.length === 0
+    ? minified
+    : minified.replace(/\u0000H(\d+)\u0000/g, (_, idx) => preserved[Number(idx)]);
 }

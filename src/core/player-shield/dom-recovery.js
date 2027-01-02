@@ -426,6 +426,7 @@ export function createShieldDomRecovery(ctx, env) {
     obs.observe(host, {
       childList: true,
       subtree: true,
+      characterData: true,
       attributes: true,
       attributeFilter: ['class', 'opened', 'hidden', 'aria-hidden'],
     });
@@ -570,7 +571,7 @@ export function createShieldDomRecovery(ctx, env) {
         scanEnforcementDialogs(popupHost);
       }
     });
-    obs.observe(popupHost, { childList: true, subtree: true, attributes: true, attributeFilter: ['opened'] });
+    obs.observe(popupHost, { childList: true });
     popupObserver = obs;
     attachExistingPopupToastHosts(popupHost);
     scanSnackbars(popupHost);

@@ -343,9 +343,7 @@ export function installDeferredSidebarTransition(ctx) {
         const remaining = Math.max(80, Math.round(PO_SIDEBAR_FLIP_MS - elapsed));
         applyFlip([], liveCards, remaining);
       };
-      colResizeObserver = new win.ResizeObserver(() => {
-        if (!colResizeRafId) colResizeRafId = raf(flushColResize);
-      });
+      colResizeObserver = new win.ResizeObserver(flushColResize);
       colResizeObserver.observe(grid);
       colResizeTimer = setTimer(() => {
         colResizeTimer = 0;

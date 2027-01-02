@@ -1,4 +1,25 @@
-import { findOuterIifeBody, scanVarDeclEnd, isPureInitializer, findMatchingClose } from './utils.mjs';
+import { findOuterIifeBody, scanVarDeclEnd, isPureInitializer } from './utils.mjs';
+
+function buildMatchCloseMap(tokens) {
+  const len = tokens.length;
+  const closeAt = new Int32Array(len);
+  closeAt.fill(-1);
+  const stack = [];
+  for (let i = 0; i < len; i += 1) {
+    const t = tokens[i];
+    if (t.type !== 'punct') continue;
+    const v = t.value;
+    if (v === '{' || v === '(' || v === '[') {
+      stack.push(i);
+    } else if (v === '}' || v === ')' || v === ']') {
+      if (stack.length > 0) {
+        const openIdx = stack.pop();
+        closeAt[openIdx] = i;
+      }
+    }
+  }
+  return closeAt;
+}
 
 export function stripDeadTopLevelIifeDecls(tokens) {
   const iife = findOuterIifeBody(tokens);
@@ -10,6 +31,7 @@ export function stripDeadTopLevelIifeDecls(tokens) {
   let changed = true;
   while (changed) {
     changed = false;
+    const closeAt = buildMatchCloseMap(current);
 
     const candidates = [];
     let i = bodyOpen + 1;
@@ -29,14 +51,16 @@ export function stripDeadTopLevelIifeDecls(tokens) {
         if (current[j]?.type === 'punct' && current[j].value === '*') j += 1;
         if (current[j]?.type === 'ident' && current[j + 1]?.type === 'punct' && current[j + 1].value === '(') {
           const name = current[j].value;
-          const closeP = findMatchingClose(current, j + 1, '(', ')');
-          if (current[closeP + 1]?.type === 'punct' && current[closeP + 1].value === '{') {
-            const closeB = findMatchingClose(current, closeP + 1, '{', '}');
-            let end = closeB + 1;
-            if (current[end]?.type === 'punct' && current[end].value === ';') end += 1;
-            candidates.push({ name, start: fnStart, end });
-            i = end;
-            continue;
+          const closeP = closeAt[j + 1];
+          if (closeP !== -1 && current[closeP + 1]?.type === 'punct' && current[closeP + 1].value === '{') {
+            const closeB = closeAt[closeP + 1];
+            if (closeB !== -1) {
+              let end = closeB + 1;
+              if (current[end]?.type === 'punct' && current[end].value === ';') end += 1;
+              candidates.push({ name, start: fnStart, end });
+              i = end;
+              continue;
+            }
           }
         }
       }
@@ -76,8 +100,8 @@ export function stripDeadTopLevelIifeDecls(tokens) {
       }
 
       if (t.type === 'punct' && (t.value === '{' || t.value === '(' || t.value === '[')) {
-        const closeMap = { '{': '}', '(': ')', '[': ']' };
-        i = findMatchingClose(current, i, t.value, closeMap[t.value]) + 1;
+        const closeIdx = closeAt[i];
+        i = closeIdx !== -1 ? closeIdx + 1 : i + 1;
       } else {
         i += 1;
       }

@@ -308,7 +308,7 @@ export function installFlashbangDefender(ctx) {
         const n = Number(inp.value);
         lbl.textContent = labelFn(n);
         onPreview(n);
-        scheduleFilterSync();
+        syncFilterState();
         updateButtonVisual();
         scheduleSliderSave();
       });

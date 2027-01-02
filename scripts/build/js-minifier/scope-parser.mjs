@@ -501,7 +501,7 @@ export function parseTokens(tokens, rootScope) {
         if (isPunct(peek(), ')')) pos += 1;
         continue;
       }
-      if (nt.type === 'tpl') {
+      if (nt.type === 'tpl' && nt.value.startsWith('`')) {
         parseTemplateLiteral(scope);
         continue;
       }

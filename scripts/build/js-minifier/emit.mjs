@@ -3,7 +3,7 @@ import { stripDeadTopLevelIifeDecls } from './dead-code.mjs';
 import { mergeAdjacentDeclarations } from './merge-decls.mjs';
 import { analyzeAndTransform } from './scope.mjs';
 import { isWordLike, canEndExprToken } from './utils.mjs';
-import { BINARY_CONTINUATION_PUNCT, BINARY_CONTINUATION_KW, RESTRICTED_LINE_KW, NON_EXPR_END_KW } from './constants.mjs';
+import { BINARY_CONTINUATION_PUNCT, BINARY_CONTINUATION_KW, RESTRICTED_LINE_KW } from './constants.mjs';
 
 export function emitTokens(tokens) {
   let out = '';
@@ -107,6 +107,27 @@ export function stripTrailingCommas(tokens) {
   return out;
 }
 
+export function stripRedundantSemis(tokens) {
+  const out = [];
+  const len = tokens.length;
+  for (let i = 0; i < len; i += 1) {
+    const tok = tokens[i];
+    if (tok.type === 'punct' && tok.value === ';' && i + 1 < len && tokens[i + 1].type === 'punct' && tokens[i + 1].value === '}') {
+      const prev = out.length > 0 ? out[out.length - 1] : null;
+      if (
+        prev &&
+        !prev._condClose &&
+        !(prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === ':' || prev.value === ')')) &&
+        !(prev.type === 'ident' && (prev.value === 'else' || prev.value === 'do'))
+      ) {
+        continue;
+      }
+    }
+    out.push(tok);
+  }
+  return out;
+}
+
 export function minifyJs(source) {
   if (typeof source !== 'string' || !source) return '';
   let tokens = tokenizeJs(source);
@@ -114,5 +135,6 @@ export function minifyJs(source) {
   tokens = mergeAdjacentDeclarations(tokens);
   tokens = analyzeAndTransform(tokens);
   tokens = stripTrailingCommas(tokens);
+  tokens = stripRedundantSemis(tokens);
   return emitTokens(tokens);
 }

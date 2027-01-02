@@ -54,7 +54,7 @@ export function installMemoryReclaimer(ctx) {
   let scrollIdleHandle = null;
   let initialDeferredTimer = null;
   let navEpoch = 0;
-  let lastScrollAt = Date.now();
+  let lastScrollAt = 0;
   let lastScrollScanAt = 0;
   let lastScrollScanPage = null;
   let lastScrollScanContentsEl = null;
