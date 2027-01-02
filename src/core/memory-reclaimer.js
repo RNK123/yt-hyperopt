@@ -305,17 +305,21 @@ export function installMemoryReclaimer(ctx) {
   let navStartPruneTimer = null;
   let navFinishPruneTimer = null;
   let postLoadGlobalsTimer = null;
+  const eventUnsubs = [];
+  const trackSharedEvent = (target, type, fn, opts) => {
+    eventUnsubs.push(onSharedEvent(target, type, fn, opts));
+  };
   const pauseReclaim = (ms) => { navFsPauseUntil = bumpDeadline(navFsPauseUntil, ms); };
   const isInlinePreviewVideo = (target) => Boolean(target?.closest?.('#inline-preview-player'));
-  onSharedEvent(doc, 'seeking', (ev) => {
+  trackSharedEvent(doc, 'seeking', (ev) => {
     if (isInlinePreviewVideo(ev?.target)) return;
     seekOnlyPauseUntil = bumpDeadline(seekOnlyPauseUntil, 1500);
   }, { passive: true, capture: true });
-  onSharedEvent(doc, 'seeked', (ev) => {
+  trackSharedEvent(doc, 'seeked', (ev) => {
     if (isInlinePreviewVideo(ev?.target)) return;
     seekOnlyPauseUntil = 0;
   }, { passive: true, capture: true });
-  onSharedEvent(win, 'yt-navigate-start', (ev) => {
+  trackSharedEvent(win, 'yt-navigate-start', (ev) => {
     if (config.enabled) {
       pauseReclaim(1500);
       navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
@@ -344,10 +348,10 @@ export function installMemoryReclaimer(ctx) {
       }, 0);
     }
   }, { passive: true });
-  onSharedEvent(win, 'yt-page-data-fetched', () => {
+  trackSharedEvent(win, 'yt-page-data-fetched', () => {
     navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
   }, { passive: true });
-  onSharedEvent(win, 'yt-navigate-finish', () => {
+  trackSharedEvent(win, 'yt-navigate-finish', () => {
     navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
     if (!isLiveChatFrame()) chatRetryTimer = clearTimer(natives, chatRetryTimer, win);
     restoreVisibleOffloaded(false);
@@ -471,7 +475,7 @@ export function installMemoryReclaimer(ctx) {
     hiddenOffloadSliceTimer = clearTimer(natives, hiddenOffloadSliceTimer, win);
   }
 
-  onSharedEvent(doc, 'visibilitychange', () => {
+  trackSharedEvent(doc, 'visibilitychange', () => {
     const root = doc?.documentElement;
     if (doc.hidden) {
       const scrollY = Number(win.scrollY) || Number(root?.scrollTop) || Number(doc.body?.scrollTop) || 0;
@@ -619,7 +623,7 @@ export function installMemoryReclaimer(ctx) {
     if (deferredReclaimStarted) return;
     deferredReclaimStarted = true;
     win.addEventListener?.('scroll', scheduleScrollReclaim, { passive: true, capture: true });
-    onSharedEvent(doc, 'playing', (ev) => {
+    trackSharedEvent(doc, 'playing', (ev) => {
       if (!config.enabled || config.maxInlinePreviewPlayers !== 0) return;
       const v = ev?.target;
       if (v && v.tagName === 'VIDEO' && isFn(v.closest) && v.closest('#inline-preview-player')) {
@@ -638,11 +642,16 @@ export function installMemoryReclaimer(ctx) {
     navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
     hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer, win);
     hiddenVisibleOffloadTimer = clearTimer(natives, hiddenVisibleOffloadTimer, win);
+    cancelHiddenOffloadSlices();
     cancelScrollReclaim();
     clearChatObserver();
     clearPreviewHostObserver();
     teardownImageOffload();
     resetScrollScanState();
+    for (let i = 0; i < eventUnsubs.length; i++) {
+      try { eventUnsubs[i](); } catch {}
+    }
+    eventUnsubs.length = 0;
     win.removeEventListener?.('load', scheduleDeferredInitialWork);
     win.removeEventListener?.('scroll', scheduleScrollReclaim, { capture: true });
   }

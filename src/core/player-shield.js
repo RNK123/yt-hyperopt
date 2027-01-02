@@ -457,20 +457,16 @@ export function installPlayerShield(ctx) {
     const origJson = res.json.bind(res);
     const origClone = isFn(res.clone) ? res.clone.bind(res) : null;
     const jsonImpl = makeShieldResponseJsonImpl(origJson);
-    markShieldedResponse(res);
-    try { res.json = jsonImpl; } catch {}
+    try {
+      res.json = jsonImpl;
+      markShieldedResponse(res);
+    } catch {}
     if (origClone) {
-      const cloneImpl = function hyperShieldResponseClone() {
-        const cloned = origClone();
-        if (!cloned || psShieldedResponses.has(cloned) || !isFn(cloned.json)) return cloned;
-        markShieldedResponse(cloned);
-        try { cloned.json = makeShieldResponseJsonImpl(cloned.json.bind(cloned)); } catch {}
-        if (isFn(cloned.clone)) {
-          try { cloned.clone = cloneImpl; } catch {}
-        }
-        return cloned;
-      };
-      try { res.clone = cloneImpl; } catch {}
+      try {
+        res.clone = function hyperShieldResponseClone() {
+          return wrapShieldResponse(origClone());
+        };
+      } catch {}
     }
     return res;
   }

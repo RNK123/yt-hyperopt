@@ -647,7 +647,16 @@ export function installWatchTurbo(ctx) {
     }
   }
 
+  let hiddenPurgeTimer = null;
+  function clearHiddenPurgeTimer() {
+    if (hiddenPurgeTimer !== null && isFn(natives.clearTimeout)) {
+      natives.clearTimeout(hiddenPurgeTimer);
+    }
+    hiddenPurgeTimer = null;
+  }
+
   function updateConfig() {
+    if (!config.enabled) clearHiddenPurgeTimer();
     if (!config.enabled || !config.warpWatchPrefetch) clearWatchCaches();
     if (!config.enabled || !config.warpBrowsePrefetch) clearBrowseCaches();
     if (config.enabled && (config.warpWatchPrefetch || config.warpBrowsePrefetch) && auth.isLoggedIn() && !auth.captured.hasAuth) {
@@ -655,22 +664,18 @@ export function installWatchTurbo(ctx) {
     }
   }
 
-  let hiddenPurgeTimer = null;
   onSharedEvent(doc, 'visibilitychange', () => {
     if (doc.hidden) {
       cancelUnclaimedGetWatchStreams();
       pruneExpiredCaches(false);
-      if (hiddenPurgeTimer === null && isFn(natives.setTimeout)) {
+      if (config.enabled && hiddenPurgeTimer === null && isFn(natives.setTimeout)) {
         hiddenPurgeTimer = natives.setTimeout(() => {
           hiddenPurgeTimer = null;
-          if (doc.hidden) pruneExpiredCaches(false);
+          if (config.enabled && doc.hidden) pruneExpiredCaches(false);
         }, 1_500);
       }
     } else {
-      if (hiddenPurgeTimer !== null && isFn(natives.clearTimeout)) {
-        natives.clearTimeout(hiddenPurgeTimer);
-        hiddenPurgeTimer = null;
-      }
+      clearHiddenPurgeTimer();
       if (config.enabled && (config.warpWatchPrefetch || config.warpBrowsePrefetch) && auth.isAuthStale()) {
         auth.refreshSapisidAuth({ force: true });
       }

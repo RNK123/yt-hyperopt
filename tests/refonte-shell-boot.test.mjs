@@ -118,3 +118,60 @@ test('cold-preload: shares window nav cleanup listeners across multiple preload 
   }
   assert.equal(added.length, 3, 'should attach only 3 shared window listeners regardless of preload count');
 });
+
+test('page-load-accelerator: watchSkeletonObs switches from documentElement to body and clears on yt-navigate-finish', () => {
+  const attrs = new Map();
+  const winListeners = new Map();
+  let moCb = null;
+  const observedTargets = [];
+  let disconnectCount = 0;
+  let playerEl = null;
+  let skelEl = { id: 'watch-page-skeleton' };
+  const bodyEl = { id: 'body' };
+  const docEl = {
+    id: 'html',
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+    getAttribute: (k) => attrs.get(k) ?? null,
+  };
+  const doc = {
+    readyState: 'loading',
+    documentElement: docEl,
+    head: { appendChild() {} },
+    body: null,
+    createElement: () => ({ rel: '', href: '', setAttribute() {}, addEventListener() {} }),
+    getElementById: (id) => (id === 'watch-page-skeleton' ? skelEl : id === 'player' ? playerEl : null),
+    addEventListener() {},
+  };
+  const win = {
+    location: { origin: 'https://www.youtube.com', href: 'https://www.youtube.com/watch?v=abc', pathname: '/watch' },
+    addEventListener: (ev, fn) => {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev).push(fn);
+    },
+    removeEventListener() {},
+    MutationObserver: class {
+      constructor(cb) { moCb = cb; }
+      observe(target) { observedTargets.push(target); }
+      disconnect() { disconnectCount += 1; }
+    },
+  };
+
+  installPageLoadAccelerator({ win, doc, config: { ...DEFAULT_CONFIG }, stats: createStats(), natives: { setTimeout: () => 1, clearTimeout() {} } });
+  assert.equal(observedTargets[0], docEl, 'must initially observe documentElement when body is null');
+
+  doc.body = bodyEl;
+  playerEl = {
+    classList: { contains: (c) => c === 'skeleton' },
+    hasAttribute: () => false,
+    querySelector: () => null,
+  };
+  moCb();
+  assert.equal(observedTargets[1], bodyEl, 'must switch observer to doc.body once body appears');
+  assert.equal(attrs.get('data-ytho-watch-skeleton'), '2');
+
+  const beforeNavDisconnects = disconnectCount;
+  for (const fn of winListeners.get('yt-navigate-finish') || []) fn();
+  assert.equal(attrs.has('data-ytho-watch-skeleton'), false, 'must clear data-ytho-watch-skeleton on yt-navigate-finish');
+  assert.ok(disconnectCount > beforeNavDisconnects, 'must disconnect watchSkeletonObs on yt-navigate-finish');
+});

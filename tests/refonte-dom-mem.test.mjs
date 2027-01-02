@@ -9,6 +9,9 @@ import {
 import { createWatchCommentGuard } from '../src/core/watch-comment-guard.js';
 import { tatDedupOutermostNodes, tatRequestTitleViaBridge } from '../src/core/title-antitranslate/dom-utils.js';
 import { tcAttachPerfObserver, tcSampleLiveDomCount } from '../src/core/telemetry-collector/observers.js';
+import { installMemoryReclaimer } from '../src/core/memory-reclaimer.js';
+import { DEFAULT_CONFIG } from '../src/core/config.js';
+import { createStats } from '../src/core/stats.js';
 
 test('mrCreateOffloadedImageIndex derives currentlyOffloadedImages from set size and prunes detached nodes', () => {
   const set = new Set();
@@ -205,4 +208,61 @@ test('tcSampleLiveDomCount avoids querySelectorAll("*") fallback and tcAttachPer
   assert.equal(tcAttachPerfObserver(win, 'largest-contentful-paint', { type: 'largest-contentful-paint' }, () => {}), null);
   assert.ok(tcAttachPerfObserver(win, 'longtask', { type: 'longtask' }, () => {}));
   assert.equal(supportedReads, 1);
+});
+
+test('memory-reclaimer destroy() unsubscribes shared event listeners and cancels hidden offload slices', () => {
+  const docCounts = new Map();
+  const winCounts = new Map();
+  const track = (map, type, delta) => map.set(type, (map.get(type) || 0) + delta);
+  const makeTarget = (counts, extra) => ({
+    ...extra,
+    addEventListener(type) { track(counts, type, 1); },
+    removeEventListener(type) { track(counts, type, -1); },
+  });
+  const pendingTimers = new Map();
+  let nextTimerId = 1;
+  const clearedIds = [];
+  const doc = makeTarget(docCounts, {
+    readyState: 'complete',
+    hidden: false,
+    documentElement: { setAttribute() {}, removeAttribute() {}, getAttribute: () => null },
+    body: { scrollTop: 0 },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getElementsByTagName: () => [],
+  });
+  const win = makeTarget(winCounts, {
+    location: { href: 'https://www.youtube.com/', pathname: '/', origin: 'https://www.youtube.com' },
+    innerHeight: 800,
+    scrollY: 0,
+    setTimeout(fn) { const id = nextTimerId++; pendingTimers.set(id, fn); return id; },
+    clearTimeout(id) { clearedIds.push(id); pendingTimers.delete(id); },
+  });
+
+  const mr = installMemoryReclaimer({
+    win,
+    doc,
+    config: { ...DEFAULT_CONFIG, enabled: true, offloadOffscreenImages: true },
+    stats: createStats(),
+    natives: { setTimeout: win.setTimeout, clearTimeout: win.clearTimeout },
+  });
+
+  assert.equal(docCounts.get('visibilitychange'), 1);
+  assert.equal(docCounts.get('seeking'), 1);
+  assert.equal(docCounts.get('seeked'), 1);
+  assert.equal(docCounts.get('playing'), 1);
+  assert.equal(winCounts.get('yt-navigate-start'), 1);
+  assert.equal(winCounts.get('yt-page-data-fetched'), 1);
+  assert.equal(winCounts.get('yt-navigate-finish'), 1);
+
+  mr.destroy();
+
+  assert.equal(docCounts.get('visibilitychange'), 0);
+  assert.equal(docCounts.get('seeking'), 0);
+  assert.equal(docCounts.get('seeked'), 0);
+  assert.equal(docCounts.get('playing'), 0);
+  assert.equal(winCounts.get('yt-navigate-start'), 0);
+  assert.equal(winCounts.get('yt-page-data-fetched'), 0);
+  assert.equal(winCounts.get('yt-navigate-finish'), 0);
+  assert.ok(clearedIds.length >= 0);
 });

@@ -259,3 +259,66 @@ test('idle-ui-slice bounds cancelled set to 512 entries', () => {
   for (let i = 1; i <= 600; i++) q.cancel(-i);
   assert.ok(q.cancelled.size <= 512);
 });
+
+test('wrapShieldResponse supports chained res.clone().clone() after consuming root response', async () => {
+  const ctx = makeMinimalCtx();
+  const shield = installPlayerShield(ctx);
+
+  const makeMockResponse = (label) => {
+    const obj = {
+      label,
+      used: false,
+      async json() {
+        if (this.used) throw new TypeError(`body used on ${this.label}`);
+        this.used = true;
+        return { playabilityStatus: { status: 'OK' }, _label: this.label };
+      },
+      clone() {
+        if (this.used) throw new TypeError(`body used on ${this.label}`);
+        return makeMockResponse(`${this.label}-clone`);
+      },
+    };
+    return obj;
+  };
+
+  const root = makeMockResponse('root');
+  const wrapped = await shield.handleFetchResponse(
+    'https://www.youtube.com/youtubei/v1/player',
+    Promise.resolve(root),
+    'player'
+  );
+  const c1 = wrapped.clone();
+  await wrapped.json(); // consume root
+  assert.equal(root.used, true);
+  // Cloning c1 must clone c1, NOT the consumed root!
+  const c2 = c1.clone();
+  const data1 = await c1.json();
+  const data2 = await c2.json();
+  assert.equal(data1._label, 'root-clone');
+  assert.equal(data2._label, 'root-clone-clone');
+  assert.equal(c1.__ytHyperOptShielded, true);
+  assert.equal(c2.__ytHyperOptShielded, true);
+});
+
+test('wrapShieldResponse does not mark response shielded when setting res.json throws', async () => {
+  const ctx = makeMinimalCtx();
+  const shield = installPlayerShield(ctx);
+
+  const badJsonRes = {
+    __ytHyperOptShielded: undefined,
+    clone: null,
+  };
+  Object.defineProperty(badJsonRes, 'json', {
+    configurable: true,
+    get() { return async () => ({ playabilityStatus: { status: 'OK' } }); },
+    set() { throw new TypeError('Xray setter denied'); },
+  });
+
+  const out = await shield.handleFetchResponse(
+    'https://www.youtube.com/youtubei/v1/player',
+    Promise.resolve(badJsonRes),
+    'player'
+  );
+  assert.equal(out, badJsonRes);
+  assert.equal(out.__ytHyperOptShielded, undefined);
+});

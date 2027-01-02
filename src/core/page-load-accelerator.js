@@ -344,6 +344,7 @@ export function installPageLoadAccelerator(ctx) {
 
   // 2b. Watch Skeleton Player Box Guard attribute (replaces body-wide :has() selectors in content.css)
   let watchSkeletonObs = null;
+  let watchSkeletonTarget = null;
   let lastWatchSkeletonAttr = '';
   const setWatchSkeletonAttr = (val) => {
     if (val === lastWatchSkeletonAttr) return;
@@ -358,6 +359,15 @@ export function installPageLoadAccelerator(ctx) {
       try { watchSkeletonObs.disconnect(); } catch {}
       watchSkeletonObs = null;
     }
+    watchSkeletonTarget = null;
+  };
+  const observeWatchSkeleton = () => {
+    if (!watchSkeletonObs || !doc?.documentElement) return;
+    const nextTarget = doc.body || doc.documentElement;
+    if (watchSkeletonTarget === nextTarget) return;
+    try { watchSkeletonObs.disconnect(); } catch {}
+    watchSkeletonTarget = nextTarget;
+    watchSkeletonObs.observe(nextTarget, { childList: true, subtree: false });
   };
   const syncWatchSkeletonAttr = () => {
     if (!config.enabled || (win.location?.pathname || '') !== '/watch') {
@@ -387,12 +397,14 @@ export function installPageLoadAccelerator(ctx) {
     syncWatchSkeletonAttr();
     if (isFn(win.MutationObserver)) {
       watchSkeletonObs = new win.MutationObserver(() => {
+        if (doc.body && watchSkeletonTarget !== doc.body) observeWatchSkeleton();
         syncWatchSkeletonAttr();
         if (doc.readyState !== 'loading' && !doc.getElementById?.('watch-page-skeleton')) {
+          setWatchSkeletonAttr('');
           stopWatchSkeletonGuard();
         }
       });
-      watchSkeletonObs.observe(doc.body || doc.documentElement, { childList: true, subtree: false });
+      observeWatchSkeleton();
     }
   }
 
@@ -403,8 +415,12 @@ export function installPageLoadAccelerator(ctx) {
   if (win && isFn(win.addEventListener)) {
     runWhenDomReady(ctx, () => {
       stopSharedHeadObserver();
+      if (doc.body && watchSkeletonTarget && watchSkeletonTarget !== doc.body) observeWatchSkeleton();
       syncWatchSkeletonAttr();
-      if (!doc.getElementById?.('watch-page-skeleton')) stopWatchSkeletonGuard();
+      if (!doc.getElementById?.('watch-page-skeleton')) {
+        setWatchSkeletonAttr('');
+        stopWatchSkeletonGuard();
+      }
       warmups.warmMedia();
       getMenuHeights().restore();
     });
@@ -421,7 +437,7 @@ export function installPageLoadAccelerator(ctx) {
       { passive: true }
     );
     onSharedEvent(win, 'yt-navigate-finish', () => {
-      syncWatchSkeletonAttr();
+      setWatchSkeletonAttr('');
       stopWatchSkeletonGuard();
       warmups.warmAvatar();
       getMenuHeights().restore();

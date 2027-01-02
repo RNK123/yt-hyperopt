@@ -554,7 +554,7 @@ try {
   // --- Lifecycle & Storage Listeners ---
   ext?.runtime?.onInstalled?.addListener?.((details) => {
     if (details?.reason === 'update') updateChecker?.onExtensionUpdated?.().catch(() => {});
-    hydrateOnWakeup().catch(() => {});
+    initBackgroundState().catch(() => {});
   });
   ext?.runtime?.onStartup?.addListener?.(() => { hydrateOnWakeup().catch(() => {}); });
   ext?.runtime?.onSuspend?.addListener?.(() => {
