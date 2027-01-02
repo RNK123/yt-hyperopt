@@ -1,4 +1,4 @@
-import { attachFullscreenListeners, bumpDeadline, clearTimer, extractCurrentVideoId, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
+import { attachFullscreenListeners, bumpDeadline, clearTimer, extractCurrentVideoId, hasAnyKey, isDocumentFullscreen, isFn, observeSharedMutations, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
 import { mrCreateImageOffloadManager } from './memory-reclaimer/image-offload.js';
 import {
   MR_ACTIVE_PAGE_SELECTOR,
@@ -211,7 +211,7 @@ export function installMemoryReclaimer(ctx) {
     const host = doc.querySelector('ytd-video-preview');
     if (!host) return;
     observedPreviewHost = host;
-    previewHostObserver = new win.MutationObserver(() => {
+    const dispose = observeSharedMutations(win, host, () => {
       if (!config.enabled || doc.hidden) { previewEndTimer = clearTimer(natives, previewEndTimer, win); return; }
       if (cleanupDetachedPreviewHost()) return;
       if (host.hidden || !host.hasAttribute?.('active')) {
@@ -221,8 +221,8 @@ export function installMemoryReclaimer(ctx) {
       } else {
         previewEndTimer = clearTimer(natives, previewEndTimer, win);
       }
-    });
-    previewHostObserver.observe(host, { attributes: true, attributeFilter: ['active', 'hidden'] });
+    }, { attributes: true, attributeFilter: ['active', 'hidden'], batch: 'sync' });
+    previewHostObserver = { disconnect: dispose };
   }
 
   function cleanPreviewPlayers() {

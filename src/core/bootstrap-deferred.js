@@ -1,6 +1,8 @@
 import { extractCurrentVideoId, hasAnyKey, isFn, isShortsPath, onSharedEvent } from './dom-helpers.js';
 import { BOOT_DEF_WATCH_TURBO_KEYS, isMediaPathname, bdInstallInteractionWakeups, bdInstallPhaseBWakeups, bdStageColdMedia } from './bootstrap-deferred/media-staging.js';
 import { installDomWriteDedup } from './dom-write-dedup.js';
+import { createWatchCommentGuard } from './watch-comment-guard.js';
+import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
 import { installDeferredWatchComments } from './polymer-optimizer/watch-comments.js';
 import { installDeferredWatchUi } from './polymer-optimizer/watch-ui.js';
 import { installDeferredFullscreen } from './polymer-optimizer/fullscreen.js';
@@ -96,6 +98,30 @@ function runBootHyperOptDeferred(win, boot, opts) {
 
   let ensureTelemetryCollector = () => telemetryCollectorHandle;
   if (!isSubFrame) {
+    if (!ctx.idleBoost && typeof createIdleSchedulerBoost === 'function') {
+      const idleBoost = createIdleSchedulerBoost(ctx);
+      ctx.idleBoost = idleBoost;
+      ctx.runWithWatchPageDataUpdate = idleBoost.runWithWatchPageDataUpdate;
+      ctx.runWithWatchUiUpdate = idleBoost.runWithWatchUiUpdate;
+      ctx.isVideoLoading = idleBoost.isVideoLoading;
+      idleBoost.wrapYt();
+      win.addEventListener?.('script-load-dpj', idleBoost.wrapYt);
+      onDomReady(idleBoost.wrapYt);
+      if (ctx.__ythoBootVideoReady) {
+        ctx.__ythoBootVideoReady = false;
+        idleBoost.markNavPlaying(true);
+      }
+    }
+    const ensureCommentGuard = () => ctx.commentGuard || (ctx.commentGuard = createWatchCommentGuard(ctx));
+    const earlyWn = boot.drainEarlyWatchNext?.();
+    if (isMediaPathname(win.location?.pathname || '') || (earlyWn && earlyWn.length > 0)) {
+      const cg = ensureCommentGuard();
+      if (earlyWn && cg?.ingestWatchNext) {
+        for (let i = 0; i < earlyWn.length; i++) {
+          try { cg.ingestWatchNext(earlyWn[i]); } catch {}
+        }
+      }
+    }
     ensureTelemetryCollector = () => {
       if (!telemetryCollectorHandle) {
         telemetryCollectorHandle = installTelemetryCollector(ctx);
@@ -144,6 +170,7 @@ function runBootHyperOptDeferred(win, boot, opts) {
     const ensureWatchTurbo = () => {
       if (watchTurboInstalled) return;
       watchTurboInstalled = true;
+      ensureCommentGuard();
       watchTurboHandle = installWatchTurbo(ctx);
       ctx.onAuthConfigReady = () => watchTurboHandle?.warmAuth?.();
       ctx.onPoTokenCaptured = (sid) => watchTurboHandle?.capturePoToken?.(sid);

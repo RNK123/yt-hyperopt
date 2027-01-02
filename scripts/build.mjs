@@ -29,7 +29,6 @@ export const CORE_BOOT_FILES = [
   'src/core/dom-helpers/primitives.js',
   'src/core/dom-helpers/events.js',
   'src/core/dom-helpers.js',
-  'src/core/watch-comment-guard.js',
   'src/core/ytcfg-patcher/flags.js',
   'src/core/ytcfg-patcher.js',
   'src/core/polymer-optimizer/patch-utils.js',
@@ -48,14 +47,13 @@ export const CORE_BOOT_FILES = [
   'src/core/page-load-accelerator.js',
   'src/core/net-pipeline.js',
   'src/core/timer-scheduler.js',
-  'src/core/watch-turbo/idle-ui-slice.js',
-  'src/core/watch-turbo/idle-scheduler.js',
   'src/core/bootstrap.js',
 ];
 
 export const CORE_DEFERRED_FILES = [
   'src/core/dom-helpers/deferred-utils.js',
   'src/core/dom-write-dedup.js',
+  'src/core/watch-comment-guard.js',
   'src/core/polymer-optimizer/watch-comments.js',
   'src/core/polymer-optimizer/watch-panels.js',
   'src/core/polymer-optimizer/cold-pages.js',
@@ -98,6 +96,8 @@ export const CORE_DEFERRED_FILES = [
   'src/core/watch-turbo/browse-search-handler.js',
   'src/core/watch-turbo/watch-next-handler.js',
   'src/core/watch-turbo/fetch-handlers.js',
+  'src/core/watch-turbo/idle-ui-slice.js',
+  'src/core/watch-turbo/idle-scheduler.js',
   'src/core/watch-turbo/interactions.js',
   'src/core/watch-turbo.js',
   'src/core/media-optimizer.js',
@@ -430,11 +430,11 @@ export function runBuild(options = {}) {
   const crxKeyInfo = crxPrivateKey ? deriveCrxKeyInfo(crxPrivateKey) : null;
 
   const sharedBootSymbols = computeBootDeferredBridge(CORE_BOOT_FILES, CORE_DEFERRED_FILES);
-  const bootFooter = `  bootHyperOpt(globalThis, { exports: { ${sharedBootSymbols.join(', ')} } });`;
+  const bootFooter = `  bootHyperOpt(globalThis, { exports: [${sharedBootSymbols.join(', ')}] });`;
   const deferredHeader = [
     "  const __ythoBoot = globalThis[Symbol.for('ytho.boot.v1')];",
     '  if (!__ythoBoot || !__ythoBoot.exports) return;',
-    `  const { ${sharedBootSymbols.join(', ')} } = __ythoBoot.exports;`,
+    `  const [${sharedBootSymbols.join(', ')}] = __ythoBoot.exports;`,
   ].join('\n');
 
   const filesMap = {

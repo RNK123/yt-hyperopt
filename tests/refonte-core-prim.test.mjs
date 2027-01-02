@@ -2,11 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   attachFullscreenListeners,
-  createSharedMutationBus,
   monoNow,
-  observeSharedMutations,
   onSharedEvent,
 } from '../src/core/dom-helpers.js';
+import {
+  createSharedMutationBus,
+  observeSharedMutations,
+} from '../src/core/dom-helpers/deferred-utils.js';
 import { installDomWriteDedup } from '../src/core/dom-write-dedup.js';
 import { installTimerScheduler } from '../src/core/timer-scheduler.js';
 import {

@@ -176,7 +176,8 @@ export function createPageLoadWarmups(
       return;
     }
     if (p === '/watch' || p.startsWith('/live/')) {
-      ctx.commentGuard?.ingestWatchNext?.(val);
+      if (ctx.commentGuard) ctx.commentGuard.ingestWatchNext?.(val);
+      else ctx.bufferEarlyWatchNext?.(val);
     }
     const res = trimInitialDataObject(val, config, {
       isHomePath: p === '/' || p === '',

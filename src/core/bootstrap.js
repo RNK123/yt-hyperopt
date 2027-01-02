@@ -5,12 +5,10 @@ import { installYtcfgPatcher } from './ytcfg-patcher.js';
 import { installPolymerOptimizer } from './polymer-optimizer.js';
 import { installTelemetrySilencer } from './telemetry-silencer.js';
 import { installPlayerShield } from './player-shield.js';
-import { createIdleSchedulerBoost } from './watch-turbo/idle-scheduler.js';
 import { installPageLoadAccelerator } from './page-load-accelerator.js';
 import { installNetPipeline } from './net-pipeline.js';
 import { installTimerScheduler } from './timer-scheduler.js';
 import { installDomWriteDedup } from './dom-write-dedup.js';
-import { createWatchCommentGuard } from './watch-comment-guard.js';
 import { extractShortsPlayerMeta, stripAdsFromFeedData, trimWatchNextObject } from './payload-trimmer.js';
 /* @ytho-strip-start */
 import { bootHyperOptDeferred } from './bootstrap-deferred.js';
@@ -151,6 +149,7 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
   let earlyPoToken = null;
   let earlyXhrHeaders = null;
   let earlyWatchTargetHint = null;
+  let earlyWatchNextQueue = null;
 
   function bufferEarlyDiagEvent(mod, code, msg, ts = Date.now()) {
     if (!earlyDiagEvents) earlyDiagEvents = [];
@@ -209,21 +208,16 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     ctx.recordDiagEvent = bufferEarlyDiagEvent;
     ctx.unifiedInitialPrHook = true;
     const bootPath = win.location?.pathname || '';
-    const ensureCommentGuard = () => ctx.commentGuard || (ctx.commentGuard = createWatchCommentGuard(ctx));
-    if (isMediaPath(bootPath)) ensureCommentGuard();
+    ctx.bufferEarlyWatchNext = (wnObj) => {
+      if (!wnObj || typeof wnObj !== 'object') return;
+      if (!earlyWatchNextQueue) earlyWatchNextQueue = [];
+      if (earlyWatchNextQueue.length < 4) earlyWatchNextQueue.push(wnObj);
+    };
     ytcfgHandle = installYtcfgPatcher(ctx);
     playerShieldHandle = installPlayerShield(ctx);
     ctx.patchPlaybackPayload = (payload, options) => playerShieldHandle.patchPayload(payload, options);
     ctx.onShieldPrefetchClaimed = (videoId) => playerShieldHandle.markPrefetchClaimed(videoId);
     ctx.onXhrSend = (urlStr, body, xhr) => playerShieldHandle.handleXhrSend(urlStr, body, xhr);
-    const idleBoost = createIdleSchedulerBoost(ctx);
-    ctx.idleBoost = idleBoost;
-    ctx.runWithWatchPageDataUpdate = idleBoost.runWithWatchPageDataUpdate;
-    ctx.runWithWatchUiUpdate = idleBoost.runWithWatchUiUpdate;
-    ctx.isVideoLoading = idleBoost.isVideoLoading;
-    idleBoost.wrapYt();
-    win.addEventListener?.('script-load-dpj', idleBoost.wrapYt);
-    onDomReady(idleBoost.wrapYt);
     if (doc) {
       const coldTiming = (ctx.__ythoColdTiming = { finishMs: null, playMs: null, invalidated: Boolean(doc.hidden) });
       let bootSawNavStart = false;
@@ -242,7 +236,8 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
             const p = win.location?.pathname || '';
             if (p === '/watch' || p.startsWith('/shorts/')) coldTiming.playMs = monoNow(win);
           }
-          idleBoost.markNavPlaying(true);
+          if (ctx.idleBoost?.markNavPlaying) ctx.idleBoost.markNavPlaying(true);
+          else ctx.__ythoBootVideoReady = true;
         }
       };
       onSharedEvent(doc, 'playing', onBootVideoReady, { passive: true, capture: true });
@@ -337,7 +332,8 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
       pageLoadHandle.onPlayerAssetsDiscovered(jsUrl, cssUrl);
     ctx.onWarmPlayerAssets = () => pageLoadHandle.warmPlayerAssetsForIntent();
     ctx.onWatchNextParsed = (wnObj) => {
-      ensureCommentGuard()?.ingestWatchNext?.(wnObj);
+      if (ctx.commentGuard) ctx.commentGuard.ingestWatchNext?.(wnObj);
+      else ctx.bufferEarlyWatchNext?.(wnObj);
       const res = trimWatchNextObject(wnObj, config);
       if (res.trimmedItems > 0) {
         stats.payloadItemsTrimmed = (stats.payloadItemsTrimmed || 0) + res.trimmedItems;
@@ -531,6 +527,11 @@ export function bootHyperOpt(win = globalThis, bootOpts = null) {
     drainEarlyDiagEvents() {
       const out = earlyDiagEvents;
       earlyDiagEvents = null;
+      return out;
+    },
+    drainEarlyWatchNext() {
+      const out = earlyWatchNextQueue;
+      earlyWatchNextQueue = null;
       return out;
     },
     drainEarlyHints() {

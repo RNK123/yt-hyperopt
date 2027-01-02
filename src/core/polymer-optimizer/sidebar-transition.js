@@ -1,4 +1,4 @@
-import { isFn, onSharedEvent } from '../dom-helpers.js';
+import { isFn, observeSharedMutations, onSharedEvent } from '../dom-helpers.js';
 
 const PO_SIDEBAR_FLIP_MS = 240;
 const PO_SIDEBAR_FLIP_EASING = 'cubic-bezier(0.4, 0, 0.2, 1)';
@@ -450,15 +450,15 @@ export function installDeferredSidebarTransition(ctx) {
       try { drawerObserver.disconnect(); } catch {}
     }
     observedDrawer = drawer;
-    drawerObserver = new win.MutationObserver(() => {
+    const dispose = observeSharedMutations(win, drawer, () => {
       if (!config.enabled) return;
       const val = drawer.getAttribute('mini-guide-transition');
       if (val === 'expand' || val === 'collapse') {
         if (isFn(ctx.notifySidebarTransition)) ctx.notifySidebarTransition(600);
         scheduleInvert();
       }
-    });
-    drawerObserver.observe(drawer, { attributes: true, attributeFilter: ['mini-guide-transition'] });
+    }, { attributes: true, attributeFilter: ['mini-guide-transition'], batch: 'sync' });
+    drawerObserver = { disconnect: dispose };
   };
 
   const onGuideClick = (ev) => {
