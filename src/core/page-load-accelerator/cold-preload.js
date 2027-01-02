@@ -17,20 +17,35 @@ export function plaIsSafeStaticAssetUrl(rawUrl, expectedPrefix, expectedExt) {
 
 const plaActivePreloadCleanups = new WeakMap();
 
+const NAV_CLEANUP_EVENTS = ['yt-navigate-start', 'popstate', 'pagehide'];
+
 function plaEnsureSharedNavCleanup(win) {
   let set = plaActivePreloadCleanups.get(win);
   if (set) return set;
   set = new Set();
   plaActivePreloadCleanups.set(win, set);
+  const detach = () => {
+    plaActivePreloadCleanups.delete(win);
+    for (const ev of NAV_CLEANUP_EVENTS) {
+      try { win.removeEventListener?.(ev, flush); } catch {}
+    }
+  };
   const flush = () => {
-    if (set.size === 0) return;
+    if (set.size === 0) {
+      detach();
+      return;
+    }
     const fns = [...set];
     set.clear();
+    detach();
     for (let i = 0; i < fns.length; i++) {
       try { fns[i](); } catch {}
     }
   };
-  for (const ev of ['yt-navigate-start', 'popstate', 'pagehide']) {
+  set._detachIfEmpty = () => {
+    if (set.size === 0) detach();
+  };
+  for (const ev of NAV_CLEANUP_EVENTS) {
     try { win.addEventListener?.(ev, flush, { passive: true }); } catch {}
   }
   return set;
@@ -85,6 +100,7 @@ export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
         removed = true;
         clearTimer();
         navCleanups?.delete(removeLink);
+        navCleanups?._detachIfEmpty?.();
         for (let i = 0; i < linkListeners.length; i++) {
           const [target, ev, fn] = linkListeners[i];
           try {

@@ -259,7 +259,8 @@ test('extension/content.css: never toggles content-visibility on :hover (prevent
     layoutContainBlock && !layoutContainBlock.includes('ytd-comments-header-renderer'),
     'ytd-comments-header-renderer must NOT have contain: layout (traps inline Sort-by tp-yt-iron-dropdown stacking context behind ytd-comment-thread-renderer comments and blocks clicks)'
   );
-  for (const sel of ['ytd-rich-grid-slim-media', 'ytd-backstage-post-thread-renderer', 'ytd-guide-entry-renderer', 'ytd-notification-renderer']) {
+  // Will-change rule is scoped to lightweight touch-feedback layers (avoids layer bloat on cards/guide/notifications)
+  for (const sel of ['yt-touch-feedback-shape', 'yt-interaction', '.ytSpecTouchFeedbackShapeFill']) {
     assert.ok(css.includes(sel), `expected ${sel} in content.css will-change rule`);
   }
 });

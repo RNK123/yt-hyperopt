@@ -302,10 +302,11 @@ test('fullscreen.js guards applyFsRevealAttr, checks visibility/opacity, and bac
   assert.ok(s.includes('delayMs = Math.min(400, delayMs * 2);'), 'scheduleColdFsReconcile uses 100 -> 200 -> 400ms backoff');
 });
 
-test('shorts-snap.js fast-paths non-scrollable containers and caches scrollerSlideMetrics', () => {
+test('shorts-snap.js fast-paths non-scrollable containers and caches scrollerMetricsCache', () => {
   const s = src('../src/core/polymer-optimizer/shorts-snap.js');
+  const c = src('../src/core/polymer-optimizer/shorts-snap-constants.js');
   assert.ok(s.includes("cls?.contains?.('reel-player-overlay-renderer')"), 'fast-paths known non-scrollable Shorts container classes');
-  assert.ok(s.includes('scrollerSlideMetrics'), 'caches slide metrics per scroller');
+  assert.ok(c.includes('scrollerMetricsCache'), 'caches slide metrics per scroller');
   assert.ok(s.includes("onSharedEvent(win, 'resize'"), 'invalidates cached slide metrics on win resize');
 });
 

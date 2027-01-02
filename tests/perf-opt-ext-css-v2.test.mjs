@@ -55,19 +55,17 @@ async function flushMicrotasks(rounds = 6) {
   }
 }
 
-test('extension/content.css: ytd-rich-item-renderer :has() uses only child combinators, #title extracted, ad-badge direct-hidden', () => {
+test('extension/content.css: ytd-rich-item-renderer uses :empty (no :has()), #title extracted, ad-badge direct-hidden', () => {
   const css = readText('extension/content.css');
-  const hasArgs = extractHasArgs(css, 'ytd-rich-item-renderer:has(');
-  assert.ok(hasArgs.length >= 1, 'Expected ytd-rich-item-renderer:has() rule to remain present');
-
-  for (const arg of hasArgs) {
-    for (const branch of splitTopLevelCommas(arg)) {
-      assert.ok(
-        branch.startsWith('>'),
-        `Expected shallow child combinator inside ytd-rich-item-renderer:has(), got: "${branch}"`
-      );
-    }
-  }
+  assert.equal(
+    css.includes('ytd-rich-item-renderer:has('),
+    false,
+    'ytd-rich-item-renderer:has() was replaced by zero-cost :empty rule'
+  );
+  assert.ok(
+    css.includes('html[data-ytho-trim="1"] ytd-rich-item-renderer > #content:empty'),
+    'Expected ytd-rich-item-renderer > #content:empty collapse rule'
+  );
 
   assert.ok(
     css.includes('html[data-ytho-contain="1"] ytd-watch-metadata #title,'),
@@ -271,7 +269,8 @@ test('src/core/telemetry-collector.js & src/popup/{render,lifecycle}.js: hot-pat
   assert.ok(pageHideMatch[1].includes('finalizeColdLcp()') && pageHideMatch[1].includes('flushNow()'));
 
   const renderSrc = readText('src/popup/render.js');
-  const eqMatch = renderSrc.match(/function isConfigShallowEqual\(a, b\) \{([\s\S]*?)\n\}/);
+  const schemaSrc = readText('src/popup/schema.js');
+  const eqMatch = schemaSrc.match(/function isConfigShallowEqual\(a, b\) \{([\s\S]*?)\n\}/);
   assert.ok(eqMatch, 'Expected isConfigShallowEqual');
   assert.equal(eqMatch[1].includes(".join(',')"), false, 'isConfigShallowEqual must not allocate .join(",")');
 

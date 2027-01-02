@@ -98,7 +98,8 @@ test('popup CSS has no invalid `font: ... inherit` declarations and content.css 
   const contentCss = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
   assert.ok(contentCss.includes('html[data-ytho-noripples="1"] tp-yt-paper-ripple'));
   assert.equal(contentCss.includes('ytd-live-chat-header-renderer'), false);
-  assert.ok(contentCss.includes('html[data-ytho-noblur="1"] yt-live-chat-header-renderer'));
+  const liveChatCss = fs.readFileSync(path.join(ROOT, 'extension/live-chat.css'), 'utf8');
+  assert.ok(liveChatCss.includes('html[data-ytho-noblur="1"] :is(yt-live-chat-header-renderer'));
 });
 
 test('telemetry-store rejects prototype/unknown keys, invalid Date timestamps, and computes nearest-rank p95', async () => {

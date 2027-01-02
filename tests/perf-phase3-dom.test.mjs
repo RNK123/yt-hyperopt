@@ -104,6 +104,7 @@ test('spa-heap-guard: capture click never calls doc.querySelectorAll("*") synchr
 test('telemetry-collector: flush/visibilitychange/pagehide never fall back to synchronous querySelectorAll("*")', () => {
   const { idleCbs, natives } = makeNatives();
   let qsaStarCalls = 0;
+  let gebtnStarCalls = 0;
   const flushedBatches = [];
   const docListeners = new Map();
   const winListeners = new Map();
@@ -113,6 +114,10 @@ test('telemetry-collector: flush/visibilitychange/pagehide never fall back to sy
     querySelectorAll(sel) {
       if (sel === '*') qsaStarCalls += 1;
       return new Array(3210);
+    },
+    getElementsByTagName(tag) {
+      if (tag === '*') gebtnStarCalls += 1;
+      return { length: 3210 };
     },
     addEventListener(ev, fn) {
       docListeners.set(ev, fn);
@@ -161,10 +166,11 @@ test('telemetry-collector: flush/visibilitychange/pagehide never fall back to sy
   winListeners.get('pagehide')();
   assert.equal(qsaStarCalls, 0, 'visibilitychange and pagehide must not synchronously call querySelectorAll("*")');
 
-  // When idle callback runs while visible, it populates lastDomNodes for subsequent flushes
+  // When idle callback runs while visible, it populates lastDomNodes via getElementsByTagName('*')
   doc.hidden = false;
   idleCbs[0].fn();
-  assert.equal(qsaStarCalls, 1);
+  assert.equal(qsaStarCalls, 0);
+  assert.equal(gebtnStarCalls, 1);
   ctx.stats.spaNavCount += 1;
   collector.flush();
   assert.equal(flushedBatches[flushedBatches.length - 1].resources.domNodes, 3210);

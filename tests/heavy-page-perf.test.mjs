@@ -449,12 +449,12 @@ test('content.css persistent guide transition keeps #contentContainer transparen
     'clip-path delta must exceed sub-app-unit 0.01px to avoid rounding to zero'
   );
   assert.ok(
-    CONTENT_CSS.includes('clip-path: inset(0px calc(100% - var(--ytd-mini-guide-width, 72px)) 0px 0px) !important;'),
-    'Collapsed/collapsing #guide-content should use opaque clip-path inset synced to mini-guide width'
+    CONTENT_CSS.includes('transform: translateX(calc(var(--ytd-mini-guide-width, 72px) - 100%));'),
+    'Collapsed/collapsing #guide-content should use GPU transform synced to mini-guide width'
   );
   assert.ok(
-    CONTENT_CSS.includes('clip-path: inset(0px 0px 0px calc(100% - var(--ytd-mini-guide-width, 72px))) !important;'),
-    'RTL persistent drawer should mirror opaque clip-path inset direction'
+    CONTENT_CSS.includes('transform: translateX(calc(100% - var(--ytd-mini-guide-width, 72px)));'),
+    'RTL persistent drawer should mirror GPU transform direction'
   );
   assert.ok(
     CONTENT_CSS.includes('tp-yt-app-drawer.ytd-app[position="right"][mini-guide-transition-enabled][persistent]'),
@@ -540,7 +540,7 @@ test('Shorts comments containment & #shorts-player video preservation regression
     'Hidden engagement panels (comments, chapters, transcript) must not use content-visibility: hidden'
   );
   assert.ok(
-    CONTENT_CSS.includes('ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-comments-section"] ytd-comment-thread-renderer:nth-child(n+3)'),
+    CONTENT_CSS.includes('ytd-engagement-panel-section-list-renderer:is([target-id="engagement-panel-comments-section"], [target-id="shorts-engagement-panel-comments-section"])'),
     'Shorts comments drawer must reset content-visibility to visible'
   );
 
@@ -796,15 +796,15 @@ test('payload-trimmer & content.css: strips Home promo/spotlight banners across 
   });
   assert.equal(attrs.get('data-ytho-trim'), '1');
   assert.ok(CONTENT_CSS.includes('html[data-ytho-trim="1"] :is(ytd-statement-banner-renderer'));
-  assert.ok(CONTENT_CSS.includes('ytd-rich-section-renderer:has(> #content > :is(ytd-statement-banner-renderer'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-trim="1"] ytd-rich-section-renderer > #content:empty'));
 });
 
 test('channel banner regression: preserves yt-image-banner-view-model in channel headers while hiding feed section promos', () => {
   const lines = CONTENT_CSS.split('\n');
   const unscoped = lines.find((l) => l.startsWith('html[data-ytho-trim="1"] :is(ytd-statement-banner-renderer'));
   assert.ok(unscoped && !unscoped.includes('yt-image-banner-view-model'), 'Unscoped trim rule must NOT hide yt-image-banner-view-model');
-  const section = lines.find((l) => l.includes('ytd-rich-section-renderer:has(> #content > :is(ytd-statement-banner-renderer'));
-  assert.ok(section && section.includes('yt-image-banner-view-model'), 'Feed section promo rule must still hide yt-image-banner-view-model');
+  const section = lines.find((l) => l.includes('ytd-rich-section-renderer > #content:empty'));
+  assert.ok(section, 'Feed section empty-wrapper rule must collapse stripped promo sections without :has()');
 
   const bannerUrl = 'https://yt3.googleusercontent.com/example-banner=w1060-fcrop64=1,00005a57ffffa5a8-k-c0xffffffff-no-nd-rj';
   const payload = {
@@ -923,7 +923,7 @@ test('payload-trimmer, request-hooks & content.css: strips Search continuation c
   assert.ok(CONTENT_CSS.includes('ytd-ad-slot-renderer'));
   assert.ok(CONTENT_CSS.includes('ytd-in-feed-ad-layout-renderer'));
   assert.ok(CONTENT_CSS.includes('ytd-promoted-sparkles-text-search-renderer'));
-  assert.ok(CONTENT_CSS.includes(':is(ytd-rich-grid-renderer, ytd-rich-grid-row) > #contents > ytd-rich-item-renderer:has(> ytd-ad-slot-renderer, > #content > :is(ytd-ad-slot-renderer, ad-slot-renderer, ytd-in-feed-ad-layout-renderer, ytd-display-ad-renderer, ytd-ad-inline-playback-meta-block, ad-badge-view-model))'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-trim="1"] ytd-rich-item-renderer > #content:empty'));
   assert.ok(CONTENT_CSS.includes('ytd-ad-inline-playback-meta-block'));
   assert.ok(CONTENT_CSS.includes('ad-badge-view-model'));
 });

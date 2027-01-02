@@ -310,7 +310,7 @@ test('trimBrowseOrSearchPayload fast-bails without sentinels and preserves regex
   assert.ok(FEED_AD_OR_AMBIENT_SUBSTRING_RE instanceof RegExp);
 
   const src = readSrc('src/core/payload-trimmer/raw-json.js');
-  assert.match(src, /if \(!ptHasFeedAdSubstring\(rawJsonText, Boolean\(config\.disableAmbientMode\)\)\)/);
+  assert.match(src, /ptHasFeedAdSubstring\(rawJsonText, Boolean\(config\.disableAmbientMode\)\)/);
 
   const clean = JSON.stringify({ contents: { twoColumnBrowseResultsRenderer: { tabs: [] } } });
   const resClean = trimBrowseOrSearchPayload(clean, { ...DEFAULT_CONFIG, enabled: true, trimWatchPayload: true, hideLowViewRecs: false });

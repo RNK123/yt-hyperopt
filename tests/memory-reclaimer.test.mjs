@@ -244,7 +244,7 @@ test('memory-reclaimer toggles all 6 data-ytho-* attributes backed by content.cs
   assert.ok(CONTENT_CSS.includes('html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-account"] #spinner.ytd-multi-page-menu-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-cleanmenus="1"] ytd-multi-page-menu-renderer[menu-style="multi-page-menu-style-type-system"] #spinner.ytd-multi-page-menu-renderer'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-notrans="1"] .ytp-fullscreen-metadata'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] .ytp-fullscreen-grid-expand-button'));
+  assert.ok(CONTENT_CSS.includes('html[data-ytho-noblur="1"] #movie_player :is(.ytp-fullscreen-grid-expand-button'));
   assert.equal(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-watch-flexy[fullscreen] #below'), false);
   assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] img.yt-core-image'));
   assert.ok(CONTENT_CSS.includes('html[data-ytho-instant="1"] yt-core-image'));

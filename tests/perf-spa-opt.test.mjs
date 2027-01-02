@@ -157,10 +157,10 @@ test('media-optimizer: visible defaults and hidden/forward values remain expecte
   assert.match(source, /allowPausedHidden && doc\.hidden \? 8 : 15/);
 });
 
-test('sponsorblock: MutationObserver scopes to player container with body fallback', () => {
+test('sponsorblock: MutationObserver scopes strictly to player container (no document.body fallback)', () => {
   const source = fs.readFileSync(path.join(root, 'src/core/sponsorblock.js'), 'utf8');
   assert.match(source, /getOrRefreshPlayer\(\)/);
-  assert.match(source, /doc\.body/);
+  assert.match(source, /#movie_player, #player-container, ytd-player, ytd-shorts/);
 });
 
 test('title-antitranslate: watchNavPending defers scans and marks rescan flags', () => {

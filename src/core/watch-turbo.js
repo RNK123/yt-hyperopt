@@ -32,7 +32,7 @@ export * from './watch-turbo/extractors.js';
 
 const WT_HANDLE_PATH_RE = /^\/@[^/?#]+\/?$/;
 const WT_SHORTS_NAV_RE = /(?:^|\/)shorts(?:\/|[?#]|$)/;
-const WT_LC_PARAM_RE = /[?&]lc=/;
+const WT_LC_PARAM_RE = /[?&]lc(?:=|&|$)/;
 
 export function installWatchTurbo(ctx) {
   const { win, doc, config, natives } = ctx;

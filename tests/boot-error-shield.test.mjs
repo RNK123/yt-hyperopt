@@ -379,8 +379,8 @@ test('SPA nav: Watch->Home keeps 282054944 masked through finish & background re
 test('watch-skeleton player box CSS guard: Section 11b reserves 16:9 dark box when #player-placeholder or #player.skeleton is absent', () => {
   const css = fs.readFileSync(path.join(ROOT, 'extension/content.css'), 'utf8');
   for (const s of [
-    'html[data-ytho-enabled="1"] #player.skeleton:not([hidden]):has(~ #watch-page-skeleton):not(:has(#player-placeholder)) #player-api:empty',
-    'html[data-ytho-enabled="1"] body:not(:has(> #player.skeleton:not([hidden]))) #watch-page-skeleton',
+    'html[data-ytho-enabled="1"][data-ytho-watch-skeleton="2"] #player.skeleton:not([hidden]) #player-api:empty',
+    'html[data-ytho-enabled="1"][data-ytho-watch-skeleton="1"] #watch-page-skeleton',
     'padding-top: 80px;', '#watch-page-skeleton::before', 'aspect-ratio: 16 / 9;',
     '#watch-page-skeleton:not(.theater)::before', '#watch-page-skeleton.theater::before',
   ]) assert.equal(css.includes(s), true, `missing CSS: ${s}`);

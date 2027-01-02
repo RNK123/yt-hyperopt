@@ -65,12 +65,12 @@ function makeShieldCtx(overrides = {}) {
 test('Bug 1 CSS: suppresses pointer :focus-within on inactive chapters while keeping :focus-visible and zero content-visibility thrash', () => {
   const css = fs.readFileSync(path.join(root, 'extension', 'content.css'), 'utf8');
   assert.ok(
-    css.includes('html[data-ytho-enabled="1"] :is(ytd-macro-markers-list-item-renderer, macro-markers-panel-item-view-model):focus-within:not([active]):not(:hover):not(:has(:focus-visible))'),
+    css.includes('html[data-ytho-enabled="1"] :is(ytd-macro-markers-list-item-renderer, macro-markers-panel-item-view-model):focus-within:not([active]):not(:hover):not(:focus-visible)'),
     'expected :focus-within suppression selector for chapter marker renderers'
   );
   assert.match(
     css,
-    /:is\(ytd-macro-markers-list-item-renderer,\s*macro-markers-panel-item-view-model\):focus-within:not\(\[active\]\):not\(:hover\):not\(:has\(:focus-visible\)\)\s*\{\s*background-color:\s*transparent\s*!important;/
+    /:is\(ytd-macro-markers-list-item-renderer,\s*macro-markers-panel-item-view-model\):focus-within:not\(\[active\]\):not\(:hover\):not\(:focus-visible\)\s*\{\s*background-color:\s*transparent\s*!important;/
   );
   assert.doesNotMatch(css, /:focus-within[^{]*\{[^}]*content-visibility\s*:/);
   assert.doesNotMatch(css, /ytd-macro-markers-list-item-renderer[^{]*\{[^}]*content-visibility\s*:/);

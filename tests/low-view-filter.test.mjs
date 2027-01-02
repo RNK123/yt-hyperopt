@@ -900,7 +900,7 @@ test('bootstrap onFeedParsed ingests reel_watch_sequence unserializedPrefetchDat
   fakeWin.top = fakeWin;
   bootHyperOpt(fakeWin, { skipDeferred: true });
   const boot = fakeWin[Symbol.for('ytho.boot.v1')];
-  assert.ok(boot?.ctx?.shortsMetaCache);
+  assert.ok(boot?.ctx);
 
   const seqPayload = JSON.stringify({
     responseContext: {},

@@ -19,7 +19,7 @@ test('sponsorblock: clearVideoWait/clearPrecisionTimer in detachVideo', () => {
 // 2. telemetry-collector: onNavigateStart resets unconditionally
 test('telemetry: onNavigateStart resets lastCheckedVideo/Path', () => {
   const src = readFileSync('src/core/telemetry-collector.js', 'utf8');
-  assert.match(src, /lastCheckedVideo = null;\n    lastCheckedPath = '';/);
+  assert.match(src, /lastCheckedVideo = null;\s*lastCheckedPath = '';/);
 });
 
 // 3. title-antitranslate pruneTrackedElements
@@ -30,7 +30,7 @@ test('title-antitranslate: lazy prune + cap eviction', () => {
   assert.match(src, /if \(trackedElements\.size > TAT_MAX_TRACKED\) \{/);
   assert.match(
     applySrc,
-    /let trackedInserts = getTrackedInsertsSincePrune\(\) \+ 1;\s*setTrackedInsertsSincePrune\(trackedInserts\);\s*if \(trackedElements\.size > TAT_MAX_TRACKED \|\| trackedInserts >= 64\) \{\s*pruneTrackedElements\(true\);\s*\}/
+    /(?:let|const) trackedInserts = getTrackedInsertsSincePrune\(\) \+ 1;\s*setTrackedInsertsSincePrune\(trackedInserts\);\s*if \(trackedElements\.size > TAT_MAX_TRACKED \|\| trackedInserts >= 64\) \{\s*pruneTrackedElements\(true\);\s*\}/
   );
 });
 
@@ -100,7 +100,7 @@ test('popup lifecycle: copyTextToClipboard fallback', async () => {
 
 // 7. popup render isConfigShallowEqual
 test('popup render: isConfigShallowEqual', () => {
-  const src = readFileSync('src/popup/render.js', 'utf8');
+  const src = readFileSync('src/popup/schema.js', 'utf8');
   const fnMatch = src.match(/function isConfigShallowEqual\(a, b\) \{[\s\S]*?\n\}/);
   assert.ok(fnMatch);
   const helpers = `

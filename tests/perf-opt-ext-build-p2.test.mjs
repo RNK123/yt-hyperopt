@@ -279,11 +279,11 @@ test('updater.js caches lastAlarmScheduled to skip redundant alarms.get calls', 
   assert.equal(alarmCreateCalls, 1);
 });
 
-test('content.css scopes promo :has() rule and preserves section 8b [extract-overlay] centering', () => {
+test('content.css replaces promo :has() rule with :empty wrapper collapse and preserves section 8b [extract-overlay] centering', () => {
   const css = readText('extension/content.css');
   assert.ok(
-    css.includes('html[data-ytho-trim="1"] ytd-rich-grid-renderer > #contents > ytd-rich-section-renderer:has('),
-    'promo :has() rule must be scoped to feed grid direct children'
+    css.includes('html[data-ytho-trim="1"] ytd-rich-section-renderer > #content:empty'),
+    'promo section rule must use zero-:has() :empty wrapper collapse'
   );
   assert.ok(
     css.includes('ytd-shorts[extract-overlay]:not([small-screen-persistent-panel]) #error-screen'),

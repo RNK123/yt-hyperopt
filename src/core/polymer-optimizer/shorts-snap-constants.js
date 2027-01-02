@@ -136,7 +136,7 @@ export function createShortsSyncService(win, ctx = null) {
       if (!scroller || !slideEl) return null;
       const sr = preSr || service.readRect(scroller);
       const tr = preTr || service.readRect(slideEl);
-      if (sr && tr && sr.height > 0) {
+      if (sr && tr && sr.height > 0 && tr.height > 0) {
         let subtract = 0;
         if (service.isStartAlignedSlide(slideEl)) {
           subtract = service.getScrollPaddingTop(scroller);

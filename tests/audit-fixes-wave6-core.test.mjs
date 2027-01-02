@@ -101,7 +101,7 @@ test('idle-scheduler cancelJob uses O(1) lookup, skips cancelled rehomed jobs, a
   assert.ok(!/microIds\.indexOf\(/.test(src), 'microIds.indexOf should be removed');
   assert.ok(!/uiHighIds\.indexOf\(/.test(src), 'uiHighIds.indexOf should be removed');
   assert.ok(!/uiSliceIds\.indexOf\(/.test(src), 'uiSliceIds.indexOf should be removed');
-  assert.ok(/rehomed\.size\s*>=\s*256/.test(uiSliceSrc), 'rehomedJobIds should evict oldest at cap');
+  assert.ok(/rehomed\.size\s*>=\s*(?:256|WT_IDLE_MAX_TRACKED_IDS)/.test(uiSliceSrc), 'rehomedJobIds should evict oldest at cap');
 
   const winTarget = makeEventTarget();
   const microtasks = [];
@@ -226,15 +226,15 @@ test('cold-feed yt-navigate-start clears lastColdContainers and isolates throwin
 
 test('shorts-snap isStartAlignedSlide caches by slideEl rather than scroller', () => {
   const src = fs.readFileSync(
-    new URL('../src/core/polymer-optimizer/shorts-snap.js', import.meta.url),
+    new URL('../src/core/polymer-optimizer/shorts-snap-constants.js', import.meta.url),
     'utf8',
   );
-  const fnIdx = src.indexOf('function isStartAlignedSlide(');
+  const fnIdx = src.indexOf('isStartAlignedSlide(');
   assert.ok(fnIdx !== -1);
   const fnBody = src.slice(fnIdx, fnIdx + 600);
-  assert.ok(fnBody.includes('scrollerSnapAlignStart.get(slideEl)'), 'cache lookup must use slideEl');
-  assert.ok(fnBody.includes('scrollerSnapAlignStart.set(slideEl, { isStart'), 'cache write must use slideEl');
-  assert.ok(!fnBody.includes('scrollerSnapAlignStart.get(scroller)'), 'cache lookup must not use scroller');
+  assert.ok(fnBody.includes('snapAlignCache.get(slideEl)'), 'cache lookup must use slideEl');
+  assert.ok(fnBody.includes('snapAlignCache.set(slideEl, { gen: resizeGen, isStart'), 'cache write must use slideEl');
+  assert.ok(!fnBody.includes('snapAlignCache.get(scroller)'), 'cache lookup must not use scroller');
   assert.ok(typeof installDeferredShortsSnap === 'function');
 });
 

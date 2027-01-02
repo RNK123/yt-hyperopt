@@ -650,11 +650,11 @@ test('sponsorblock: renderMarkers memoizes (videoId, duration, segments.length) 
   assert.equal(barAppendCalls, 1, 'Matching (videoId, duration, count) must skip rebuild');
   assert.equal(barRemoveCalls, 0);
 
-  // Duration change DOES rebuild bar
+  // Duration change diffs marker DOM nodes in place (reuses bar, does not tear down/rebuild)
   video.duration = 305;
   for (const fn of videoListeners.get('durationchange') || []) fn();
-  assert.equal(barAppendCalls, 2, 'Changed duration must rebuild marker bar');
-  assert.equal(barRemoveCalls, 1);
+  assert.equal(barAppendCalls, 1, 'Changed duration reuses existing marker bar in place');
+  assert.equal(barRemoveCalls, 0);
 });
 
 test('watch-turbo: desktop hover fires 0 requests while confirmed pointerdown with warpWatchPrefetch pre-warms /player + /next and split-watch streams via microtask', async () => {

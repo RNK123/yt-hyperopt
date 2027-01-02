@@ -213,5 +213,5 @@ test('watch-panels caches panel/listEl per video ID and invalidates on yt-naviga
 
 test('flashbang-defender coalesces wheel DOM/style writes into requestAnimationFrame', () => {
   const src = fs.readFileSync(new URL('../src/core/flashbang-defender.js', import.meta.url), 'utf8');
-  assert.match(src, /let wheelRaf = null;[\s\S]*?if \(wheelRaf !== null\) return;[\s\S]*?wheelRaf = raf\(\(\) => \{ wheelRaf = null; syncFilterState\(\); updateButtonVisual\(\); syncPopoverControls\(\); \}\);/);
+  assert.match(src, /wheelRaf = null[\s\S]*?if \(wheelRaf !== null\) return;[\s\S]*?wheelRaf = raf\(\(\) => \{ wheelRaf = null; syncFilterState\(\); updateButtonVisual\(\); syncPopoverControls\(\); \}\);/);
 });

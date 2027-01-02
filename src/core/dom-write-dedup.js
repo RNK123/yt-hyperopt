@@ -240,6 +240,20 @@ export function installDomWriteDedup(ctx) {
           callCount += 1;
 
           if (callCount >= 12 || now < dampenedUntil) {
+            if (isKnownNonFs) {
+              const liveFs = isDocumentFullscreen(doc);
+              if (liveFs !== lastFullscreen) {
+                isDocFs = liveFs;
+                lastFullscreen = liveFs;
+                playerTargetCache = new WeakMap();
+                fsPolishUntil = bumpDeadline(fsPolishUntil, DWD_FS_POLISH_WINDOW_MS, now);
+                dampenedUntil = 0;
+                callCount = 0;
+                windowStart = 0;
+                this._deliverNow(entries);
+                return;
+              }
+            }
             if (dwdScanEntries(entries, doc, playerTargetCache, false)) {
               if (callCount > 0) callCount -= 1;
               this._deliverNow(entries);

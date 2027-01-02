@@ -570,7 +570,7 @@ test('dom-helpers: attachFullscreenListeners deduplicates listeners per doc and 
   const d2 = attachFullscreenListeners(doc, cfg, () => { c2 += 1; }, () => {});
   const d3 = attachFullscreenListeners(doc, cfg, () => { c3 += 1; }, () => {});
 
-  assert.equal(added.length, 6, 'Multiple subscribers on the same doc must share one set of 6 listeners');
+  assert.equal(added.length, 4, 'Multiple subscribers on the same doc must share one set of 4 listeners');
 
   // Fire fullscreenchange -> all 3 subscribers notified
   handlers.get('fullscreenchange')();
@@ -587,10 +587,10 @@ test('dom-helpers: attachFullscreenListeners deduplicates listeners per doc and 
   assert.equal(c2, 1);
   assert.equal(c3, 2);
 
-  // Disposing last subscriber removes all 6 listeners (idempotent on repeat call)
+  // Disposing last subscriber removes all 4 listeners (idempotent on repeat call)
   d3();
   d3();
-  assert.equal(removed.length, 6);
+  assert.equal(removed.length, 4);
 });
 
 // 8. media-optimizer.js: prewarmActiveMediaOrigin throttles performance.getEntriesByType('resource') within 5s
@@ -903,10 +903,11 @@ test('extension/content.css: zero universal * selectors, live-chat containment &
   const selectorsText = withoutComments.replace(/\{[^}]*\}/g, '\n');
   assert.equal(selectorsText.includes('*'), false, 'content.css must have zero * universal selectors');
 
-  // Live-chat message containment
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] yt-live-chat-text-message-renderer'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer'));
-  assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer'));
+  // Live-chat message containment lives in extension/live-chat.css (frame-only, no dead top-frame CSS duplication)
+  const liveChatCss = fs.readFileSync(new URL('../extension/live-chat.css', import.meta.url), 'utf8');
+  assert.ok(liveChatCss.includes('html[data-ytho-contain="1"] yt-live-chat-text-message-renderer'));
+  assert.ok(liveChatCss.includes('html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer'));
+  assert.ok(liveChatCss.includes('html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer'));
 
   // New content-visibility: auto selectors (macro-markers excluded: Gecko scrollTop/offsetTop miscalculates active chapter under content-visibility:auto)
   assert.ok(CONTENT_CSS.includes('html[data-ytho-contain="1"] ytd-transcript-segment-renderer:nth-child(n+25)'));
