@@ -303,13 +303,6 @@
       schedulePrune();
     });
     domObserver.observe(chatItems, { childList: true });
-    if (chatItems.parentNode && chatItems.parentNode !== chatItems) {
-      try {
-        domObserver.observe(chatItems.parentNode, { childList: true });
-      } catch {
-        // Ignore non-Node parent stubs in tests
-      }
-    }
     pruneLiveChat();
   }
 

@@ -15,6 +15,27 @@ export function plaIsSafeStaticAssetUrl(rawUrl, expectedPrefix, expectedExt) {
   return plaStripQuery(rawUrl).endsWith(expectedExt);
 }
 
+const plaActivePreloadCleanups = new WeakMap();
+
+function plaEnsureSharedNavCleanup(win) {
+  let set = plaActivePreloadCleanups.get(win);
+  if (set) return set;
+  set = new Set();
+  plaActivePreloadCleanups.set(win, set);
+  const flush = () => {
+    if (set.size === 0) return;
+    const fns = [...set];
+    set.clear();
+    for (let i = 0; i < fns.length; i++) {
+      try { fns[i](); } catch {}
+    }
+  };
+  for (const ev of ['yt-navigate-start', 'popstate', 'pagehide']) {
+    try { win.addEventListener?.(ev, flush, { passive: true }); } catch {}
+  }
+  return set;
+}
+
 export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
   const link = doc.createElement('link');
   link.rel = 'preload';
@@ -50,7 +71,7 @@ export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
       let removed = false;
       let timer = null;
       const linkListeners = [];
-      const navListeners = [];
+      const navCleanups = w ? plaEnsureSharedNavCleanup(w) : null;
       const clearTimer = () => {
         if (timer !== null) {
           try {
@@ -63,6 +84,7 @@ export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
         if (removed) return;
         removed = true;
         clearTimer();
+        navCleanups?.delete(removeLink);
         for (let i = 0; i < linkListeners.length; i++) {
           const [target, ev, fn] = linkListeners[i];
           try {
@@ -70,13 +92,6 @@ export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
           } catch {}
         }
         linkListeners.length = 0;
-        for (let i = 0; i < navListeners.length; i++) {
-          const [target, ev, fn] = navListeners[i];
-          try {
-            target.removeEventListener?.(ev, fn);
-          } catch {}
-        }
-        navListeners.length = 0;
         try {
           if (isFn(link.remove)) link.remove();
           else if (head && isFn(head.removeChild)) head.removeChild(link);
@@ -88,21 +103,12 @@ export function plaAppendPreloadLink(doc, head, asType, href, highPriority) {
           link.addEventListener?.(ev, fn, { once: true });
         } catch {}
       };
-      const addNavEvent = (ev) => {
-        const fn = () => removeLink();
-        navListeners.push([w, ev, fn]);
-        try {
-          w.addEventListener?.(ev, fn, { once: true });
-        } catch {}
-      };
 
-      addLinkEvent('load', () => removeLink());
-      addLinkEvent('error', () => removeLink());
-      addLinkEvent('abort', () => removeLink());
-      for (const ev of ['yt-navigate-start', 'popstate', 'pagehide']) {
-        addNavEvent(ev);
-      }
-      timer = setTimeoutFn(() => removeLink(), 3500);
+      addLinkEvent('load', removeLink);
+      addLinkEvent('error', removeLink);
+      addLinkEvent('abort', removeLink);
+      navCleanups?.add(removeLink);
+      timer = setTimeoutFn(removeLink, 3500);
       try {
         timer?.unref?.();
       } catch {}

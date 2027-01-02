@@ -229,8 +229,9 @@ export function installYtcfgPatcher(ctx) {
         }
       }
     } catch {
-      for (i += 1; i < len; i++) {
-        const entry = entries[i];
+      const nextIdx = i + 1;
+      for (let j = nextIdx; j < len; j++) {
+        const entry = entries[j];
         if (target[entry[0]] !== entry[1] && trySetFlag(target, entry[0], entry[1], 0)) {
           patched += 1;
         }
@@ -357,9 +358,30 @@ export function installYtcfgPatcher(ctx) {
       if ((!onlyExistingTop || k in obj) && obj[k] !== v) trySetFlag(obj, k, v);
     }
     if (!onlyExistingTop || 'ZWIEBACK_PING_URLS' in obj) clearZwiebackPings(obj);
-    if (obj.EXPERIMENT_FLAGS) applyOverrideEntriesToObject(obj.EXPERIMENT_FLAGS, getFlagEntries());
+    if (obj.EXPERIMENT_FLAGS) {
+      const pathname = win.location?.pathname || '';
+      const isColdNonMedia = doc?.readyState === 'loading' && !isMediaPath(pathname) && isFn(doc.addEventListener);
+      if (isColdNonMedia) {
+        let run = false;
+        const go = () => {
+          if (run) return;
+          run = true;
+          doc.removeEventListener?.('DOMContentLoaded', go);
+          win.removeEventListener?.('yt-navigate-start', go, true);
+          const liveFlags = getStore(win.ytcfg)?.EXPERIMENT_FLAGS || obj.EXPERIMENT_FLAGS;
+          if (isObj(liveFlags)) applyOverrideEntriesToObject(liveFlags, getFlagEntries());
+        };
+        doc.addEventListener('DOMContentLoaded', go, { once: true });
+        if (isFn(win.addEventListener)) win.addEventListener('yt-navigate-start', go, { once: true, capture: true });
+      } else {
+        applyOverrideEntriesToObject(obj.EXPERIMENT_FLAGS, getFlagEntries());
+      }
+    }
     if (obj.WEB_PLAYER_CONTEXT_CONFIGS) applyPlayerContextOverrides(obj.WEB_PLAYER_CONTEXT_CONFIGS);
-    const wpccAssets = obj.WEB_PLAYER_CONTEXT_CONFIGS ? extractPlayerAssetsFromWpcc(obj.WEB_PLAYER_CONTEXT_CONFIGS) : null;
+    const curPath = win.location?.pathname || '';
+    const wpccAssets = obj.WEB_PLAYER_CONTEXT_CONFIGS && isMediaPath(curPath)
+      ? extractPlayerAssetsFromWpcc(obj.WEB_PLAYER_CONTEXT_CONFIGS)
+      : null;
     const jsUrl = wpccAssets?.jsUrl || (isStr(obj.PLAYER_JS_URL) ? obj.PLAYER_JS_URL : null);
     const cssUrl = wpccAssets?.cssUrl || (isStr(obj.PLAYER_CSS_URL) ? obj.PLAYER_CSS_URL : null);
     if (jsUrl || cssUrl) notifyPlayerAssets(jsUrl, cssUrl);
@@ -403,8 +425,10 @@ export function installYtcfgPatcher(ctx) {
           }
           if (arg1 === 'WEB_PLAYER_CONTEXT_CONFIGS' && isObj(arg2)) {
             applyPlayerContextOverrides(arg2);
-            const wpccAssets = extractPlayerAssetsFromWpcc(arg2);
-            if (wpccAssets.jsUrl || wpccAssets.cssUrl) notifyPlayerAssets(wpccAssets.jsUrl, wpccAssets.cssUrl);
+            if (isMediaPath(win.location?.pathname || '')) {
+              const wpccAssets = extractPlayerAssetsFromWpcc(arg2);
+              if (wpccAssets.jsUrl || wpccAssets.cssUrl) notifyPlayerAssets(wpccAssets.jsUrl, wpccAssets.cssUrl);
+            }
             const res = origSet.apply(this, arguments);
             ctx.wrapYtScheduler?.();
             return res;

@@ -116,3 +116,33 @@ function clampMinRecViews(val) {
 function formatMinRecViewsLabel(views) {
   return views >= 1000 && views % 1000 === 0 ? `< ${views / 1000} k vues` : `< ${views} vues`;
 }
+
+function isConfigShallowEqual(a, b) {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const keys = Object.keys(b);
+  if (Object.keys(a).length !== keys.length) return false;
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    const va = a[k];
+    const vb = b[k];
+    if (k === 'sponsorBlockCategories') {
+      const ca = normalizeCategories(va);
+      const cb = normalizeCategories(vb);
+      if (ca.length !== cb.length) return false;
+      for (let j = 0; j < ca.length; j += 1) {
+        if (ca[j] !== cb[j]) return false;
+      }
+      continue;
+    }
+    if (k === 'autoDiscardMinutes') {
+      if (clampAutoDiscardMinutes(va) !== clampAutoDiscardMinutes(vb)) return false;
+      continue;
+    }
+    if (k === 'minRecViews') {
+      if (clampMinRecViews(va) !== clampMinRecViews(vb)) return false;
+      continue;
+    }
+    if (va !== vb) return false;
+  }
+  return true;
+}

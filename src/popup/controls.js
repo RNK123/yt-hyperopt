@@ -451,8 +451,19 @@ function updateGroupCount(group) {
   setClass(group.countEl, 'is-zero', active === 0);
 }
 
-function updateGroupCounts() {
+let groupCountsRafId = null;
+
+function flushGroupCounts() {
+  groupCountsRafId = null;
   for (const group of groupMeta) {
     updateGroupCount(group);
   }
+}
+
+function updateGroupCounts() {
+  if (typeof requestAnimationFrame === 'function') {
+    if (groupCountsRafId === null) groupCountsRafId = requestAnimationFrame(flushGroupCounts);
+    return;
+  }
+  flushGroupCounts();
 }

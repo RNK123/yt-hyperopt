@@ -17,7 +17,7 @@ export function plaCreateDeferredWarmups(ctx, bootHelpers) {
   const { win, doc } = ctx;
   const { getDiscoveredAssets, setDiscoveredAssets, canPreload, preloadedUrls } = bootHelpers;
 
-  const preloadedAssets = new Set();
+  const sharedPreloaded = preloadedUrls || new Set();
   const loadedAssetCache = new Set();
 
   function isAssetAlreadyLoaded(url, ext, sharedScan = null) {
@@ -103,10 +103,11 @@ export function plaCreateDeferredWarmups(ctx, bootHelpers) {
     if (!canPreload()) return false;
     const head = doc.head || doc.documentElement;
     if (!head || !isFn(doc.createElement)) return false;
-    if (!isSafePlayerAssetUrl(url, ext) || preloadedAssets.has(url) || preloadedUrls?.has?.(url)) return false;
+    const pathOnly = plaStripQuery(url);
+    if (!isSafePlayerAssetUrl(url, ext) || sharedPreloaded.has(url) || sharedPreloaded.has(pathOnly)) return false;
     if (isAssetAlreadyLoaded(url, ext, sharedScan)) return false;
-    preloadedAssets.add(url);
-    preloadedUrls?.add?.(url);
+    sharedPreloaded.add(url);
+    sharedPreloaded.add(pathOnly);
     plaAppendPreloadLink(doc, head, asType, url, highPriority);
     return true;
   }
@@ -114,20 +115,16 @@ export function plaCreateDeferredWarmups(ctx, bootHelpers) {
   function warmPlayerAssetsForIntent() {
     if (!canPreload()) return;
     const discovered = getDiscoveredAssets();
-    if (
-      discovered.jsUrl &&
-      discovered.cssUrl &&
-      preloadedAssets.has(discovered.jsUrl) &&
-      preloadedAssets.has(discovered.cssUrl)
-    ) {
+    const hasPreloaded = (u) => Boolean(u && (sharedPreloaded.has(u) || sharedPreloaded.has(plaStripQuery(u))));
+    if (hasPreloaded(discovered.jsUrl) && hasPreloaded(discovered.cssUrl)) {
       return;
     }
     const wpccAssets = extractPlayerAssetsFromWpcc(getYtcfgValue(win, 'WEB_PLAYER_CONTEXT_CONFIGS'));
     const jsUrl = wpccAssets.jsUrl || getYtcfgValue(win, 'PLAYER_JS_URL') || discovered.jsUrl;
     const cssUrl = wpccAssets.cssUrl || getYtcfgValue(win, 'PLAYER_CSS_URL') || discovered.cssUrl;
     setDiscoveredAssets(jsUrl, cssUrl);
-    const needJs = Boolean(jsUrl && !preloadedAssets.has(jsUrl));
-    const needCss = Boolean(cssUrl && !preloadedAssets.has(cssUrl));
+    const needJs = Boolean(jsUrl && !hasPreloaded(jsUrl));
+    const needCss = Boolean(cssUrl && !hasPreloaded(cssUrl));
     if (!needJs && !needCss) return;
     const sharedScan = {};
     if (needJs) preloadPlayerAsset(jsUrl, '.js', 'script', true, sharedScan);

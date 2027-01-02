@@ -329,11 +329,71 @@ export function installPageLoadAccelerator(ctx) {
   if (!ctx.useUnifiedFetch && isFn(win.fetch)) {
     const nativeFetch = win.fetch;
     win.fetch = function hyperMenuFetch(input, init) {
-      if (!config.enabled) return nativeFetch.apply(this, arguments);
+      if (!config.enabled || !config.cleanMenus) {
+        if (!mediaWarmedOnFetch && config.enabled && (!doc.readyState || doc.readyState === 'loading') && win.ytInitialPlayerResponse) {
+          mediaWarmedOnFetch = true;
+          warmups.warmMediaIfChanged();
+        }
+        return nativeFetch.apply(this, arguments);
+      }
       const urlStr = getRequestUrl(input);
       const handled = urlStr ? handleFetch(input, init, urlStr, nativeFetch, this, arguments) : null;
       return handled || nativeFetch.apply(this, arguments);
     };
+  }
+
+  // 2b. Watch Skeleton Player Box Guard attribute (replaces body-wide :has() selectors in content.css)
+  let watchSkeletonObs = null;
+  let lastWatchSkeletonAttr = '';
+  const setWatchSkeletonAttr = (val) => {
+    if (val === lastWatchSkeletonAttr) return;
+    lastWatchSkeletonAttr = val;
+    const root = doc?.documentElement;
+    if (!root) return;
+    if (val) root.setAttribute?.('data-ytho-watch-skeleton', val);
+    else root.removeAttribute?.('data-ytho-watch-skeleton');
+  };
+  const stopWatchSkeletonGuard = () => {
+    if (watchSkeletonObs) {
+      try { watchSkeletonObs.disconnect(); } catch {}
+      watchSkeletonObs = null;
+    }
+  };
+  const syncWatchSkeletonAttr = () => {
+    if (!config.enabled || (win.location?.pathname || '') !== '/watch') {
+      setWatchSkeletonAttr('');
+      stopWatchSkeletonGuard();
+      return;
+    }
+    const skel = doc?.getElementById?.('watch-page-skeleton');
+    if (!skel) {
+      setWatchSkeletonAttr('');
+      return;
+    }
+    const playerSkel = doc?.getElementById?.('player');
+    const hasVisiblePlayerSkel = Boolean(
+      playerSkel &&
+      playerSkel.classList?.contains?.('skeleton') &&
+      !playerSkel.hasAttribute?.('hidden')
+    );
+    if (hasVisiblePlayerSkel) {
+      const hasPlaceholder = Boolean(playerSkel.querySelector?.('#player-placeholder'));
+      setWatchSkeletonAttr(hasPlaceholder ? '' : '2');
+    } else {
+      setWatchSkeletonAttr('1');
+    }
+  };
+  if (isColdWatchBoot && doc?.documentElement) {
+    syncWatchSkeletonAttr();
+    if (isFn(win.MutationObserver)) {
+      watchSkeletonObs = new win.MutationObserver(() => {
+        syncWatchSkeletonAttr();
+        if (doc.readyState !== 'loading' && !doc.getElementById?.('watch-page-skeleton')) {
+          stopWatchSkeletonGuard();
+        }
+      });
+      watchSkeletonObs.observe(doc.body || doc.documentElement, { childList: true, subtree: false });
+    }
   }
 
   // 3. Active Media Origin Preconnect & ytInitialData SSR Trimmer
@@ -343,6 +403,8 @@ export function installPageLoadAccelerator(ctx) {
   if (win && isFn(win.addEventListener)) {
     runWhenDomReady(ctx, () => {
       stopSharedHeadObserver();
+      syncWatchSkeletonAttr();
+      if (!doc.getElementById?.('watch-page-skeleton')) stopWatchSkeletonGuard();
       warmups.warmMedia();
       getMenuHeights().restore();
     });
@@ -359,6 +421,8 @@ export function installPageLoadAccelerator(ctx) {
       { passive: true }
     );
     onSharedEvent(win, 'yt-navigate-finish', () => {
+      syncWatchSkeletonAttr();
+      stopWatchSkeletonGuard();
       warmups.warmAvatar();
       getMenuHeights().restore();
       clearAccountMenuCache();
@@ -389,6 +453,9 @@ export function installPageLoadAccelerator(ctx) {
     attachMenuHeightManager,
     attachDeferredWarmups,
     updateConfig(changedKeys) {
+      if (!changedKeys || changedKeys.has('enabled')) {
+        syncWatchSkeletonAttr();
+      }
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('cleanMenus')) {
         if (!config.enabled || !config.cleanMenus) menuHeightsInst?.clear();
         else getMenuHeights().restore();

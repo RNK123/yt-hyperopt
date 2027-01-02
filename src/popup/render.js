@@ -28,36 +28,6 @@ function setTextIfChanged(el, cacheKey, value) {
   el.textContent = next;
 }
 
-function isConfigShallowEqual(a, b) {
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-  const keys = Object.keys(b);
-  if (Object.keys(a).length !== keys.length) return false;
-  for (let i = 0; i < keys.length; i += 1) {
-    const k = keys[i];
-    const va = a[k];
-    const vb = b[k];
-    if (k === 'sponsorBlockCategories') {
-      const ca = normalizeCategories(va);
-      const cb = normalizeCategories(vb);
-      if (ca.length !== cb.length) return false;
-      for (let j = 0; j < ca.length; j += 1) {
-        if (ca[j] !== cb[j]) return false;
-      }
-      continue;
-    }
-    if (k === 'autoDiscardMinutes') {
-      if (clampAutoDiscardMinutes(va) !== clampAutoDiscardMinutes(vb)) return false;
-      continue;
-    }
-    if (k === 'minRecViews') {
-      if (clampMinRecViews(va) !== clampMinRecViews(vb)) return false;
-      continue;
-    }
-    if (va !== vb) return false;
-  }
-  return true;
-}
-
 function renderKpis(stats, cfg) {
   if (!stats) return;
 
@@ -128,6 +98,8 @@ function formatMsVal(stat, field) {
 function renderTelemetryReport(report) {
   if (!diagBox) return;
   lastDiagReport = report || null;
+  const panel = diagBox.closest?.('details');
+  if (panel && !panel.open) return;
   if (!report || typeof report !== 'object') {
     setTextIfChanged(diagBox, 'diagBox', 'Télémétrie auto : aucune donnée collectée.');
     return;

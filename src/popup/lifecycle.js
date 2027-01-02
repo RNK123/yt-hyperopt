@@ -40,13 +40,15 @@ function enqueueConfigWrite(task) {
   return configWriteChain;
 }
 
-function commitConfig(next, syncPayload, writeSeq) {
+function commitConfig(next, syncPayload, writeSeq, prevConfig = null) {
   return enqueueConfigWrite(async () => {
+    const resolvedNext = typeof next === 'function' ? await next() : next;
     const [ok, snap] = await Promise.all([
-      storageSetConfig(next),
+      storageSetConfig(resolvedNext),
       sendToTab('UPDATE_CONFIG', syncPayload),
     ]);
-    if (ok) cachedStoredConfig = next;
+    if (ok) cachedStoredConfig = resolvedNext;
+    else if (prevConfig && configMutationSeq === writeSeq) currentConfig = prevConfig;
     if (snap) {
       renderSnapshot(snap, {
         ignoreConfig: writeSeq !== undefined && configMutationSeq !== writeSeq,
@@ -61,7 +63,7 @@ function updateConfig(partial) {
   const writeSeq = configMutationSeq;
   const prevConfig = currentConfig;
   currentConfig = { ...currentConfig, ...partial };
-  return enqueueConfigWrite(async () => {
+  return commitConfig(async () => {
     const stored =
       cachedStoredConfig !== null
         ? cachedStoredConfig
@@ -73,20 +75,8 @@ function updateConfig(partial) {
         : { ...cloneDefaultConfig(), ...stored }
       : cloneDefaultConfig();
     const merged = { ...base, ...partial };
-    const next = SHARED_CONFIG_API?.sanitizeConfig ? SHARED_CONFIG_API.sanitizeConfig(merged) : merged;
-    const [ok, snap] = await Promise.all([
-      storageSetConfig(next),
-      sendToTab('UPDATE_CONFIG', partial),
-    ]);
-    if (ok) cachedStoredConfig = next;
-    else if (configMutationSeq === writeSeq) currentConfig = prevConfig;
-    if (snap) {
-      renderSnapshot(snap, {
-        ignoreConfig: configMutationSeq !== writeSeq,
-        writeSeq,
-      });
-    }
-  });
+    return SHARED_CONFIG_API?.sanitizeConfig ? SHARED_CONFIG_API.sanitizeConfig(merged) : merged;
+  }, partial, writeSeq, prevConfig);
 }
 
 function replaceConfig(fullConfig) {

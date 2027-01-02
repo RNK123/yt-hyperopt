@@ -268,7 +268,10 @@ function makeMinimalDomWin() {
 export async function run() {
   const coreBundlePath = path.join(ROOT, 'dist', 'chromium-extension', 'core.js');
   const coreSource = fs.existsSync(coreBundlePath) ? fs.readFileSync(coreBundlePath, 'utf8') : null;
-  const bgSource = fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
+  const bgSource =
+    fs.readFileSync(path.join(ROOT, 'src', 'background', 'caches.js'), 'utf8') +
+    '\n' +
+    fs.readFileSync(path.join(ROOT, 'extension', 'background.js'), 'utf8');
 
   const cfg = { ...DEFAULT_CONFIG };
   const serializedFlags = makeSerializedFlags(1500);

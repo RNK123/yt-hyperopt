@@ -4,6 +4,10 @@ html[data-ytho-contain="1"] yt-live-chat-renderer {
   contain: layout style;
 }
 
+html[data-ytho-contain="1"] yt-live-chat-item-list-renderer {
+  contain: layout style;
+}
+
 html[data-ytho-contain="1"] yt-live-chat-text-message-renderer,
 html[data-ytho-contain="1"] yt-live-chat-paid-message-renderer,
 html[data-ytho-contain="1"] yt-live-chat-membership-item-renderer,
@@ -15,6 +19,7 @@ html[data-ytho-contain="1"] :is(yt-live-chat-paid-sticker-renderer, yt-live-chat
 
 html[data-ytho-hidden="1"][data-ytho-contain="1"] yt-live-chat-item-list-renderer #item-scroller {
   content-visibility: hidden !important;
+  contain-intrinsic-block-size: auto 400px;
 }
 
 html[data-ytho-notrans="1"] :is(yt-live-chat-text-message-renderer, yt-live-chat-paid-message-renderer, yt-live-chat-membership-item-renderer, yt-live-chat-ticker-renderer, yt-live-chat-banner-renderer, yt-live-chat-item-list-renderer #item-scroller) {

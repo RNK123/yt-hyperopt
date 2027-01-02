@@ -126,7 +126,7 @@ export function createPageLoadWarmups(
       if (lastAudioUrl) rawUrls.push(lastAudioUrl);
     }
     const isColdPreDcl = !fromSpa && doc?.readyState === 'loading';
-    const maxOrigins = 4;
+    const maxOrigins = isColdPreDcl ? 2 : 4;
     const warmedOrigins = new Set();
     for (let i = 0; i < rawUrls.length && warmedOrigins.size < maxOrigins; i++) {
       const parsed = extractHttpsOriginAndHost(rawUrls[i]);

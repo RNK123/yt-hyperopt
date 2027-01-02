@@ -638,7 +638,7 @@
   const IS_CHROMIUM_SW =
     typeof globalThis.ServiceWorkerGlobalScope === 'function' ||
     !globalThis.browser?.runtime?.onSuspend;
-  const PERSIST_DEBOUNCE_MS = IS_CHROMIUM_SW ? 2500 : 15000;
+  const PERSIST_DEBOUNCE_MS = IS_CHROMIUM_SW ? 1500 : 15000;
 
   function createTelemetryStore(ext) {
     let cachedState = null;
