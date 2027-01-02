@@ -96,12 +96,16 @@ export function installPolymerOptimizer(ctx) {
   let feedAvatarCount = 0;
   let secondaryAvatarCount = 0;
   let hasNavigated = false;
+  let thumbCtxNavGen = 0;
+  let thumbContextCache = new WeakMap();
   let cachedPreloadedUrls = null;
   const initPath = win.location?.pathname;
   let cachedIsMediaRoute = isMediaPath(initPath || '');
 
   onSharedEvent(win, 'yt-navigate-start', () => {
     hasNavigated = true;
+    thumbCtxNavGen += 1;
+    thumbContextCache = new WeakMap();
     cachedPreloadedUrls = null;
     feedThumbCount = 0;
     secondaryThumbCount = 0;
@@ -115,8 +119,17 @@ export function installPolymerOptimizer(ctx) {
     cachedIsMediaRoute = isMediaPath(p || '');
   }, { passive: true });
 
-  // Single-pass ancestor classification: 0 = feed, 1 = secondary, 2 = excluded (player)
+  // Single-pass ancestor classification with WeakMap cache: 0 = feed, 1 = secondary, 2 = excluded (player)
   function classifyThumbContext(img, hostEl) {
+    const cacheKey = img && typeof img === 'object' ? img : (hostEl && typeof hostEl === 'object' ? hostEl : null);
+    if (cacheKey) {
+      const cached = thumbContextCache.get(cacheKey);
+      if (cached && cached.gen === thumbCtxNavGen) return cached.kind;
+    }
+    const cacheAndReturn = (kind) => {
+      if (cacheKey) thumbContextCache.set(cacheKey, { gen: thumbCtxNavGen, kind });
+      return kind;
+    };
     if (img.parentElement !== undefined || hostEl.parentElement !== undefined) {
       let el = img;
       let seenHost = el === hostEl;
@@ -125,12 +138,12 @@ export function installPolymerOptimizer(ctx) {
         if (el === hostEl) seenHost = true;
         const id = el.id;
         if (id) {
-          if (id === 'movie_player' || id === 'shorts-player') return 2;
-          if (id === 'secondary' || id === 'comments') return 1;
+          if (id === 'movie_player' || id === 'shorts-player') return cacheAndReturn(2);
+          if (id === 'secondary' || id === 'comments') return cacheAndReturn(1);
         }
         const tag = el.tagName;
         if (tag === 'YTD-WATCH-NEXT-SECONDARY-RESULTS-RENDERER' || tag === 'YTD-COMMENTS') {
-          return 1;
+          return cacheAndReturn(1);
         }
         if (
           tag === 'YTD-RICH-ITEM-RENDERER' ||
@@ -150,10 +163,10 @@ export function installPolymerOptimizer(ctx) {
           tag === 'BODY' ||
           tag === 'HTML'
         ) {
-          return 0;
+          return cacheAndReturn(0);
         }
         if (tag === 'YTD-REEL-VIDEO-RENDERER' || tag === 'YTD-REEL-VIDEO-RENDERER-COW') {
-          return 2;
+          return cacheAndReturn(2);
         }
         const cls = el.className;
         if (
@@ -170,7 +183,7 @@ export function installPolymerOptimizer(ctx) {
               cl.contains('ytp-tooltip-bg') ||
               cl.contains('ytp-cued-thumbnail-overlay-image')
             ) {
-              return 2;
+              return cacheAndReturn(2);
             }
             if (cl.contains('player-wrapper')) {
               sawPlayerWrapper = true;
@@ -185,16 +198,16 @@ export function installPolymerOptimizer(ctx) {
         }
         el = next;
       }
-      return 0;
+      return cacheAndReturn(0);
     }
     const excludeEl = isFn(img.closest) ? img : hostEl;
     if (isFn(excludeEl.closest) && excludeEl.closest(PLAYER_EXCLUDE_SELECTOR)) {
-      return 2;
+      return cacheAndReturn(2);
     }
     if (isFn(hostEl.closest) && hostEl.closest(THUMB_SECONDARY_SELECTOR)) {
-      return 1;
+      return cacheAndReturn(1);
     }
-    return 0;
+    return cacheAndReturn(0);
   }
 
   function eagerHydrateHeroThumb(hostEl, imgEl) {

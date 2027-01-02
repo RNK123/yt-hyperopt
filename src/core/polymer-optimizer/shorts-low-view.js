@@ -13,6 +13,7 @@ import {
   slvIsGlobalShortsGuideEntry,
   slvReconcileShortsTarget,
 } from './shorts-low-view-nav.js';
+import { getShortsSyncService } from './shorts-snap-constants.js';
 
 const SLV_MAX_CONSECUTIVE_AUTO_SKIPS = 8;
 const SLV_SKIP_DEDUP_MS = 400;
@@ -29,10 +30,12 @@ export function installDeferredShortsLowView(ctx) {
   if (ctx.__ythoShortsLowViewHandle) return ctx.__ythoShortsLowViewHandle;
 
   const { win, doc, config, natives } = ctx;
+  const syncSvc = getShortsSyncService(win, ctx);
   const setTimer = natives?.setTimeout || win?.setTimeout?.bind(win) || setTimeout;
   const clearTimerFn = natives?.clearTimeout || win?.clearTimeout?.bind(win) || clearTimeout;
 
   let installedListeners = false;
+  const listenerTeardowns = [];
   let wasOnShorts = isShortsPath(win.location?.pathname);
   let lastNonShortsPath = wasOnShorts ? null : (win.location?.pathname || '/');
   let sawGlobalShortsNav = false;
@@ -221,7 +224,7 @@ export function installDeferredShortsLowView(ctx) {
         null;
       const curIdx = slvGetCurrentShortsIndex(shortsEl, doc);
       const curTop = scroller ? (scroller.scrollTop || 0) : null;
-      const visibleIdx = slvGetVisibleSlideIndex(shortsEl, scroller, doc);
+      const visibleIdx = slvGetVisibleSlideIndex(shortsEl, scroller, doc, syncSvc);
       const targetIdx = state.targetIdx;
 
       const indexAtTarget = targetIdx !== null && curIdx === targetIdx;
@@ -428,7 +431,7 @@ export function installDeferredShortsLowView(ctx) {
       }
     };
 
-    onSharedEvent(win, 'yt-navigate-start', handleNavigateStart, { capture: true, passive: true });
+    listenerTeardowns.push(onSharedEvent(win, 'yt-navigate-start', handleNavigateStart, { capture: true, passive: true }));
 
     const onRouteSync = () => {
       const curPath = win.location?.pathname || '';
@@ -454,10 +457,10 @@ export function installDeferredShortsLowView(ctx) {
       }
     };
 
-    onSharedEvent(win, 'yt-navigate-finish', onRouteSync, { passive: true });
-    onSharedEvent(win, 'yt-page-data-updated', onRouteSync, { passive: true });
-    onSharedEvent(win, 'yt-shorts-active-video-changed', onRouteSync, { passive: true });
-    onSharedEvent(win, 'popstate', onRouteSync, { passive: true });
+    listenerTeardowns.push(onSharedEvent(win, 'yt-navigate-finish', onRouteSync, { passive: true }));
+    listenerTeardowns.push(onSharedEvent(win, 'yt-page-data-updated', onRouteSync, { passive: true }));
+    listenerTeardowns.push(onSharedEvent(win, 'yt-shorts-active-video-changed', onRouteSync, { passive: true }));
+    listenerTeardowns.push(onSharedEvent(win, 'popstate', onRouteSync, { passive: true }));
 
     if (doc && isFn(doc.addEventListener)) {
       const onVideoReady = (ev) => {
@@ -466,10 +469,12 @@ export function installDeferredShortsLowView(ctx) {
         if (!isShortsPath(win.location?.pathname)) return;
         evaluateCurrent();
       };
-      doc.addEventListener('loadedmetadata', onVideoReady, { capture: true, passive: true });
-      doc.addEventListener('loadeddata', onVideoReady, { capture: true, passive: true });
-      doc.addEventListener('canplay', onVideoReady, { capture: true, passive: true });
-      doc.addEventListener('playing', onVideoReady, { capture: true, passive: true });
+      const mediaEvents = ['loadedmetadata', 'loadeddata', 'canplay', 'playing'];
+      for (let i = 0; i < mediaEvents.length; i++) {
+        const type = mediaEvents[i];
+        doc.addEventListener(type, onVideoReady, { capture: true, passive: true });
+        listenerTeardowns.push(() => { try { doc.removeEventListener?.(type, onVideoReady, true); } catch {} });
+      }
       const onGuideIntent = (ev) => {
         if (!config?.enabled || !config?.hideLowViewRecs) return;
         if (slvIsGlobalShortsGuideEntry(ev?.target)) {
@@ -484,59 +489,55 @@ export function installDeferredShortsLowView(ctx) {
       };
       doc.addEventListener('pointerdown', onGuideIntent, { capture: true, passive: true });
       doc.addEventListener('click', onGuideIntent, { capture: true, passive: true });
+      listenerTeardowns.push(() => { try { doc.removeEventListener?.('pointerdown', onGuideIntent, true); } catch {} });
+      listenerTeardowns.push(() => { try { doc.removeEventListener?.('click', onGuideIntent, true); } catch {} });
     }
 
     if (isFn(win?.addEventListener)) {
       const capOpts = { capture: true, passive: true };
-      win.addEventListener(
-        'wheel',
-        (ev) => {
-          if (!config?.enabled || !config?.hideLowViewRecs || !isShortsPath(win.location?.pathname)) return;
-          const dy = Number(ev?.deltaY) || 0;
-          if (dy === 0) return;
-          lastDir = dy > 0 ? 1 : -1;
+      const onWinWheel = (ev) => {
+        if (!config?.enabled || !config?.hideLowViewRecs || !isShortsPath(win.location?.pathname)) return;
+        const dy = Number(ev?.deltaY) || 0;
+        if (dy === 0) return;
+        lastDir = dy > 0 ? 1 : -1;
+        consecutiveAutoSkips = 0;
+        clearPendingSkip();
+      };
+      const onWinKeydown = (ev) => {
+        if (!config?.enabled || !config?.hideLowViewRecs || !isShortsPath(win.location?.pathname)) return;
+        if (slvIsEditableTarget(ev?.target)) return;
+        const k = ev?.key;
+        if (k === 'ArrowDown' || k === 'PageDown' || k === 'j' || k === 'J') {
+          lastDir = 1;
           consecutiveAutoSkips = 0;
           clearPendingSkip();
-        },
-        capOpts
-      );
-      win.addEventListener(
-        'keydown',
-        (ev) => {
-          if (!config?.enabled || !config?.hideLowViewRecs || !isShortsPath(win.location?.pathname)) return;
-          if (slvIsEditableTarget(ev?.target)) return;
-          const k = ev?.key;
-          if (k === 'ArrowDown' || k === 'PageDown' || k === 'j' || k === 'J') {
-            lastDir = 1;
-            consecutiveAutoSkips = 0;
-            clearPendingSkip();
-          } else if (k === 'ArrowUp' || k === 'PageUp' || k === 'k' || k === 'K') {
-            lastDir = -1;
-            consecutiveAutoSkips = 0;
-            clearPendingSkip();
-          }
-        },
-        capOpts
-      );
-      win.addEventListener(
-        'click',
-        (ev) => {
-          if (!config?.enabled || !config?.hideLowViewRecs || !isShortsPath(win.location?.pathname)) return;
-          if (ev?.isTrusted === false) return;
-          const t = unwrapTextNode(ev?.target);
-          if (!t || !isFn(t.closest)) return;
-          if (t.closest('#navigation-button-down')) {
-            lastDir = 1;
-            consecutiveAutoSkips = 0;
-            clearPendingSkip();
-          } else if (t.closest('#navigation-button-up')) {
-            lastDir = -1;
-            consecutiveAutoSkips = 0;
-            clearPendingSkip();
-          }
-        },
-        capOpts
-      );
+        } else if (k === 'ArrowUp' || k === 'PageUp' || k === 'k' || k === 'K') {
+          lastDir = -1;
+          consecutiveAutoSkips = 0;
+          clearPendingSkip();
+        }
+      };
+      const onWinClick = (ev) => {
+        if (!config?.enabled || !config?.hideLowViewRecs || !isShortsPath(win.location?.pathname)) return;
+        if (ev?.isTrusted === false) return;
+        const t = unwrapTextNode(ev?.target);
+        if (!t || !isFn(t.closest)) return;
+        if (t.closest('#navigation-button-down')) {
+          lastDir = 1;
+          consecutiveAutoSkips = 0;
+          clearPendingSkip();
+        } else if (t.closest('#navigation-button-up')) {
+          lastDir = -1;
+          consecutiveAutoSkips = 0;
+          clearPendingSkip();
+        }
+      };
+      win.addEventListener('wheel', onWinWheel, capOpts);
+      win.addEventListener('keydown', onWinKeydown, capOpts);
+      win.addEventListener('click', onWinClick, capOpts);
+      listenerTeardowns.push(() => { try { win.removeEventListener?.('wheel', onWinWheel, true); } catch {} });
+      listenerTeardowns.push(() => { try { win.removeEventListener?.('keydown', onWinKeydown, true); } catch {} });
+      listenerTeardowns.push(() => { try { win.removeEventListener?.('click', onWinClick, true); } catch {} });
     }
   }
 
@@ -558,6 +559,18 @@ export function installDeferredShortsLowView(ctx) {
           evaluateCurrent();
         }
       }
+    },
+    destroy() {
+      cancelRetry();
+      clearPendingSkip();
+      for (let i = 0; i < listenerTeardowns.length; i++) {
+        try { listenerTeardowns[i]?.(); } catch {}
+      }
+      listenerTeardowns.length = 0;
+      installedListeners = false;
+      ctx.onShortsMetaUpdated = null;
+      ctx.onShortsActiveIndexChanged = null;
+      ctx.__ythoShortsLowViewHandle = null;
     },
   };
 

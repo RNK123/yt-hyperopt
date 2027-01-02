@@ -322,8 +322,15 @@ export function registerColdPagePatches(ctx, deps) {
         flushSpaShortsDeferred(true);
       }
     };
-    try { doc.addEventListener('pointerdown', spaFlushHandler, { passive: true }); } catch {}
-    try { doc.addEventListener('click', spaFlushHandler, { passive: true }); } catch {}
+    const offPtrDown = onSharedEvent(doc, 'pointerdown', spaFlushHandler, { passive: true });
+    const offClick = onSharedEvent(doc, 'click', spaFlushHandler, { passive: true });
+    const disposeColdPages = () => {
+      offPtrDown?.();
+      offClick?.();
+      flushSpaShortsDeferred(false);
+    };
+    if (ctx) ctx.__ythoColdPagesDispose = disposeColdPages;
+    if (win) onSharedEvent(win, 'pagehide', disposeColdPages, { passive: true });
   }
 
   const runShortsUiBoost = (fn) => {

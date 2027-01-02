@@ -1,4 +1,5 @@
 import { isFn, isStr, unwrapTextNode } from '../dom-helpers.js';
+import { getShortsSyncService } from './shorts-snap-constants.js';
 
 const SLV_DOM_SUBSCRIBED_SELECTOR =
   'ytd-subscribe-button-renderer[subscribed], yt-subscribe-button-view-model[subscribed], subscribe-button-view-model[subscribed]';
@@ -37,8 +38,9 @@ export function slvFindSequenceIndexForVideo(shortsEl, videoId) {
   return null;
 }
 
-export function slvGetSlideForIndex(shortsEl, idx) {
+export function slvGetSlideForIndex(shortsEl, idx, syncSvc = null) {
   if (!shortsEl || !Number.isInteger(idx) || idx < 0) return null;
+  if (syncSvc) return syncSvc.getSlideForIndex(shortsEl, idx);
   if (isFn(shortsEl.getActiveReelVideo)) {
     const candidate = shortsEl.getActiveReelVideo(idx);
     if (candidate && (shortsEl.cowCarousel || !candidate.id || candidate.id === String(idx))) {
@@ -79,8 +81,18 @@ export function slvGetSlideVideoId(slide) {
   return isStr(vid) && vid.length >= 6 && vid.length <= 20 ? vid : null;
 }
 
-export function slvGetVisibleSlideIndex(shortsEl, scroller, doc) {
+export function slvGetVisibleSlideIndex(shortsEl, scroller, doc, syncSvc = null) {
   if (!shortsEl || shortsEl.cowCarousel || !scroller || !isFn(scroller.getBoundingClientRect)) return null;
+  const domIdx = slvGetCurrentShortsIndex(shortsEl, doc);
+  if (syncSvc) {
+    const nearest = syncSvc.findNearestSlide(shortsEl, scroller, domIdx);
+    const rawId = nearest?.slide?.id;
+    if (isStr(rawId) && /^\d+$/.test(rawId) && nearest.sr && nearest.sr.height > 0 && nearest.tr && nearest.tr.height > 0) {
+      const dist = Math.abs(nearest.tr.top + nearest.tr.height / 2 - (nearest.sr.top + nearest.sr.height / 2));
+      if (dist < nearest.sr.height * 0.55) return Number(rawId);
+    }
+    return null;
+  }
   const sr = scroller.getBoundingClientRect();
   if (!sr || sr.height <= 0) return null;
   const mid = sr.top + sr.height / 2;
@@ -98,7 +110,6 @@ export function slvGetVisibleSlideIndex(shortsEl, scroller, doc) {
       bestIdx = Number(rawId);
     }
   };
-  const domIdx = slvGetCurrentShortsIndex(shortsEl, doc);
   if (domIdx !== null) {
     for (let d = -2; d <= 2; d++) {
       const idx = domIdx + d;
@@ -277,6 +288,7 @@ export function slvAdvanceShortsSlide(doc, win, ctx, dir, opts = null) {
     shortsEl?.querySelector?.('#shorts-container') ||
     null;
   const prevTop = scroller ? (scroller.scrollTop || 0) : null;
+  const syncSvc = getShortsSyncService(win, ctx);
   const now = Date.now();
   const makeResult = (ok, method, targetTop = null) => ({
     ok,
@@ -305,7 +317,7 @@ export function slvAdvanceShortsSlide(doc, win, ctx, dir, opts = null) {
   }
 
   if (!preferControllerFallback && shortsEl && targetIdx !== null) {
-    const slide = slvGetSlideForIndex(shortsEl, targetIdx);
+    const slide = slvGetSlideForIndex(shortsEl, targetIdx, syncSvc);
     if (slide) {
       if (scroller && isFn(scroller.getBoundingClientRect) && isFn(slide.getBoundingClientRect)) {
         if (
@@ -315,24 +327,18 @@ export function slvAdvanceShortsSlide(doc, win, ctx, dir, opts = null) {
             scroller.clientHeight !== shortsEl.measuredContainerHeight)
         ) {
           try { shortsEl.updateItemHeight?.(); } catch {}
+          syncSvc.invalidateResize();
         }
-        const sr = scroller.getBoundingClientRect();
-        const tr = slide.getBoundingClientRect();
-        if (sr && tr && sr.height > 0 && tr.height > 0) {
-          const snapAlign = isFn(win?.getComputedStyle) ? win.getComputedStyle(slide)?.scrollSnapAlign : '';
-          const isStart = isStr(snapAlign) && snapAlign.trim().startsWith('start');
-          const scrollPaddingTopRaw = isFn(win?.getComputedStyle)
-            ? win.getComputedStyle(scroller)?.scrollPaddingTop
-            : '';
-          const scrollPaddingTop = isStart ? (parseFloat(scrollPaddingTopRaw) || 0) : 0;
-          const centerOffset = !isStart && tr.height < sr.height ? (sr.height - tr.height) / 2 : 0;
-          const top = Math.max(0, Math.round((prevTop || 0) + (tr.top - sr.top) - centerOffset - scrollPaddingTop));
+        // Strictly separate all layout reads before issuing scrollTop/scrollTo write.
+        const top = syncSvc.computeSnapTop(scroller, slide);
+        if (top !== null) {
           if (Math.abs(top - (prevTop || 0)) > 8) {
             if (isFn(scroller.scrollTo)) {
               scroller.scrollTo({ top, behavior: 'instant' });
             } else {
               scroller.scrollTop = top;
             }
+            syncSvc.invalidateFrame();
             ctx?.notifyShortsAutoJump?.(shortsEl, { fromIdx: baseIdx, targetIdx, targetTop: top, now });
             return makeResult(true, 'scroller', top);
           }
@@ -350,7 +356,7 @@ export function slvAdvanceShortsSlide(doc, win, ctx, dir, opts = null) {
   }
 
   if (preferControllerFallback && !skipReconcileShortCircuit && shortsEl && !shortsEl.cowCarousel && targetIdx !== null) {
-    const visibleIdx = slvGetVisibleSlideIndex(shortsEl, scroller, doc);
+    const visibleIdx = slvGetVisibleSlideIndex(shortsEl, scroller, doc, syncSvc);
     if (visibleIdx === targetIdx) {
       slvReconcileShortsTarget(shortsEl, targetIdx, doc, true, scroller);
       ctx?.notifyShortsAutoJump?.(shortsEl, { fromIdx: baseIdx, targetIdx, targetTop: prevTop, now });

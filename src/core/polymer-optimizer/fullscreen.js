@@ -1,4 +1,5 @@
 import { attachFullscreenListeners, bumpDeadline, isDocumentFullscreen, isFn, isStr, onSharedEvent, unwrapTextNode } from '../dom-helpers.js';
+import { watchUiGetHost, watchUiQueryExpandedPanel } from './watch-ui-helpers.js';
 
 const PO_FS_POLISH_WINDOW_MS = 32;
 const PO_FS_EXIT_BOOST_MS = 220;
@@ -68,9 +69,7 @@ export function installDeferredFullscreen(ctx) {
   const scheduleTimeout = isFn(win.setTimeout) ? win.setTimeout.bind(win) : setTimeout;
   const cancelTimeout = isFn(win.clearTimeout) ? win.clearTimeout.bind(win) : clearTimeout;
 
-  const getWatchHost = () => (cachedWatchHost && cachedWatchHost.isConnected !== false)
-    ? cachedWatchHost
-    : (cachedWatchHost = doc?.querySelector?.('ytd-watch-flexy, ytd-watch-grid') || null);
+  const getWatchHost = () => (cachedWatchHost = watchUiGetHost(doc, cachedWatchHost));
 
   const cleanupColdFsReconcile = () => {
     if (coldFsReconcileTimer !== null) {
@@ -246,7 +245,7 @@ export function installDeferredFullscreen(ctx) {
     const ctrl = host.polymerController || host.inst || host;
     const ctrlHasExpandedFlag = typeof ctrl?.engagementPanelExpanded === 'boolean';
     const hasExpandedPanel = ctrl?.engagementPanelExpanded || ctrl?.fixedPanelExpanded || ctrl?.liveChatPresentAndExpanded || ctrl?.panelExpanded ||
-      (!ctrlHasExpandedFlag && Boolean(host.querySelector?.(`ytd-engagement-panel-section-list-renderer[visibility="${PO_FS_EXPANDED_VIS}"]`)));
+      (!ctrlHasExpandedFlag && Boolean(watchUiQueryExpandedPanel(host, PO_FS_EXPANDED_VIS)));
     const shouldReveal = (win.scrollY || 0) > 20 || Boolean(hasExpandedPanel);
     if (Boolean(host.hasAttribute?.('data-ytho-fs-reveal')) !== shouldReveal) {
       if (shouldReveal) host.setAttribute?.('data-ytho-fs-reveal', '1');
@@ -659,8 +658,7 @@ export function installDeferredFullscreen(ctx) {
     { passive: true }
   );
 
-  onSharedEvent(win, 'yt-navigate-start', () => {
-    syncShortsRoute();
+  const cleanupFsTransientState = () => {
     lastShortsFsEnsureTs = 0;
     exitNudged = false;
     coldFsReconciled = false;
@@ -669,7 +667,14 @@ export function installDeferredFullscreen(ctx) {
     cleanupExitDriver();
     clearFsExiting();
     cachedWatchHost = null;
+  };
+  ctx.__ythoFsCleanup = cleanupFsTransientState;
+
+  onSharedEvent(win, 'yt-navigate-start', () => {
+    syncShortsRoute();
+    cleanupFsTransientState();
   }, { passive: true });
+  onSharedEvent(win, 'pagehide', cleanupFsTransientState, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', () => {
     syncShortsRoute();
     if (cachedIsShortsRoute) ensureShortsFullscreenButton();

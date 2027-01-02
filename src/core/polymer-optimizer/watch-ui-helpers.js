@@ -57,6 +57,16 @@ export function watchUiHasExpandedPanelData(val) {
   return val?.engagementPanelSectionListRenderer?.visibility === WATCH_UI_EXPANDED_VIS;
 }
 
+export function watchUiGetHost(doc, cachedHost = null) {
+  if (cachedHost && cachedHost.isConnected !== false) return cachedHost;
+  return isFn(doc?.querySelector) ? (doc.querySelector('ytd-watch-flexy, ytd-watch-grid') || null) : null;
+}
+
+export function watchUiQueryExpandedPanel(root, expandedVis = WATCH_UI_EXPANDED_VIS) {
+  if (!root || !isFn(root.querySelector)) return null;
+  return root.querySelector(`ytd-engagement-panel-section-list-renderer[visibility="${expandedVis}"]`) || null;
+}
+
 export function watchUiHasExpandedPanelDom(ctrl, host, cid) {
   if (!cid) return false;
   const container = ctrl?.$?.[cid] || (isFn(host?.querySelector) ? host.querySelector(`#${cid}`) : null);

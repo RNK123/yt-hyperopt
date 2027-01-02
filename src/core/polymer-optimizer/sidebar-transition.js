@@ -158,6 +158,7 @@ export function installDeferredSidebarTransition(ctx) {
   let pendingRafCount = 0;
   let colResizeObserver = null;
   let colResizeTimer = 0;
+  let colResizeRafId = 0;
   let flipStartMs = 0;
   let activeGrid = null;
   let activeCols = 0;
@@ -182,6 +183,10 @@ export function installDeferredSidebarTransition(ctx) {
   };
 
   const stopColWatcher = () => {
+    if (colResizeRafId) {
+      cancelRaf(colResizeRafId);
+      colResizeRafId = 0;
+    }
     if (colResizeTimer) {
       clearTimerFn(colResizeTimer);
       colResizeTimer = 0;
@@ -210,15 +215,8 @@ export function installDeferredSidebarTransition(ctx) {
     pendingSnap = null;
   };
 
-  const runAnim = (el, fromTransform, toTransform, durationMs, setOrigin) => {
+  const runAnim = (el, fromTransform, toTransform, durationMs, touchedOrigin, prevOrigin) => {
     if (!el || !isFn(el.animate)) return;
-    let prevOrigin = null;
-    let touchedOrigin = false;
-    if (setOrigin && el.style) {
-      prevOrigin = el.style.transformOrigin || '';
-      el.style.transformOrigin = 'top left';
-      touchedOrigin = true;
-    }
     try {
       const anim = el.animate(
         [{ transform: fromTransform }, { transform: toTransform }],
@@ -240,18 +238,21 @@ export function installDeferredSidebarTransition(ctx) {
   };
 
   const applyFlip = (slideTargets, cardTargets, durationMs) => {
-    // 1. Batch-read all new layout rects before any writes
+    // 1. READ PHASE: batch-read all layout rects and existing transformOrigin values before ANY writes
     const slideNew = new Array(slideTargets.length);
     for (let i = 0; i < slideTargets.length; i++) {
       slideNew[i] = slideTargets[i].el.getBoundingClientRect();
     }
     const cardNew = new Array(cardTargets.length);
+    const cardPrevOrigins = new Array(cardTargets.length);
     for (let i = 0; i < cardTargets.length; i++) {
-      cardNew[i] = cardTargets[i].el.getBoundingClientRect();
+      const el = cardTargets[i].el;
+      cardNew[i] = el.getBoundingClientRect();
+      cardPrevOrigins[i] = el.style ? (el.style.transformOrigin || '') : '';
     }
 
-    // 2. Start GPU-only WAAPI animations
-    let animated = 0;
+    // Compute transforms purely from read values
+    const animJobs = [];
     for (let i = 0; i < slideTargets.length; i++) {
       const oldR = slideTargets[i].rect;
       const newR = slideNew[i];
@@ -259,14 +260,13 @@ export function installDeferredSidebarTransition(ctx) {
       const dx = oldR.left - newR.left;
       const dy = oldR.top - newR.top;
       if (Math.abs(dx) < PO_SIDEBAR_MIN_DELTA_PX && Math.abs(dy) < PO_SIDEBAR_MIN_DELTA_PX) continue;
-      runAnim(
-        slideTargets[i].el,
-        dy === 0 ? `translate3d(${dx}px, 0, 0)` : `translate3d(${dx}px, ${dy}px, 0)`,
-        'translate3d(0, 0, 0)',
-        durationMs,
-        false
-      );
-      animated++;
+      animJobs.push({
+        el: slideTargets[i].el,
+        fromTransform: dy === 0 ? `translate3d(${dx}px, 0, 0)` : `translate3d(${dx}px, ${dy}px, 0)`,
+        toTransform: 'translate3d(0, 0, 0)',
+        setOrigin: false,
+        prevOrigin: null,
+      });
     }
 
     for (let i = 0; i < cardTargets.length; i++) {
@@ -281,19 +281,31 @@ export function installDeferredSidebarTransition(ctx) {
       const scaled = Math.abs(sx - 1) >= PO_SIDEBAR_MIN_SCALE_DELTA || Math.abs(sy - 1) >= PO_SIDEBAR_MIN_SCALE_DELTA;
       if (!moved && !scaled) continue;
 
-      let fromTransform;
-      let toTransform;
-      if (scaled && sx > 0 && sy > 0) {
-        fromTransform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sx})`;
-        toTransform = 'translate3d(0, 0, 0) scale(1, 1)';
-      } else {
-        fromTransform = `translate3d(${dx}px, ${dy}px, 0)`;
-        toTransform = 'translate3d(0, 0, 0)';
-      }
-      runAnim(cardTargets[i].el, fromTransform, toTransform, durationMs, scaled);
-      animated++;
+      animJobs.push({
+        el: cardTargets[i].el,
+        fromTransform: scaled && sx > 0 && sy > 0
+          ? `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sx})`
+          : `translate3d(${dx}px, ${dy}px, 0)`,
+        toTransform: scaled && sx > 0 && sy > 0
+          ? 'translate3d(0, 0, 0) scale(1, 1)'
+          : 'translate3d(0, 0, 0)',
+        setOrigin: scaled,
+        prevOrigin: scaled ? cardPrevOrigins[i] : null,
+      });
     }
-    return animated;
+
+    // 2. WRITE PHASE: batch transformOrigin updates together before starting WAAPI animations
+    for (let i = 0; i < animJobs.length; i++) {
+      const job = animJobs[i];
+      if (job.setOrigin && job.el?.style) {
+        try { job.el.style.transformOrigin = 'top left'; } catch {}
+      }
+    }
+    for (let i = 0; i < animJobs.length; i++) {
+      const job = animJobs[i];
+      runAnim(job.el, job.fromTransform, job.toTransform, durationMs, job.setOrigin && Boolean(job.el?.style), job.prevOrigin);
+    }
+    return animJobs.length;
   };
 
   const attachColWatcher = (grid, initialCols, cardTargets, initialGridWidth) => {
@@ -305,7 +317,8 @@ export function installDeferredSidebarTransition(ctx) {
     activeCardEls = cardTargets.map((t) => t.el);
     let lastGridWidth = initialGridWidth || 0;
     try {
-      colResizeObserver = new win.ResizeObserver(() => {
+      const flushColResize = () => {
+        colResizeRafId = 0;
         if (!activeGrid || !config.enabled || poSidebarReducedMotion(win) || Date.now() < (ctx.fsTransitionUntil || 0)) {
           stopColWatcher();
           return;
@@ -316,11 +329,11 @@ export function installDeferredSidebarTransition(ctx) {
         const nextCols = poSidebarReadCols(win, activeGrid);
         if (!nextCols || nextCols === activeCols) return;
         activeCols = nextCols;
-        // Snapshot live visual rects FIRST, then cancel old animations, then re-invert
+        // Read live visual rects FIRST (no rich-item DOM scan), then cancel old animations, then re-invert
         const liveCards = [];
         for (let i = 0; i < activeCardEls.length; i++) {
           const el = activeCardEls[i];
-          if (!el || !isFn(el.getBoundingClientRect)) continue;
+          if (!el || el.isConnected === false || !isFn(el.getBoundingClientRect)) continue;
           const r = el.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) continue;
           liveCards.push({ el, rect: { left: r.left, top: r.top, width: r.width, height: r.height } });
@@ -329,6 +342,9 @@ export function installDeferredSidebarTransition(ctx) {
         const elapsed = Math.max(0, nowMs() - flipStartMs);
         const remaining = Math.max(80, Math.round(PO_SIDEBAR_FLIP_MS - elapsed));
         applyFlip([], liveCards, remaining);
+      };
+      colResizeObserver = new win.ResizeObserver(() => {
+        if (!colResizeRafId) colResizeRafId = raf(flushColResize);
       });
       colResizeObserver.observe(grid);
       colResizeTimer = setTimer(() => {
@@ -465,8 +481,8 @@ export function installDeferredSidebarTransition(ctx) {
   if (isFn(doc.addEventListener)) {
     doc.addEventListener('visibilitychange', onVisibilityChange);
   }
-  onSharedEvent(win, 'yt-navigate-start', stopAll);
-  onSharedEvent(win, 'pagehide', stopAll);
+  const offNavStart = onSharedEvent(win, 'yt-navigate-start', stopAll);
+  const offPageHide = onSharedEvent(win, 'pagehide', stopAll);
 
   if (doc.readyState === 'interactive' || doc.readyState === 'complete') {
     ensureDrawerObserver();
@@ -477,6 +493,8 @@ export function installDeferredSidebarTransition(ctx) {
   return {
     dispose() {
       stopAll();
+      offNavStart?.();
+      offPageHide?.();
       if (drawerObserver) {
         try { drawerObserver.disconnect(); } catch {}
         drawerObserver = null;

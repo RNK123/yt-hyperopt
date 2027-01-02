@@ -43,7 +43,7 @@ function poUiRunGpuReveal(win, el, fromY = -6, durationMs = PO_UI_ANIM_COLLAPSE_
   } catch {}
 }
 
-export function poUpgradeScrollAnimator(anim, getTargetEl, ctx) {
+export function poUpgradeScrollAnimator(anim, getTargetEl, ctx, activeCancels = null) {
   if (!isObj(anim) || anim.__ythoNativeScroll || !isFn(anim.start)) return false;
   const { win, doc, config, natives } = ctx || {};
   const setTimer = isFn(natives?.setTimeout) ? natives.setTimeout : (isFn(win?.setTimeout) ? win.setTimeout.bind(win) : setTimeout);
@@ -62,6 +62,7 @@ export function poUpgradeScrollAnimator(anim, getTargetEl, ctx) {
     active = false;
     if (safetyTimer) { try { clearTimer(safetyTimer); } catch {} safetyTimer = 0; }
     if (detachListeners) { const fn = detachListeners; detachListeners = null; fn(); }
+    if (activeCancels) activeCancels.delete(finish);
   };
 
   const startNative = (from, to, duration) => {
@@ -87,6 +88,7 @@ export function poUpgradeScrollAnimator(anim, getTargetEl, ctx) {
     }
 
     active = true;
+    if (activeCancels) activeCancels.add(finish);
     const scrollEndHost = isRoot ? doc : el;
     const cancelHost = isRoot ? win : el;
     const onDone = () => finish();
@@ -148,6 +150,7 @@ export function installDeferredUiAnimations(ctx) {
     ? natives.requestAnimationFrame
     : (isFn(win.requestAnimationFrame) ? win.requestAnimationFrame.bind(win) : (cb) => setTimeout(cb, 0));
   const patchedCtrlProtos = new WeakSet();
+  const activeScrollCancels = new Set();
 
   const getPageScrollEl = (inst) => {
     try {
@@ -161,11 +164,11 @@ export function installDeferredUiAnimations(ctx) {
 
   const upgradeWatchInstance = (inst) => {
     if (!isObj(inst)) return;
-    if (isObj(inst.scrollToAnimation_)) poUpgradeScrollAnimator(inst.scrollToAnimation_, () => getPageScrollEl(inst), ctx);
+    if (isObj(inst.scrollToAnimation_)) poUpgradeScrollAnimator(inst.scrollToAnimation_, () => getPageScrollEl(inst), ctx, activeScrollCancels);
     const mgr = inst.watchController?.watchScrollManager;
     if (isObj(mgr)) {
       const anim = poUiFindScrollAnimatorProp(mgr);
-      if (anim) poUpgradeScrollAnimator(anim, () => getPageScrollEl(inst), ctx);
+      if (anim) poUpgradeScrollAnimator(anim, () => getPageScrollEl(inst), ctx, activeScrollCancels);
     }
   };
 
@@ -174,13 +177,13 @@ export function installDeferredUiAnimations(ctx) {
     const sc = inst.scrollController;
     if (!isObj(sc)) return;
     const anim = poUiFindScrollAnimatorProp(sc);
-    if (anim) poUpgradeScrollAnimator(anim, () => sc.containerElement || inst.contents || inst.hostElement || inst, ctx);
+    if (anim) poUpgradeScrollAnimator(anim, () => sc.containerElement || inst.contents || inst.hostElement || inst, ctx, activeScrollCancels);
   };
 
   const upgradeSectionListInstance = (inst) => {
     if (!isObj(inst)) return;
     const anim = poUiFindScrollAnimatorProp(inst);
-    if (anim) poUpgradeScrollAnimator(anim, () => inst.hostElement || inst, ctx);
+    if (anim) poUpgradeScrollAnimator(anim, () => inst.hostElement || inst, ctx, activeScrollCancels);
   };
 
   const applyWatchScrollProto = (target) => {
@@ -338,6 +341,10 @@ export function installDeferredUiAnimations(ctx) {
   const offPageHide = onSharedEvent(win, 'pagehide', () => dispose());
 
   function dispose() {
+    for (const cancel of Array.from(activeScrollCancels)) {
+      try { cancel(); } catch {}
+    }
+    activeScrollCancels.clear();
     offNav?.();
     offPanel?.();
     offPageHide?.();
