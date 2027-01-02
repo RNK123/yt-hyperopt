@@ -42,13 +42,12 @@ export function installTelemetryCollector(ctx) {
   let lastDomNodes = null;
   let lastDomSampleAt = 0;
   let flushTimerId = null;
-  let longTaskObserver = null;
-  let paintObserver = null;
-  let lcpObserver = null;
-  let eventTimingObserver = null;
-  let lastFsIntentAt = null;
-  let fsRafId = null;
-  let destroyed = false;
+  let longTaskObserver = null, paintObserver = null, lcpObserver = null, eventTimingObserver = null;
+  let lcpTimerId = null, lastFsIntentAt = null, fsRafId = null, destroyed = false;
+  let hasRecoveryEvent = false, hasHardResetEvent = false;
+  const hasWeakRef = isFn(win.WeakRef);
+  const toRef = (el) => (el ? (hasWeakRef ? new win.WeakRef(el) : el) : null);
+  const fromRef = (r) => (r ? (hasWeakRef ? r.deref() || null : r) : null);
 
   const pendingTimings = {
     coldLoadFcpMs: [],
@@ -103,6 +102,8 @@ export function installTelemetryCollector(ctx) {
     if (pendingEvents.length >= TELEMETRY_MAX_PENDING_EVENTS) {
       pendingEvents.shift();
     }
+    if (mod === 'player-shield' && code === 'recovery') hasRecoveryEvent = true;
+    else if (mod === 'spa-heap-guard' && code === 'hard_reset') hasHardResetEvent = true;
     pendingEvents.push({
       ts: (typeof ts === 'number' && ts > 0) ? ts : Date.now(),
       mod: isStr(mod) ? mod.slice(0, 32) : 'core',
@@ -134,10 +135,8 @@ export function installTelemetryCollector(ctx) {
   function finalizeColdLcp() {
     if (coldLoadLcpFinalized) return;
     coldLoadLcpFinalized = true;
-    if (lcpObserver) {
-      try { lcpObserver.disconnect(); } catch {}
-      lcpObserver = null;
-    }
+    if (lcpTimerId !== null) { try { (natives?.clearTimeout || win.clearTimeout || clearTimeout)(lcpTimerId); } catch {} lcpTimerId = null; }
+    if (lcpObserver) { try { lcpObserver.disconnect(); } catch {} lcpObserver = null; }
     if (!coldLoadInvalidated && lastLcpMs !== null) {
       tcRecordTiming(pendingTimings.coldLoadLcpMs, 'coldLoadLcpMs', lastLcpMs, TELEMETRY_MAX_COLD_LOAD_MS);
     }
@@ -166,7 +165,7 @@ export function installTelemetryCollector(ctx) {
   function isMainVideoTarget(target) {
     if (!target || target.tagName !== 'VIDEO') return false;
     const path = win.location?.pathname || '';
-    if (target === lastCheckedVideo && path === lastCheckedPath) return lastCheckedMain;
+    if (target === fromRef(lastCheckedVideo) && path === lastCheckedPath) return lastCheckedMain;
     let ok = true;
     if (isFn(target.closest)) {
       if (target.closest('#inline-preview-player')) ok = false;
@@ -176,7 +175,7 @@ export function installTelemetryCollector(ctx) {
         else if (kind === 'watch' && target.closest('#shorts-player')) ok = false;
       }
     }
-    lastCheckedVideo = target;
+    lastCheckedVideo = toRef(target);
     lastCheckedPath = path;
     lastCheckedMain = ok;
     return ok;
@@ -213,22 +212,17 @@ export function installTelemetryCollector(ctx) {
     finalizeColdLcp();
     lastDomNodes = null;
     lastDomSampleAt = 0;
-    sampleVideoQuality(lastTrackedVideo);
-    if (lastTrackedVideo) {
-      const st = getVideoState(lastTrackedVideo);
-      st.seekStartMs = null;
-      st.rebufferStartMs = null;
-      st.seeking = false;
-      if (lastTrackedVideo.isConnected === false) {
-        lastTrackedVideo = null;
-      }
+    const prevVideo = fromRef(lastTrackedVideo);
+    sampleVideoQuality(prevVideo);
+    if (prevVideo) {
+      const st = getVideoState(prevVideo);
+      st.seekStartMs = null; st.rebufferStartMs = null; st.seeking = false;
+      if (prevVideo.isConnected === false) lastTrackedVideo = null;
     }
-    lastCheckedVideo = null;
-    lastCheckedPath = '';
+    lastCheckedVideo = null; lastCheckedPath = '';
     cancelShortsCommentProbe();
-    if (cachedMoviePlayer && cachedMoviePlayer.isConnected === false) {
-      cachedMoviePlayer = null;
-    }
+    const mp = fromRef(cachedMoviePlayer);
+    if (mp && mp.isConnected === false) cachedMoviePlayer = null;
     activeNavStartMs = monoNow(win);
     activeNavInvalidated = Boolean(doc.hidden);
     activeNavFinishRecorded = false;
@@ -255,7 +249,7 @@ export function installTelemetryCollector(ctx) {
     const target = ev?.target;
     if (!isMainVideoTarget(target)) return;
     const nowMs = monoNow(win);
-    lastTrackedVideo = target;
+    lastTrackedVideo = toRef(target);
     const st = getVideoState(target);
     st.hasPlayed = true;
     st.seeking = false;
@@ -291,7 +285,7 @@ export function installTelemetryCollector(ctx) {
   function onMediaSeeking(ev) {
     const target = ev?.target;
     if (!isMainVideoTarget(target)) return;
-    lastTrackedVideo = target;
+    lastTrackedVideo = toRef(target);
     const st = getVideoState(target);
     st.seeking = true;
     st.rebufferStartMs = null;
@@ -348,9 +342,11 @@ export function installTelemetryCollector(ctx) {
 
   let cachedMoviePlayer = null;
   function getCachedMoviePlayer() {
-    if (cachedMoviePlayer && cachedMoviePlayer.isConnected !== false) return cachedMoviePlayer;
-    cachedMoviePlayer = doc?.getElementById?.('movie_player') || null;
-    return cachedMoviePlayer;
+    const mp = fromRef(cachedMoviePlayer);
+    if (mp && mp.isConnected !== false) return mp;
+    const found = doc?.getElementById?.('movie_player') || null;
+    cachedMoviePlayer = toRef(found);
+    return found;
   }
 
   let shortsCommentStartAt = null, shortsCommentTimer = null, shortsCommentObserver = null;
@@ -361,14 +357,31 @@ export function installTelemetryCollector(ctx) {
   }
   function startShortsCommentProbe(target) {
     if (destroyed || doc.hidden || !isFn(target?.closest)) return;
-    const btn = target.closest('#comments-button, #comment-button, button[aria-label*="comment" i], button[aria-label*="commentaire" i]');
+    // Fast-path before running substring attribute selector
+    let btn = target.closest('#comments-button, #comment-button');
+    if (!btn) {
+      const aria = isFn(target.getAttribute) ? target.getAttribute('aria-label') : '';
+      if (aria && /comment/i.test(aria)) btn = target;
+      else btn = target.closest('button[aria-label*="comment" i], button[aria-label*="commentaire" i]');
+    }
     const shortsEl = btn && btn.closest('ytd-shorts');
     if (!shortsEl || (isFn(shortsEl.hasAttribute) && shortsEl.hasAttribute('is-watch-while-mode'))) return;
     cancelShortsCommentProbe();
     const startAt = (shortsCommentStartAt = monoNow(win));
     const root = (isFn(shortsEl.querySelector) && shortsEl.querySelector('#anchored-panel')) || shortsEl;
-    const checkVisible = () => {
+    const checkVisible = (mutations) => {
       if (destroyed || shortsCommentStartAt !== startAt) return;
+      if (Array.isArray(mutations) && mutations.length > 0) {
+        let relevant = false;
+        for (let i = 0; i < mutations.length; i++) {
+          const m = mutations[i];
+          if (m?.type === 'attributes') { relevant = true; break; }
+          const added = m?.addedNodes;
+          if (added) { for (let j = 0; j < added.length; j++) if (added[j]?.nodeType === 1) { relevant = true; break; } }
+          if (relevant) break;
+        }
+        if (!relevant) return;
+      }
       const panel = root.id === 'anchored-panel' ? root : (isFn(shortsEl.querySelector) && shortsEl.querySelector('#anchored-panel'));
       if (!panel || !isFn(panel.querySelector)) return;
       const open = (isFn(shortsEl.hasAttribute) && shortsEl.hasAttribute('is-watch-while-mode')) || (isFn(panel.getAttribute) && panel.getAttribute('visibility') === 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED');
@@ -462,7 +475,7 @@ export function installTelemetryCollector(ctx) {
     if (lastLcpMs !== null && !coldLoadLcpFinalized) {
       finalizeColdLcp();
     }
-    sampleVideoQuality(lastTrackedVideo);
+    sampleVideoQuality(fromRef(lastTrackedVideo));
     const deltas = Object.create(null);
     let hasData = !sessionSent;
 
@@ -471,32 +484,18 @@ export function installTelemetryCollector(ctx) {
       const current = Number(stats?.[key]) || 0;
       const prev = lastFlushedCounters[key] || 0;
       const diff = current - prev;
-      if (diff > 0) {
-        deltas[key] = diff;
-        lastFlushedCounters[key] = current;
-        hasData = true;
-      } else if (current < prev) {
-        lastFlushedCounters[key] = current;
-      }
+      if (diff > 0) { deltas[key] = diff; lastFlushedCounters[key] = current; hasData = true; }
+      else if (current < prev) lastFlushedCounters[key] = current;
     }
-
-    if (deltas.playerShieldRecoveries > 0 && !pendingEvents.some((e) => e.mod === 'player-shield' && e.code === 'recovery')) {
-      recordEvent('player-shield', 'recovery', `count=${deltas.playerShieldRecoveries}`);
-    }
-    if (deltas.hardResetsTriggered > 0 && !pendingEvents.some((e) => e.mod === 'spa-heap-guard' && e.code === 'hard_reset')) {
-      recordEvent('spa-heap-guard', 'hard_reset', `count=${deltas.hardResetsTriggered}`);
-    }
+    if (deltas.playerShieldRecoveries > 0 && !hasRecoveryEvent) recordEvent('player-shield', 'recovery', `count=${deltas.playerShieldRecoveries}`);
+    if (deltas.hardResetsTriggered > 0 && !hasHardResetEvent) recordEvent('spa-heap-guard', 'hard_reset', `count=${deltas.hardResetsTriggered}`);
+    hasRecoveryEvent = false; hasHardResetEvent = false;
 
     const timings = {};
     let hasTimings = false;
-    const timingKeys = Object.keys(pendingTimings);
-    for (let i = 0; i < timingKeys.length; i += 1) {
-      const k = timingKeys[i];
-      if (pendingTimings[k].length > 0) {
-        timings[k] = pendingTimings[k].splice(0, pendingTimings[k].length);
-        hasTimings = true;
-        hasData = true;
-      }
+    for (let i = 0; i < TIMING_KEYS.length; i += 1) {
+      const k = TIMING_KEYS[i];
+      if (pendingTimings[k].length > 0) { timings[k] = pendingTimings[k].splice(0, pendingTimings[k].length); hasTimings = true; hasData = true; }
     }
 
     let events = null;
@@ -730,7 +729,13 @@ export function installTelemetryCollector(ctx) {
     },
     onLcp: (t) => { lastLcpMs = t; },
     setPaintObserver: (obs) => { paintObserver = obs; },
-    setLcpObserver: (obs) => { lcpObserver = obs; },
+    setLcpObserver: (obs) => {
+      lcpObserver = obs;
+      if (obs && !coldLoadLcpFinalized && lcpTimerId === null) {
+        const setTo = natives?.setTimeout || win.setTimeout || setTimeout;
+        if (isFn(setTo)) lcpTimerId = setTo(() => { lcpTimerId = null; finalizeColdLcp(); }, TELEMETRY_MAX_COLD_LOAD_MS);
+      }
+    },
   });
 
   const attachEventTimingObserver = () => {
@@ -767,19 +772,15 @@ export function installTelemetryCollector(ctx) {
     stopFlushTimer();
     cancelPendingFsRaf();
     cancelShortsCommentProbe();
+    if (lcpTimerId !== null) { try { (natives?.clearTimeout || win.clearTimeout || clearTimeout)(lcpTimerId); } catch {} lcpTimerId = null; }
     if (isFn(natives?.cancelIdleCallback)) {
       if (pendingIdleFlushId !== null) natives.cancelIdleCallback(pendingIdleFlushId);
       if (domSampleIdleId !== null) natives.cancelIdleCallback(domSampleIdleId);
     }
-    pendingIdleFlushId = null;
-    domSampleIdleId = null;
-    for (const obs of [longTaskObserver, paintObserver, lcpObserver, eventTimingObserver]) {
-      try { obs?.disconnect(); } catch {}
-    }
+    pendingIdleFlushId = null; domSampleIdleId = null;
+    for (const obs of [longTaskObserver, paintObserver, lcpObserver, eventTimingObserver]) { try { obs?.disconnect(); } catch {} }
     longTaskObserver = paintObserver = lcpObserver = eventTimingObserver = null;
-    lastTrackedVideo = null;
-    lastCheckedVideo = null;
-    lastCheckedPath = '';
+    lastTrackedVideo = null; lastCheckedVideo = null; cachedMoviePlayer = null; lastCheckedPath = '';
     for (const [target, ev, fn, opts] of listeners) {
       try { target.removeEventListener?.(ev, fn, opts?.capture ? { capture: true } : undefined); } catch {}
     }

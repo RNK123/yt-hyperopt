@@ -9,9 +9,7 @@ export function tcClassifyPath(pathname) {
 
 export function tcSampleLiveDomCount(doc) {
   try {
-    const list = isFn(doc?.getElementsByTagName)
-      ? doc.getElementsByTagName('*')
-      : (isFn(doc?.querySelectorAll) ? doc.querySelectorAll('*') : null);
+    const list = isFn(doc?.getElementsByTagName) ? doc.getElementsByTagName('*') : null;
     return list && Number.isFinite(list.length) ? list.length : null;
   } catch {
     return null;
@@ -24,11 +22,23 @@ export function telemetryPushBounded(arr, value, maxLen) {
   arr.push(Math.round(value));
 }
 
+const tcSupportedEntryTypesCache = new WeakMap();
+
+function tcGetSupportedEntryTypes(win) {
+  const po = win?.PerformanceObserver;
+  if (!po) return null;
+  if (tcSupportedEntryTypesCache.has(po)) return tcSupportedEntryTypesCache.get(po);
+  const raw = po.supportedEntryTypes;
+  const cached = Array.isArray(raw) ? new Set(raw) : null;
+  tcSupportedEntryTypesCache.set(po, cached);
+  return cached;
+}
+
 export function tcAttachPerfObserver(win, type, opts, onEntries) {
   try {
     if (!isFn(win?.PerformanceObserver)) return null;
-    const supported = win.PerformanceObserver.supportedEntryTypes;
-    if (Array.isArray(supported) && !supported.includes(type)) return null;
+    const supported = tcGetSupportedEntryTypes(win);
+    if (supported && !supported.has(type)) return null;
     const obs = new win.PerformanceObserver((list) => {
       const entries = list?.getEntries?.();
       if (entries) onEntries(entries, obs);

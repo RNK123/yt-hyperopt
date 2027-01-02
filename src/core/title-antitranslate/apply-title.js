@@ -22,29 +22,32 @@ export function createApplyTitleToElement(deps) {
     if (!textEl) return false;
     const targetAttrEl = attrEl || rawEl;
 
+    // Read phase: gather current values and compute changes before mutating the DOM.
     const curText = isStr(textEl.textContent) ? textEl.textContent : '';
-    if (!curText.trim()) return false;
+    const trimmedCur = curText.trim();
+    if (!trimmedCur) return false;
+    const trimmedOrig = originalTitle.trim();
     let state = elementState.get(textEl);
+    const hasTitleAttr = Boolean(
+      targetAttrEl && isFn(targetAttrEl.getAttribute) && isFn(targetAttrEl.setAttribute) && targetAttrEl.hasAttribute?.('title')
+    );
+    const curAttrTitle = hasTitleAttr ? targetAttrEl.getAttribute('title') : null;
+    const hasAriaAttr = Boolean(
+      ariaEl && isFn(ariaEl.getAttribute) && isFn(ariaEl.setAttribute) && ariaEl.hasAttribute?.('aria-label')
+    );
+    const curAriaLabel = hasAriaAttr ? ariaEl.getAttribute('aria-label') : null;
 
     if (!state || state.videoId !== videoId) {
       const prevWritten = state?.lastWrittenTitle ?? null;
-      const isRecycledStaleText = prevWritten !== null && curText.trim() === prevWritten.trim();
-      const rawSavedAttrTitle =
-        targetAttrEl && isFn(targetAttrEl.getAttribute) && targetAttrEl.hasAttribute?.('title')
-          ? targetAttrEl.getAttribute('title')
-          : null;
+      const isRecycledStaleText = prevWritten !== null && trimmedCur === prevWritten.trim();
       const savedAttrTitle =
-        state && targetAttrEl === state.attrEl && prevWritten !== null && rawSavedAttrTitle === prevWritten
+        state && targetAttrEl === state.attrEl && prevWritten !== null && curAttrTitle === prevWritten
           ? null
-          : rawSavedAttrTitle;
-      const rawSavedAriaLabel =
-        ariaEl && isFn(ariaEl.getAttribute) && ariaEl.hasAttribute?.('aria-label')
-          ? ariaEl.getAttribute('aria-label')
-          : null;
+          : curAttrTitle;
       const savedAriaLabel =
-        state && ariaEl === state.ariaEl && prevWritten !== null && rawSavedAriaLabel === prevWritten
+        state && ariaEl === state.ariaEl && prevWritten !== null && curAriaLabel === prevWritten
           ? null
-          : rawSavedAriaLabel;
+          : curAriaLabel;
       state = {
         videoId,
         originalTitle,
@@ -58,7 +61,7 @@ export function createApplyTitleToElement(deps) {
       };
       elementState.set(textEl, state);
       trackedElements.add(textEl);
-      let trackedInserts = getTrackedInsertsSincePrune() + 1;
+      const trackedInserts = getTrackedInsertsSincePrune() + 1;
       setTrackedInsertsSincePrune(trackedInserts);
       if (trackedElements.size > TAT_MAX_TRACKED || trackedInserts >= 64) {
         pruneTrackedElements(true);
@@ -67,27 +70,21 @@ export function createApplyTitleToElement(deps) {
       state.originalTitle = originalTitle;
       if (ariaEl && !state.ariaEl) {
         state.ariaEl = ariaEl;
-        state.savedAriaLabel =
-          isFn(ariaEl.getAttribute) && ariaEl.hasAttribute?.('aria-label') ? ariaEl.getAttribute('aria-label') : null;
+        state.savedAriaLabel = curAriaLabel;
       }
       // If YouTube overwrote the text back to something other than originalTitle, keep latest translated text
-      if (curText.trim() && curText.trim() !== originalTitle.trim()) {
+      if (trimmedCur !== trimmedOrig) {
         state.savedText = curText;
       }
     }
 
-    const changedText = curText.trim() !== originalTitle.trim();
-    const hasTitleAttr =
-      targetAttrEl && isFn(targetAttrEl.getAttribute) && isFn(targetAttrEl.setAttribute) && targetAttrEl.hasAttribute?.('title');
-    const curAttrTitle = hasTitleAttr ? targetAttrEl.getAttribute('title') : null;
-    const changedAttr = Boolean(hasTitleAttr && curAttrTitle !== originalTitle);
-    const hasAriaAttr =
-      ariaEl && isFn(ariaEl.getAttribute) && isFn(ariaEl.setAttribute) && ariaEl.hasAttribute?.('aria-label');
-    const curAriaLabel = hasAriaAttr ? ariaEl.getAttribute('aria-label') : null;
-    const changedAria = Boolean(hasAriaAttr && curAriaLabel !== originalTitle);
+    const changedText = trimmedCur !== trimmedOrig;
+    const changedAttr = hasTitleAttr && curAttrTitle !== originalTitle;
+    const changedAria = hasAriaAttr && curAriaLabel !== originalTitle;
 
     if (!changedText && !changedAttr && !changedAria) return false;
 
+    // Write phase: mutate DOM with anti-loop guard active.
     setIsApplying(true);
     try {
       if (changedText) {

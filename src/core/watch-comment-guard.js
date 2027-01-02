@@ -280,11 +280,24 @@ export function wcgWrapContinuationResponse(res, win, ownerVid, isStaleFn, opts 
   return res;
 }
 
+function wcgHashText(str) {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const len = str.length;
+  for (let i = 0; i < len; i++) {
+    const c = str.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+  }
+  return `${len}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
 export function createWatchCommentGuard(ctx) {
   const { win } = ctx || {};
   const tokenToVid = new Map();
   const aborters = new Set();
   const recentTexts = [];
+  const unsubs = [];
   const state = {
     navPending: false,
     navPendingAt: 0,
@@ -296,7 +309,14 @@ export function createWatchCommentGuard(ctx) {
 
   function registerToken(token, videoId) {
     if (!isStr(token) || !token || !isStr(videoId) || !videoId) return;
-    setBounded(tokenToVid, token, videoId, WCG_MAX_TOKENS);
+    setBounded(tokenToVid, token, { videoId, epoch: state.epoch }, WCG_MAX_TOKENS);
+  }
+
+  function pruneStaleTokens() {
+    if (tokenToVid.size === 0) return;
+    for (const [tok, entry] of tokenToVid) {
+      if (!entry || state.epoch - entry.epoch > 1) tokenToVid.delete(tok);
+    }
   }
 
   function ingestWatchNext(data) {
@@ -357,13 +377,14 @@ export function createWatchCommentGuard(ctx) {
     const now = Date.now();
     pruneRecentTexts(now);
     if (recentTexts.length >= WCG_MAX_RECENT_TEXTS) recentTexts.shift();
-    recentTexts.push({ text, ownerVid, ts: now });
+    recentTexts.push({ key: wcgHashText(text), ownerVid, ts: now });
   }
 
   function hasRecentText(text) {
     if (recentTexts.length === 0 || !isStr(text)) return false;
+    const key = wcgHashText(text);
     for (let i = recentTexts.length - 1; i >= 0; i--) {
-      if (recentTexts[i].text === text) return true;
+      if (recentTexts[i].key === key) return true;
     }
     return false;
   }
@@ -371,13 +392,14 @@ export function createWatchCommentGuard(ctx) {
   function consumeRecentTextOwner(text) {
     if (recentTexts.length === 0 || !isStr(text)) return null;
     const now = Date.now();
+    const key = wcgHashText(text);
     for (let i = recentTexts.length - 1; i >= 0; i--) {
       const rec = recentTexts[i];
       if (now - rec.ts > WCG_RECENT_TEXT_TTL_MS) {
         recentTexts.splice(i, 1);
         continue;
       }
-      if (rec.text === text) {
+      if (rec.key === key) {
         recentTexts.splice(i, 1);
         return rec.ownerVid;
       }
@@ -415,10 +437,14 @@ export function createWatchCommentGuard(ctx) {
   }
 
   function resolveOwnerVid(token, syncLocationVid = null) {
-    if (isStr(token) && token && tokenToVid.has(token)) {
-      return { ownerVid: tokenToVid.get(token), fromToken: true };
-    }
     const locVid = syncLocationVid || extractCurrentVideoId(win?.location?.href) || null;
+    if (isStr(token) && token && tokenToVid.has(token)) {
+      const entry = tokenToVid.get(token);
+      if (entry && state.epoch - entry.epoch <= 1) {
+        return { ownerVid: entry.videoId, fromToken: true };
+      }
+      tokenToVid.delete(token);
+    }
     return { ownerVid: locVid, fromToken: false };
   }
 
@@ -607,7 +633,7 @@ export function createWatchCommentGuard(ctx) {
   }
 
   if (win && isFn(win.addEventListener)) {
-    onSharedEvent(win, 'yt-navigate-start', (ev) => {
+    unsubs.push(onSharedEvent(win, 'yt-navigate-start', (ev) => {
       const origin = win.location?.origin || WCG_DEFAULT_ORIGIN;
       const curVid = extractCurrentVideoId(win.location?.href);
       const detail = ev?.detail;
@@ -632,10 +658,11 @@ export function createWatchCommentGuard(ctx) {
       state.navDestIsNonWatch = isNonWatchDest;
       if (!curVid || !destVid || destVid !== curVid) {
         state.epoch += 1;
+        pruneStaleTokens();
         abortInFlight(destVid || null);
       }
       state.lastKnownVid = destVid || (isNonWatchDest ? null : curVid);
-    }, { passive: true });
+    }, { passive: true }));
 
     const onNavSettled = () => {
       state.navPending = false;
@@ -645,12 +672,23 @@ export function createWatchCommentGuard(ctx) {
       const curVid = extractCurrentVideoId(win.location?.href);
       if (curVid !== state.lastKnownVid) {
         state.epoch += 1;
+        pruneStaleTokens();
       }
       state.lastKnownVid = curVid;
       abortInFlight(curVid || null);
     };
-    onSharedEvent(win, 'yt-navigate-finish', onNavSettled, { passive: true });
-    onSharedEvent(win, 'popstate', onNavSettled, { passive: true });
+    unsubs.push(onSharedEvent(win, 'yt-navigate-finish', onNavSettled, { passive: true }));
+    unsubs.push(onSharedEvent(win, 'popstate', onNavSettled, { passive: true }));
+  }
+
+  function destroy() {
+    abortInFlight(null);
+    tokenToVid.clear();
+    recentTexts.length = 0;
+    for (let i = 0; i < unsubs.length; i++) {
+      try { unsubs[i]?.(); } catch {}
+    }
+    unsubs.length = 0;
   }
 
   const api = {
@@ -670,6 +708,7 @@ export function createWatchCommentGuard(ctx) {
     abortInFlight,
     guardContinuationFetch,
     guardColdNextFetch,
+    destroy,
   };
   return api;
 }

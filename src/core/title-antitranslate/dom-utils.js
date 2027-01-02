@@ -204,18 +204,45 @@ export function tatResolveCardVideoId(el) {
 
 export function tatDedupOutermostNodes(nodes) {
   if (!nodes || nodes.length <= 1) return nodes || [];
-  const out = [];
+  const nodeSet = new Set();
+  let allHaveParentProp = true;
   for (let i = 0; i < nodes.length; i++) {
-    const cand = nodes[i];
-    if (!cand) continue;
+    const n = nodes[i];
+    if (!n) continue;
+    nodeSet.add(n);
+    if (n.parentNode === undefined) allHaveParentProp = false;
+  }
+  if (nodeSet.size <= 1) return Array.from(nodeSet);
+
+  const out = [];
+  if (allHaveParentProp) {
+    for (const cand of nodeSet) {
+      let nested = false;
+      let p = cand.parentNode;
+      while (p) {
+        if (nodeSet.has(p)) {
+          nested = true;
+          break;
+        }
+        p = p.parentNode;
+      }
+      if (!nested) out.push(cand);
+    }
+    return out;
+  }
+
+  // Fallback for mock DOM nodes without parentNode
+  const unique = Array.from(nodeSet);
+  for (let i = 0; i < unique.length; i++) {
+    const cand = unique[i];
     let nested = false;
-    for (let j = 0; j < nodes.length; j++) {
-      if (i !== j && nodes[j] && isFn(nodes[j].contains) && nodes[j].contains(cand)) {
+    for (let j = 0; j < unique.length; j++) {
+      if (i !== j && isFn(unique[j].contains) && unique[j].contains(cand)) {
         nested = true;
         break;
       }
     }
-    if (!nested && !out.includes(cand)) out.push(cand);
+    if (!nested) out.push(cand);
   }
   return out;
 }
@@ -247,11 +274,19 @@ export function tatRequestTitleViaBridge(win, natives, videoId, reqId, timeoutMs
     acked = true;
   };
 
+  const hasAbortCtrl = isFn(win.AbortController);
+  const ackAc = hasAbortCtrl ? new win.AbortController() : null;
+  const resAc = hasAbortCtrl ? new win.AbortController() : null;
+
   const finish = (payload) => {
     if (settled) return;
     settled = true;
     timer = clearTimer(natives, timer);
-    try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
+    if (resAc) {
+      try { resAc.abort(); } catch {}
+    } else {
+      try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
+    }
     resolvePromise?.(payload);
   };
 
@@ -268,13 +303,26 @@ export function tatRequestTitleViaBridge(win, natives, videoId, reqId, timeoutMs
   };
 
   const promise = new Promise((resolve) => { resolvePromise = resolve; });
-  win.addEventListener('yt-hyperopt:title-ack', onAck);
-  win.addEventListener('yt-hyperopt:title-res', onRes);
+  if (ackAc && resAc) {
+    win.addEventListener('yt-hyperopt:title-ack', onAck, { signal: ackAc.signal });
+    win.addEventListener('yt-hyperopt:title-res', onRes, { signal: resAc.signal });
+  } else {
+    win.addEventListener('yt-hyperopt:title-ack', onAck);
+    win.addEventListener('yt-hyperopt:title-res', onRes);
+  }
   if (!dispatchJsonEvent(win, 'yt-hyperopt:title-req', { id: reqId, videoId })) acked = false;
-  try { win.removeEventListener('yt-hyperopt:title-ack', onAck); } catch {}
+  if (ackAc) {
+    try { ackAc.abort(); } catch {}
+  } else {
+    try { win.removeEventListener('yt-hyperopt:title-ack', onAck); } catch {}
+  }
 
   if (!acked) {
-    try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
+    if (resAc) {
+      try { resAc.abort(); } catch {}
+    } else {
+      try { win.removeEventListener('yt-hyperopt:title-res', onRes); } catch {}
+    }
     return null;
   }
 

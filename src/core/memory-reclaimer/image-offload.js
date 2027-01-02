@@ -1,16 +1,19 @@
 import { isFn } from '../dom-helpers.js';
-import { mrCreateBatchedRestoreScheduler } from './dom-pruner.js';
+import { mrCreateBatchedRestoreScheduler, mrIsExcludedImage } from './dom-pruner.js';
 
-export function mrCreateImageOffloadManager({ win, doc, config, stats, natives, savedImages, restoredAt, offloadedImages, offloadedIndex, verifiedNonExcluded, getPauseUntil, getLastScrollAt, cancelHiddenOffloadSlices, clearTimer, isDocumentFullscreen, dom2IsExcludedImgAncestor, excludeSelector, transparentGif, getImgElements }) {
+export function mrCreateImageOffloadManager({ win, doc, config, stats, natives, savedImages, restoredAt, offloadedImages, offloadedIndex, verifiedNonExcluded, getPauseUntil, getLastScrollAt, cancelHiddenOffloadSlices, clearTimer, isDocumentFullscreen, excludeSelector, transparentGif, getImgElements }) {
   const POST_RESTORE_COOLDOWN_MS = 60_000;
   const OFFLOAD_SCROLL_QUIET_MS = 2000;
+  const SCAN_CHUNK_SIZE = 32;
   const deferredRestoreQueue = new Set();
   const pendingOffloadQueue = new Set();
   let deferredRestoreTimer = null;
   let pendingOffloadIdleId = null;
   let pendingOffloadDelayTimer = null;
+  let scanChunkIdleId = null;
   let observedImages = new WeakSet();
   let io = null;
+  let tornDown = false;
 
   const getSavedImage = (img) => {
     if (!img) return undefined;
@@ -24,11 +27,7 @@ export function mrCreateImageOffloadManager({ win, doc, config, stats, natives, 
   };
   const verifyImageNotExcluded = (img) => {
     if (img.__ythoOk === true || verifiedNonExcluded.has(img)) return true;
-    const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
-    const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
-    const excluded = (w > 0 && w <= 24 && h > 0 && h <= 24) || (img.parentElement !== undefined
-      ? dom2IsExcludedImgAncestor(img)
-      : Boolean(isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : excludeSelector)));
+    const excluded = mrIsExcludedImage(img, excludeSelector);
     if (excluded) { io?.unobserve?.(img); return false; }
     try { img.__ythoOk = true; } catch { verifiedNonExcluded.add(img); }
     return true;
@@ -44,7 +43,7 @@ export function mrCreateImageOffloadManager({ win, doc, config, stats, natives, 
     setSavedImage(img, srcset ? { src, srcset } : src);
     img.setAttribute('data-ytho-offloaded', '1'); img.setAttribute('src', transparentGif);
     if (srcset) img.removeAttribute('srcset');
-    offloadedIndex.track(img); stats.imagesOffloaded += 1; stats.currentlyOffloadedImages += 1;
+    offloadedIndex.track(img); stats.imagesOffloaded += 1;
   };
   const restoreImage = (img) => {
     const saved = getSavedImage(img); if (!saved) return;
@@ -55,9 +54,15 @@ export function mrCreateImageOffloadManager({ win, doc, config, stats, natives, 
       stats.imagesRestored += 1; restoredAt.set(img, Date.now());
     }
     deleteSavedImage(img); offloadedIndex.untrack(img); img.removeAttribute('data-ytho-offloaded');
-    if (stats.currentlyOffloadedImages > 0) stats.currentlyOffloadedImages -= 1;
+  };
+  const clearPendingScan = () => {
+    if (scanChunkIdleId !== null) {
+      natives.cancelIdleCallback?.call(win, scanChunkIdleId);
+      scanChunkIdleId = null;
+    }
   };
   const clearPendingOffloads = () => {
+    clearPendingScan();
     if (pendingOffloadIdleId !== null) { natives.cancelIdleCallback?.call(win, pendingOffloadIdleId); pendingOffloadIdleId = null; }
     pendingOffloadDelayTimer = clearTimer(natives, pendingOffloadDelayTimer, win); pendingOffloadQueue.clear();
   };
@@ -93,16 +98,17 @@ export function mrCreateImageOffloadManager({ win, doc, config, stats, natives, 
   const { clearPendingRestores, scheduleBatchedRestore, deletePendingRestore } = mrCreateBatchedRestoreScheduler(win, config, savedImages, restoreImage);
   const restoreAllOffloaded = () => {
     clearPendingRestores(); clearDeferredRestores(); clearPendingOffloads(); cancelHiddenOffloadSlices();
-    if (offloadedImages.size) { for (const img of offloadedImages) { if (img && img.isConnected !== false) restoreImage(img); else offloadedImages.delete(img); } stats.currentlyOffloadedImages = 0; return; }
-    if (!isFn(doc.querySelectorAll)) return; const imgs = doc.querySelectorAll('img[data-ytho-offloaded="1"]'); for (let i = 0; i < imgs.length; i++) restoreImage(imgs[i]); stats.currentlyOffloadedImages = 0;
+    if (offloadedImages.size) { for (const img of offloadedImages) { if (img && img.isConnected !== false) restoreImage(img); else offloadedIndex.untrack(img); } stats.currentlyOffloadedImages = offloadedImages.size; return; }
+    if (!isFn(doc.querySelectorAll)) return; const imgs = doc.querySelectorAll('img[data-ytho-offloaded="1"]'); for (let i = 0; i < imgs.length; i++) restoreImage(imgs[i]); stats.currentlyOffloadedImages = offloadedImages.size;
   };
   const setupIntersectionObserver = () => {
     clearPendingRestores(); clearDeferredRestores(); clearPendingOffloads(); cancelHiddenOffloadSlices(); if (io) { io.disconnect(); io = null; }
     observedImages = new WeakSet();
-    if (!config.enabled || !config.offloadOffscreenImages) { restoreAllOffloaded(); return; }
+    if (tornDown || !config.enabled || !config.offloadOffscreenImages) { restoreAllOffloaded(); return; }
     if (!isFn(win.IntersectionObserver)) return;
     const hasRic = isFn(natives?.requestIdleCallback);
     io = new win.IntersectionObserver((entries) => {
+      if (tornDown) return;
       const pauseUntil = getPauseUntil(); const inTransition = pauseUntil > 0 && Date.now() < pauseUntil; const fs = isDocumentFullscreen(doc);
       for (let i = 0; i < entries.length; i++) { const entry = entries[i], target = entry.target;
         if (entry.isIntersecting) { pendingOffloadQueue.delete(target); if (inTransition) queueDeferredRestore(target); else scheduleBatchedRestore(target); }
@@ -111,17 +117,43 @@ export function mrCreateImageOffloadManager({ win, doc, config, stats, natives, 
       if (hasRic && pendingOffloadQueue.size && pendingOffloadIdleId === null && pendingOffloadDelayTimer === null) pendingOffloadIdleId = natives.requestIdleCallback(flushPendingOffloads, { timeout: 800 });
     }, { rootMargin: `${config.imageOffloadMarginPx}px 0px` });
   };
-  const observeImage = (img) => { if (!config.enabled || !config.offloadOffscreenImages || !img) return; if (!io) setupIntersectionObserver(); if (!io || observedImages.has(img)) return; observedImages.add(img); io.observe(img); };
-  const scanImages = (root = doc, force = false) => {
-    if (!config.enabled || !config.offloadOffscreenImages) return; if (!io) setupIntersectionObserver(); if (!io || (!force && Date.now() < getPauseUntil())) return; if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
+  const observeImage = (img) => { if (tornDown || !config.enabled || !config.offloadOffscreenImages || !img) return; if (!io) setupIntersectionObserver(); if (!io || observedImages.has(img)) return; observedImages.add(img); io.observe(img); };
+  const scanImages = (root = doc, force = false, deadline = null, startIndex = 0) => {
+    if (tornDown || !config.enabled || !config.offloadOffscreenImages) return; if (!io) setupIntersectionObserver(); if (!io || (!force && Date.now() < getPauseUntil())) return; if (!root || (!isFn(root.getElementsByTagName) && !isFn(root.querySelectorAll))) return;
     const usedTagName = Boolean(isFn(root?.getElementsByTagName)); const imgs = getImgElements(root);
-    for (let i = 0; i < imgs.length; i++) { const img = imgs[i]; if (!img || observedImages.has(img)) continue; if (usedTagName && (isFn(img.hasAttribute) ? !img.hasAttribute('src') : !img.getAttribute?.('src'))) continue; if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto')) { const excluded = img.parentElement !== undefined ? dom2IsExcludedImgAncestor(img) : Boolean(img.closest?.(excludeSelector)); if (!excluded) img.decoding = 'async'; img.__ythoImgHinted = true; } observedImages.add(img); io.observe(img); }
+    const hasDeadline = isFn(deadline?.timeRemaining) && isFn(natives?.requestIdleCallback);
+    let processed = 0;
+    for (let i = startIndex; i < imgs.length; i++) {
+      if (hasDeadline && processed > 0 && (processed % SCAN_CHUNK_SIZE) === 0 && deadline.timeRemaining() < 4) {
+        clearPendingScan();
+        const nextIdx = i;
+        scanChunkIdleId = natives.requestIdleCallback((nextDeadline) => {
+          scanChunkIdleId = null;
+          scanImages(root, false, nextDeadline, nextIdx);
+        }, { timeout: 500 });
+        return;
+      }
+      const img = imgs[i]; if (!img || observedImages.has(img)) continue;
+      if (usedTagName && (isFn(img.hasAttribute) ? !img.hasAttribute('src') : !img.getAttribute?.('src'))) continue;
+      if (!img.__ythoImgHinted && !img.complete && (!img.decoding || img.decoding === 'auto')) {
+        if (!mrIsExcludedImage(img, excludeSelector)) img.decoding = 'async';
+        img.__ythoImgHinted = true;
+      }
+      observedImages.add(img); io.observe(img);
+      processed += 1;
+    }
   };
   const restoreVisibleOffloaded = (scanAfter = false, forceReobserve = false, preVisiblePages = null) => {
-    if (!config.enabled || (!preVisiblePages && !isFn(doc.querySelectorAll))) return; const visiblePages = preVisiblePages || doc.querySelectorAll('ytd-page-manager > :not([hidden])'); const shouldOffload = Boolean(config.offloadOffscreenImages); if (shouldOffload) offloadedIndex.pruneDisconnected();
+    if (tornDown || !config.enabled || (!preVisiblePages && !isFn(doc.querySelectorAll))) return; const visiblePages = preVisiblePages || doc.querySelectorAll('ytd-page-manager > :not([hidden])'); const shouldOffload = Boolean(config.offloadOffscreenImages); if (shouldOffload) offloadedIndex.pruneDisconnected();
     const reobserveImg = (img) => { if (!io) { restoreImage(img); return; } if (forceReobserve || !observedImages.has(img)) { if (forceReobserve) io.unobserve?.(img); observedImages.add(img); io.observe(img); } };
     for (let i = 0; i < visiblePages.length; i++) { const page = visiblePages[i]; if (shouldOffload) { offloadedIndex.forEachOnPage(page, reobserveImg); if (scanAfter) scanImages(page); } }
     if (shouldOffload && scanAfter && visiblePages.length === 0) scanImages(doc);
   };
-  return { offloadImage, restoreImage, clearPendingRestores, clearPendingOffloads, clearDeferredRestores, setupIntersectionObserver, observeImage, scanImages, restoreVisibleOffloaded };
+  const teardown = () => {
+    tornDown = true;
+    clearPendingRestores(); clearDeferredRestores(); clearPendingOffloads(); cancelHiddenOffloadSlices();
+    if (io) { try { io.disconnect(); } catch {} io = null; }
+    observedImages = new WeakSet();
+  };
+  return { offloadImage, restoreImage, clearPendingRestores, clearPendingOffloads, clearDeferredRestores, setupIntersectionObserver, observeImage, scanImages, restoreVisibleOffloaded, teardown };
 }

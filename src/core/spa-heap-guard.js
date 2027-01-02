@@ -141,8 +141,9 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     navCleanupTimer = clearTimer(natives, navCleanupTimer, win);
   }
 
-  onSharedEvent(win, 'yt-navigate-start', cancelPendingNavCleanup, { passive: true });
-  onSharedEvent(win, 'yt-navigate-finish', onNavFinish, { passive: true });
+  const unsubs = [];
+  unsubs.push(onSharedEvent(win, 'yt-navigate-start', cancelPendingNavCleanup, { passive: true }));
+  unsubs.push(onSharedEvent(win, 'yt-navigate-finish', onNavFinish, { passive: true }));
 
   function hasUnsavedUserInput() {
     const active = doc?.activeElement;
@@ -172,8 +173,8 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     return false;
   }
 
+  const scheduleInitialDomSample = () => scheduleDomSample(2000);
   if (isFn(natives.requestIdleCallback)) {
-    const scheduleInitialDomSample = () => scheduleDomSample(2000);
     if (!doc || !doc.readyState || doc.readyState === 'complete' || !isFn(win.addEventListener)) {
       scheduleInitialDomSample();
     } else {
@@ -229,37 +230,34 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     return getResetTriggerReason() !== null;
   }
 
-  doc.addEventListener(
-    'click',
-    (ev) => {
-      if (!ev.isTrusted) return;
-      if (!config.enabled || !config.smartSpaHeapReset) return;
-      if (ev.defaultPrevented || ev.button !== 0) return;
-      if (ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return;
+  const onDocClick = (ev) => {
+    if (!ev.isTrusted) return;
+    if (!config.enabled || !config.smartSpaHeapReset) return;
+    if (ev.defaultPrevented || ev.button !== 0) return;
+    if (ev.ctrlKey || ev.shiftKey || ev.altKey || ev.metaKey) return;
 
-      const anchor = ev.target?.closest?.('a[href]');
-      if (!anchor) return;
+    const anchor = ev.target?.closest?.('a[href]');
+    if (!anchor) return;
 
-      const reason = getResetTriggerReason(true);
-      if (!reason) return;
-      const targetUrl = parseNavigableSameOriginUrl(anchor, win);
-      if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;
-      const inShorts = (win.location?.pathname || '').startsWith('/shorts/');
-      const inFs = Boolean(doc?.fullscreenElement || doc?.webkitFullscreenElement || doc?.mozFullScreenElement);
-      if (inShorts && inFs) return;
-      const now = Date.now();
-      if (now - lastHardResetAt < HARD_RESET_COOLDOWN_MS) {
-        return;
-      }
-      lastHardResetAt = now;
-      ev.preventDefault();
-      ev.stopImmediatePropagation?.();
-      stats.hardResetsTriggered += 1;
-      ctx.recordDiagEvent?.('spa-heap-guard', 'hard_reset', reason);
-      win.location.assign(targetUrl.href);
-    },
-    true
-  );
+    const reason = getResetTriggerReason(true);
+    if (!reason) return;
+    const targetUrl = parseNavigableSameOriginUrl(anchor, win);
+    if (!targetUrl || hasActiveUnsavedQueue(targetUrl)) return;
+    const inShorts = (win.location?.pathname || '').startsWith('/shorts/');
+    const inFs = Boolean(doc?.fullscreenElement || doc?.webkitFullscreenElement || doc?.mozFullScreenElement);
+    if (inShorts && inFs) return;
+    const now = Date.now();
+    if (now - lastHardResetAt < HARD_RESET_COOLDOWN_MS) {
+      return;
+    }
+    lastHardResetAt = now;
+    ev.preventDefault();
+    ev.stopImmediatePropagation?.();
+    stats.hardResetsTriggered += 1;
+    ctx.recordDiagEvent?.('spa-heap-guard', 'hard_reset', reason);
+    win.location.assign(targetUrl.href);
+  };
+  doc.addEventListener('click', onDocClick, true);
 
   function hardReloadPreservingTime() {
     if (cachedDomAt <= 0) sampleDomCount();
@@ -294,8 +292,19 @@ export function installSpaHeapGuard(ctx, reclaimer) {
     return cachedDomCount;
   };
 
+  function destroy() {
+    cancelPendingNavCleanup();
+    for (let i = 0; i < unsubs.length; i++) {
+      try { unsubs[i]?.(); } catch {}
+    }
+    unsubs.length = 0;
+    win.removeEventListener?.('load', scheduleInitialDomSample);
+    doc.removeEventListener?.('click', onDocClick, true);
+  }
+
   return {
     hardReloadPreservingTime,
+    destroy,
     isResetArmed() {
       return Boolean(config.enabled && config.smartSpaHeapReset && isThresholdReached());
     },

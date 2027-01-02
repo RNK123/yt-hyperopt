@@ -77,7 +77,7 @@ export function installTitleAntiTranslate(ctx) {
   const feedCardSelector = isDesktopHost ? TAT_FEED_CARD_SELECTOR_DESKTOP : TAT_FEED_CARD_SELECTOR_MOBILE;
 
   let observer = null;
-  let titleObserver = null;
+  let observedTitleEl = null;
   let scanTimer = null;
   let watchNavTimer = null;
   let watchNavPending = false;
@@ -248,7 +248,7 @@ export function installTitleAntiTranslate(ctx) {
         docTitleState.lastWrittenTitle = nextTitle;
         docTitleState.lastObservedAfterWrite = doc.title;
       } finally {
-        try { titleObserver?.takeRecords?.(); } catch {}
+        try { observer?.takeRecords?.(); } catch {}
         isApplying = false;
       }
     }
@@ -486,13 +486,10 @@ export function installTitleAntiTranslate(ctx) {
     watchNavTimer = clearTimer(natives, watchNavTimer);
     watchNavPending = false;
     observerBoundToPageManager = false;
+    observedTitleEl = null;
     if (observer) {
       try { observer.disconnect(); } catch {}
       observer = null;
-    }
-    if (titleObserver) {
-      try { titleObserver.disconnect(); } catch {}
-      titleObserver = null;
     }
   }
 
@@ -540,6 +537,16 @@ export function installTitleAntiTranslate(ctx) {
     }
   }
 
+  function observeTitleEl() {
+    if (!observer || !doc) return;
+    const titleEl = tatSafeQueryOne(doc, 'title');
+    if (!titleEl || titleEl === observedTitleEl) return;
+    try {
+      observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
+      observedTitleEl = titleEl;
+    } catch {}
+  }
+
   function attachObservers() {
     if (!isActive() || !doc || !isFn(win.MutationObserver)) return;
     const pageManager = tatSafeQueryOne(doc, 'ytd-page-manager');
@@ -548,6 +555,21 @@ export function installTitleAntiTranslate(ctx) {
       observerBoundToPageManager = Boolean(pageManager);
       observer = new win.MutationObserver((mutations) => {
         if (isApplying || !isActive()) return;
+        if (observedTitleEl) {
+          for (let i = 0; i < mutations.length; i++) {
+            const mt = mutations[i]?.target;
+            if (mt === observedTitleEl || mt?.parentNode === observedTitleEl) {
+              if (!watchNavPending) {
+                const videoId = extractCurrentVideoId(win.location?.href);
+                if (videoId) {
+                  const cached = getCachedTitle(videoId);
+                  if (cached) applyDocumentTitle(videoId, cached);
+                }
+              }
+              break;
+            }
+          }
+        }
         if (!observerBoundToPageManager) {
           const pm = tatSafeQueryOne(doc, 'ytd-page-manager');
           if (pm) {
@@ -555,6 +577,8 @@ export function installTitleAntiTranslate(ctx) {
               observer.disconnect();
               observer.observe(pm, { childList: true, subtree: true });
               observerBoundToPageManager = true;
+              observedTitleEl = null;
+              observeTitleEl();
             } catch {}
           }
         }
@@ -579,9 +603,10 @@ export function installTitleAntiTranslate(ctx) {
         for (let i = 0; i < mutations.length; i++) {
           if (activeVideoScanNeeded && (onShorts || fullScanNeeded)) break;
           const m = mutations[i];
+          const target = m.target;
+          if (observedTitleEl && (target === observedTitleEl || target?.parentNode === observedTitleEl)) continue;
           const added = m.addedNodes;
           if (!added || added.length === 0) continue;
-          const target = m.target;
           let targetIgnored;
           if (ignoredTargets && ignoredTargets.has(target)) {
             targetIgnored = true;
@@ -648,22 +673,7 @@ export function installTitleAntiTranslate(ctx) {
         observerBoundToPageManager = false;
       }
     }
-
-    const titleEl = tatSafeQueryOne(doc, 'title');
-    if (titleEl && !titleObserver) {
-      titleObserver = new win.MutationObserver(() => {
-        if (isApplying || watchNavPending || !isActive()) return;
-        const videoId = extractCurrentVideoId(win.location?.href);
-        if (!videoId) return;
-        const cached = getCachedTitle(videoId);
-        if (cached) applyDocumentTitle(videoId, cached);
-      });
-      try {
-        titleObserver.observe(titleEl, { childList: true, characterData: true, subtree: true });
-      } catch {
-        titleObserver = null;
-      }
-    }
+    observeTitleEl();
   }
 
   function start() {

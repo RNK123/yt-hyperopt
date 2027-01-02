@@ -2,6 +2,9 @@ import { PLAYER_EXCLUDE_SELECTOR, isDocumentFullscreen, isFn } from '../dom-help
 
 const MR_IMG_SELECTOR = 'img[src]';
 export const MR_IMG_EXCLUDE_SELECTOR = `${PLAYER_EXCLUDE_SELECTOR}, ytd-masthead`;
+export const MR_ACTIVE_PAGE_SELECTOR = 'ytd-page-manager > :not([hidden])';
+export const MR_SHORTS_EXCLUDE_SELECTOR =
+  '.reel-video-in-sequence-thumbnail, .reel-video-in-sequence-new, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-shorts';
 
 const MR_STOP_TAGS = new Set([
   'YTD-RICH-ITEM-RENDERER', 'YT-LOCKUP-VIEW-MODEL', 'YTD-RICH-GRID-ROW', 'YTD-RICH-GRID-RENDERER',
@@ -32,17 +35,21 @@ export function dom2IsExcludedImgAncestor(img) {
   return false;
 }
 
+export function mrIsExcludedImage(img, excludeSelector = MR_IMG_EXCLUDE_SELECTOR) {
+  if (!img) return true;
+  const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
+  const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
+  if (w > 0 && w <= 24 && h > 0 && h <= 24) return true;
+  if (img.parentElement !== undefined) return dom2IsExcludedImgAncestor(img);
+  return Boolean(isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : excludeSelector));
+}
+
 // 0 = offloadable, 1 = temporarily not offloadable, 2 = permanently excluded
 function classifyOffloadableImage(img) {
   if (!img || img.tagName !== 'IMG' || img.getAttribute?.('data-ytho-offloaded') === '1') return 1;
   const src = img.getAttribute('src');
   if (!src || src.startsWith('data:') || src.startsWith('blob:')) return 1;
-  const w = img.naturalWidth || Number(img.getAttribute?.('width')) || 0;
-  const h = img.naturalHeight || Number(img.getAttribute?.('height')) || 0;
-  if (w > 0 && w <= 24 && h > 0 && h <= 24) return 2;
-  if (img.parentElement !== undefined) return dom2IsExcludedImgAncestor(img) ? 2 : 0;
-  if (isFn(img.closest) && img.closest(img.__ythoNonPlayer ? 'ytd-masthead' : MR_IMG_EXCLUDE_SELECTOR)) return 2;
-  return 0;
+  return mrIsExcludedImage(img) ? 2 : 0;
 }
 
 export function isOffloadableImage(img) { return classifyOffloadableImage(img) === 0; }
@@ -73,7 +80,7 @@ export function mrGetPageManagerPartitions(doc) {
   if (!isFn(doc.querySelectorAll)) return { hiddenPages: [], visiblePages: [] };
   return {
     hiddenPages: doc.querySelectorAll('ytd-page-manager > [hidden]'),
-    visiblePages: doc.querySelectorAll('ytd-page-manager > :not([hidden])'),
+    visiblePages: doc.querySelectorAll(MR_ACTIVE_PAGE_SELECTOR),
   };
 }
 
@@ -90,13 +97,14 @@ export function mrDeleteChildRange(doc, kids, startIdx, endIdx) {
   }
 }
 
-function mrSplicePolymerContents(el, keepCount, minThreshold) {
+function mrSplicePolymerContents(el, keepCount, minThreshold, offloadedIndex = null) {
   const contents = el?.data?.contents;
   if (!Array.isArray(contents) || contents.length <= minThreshold || !isFn(el.splice)) return 0;
   const removeCount = contents.length - keepCount - (contents[contents.length - 1]?.continuationItemRenderer ? 1 : 0);
   if (removeCount <= 0) return 0;
   try {
     el.splice('data.contents', keepCount, removeCount);
+    if (offloadedIndex) offloadedIndex.pruneDisconnected();
     return removeCount;
   } catch {
     return 0;
@@ -116,7 +124,7 @@ function mrTrimTrailingContinuations(kids, minIdx) {
   return endIdx;
 }
 
-function mrPruneHiddenContainerChildren(doc, stats, container, keepCount, minThreshold) {
+function mrPruneHiddenContainerChildren(doc, stats, container, keepCount, minThreshold, offloadedIndex = null) {
   if (!container || !container.children) return 0;
   const kids = container.children;
   if (kids.length <= minThreshold) return 0;
@@ -124,7 +132,7 @@ function mrPruneHiddenContainerChildren(doc, stats, container, keepCount, minThr
   const endIdx = mrTrimTrailingContinuations(kids, keepCount);
   if (endIdx <= keepCount) return 0;
   const removeCount = endIdx - keepCount;
-  if (stats.currentlyOffloadedImages > 0) {
+  if (!offloadedIndex && stats.currentlyOffloadedImages > 0) {
     let offloadedRemoved = 0;
     for (let k = keepCount; k < endIdx; k++) {
       offloadedRemoved += mrCountOffloadedInSubtree(kids[k]);
@@ -140,13 +148,14 @@ function mrPruneHiddenContainerChildren(doc, stats, container, keepCount, minThr
   if (!mrDeleteChildRange(doc, kids, keepCount, endIdx)) {
     for (let k = endIdx - 1; k >= keepCount; k--) kids[k]?.remove?.();
   }
+  if (offloadedIndex) offloadedIndex.pruneDisconnected();
   return removeCount;
 }
 
 function mrQueryAllOrOne(root, sel) {
   if (isFn(root?.querySelectorAll)) {
     const list = root.querySelectorAll(sel);
-    if (list && list.length > 0) return list;
+    return list || [];
   }
   if (isFn(root?.querySelector)) {
     const one = root.querySelector(sel);
@@ -155,14 +164,14 @@ function mrQueryAllOrOne(root, sel) {
   return [];
 }
 
-function mrSpliceOrPrune(doc, stats, el, keep, min, getFallback, spliceKeep = keep, spliceMin = min) {
-  if (!el || mrSplicePolymerContents(el, spliceKeep, spliceMin) === 0) {
+function mrSpliceOrPrune(doc, stats, el, keep, min, getFallback, spliceKeep = keep, spliceMin = min, offloadedIndex = null) {
+  if (!el || mrSplicePolymerContents(el, spliceKeep, spliceMin, offloadedIndex) === 0) {
     const fb = getFallback();
-    if (fb) mrPruneHiddenContainerChildren(doc, stats, fb, keep, min);
+    if (fb) mrPruneHiddenContainerChildren(doc, stats, fb, keep, min, offloadedIndex);
   }
 }
 
-function mrRemoveActiveRange(doc, stats, el, kids, startIdx, endIdx) {
+function mrRemoveActiveRange(doc, stats, el, kids, startIdx, endIdx, offloadedIndex = null) {
   const count = endIdx - startIdx;
   if (count <= 0) return 0;
   // Active Polymer-managed containers must only be mutated via Polymer's splice()
@@ -171,10 +180,14 @@ function mrRemoveActiveRange(doc, stats, el, kids, startIdx, endIdx) {
     return 0;
   }
   let offloadedRemoved = 0;
-  for (let k = startIdx; k < endIdx; k++) offloadedRemoved += mrCountOffloadedInSubtree(kids[k]);
+  if (!offloadedIndex) {
+    for (let k = startIdx; k < endIdx; k++) offloadedRemoved += mrCountOffloadedInSubtree(kids[k]);
+  }
   try {
     el.splice('data.contents', startIdx, count);
-    if (offloadedRemoved > 0) {
+    if (offloadedIndex) {
+      offloadedIndex.pruneDisconnected();
+    } else if (offloadedRemoved > 0) {
       stats.currentlyOffloadedImages = Math.max(0, stats.currentlyOffloadedImages - offloadedRemoved);
     }
     return count;
@@ -190,16 +203,16 @@ function mrHasInitializedRect(rect) {
   return true;
 }
 
-export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount, highWater, opts = null) {
+function mrMeasureActiveContainerPrune(win, doc, el, container, keepCount, highWater, opts = null) {
   const scrollQuietMs = opts?.scrollQuietMs > 0 ? opts.scrollQuietMs : 2000;
-  if (opts?.lastScrollAt > 0 && Date.now() - opts.lastScrollAt < scrollQuietMs) return 0;
+  if (opts?.lastScrollAt > 0 && Date.now() - opts.lastScrollAt < scrollQuietMs) return null;
   const kids = container?.children;
-  if (!kids || kids.length === 0) return 0;
-  if (!Array.isArray(el?.data?.contents) || !isFn(el.splice) || el.data.contents.length !== kids.length) return 0;
+  if (!kids || kids.length === 0) return null;
+  if (!Array.isArray(el?.data?.contents) || !isFn(el.splice) || el.data.contents.length !== kids.length) return null;
   const endIdx = mrTrimTrailingContinuations(kids, keepCount);
-  if (endIdx <= highWater) return 0;
-  const vh = Number(win?.innerHeight) || 0;
-  if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return 0;
+  if (endIdx <= highWater) return null;
+  const vh = Number(opts?.vh) || Number(win?.innerHeight) || 0;
+  if (!(vh > 0 && isFn(kids[0]?.getBoundingClientRect))) return null;
 
   const budget = opts?.budget || null;
   let probes = 0;
@@ -211,7 +224,9 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
     return node?.getBoundingClientRect?.();
   };
 
-  const scrollY = Number(win?.scrollY) || Number(doc?.documentElement?.scrollTop) || Number(doc?.body?.scrollTop) || 0;
+  const scrollY = opts?.scrollY !== undefined
+    ? opts.scrollY
+    : (Number(win?.scrollY) || Number(doc?.documentElement?.scrollTop) || Number(doc?.body?.scrollTop) || 0);
   // When scrolled down (scrollY > 120), only prune tail items strictly far below the viewport
   // (rect.top > vh * 2.5) so removing tail items NEVER shifts scrollY upward.
   const cutoffTop =
@@ -220,7 +235,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
       : vh + Math.max(Math.round(vh * 1.5), 1400);
 
   const lastRect = readRect(kids[endIdx - 1]);
-  if (!mrHasInitializedRect(lastRect) || lastRect.top <= cutoffTop) return 0;
+  if (!mrHasInitializedRect(lastRect) || lastRect.top <= cutoffTop) return null;
 
   // Fast-path: estimate the cutoff index from container top & last item height to avoid O(log N) layout reads.
   let lo = keepCount;
@@ -230,7 +245,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
     const startRect = readRect(kids[lo]);
     if (mrHasInitializedRect(startRect)) {
       if (startRect.top > cutoffTop) {
-        return mrRemoveActiveRange(doc, stats, el, kids, lo, endIdx);
+        return { el, kids, startIdx: lo, endIdx };
       }
       const totalHeight = lastRect.top - startRect.top;
       if (totalHeight > 0) {
@@ -242,7 +257,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
             if (est > lo) {
               const prevRect = readRect(kids[est - 1]);
               if (mrHasInitializedRect(prevRect) && prevRect.top <= cutoffTop) {
-                return mrRemoveActiveRange(doc, stats, el, kids, est, endIdx);
+                return { el, kids, startIdx: est, endIdx };
               }
               hi = est - 1;
             }
@@ -251,7 +266,7 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
             if (lo <= hi) {
               const nextRect = readRect(kids[lo]);
               if (mrHasInitializedRect(nextRect) && nextRect.top > cutoffTop) {
-                return mrRemoveActiveRange(doc, stats, el, kids, lo, endIdx);
+                return { el, kids, startIdx: lo, endIdx };
               }
               lo += 1;
             }
@@ -261,10 +276,10 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
     }
   }
   while (lo < hi) {
-    if (probes >= maxProbes || (budget && budget.remaining <= 0)) return 0;
+    if (probes >= maxProbes || (budget && budget.remaining <= 0)) return null;
     const mid = (lo + hi) >>> 1;
     const rect = readRect(kids[mid]);
-    if (rect === undefined) return 0;
+    if (rect === undefined) return null;
     if (mrHasInitializedRect(rect) && rect.top > cutoffTop) {
       hi = mid;
     } else {
@@ -272,51 +287,73 @@ export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount
     }
   }
   const tailStart = lo;
-  return tailStart < endIdx ? mrRemoveActiveRange(doc, stats, el, kids, tailStart, endIdx) : 0;
+  return tailStart < endIdx ? { el, kids, startIdx: tailStart, endIdx } : null;
 }
 
-export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil, allowFeedTrim = true, lastScrollAt = 0) {
+export function mrPruneActiveContainer(win, doc, stats, el, container, keepCount, highWater, opts = null, offloadedIndex = null) {
+  const plan = mrMeasureActiveContainerPrune(win, doc, el, container, keepCount, highWater, opts);
+  if (!plan) return 0;
+  return mrRemoveActiveRange(doc, stats, plan.el, plan.kids, plan.startIdx, plan.endIdx, offloadedIndex);
+}
+
+export function mrPruneActivePageDom(win, doc, stats, page, seekPauseUntil, allowFeedTrim = true, lastScrollAt = 0, offloadedIndex = null) {
   if (!page || page.tagName === 'YTD-SHORTS' || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
   if (Date.now() < seekPauseUntil || isDocumentFullscreen(doc)) return;
   // On live /watch pages, never remove comments or #secondary suggestions — rely on
   // lossless offscreen image offloading, CSS content-visibility, and hidden engagement panel pruning.
   if (page.tagName === 'YTD-WATCH-FLEXY' || page.tagName === 'YTD-WATCH-GRID') {
-    mrPruneHiddenEngagementPanels(doc, stats, page);
+    mrPruneHiddenEngagementPanels(doc, stats, page, offloadedIndex);
     return;
   }
   if (!allowFeedTrim) return;
   if (lastScrollAt > 0 && Date.now() - lastScrollAt < 2000) return;
-  const opts = { lastScrollAt, scrollQuietMs: 2000, maxProbes: 8, budget: { remaining: 16 } };
+
+  // Read phase: measure viewport once and compute all splice ranges before mutating the DOM.
+  const vh = Number(win?.innerHeight) || 0;
+  const scrollY = Number(win?.scrollY) || Number(doc?.documentElement?.scrollTop) || Number(doc?.body?.scrollTop) || 0;
+  const opts = { lastScrollAt, scrollQuietMs: 2000, maxProbes: 8, budget: { remaining: 16 }, vh, scrollY };
+  const plans = [];
+
   for (const g of mrQueryAllOrOne(page, 'ytd-rich-grid-renderer')) {
     const gBox = g.querySelector?.('#contents');
     const isRow = Boolean(
       (Array.isArray(g.data?.contents) && g.data.contents[0]?.richGridRow) ||
       gBox?.children?.[0]?.tagName === 'YTD-RICH-GRID-ROW'
     );
-    mrPruneActiveContainer(win, doc, stats, g, gBox, isRow ? 6 : 20, isRow ? 10 : 32, opts);
-    if (opts.budget.remaining <= 0) return;
+    const plan = mrMeasureActiveContainerPrune(win, doc, g, gBox, isRow ? 6 : 20, isRow ? 10 : 32, opts);
+    if (plan) plans.push(plan);
+    if (opts.budget.remaining <= 0) break;
   }
-  if (page.tagName === 'YTD-SEARCH') {
+  if (opts.budget.remaining > 0 && page.tagName === 'YTD-SEARCH') {
     for (const s of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) {
-      mrPruneActiveContainer(win, doc, stats, s, s.querySelector?.('#contents'), 20, 32, opts);
-      if (opts.budget.remaining <= 0) return;
+      const plan = mrMeasureActiveContainerPrune(win, doc, s, s.querySelector?.('#contents'), 20, 32, opts);
+      if (plan) plans.push(plan);
+      if (opts.budget.remaining <= 0) break;
     }
   }
+
+  // Write phase: apply all splices in a single batch without interleaved layout reads.
+  if (plans.length === 0) return;
+  for (let i = 0; i < plans.length; i++) {
+    const p = plans[i];
+    mrRemoveActiveRange(doc, stats, p.el, p.kids, p.startIdx, p.endIdx, null);
+  }
+  if (offloadedIndex) offloadedIndex.pruneDisconnected();
 }
 
-export function mrPruneWatchSections(_doc, _stats, page, cKeep, cMin, sKeep, sMin, opts) {
+export function mrPruneWatchSections(_doc, _stats, page, cKeep, cMin, sKeep, sMin, opts, offloadedIndex = null) {
   // YouTube reuses the single <ytd-watch-flexy> element across SPA navigations:
   // only trim via Polymer's splice() so DOM children never desync from Polymer's stamper.
   // Skip splicing the comments section when the caller marks a same-video navigation.
   if (opts?.allowComments !== false) {
-    mrSplicePolymerContents(page.querySelector?.('ytd-comments ytd-item-section-renderer'), cKeep, cMin);
+    mrSplicePolymerContents(page.querySelector?.('ytd-comments ytd-item-section-renderer'), cKeep, cMin, null);
   }
   const secResults = page.querySelector?.('#secondary ytd-watch-next-secondary-results-renderer');
   const secItem = secResults?.querySelector?.('ytd-item-section-renderer');
-  mrSplicePolymerContents(secItem, sKeep, sMin);
+  mrSplicePolymerContents(secItem, sKeep, sMin, offloadedIndex);
 }
 
-export function mrPruneHiddenEngagementPanels(doc, stats, page) {
+export function mrPruneHiddenEngagementPanels(doc, stats, page, offloadedIndex = null) {
   if (!page || !isFn(page.querySelectorAll)) return;
   const hiddenPanels = page.querySelectorAll(
     'ytd-engagement-panel-section-list-renderer[visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"]'
@@ -326,35 +363,38 @@ export function mrPruneHiddenEngagementPanels(doc, stats, page) {
     if (!panel || !isFn(panel.querySelector)) continue;
     const isr = panel.querySelector('ytd-item-section-renderer');
     if (isr) {
-      mrSpliceOrPrune(doc, stats, isr, 2, 4, () => isr.querySelector?.('#contents'));
+      mrSpliceOrPrune(doc, stats, isr, 2, 4, () => isr.querySelector?.('#contents'), 2, 4, null);
     }
     const transcriptSegments = panel.querySelector('ytd-transcript-segment-list-renderer #segments-container');
     if (transcriptSegments) {
-      mrPruneHiddenContainerChildren(doc, stats, transcriptSegments, 2, 4);
+      mrPruneHiddenContainerChildren(doc, stats, transcriptSegments, 2, 4, null);
     }
   }
+  if (offloadedIndex && hiddenPanels.length > 0) offloadedIndex.pruneDisconnected();
 }
 
-export function mrPruneHiddenPageDom(doc, stats, page) {
+export function mrPruneHiddenPageDom(doc, stats, page, offloadedIndex = null) {
   if (!page || (!isFn(page.querySelector) && !isFn(page.querySelectorAll))) return;
   const tag = page.tagName;
   if (tag === 'YTD-BROWSE' || tag === 'YTD-CHANNEL-PAGE') {
     const grids = mrQueryAllOrOne(page, 'ytd-rich-grid-renderer');
     for (let i = 0; i < grids.length; i++) {
-      mrSpliceOrPrune(doc, stats, grids[i], 2, 4, () => grids[i].querySelector?.('#contents'), 2, 4);
+      mrSpliceOrPrune(doc, stats, grids[i], 2, 4, () => grids[i].querySelector?.('#contents'), 2, 4, null);
     }
     if (grids.length === 0 || tag === 'YTD-CHANNEL-PAGE') {
-      for (const el of mrQueryAllOrOne(page, 'ytd-section-list-renderer')) mrSplicePolymerContents(el, 2, 4);
-      for (const el of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) mrSplicePolymerContents(el, 2, 4);
+      for (const el of mrQueryAllOrOne(page, 'ytd-section-list-renderer')) mrSplicePolymerContents(el, 2, 4, null);
+      for (const el of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) mrSplicePolymerContents(el, 2, 4, null);
     }
+    if (offloadedIndex) offloadedIndex.pruneDisconnected();
   } else if (tag === 'YTD-SEARCH') {
-    for (const el of mrQueryAllOrOne(page, 'ytd-section-list-renderer')) mrSplicePolymerContents(el, 2, 4);
+    for (const el of mrQueryAllOrOne(page, 'ytd-section-list-renderer')) mrSplicePolymerContents(el, 2, 4, null);
     for (const el of mrQueryAllOrOne(page, 'ytd-item-section-renderer')) {
-      mrSpliceOrPrune(doc, stats, el, 2, 4, () => el.querySelector?.('#contents'));
+      mrSpliceOrPrune(doc, stats, el, 2, 4, () => el.querySelector?.('#contents'), 2, 4, null);
     }
+    if (offloadedIndex) offloadedIndex.pruneDisconnected();
   } else if (tag === 'YTD-WATCH-FLEXY' || tag === 'YTD-WATCH-GRID') {
-    mrPruneWatchSections(doc, stats, page, 2, 4, 2, 4);
-    mrPruneHiddenEngagementPanels(doc, stats, page);
+    mrPruneWatchSections(doc, stats, page, 2, 4, 2, 4, null, null);
+    mrPruneHiddenEngagementPanels(doc, stats, page, offloadedIndex);
   }
 }
 
@@ -446,12 +486,14 @@ export function mrCreateBatchedRestoreScheduler(win, config, savedImages, restor
   return { clearPendingRestores: clear, scheduleBatchedRestore: schedule, deletePendingRestore: remove };
 }
 
-export function mrCreateOffloadedImageIndex(offloadedImages) {
+export function mrCreateOffloadedImageIndex(offloadedImages, stats = null) {
   const byPage = new WeakMap();
   const imgToPage = new WeakMap();
+  const syncStat = () => { if (stats) stats.currentlyOffloadedImages = offloadedImages.size; };
 
   function track(img) {
     offloadedImages.add(img);
+    syncStat();
     const ownerPage = isFn(img?.closest) ? img.closest('ytd-page-manager > *') : null;
     if (!ownerPage) return;
     let pageSet = byPage.get(ownerPage);
@@ -465,6 +507,7 @@ export function mrCreateOffloadedImageIndex(offloadedImages) {
 
   function untrack(img) {
     offloadedImages.delete(img);
+    syncStat();
     const ownerPage = imgToPage.get(img);
     if (!ownerPage) return;
     const pageSet = byPage.get(ownerPage);
@@ -473,10 +516,14 @@ export function mrCreateOffloadedImageIndex(offloadedImages) {
   }
 
   function pruneDisconnected() {
-    if (offloadedImages.size === 0) return;
+    if (offloadedImages.size === 0) {
+      syncStat();
+      return;
+    }
     for (const img of offloadedImages) {
       if (!img || img.isConnected === false) untrack(img);
     }
+    syncStat();
   }
 
   function forEachOnPage(page, cb) {

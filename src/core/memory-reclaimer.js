@@ -1,11 +1,11 @@
 import { attachFullscreenListeners, bumpDeadline, clearTimer, extractCurrentVideoId, hasAnyKey, isDocumentFullscreen, isFn, onSharedEvent, runWhenDomReady, scheduleIdle, syncYthoCssAttributes } from './dom-helpers.js';
 import { mrCreateImageOffloadManager } from './memory-reclaimer/image-offload.js';
 import {
+  MR_ACTIVE_PAGE_SELECTOR,
   MR_IMG_EXCLUDE_SELECTOR,
-  dom2IsExcludedImgAncestor,
+  MR_SHORTS_EXCLUDE_SELECTOR,
   mrCanReleaseHydratedInitialGlobals,
   mrCleanPreviewPlayers,
-  mrCreateBatchedRestoreScheduler,
   mrCreateOffloadedImageIndex,
   mrDeleteChildRange,
   mrGetHiddenPages,
@@ -34,7 +34,7 @@ export function installMemoryReclaimer(ctx) {
   const restoredAt = new WeakMap();
   const SCROLL_RECLAIM_QUIET_MS = 400;
   const offloadedImages = new Set();
-  const offloadedIndex = mrCreateOffloadedImageIndex(offloadedImages);
+  const offloadedIndex = mrCreateOffloadedImageIndex(offloadedImages, stats);
   let cachedPageManager = null;
   function getPageManager() {
     if (cachedPageManager && cachedPageManager.isConnected === true) return cachedPageManager;
@@ -52,7 +52,9 @@ export function installMemoryReclaimer(ctx) {
   let scrollReclaimTimer = null;
   let scrollReclaimDueAt = 0;
   let scrollIdleHandle = null;
-  let lastScrollAt = 0;
+  let initialDeferredTimer = null;
+  let navEpoch = 0;
+  let lastScrollAt = Date.now();
   let lastScrollScanAt = 0;
   let lastScrollScanPage = null;
   let lastScrollScanContentsEl = null;
@@ -70,6 +72,7 @@ export function installMemoryReclaimer(ctx) {
   function resetScrollScanState() {
     lastScrollScanAt = 0;
     lastScrollScanPage = null;
+    lastScrollScanContentsEl = null;
     lastScrollScanChildCount = -1;
     lastScrollScanContentsCount = -1;
     lastScrollScanImgCount = -1;
@@ -87,9 +90,9 @@ export function installMemoryReclaimer(ctx) {
   // Native MV3 content.css applies all CSS rules at document_start keyed on html[data-ytho-*="1"]
   const syncCssAttributes = () => syncYthoCssAttributes(ctx);
 
-  const { offloadImage, restoreImage, clearPendingRestores, clearPendingOffloads, clearDeferredRestores, setupIntersectionObserver, observeImage, scanImages, restoreVisibleOffloaded } = mrCreateImageOffloadManager({
+  const { offloadImage, restoreImage, clearPendingRestores, clearPendingOffloads, clearDeferredRestores, setupIntersectionObserver, observeImage, scanImages, restoreVisibleOffloaded, teardown: teardownImageOffload } = mrCreateImageOffloadManager({
     win, doc, config, stats, natives, savedImages, restoredAt, offloadedImages, offloadedIndex, verifiedNonExcluded,
-    getPauseUntil, getLastScrollAt: () => lastScrollAt, cancelHiddenOffloadSlices, clearTimer, isDocumentFullscreen, dom2IsExcludedImgAncestor,
+    getPauseUntil, getLastScrollAt: () => lastScrollAt, cancelHiddenOffloadSlices, clearTimer, isDocumentFullscreen,
     excludeSelector: MR_IMG_EXCLUDE_SELECTOR, transparentGif: TRANSPARENT_1X1_GIF, getImgElements: mrGetImgElements,
   });
 
@@ -119,28 +122,29 @@ export function installMemoryReclaimer(ctx) {
 
   function scheduleChatPrune() {
     if (chatPruneTimer !== null) return;
-    chatPruneTimer = natives.setTimeout(() => { chatPruneTimer = null; pruneLiveChat(); }, 1500);
+    chatPruneTimer = natives.setTimeout.call(win, () => { chatPruneTimer = null; pruneLiveChat(); }, 1500);
   }
 
   function scheduleScan() {
     if (scanScheduled) return;
     scanScheduled = true;
-    scheduleIdle(natives, () => { scanScheduled = false; scanImages(doc); }, 500, 250);
+    scheduleIdle(natives, (deadline) => { scanScheduled = false; scanImages(doc, false, deadline); }, 500, 250);
   }
 
   function isLiveChatFrame() { return Boolean(win.location?.pathname?.startsWith('/live_chat')); }
 
   function clearChatObserver() {
     chatRetryTimer = clearTimer(natives, chatRetryTimer, win);
+    chatPruneTimer = clearTimer(natives, chatPruneTimer, win);
     if (domObserver) { domObserver.disconnect(); domObserver = null; }
     observedChatItems = null;
+    chatEls.items = null;
+    chatEls.scroller = null;
   }
 
   function detachStaleChatObserver() {
     if (!domObserver || (observedChatItems && observedChatItems.isConnected !== false)) return false;
     clearChatObserver();
-    chatEls.items = null;
-    chatEls.scroller = null;
     return true;
   }
 
@@ -185,12 +189,18 @@ export function installMemoryReclaimer(ctx) {
     } catch {}
   }
 
+  function clearPreviewHostObserver() {
+    if (previewHostObserver) {
+      previewHostObserver.disconnect?.();
+      previewHostObserver = null;
+    }
+    observedPreviewHost = null;
+    previewEndTimer = clearTimer(natives, previewEndTimer, win);
+  }
+
   function cleanupDetachedPreviewHost() {
     if (observedPreviewHost?.isConnected === false) {
-      previewHostObserver?.disconnect?.();
-      previewHostObserver = null;
-      observedPreviewHost = null;
-      previewEndTimer = clearTimer(natives, previewEndTimer, win);
+      clearPreviewHostObserver();
       return true;
     }
     return false;
@@ -233,15 +243,15 @@ export function installMemoryReclaimer(ctx) {
       // reload lands. Splicing it then drops threads the user already sees and desyncs the
       // continuation sentinel, so the next append shows the wrong threads. Only prune the
       // comments list on a real cross-video navigation.
-      mrPruneWatchSections(doc, stats, watchPage, 2, 4, 2, 4, { allowComments: !sameVideo });
-      mrPruneHiddenEngagementPanels(doc, stats, watchPage);
+      mrPruneWatchSections(doc, stats, watchPage, 2, 4, 2, 4, { allowComments: !sameVideo }, offloadedIndex);
+      mrPruneHiddenEngagementPanels(doc, stats, watchPage, offloadedIndex);
     }
   }
 
   function reclaimHiddenPageResources(page) {
     if (!page || purgedHiddenPages.has(page)) return;
     purgedHiddenPages.add(page);
-    mrPruneHiddenPageDom(doc, stats, page);
+    mrPruneHiddenPageDom(doc, stats, page, offloadedIndex);
     if (config.offloadOffscreenImages) {
       const imgs = mrGetImgElements(page);
       for (let j = 0; j < imgs.length; j++) {
@@ -344,11 +354,13 @@ export function installMemoryReclaimer(ctx) {
     releaseStaleInitialGlobals();
     if (!config.enabled || !isFn(doc.querySelectorAll)) return;
     navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
+    const epoch = ++navEpoch;
     const sched = isFn(natives?.setTimeout) ? (fn, ms) => natives.setTimeout.call(win, fn, ms) : setTimeout;
     navFinishPruneTimer = sched(() => {
       navFinishPruneTimer = null;
+      if (epoch !== navEpoch) return;
       scheduleIdle(natives, () => {
-        if (!config.enabled || doc.hidden || isDocumentFullscreen(doc)) return;
+        if (epoch !== navEpoch || !config.enabled || doc.hidden || isDocumentFullscreen(doc)) return;
         const hiddenPages = mrGetHiddenPages(doc, getPageManager());
         for (let i = 0; i < hiddenPages.length; i++) {
           if (!purgedHiddenPages.has(hiddenPages[i])) reclaimHiddenPageResources(hiddenPages[i]);
@@ -381,7 +393,10 @@ export function installMemoryReclaimer(ctx) {
       if (scrollReclaimTimer === null) scrollReclaimTimer = natives.setTimeout.call(win, onScrollReclaimTimer, 500);
       return;
     }
-    const activePage = doc.querySelector?.('ytd-page-manager > :not([hidden])') || doc;
+    if (lastScrollScanPage && lastScrollScanPage.isConnected === false) {
+      resetScrollScanState();
+    }
+    const activePage = doc.querySelector?.(MR_ACTIVE_PAGE_SELECTOR) || doc;
     let shouldScan = lastScrollScanAt === 0;
     let pageHeight = lastScrollScanHeight;
     let childCount = lastScrollScanChildCount;
@@ -419,9 +434,9 @@ export function installMemoryReclaimer(ctx) {
       lastScrollScanContentsCount = contentsCount;
       lastScrollScanImgCount = imgCount;
       lastScrollScanHeight = pageHeight;
-      scanImages(activePage);
+      scanImages(activePage, false, deadline);
     }
-    mrPruneActivePageDom(win, doc, stats, activePage, getPauseUntil(), Boolean(config.smartSpaHeapReset), lastScrollAt);
+    mrPruneActivePageDom(win, doc, stats, activePage, getPauseUntil(), Boolean(config.smartSpaHeapReset), lastScrollAt, offloadedIndex);
     if (!isLiveChatFrame() && doc.getElementById?.('inline-preview-player')) cleanPreviewPlayers();
   }
 
@@ -483,10 +498,10 @@ export function installMemoryReclaimer(ctx) {
         hiddenVisibleOffloadTimer = natives.setTimeout?.call(win, () => {
           hiddenVisibleOffloadTimer = null;
           if (!doc.hidden || !config.enabled) return;
-          const visiblePages = doc.querySelectorAll?.('ytd-page-manager > :not([hidden])') || [];
+          const visiblePages = doc.querySelectorAll?.(MR_ACTIVE_PAGE_SELECTOR) || [];
           const pageImgLists = [];
           for (let i = 0; i < visiblePages.length; i++) {
-            mrPruneActivePageDom(win, doc, stats, visiblePages[i], getPauseUntil(), Boolean(config.smartSpaHeapReset));
+            mrPruneActivePageDom(win, doc, stats, visiblePages[i], getPauseUntil(), Boolean(config.smartSpaHeapReset), lastScrollAt, offloadedIndex);
             if (config.offloadOffscreenImages) {
               const imgs = mrGetImgElements(visiblePages[i]);
               if (imgs.length > 0) pageImgLists.push(imgs);
@@ -506,7 +521,7 @@ export function installMemoryReclaimer(ctx) {
                 const list = pageImgLists[pageIdx];
                 if (imgIdx < list.length) {
                   const candidate = list[imgIdx++];
-                  if (!(isFn(candidate?.closest) && candidate.closest('.reel-video-in-sequence-thumbnail, .reel-video-in-sequence-new, ytd-reel-video-renderer, ytd-reel-video-renderer-cow, ytd-shorts'))) {
+                  if (!(isFn(candidate?.closest) && candidate.closest(MR_SHORTS_EXCLUDE_SELECTOR))) {
                     offloadImage(candidate);
                   }
                   done += 1;
@@ -555,14 +570,17 @@ export function installMemoryReclaimer(ctx) {
   }
 
   function onNavigate() {
+    navEpoch += 1;
     navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
     navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
+    clearChatObserver();
     cleanupDetachedPreviewHost();
     clearPendingRestores();
     clearDeferredRestores();
     clearPendingOffloads();
     cancelHiddenOffloadSlices();
     resetScrollScanState();
+    offloadedIndex.pruneDisconnected();
     releaseStaleInitialGlobals();
     if (config.enabled && ++navResourceTick % 3 === 0) clearExcessResourceTimings(40);
     purgeNow();
@@ -572,7 +590,13 @@ export function installMemoryReclaimer(ctx) {
   setupIntersectionObserver();
 
   function scheduleDeferredInitialWork() {
-    natives.setTimeout.call(win, () => { if (isLiveChatFrame()) setupChatObserver(); scheduleScan(); }, 1500);
+    initialDeferredTimer = clearTimer(natives, initialDeferredTimer, win);
+    initialDeferredTimer = natives.setTimeout.call(win, () => {
+      initialDeferredTimer = null;
+      if (!config.enabled) return;
+      if (isLiveChatFrame()) setupChatObserver();
+      scheduleScan();
+    }, 1500);
     if (!isLiveChatFrame() && !initialGlobalsReleased && isFn(natives?.setTimeout)) {
       postLoadGlobalsTimer = natives.setTimeout.call(win, () => {
         postLoadGlobalsTimer = null;
@@ -606,17 +630,38 @@ export function installMemoryReclaimer(ctx) {
   runWhenDomReady(ctx, startDeferredReclaim);
   ctx.onThumbnailImage = observeImage;
 
+  function destroy() {
+    navEpoch += 1;
+    initialDeferredTimer = clearTimer(natives, initialDeferredTimer, win);
+    postLoadGlobalsTimer = clearTimer(natives, postLoadGlobalsTimer, win);
+    navStartPruneTimer = clearTimer(natives, navStartPruneTimer, win);
+    navFinishPruneTimer = clearTimer(natives, navFinishPruneTimer, win);
+    hiddenPurgeTimer = clearTimer(natives, hiddenPurgeTimer, win);
+    hiddenVisibleOffloadTimer = clearTimer(natives, hiddenVisibleOffloadTimer, win);
+    cancelScrollReclaim();
+    clearChatObserver();
+    clearPreviewHostObserver();
+    teardownImageOffload();
+    resetScrollScanState();
+    win.removeEventListener?.('load', scheduleDeferredInitialWork);
+    win.removeEventListener?.('scroll', scheduleScrollReclaim, { capture: true });
+  }
+
   return {
     purgeNow,
     onNavigate,
+    destroy,
     updateConfig(changedKeys) {
       if (hasAnyKey(changedKeys, STYLE_KEYS)) syncCssAttributes();
       if (hasAnyKey(changedKeys, IO_KEYS)) { setupIntersectionObserver(); scanImages(doc, true); }
+      if (!config.enabled) {
+        clearPreviewHostObserver();
+        resetScrollScanState();
+        initialDeferredTimer = clearTimer(natives, initialDeferredTimer, win);
+      }
       if (hasAnyKey(changedKeys, CHAT_KEYS)) {
         if (!config.enabled || !config.pruneLiveChat) {
           clearChatObserver();
-          chatPruneTimer = clearTimer(natives, chatPruneTimer);
-          chatRetryTimer = clearTimer(natives, chatRetryTimer, win);
         } else if (isLiveChatFrame()) { detachStaleChatObserver(); if (!domObserver) setupChatObserver(0); }
       }
     },

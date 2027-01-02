@@ -327,29 +327,30 @@ export function installMediaOptimizer(ctx) {
   }
 
   let deferredMediaStarted = false;
+  const unsubs = [];
   function startDeferredMediaHooks() {
     if (deferredMediaStarted) return;
     deferredMediaStarted = true;
-    onSharedEvent(win, 'yt-navigate-start', () => {
+    unsubs.push(onSharedEvent(win, 'yt-navigate-start', () => {
       activeVideo = null;
       resetTrimGate();
       pruneDeadBuffers();
-    }, { passive: true });
-    onSharedEvent(win, 'yt-navigate-finish', pruneDeadBuffers, { passive: true });
-    onSharedEvent(doc, 'playing', (ev) => {
+    }, { passive: true }));
+    unsubs.push(onSharedEvent(win, 'yt-navigate-finish', pruneDeadBuffers, { passive: true }));
+    unsubs.push(onSharedEvent(doc, 'playing', (ev) => {
       const target = ev?.target;
       if (target && (target.tagName === 'VIDEO' || typeof target.currentTime === 'number')) {
         if (activeVideo !== target) resetTrimGate();
         activeVideo = target;
       }
       ensureTrimTimer();
-    }, { capture: true, passive: true });
+    }, { capture: true, passive: true }));
     const bumpSeekCooldown = () => {
       seekCooldownUntil = bumpDeadline(seekCooldownUntil, 15000);
       resetTrimGate();
     };
-    onSharedEvent(doc, 'seeking', bumpSeekCooldown, { capture: true, passive: true });
-    onSharedEvent(doc, 'seeked', bumpSeekCooldown, { capture: true, passive: true });
+    unsubs.push(onSharedEvent(doc, 'seeking', bumpSeekCooldown, { capture: true, passive: true }));
+    unsubs.push(onSharedEvent(doc, 'seeked', bumpSeekCooldown, { capture: true, passive: true }));
 
     const onPlaybackStopped = (ev) => {
       if (ev?.target && ev.target === activeVideo) activeVideo = null;
@@ -358,10 +359,10 @@ export function installMediaOptimizer(ctx) {
         stopTrimTimer();
       }
     };
-    onSharedEvent(doc, 'pause', onPlaybackStopped, { capture: true, passive: true });
-    onSharedEvent(doc, 'ended', onPlaybackStopped, { capture: true, passive: true });
+    unsubs.push(onSharedEvent(doc, 'pause', onPlaybackStopped, { capture: true, passive: true }));
+    unsubs.push(onSharedEvent(doc, 'ended', onPlaybackStopped, { capture: true, passive: true }));
 
-    onSharedEvent(doc, 'visibilitychange', () => {
+    unsubs.push(onSharedEvent(doc, 'visibilitychange', () => {
       hiddenTrimTimer = clearTimer(natives, hiddenTrimTimer, win);
       if (doc.hidden) {
         stopTrimTimer();
@@ -379,13 +380,25 @@ export function installMediaOptimizer(ctx) {
       } else if (config.enabled && config.trimMediaBuffer && trackedBuffers.size > 0 && getCachedPlayingVideo()) {
         ensureTrimTimer();
       }
-    }, { passive: true });
+    }, { passive: true }));
   }
 
   runWhenDomReady(ctx, startDeferredMediaHooks);
 
+  function destroy() {
+    stopTrimTimer();
+    activeVideo = null;
+    resetTrimGate();
+    trackedBuffers.clear();
+    for (let i = 0; i < unsubs.length; i++) {
+      try { unsubs[i]?.(); } catch {}
+    }
+    unsubs.length = 0;
+  }
+
   return {
     trimNow: (allowPausedHidden = false) => trimPastBuffers(allowPausedHidden, true),
+    destroy,
     updateConfig(changedKeys) {
       if (!changedKeys || changedKeys.has('enabled') || changedKeys.has('codecPolicy')) {
         ensureCodecWrappers();

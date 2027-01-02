@@ -50,20 +50,22 @@ export function installFlashbangDefender(ctx) {
   let retryTimer = null;
   let retryRaf = null;
   let shortsRelocateRaf = null;
-  let sliderSaveTimer = null;
-  let fsRefreshRaf = null;
-  let fsRefreshTimer = null;
-  let previewState = null;
-  let lastFilterKey = -1;
-  let lastRoot = null;
-  let lastFbOn = null;
-  let lastContrastOn = null;
-  let lastBrightStr = '';
-  let lastContrastStr = '';
-  let lastFilterStr = '';
-  let cachedActiveReel = null;
-  let cachedActiveReelTs = 0;
+  let sliderSaveTimer = null, fsRefreshRaf = null, fsRefreshTimer = null;
+  let filterSyncRaf = null, wheelRaf = null, nudgeRestoreRaf = null, nudgeRestoreTimer = null, nudgeRestoreFn = null;
+  let previewState = null, lastFilterKey = -1, lastRoot = null;
+  let lastFbOn = null, lastContrastOn = null, lastBrightStr = '', lastContrastStr = '', lastFilterStr = '';
+  let cachedActiveReel = null, cachedActiveReelTs = 0, destroyed = false;
+  const unsubs = [];
   const FB_ACTIVE_REEL_CACHE_TTL_MS = 1500;
+  function cancelRafSafe(id) {
+    if (id !== null && isFn(natives.cancelAnimationFrame)) { try { natives.cancelAnimationFrame(id); } catch {} }
+    return null;
+  }
+  function scheduleFilterSync() {
+    if (filterSyncRaf !== null) return;
+    if (!isFn(natives.requestAnimationFrame)) { syncFilterState(); return; }
+    filterSyncRaf = natives.requestAnimationFrame(() => { filterSyncRaf = null; if (!destroyed) syncFilterState(); });
+  }
   function applyConfigChange(partial) {
     if (isFn(ctx.onConfigChange)) ctx.onConfigChange(partial);
     else Object.assign(config, partial);
@@ -306,7 +308,7 @@ export function installFlashbangDefender(ctx) {
         const n = Number(inp.value);
         lbl.textContent = labelFn(n);
         onPreview(n);
-        syncFilterState();
+        scheduleFilterSync();
         updateButtonVisual();
         scheduleSliderSave();
       });
@@ -431,7 +433,6 @@ export function installFlashbangDefender(ctx) {
     btn.addEventListener('wheel', handleButtonWheel, { passive: false });
   }
 
-  let wheelRaf = null;
   function handleButtonWheel(e) {
     const dy = typeof e?.deltaY === 'number' ? e.deltaY : 0;
     if (dy === 0) return;
@@ -600,23 +601,10 @@ export function installFlashbangDefender(ctx) {
   }
 
   function clearMountTimers() {
-    retryTimer = clearTimer(natives, retryTimer);
-    if (retryRaf !== null) {
-      if (isFn(natives.cancelAnimationFrame)) {
-        try { natives.cancelAnimationFrame(retryRaf); } catch {}
-      }
-      retryRaf = null;
-    }
+    retryTimer = clearTimer(natives, retryTimer, win);
+    retryRaf = cancelRafSafe(retryRaf);
   }
-
-  function clearShortsRelocate() {
-    if (shortsRelocateRaf !== null) {
-      if (isFn(natives.cancelAnimationFrame)) {
-        try { natives.cancelAnimationFrame(shortsRelocateRaf); } catch {}
-      }
-      shortsRelocateRaf = null;
-    }
-  }
+  function clearShortsRelocate() { shortsRelocateRaf = cancelRafSafe(shortsRelocateRaf); }
 
   function mountButtonWithRetry(attempt = 0) {
     clearMountTimers();
@@ -680,43 +668,33 @@ export function installFlashbangDefender(ctx) {
   }
 
   function clearFsRefreshTimers() {
-    if (fsRefreshRaf !== null) {
-      if (isFn(natives.cancelAnimationFrame)) {
-        try { natives.cancelAnimationFrame(fsRefreshRaf); } catch {}
-      }
-      fsRefreshRaf = null;
-    }
-    fsRefreshTimer = clearTimer(natives, fsRefreshTimer);
+    fsRefreshRaf = cancelRafSafe(fsRefreshRaf);
+    fsRefreshTimer = clearTimer(natives, fsRefreshTimer, win);
   }
-
+  function flushNudgeRestore() {
+    nudgeRestoreRaf = cancelRafSafe(nudgeRestoreRaf);
+    nudgeRestoreTimer = clearTimer(natives, nudgeRestoreTimer, win);
+    if (nudgeRestoreFn) { const fn = nudgeRestoreFn; nudgeRestoreFn = null; fn(); }
+  }
   function nudgeVideoCompositor() {
     if (!config.enabled || !isGecko || !hasActiveVideoFilter()) return;
-    const href = win.location?.href || '';
-    const video = findActiveOrPrimaryVideo(doc, href);
+    flushNudgeRestore();
+    const video = findActiveOrPrimaryVideo(doc, win.location?.href || '');
     if (!video || !video.style || video.paused || video.ended || video.readyState < 2) return;
-
     const prevOpacity = video.style.opacity || '';
     const prevTransform = video.style.transform || '';
     // Visually indistinguishable (0.999 opacity + translateZ(0)) — forces Gecko WebRender
-    // to re-bind/repaint CSS-filtered <video> layers after fullscreen enter/exit
-    // without reflow or flashbang.
+    // to re-bind/repaint CSS-filtered <video> layers after fullscreen enter/exit without reflow.
     video.style.opacity = '0.999';
-    if (!prevTransform) {
-      video.style.transform = 'translateZ(0)';
-    }
+    if (!prevTransform) video.style.transform = 'translateZ(0)';
     const restore = () => {
-      if (video.style.opacity === '0.999') {
-        video.style.opacity = prevOpacity;
-      }
-      if (!prevTransform && video.style.transform === 'translateZ(0)') {
-        video.style.transform = '';
-      }
+      nudgeRestoreFn = null; nudgeRestoreRaf = null; nudgeRestoreTimer = null;
+      if (video.style.opacity === '0.999') video.style.opacity = prevOpacity;
+      if (!prevTransform && video.style.transform === 'translateZ(0)') video.style.transform = '';
     };
-    if (isFn(natives.requestAnimationFrame)) {
-      natives.requestAnimationFrame(restore);
-    } else {
-      natives.setTimeout(restore, 16);
-    }
+    nudgeRestoreFn = restore;
+    if (isFn(natives.requestAnimationFrame)) nudgeRestoreRaf = natives.requestAnimationFrame(restore);
+    else nudgeRestoreTimer = natives.setTimeout.call(win, restore, 16);
   }
 
   function scheduleFullscreenVideoRefresh() {
@@ -739,27 +717,42 @@ export function installFlashbangDefender(ctx) {
 
   attachFullscreenListeners(doc, config, scheduleFullscreenVideoRefresh);
 
-  onSharedEvent(win, 'yt-navigate-start', () => {
-    clearFsRefreshTimers();
-    clearMountTimers();
-    clearShortsRelocate();
+  unsubs.push(onSharedEvent(win, 'yt-navigate-start', () => {
+    clearFsRefreshTimers(); flushNudgeRestore(); clearMountTimers(); clearShortsRelocate();
+    wheelRaf = cancelRafSafe(wheelRaf); filterSyncRaf = cancelRafSafe(filterSyncRaf);
     closePopover();
     if (watchBtn.btn?.isConnected === false) Object.assign(watchBtn, fbMakeBtnState());
     if (shortsBtn.wrap?.isConnected === false) Object.assign(shortsBtn, fbMakeBtnState());
-  }, { passive: true });
-  onSharedEvent(win, 'yt-navigate-finish', syncAndMount, { passive: true });
-  onSharedEvent(win, 'yt-page-data-updated', () => mountButtonWithRetry(0), { passive: true });
+  }, { passive: true }));
+  unsubs.push(onSharedEvent(win, 'yt-navigate-finish', syncAndMount, { passive: true }));
+  unsubs.push(onSharedEvent(win, 'yt-page-data-updated', () => {
+    const onShorts = isShortsPath(win.location?.pathname);
+    const curBtn = onShorts ? shortsBtn.wrap : watchBtn.btn;
+    if (curBtn?.isConnected === true) return;
+    mountButtonWithRetry(0);
+  }, { passive: true }));
 
   let deferredUiInstalled = false;
   function installDeferredUi() {
-    if (deferredUiInstalled) return;
+    if (deferredUiInstalled || destroyed) return;
     deferredUiInstalled = true;
     syncAndMount();
   }
-
   runWhenDomReady(ctx, installDeferredUi);
 
+  function destroy() {
+    if (destroyed) return;
+    destroyed = true;
+    clearFsRefreshTimers(); flushNudgeRestore(); clearMountTimers(); clearShortsRelocate();
+    wheelRaf = cancelRafSafe(wheelRaf); filterSyncRaf = cancelRafSafe(filterSyncRaf);
+    sliderSaveTimer = clearTimer(natives, sliderSaveTimer, win);
+    closePopover();
+    for (let i = 0; i < unsubs.length; i++) { try { unsubs[i]?.(); } catch {} }
+    unsubs.length = 0;
+  }
+
   return {
+    destroy,
     updateConfig(changedKeys) {
       let hasPreviewKey = !changedKeys;
       let hasEnabled = false;
