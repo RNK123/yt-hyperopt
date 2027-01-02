@@ -1,7 +1,8 @@
 import { isObj } from '../dom-helpers.js';
 import {
+  getLowViewMinThreshold,
   isHomeFeedBrowseData,
-  isLowViewRecommendation,
+  isLowViewItemBelow,
   shouldFilterContinuationAction,
 } from './low-view-filter.js';
 
@@ -10,6 +11,7 @@ export * from './deferred-feed.js';
 
 const PT_HAS_OWN = Object.prototype.hasOwnProperty;
 const WATCH_NEXT_AD_KEYS = ['playerAds', 'adSlots', 'adPlacements'];
+const PT_WATCH_OPTS = { isWatchPath: true };
 export const PROMOTED_ITEM_KEY_SET = ptMkSet(
   'adSlotRenderer adSlotViewModel promotedSparklesWebRenderer compactPromotedVideoRenderer compactPromotedItemRenderer inFeedAdLayoutRenderer inFeedAdLayoutViewModel statementBannerRenderer merchandiseShelfRenderer ticketShelfRenderer brandVideoShelfRenderer feedNudgeRenderer inlineSurveyRenderer actionCompanionAdRenderer imageCompanionAdRenderer'
 );
@@ -55,7 +57,7 @@ function isCommercialShelfItem(item) {
   );
 }
 
-function hasFeedAdKey(obj) {
+function hasContentKeyInSet(obj, keySet) {
   if (!isObj(obj)) return false;
   if (
     obj.videoRenderer !== undefined ||
@@ -73,33 +75,13 @@ function hasFeedAdKey(obj) {
     return false;
   }
   for (const k in obj) {
-    if (PT_HAS_OWN.call(obj, k) && FEED_AD_KEY_SET.has(k) && obj[k] !== undefined) return true;
+    if (PT_HAS_OWN.call(obj, k) && keySet.has(k) && obj[k] !== undefined) return true;
   }
   return false;
 }
 
-function hasInfoPanelKey(obj) {
-  if (!isObj(obj)) return false;
-  if (
-    obj.videoRenderer !== undefined ||
-    obj.richItemRenderer !== undefined ||
-    obj.continuationItemRenderer !== undefined ||
-    obj.lockupViewModel !== undefined ||
-    obj.compactVideoRenderer !== undefined ||
-    obj.richGridRow !== undefined ||
-    obj.shortsLockupViewModel !== undefined ||
-    obj.gridVideoRenderer !== undefined ||
-    obj.playlistVideoRenderer !== undefined ||
-    obj.channelRenderer !== undefined ||
-    obj.playlistRenderer !== undefined
-  ) {
-    return false;
-  }
-  for (const k in obj) {
-    if (PT_HAS_OWN.call(obj, k) && INFO_PANEL_KEY_SET.has(k) && obj[k] !== undefined) return true;
-  }
-  return false;
-}
+const hasFeedAdKey = (obj) => hasContentKeyInSet(obj, FEED_AD_KEY_SET);
+const hasInfoPanelKey = (obj) => hasContentKeyInSet(obj, INFO_PANEL_KEY_SET);
 
 function isInfoPanelItem(item) {
   if (!isObj(item)) return false;
@@ -129,13 +111,13 @@ function isFeedAdItem(item) {
   return Array.isArray(itemSecContents) && itemSecContents.length === 1 && hasFeedAdKey(itemSecContents[0]);
 }
 
-function stripAdsFromArrayInPlace(arr, lowViewCfg = null, stripAds = true, stripInfo = false) {
+function stripAdsFromArrayInPlace(arr, minRecViews = 0, stripAds = true, stripInfo = false) {
   if (!Array.isArray(arr) || arr.length === 0) return 0;
   let w = 0;
   const len = arr.length;
   for (let i = 0; i < len; i++) {
     const item = arr[i];
-    if (!((stripAds && isFeedAdItem(item)) || (stripInfo && isInfoPanelItem(item)) || (lowViewCfg && isLowViewRecommendation(item, lowViewCfg)))) {
+    if (!((stripAds && isFeedAdItem(item)) || (stripInfo && isInfoPanelItem(item)) || (minRecViews > 0 && isLowViewItemBelow(item, minRecViews)))) {
       if (w !== i) arr[w] = item;
       w += 1;
     }
@@ -145,20 +127,20 @@ function stripAdsFromArrayInPlace(arr, lowViewCfg = null, stripAds = true, strip
   return len - w;
 }
 
-function stripAdsFromSectionListInPlace(sections, lowViewCfg = null, stripAds = true, stripInfo = false) {
+function stripAdsFromSectionListInPlace(sections, minRecViews = 0, stripAds = true, stripInfo = false) {
   if (!Array.isArray(sections) || sections.length === 0) return 0;
   let w = 0;
   let totalRemoved = 0;
   const len = sections.length;
   for (let i = 0; i < len; i++) {
     const item = sections[i];
-    if ((stripAds && isFeedAdItem(item)) || (stripInfo && isInfoPanelItem(item)) || (lowViewCfg && isLowViewRecommendation(item, lowViewCfg))) {
+    if ((stripAds && isFeedAdItem(item)) || (stripInfo && isInfoPanelItem(item)) || (minRecViews > 0 && isLowViewItemBelow(item, minRecViews))) {
       totalRemoved += 1;
       continue;
     }
     const sec = item?.itemSectionRenderer;
     if (sec && Array.isArray(sec.contents)) {
-      const secRemoved = stripAdsFromArrayInPlace(sec.contents, lowViewCfg, stripAds, stripInfo);
+      const secRemoved = stripAdsFromArrayInPlace(sec.contents, minRecViews, stripAds, stripInfo);
       if (secRemoved > 0) {
         totalRemoved += secRemoved;
         if (sec.contents.length === 0) continue;
@@ -166,7 +148,7 @@ function stripAdsFromSectionListInPlace(sections, lowViewCfg = null, stripAds = 
     }
     const row = item?.richGridRow;
     if (row && Array.isArray(row.contents)) {
-      const rowRemoved = stripAdsFromArrayInPlace(row.contents, lowViewCfg, stripAds, stripInfo);
+      const rowRemoved = stripAdsFromArrayInPlace(row.contents, minRecViews, stripAds, stripInfo);
       if (rowRemoved > 0) {
         totalRemoved += rowRemoved;
         if (row.contents.length === 0) continue;
@@ -179,7 +161,7 @@ function stripAdsFromSectionListInPlace(sections, lowViewCfg = null, stripAds = 
   return totalRemoved;
 }
 
-function stripAdsFromRichGrid(richGrid, lowViewCfg = null, stripAds = true, stripInfo = false) {
+function stripAdsFromRichGrid(richGrid, minRecViews = 0, stripAds = true, stripInfo = false) {
   if (!isObj(richGrid)) return 0;
   let removed = 0;
   if (stripAds) {
@@ -216,7 +198,7 @@ function stripAdsFromRichGrid(richGrid, lowViewCfg = null, stripAds = true, stri
         w += 1;
         continue;
       }
-      if ((stripAds && isFeedAdItem(entry)) || (stripInfo && isInfoPanelItem(entry)) || (lowViewCfg && isLowViewRecommendation(entry, lowViewCfg))) {
+      if ((stripAds && isFeedAdItem(entry)) || (stripInfo && isInfoPanelItem(entry)) || (minRecViews > 0 && isLowViewItemBelow(entry, minRecViews))) {
         removed += 1;
         continue;
       }
@@ -225,7 +207,7 @@ function stripAdsFromRichGrid(richGrid, lowViewCfg = null, stripAds = true, stri
       }
       const row = entry?.richGridRow;
       if (row && Array.isArray(row.contents)) {
-        const rowRemoved = stripAdsFromArrayInPlace(row.contents, lowViewCfg, stripAds, stripInfo);
+        const rowRemoved = stripAdsFromArrayInPlace(row.contents, minRecViews, stripAds, stripInfo);
         if (rowRemoved > 0) {
           removed += rowRemoved;
           if (row.contents.length === 0) continue;
@@ -233,7 +215,7 @@ function stripAdsFromRichGrid(richGrid, lowViewCfg = null, stripAds = true, stri
       }
       const shelf = entry?.richSectionRenderer?.content?.richShelfRenderer;
       if (shelf && Array.isArray(shelf.contents)) {
-        const shelfRemoved = stripAdsFromArrayInPlace(shelf.contents, lowViewCfg, stripAds, stripInfo);
+        const shelfRemoved = stripAdsFromArrayInPlace(shelf.contents, minRecViews, stripAds, stripInfo);
         if (shelfRemoved > 0) {
           removed += shelfRemoved;
           if (shelf.contents.length === 0) continue;
@@ -343,15 +325,17 @@ function stripPromoActionsInPlace(actions, config = null, opts = null, stripAds 
       removed += 1;
       continue;
     }
-    const lowViewCfg = config?.hideLowViewRecs && shouldFilterContinuationAction(act, opts) ? config : null;
-    if (stripAds || lowViewCfg || stripInfo) {
+    const minRecViews = config?.hideLowViewRecs && shouldFilterContinuationAction(act, opts)
+      ? getLowViewMinThreshold(config)
+      : 0;
+    if (stripAds || minRecViews > 0 || stripInfo) {
       const contItems = act?.appendContinuationItemsAction?.continuationItems;
       if (Array.isArray(contItems)) {
-        removed += stripAdsFromSectionListInPlace(contItems, lowViewCfg, stripAds, stripInfo);
+        removed += stripAdsFromSectionListInPlace(contItems, minRecViews, stripAds, stripInfo);
       }
       const reloadItems = act?.reloadContinuationItemsCommand?.continuationItems;
       if (Array.isArray(reloadItems)) {
-        removed += stripAdsFromSectionListInPlace(reloadItems, lowViewCfg, stripAds, stripInfo);
+        removed += stripAdsFromSectionListInPlace(reloadItems, minRecViews, stripAds, stripInfo);
       }
     }
     if (w !== i) actions[w] = act;
@@ -398,7 +382,9 @@ function stripShortsAdsFromEntriesInPlace(entries) {
 export function stripAdsFromFeedData(data, config, opts = null) {
   const stripAds = config?.trimWatchPayload !== false;
   const stripInfo = config?.hideInfoPanels !== false;
-  const lowViewHomeCfg = config?.hideLowViewRecs && isHomeFeedBrowseData(data, opts) ? config : null;
+  const minRecViews = config?.hideLowViewRecs && isHomeFeedBrowseData(data, opts)
+    ? getLowViewMinThreshold(config)
+    : 0;
   let uiTrimmed = stripCinematicEffects(data, config);
   if (stripAds) uiTrimmed += stripTopLevelAds(data);
   if (stripAds || stripInfo) uiTrimmed += stripAdEngagementPanels(data, stripAds, stripInfo);
@@ -428,13 +414,13 @@ export function stripAdsFromFeedData(data, config, opts = null) {
   const browseTabs =
     data.contents?.twoColumnBrowseResultsRenderer?.tabs ||
     data.contents?.singleColumnBrowseResultsRenderer?.tabs;
-  if (Array.isArray(browseTabs) && (stripAds || lowViewHomeCfg || stripInfo)) {
+  if (Array.isArray(browseTabs) && (stripAds || minRecViews > 0 || stripInfo)) {
     for (let i = 0; i < browseTabs.length; i++) {
       const content = browseTabs[i]?.tabRenderer?.content;
       if (!isObj(content)) continue;
-      if (content.richGridRenderer) uiTrimmed += stripAdsFromRichGrid(content.richGridRenderer, lowViewHomeCfg, stripAds, stripInfo);
+      if (content.richGridRenderer) uiTrimmed += stripAdsFromRichGrid(content.richGridRenderer, minRecViews, stripAds, stripInfo);
       const slr = content.sectionListRenderer;
-      if (slr && Array.isArray(slr.contents)) uiTrimmed += stripAdsFromSectionListInPlace(slr.contents, lowViewHomeCfg, stripAds, stripInfo);
+      if (slr && Array.isArray(slr.contents)) uiTrimmed += stripAdsFromSectionListInPlace(slr.contents, minRecViews, stripAds, stripInfo);
     }
   }
 
@@ -443,18 +429,18 @@ export function stripAdsFromFeedData(data, config, opts = null) {
     if (isObj(searchRes)) {
       const primarySlr = searchRes.primaryContents?.sectionListRenderer;
       if (primarySlr && Array.isArray(primarySlr.contents)) {
-        uiTrimmed += stripAdsFromSectionListInPlace(primarySlr.contents, null, stripAds, stripInfo);
+        uiTrimmed += stripAdsFromSectionListInPlace(primarySlr.contents, 0, stripAds, stripInfo);
       }
       const secondaryScr = searchRes.secondaryContents?.secondarySearchContainerRenderer;
       if (secondaryScr && Array.isArray(secondaryScr.contents)) {
-        uiTrimmed += stripAdsFromArrayInPlace(secondaryScr.contents, null, stripAds, stripInfo);
+        uiTrimmed += stripAdsFromArrayInPlace(secondaryScr.contents, 0, stripAds, stripInfo);
       }
     }
   }
 
   const topSlr = data.contents?.sectionListRenderer;
-  if (topSlr && Array.isArray(topSlr.contents) && (stripAds || lowViewHomeCfg || stripInfo)) {
-    uiTrimmed += stripAdsFromSectionListInPlace(topSlr.contents, lowViewHomeCfg, stripAds, stripInfo);
+  if (topSlr && Array.isArray(topSlr.contents) && (stripAds || minRecViews > 0 || stripInfo)) {
+    uiTrimmed += stripAdsFromSectionListInPlace(topSlr.contents, minRecViews, stripAds, stripInfo);
   }
 
   const stpTrimmed = stripAds ? stripServiceTrackingParams(data, config) : 0;
@@ -552,22 +538,14 @@ function stripWatchPrimaryBloat(item, config) {
   return removed;
 }
 
-function trimListInPlace(arr, budget, stripMovingThumbs = false, lowViewCfg = null, stripAds = true, stripInfo = false) {
+function trimListInPlace(arr, budget, stripMovingThumbs = false, minRecViews = 0, stripAds = true, stripInfo = false) {
   let w = 0;
   let continuations = null;
+  let overflow = null;
   let keptCount = 0;
   let dropped = 0;
   let infoDropped = 0;
   const len = arr.length;
-  let hasContinuation = false;
-  if (stripAds) {
-    for (let i = 0; i < len; i++) {
-      if (arr[i]?.continuationItemRenderer !== undefined) {
-        hasContinuation = true;
-        break;
-      }
-    }
-  }
 
   for (let i = 0; i < len; i++) {
     const item = arr[i];
@@ -582,13 +560,14 @@ function trimListInPlace(arr, budget, stripMovingThumbs = false, lowViewCfg = nu
       dropped += 1;
       continue;
     }
-    if ((stripAds && isPromotedItem(item)) || (lowViewCfg && isLowViewRecommendation(item, lowViewCfg))) {
+    if ((stripAds && isPromotedItem(item)) || (minRecViews > 0 && isLowViewItemBelow(item, minRecViews))) {
       dropped += 1;
       continue;
     }
     const isStructural = isSidebarStructuralItem(item);
-    if (stripAds && !isStructural && hasContinuation && keptCount >= budget) {
-      dropped += 1;
+    if (stripAds && !isStructural && keptCount >= budget) {
+      if (!overflow) overflow = [item];
+      else overflow.push(item);
       continue;
     }
     if (!isStructural) keptCount += 1;
@@ -597,13 +576,20 @@ function trimListInPlace(arr, budget, stripMovingThumbs = false, lowViewCfg = nu
     w += 1;
   }
 
-  if (!continuations && w === len) {
-    return { dropped, used: keptCount, infoDropped };
-  }
   if (continuations) {
+    if (overflow) dropped += overflow.length;
     for (let i = 0; i < continuations.length; i++) {
       arr[w++] = continuations[i];
     }
+  } else if (overflow) {
+    for (let i = 0; i < overflow.length; i++) {
+      const item = overflow[i];
+      if (stripAds) dropped += stripWatchSidebarCardBloat(item, stripMovingThumbs);
+      arr[w++] = item;
+    }
+  }
+  if (!continuations && w === len) {
+    return { dropped, used: keptCount, infoDropped };
   }
   arr.length = w;
   return { dropped, used: keptCount, infoDropped };
@@ -617,14 +603,13 @@ export function getWatchNextContainer(data) {
 export function trimWatchNextObject(data, config) {
   const stripAds = config?.trimWatchPayload !== false;
   const stripInfo = config?.hideInfoPanels !== false;
-  const lowViewCfg = config?.hideLowViewRecs ? config : null;
+  const minRecViews = config?.hideLowViewRecs ? getLowViewMinThreshold(config) : 0;
   let uiTrimmed = (stripAds ? stripTopLevelAds(data) : 0) + stripCinematicEffects(data, config);
-  const watchOpts = { isWatchPath: true };
   if (Array.isArray(data.onResponseReceivedActions)) {
-    uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedActions, config, watchOpts, stripAds, stripInfo);
+    uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedActions, config, PT_WATCH_OPTS, stripAds, stripInfo);
   }
   if (Array.isArray(data.onResponseReceivedEndpoints)) {
-    uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedEndpoints, config, watchOpts, stripAds, stripInfo);
+    uiTrimmed += stripPromoActionsInPlace(data.onResponseReceivedEndpoints, config, PT_WATCH_OPTS, stripAds, stripInfo);
   }
   const stripMovingThumbs = stripAds && (config?.maxInlinePreviewPlayers ?? 0) === 0;
 
@@ -673,7 +658,7 @@ export function trimWatchNextObject(data, config) {
   }
 
   const secObj = wnContainer?.secondaryResults?.secondaryResults;
-  if (secObj && Array.isArray(secObj.results) && (stripAds || lowViewCfg || stripInfo)) {
+  if (secObj && Array.isArray(secObj.results) && (stripAds || minRecViews > 0 || stripInfo)) {
     const results = secObj.results;
     const maxItems = Math.max(6, Number(config.maxInitialSidebarItems) || 12);
     let hasNestedSections = false;
@@ -691,12 +676,12 @@ export function trimWatchNextObject(data, config) {
       for (let i = 0; i < rLen; i++) {
         const item = results[i];
         if (!isObj(item)) continue;
-        if ((stripAds && isPromotedItem(item)) || (lowViewCfg && isLowViewRecommendation(item, lowViewCfg)) || (stripInfo && isInfoPanelItem(item))) {
+        if ((stripAds && isPromotedItem(item)) || (minRecViews > 0 && isLowViewItemBelow(item, minRecViews)) || (stripInfo && isInfoPanelItem(item))) {
           uiTrimmed += 1;
           continue;
         }
         if (Array.isArray(item.itemSectionRenderer?.contents)) {
-          const res = trimListInPlace(item.itemSectionRenderer.contents, remainingBudget, stripMovingThumbs, lowViewCfg, stripAds, stripInfo);
+          const res = trimListInPlace(item.itemSectionRenderer.contents, remainingBudget, stripMovingThumbs, minRecViews, stripAds, stripInfo);
           if (res.dropped > 0) uiTrimmed += res.dropped;
           remainingBudget = Math.max(0, remainingBudget - res.used);
           if (item.itemSectionRenderer.contents.length === 0 && (res.infoDropped || 0) > 0) {
@@ -711,7 +696,7 @@ export function trimWatchNextObject(data, config) {
       }
       if (rw !== rLen) results.length = rw;
     } else {
-      const res = trimListInPlace(results, maxItems, stripMovingThumbs, lowViewCfg, stripAds, stripInfo);
+      const res = trimListInPlace(results, maxItems, stripMovingThumbs, minRecViews, stripAds, stripInfo);
       if (res.dropped > 0) uiTrimmed += res.dropped;
     }
   }

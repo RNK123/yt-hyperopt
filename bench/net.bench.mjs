@@ -6,7 +6,6 @@ import {
   trimWatchNextPayload,
   trimAccountMenuObject,
   trimGuideObject,
-  extractCommentsTokenFromWatchNext,
 } from '../src/core/payload-trimmer.js';
 import { classifyTelemetryUrl } from '../src/core/telemetry-silencer.js';
 import {
@@ -384,7 +383,6 @@ export async function run() {
   const browseAdsPool = Array.from({ length: 4 }, (_, i) => makeBrowsePayloadJson(i, true));
   const browseCleanPool = Array.from({ length: 4 }, (_, i) => makeBrowsePayloadJson(i + 10, false));
   const watchNextPool = Array.from({ length: 4 }, (_, i) => makeWatchNextPayloadJson(i));
-  const watchNextObjs = watchNextPool.map((s) => JSON.parse(s));
   const playerPayloadPool = Array.from({ length: 4 }, (_, i) => makePlaybackRequestPayload(i));
   const telemetryUrls = makeTelemetryUrlBatch();
   const watchUrls = makeWatchUrlBatch();
@@ -423,17 +421,6 @@ export async function run() {
         if (res.trimmedItems <= 0) throw new Error('Expected trimmed watchNext');
       },
       { warmup: 8, samples: 9, itersPerSample: 15 }
-    )
-  );
-
-  results.push(
-    benchCase(
-      'extractCommentsTokenFromWatchNext',
-      (i) => {
-        const tok = extractCommentsTokenFromWatchNext(watchNextObjs[i & 3]);
-        if (!tok) throw new Error('Expected comments token');
-      },
-      { warmup: 20, samples: 9, itersPerSample: 5000 }
     )
   );
 

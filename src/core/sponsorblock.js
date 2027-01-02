@@ -1,5 +1,5 @@
-import { clearTimer, dispatchJsonEvent, extractCurrentVideoId, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isObj, isShortsHref, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
-import { SB_CONFIG_KEYS, SB_CACHE_TTL_MS, CATEGORY_META, TEXT_ENCODER, dom2SbSortedMeta, dom2GetSbSortedMeta, findActiveSegment, SB_MAX_IN_FLIGHT, filterValidSegments } from './sponsorblock/segment-utils.js';
+import { clearTimer, extractCurrentVideoId, findActiveOrPrimaryVideo, getPrimaryPlayer, hasAnyKey, isFn, isShortsHref, isStr, onSharedEvent, runWhenDomReady, setBounded } from './dom-helpers.js';
+import { SB_CONFIG_KEYS, SB_CACHE_TTL_MS, SB_NEGATIVE_CACHE_TTL_MS, CATEGORY_META, dom2GetSbSortedMeta, findActiveSegment, SB_MAX_IN_FLIGHT, filterValidSegments, sbProbeNextSegmentAndTrigger } from './sponsorblock/segment-utils.js';
 import { requestSegmentsViaBridge } from './sponsorblock/bridge.js';
 import { sbFetchDirectSegments } from './sponsorblock-direct-fetch.js';
 export * from './sponsorblock/segment-utils.js';
@@ -14,10 +14,17 @@ export function installSponsorBlock(ctx) {
   let activeVideoId = null;
   let activeSegments = [];
   let activeMaxEnds = [];
+  let activeDrawOrder = [];
+  let activeSegByUuid = new Map();
   let userUnskipped = new Set();
   let autoSkippedUUIDs = new Set();
   let attachedVideo = null;
   let attachedPlayer = null;
+  let cachedProgressHost = null;
+  let cachedProgressHref = '';
+  let cachedPlayerMatchedVid = null;
+  let cachedPlayerMatchedAt = 0;
+  let cachedPlayerMatchedVal = true;
   let precisionTimer = null;
   let scheduledSegUUID = null;
   let scheduledRate = 1;
@@ -30,7 +37,16 @@ export function installSponsorBlock(ctx) {
   let timeupdateAttached = false;
   let lastRenderedBarKey = '';
   let renderedBarEl = null;
+  let renderedMarkEls = [];
   let adHiddenBar = false;
+  let domReadyPromise = null;
+
+  function invalidatePlayerCaches() {
+    cachedProgressHost = null;
+    cachedProgressHref = '';
+    cachedPlayerMatchedVid = null;
+    cachedPlayerMatchedAt = 0;
+  }
 
   function resetTimeTracking() {
     lastCheckedTime = -1;
@@ -39,42 +55,36 @@ export function installSponsorBlock(ctx) {
 
   function setActiveSegments(segments) {
     activeSegments = segments;
+    activeSegByUuid = new Map();
     const len = segments.length;
     if (len === 0) {
       activeMaxEnds = [];
+      activeDrawOrder = [];
       return;
     }
-    const maxEnds = new Array(len);
-    let maxEnd = -Infinity;
-    for (let i = 0; i < len; i++) {
-      const end = segments[i]?.segment?.[1];
-      if (typeof end === 'number' && end > maxEnd) maxEnd = end;
-      maxEnds[i] = maxEnd;
+    const meta = dom2GetSbSortedMeta(segments);
+    activeDrawOrder = meta.drawOrder || segments;
+    if (meta.sorted && meta.prefixMaxEnds) {
+      activeMaxEnds = meta.prefixMaxEnds;
+    } else {
+      const maxEnds = new Array(len);
+      let maxEnd = -Infinity;
+      for (let i = 0; i < len; i++) {
+        const end = segments[i]?.segment?.[1];
+        if (typeof end === 'number' && end > maxEnd) maxEnd = end;
+        maxEnds[i] = maxEnd;
+      }
+      activeMaxEnds = maxEnds;
     }
-    activeMaxEnds = maxEnds;
+    for (let i = 0; i < len; i++) {
+      const seg = segments[i];
+      if (seg?.UUID) activeSegByUuid.set(seg.UUID, seg);
+    }
     if (attachedVideo) syncTimeUpdateListener(true);
   }
 
-  function computeNextTriggerTime(currentTime) {
-    const len = activeSegments.length;
-    if (len === 0) return Infinity;
-    const threshold = currentTime + 0.15;
-    let lo = 0;
-    let hi = len;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (activeMaxEnds[mid] > threshold) hi = mid;
-      else lo = mid + 1;
-    }
-    for (let i = lo; i < len; i++) {
-      const seg = activeSegments[i];
-      if (!seg || !Array.isArray(seg.segment)) continue;
-      if (isSkipped(seg)) continue;
-      if (currentTime < seg.segment[1] - 0.15) {
-        return seg.segment[0] - 3.0;
-      }
-    }
-    return Infinity;
+  function probeNextSegmentAndTrigger(currentTime) {
+    return sbProbeNextSegmentAndTrigger(activeSegments, activeMaxEnds, currentTime, userUnskipped, autoSkippedUUIDs);
   }
 
   function clearPrecisionTimer() {
@@ -95,6 +105,7 @@ export function installSponsorBlock(ctx) {
     } else if (forceQuery || lastRenderedBarKey) {
       doc.getElementById?.('yt-hyperopt-sb-bar')?.remove();
     }
+    renderedMarkEls = [];
     lastRenderedBarKey = '';
   }
 
@@ -102,13 +113,7 @@ export function installSponsorBlock(ctx) {
     retryTimer = clearTimer(natives, retryTimer);
     if (videoWaitObserver) { videoWaitObserver.disconnect(); videoWaitObserver = null; }
   }
-  function clearActiveUiAndTimers() {
-    clearPrecisionTimer();
-    clearVideoWait();
-    clearRenderedBar(true);
-    adHiddenBar = false;
-    clearToast();
-  }
+  function clearActiveUiAndTimers() { clearPrecisionTimer(); clearVideoWait(); clearRenderedBar(true); adHiddenBar = false; clearToast(); }
 
   function showUndoToast(seg, video) {
     clearToast();
@@ -160,22 +165,36 @@ export function installSponsorBlock(ctx) {
   }
 
   function findProgressBarHost(player, href) {
+    if (cachedProgressHost && cachedProgressHost.isConnected !== false && cachedProgressHref === href) {
+      return cachedProgressHost;
+    }
     const direct = player?.querySelector?.('.ytp-progress-bar') || player?.querySelector?.('.ytp-progress-list');
-    if (direct) return direct;
-    if (isShortsHref(href)) return null;
-    return doc.querySelector?.('.ytp-progress-bar') || doc.querySelector?.('.ytp-progress-list') || null;
+    const found = direct || (isShortsHref(href) ? null : (doc.querySelector?.('.ytp-progress-bar') || doc.querySelector?.('.ytp-progress-list') || null));
+    if (found) { cachedProgressHost = found; cachedProgressHref = href || ''; }
+    return found;
   }
 
   function isPlayerMatchedForActiveId(player) {
     if (!player) return true;
-    if (player.isConnected === false) return false;
-    try {
-      const loadedId = player.getVideoData?.()?.video_id;
-      if (isStr(loadedId) && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) return false;
-    } catch {
+    if (player.isConnected === false) {
+      invalidatePlayerCaches();
       return false;
     }
-    return true;
+    const now = Date.now();
+    if (cachedPlayerMatchedVid === activeVideoId && now - cachedPlayerMatchedAt < 500) {
+      return cachedPlayerMatchedVal;
+    }
+    let matched = true;
+    try {
+      const loadedId = player.getVideoData?.()?.video_id;
+      if (isStr(loadedId) && loadedId.length > 0 && activeVideoId && loadedId !== activeVideoId) matched = false;
+    } catch {
+      matched = false;
+    }
+    cachedPlayerMatchedVid = activeVideoId;
+    cachedPlayerMatchedAt = now;
+    cachedPlayerMatchedVal = matched;
+    return matched;
   }
 
   function renderMarkers(video) {
@@ -214,35 +233,52 @@ export function installSponsorBlock(ctx) {
       renderedBarEl = existingBar;
       return true;
     }
-    existingBar?.remove?.();
-    renderedBarEl = null;
-    lastRenderedBarKey = '';
 
-    const bar = doc.createElement('div');
-    bar.id = 'yt-hyperopt-sb-bar';
-    bar.style.cssText =
-      'position:absolute;inset:0;pointer-events:none;z-index:40;overflow:hidden;border-radius:2px;';
+    const drawOrder = activeDrawOrder.length === activeSegments.length ? activeDrawOrder : activeSegments;
+    const canReuseBar =
+      existingBar &&
+      existingBar.isConnected !== false &&
+      (!existingBar.parentElement || existingBar.parentElement === progressHost);
 
-    const drawOrder =
-      activeSegments.length > 1
-        ? activeSegments.slice().sort((a, b) => (b.segment[1] - b.segment[0]) - (a.segment[1] - a.segment[0]))
-        : activeSegments;
+    const bar = canReuseBar ? existingBar : doc.createElement('div');
+    if (!canReuseBar) {
+      existingBar?.remove?.();
+      bar.id = 'yt-hyperopt-sb-bar';
+      bar.style.cssText =
+        'position:absolute;inset:0;pointer-events:none;z-index:40;overflow:hidden;border-radius:2px;';
+      renderedMarkEls = [];
+    }
 
-    for (let i = 0; i < drawOrder.length; i++) {
+    // Diff marker DOM nodes in place instead of rebuilding the whole bar.
+    const count = drawOrder.length;
+    for (let i = 0; i < count; i++) {
       const seg = drawOrder[i];
       const rawStartPct = Math.max(0, Math.min(100, (seg.segment[0] / duration) * 100));
       const endPct = Math.max(rawStartPct, Math.min(100, (seg.segment[1] / duration) * 100));
       const widthPct = Math.max(0.3, Math.min(100, endPct - rawStartPct));
       const startPct = Math.max(0, Math.min(rawStartPct, 100 - widthPct));
-
-      const mark = doc.createElement('div');
-      mark.style.cssText =
+      const css =
         `position:absolute;top:0;bottom:0;left:${startPct.toFixed(3)}%;width:${widthPct.toFixed(3)}%;` +
         `min-width:2px;background:${CATEGORY_META[seg.category]?.[0] || '#00d400'};opacity:0.92;`;
-      bar.appendChild(mark);
+
+      let mark = renderedMarkEls[i];
+      if (mark && mark.style) {
+        if (mark.style.cssText !== css) mark.style.cssText = css;
+      } else {
+        mark = doc.createElement('div');
+        mark.style.cssText = css;
+        bar.appendChild(mark);
+        renderedMarkEls[i] = mark;
+      }
+    }
+    if (renderedMarkEls.length > count) {
+      for (let i = count; i < renderedMarkEls.length; i++) {
+        renderedMarkEls[i]?.remove?.();
+      }
+      renderedMarkEls.length = count;
     }
 
-    progressHost.appendChild(bar);
+    if (!canReuseBar) progressHost.appendChild(bar);
     renderedBarEl = bar;
     adHiddenBar = false;
     lastRenderedBarKey = barKey;
@@ -278,6 +314,7 @@ export function installSponsorBlock(ctx) {
   function getOrRefreshPlayer() {
     if (!attachedPlayer || attachedPlayer.isConnected === false) {
       attachedPlayer = getPrimaryPlayer(doc, win.location?.href);
+      invalidatePlayerCaches();
     }
     return attachedPlayer;
   }
@@ -300,35 +337,8 @@ export function installSponsorBlock(ctx) {
     showUndoToast(seg, video);
   }
 
-  function scheduleNextPrecisionSkip(video, force = false) {
-    if (!config.enabled || !config.sponsorBlock || !video || video.paused || activeSegments.length === 0 || !isVideoReadyForActiveId(video)) {
-      clearPrecisionTimer();
-      return;
-    }
-
-    const nowTime = video.currentTime;
-    // Binary-search sorted activeSegments for the first segment starting after nowTime
-    let lo = 0;
-    let hi = activeSegments.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (activeSegments[mid].segment[0] <= nowTime) lo = mid + 1;
-      else hi = mid;
-    }
-    let soonestSeg = null;
-    let soonestDelta = Infinity;
-    for (let i = lo; i < activeSegments.length; i++) {
-      const seg = activeSegments[i];
-      if (isSkipped(seg)) continue;
-      const delta = seg.segment[0] - nowTime;
-      if (delta > 3.0) break;
-      if (delta > 0 && delta < soonestDelta) {
-        soonestSeg = seg;
-        soonestDelta = delta;
-      }
-    }
-
-    if (!soonestSeg) {
+  function schedulePrecisionFromProbe(video, soonestSeg, soonestDelta, force = false) {
+    if (!config.enabled || !config.sponsorBlock || !video || video.paused || !soonestSeg || !isVideoReadyForActiveId(video)) {
       clearPrecisionTimer();
       return;
     }
@@ -352,9 +362,18 @@ export function installSponsorBlock(ctx) {
         skipSegment(active, video);
         const postTime = video.currentTime;
         lastCheckedTime = postTime;
-        nextTriggerTime = computeNextTriggerTime(postTime);
+        nextTriggerTime = probeNextSegmentAndTrigger(postTime).triggerTime;
       }
     }, ms);
+  }
+
+  function scheduleNextPrecisionSkip(video, force = false) {
+    if (!config.enabled || !config.sponsorBlock || !video || video.paused || activeSegments.length === 0 || !isVideoReadyForActiveId(video)) {
+      clearPrecisionTimer();
+      return;
+    }
+    const probe = probeNextSegmentAndTrigger(video.currentTime);
+    schedulePrecisionFromProbe(video, probe.soonestSeg, probe.soonestDelta, force);
   }
 
   function onTimeCheck(forceTimer = false) {
@@ -381,17 +400,17 @@ export function installSponsorBlock(ctx) {
     }
     if (barNeedsRestore) renderMarkers(attachedVideo);
 
-    // Re-arm auto-skipped segments on rewind/loop or forced check (including segments starting < 1.5s)
+    // Re-arm auto-skipped segments by iterating the tiny autoSkippedUUIDs Set.
     if (autoSkippedUUIDs.size > 0 && (t < lastCheckedTime - 0.5 || force)) {
-      for (let i = 0; i < activeSegments.length; i++) {
-        const seg = activeSegments[i];
-        if (!seg.UUID || !autoSkippedUUIDs.has(seg.UUID)) continue;
+      for (const uuid of autoSkippedUUIDs) {
+        const seg = activeSegByUuid.get(uuid);
+        if (!seg) continue;
         const start = seg.segment[0];
         if (
           t < start - 1.5 ||
           (start < 1.5 && t <= start + 0.25 && lastCheckedTime > start + 1.5)
         ) {
-          autoSkippedUUIDs.delete(seg.UUID);
+          autoSkippedUUIDs.delete(uuid);
         }
       }
     }
@@ -402,8 +421,9 @@ export function installSponsorBlock(ctx) {
     }
     const postTime = attachedVideo.currentTime;
     lastCheckedTime = postTime;
-    nextTriggerTime = computeNextTriggerTime(postTime);
-    scheduleNextPrecisionSkip(attachedVideo, force);
+    const probe = probeNextSegmentAndTrigger(postTime);
+    nextTriggerTime = probe.triggerTime;
+    schedulePrecisionFromProbe(attachedVideo, probe.soonestSeg, probe.soonestDelta, force);
     if (nextTriggerTime === Infinity && !barNeedsRestore && !isAdShowing()) {
       syncTimeUpdateListener(false);
     } else if (!timeupdateAttached) {
@@ -487,6 +507,7 @@ export function installSponsorBlock(ctx) {
     }
     attachedVideo = null;
     attachedPlayer = null;
+    invalidatePlayerCaches();
     resetTimeTracking();
   }
 
@@ -495,6 +516,7 @@ export function installSponsorBlock(ctx) {
     detachVideo();
     attachedVideo = video;
     attachedPlayer = getPrimaryPlayer(doc, win.location?.href);
+    invalidatePlayerCaches();
     for (let i = 0; i < videoEvents.length; i++) {
       video.addEventListener(videoEvents[i][0], videoEvents[i][1]);
     }
@@ -523,7 +545,11 @@ export function installSponsorBlock(ctx) {
         retryTimer = null;
         ensureVideoAttached(expectedVid, attempt + 1);
       }, attempt < 2 ? 200 : 400);
-    } else if (typeof MutationObserver === 'function' && doc?.body) {
+    } else if (typeof MutationObserver === 'function') {
+      const observeRoot =
+        getOrRefreshPlayer() ||
+        doc.querySelector?.('#movie_player, #player-container, ytd-player, ytd-shorts');
+      if (!observeRoot) return;
       const stopMo = () => { if (videoWaitObserver === mo) videoWaitObserver = null; mo.disconnect(); };
       const mo = new MutationObserver(() => {
         if (activeVideoId !== expectedVid || attachedVideo) { stopMo(); return; }
@@ -534,16 +560,10 @@ export function installSponsorBlock(ctx) {
         syncMarkersAndCheck(found);
       });
       videoWaitObserver = mo;
-      const observeRoot =
-        getOrRefreshPlayer() ||
-        doc.querySelector?.('#movie_player, #player-container, ytd-player, ytd-shorts') ||
-        doc.body;
       mo.observe(observeRoot, { childList: true, subtree: true });
       retryTimer = natives.setTimeout(() => { retryTimer = null; stopMo(); }, 10000);
     }
   }
-
-  const SB_NEGATIVE_CACHE_TTL_MS = 45000;
 
   function setCache(key, segments, ttlMs = SB_CACHE_TTL_MS) {
     setBounded(segmentCache, key, { segments, expiresAt: Date.now() + ttlMs }, 15);
@@ -551,18 +571,21 @@ export function installSponsorBlock(ctx) {
 
   function waitForDomContentLoaded() {
     if (!doc || doc.readyState !== 'loading' || !isFn(doc.addEventListener)) return Promise.resolve();
-    return new Promise((resolve) => {
-      let timer = null;
-      const done = () => {
-        if (timer === false) return;
-        clearTimer(natives, timer);
-        timer = false;
-        doc.removeEventListener?.('DOMContentLoaded', done);
-        resolve();
-      };
-      doc.addEventListener('DOMContentLoaded', done, { once: true });
-      timer = natives.setTimeout(done, 1200);
-    });
+    if (!domReadyPromise) {
+      domReadyPromise = new Promise((resolve) => {
+        let timer = null;
+        const done = () => {
+          if (timer === false) return;
+          clearTimer(natives, timer);
+          timer = false;
+          doc.removeEventListener?.('DOMContentLoaded', done);
+          resolve();
+        };
+        doc.addEventListener('DOMContentLoaded', done, { once: true });
+        timer = natives.setTimeout(done, 1200);
+      });
+    }
+    return domReadyPromise;
   }
 
   let cachedCatsRef = null;
@@ -577,6 +600,7 @@ export function installSponsorBlock(ctx) {
 
   async function fetchSegments(videoId, isPrefetch = false) {
     if (!videoId || !config.enabled || !config.sponsorBlock) return [];
+    let cachedP = null;
     const catsArr = Array.isArray(config.sponsorBlockCategories) ? config.sponsorBlockCategories : [];
     const cacheKey = `${videoId}:${getSortedCatsKey(catsArr)}`;
     const now = Date.now();
@@ -585,9 +609,11 @@ export function installSponsorBlock(ctx) {
       if (cached.expiresAt > now) return cached.segments;
       segmentCache.delete(cacheKey);
     }
-    if (inFlight.has(cacheKey)) return inFlight.get(cacheKey);
+    cachedP = inFlight.get(cacheKey);
+    if (cachedP) return cachedP;
 
-    const p = (async () => {
+    let p = null;
+    p = (async () => {
       try {
         // Prefer MV3 extension bridge -> background.js cross-tab cache (no DOMContentLoaded delay)
         let bridgePromise = null;
@@ -598,30 +624,35 @@ export function installSponsorBlock(ctx) {
         }
         if (bridgePromise) {
           const res = await bridgePromise;
-          if (!res || !res.ok) return [];
-          const segments = filterValidSegments(res.segments);
-          setCache(cacheKey, segments, segments.length === 0 ? SB_NEGATIVE_CACHE_TTL_MS : SB_CACHE_TTL_MS);
-          return segments;
+          if (res && res.ok) {
+            const segments = filterValidSegments(res.segments);
+            setCache(cacheKey, segments, segments.length === 0 ? SB_NEGATIVE_CACHE_TTL_MS : SB_CACHE_TTL_MS);
+            return segments;
+          }
+          // Fall through to direct fetch fallback when bridge reports { ok: false }.
         }
 
         // Direct fallback (e.g., Node unit tests without extension bridge)
-        if (!nativeFetch) return [];
+        if (!nativeFetch) {
+          setCache(cacheKey, [], SB_NEGATIVE_CACHE_TTL_MS);
+          return [];
+        }
         if (!isPrefetch && doc?.readyState === 'loading') {
           await waitForDomContentLoaded();
           if (!config.enabled || !config.sponsorBlock) return [];
         }
         const result = await sbFetchDirectSegments({ videoId, catsArr, nativeFetch, win, natives });
-        if (result.status === 'notFound') {
+        if (result.status === 'notFound' || result.status === 'failed') {
           setCache(cacheKey, [], SB_NEGATIVE_CACHE_TTL_MS);
           return [];
         }
-        if (result.status !== 'ok') return [];
         setCache(cacheKey, result.segments);
         return result.segments;
       } catch {
+        setCache(cacheKey, [], SB_NEGATIVE_CACHE_TTL_MS);
         return [];
       } finally {
-        inFlight.delete(cacheKey);
+        if (inFlight.get(cacheKey) === p) inFlight.delete(cacheKey);
       }
     })();
 
@@ -723,6 +754,7 @@ export function installSponsorBlock(ctx) {
     activeVideoId = null;
     lastNavHandledVid = null;
     lastNavHandledAt = 0;
+    invalidatePlayerCaches();
     clearActiveUiAndTimers();
   }, { passive: true });
   onSharedEvent(win, 'yt-navigate-finish', onNavigate, { passive: true });

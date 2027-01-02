@@ -264,15 +264,17 @@ function hasGuideFormattedTitle(sec) {
   return false;
 }
 
+function isMoreYtHostUrlStr(raw) {
+  if (!raw.includes('youtube')) return false;
+  if (raw.charCodeAt(0) === 47 && raw.charCodeAt(1) !== 47) return false;
+  const fastHost = ptExtractHostFast(raw);
+  if (fastHost !== null) return GUIDE_MORE_YT_HOSTS.has(fastHost);
+  const u = parseEndpointUrl(raw);
+  return Boolean(u && GUIDE_MORE_YT_HOSTS.has(u.hostname.toLowerCase()));
+}
+
 function hasMoreYtHostUrl(cmd) {
-  return cmdMatchesUrl(cmd, (raw) => {
-    if (!raw.includes('youtube')) return false;
-    if (raw.charCodeAt(0) === 47 && raw.charCodeAt(1) !== 47) return false;
-    const fastHost = ptExtractHostFast(raw);
-    if (fastHost !== null) return GUIDE_MORE_YT_HOSTS.has(fastHost);
-    const u = parseEndpointUrl(raw);
-    return Boolean(u && GUIDE_MORE_YT_HOSTS.has(u.hostname.toLowerCase()));
-  });
+  return cmdMatchesUrl(cmd, isMoreYtHostUrlStr);
 }
 
 const GUIDE_HIDDEN_ENTRY_BROWSE_IDS = ptMkSet(
@@ -280,30 +282,32 @@ const GUIDE_HIDDEN_ENTRY_BROWSE_IDS = ptMkSet(
 );
 const GUIDE_HIDDEN_ENTRY_ICONS = ptMkSet('FLAG FLAG_OUTLINE MY_VIDEOS CLAPPERBOARD MOVIES');
 
+function isHiddenGuideEntryUrlStr(raw) {
+  if (raw.charCodeAt(0) === 47 && raw.charCodeAt(1) !== 47) {
+    if (raw.startsWith('/reporthistory') && ptIsPathBoundary(raw, 14)) return true;
+    if (raw.startsWith('/my_videos') && ptIsPathBoundary(raw, 10)) return true;
+    if (raw.startsWith('/feed/storefront') && ptIsPathBoundary(raw, 16)) return true;
+    return false;
+  }
+  if (raw.startsWith('https://studio.youtube.com/') || (raw.startsWith('https://studio.youtube.com') && ptIsPathBoundary(raw, 26))) {
+    return true;
+  }
+  if (
+    !raw.includes('/reporthistory') &&
+    !raw.includes('studio.youtube.com') &&
+    !raw.includes('/feed/storefront') &&
+    !raw.includes('/my_videos')
+  ) {
+    return false;
+  }
+  const u = parseEndpointUrl(raw);
+  if (!u) return false;
+  if (u.hostname.toLowerCase() === 'studio.youtube.com') return true;
+  return u.pathname === '/reporthistory' || u.pathname === '/my_videos' || u.pathname === '/feed/storefront';
+}
+
 function hasHiddenGuideEntryUrl(cmd) {
-  return cmdMatchesUrl(cmd, (raw) => {
-    if (raw.charCodeAt(0) === 47 && raw.charCodeAt(1) !== 47) {
-      if (raw.startsWith('/reporthistory') && ptIsPathBoundary(raw, 14)) return true;
-      if (raw.startsWith('/my_videos') && ptIsPathBoundary(raw, 10)) return true;
-      if (raw.startsWith('/feed/storefront') && ptIsPathBoundary(raw, 16)) return true;
-      return false;
-    }
-    if (raw.startsWith('https://studio.youtube.com/') || (raw.startsWith('https://studio.youtube.com') && ptIsPathBoundary(raw, 26))) {
-      return true;
-    }
-    if (
-      !raw.includes('/reporthistory') &&
-      !raw.includes('studio.youtube.com') &&
-      !raw.includes('/feed/storefront') &&
-      !raw.includes('/my_videos')
-    ) {
-      return false;
-    }
-    const u = parseEndpointUrl(raw);
-    if (!u) return false;
-    if (u.hostname.toLowerCase() === 'studio.youtube.com') return true;
-    return u.pathname === '/reporthistory' || u.pathname === '/my_videos' || u.pathname === '/feed/storefront';
-  });
+  return cmdMatchesUrl(cmd, isHiddenGuideEntryUrlStr);
 }
 
 function isHiddenGuideSection(sec) {

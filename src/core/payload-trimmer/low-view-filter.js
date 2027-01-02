@@ -13,27 +13,31 @@ const LV_NUM_UNIT_RE =
   /(\d+(?:[., ]\d+)*)\s*(milliards?|billions?|mrd\.?|md\.?|млрд\.?|b(?![a-z\u00c0-\u024f])|millions?|mio\.?|млн\.?|mln\.?|m(?![a-z\u00c0-\u024f])|mille|thousands?|mil(?![a-z\u00c0-\u024f])|tsd\.?|тыс\.?|tys\.?|k(?![a-z\u00c0-\u024f])|億|亿|万|만)?/i;
 
 const LV_THOUSANDS_GROUP_RE = /^\d{1,3}(?:[.,]\d{3})+$/;
+const LV_NBSP_RE = /[\u00a0\u202f\u2009]/g;
+const LV_MULTI_WS_RE = /\s+/g;
+const LV_TRAILING_DOT_RE = /\.$/;
+const LV_SPACE_G_RE = / /g;
+const LV_SEP_G_RE = /[.,]/g;
+const LV_HYPHEN_G_RE = /-/g;
+const LV_UNDERSCORE_G_RE = /_/g;
+
+const LV_UNIT_MULT_MAP = new Map([
+  ['k', 1e3], ['mille', 1e3], ['thousand', 1e3], ['thousands', 1e3], ['mil', 1e3], ['tsd', 1e3], ['тыс', 1e3], ['tys', 1e3],
+  ['万', 1e4], ['만', 1e4],
+  ['m', 1e6], ['million', 1e6], ['millions', 1e6], ['mio', 1e6], ['млн', 1e6], ['mln', 1e6],
+  ['億', 1e8], ['亿', 1e8],
+  ['b', 1e9], ['md', 1e9], ['mrd', 1e9], ['billion', 1e9], ['billions', 1e9], ['milliard', 1e9], ['milliards', 1e9], ['млрд', 1e9],
+]);
 
 function lvUnitMultiplier(rawUnit) {
   if (!rawUnit) return 1;
-  const u = rawUnit.toLowerCase().replace(/\.$/, '');
-  if (u === 'k' || u === 'mille' || u === 'thousand' || u === 'thousands' || u === 'mil' || u === 'tsd' || u === 'тыс' || u === 'tys') {
-    return 1e3;
-  }
-  if (u === '万' || u === '만') return 1e4;
-  if (u === 'm' || u === 'million' || u === 'millions' || u === 'mio' || u === 'млн' || u === 'mln') {
-    return 1e6;
-  }
-  if (u === '億' || u === '亿') return 1e8;
-  if (u === 'b' || u === 'md' || u === 'mrd' || u === 'billion' || u === 'billions' || u === 'milliard' || u === 'milliards' || u === 'млрд') {
-    return 1e9;
-  }
-  return 1;
+  const u = rawUnit.toLowerCase().replace(LV_TRAILING_DOT_RE, '');
+  return LV_UNIT_MULT_MAP.get(u) || 1;
 }
 
 export function parseViewCountText(raw, isTrustedViewSlot = false) {
   if (!isStr(raw)) return null;
-  const s = raw.replace(/[\u00a0\u202f\u2009]/g, ' ').replace(/\s+/g, ' ').trim();
+  const s = raw.replace(LV_NBSP_RE, ' ').replace(LV_MULTI_WS_RE, ' ').trim();
   if (!s) return null;
   if (LV_LIVE_OR_TIME_RE.test(s)) return null;
   if (LV_ZERO_VIEW_RE.test(s)) return 0;
@@ -46,17 +50,17 @@ export function parseViewCountText(raw, isTrustedViewSlot = false) {
   const mult = lvUnitMultiplier(m[2]);
 
   if (mult > 1) {
-    const compact = numRaw.replace(/ /g, '');
+    const compact = numRaw.replace(LV_SPACE_G_RE, '');
     const normalized = LV_THOUSANDS_GROUP_RE.test(compact)
-      ? compact.replace(/[.,]/g, '')
+      ? compact.replace(LV_SEP_G_RE, '')
       : compact.replace(',', '.');
     const val = Number(normalized);
     return Number.isFinite(val) && val >= 0 ? Math.round(val * mult) : null;
   }
 
-  const compact = numRaw.replace(/ /g, '');
-  if (/^\d+$/.test(compact)) return Number(compact);
-  if (LV_THOUSANDS_GROUP_RE.test(compact)) return Number(compact.replace(/[.,]/g, ''));
+  const compact = numRaw.replace(LV_SPACE_G_RE, '');
+  if (LV_DIGITS_ONLY_RE.test(compact)) return Number(compact);
+  if (LV_THOUSANDS_GROUP_RE.test(compact)) return Number(compact.replace(LV_SEP_G_RE, ''));
   return null;
 }
 
@@ -187,7 +191,7 @@ function lvDecodeViewCountEntityVideoId(entityKey) {
   try {
     let normalized = entityKey.includes('%') ? decodeURIComponent(entityKey) : entityKey;
     if (normalized.includes('-') || normalized.includes('_')) {
-      normalized = normalized.replace(/-/g, '+').replace(/_/g, '/');
+      normalized = normalized.replace(LV_HYPHEN_G_RE, '+').replace(LV_UNDERSCORE_G_RE, '/');
     }
     const raw = atob(normalized);
     if (raw.length >= 13 && raw.charCodeAt(0) === 0x12 && raw.charCodeAt(1) === 11) {
@@ -378,11 +382,18 @@ export function extractShortsPlayerMeta(data) {
   return { videoId, views, isLive, isSubscribed };
 }
 
-export function isLowViewRecommendation(item, config) {
-  if (!config?.hideLowViewRecs) return false;
-  const minViews = Math.max(50, Number(config.minRecViews) || 500);
+export function getLowViewMinThreshold(config) {
+  return Math.max(50, Number(config?.minRecViews) || 500);
+}
+
+export function isLowViewItemBelow(item, minViews) {
   const views = extractRecommendationViewCount(item);
   return views !== null && views < minViews;
+}
+
+export function isLowViewRecommendation(item, config) {
+  if (!config?.hideLowViewRecs) return false;
+  return isLowViewItemBelow(item, getLowViewMinThreshold(config));
 }
 
 export function isHomeFeedBrowseData(data, opts = null) {

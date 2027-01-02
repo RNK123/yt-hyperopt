@@ -1,7 +1,7 @@
 import { isFn } from './dom-helpers.js';
 import { computeHashPrefix, filterValidSegments } from './sponsorblock/segment-utils.js';
 
-export const SB_DIRECT_FETCH_TIMEOUT_MS = 4500;
+export const SB_DIRECT_FETCH_TIMEOUT_MS = 5000;
 
 export function sbCancelBodySafe(res) {
   if (!res) return;
@@ -37,37 +37,52 @@ export async function sbFetchDirectSegments({ videoId, catsArr, nativeFetch, win
   let res = null;
   let bodyConsumed = false;
   let timedOut = false;
+
+  const clearPendingTimeout = () => {
+    if (timeoutId !== null) {
+      try {
+        if (clearTimeoutFn) clearTimeoutFn(timeoutId);
+      } catch {}
+      timeoutId = null;
+    }
+  };
   const cancelBody = () => {
     if (!res || bodyConsumed) return;
     bodyConsumed = true;
     sbCancelBodySafe(res);
   };
-  const timeoutPromise = new Promise((_, reject) => {
-    rejectTimeout = reject;
-  });
-  timeoutPromise.catch(() => {});
+  const createTimeoutPromise = () => {
+    if (!setTimeoutFn) return null;
+    const p = new Promise((_, reject) => {
+      rejectTimeout = reject;
+    });
+    p.catch(() => {});
+    timeoutId = setTimeoutFn(() => {
+      timeoutId = null;
+      timedOut = true;
+      if (ctrl) {
+        try { ctrl.abort(); } catch {}
+      }
+      cancelBody();
+      try { rejectTimeout?.(new Error('sb-direct-timeout')); } catch {}
+    }, SB_DIRECT_FETCH_TIMEOUT_MS);
+    return p;
+  };
+
   try {
     const opts = { priority: 'low' };
-    if (AC && setTimeoutFn) {
+    if (AC) {
       ctrl = new AC();
       opts.signal = ctrl.signal;
-      timeoutId = setTimeoutFn(() => {
-        timeoutId = null;
-        timedOut = true;
-        try {
-          ctrl.abort();
-        } catch {}
-        cancelBody();
-        try {
-          rejectTimeout?.(new Error('sb-direct-timeout'));
-        } catch {}
-      }, SB_DIRECT_FETCH_TIMEOUT_MS);
     }
+    // Always arm 5s timeout even when AbortController is unavailable.
+    const fetchTimeoutPromise = createTimeoutPromise();
     const fetchPromise = nativeFetch(url, opts);
     fetchPromise.then((lateRes) => {
       if (timedOut) sbCancelBodySafe(lateRes);
     }, () => {});
-    res = timeoutId !== null ? await Promise.race([fetchPromise, timeoutPromise]) : await fetchPromise;
+    res = fetchTimeoutPromise ? await Promise.race([fetchPromise, fetchTimeoutPromise]) : await fetchPromise;
+    clearPendingTimeout();
     if (!res) return { status: 'failed', segments: [] };
     if (res.status === 404) {
       cancelBody();
@@ -81,15 +96,18 @@ export async function sbFetchDirectSegments({ videoId, catsArr, nativeFetch, win
       cancelBody();
       return { status: 'failed', segments: [] };
     }
-    // The JSON parse consumes the body; bound it too in case a hanging
-    // stream never rejects on abort, and cancel the body if it fails.
-    bodyConsumed = true;
+    // Keep bodyConsumed = false until await res.json() resolves so error/timeout
+    // catches still cancel an unconsumed/hung response body.
+    const jsonTimeoutPromise = createTimeoutPromise();
     let json;
     try {
-      json = timeoutId !== null ? await Promise.race([res.json(), timeoutPromise]) : await res.json();
+      json = jsonTimeoutPromise ? await Promise.race([res.json(), jsonTimeoutPromise]) : await res.json();
+      bodyConsumed = true;
     } catch {
-      sbCancelBodySafe(res);
+      cancelBody();
       return { status: 'failed', segments: [] };
+    } finally {
+      clearPendingTimeout();
     }
     const match = Array.isArray(json) ? json.find((x) => x && x.videoID === videoId) : null;
     const segments = filterValidSegments(match && Array.isArray(match.segments) ? match.segments : []);
@@ -98,11 +116,6 @@ export async function sbFetchDirectSegments({ videoId, catsArr, nativeFetch, win
     cancelBody();
     return { status: 'failed', segments: [] };
   } finally {
-    if (timeoutId !== null) {
-      try {
-        if (clearTimeoutFn) clearTimeoutFn(timeoutId);
-      } catch {}
-      timeoutId = null;
-    }
+    clearPendingTimeout();
   }
 }

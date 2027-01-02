@@ -1,4 +1,5 @@
-import { callFetch, getApiEndpoint, getRequestUrl, getUrlHostname, isFn, isGooglevideoHost, isStaticCdnOrigin } from './dom-helpers.js';
+import { callFetch, getApiEndpoint, getRequestUrl, isFn, isGooglevideoHost, isStaticCdnOrigin } from './dom-helpers.js';
+import { tsRange, tsScanHostPathRange } from './telemetry-silencer.js';
 
 const PASSTHROUGH_HOSTS = new Set([
   'i.ytimg.com',
@@ -15,6 +16,15 @@ function isPassthroughHost(host) {
   return isGooglevideoHost(host) || PASSTHROUGH_HOSTS.has(host) || host.endsWith('.i.ytimg.com');
 }
 
+function isStaticAssetPath(urlStr, pathStart) {
+  if (pathStart < 0 || urlStr.charCodeAt(pathStart) !== 47) return false;
+  return (
+    urlStr.startsWith('/s/', pathStart) ||
+    urlStr.startsWith('/img/', pathStart) ||
+    urlStr.startsWith('/yts/', pathStart)
+  );
+}
+
 function isSameOriginYoutubeUrl(urlStr) {
   if (!urlStr) return false;
   const c0 = urlStr.charCodeAt(0);
@@ -29,6 +39,10 @@ export function installNetPipeline(ctx, handlers) {
   const { win, natives } = ctx;
   const nativeFetch = natives.fetch;
   if (!nativeFetch) return;
+
+  // Shared IC-3 WeakSets so player-shield/request-hooks.js skips duplicate ingestWatchNext/onShortsMetaParsed work.
+  const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
+  const trimmedWn = ctx.trimmedWatchNextObjs || (ctx.trimmedWatchNextObjs = new WeakSet());
 
   const { telemetry, pageLoad, watchTurbo, playerShield } = handlers;
   const onTelemetry = isFn(telemetry?.handleFetch) ? telemetry.handleFetch : null;
@@ -85,8 +99,6 @@ export function installNetPipeline(ctx, handlers) {
     const hasWn = wantTrim && isFn(ctx.onWatchNextParsed);
     const wantShortsMeta = endpoint === 'reel/reel_item_watch' && Boolean(config?.hideLowViewRecs && isFn(ctx.onShortsMetaParsed));
     if (!hasFeed && !hasWn && !wantShortsMeta && !wantCommentGuard) return promise;
-    const trimmedFeeds = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
-    const trimmedWn = ctx.trimmedWatchNextObjs || (ctx.trimmedWatchNextObjs = new WeakSet());
     const isNextEp = endpoint === 'next';
     return promise.then((res) => {
       if (!res || res.status !== 200 || !isFn(res.json) || res.__ytHyperOptFeedTrimmed) return res;
@@ -101,17 +113,19 @@ export function installNetPipeline(ctx, handlers) {
                 (data.contents?.twoColumnWatchNextResults !== undefined ||
                   data.contents?.singleColumnWatchNextResults !== undefined)
               ) {
-                ctx.commentGuard?.ingestWatchNext?.(data);
-                if (hasWn && !trimmedWn.has(data)) {
+                if (!trimmedWn.has(data)) {
                   trimmedWn.add(data);
-                  try { ctx.onWatchNextParsed(data); } catch {}
+                  try { ctx.commentGuard?.ingestWatchNext?.(data); } catch {}
+                  if (hasWn) {
+                    try { ctx.onWatchNextParsed(data); } catch {}
+                  }
                 }
-              } else {
+              } else if (!trimmedFeeds.has(data)) {
+                trimmedFeeds.add(data);
                 if (wantShortsMeta) {
                   try { ctx.onShortsMetaParsed(data, reqVideoId); } catch {}
                 }
-                if (hasFeed && !trimmedFeeds.has(data)) {
-                  trimmedFeeds.add(data);
+                if (hasFeed) {
                   try { ctx.onFeedParsed(data); } catch {}
                 }
               }
@@ -221,7 +235,13 @@ export function installNetPipeline(ctx, handlers) {
   }
 
   function downstreamBaseFetch(input, init) {
-    return callDownstream(this, input, init, arguments);
+    return callDownstream(this === undefined ? win : this, input, init, arguments);
+  }
+
+  function callStaticBypass(thisArg, input, init, args) {
+    return downstreamWrappers.length === 0
+      ? (init === undefined ? nativeFetch(input) : nativeFetch.call(thisArg, input, init))
+      : callDownstream(thisArg, input, init, args);
   }
 
   function hyperUnifiedFetch(input, init) {
@@ -234,6 +254,8 @@ export function installNetPipeline(ctx, handlers) {
 
     // Ultra-fast early exit: static CDN origins, googlevideo media, and same-origin
     // static asset paths never need telemetry/page-load/watch-turbo processing.
+    // Policy: external static CDN & googlevideo media always bypass downstreamWrappers
+    // directly to nativeFetch so zero-buffer streaming stays intact.
     if (typeof fastUrl === 'string' && fastUrl.startsWith('https://')) {
       if (isStaticCdnOrigin(fastUrl)) {
         return init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init);
@@ -249,31 +271,28 @@ export function installNetPipeline(ctx, handlers) {
       typeof fastUrl === 'string' &&
       fastUrl.charCodeAt(0) === 47 &&
       fastUrl.charCodeAt(1) !== 47 &&
-      (fastUrl.startsWith('/s/') || fastUrl.startsWith('/img/') || fastUrl.startsWith('/yts/'))
+      isStaticAssetPath(fastUrl, 0)
     ) {
-      return downstreamWrappers.length === 0
-        ? (init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init))
-        : callDownstream(this, input, init, arguments);
+      return callStaticBypass(this, input, init, arguments);
     }
 
     const urlStr = typeof fastUrl === 'string' ? fastUrl : getRequestUrl(input);
 
     const isSameOrigin = isSameOriginYoutubeUrl(urlStr);
-    if (isSameOrigin && typeof urlStr === 'string' && urlStr.charCodeAt(0) === 104) {
-      const pathStart = urlStr.charCodeAt(8) === 119 ? 23 : 21;
-      if (
-        urlStr.startsWith('/s/', pathStart) ||
-        urlStr.startsWith('/img/', pathStart) ||
-        urlStr.startsWith('/yts/', pathStart)
-      ) {
-        return downstreamWrappers.length === 0
-          ? (init === undefined ? nativeFetch(input) : nativeFetch.call(this, input, init))
-          : callDownstream(this, input, init, arguments);
+    let pathStart = -1;
+    if (isSameOrigin && typeof urlStr === 'string') {
+      pathStart = urlStr.charCodeAt(0) === 47 ? 0 : (urlStr.charCodeAt(8) === 119 ? 23 : 21);
+      if (isStaticAssetPath(urlStr, pathStart)) {
+        return callStaticBypass(this, input, init, arguments);
       }
     }
     if (!isSameOrigin) {
-      const host = getUrlHostname(urlStr);
-      if (host && isPassthroughHost(host)) return callFetch(nativeFetch, this, input, init, arguments);
+      if (tsScanHostPathRange(urlStr) && tsRange.he > tsRange.hs) {
+        const host = tsRange.up
+          ? urlStr.slice(tsRange.hs, tsRange.he).toLowerCase()
+          : urlStr.slice(tsRange.hs, tsRange.he);
+        if (isPassthroughHost(host)) return callFetch(nativeFetch, this, input, init, arguments);
+      }
     }
 
     if (onTelemetry) {
@@ -287,7 +306,17 @@ export function installNetPipeline(ctx, handlers) {
     const endpoint = getApiEndpoint(urlStr);
     if (!endpoint) {
       const resPromise = callDownstream(this, input, init, arguments);
-      if (isSameOrigin && onEmptyTimedtext && typeof urlStr === 'string' && urlStr.includes('/api/timedtext') && !urlStr.includes('&pot=') && !urlStr.includes('?pot=') && isFn(resPromise?.then)) {
+      if (
+        isSameOrigin &&
+        onEmptyTimedtext &&
+        typeof urlStr === 'string' &&
+        pathStart >= 0 &&
+        urlStr.charCodeAt(pathStart) === 47 &&
+        urlStr.startsWith('/api/timedtext', pathStart) &&
+        !urlStr.includes('&pot=') &&
+        !urlStr.includes('?pot=') &&
+        isFn(resPromise?.then)
+      ) {
         resPromise.then((res) => { if (res && res.status === 200 && res.headers?.get?.('content-length') === '0') { try { onEmptyTimedtext(urlStr); } catch {} } }, () => {});
       }
       return resPromise;

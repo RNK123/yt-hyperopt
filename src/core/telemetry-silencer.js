@@ -10,9 +10,37 @@ const EMPTY_204_PATH_RE =
 
 const TELEMETRY_HINT_RE = /log_event|log_interaction|play\.google\.com\/log|stats\/|ptracking|get_midroll_info|activeview|pagead\/|_204/;
 
-const YTI_PRESERVE_PREFIXES = 'att/ get_watch reel/ player next browse search feedback comment live_chat'.split(' ');
 const STATS_EMPTY204_PREFIXES = 'qoe delayplay ads'.split(' ');
-const PAGEAD_EMPTY204_PREFIXES = 'interaction adview paralleladview viewthroughconversion conversion gen_204 1p-user-list/ lvz ad_status'.split(' ');
+
+function isYtiPreservedAt(rawUrl, pos) {
+  switch (rawUrl.charCodeAt(pos)) {
+    case 97: return rawUrl.startsWith('att/', pos);
+    case 98: return rawUrl.startsWith('browse', pos);
+    case 99: return rawUrl.startsWith('comment', pos);
+    case 102: return rawUrl.startsWith('feedback', pos);
+    case 103: return rawUrl.startsWith('get_watch', pos);
+    case 108: return rawUrl.startsWith('live_chat', pos);
+    case 110: return rawUrl.startsWith('next', pos);
+    case 112: return rawUrl.startsWith('player', pos);
+    case 114: return rawUrl.startsWith('reel/', pos);
+    case 115: return rawUrl.startsWith('search', pos);
+    default: return false;
+  }
+}
+
+function isPageadEmpty204At(rawUrl, pos) {
+  switch (rawUrl.charCodeAt(pos)) {
+    case 49: return rawUrl.startsWith('1p-user-list/', pos);
+    case 97: return rawUrl.startsWith('adview', pos) || rawUrl.startsWith('ad_status', pos);
+    case 99: return rawUrl.startsWith('conversion', pos);
+    case 103: return rawUrl.startsWith('gen_204', pos);
+    case 105: return rawUrl.startsWith('interaction', pos);
+    case 108: return rawUrl.startsWith('lvz', pos);
+    case 112: return rawUrl.startsWith('paralleladview', pos);
+    case 118: return rawUrl.startsWith('viewthroughconversion', pos);
+    default: return false;
+  }
+}
 
 const SPOOF_GET_HEADER_JSON = (name) =>
   String(name).toLowerCase() === 'content-type' ? 'application/json' : null;
@@ -57,9 +85,20 @@ function hasNoOverride(rawUrl, start, end) {
 }
 
 // Reusable scratch range (sync single-threaded only; zero heap allocation per call)
-const tsRange = { hs: 0, he: 0, ps: -1, pe: 0, up: false };
+export const tsRange = { hs: 0, he: 0, ps: -1, pe: 0, up: false };
 
-function scanHostPathRange(rawUrl) {
+function tsFindPathEnd(rawUrl, ps) {
+  const len = rawUrl.length;
+  for (let i = ps; i < len; i++) {
+    const c = rawUrl.charCodeAt(i);
+    if (c === 63 || c === 35) return i;
+    if (c === 92) return -1;
+    if (c === 46 && i > ps && rawUrl.charCodeAt(i - 1) === 47) return -1;
+  }
+  return len;
+}
+
+export function tsScanHostPathRange(rawUrl) {
   const len = rawUrl.length;
   if (len === 0) return false;
   const c0 = rawUrl.charCodeAt(0);
@@ -107,15 +146,8 @@ function scanHostPathRange(rawUrl) {
     if (lastAt >= hs) hs = lastAt + 1;
   }
 
-  let end = ps === -1 ? he : len;
-  if (ps !== -1) {
-    for (let i = ps; i < len; i++) {
-      const c = rawUrl.charCodeAt(i);
-      if (c === 63 || c === 35) { end = i; break; }
-      if (c === 92) return false;
-      if (c === 46 && i > ps && rawUrl.charCodeAt(i - 1) === 47) return false;
-    }
-  }
+  let end = ps === -1 ? he : tsFindPathEnd(rawUrl, ps);
+  if (end === -1) return false;
   tsRange.hs = hs;
   tsRange.he = he;
   tsRange.ps = ps;
@@ -153,17 +185,6 @@ function isHotPreservedYtiAt(rawUrl, pos) {
   );
 }
 
-function findPathEndFast(rawUrl, ps) {
-  const len = rawUrl.length;
-  for (let i = ps; i < len; i++) {
-    const c = rawUrl.charCodeAt(i);
-    if (c === 63 || c === 35) return i;
-    if (c === 92) return -1;
-    if (c === 46 && i > ps && rawUrl.charCodeAt(i - 1) === 47) return -1;
-  }
-  return len;
-}
-
 function classifyPathRangeFast(rawUrl, ps, pe) {
   const pLen = pe - ps;
   if (pLen > 1) {
@@ -181,7 +202,7 @@ function classifyPathRangeFast(rawUrl, ps, pe) {
         if (rawUrl.startsWith('pcs/activeview', p) && hasNoOverride(rawUrl, p + 14, pe)) return 'json200';
       } else if (c2 === 101) { // 'e'
         if (rawUrl.startsWith('error_204', p) && hasNoOverride(rawUrl, p + 9, pe)) return 'json200';
-      } else if (startsWithAnyAt(rawUrl, p, YTI_PRESERVE_PREFIXES)) {
+      } else if (isYtiPreservedAt(rawUrl, p)) {
         return null;
       }
     } else if (c1 === 97 && pLen > 5 && rawUrl.startsWith('/api/', ps)) {
@@ -197,7 +218,7 @@ function classifyPathRangeFast(rawUrl, ps, pe) {
       if (
         (rawUrl.startsWith('/ptracking', ps) && hasNoOverride(rawUrl, ps + 10, pe)) ||
         (rawUrl.startsWith('/pcs/activeview', ps) && hasNoOverride(rawUrl, ps + 15, pe)) ||
-        (rawUrl.startsWith('/pagead/', ps) && startsWithAnyAt(rawUrl, ps + 8, PAGEAD_EMPTY204_PREFIXES) && hasNoOverride(rawUrl, ps + 8, pe))
+        (rawUrl.startsWith('/pagead/', ps) && isPageadEmpty204At(rawUrl, ps + 8) && hasNoOverride(rawUrl, ps + 8, pe))
       ) {
         return 'empty204';
       }
@@ -222,23 +243,21 @@ function classifyPathRangeFast(rawUrl, ps, pe) {
   return null;
 }
 
+function classifyFastKnownPath(rawUrl, ps, baseHref) {
+  if (rawUrl.charCodeAt(ps + 1) === 121 && rawUrl.startsWith('/youtubei/v1/', ps) && isHotPreservedYtiAt(rawUrl, ps + 13)) {
+    return null;
+  }
+  const pe = tsFindPathEnd(rawUrl, ps);
+  return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, ps, pe);
+}
+
 function classifySameOriginYoutubeUrl(rawUrl, baseHref = 'https://www.youtube.com/') {
   if (!rawUrl || !isStr(rawUrl)) return null;
   const len = rawUrl.length;
   const c0 = rawUrl.charCodeAt(0);
-  if (c0 === 47 && rawUrl.charCodeAt(1) !== 47) {
-    if (rawUrl.charCodeAt(1) === 121 && rawUrl.startsWith('/youtubei/v1/') && isHotPreservedYtiAt(rawUrl, 13)) {
-      return null;
-    }
-    const pe = findPathEndFast(rawUrl, 0);
-    return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, 0, pe);
-  }
+  if (c0 === 47 && rawUrl.charCodeAt(1) !== 47) return classifyFastKnownPath(rawUrl, 0, baseHref);
   if (c0 === 104 && len > 24 && rawUrl.startsWith('https://www.youtube.com/')) {
-    if (rawUrl.charCodeAt(24) === 121 && rawUrl.startsWith('youtubei/v1/', 24) && isHotPreservedYtiAt(rawUrl, 36)) {
-      return null;
-    }
-    const pe = findPathEndFast(rawUrl, 23);
-    return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, 23, pe);
+    return classifyFastKnownPath(rawUrl, 23, baseHref);
   }
   return classifyTelemetryUrl(rawUrl, baseHref);
 }
@@ -250,11 +269,7 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
   if (c0 === 104) {
     if (isStaticCdnOrigin(rawUrl)) return null;
     if (len > 24 && rawUrl.startsWith('https://www.youtube.com/')) {
-      if (rawUrl.charCodeAt(24) === 121 && rawUrl.startsWith('youtubei/v1/', 24) && isHotPreservedYtiAt(rawUrl, 36)) {
-        return null;
-      }
-      const pe = findPathEndFast(rawUrl, 23);
-      return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, 23, pe);
+      return classifyFastKnownPath(rawUrl, 23, baseHref);
     }
     if (len >= 27 && rawUrl.charCodeAt(8) === 112 && rawUrl.startsWith('https://play.google.com/log')) {
       if (len === 27 || rawUrl.charCodeAt(27) === 63 || rawUrl.charCodeAt(27) === 35) return 'json200';
@@ -271,14 +286,10 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
       }
     }
   } else if (c0 === 47 && rawUrl.charCodeAt(1) !== 47) {
-    if (rawUrl.charCodeAt(1) === 121 && rawUrl.startsWith('/youtubei/v1/') && isHotPreservedYtiAt(rawUrl, 13)) {
-      return null;
-    }
-    const pe = findPathEndFast(rawUrl, 0);
-    return pe === -1 ? classifyTelemetryFallback(rawUrl, baseHref) : classifyPathRangeFast(rawUrl, 0, pe);
+    return classifyFastKnownPath(rawUrl, 0, baseHref);
   }
   if (!TELEMETRY_HINT_RE.test(rawUrl)) return null;
-  if (!scanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
+  if (!tsScanHostPathRange(rawUrl)) return classifyTelemetryFallback(rawUrl, baseHref);
 
   const { hs, he, ps, pe, up } = tsRange;
   if (he > hs) {
@@ -299,7 +310,7 @@ export function classifyTelemetryUrl(rawUrl, baseHref = 'https://www.youtube.com
 }
 
 function pathEndsWithGenerate204(urlStr, baseHref) {
-  if (scanHostPathRange(urlStr)) {
+  if (tsScanHostPathRange(urlStr)) {
     return tsRange.ps !== -1 && tsRange.pe - tsRange.ps >= 13 && urlStr.startsWith('/generate_204', tsRange.pe - 13);
   }
   try {
@@ -317,7 +328,6 @@ export function installTelemetrySilencer(ctx) {
     if (
       win.navigator?.onLine === false &&
       isStr(urlStr) &&
-      urlStr.includes('/generate_204') &&
       pathEndsWithGenerate204(urlStr, win.location?.href || 'https://www.youtube.com/')
     ) {
       return null;
@@ -365,7 +375,7 @@ export function installTelemetrySilencer(ctx) {
     const nativeBeacon = win.navigator.sendBeacon;
     win.navigator.sendBeacon = function hyperSendBeacon(url) {
       if (config.enabled && config.silenceTelemetry) {
-        const mode = classifyActive(String(url));
+        const mode = classifyActive(isStr(url) ? url : String(url));
         if (mode !== null) {
           stats.telemetrySilenced += 1;
           return true;
@@ -427,17 +437,16 @@ export function installTelemetrySilencer(ctx) {
     xhrProto.open = function hyperXhrOpen(_, url) {
       const urlStr = isStr(url) ? url : String(url);
       let st = getXhrState(this);
+      const isYtiPath = urlStr.includes('/youtubei/v1/');
       if (!st) {
         if (urlStr.charCodeAt(0) === 104 && isStaticCdnOrigin(urlStr)) {
           return nativeOpen.apply(this, arguments);
         }
-        if (urlStr.includes('googlevideo.com') && !urlStr.includes('/youtubei/v1/')) {
+        if (urlStr.includes('googlevideo.com') && !isYtiPath) {
           return nativeOpen.apply(this, arguments);
         }
       }
-      const isYti =
-        (isFn(ctx.onXhrSend) || isFn(ctx.onXhrHeader)) &&
-        urlStr.includes('/youtubei/v1/');
+      const isYti = (isFn(ctx.onXhrSend) || isFn(ctx.onXhrHeader)) && isYtiPath;
       const mode = config.enabled && config.silenceTelemetry ? classifyActive(urlStr) : null;
       if (st || isYti || mode !== null) {
         if (!st) st = getOrCreateState(this);
@@ -456,6 +465,7 @@ export function installTelemetrySilencer(ctx) {
         if (st) {
           st.gen += 1;
           st.mode = null;
+          st.url = null;
           if (st.spoofed) clearSpoofedProps(this, st);
         }
         return nativeAbort.apply(this, arguments);

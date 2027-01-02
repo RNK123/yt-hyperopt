@@ -65,26 +65,21 @@ export const PT_SEC_FIRST_CH_MASK = 0xe9127;
 export const PT_TOP_AD_LENS = [12, 10, 15];
 
 export function ptJoinBounds(raw, bounds, extraBounds = null) {
-  let out = '[';
-  let first = true;
+  const parts = [];
   for (let i = 0; i < bounds.length; i += 2) {
-    if (!first) out += ',';
-    first = false;
-    out += raw.slice(bounds[i], bounds[i + 1]);
+    parts.push(raw.slice(bounds[i], bounds[i + 1]));
   }
   if (extraBounds) {
     for (let i = 0; i < extraBounds.length; i += 2) {
-      if (!first) out += ',';
-      first = false;
-      out += raw.slice(extraBounds[i], extraBounds[i + 1]);
+      parts.push(raw.slice(extraBounds[i], extraBounds[i + 1]));
     }
   }
-  return out + ']';
+  return '[' + parts.join(',') + ']';
 }
 
-export function ptSpliceServiceTracking(raw, config, ranges, rangeStart = 0, rangeEnd = raw.length) {
-  if (config?.silenceTelemetry === false) return 0;
-  const stpIdx = raw.indexOf('"serviceTrackingParams":[', rangeStart);
+export function ptSpliceServiceTracking(raw, config, ranges, rangeStart = 0, rangeEnd = raw.length, knownStpIdx = -2) {
+  if (config?.silenceTelemetry === false || knownStpIdx === -1) return 0;
+  const stpIdx = knownStpIdx >= 0 ? knownStpIdx : raw.indexOf('"serviceTrackingParams":[', rangeStart);
   if (stpIdx === -1 || stpIdx >= rangeEnd) return 0;
   const arrStart = stpIdx + 24;
   const arrEnd = ptFindJsonClose(raw, arrStart, 91, 93);
@@ -102,18 +97,33 @@ export function ptRangeMatchesAdPanel(raw, start, end) {
   return m !== null && m.index < end;
 }
 
+export function ptCollectAdPanelMatchPositions(raw, start, end) {
+  const re = new RegExp(AD_PANEL_RE.source, 'gi');
+  re.lastIndex = start;
+  let positions = null;
+  let m;
+  while ((m = re.exec(raw)) !== null && m.index < end) {
+    if (!positions) positions = [];
+    positions.push(m.index);
+  }
+  return positions;
+}
+
 export function ptApplyRanges(raw, ranges) {
-  const sorted = ranges.length > 1 ? ranges.slice().sort((a, b) => a.start - b.start) : ranges;
-  let out = '';
+  const len = ranges.length;
+  if (len === 0) return raw;
+  if (len > 1) ranges.sort((a, b) => a.start - b.start);
+  const parts = [];
   let cursor = 0;
-  for (let i = 0; i < sorted.length; i++) {
-    const r = sorted[i];
+  for (let i = 0; i < len; i++) {
+    const r = ranges[i];
     if (r.start < cursor) return null;
-    out += raw.slice(cursor, r.start);
-    if (r.replacement !== undefined) out += r.replacement;
+    if (r.start > cursor) parts.push(raw.slice(cursor, r.start));
+    if (r.replacement !== undefined) parts.push(r.replacement);
     cursor = r.end;
   }
-  return out + raw.slice(cursor);
+  if (cursor < raw.length) parts.push(raw.slice(cursor));
+  return parts.join('');
 }
 export function ptSkipWs(raw, i, limit) {
   while (i < limit && raw.charCodeAt(i) <= 32) i += 1;

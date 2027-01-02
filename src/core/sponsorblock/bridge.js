@@ -45,13 +45,23 @@ export function requestSegmentsViaBridge(win, doc, natives, videoId, categories)
   const promise = new Promise((resolve) => { resolvePromise = resolve; });
   win.addEventListener('yt-hyperopt:sb-ack', onAck);
   win.addEventListener('yt-hyperopt:sb-res', onRes);
+  // Arm 250 ms ack timer unconditionally before dispatch so slow/missing acks cannot hang.
+  timer = natives.setTimeout(() => {
+    if (!acked) {
+      win.removeEventListener('yt-hyperopt:sb-ack', onAck);
+      finish({ ok: false, segments: [] });
+    }
+  }, 250);
+  // dispatchJsonEvent serializes ev.detail as a JSON string for Firefox Xray safety.
   if (!dispatchJsonEvent(win, 'yt-hyperopt:sb-req', { id, videoId, categories })) acked = false;
   win.removeEventListener('yt-hyperopt:sb-ack', onAck);
 
   if (!acked) {
+    timer = clearTimer(natives, timer);
     win.removeEventListener('yt-hyperopt:sb-res', onRes);
     return null;
   }
+  timer = clearTimer(natives, timer);
   if (!settled) timer = natives.setTimeout(() => finish({ ok: false, segments: [] }), 4000);
   return promise;
 }

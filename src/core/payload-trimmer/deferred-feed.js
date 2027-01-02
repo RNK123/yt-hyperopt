@@ -48,58 +48,87 @@ export function extractDeferredHomeRichGridItems(data, initialKeep = 8) {
   const contents = richGrid?.contents;
   if (!Array.isArray(contents) || contents.length <= initialKeep) return null;
 
-  const initial = [];
   const deferred = [];
-  const continuations = [];
+  let continuations = null;
   let nonContCount = 0;
-  let kept = 0;
-  for (let i = 0; i < contents.length; i++) {
+  let w = 0;
+  const len = contents.length;
+  for (let i = 0; i < len; i++) {
     const item = contents[i];
     if (item?.continuationItemRenderer !== undefined) {
-      continuations.push(item);
+      if (!continuations) continuations = [item];
+      else continuations.push(item);
     } else {
       nonContCount += 1;
-      if (kept < initialKeep && item?.richSectionRenderer === undefined) {
-        initial.push(item);
-        kept += 1;
+      if (w < initialKeep && item?.richSectionRenderer === undefined) {
+        if (w !== i) contents[w] = item;
+        w += 1;
       } else {
         deferred.push(item);
       }
     }
   }
-  if (nonContCount <= initialKeep || deferred.length === 0) return null;
+  if (nonContCount <= initialKeep || deferred.length === 0) {
+    // Restore original order if we aborted without trimming.
+    if (w !== len) {
+      // Only reached when nonContCount <= initialKeep or deferred.length === 0, meaning
+      // we can't return partial mutation; fall back cleanly.
+      const savedConts = continuations;
+      let restoreIdx = w;
+      for (let i = 0; i < deferred.length; i++) contents[restoreIdx++] = deferred[i];
+      if (savedConts) {
+        for (let i = 0; i < savedConts.length; i++) contents[restoreIdx++] = savedConts[i];
+      }
+    }
+    return null;
+  }
 
-  contents.length = 0;
-  for (let i = 0; i < initial.length; i++) contents.push(initial[i]);
-  for (let i = 0; i < continuations.length; i++) contents.push(continuations[i]);
+  if (continuations) {
+    for (let i = 0; i < continuations.length; i++) contents[w++] = continuations[i];
+  }
+  contents.length = w;
   return { richGrid, contents, deferred };
 }
 
 function ptSliceArrayLossless(arr, initialKeep, isSkippedForInitial = null) {
   if (!Array.isArray(arr) || arr.length <= initialKeep) return null;
-  const initial = [];
-  const deferred = [];
-  const continuations = [];
-  let nonContCount = 0;
   let kept = 0;
-  for (let i = 0; i < arr.length; i++) {
+  let nonContCount = 0;
+  let firstDeferred = -1;
+  const len = arr.length;
+  for (let i = 0; i < len; i++) {
     const item = arr[i];
-    if (item?.continuationItemRenderer !== undefined) {
-      continuations.push(item);
-    } else {
-      nonContCount += 1;
-      if (kept < initialKeep && !(isSkippedForInitial && isSkippedForInitial(item))) {
-        initial.push(item);
-        kept += 1;
-      } else {
-        deferred.push(item);
-      }
+    if (item?.continuationItemRenderer !== undefined) continue;
+    nonContCount += 1;
+    if (kept < initialKeep && !(isSkippedForInitial && isSkippedForInitial(item))) {
+      kept += 1;
+    } else if (firstDeferred === -1) {
+      firstDeferred = i;
     }
   }
-  if (nonContCount <= initialKeep || initial.length === 0 || deferred.length === 0) return null;
-  for (let i = 0; i < continuations.length; i++) deferred.push(continuations[i]);
-  arr.length = 0;
-  for (let i = 0; i < initial.length; i++) arr.push(initial[i]);
+  if (nonContCount <= initialKeep || kept === 0 || firstDeferred === -1) return null;
+
+  const deferred = [];
+  let continuations = null;
+  let w = 0;
+  let keptNow = 0;
+  for (let i = 0; i < len; i++) {
+    const item = arr[i];
+    if (item?.continuationItemRenderer !== undefined) {
+      if (!continuations) continuations = [item];
+      else continuations.push(item);
+    } else if (keptNow < initialKeep && !(isSkippedForInitial && isSkippedForInitial(item))) {
+      if (w !== i) arr[w] = item;
+      w += 1;
+      keptNow += 1;
+    } else {
+      deferred.push(item);
+    }
+  }
+  if (continuations) {
+    for (let i = 0; i < continuations.length; i++) deferred.push(continuations[i]);
+  }
+  arr.length = w;
   return deferred;
 }
 
@@ -184,19 +213,22 @@ export function extractDeferredColdPageItems(data, initialItems = 6, initialSect
   // 1. RichGrid browse routes (Home, Subscriptions grid, Channel Videos/Shorts/Live tabs)
   const rgPlan = extractDeferredHomeRichGridItems(data, initialItems);
   if (rgPlan && rgPlan.deferred.length > 0) {
-    const movedConts = [];
-    while (
-      rgPlan.contents.length > 0 &&
-      rgPlan.contents[rgPlan.contents.length - 1]?.continuationItemRenderer !== undefined
-    ) {
-      movedConts.unshift(rgPlan.contents.pop());
+    const contents = rgPlan.contents;
+    let contStart = contents.length;
+    while (contStart > 0 && contents[contStart - 1]?.continuationItemRenderer !== undefined) {
+      contStart -= 1;
     }
-    if (movedConts.length > 0) rgPlan.deferred.push(...movedConts);
+    if (contStart < contents.length) {
+      for (let i = contStart; i < contents.length; i++) {
+        rgPlan.deferred.push(contents[i]);
+      }
+      contents.length = contStart;
+    }
     return {
       kind: 'richGrid',
       richGrid: rgPlan.richGrid,
       container: rgPlan.richGrid,
-      contents: rgPlan.contents,
+      contents,
       deferred: rgPlan.deferred,
       targetId: rgPlan.richGrid?.targetId || null,
     };
