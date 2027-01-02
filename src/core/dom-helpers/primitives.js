@@ -17,9 +17,22 @@ export const SAFE_YTI_HEADERS = new Set([
   'x-origin',
 ]);
 
+const monoNowCache = new WeakMap();
+const monoNowFallback = () => Date.now();
+
 export function monoNow(win) {
-  try { if (isFn(win?.performance?.now)) return win.performance.now(); } catch {}
-  return Date.now();
+  if (!win || typeof win !== 'object') return Date.now();
+  let fn = monoNowCache.get(win);
+  if (fn === undefined) {
+    try {
+      const perf = win.performance;
+      fn = perf && isFn(perf.now) ? perf.now.bind(perf) : monoNowFallback;
+    } catch {
+      fn = monoNowFallback;
+    }
+    monoNowCache.set(win, fn);
+  }
+  return fn();
 }
 
 export function enqueueMicrotask(win, fn) {

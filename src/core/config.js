@@ -220,6 +220,41 @@ export function loadConfig(storage) {
   }
 }
 
+let configKeysCache = null;
+export function getConfigKeys() {
+  return configKeysCache || (configKeysCache = Object.freeze(Object.keys(DEFAULT_CONFIG).sort()));
+}
+
+let configKeySetsCache = null;
+export function getConfigKeySets() {
+  if (!configKeySetsCache) {
+    configKeySetsCache = {
+      ytcfg: new Set([
+        'enabled', 'patchYtcfg', 'disableAmbientMode', 'disableLottieAnimations', 'silenceTelemetry',
+        'instantWatchPaint', 'disableHeavyTransitions', 'reduceBlurFilters',
+        'trimWatchPayload', 'warpHydrationBoost', 'warpWatchPrefetch', 'elementPoolCap', 'maxInlinePreviewPlayers',
+      ]),
+      timer: new Set(['enabled', 'timerScheduler', 'backgroundIntervalFloorMs']),
+      shield: new Set(['enabled', 'proactiveAdShield']),
+      flashbang: new Set(['enabled', 'flashbangDefender', 'flashbangBrightness', 'flashbangContrast']),
+      cssAttrs: new Set([
+        'enabled', 'cssContainment', 'instantWatchPaint', 'disableHeavyTransitions',
+        'disableRipples', 'reduceBlurFilters', 'disableAmbientMode', 'cleanMenus', 'trimWatchPayload',
+      ]),
+      configKeys: getConfigKeys(),
+    };
+  }
+  return configKeySetsCache;
+}
+
+export function getSafeLocalStorage(win) {
+  try {
+    return win?.localStorage || null;
+  } catch {
+    return null;
+  }
+}
+
 export function saveConfig(cfg, storage) {
   try {
     if (!storage || typeof storage.setItem !== 'function') return false;

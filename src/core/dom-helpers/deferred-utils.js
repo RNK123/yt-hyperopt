@@ -201,8 +201,6 @@ export function attachFullscreenListeners(doc, config, onChange, onIntent = null
 
     const disposers = [
       onSharedEvent(doc, 'fullscreenchange', handleFsChange, opts),
-      onSharedEvent(doc, 'webkitfullscreenchange', handleFsChange, opts),
-      onSharedEvent(doc, 'mozfullscreenchange', handleFsChange, opts),
       onSharedEvent(doc, 'pointerdown', handlePointerDown, opts),
       onSharedEvent(doc, 'keydown', handleKeyDown, opts),
       onSharedEvent(doc, 'dblclick', handleDblClick, opts),

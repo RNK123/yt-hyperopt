@@ -11,14 +11,38 @@ export function installTimerScheduler(ctx) {
   const bootMonoMs = monoNow(win);
   const isColdBoot = doc.readyState === 'loading' || doc.readyState === 'interactive';
   let hasBeenVisible = !doc.hidden || !isColdBoot;
+  let coldGraceExpired = hasBeenVisible;
   let coldGraceTimer = null;
-  const getFloor = () => Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
-  const getActiveBucketFloor = () => (isBackgroundThrottleActive() ? getFloor() : 0);
+  let cachedFloor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+  let cachedThrottleActive = false;
+
+  function refreshThrottleCache() {
+    cachedFloor = Math.max(250, Number(config.backgroundIntervalFloorMs) || 250);
+    if (!config.enabled || !config.timerScheduler || !doc.hidden) {
+      cachedThrottleActive = false;
+    } else if (hasBeenVisible || coldGraceExpired) {
+      cachedThrottleActive = true;
+    } else if (monoNow(win) - bootMonoMs >= COLD_BOOT_GRACE_MS) {
+      coldGraceExpired = true;
+      cachedThrottleActive = true;
+    } else {
+      cachedThrottleActive = false;
+    }
+    return cachedThrottleActive;
+  }
+  refreshThrottleCache();
+
+  const getFloor = () => cachedFloor;
+  const getActiveBucketFloor = () => (isBackgroundThrottleActive() ? cachedFloor : 0);
 
   function isBackgroundThrottleActive() {
-    if (!config.enabled || !config.timerScheduler || !doc.hidden) return false;
-    if (hasBeenVisible) return true;
-    return monoNow(win) - bootMonoMs >= COLD_BOOT_GRACE_MS;
+    if (!coldGraceExpired && doc.hidden && config.enabled && config.timerScheduler) {
+      if (monoNow(win) - bootMonoMs >= COLD_BOOT_GRACE_MS) {
+        coldGraceExpired = true;
+        cachedThrottleActive = true;
+      }
+    }
+    return cachedThrottleActive;
   }
 
   const SYNTH_BASE = 1_000_000_000;
@@ -244,6 +268,7 @@ export function installTimerScheduler(ctx) {
   };
 
   function rebalanceIntervals() {
+    refreshThrottleCache();
     if (intervals.size === 0 && masterTickerId === null) return;
     const now = monoNow(win);
     const floor = getActiveBucketFloor();
@@ -303,6 +328,8 @@ export function installTimerScheduler(ctx) {
   if (!hasBeenVisible && isFn(natives.setTimeout)) {
     coldGraceTimer = natives.setTimeout.call(win, () => {
       coldGraceTimer = null;
+      coldGraceExpired = true;
+      refreshThrottleCache();
       if (doc.hidden && intervals.size > 0) rebalanceIntervals();
     }, COLD_BOOT_GRACE_MS);
   }

@@ -1,6 +1,7 @@
 import { attachFullscreenListeners, bumpDeadline, clearTimer, isDocumentFullscreen, isFn, onSharedEvent } from './dom-helpers.js';
 
 const DWD_FS_POLISH_WINDOW_MS = 32;
+const DWD_MAX_PENDING_TARGETS = 256;
 let dwdSetsCache = null;
 function getDwdSets() {
   if (!dwdSetsCache) {
@@ -72,35 +73,60 @@ function dwdIsPlayerTarget(target, doc, cache) {
   return result;
 }
 
-function dwdIsTargetListNonPlayer(targets, doc, cache) {
-  let sawElement = false;
-  for (const t of targets) {
-    if (!dwdHasElementInfo(t)) continue;
-    sawElement = true;
-    if (dwdIsPlayerTarget(t, doc, cache)) return false;
-  }
-  return sawElement;
-}
-
-function dwdIsBatchNonPlayer(entries, doc, cache) {
+function dwdScanEntries(entries, doc, cache, requireAllNonPlayer) {
   if (!Array.isArray(entries) || entries.length === 0) return false;
   let sawElement = false;
   for (let i = 0; i < entries.length; i++) {
     const t = entries[i]?.target;
     if (!dwdHasElementInfo(t)) continue;
-    sawElement = true;
-    if (dwdIsPlayerTarget(t, doc, cache)) return false;
+    const isPlayer = dwdIsPlayerTarget(t, doc, cache);
+    if (requireAllNonPlayer) {
+      sawElement = true;
+      if (isPlayer) return false;
+    } else if (isPlayer) {
+      return true;
+    }
   }
-  return sawElement;
+  return requireAllNonPlayer ? sawElement : false;
 }
 
-function dwdBatchHasPlayerTarget(entries, doc, cache) {
-  if (!Array.isArray(entries) || entries.length === 0) return false;
+function dwdMapKeysAllNonPlayer(map, doc, cache) {
+  let sawElement = false;
+  let hasPlayer = false;
+  map.forEach((_entry, target) => {
+    if (hasPlayer || !dwdHasElementInfo(target)) return;
+    sawElement = true;
+    if (dwdIsPlayerTarget(target, doc, cache)) hasPlayer = true;
+  });
+  return sawElement && !hasPlayer;
+}
+
+function dwdDrainMapValues(map) {
+  const out = [];
+  map.forEach((entry, target) => {
+    if (target && target.isConnected === false) return;
+    out.push(entry);
+  });
+  map.clear();
+  return out;
+}
+
+function dwdMergeFallback(fallback, entries) {
+  if (!fallback || fallback.length === 0) return entries;
+  if (!entries || entries.length === 0) return fallback;
+  let seen = null;
   for (let i = 0; i < entries.length; i++) {
-    const t = entries[i]?.target;
-    if (dwdHasElementInfo(t) && dwdIsPlayerTarget(t, doc, cache)) return true;
+    if (entries[i]?.target) {
+      if (!seen) seen = new Set();
+      seen.add(entries[i].target);
+    }
   }
-  return false;
+  const merged = [];
+  for (let i = 0; i < fallback.length; i++) {
+    const t = fallback[i]?.target;
+    if (!t || !seen || !seen.has(t)) merged.push(fallback[i]);
+  }
+  return merged.length > 0 ? merged.concat(entries) : entries;
 }
 
 export function installDomWriteDedup(ctx) {
@@ -154,7 +180,8 @@ export function installDomWriteDedup(ctx) {
           const now = Date.now();
           if (isFsPolishExpired(now)) fsPolishUntil = 0;
           // O(1) fast-path outside fullscreen polish window: zero C++ DOM bindings or tree walks
-          if (fsPolishUntil === 0 && seenFsEpoch === fullscreenEpoch && !lastFullscreen && !isDocFs) {
+          const isKnownNonFs = fsPolishUntil === 0 && seenFsEpoch === fullscreenEpoch && !lastFullscreen && !isDocFs;
+          if (isKnownNonFs) {
             if (!config.enabled || !config.resizeLoopGuard || now < navBypassUntil || now < sidebarBypassUntil) {
               if (
                 this._debounceTimer === null &&
@@ -168,7 +195,7 @@ export function installDomWriteDedup(ctx) {
               return;
             }
           }
-          const curFullscreen = isDocumentFullscreen(doc);
+          const curFullscreen = isKnownNonFs ? false : isDocumentFullscreen(doc);
           isDocFs = curFullscreen;
           const fsFlipped = curFullscreen !== lastFullscreen;
           const fsEpochChanged = seenFsEpoch !== fullscreenEpoch;
@@ -186,7 +213,7 @@ export function installDomWriteDedup(ctx) {
             return;
           }
           if (fsPolishUntil > 0) {
-            if (dwdIsBatchNonPlayer(entries, doc, playerTargetCache)) {
+            if (dwdScanEntries(entries, doc, playerTargetCache, true)) {
               this._queueEntries(entries);
               if (this._debounceTimer === null) {
                 this._scheduleDebounce(Math.max(16, fsPolishUntil - now));
@@ -213,7 +240,7 @@ export function installDomWriteDedup(ctx) {
           callCount += 1;
 
           if (callCount >= 12 || now < dampenedUntil) {
-            if (dwdBatchHasPlayerTarget(entries, doc, playerTargetCache)) {
+            if (dwdScanEntries(entries, doc, playerTargetCache, false)) {
               if (callCount > 0) callCount -= 1;
               this._deliverNow(entries);
               return;
@@ -251,12 +278,17 @@ export function installDomWriteDedup(ctx) {
           let map = this._pendingEntries;
           for (let i = 0; i < entries.length; i++) {
             const entry = entries[i];
-            if (entry && entry.target) {
+            const target = entry?.target;
+            if (target) {
+              if (target.isConnected === false) continue;
               if (!map) {
                 map = new Map();
                 this._pendingEntries = map;
+              } else if (!map.has(target) && map.size >= DWD_MAX_PENDING_TARGETS) {
+                const oldest = map.keys().next().value;
+                if (oldest !== undefined) map.delete(oldest);
               }
-              map.set(entry.target, entry);
+              map.set(target, entry);
             } else {
               if (!this._pendingFallback) this._pendingFallback = [];
               this._pendingFallback.push(entry);
@@ -270,7 +302,9 @@ export function installDomWriteDedup(ctx) {
 
       _scheduleDebounce(delayMs) {
         const fn = this._flushBound || (this._flushBound = () => this._flushDebounce());
-        this._debounceTimer = natives.setTimeout(fn, delayMs);
+        this._debounceTimer = win
+          ? natives.setTimeout.call(win, fn, delayMs)
+          : natives.setTimeout(fn, delayMs);
       }
 
       _flushDebounce() {
@@ -284,7 +318,7 @@ export function installDomWriteDedup(ctx) {
           fsPolishUntil > 0 &&
           this._pendingEntries &&
           this._pendingEntries.size > 0 &&
-          dwdIsTargetListNonPlayer(this._pendingEntries.keys(), doc, playerTargetCache)
+          dwdMapKeysAllNonPlayer(this._pendingEntries, doc, playerTargetCache)
         ) {
           this._scheduleDebounce(Math.max(16, fsPolishUntil - now));
           return;
@@ -292,27 +326,9 @@ export function installDomWriteDedup(ctx) {
         const map = this._pendingEntries;
         const fb = this._pendingFallback;
         this._pendingFallback = null;
-        let pending = null;
-        if (map && map.size > 0) {
-          pending = Array.from(map.values());
-          map.clear();
-        }
-        if (fb) {
-          if (pending) {
-            const seen = new Set();
-            for (let i = 0; i < pending.length; i++) {
-              if (pending[i]?.target) seen.add(pending[i].target);
-            }
-            const merged = [];
-            for (let i = 0; i < fb.length; i++) {
-              const t = fb[i]?.target;
-              if (!t || !seen.has(t)) merged.push(fb[i]);
-            }
-            pending = merged.length > 0 ? merged.concat(pending) : pending;
-          } else {
-            pending = fb;
-          }
-        }
+        let pending = map && map.size > 0 ? dwdDrainMapValues(map) : null;
+        if (pending && pending.length === 0) pending = null;
+        pending = dwdMergeFallback(fb, pending);
         if (pending) this._callback.call(this, pending, this);
       }
 
@@ -325,31 +341,19 @@ export function installDomWriteDedup(ctx) {
           for (let i = 0; i < entries.length; i++) {
             if (entries[i]?.target) pendingMap.delete(entries[i].target);
           }
-          if (pendingMap.size > 0) entries = Array.from(pendingMap.values()).concat(entries);
-        }
-        if (pendingFallback && pendingFallback.length > 0) {
-          if (Array.isArray(entries) && entries.length > 0) {
-            const seen = new Set();
-            for (let i = 0; i < entries.length; i++) {
-              if (entries[i]?.target) seen.add(entries[i].target);
-            }
-            const merged = [];
-            for (let i = 0; i < pendingFallback.length; i++) {
-              const t = pendingFallback[i]?.target;
-              if (!t || !seen.has(t)) merged.push(pendingFallback[i]);
-            }
-            if (merged.length > 0) entries = merged.concat(entries);
-          } else {
-            entries = pendingFallback;
+          if (pendingMap.size > 0) {
+            const drained = dwdDrainMapValues(pendingMap);
+            if (drained.length > 0) entries = drained.concat(entries);
           }
         }
+        entries = dwdMergeFallback(pendingFallback, entries);
         this._clearDebounce();
         this._callback.call(this, entries, this);
       }
 
       _clearDebounce() {
         if (this._debounceTimer !== null) {
-          this._debounceTimer = clearTimer(natives, this._debounceTimer);
+          this._debounceTimer = clearTimer(natives, this._debounceTimer, win);
         }
         if (this._pendingEntries !== null && this._pendingEntries.size > 0) {
           this._pendingEntries.clear();
