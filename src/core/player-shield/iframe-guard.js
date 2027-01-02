@@ -18,6 +18,8 @@ export function installShieldIframeGuard(win, config, hooks = null) {
   const handleOutboundFetch = isFn(hooks?.handleOutboundFetch) ? hooks.handleOutboundFetch : null;
   const handleFetchResponse = isFn(hooks?.handleFetchResponse) ? hooks.handleFetchResponse : null;
   const handleXhrSend = isFn(hooks?.handleXhrSend) ? hooks.handleXhrSend : null;
+  const hasRecentJson = isFn(hooks?.hasRecentJson) ? hooks.hasRecentJson : null;
+  const onEncoded = isFn(hooks?.onEncoded) ? hooks.onEncoded : null;
 
   // Use win.frames (true O(1) browsing-context child count, zero DOM walk / zero Gecko nsContentList mutation observer)
   const hasNativeFrames = Boolean(win && isObj(win.frames) && 'length' in win.frames);
@@ -102,7 +104,12 @@ export function installShieldIframeGuard(win, config, hooks = null) {
       }
 
       // 5. cw.TextEncoder.prototype.encode: wrap cw's own encode (returns same-realm cw.Uint8Array)
-      psWrapTextEncode(cw.TextEncoder?.prototype, config, { isActive, patchJsonStringBody });
+      psWrapTextEncode(cw.TextEncoder?.prototype, config, {
+        isActive,
+        patchJsonStringBody,
+        hasRecentJson,
+        onEncoded,
+      });
 
       patchedWindows.add(cw);
       return true;

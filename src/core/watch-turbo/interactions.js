@@ -405,61 +405,78 @@ export function attachWatchTurboInteractions(ctx, rt, pf, boost) {
     onSharedEvent(win, 'scroll', onShortsHoverScroll, { passive: true });
     onSharedEvent(win, 'wheel', onShortsHoverScroll, { passive: true });
 
+    let pointerOverRafId = null;
+    let pendingPointerTarget = null;
+    const processPointerOver = () => {
+      pointerOverRafId = null;
+      const target = pendingPointerTarget;
+      pendingPointerTarget = null;
+      if (!target || !config.enabled || !config.warpWatchPrefetch) return;
+      const now = Date.now();
+      const curScrollY = typeof win.scrollY === 'number' ? win.scrollY : lastShortsHoverScrollY;
+      if (curScrollY !== lastShortsHoverScrollY) {
+        lastShortsHoverScrollY = curScrollY;
+        shortsHoverScrollQuietUntil = now + SHORTS_HOVER_SCROLL_QUIET_MS;
+        clearShortsHover();
+        return;
+      }
+      if (now < shortsHoverScrollQuietUntil) return;
+      const el = target && target.nodeType === 3 ? target.parentElement : target;
+      let anchor = null;
+      if (isFn(el?.closest)) {
+        anchor = el.closest('a[href*="/shorts"]');
+        if (!anchor && !el.closest('ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2')) {
+          const host = el.getRootNode?.()?.host;
+          if (!host || (isFn(host.closest) && !host.closest('ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2'))) {
+            return;
+          }
+        }
+      }
+      if (!anchor || !anchor.href) {
+        anchor = wtClosestAnchor(target, true);
+        if (!anchor || !anchor.href) {
+          const walk = wtWalkAncestors(target);
+          anchor = wtResolveAnchorFromWalk(walk, true) || resolveCardAnchorFromWalk(walk);
+        }
+      }
+      if (!anchor || !anchor.href) return;
+      if (anchor === shortsHoverAnchor) return;
+      const rawHref = anchor.href;
+      if (!isStr(rawHref) || rawHref.indexOf('/shorts') === -1) return;
+      const origin = win.location?.origin;
+      const isSeedless = isSeedlessShortsHref(rawHref, origin);
+      const shortsTarget = isSeedless ? null : extractShortsTargetFromAnchor(anchor, origin);
+      if (!isSeedless && !shortsTarget) return;
+      clearShortsHover();
+      shortsHoverAnchor = anchor;
+      const st = ctx.natives?.setTimeout || setTimeout;
+      shortsHoverTimer = st(() => {
+        shortsHoverTimer = null;
+        if (!config.enabled || !config.warpWatchPrefetch) return;
+        const curScrollY = typeof win.scrollY === 'number' ? win.scrollY : lastShortsHoverScrollY;
+        if (Date.now() < shortsHoverScrollQuietUntil || curScrollY !== lastShortsHoverScrollY) {
+          shortsHoverAnchor = null;
+          return;
+        }
+        if (isSeedless) rt.pfShortsSeq?.({ lowPriority: true });
+        else if (shortsTarget) pf.shorts(shortsTarget, null, { lowPriority: true });
+      }, 100);
+    };
+
     onSharedEvent(
       doc,
       'pointerover',
       (ev) => {
         if (!config.enabled || !config.warpWatchPrefetch || ev.pointerType === 'touch' || ev.buttons) return;
-        const now = Date.now();
-        const curScrollY = typeof win.scrollY === 'number' ? win.scrollY : lastShortsHoverScrollY;
-        if (curScrollY !== lastShortsHoverScrollY) {
-          lastShortsHoverScrollY = curScrollY;
-          shortsHoverScrollQuietUntil = now + SHORTS_HOVER_SCROLL_QUIET_MS;
-          clearShortsHover();
-          return;
-        }
-        if (now < shortsHoverScrollQuietUntil) return;
-        const target = ev.target;
-        const el = target && target.nodeType === 3 ? target.parentElement : target;
-        let anchor = null;
-        if (isFn(el?.closest)) {
-          anchor = el.closest('a[href*="/shorts"]');
-          if (!anchor && !el.closest('ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2')) {
-            const host = el.getRootNode?.()?.host;
-            if (!host || (isFn(host.closest) && !host.closest('ytd-reel-item-renderer, ytm-shorts-lockup-view-model, ytm-shorts-lockup-view-model-v2'))) {
-              return;
-            }
+        pendingPointerTarget = ev.target;
+        const raf = win.requestAnimationFrame;
+        if (isFn(raf)) {
+          if (pointerOverRafId === null) {
+            pointerOverRafId = raf(processPointerOver);
           }
+        } else {
+          processPointerOver();
         }
-        if (!anchor || !anchor.href) {
-          anchor = wtClosestAnchor(target, true);
-          if (!anchor || !anchor.href) {
-            const walk = wtWalkAncestors(target);
-            anchor = wtResolveAnchorFromWalk(walk, true) || resolveCardAnchorFromWalk(walk);
-          }
-        }
-        if (!anchor || !anchor.href) return;
-        if (anchor === shortsHoverAnchor) return;
-        const rawHref = anchor.href;
-        if (!isStr(rawHref) || rawHref.indexOf('/shorts') === -1) return;
-        const origin = win.location?.origin;
-        const isSeedless = isSeedlessShortsHref(rawHref, origin);
-        const shortsTarget = isSeedless ? null : extractShortsTargetFromAnchor(anchor, origin);
-        if (!isSeedless && !shortsTarget) return;
-        clearShortsHover();
-        shortsHoverAnchor = anchor;
-        const st = ctx.natives?.setTimeout || setTimeout;
-        shortsHoverTimer = st(() => {
-          shortsHoverTimer = null;
-          if (!config.enabled || !config.warpWatchPrefetch) return;
-          const curScrollY = typeof win.scrollY === 'number' ? win.scrollY : lastShortsHoverScrollY;
-          if (Date.now() < shortsHoverScrollQuietUntil || curScrollY !== lastShortsHoverScrollY) {
-            shortsHoverAnchor = null;
-            return;
-          }
-          if (isSeedless) rt.pfShortsSeq?.({ lowPriority: true });
-          else if (shortsTarget) pf.shorts(shortsTarget, null, { lowPriority: true });
-        }, 100);
       },
       { passive: true, capture: true }
     );

@@ -16,6 +16,7 @@ import {
   SHIELD_MAX_TRACKED_VIDEOS,
   SHIELD_MODES,
   SHIELD_PRESERVE_STATUSES,
+  analyzePlayerResponse,
   cleanPlayerResponseObject,
   extractVideoIdFromPayload,
   isMobileYoutubeHost,
@@ -49,15 +50,24 @@ const PS_NOOP_RECOVERY = {
   dispose: PS_NOOP,
 };
 const PS_NOOP_WATCHDOG = { clearStall: PS_NOOP, onSeek: PS_NOOP, armWait: PS_NOOP, rearmPending: PS_NOOP };
+const psShieldedResponses = new WeakSet();
 
 export function installPlayerShield(ctx) {
   const { win, doc, config, stats, natives } = ctx;
   const videoModes = new Map();
   const patchedObjects = new WeakSet();
   const handledInitialPlayerResps = new WeakSet();
-  const cleanedPlayerObjs = new WeakSet();
-  const captionFixedObjs = new WeakSet();
+  const playerObjStates = new WeakMap();
   const captionNudgedVids = new Set();
+
+  function getPlayerObjState(obj) {
+    let st = playerObjStates.get(obj);
+    if (!st) {
+      st = { cleaned: false, captions: false };
+      playerObjStates.set(obj, st);
+    }
+    return st;
+  }
 
   let premiumDetected = false;
   let premiumChecked = false;
@@ -108,7 +118,7 @@ export function installPlayerShield(ctx) {
       const search = hIdx !== -1 ? href.slice(qIdx, hIdx) : href.slice(qIdx);
       const fastV = extractQueryParamFast(search, 'v');
       const fastT = extractQueryParamFast(search, 't');
-      if (fastV !== undefined && fastT !== undefined) {
+      if (fastV !== undefined) {
         videoId = fastV;
         if (fastT) startSeconds = parseTimeParamSeconds(fastT) || 0;
       } else {
@@ -321,20 +331,6 @@ export function installPlayerShield(ctx) {
     return res.payload;
   }
 
-  function extractVideoIdFromParsedResponse(obj) {
-    if (!isObj(obj)) return null;
-    if (isStr(obj.videoDetails?.videoId)) return obj.videoDetails.videoId;
-    if (isStr(obj.playerResponse?.videoDetails?.videoId)) return obj.playerResponse.videoDetails.videoId;
-    if (Array.isArray(obj)) {
-      const lim = Math.min(obj.length, 8);
-      for (let i = 0; i < lim; i++) {
-        const id = obj[i]?.playerResponse?.videoDetails?.videoId;
-        if (isStr(id) && id) return id;
-      }
-    }
-    return null;
-  }
-
   let deferredErrCheckTimer = null;
   function clearDeferredErrCheck() {
     deferredErrCheckTimer = clearTimer(natives, deferredErrCheckTimer);
@@ -360,22 +356,24 @@ export function installPlayerShield(ctx) {
   }
 
   function handleParsedResponse(obj) {
-    if (!isObj(obj) || cleanedPlayerObjs.has(obj)) return obj;
+    if (!isObj(obj)) return obj;
+    const objSt = getPlayerObjState(obj);
+    if (objSt.cleaned) return obj;
     if (!isActiveForCurrentPage()) {
-      if (config.enabled && !captionFixedObjs.has(obj)) {
-        captionFixedObjs.add(obj);
+      if (config.enabled && !objSt.captions) {
+        objSt.captions = true;
         try { restoreCaptionTracksInResponse(obj); } catch {}
       }
       return obj;
     }
-    cleanedPlayerObjs.add(obj);
+    objSt.cleaned = true;
     const isWatchPage = getHrefState().watch || Boolean(ctx.isWatchNavActive?.());
     let watchVid;
     const getWatchVid = () => (watchVid === undefined ? (watchVid = getCurrentWatchParams().videoId) : watchVid);
-    const vid = extractVideoIdFromParsedResponse(obj) || getWatchVid();
+    const vid = analyzePlayerResponse(obj).videoId || getWatchVid();
     if (vid && ctx.isShortsNavActive?.(vid)) {
-      if (config.enabled && !captionFixedObjs.has(obj)) {
-        captionFixedObjs.add(obj);
+      if (config.enabled && !objSt.captions) {
+        objSt.captions = true;
         try { restoreCaptionTracksInResponse(obj); } catch {}
       }
       return obj;
@@ -437,28 +435,42 @@ export function installPlayerShield(ctx) {
     return null;
   }
 
-  function wrapShieldResponse(res) {
-    if (!res || res.__ytHyperOptShielded) return res;
-    if (!isFn(res.json)) return res;
-    const origJson = res.json.bind(res);
-    const origClone = isFn(res.clone) ? res.clone.bind(res) : null;
+  function markShieldedResponse(res) {
+    psShieldedResponses.add(res);
+    // Keep non-enumerable marker for callers/tests inspecting wrapped responses
     try {
       Object.defineProperty(res, '__ytHyperOptShielded', { value: true, configurable: true });
     } catch {
       try { res.__ytHyperOptShielded = true; } catch {}
     }
-    try {
-      res.json = function hyperShieldResponseJson() {
-        return origJson().then((data) => handleParsedResponse(data));
-      };
-    } catch {}
+  }
+
+  function makeShieldResponseJsonImpl(origJson) {
+    return function hyperShieldResponseJson() {
+      return origJson().then((data) => handleParsedResponse(data));
+    };
+  }
+
+  function wrapShieldResponse(res) {
+    if (!res || psShieldedResponses.has(res) || !isActiveForCurrentPage()) return res;
+    if (!isFn(res.json)) return res;
+    const origJson = res.json.bind(res);
+    const origClone = isFn(res.clone) ? res.clone.bind(res) : null;
+    const jsonImpl = makeShieldResponseJsonImpl(origJson);
+    markShieldedResponse(res);
+    try { res.json = jsonImpl; } catch {}
     if (origClone) {
-      try {
-        res.clone = function hyperShieldResponseClone() {
-          const cloned = origClone();
-          return wrapShieldResponse(cloned);
-        };
-      } catch {}
+      const cloneImpl = function hyperShieldResponseClone() {
+        const cloned = origClone();
+        if (!cloned || psShieldedResponses.has(cloned) || !isFn(cloned.json)) return cloned;
+        markShieldedResponse(cloned);
+        try { cloned.json = makeShieldResponseJsonImpl(cloned.json.bind(cloned)); } catch {}
+        if (isFn(cloned.clone)) {
+          try { cloned.clone = cloneImpl; } catch {}
+        }
+        return cloned;
+      };
+      try { res.clone = cloneImpl; } catch {}
     }
     return res;
   }
@@ -527,7 +539,10 @@ export function installPlayerShield(ctx) {
       }
     } catch {}
     if (restored && prRestored && isFn(player?.setOption) && !captionNudgedVids.has(vid)) {
-      if (captionNudgedVids.size >= 32) captionNudgedVids.clear();
+      if (captionNudgedVids.size >= 32) {
+        const oldest = captionNudgedVids.values().next().value;
+        if (oldest !== undefined) captionNudgedVids.delete(oldest);
+      }
       captionNudgedVids.add(vid);
       try { player.setOption('captions', 'reload', true); } catch {}
     }
@@ -558,9 +573,12 @@ export function installPlayerShield(ctx) {
     if (isActiveForCurrentPage()) {
       handledInitialPlayerResps.add(val);
       handleParsedResponse(val);
-    } else if (config.enabled && !captionFixedObjs.has(val)) {
-      captionFixedObjs.add(val);
-      try { restoreCaptionTracksInResponse(val); } catch {}
+    } else if (config.enabled) {
+      const objSt = getPlayerObjState(val);
+      if (!objSt.captions) {
+        objSt.captions = true;
+        try { restoreCaptionTracksInResponse(val); } catch {}
+      }
     }
   }
 

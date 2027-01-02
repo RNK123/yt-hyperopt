@@ -87,7 +87,15 @@ export function wtWaitFlightWithTimeoutAndAbort(promise, reqSignal, abortControl
     };
     if (promise && isFn(promise.then)) {
       promise.then(
-        (rec) => succeed(rec),
+        (rec) => {
+          if (abortController?.signal?.aborted) {
+            const err = new Error('The operation was aborted.');
+            err.name = 'AbortError';
+            fail(err, false);
+            return;
+          }
+          succeed(rec);
+        },
         (err) => fail(err instanceof Error ? err : new Error(String(err)), false)
       );
     } else {

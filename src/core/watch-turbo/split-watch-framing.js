@@ -145,8 +145,11 @@ export function splitWatchFrameChunk(encoder, payload, isNext) {
   return encoder.encode(`${prefixStr}${text}${suffixStr}`);
 }
 
+const WT_SPLIT_MAX_SCAN_BYTES = 16 * 1024 * 1024;
+
 function extractRawWatchNextSlice(rawText) {
   const len = rawText.length;
+  if (len > WT_SPLIT_MAX_SCAN_BYTES) return undefined;
   let i = 0;
   while (i < len && rawText.charCodeAt(i) <= 32) i++;
   if (i >= len) return undefined;
@@ -271,8 +274,10 @@ export function splitWatchFallbackGetWatch(ctx, config, stats, baseFetch, thisAr
     if (!activeRes) return;
     const r = activeRes;
     activeRes = null;
+    const body = r?.body;
+    if (!body || body.locked) return;
     try {
-      const p = r?.body?.cancel?.();
+      const p = body.cancel?.();
       if (p && isFn(p.catch)) p.catch(() => {});
     } catch {}
   };

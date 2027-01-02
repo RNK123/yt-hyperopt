@@ -5,6 +5,9 @@ import {
   psWrapTextEncode,
 } from './payload.js';
 
+const PS_PARSE_HINT_RE =
+  /playabilityStatus|playerResponse|captions|watchNextResponse|twoColumnWatchNextResults|singleColumnWatchNextResults|videoDetails|overlay|contents|onResponseReceived|entries|reelWatchSequenceResponse|actions|items/;
+
 export function installShieldRequestHooks(ctx, env) {
   const { win, config } = ctx;
   const { isActiveForCurrentPage, maybePatchObject, handleParsedResponse } = env;
@@ -73,10 +76,13 @@ export function installShieldRequestHooks(ctx, env) {
   const TextEncoderCtor = win.TextEncoder || globalThis.TextEncoder;
   const TextDecoderCtor = win.TextDecoder || globalThis.TextDecoder;
   const winTeProto = win.TextEncoder?.prototype || null;
-  const nativeTextEncode = isFn(TextEncoderCtor?.prototype?.encode) ? TextEncoderCtor.prototype.encode : null;
-  const nativeWinTextEncode = isFn(winTeProto?.encode) ? winTeProto.encode : null;
-  if (!isFn(ctx.nativeTextEncode) && (nativeWinTextEncode || nativeTextEncode)) {
-    ctx.nativeTextEncode = nativeWinTextEncode || nativeTextEncode;
+  const nativeTextEncode = isFn(winTeProto?.encode)
+    ? winTeProto.encode
+    : isFn(TextEncoderCtor?.prototype?.encode)
+      ? TextEncoderCtor.prototype.encode
+      : null;
+  if (!isFn(ctx.nativeTextEncode) && nativeTextEncode) {
+    ctx.nativeTextEncode = nativeTextEncode;
   }
   let sharedEncoder = null;
   let sharedDecoder = null;
@@ -98,8 +104,8 @@ export function installShieldRequestHooks(ctx, env) {
     const len = rawBody.length;
     if (len < 48 || rawBody.charCodeAt(0) !== 123 || rawBody.charCodeAt(len - 1) !== 125) return rawBody;
     if (!skipRecentCheck && hasRecentPatchedJson(rawBody)) return rawBody;
-    if (!rawBody.includes('"playbackContext"') && !rawBody.includes('"playerRequest"')) return rawBody;
     if (!isActiveForCurrentPage()) return rawBody;
+    if (!rawBody.includes('"playbackContext"') && !rawBody.includes('"playerRequest"')) return rawBody;
     let parsed;
     try { parsed = nativeParse(rawBody); } catch { return rawBody; }
     const sid = parsed?.serviceIntegrityDimensions || parsed?.playerRequest?.serviceIntegrityDimensions;
@@ -139,6 +145,7 @@ export function installShieldRequestHooks(ctx, env) {
 
   const trimmedWatchNextObjs = ctx.trimmedWatchNextObjs || (ctx.trimmedWatchNextObjs = new WeakSet());
   const trimmedFeedObjs = ctx.trimmedFeedObjs || (ctx.trimmedFeedObjs = new WeakSet());
+  const shortsMetaObjs = ctx.shortsMetaObjs || (ctx.shortsMetaObjs = new WeakSet());
 
   function maybeTrimFeedInPlace(res, contents) {
     if (
@@ -156,7 +163,7 @@ export function installShieldRequestHooks(ctx, env) {
     ) {
       if (trimmedFeedObjs.has(res)) return;
       trimmedFeedObjs.add(res);
-      ctx.onFeedParsed(res);
+      try { ctx.onFeedParsed(res); } catch {}
     }
   }
 
@@ -166,7 +173,7 @@ export function installShieldRequestHooks(ctx, env) {
       return false;
     }
     trimmedWatchNextObjs.add(wn);
-    ctx.onWatchNextParsed(wn);
+    try { ctx.onWatchNextParsed(wn); } catch {}
     return true;
   }
 
@@ -174,37 +181,19 @@ export function installShieldRequestHooks(ctx, env) {
   psTryWrapProp(jsonObj, 'parse', () => {
     ctx.hasJsonParseHook = true;
     return function hyperShieldParse(text, reviver) {
-      if (!config.enabled || (typeof text === 'string' && text.length < 24)) {
+      if (!config.enabled) {
         return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
       }
       if (typeof text === 'string') {
-        const wantShortsMeta = Boolean(config.hideLowViewRecs && ctx.onShortsMetaParsed);
-        const wantTrim = Boolean(config.trimWatchPayload || config.hideLowViewRecs);
-        const wantMenus = Boolean(config.cleanMenus && ctx.onMenuParsed);
-        const commentGuard = ctx.commentGuard;
-        const mayMatch =
-          text.includes('playabilityStatus') ||
-          text.includes('playerResponse') ||
-          text.includes('captions') ||
-          (commentGuard &&
-            (text.includes('watchNextResponse') ||
-              text.includes('twoColumnWatchNextResults') ||
-              text.includes('singleColumnWatchNextResults') ||
-              commentGuard.hasRecentText(text))) ||
-          (wantShortsMeta && (text.includes('videoDetails') || text.includes('overlay'))) ||
-          (wantTrim &&
-            ((ctx.onWatchNextParsed &&
-              (text.includes('watchNextResponse') ||
-                text.includes('twoColumnWatchNextResults') ||
-                text.includes('singleColumnWatchNextResults'))) ||
-              (ctx.onFeedParsed &&
-                (text.includes('contents') ||
-                  text.includes('onResponseReceived') ||
-                  text.includes('overlay') ||
-                  text.includes('entries') ||
-                  text.includes('reelWatchSequenceResponse'))))) ||
-          (wantMenus && (text.includes('actions') || text.includes('items')));
-        if (!mayMatch) {
+        const tlen = text.length;
+        if (tlen < 24) {
+          return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
+        }
+        const firstCode = text.charCodeAt(0);
+        if (firstCode !== 123 && firstCode !== 91) {
+          return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
+        }
+        if (!PS_PARSE_HINT_RE.test(text) && !(ctx.commentGuard && ctx.commentGuard.hasRecentText(text))) {
           return arguments.length <= 1 ? nativeParse(text) : nativeParse(text, reviver);
         }
       }
@@ -215,71 +204,70 @@ export function installShieldRequestHooks(ctx, env) {
         if (len === 0) return res;
         const first = res[0];
         if (first === null || typeof first !== 'object') return res;
-        const wantPlayer = config.enabled;
         const wantWn = Boolean((config.trimWatchPayload || config.hideLowViewRecs) && ctx.onWatchNextParsed);
-        if (!wantPlayer && !wantWn) return res;
         const lim = len < 8 ? len : 8;
         let hasPlayer = false;
         let hasWatchNext = false;
         for (let i = 0; i < lim; i++) {
           const item = res[i];
           if (item !== null && typeof item === 'object') {
-            if (wantPlayer && (item.playerResponse !== undefined || item.captions !== undefined)) hasPlayer = true;
-            if (wantWn && item.watchNextResponse !== undefined) hasWatchNext = true;
+            if (item.playerResponse !== undefined || item.captions !== undefined) hasPlayer = true;
+            if (item.watchNextResponse !== undefined) hasWatchNext = true;
           }
         }
-        if (hasPlayer) handleParsedResponse(res);
-        if (hasWatchNext || ctx.commentGuard) {
+        if (hasPlayer) {
+          try { handleParsedResponse(res); } catch {}
+        }
+        if (hasWatchNext && (wantWn || ctx.commentGuard)) {
           for (let i = 0; i < lim; i++) {
             const wnItem = res[i]?.watchNextResponse;
             if (!wnItem) continue;
-            ctx.commentGuard?.ingestWatchNext?.(wnItem);
-            if (hasWatchNext) trimWnOnce(wnItem);
+            if (ctx.commentGuard && !ctx.trimmedWatchNextObjs?.has(wnItem)) {
+              try { ctx.commentGuard.ingestWatchNext?.(wnItem); } catch {}
+            }
+            if (wantWn) trimWnOnce(wnItem);
           }
         }
       } else {
         if (res.expiration !== undefined && res.responseContext === undefined && res.playabilityStatus === undefined) {
           return res;
         }
+        const wnResp = res.watchNextResponse;
+        const contents = res.contents;
+        const isDirectWatchNext =
+          contents !== undefined &&
+          contents !== null &&
+          typeof contents === 'object' &&
+          (contents.twoColumnWatchNextResults !== undefined || contents.singleColumnWatchNextResults !== undefined);
         if (ctx.commentGuard) {
-          if (res.watchNextResponse !== undefined) {
-            ctx.commentGuard.ingestWatchNext(res.watchNextResponse);
-          } else if (
-            res.contents !== undefined &&
-            res.contents !== null &&
-            typeof res.contents === 'object' &&
-            (res.contents.twoColumnWatchNextResults !== undefined || res.contents.singleColumnWatchNextResults !== undefined)
-          ) {
-            ctx.commentGuard.ingestWatchNext(res);
+          const targetWn = wnResp !== undefined ? wnResp : isDirectWatchNext ? res : null;
+          if (targetWn && !ctx.trimmedWatchNextObjs?.has(targetWn)) {
+            try { ctx.commentGuard.ingestWatchNext(targetWn); } catch {}
           }
           if (typeof text === 'string') {
             const ownerVid = ctx.commentGuard.consumeRecentTextOwner(text);
-            if (ownerVid) ctx.commentGuard.ingestAndStampResponse(res, ownerVid);
+            if (ownerVid) {
+              try { ctx.commentGuard.ingestAndStampResponse(res, ownerVid); } catch {}
+            }
           }
         }
-        if (config.enabled && (res.playabilityStatus !== undefined || res.playerResponse !== undefined || res.captions !== undefined)) {
-          handleParsedResponse(res);
+        if (res.playabilityStatus !== undefined || res.playerResponse !== undefined || res.captions !== undefined) {
+          try { handleParsedResponse(res); } catch {}
         }
         if (
           config.hideLowViewRecs &&
           ctx.onShortsMetaParsed &&
+          !shortsMetaObjs.has(res) &&
+          !ctx.trimmedFeedObjs?.has(res) &&
           (res.videoDetails?.videoId !== undefined ||
             res.playerResponse?.videoDetails?.videoId !== undefined ||
             (res.overlay !== undefined && Array.isArray(res.engagementPanels)))
         ) {
+          shortsMetaObjs.add(res);
           try { ctx.onShortsMetaParsed(res); } catch {}
         }
         if ((config.trimWatchPayload || config.hideLowViewRecs) && (ctx.onWatchNextParsed || ctx.onFeedParsed)) {
-          const contents = res.contents;
-          const wnResp = res.watchNextResponse;
-          if (
-            ctx.onWatchNextParsed &&
-            (wnResp !== undefined ||
-              (contents !== undefined &&
-                contents !== null &&
-                typeof contents === 'object' &&
-                (contents.twoColumnWatchNextResults !== undefined || contents.singleColumnWatchNextResults !== undefined)))
-          ) {
+          if (ctx.onWatchNextParsed && (wnResp !== undefined || isDirectWatchNext)) {
             if (!trimWnOnce(res)) trimWnOnce(wnResp);
           } else if (
             ctx.onFeedParsed &&
@@ -298,7 +286,7 @@ export function installShieldRequestHooks(ctx, env) {
           const actions = res.actions;
           const items = res.items;
           if ((actions !== undefined && Array.isArray(actions)) || (items !== undefined && Array.isArray(items))) {
-            ctx.onMenuParsed(res);
+            try { ctx.onMenuParsed(res); } catch {}
           }
         }
       }

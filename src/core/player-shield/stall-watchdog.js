@@ -26,14 +26,24 @@ export function hasHealthyForwardBuffer(video) {
     return true;
   }
 }
-export function isPlayerBufferingEmpty(player, requireZeroRes = false) {
+function snapshotPlayerStats(player) {
   try {
-    if (!player?.getPlayerStateObject?.()?.isBuffering) return false;
+    if (!player?.getPlayerStateObject?.()?.isBuffering) {
+      return { buffering: false, emptyBuf: false, zeroRes: false };
+    }
     const st = player.getStatsForNerds?.();
-    return isBufferHealthEmpty(st) && (!requireZeroRes || st?.resolution === '0x0');
+    return {
+      buffering: true,
+      emptyBuf: isBufferHealthEmpty(st),
+      zeroRes: st?.resolution === '0x0',
+    };
   } catch {
-    return false;
+    return { buffering: false, emptyBuf: false, zeroRes: false };
   }
+}
+export function isPlayerBufferingEmpty(player, requireZeroRes = false) {
+  const snap = snapshotPlayerStats(player);
+  return snap.buffering && snap.emptyBuf && (!requireZeroRes || snap.zeroRes);
 }
 export function isPlayerStalledAtStart(player) {
   if (!player) return false;
@@ -75,11 +85,14 @@ export function psCreateStallWatchdog(ctx, env) {
   let stallTimer = null;
   let pendingColdVideo = null;
   let seekSeq = 0;
+  let gen = 0;
   function clearStall() {
+    gen += 1;
     pendingColdVideo = null;
     stallTimer = clearTimer(natives, stallTimer);
   }
   function onSeek(video) {
+    if (video && video.seeking === false) return;
     seekSeq += 1;
     if (stallTimer === null) return;
     clearStall();
@@ -111,6 +124,7 @@ export function psCreateStallWatchdog(ctx, env) {
     let delayMs;
     let earlyStartStall = false;
     let earlyStartTime = 0;
+    const armedGen = gen;
     const armedSeekSeq = seekSeq;
     const armedSeekTime = isSeeking ? psReadCurrentTime(player, video) : 0;
     if (st.patchedOnce) {
@@ -125,20 +139,23 @@ export function psCreateStallWatchdog(ctx, env) {
       delayMs = isSeeking ? SHIELD_SEEK_STALL_MS : SHIELD_STALL_UNPATCHED_MS;
     }
     const myTimerId = natives.setTimeout(() => {
-      if (stallTimer !== myTimerId) return;
+      if (stallTimer !== myTimerId || gen !== armedGen) return;
       stallTimer = null;
       if (!env.isActive() || video.ended) return;
       const cur = env.watch();
       if (!cur.videoId || cur.videoId !== videoId || !cur.player || isVideoActivelyPaused(video, cur.player)) return;
       const curSt = env.vidState(videoId);
-      if (isPlayerStalledAtStart(cur.player)) {
+      const snap = snapshotPlayerStats(cur.player);
+      const v = cur.player.querySelector?.('video');
+      const healthyBuf = (v && v.readyState >= 1 && hasHealthyForwardBuffer(v)) || hasHealthyForwardBuffer(video);
+      if (!healthyBuf && snap.buffering && snap.emptyBuf && snap.zeroRes) {
         if (isColdInitialBlocked(curSt, video)) return;
         env.reload(videoId, curSt.patchedOnce && curSt.idx === curSt.lastPatchedIdx, 'stall');
         return;
       }
-      if (hasHealthyForwardBuffer(video)) return;
+      if (healthyBuf) return;
       if (!curSt.patchedOnce) {
-        if (isPlayerBufferingEmpty(cur.player)) {
+        if (snap.buffering && snap.emptyBuf) {
           if (isSeeking) {
             if (!video.seeking || seekSeq !== armedSeekSeq) return;
             const curNow = psReadCurrentTime(cur.player, video);
@@ -149,14 +166,15 @@ export function psCreateStallWatchdog(ctx, env) {
             env.reload(videoId, false, 'stall');
           }
         }
-      } else if (isSeeking && video.seeking && seekSeq === armedSeekSeq && isPlayerBufferingEmpty(cur.player)) {
+      } else if (isSeeking && video.seeking && seekSeq === armedSeekSeq && snap.buffering && snap.emptyBuf) {
         const curNow = psReadCurrentTime(cur.player, video);
         if (Math.abs(curNow - armedSeekTime) < 0.5) {
           env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'seek_stall');
         }
-      } else if (earlyStartStall && isPlayerEarlyStartStall(cur.player, cur.startSeconds)) {
+      } else if (earlyStartStall && snap.buffering && snap.emptyBuf && !(v && v.readyState >= 2 && healthyBuf)) {
         const curNow = psReadCurrentTime(cur.player, video);
-        if (Math.abs(curNow - earlyStartTime) < 0.25) {
+        const baseStart = Number.isFinite(cur.startSeconds) && cur.startSeconds > 0 ? cur.startSeconds : 0;
+        if (curNow <= baseStart + 1.5 && Math.abs(curNow - earlyStartTime) < 0.25) {
           env.reload(videoId, curSt.idx === curSt.lastPatchedIdx, 'early_stall');
         }
       }

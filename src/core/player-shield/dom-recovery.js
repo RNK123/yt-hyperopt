@@ -33,7 +33,6 @@ export function createShieldDomRecovery(ctx, env) {
   let popupObserver = null;
   let observedPopupHost = null;
   const popupToastObservers = new Map();
-  const dialogObservers = new Map();
   const lazyHostObservers = new Map();
   const trackedVideos = typeof WeakSet === 'function' ? new WeakSet() : null;
   let lastVideoPauseAt = 0;
@@ -46,8 +45,20 @@ export function createShieldDomRecovery(ctx, env) {
   let observedMoviePlayer = null;
   let ytpErrorObserver = null;
   let observedYtpError = null;
+  let errorCheckQueued = false;
   let hiddenToastCount = 0;
   let pendingResume = null;
+
+  function queueErrorCheck() {
+    if (errorCheckQueued || !env.isActive()) return;
+    errorCheckQueued = true;
+    const run = () => {
+      errorCheckQueued = false;
+      if (env.isActive()) checkPlayerErrorState();
+    };
+    if (isFn(queueMicrotask)) queueMicrotask(run);
+    else run();
+  }
   const errRetry = createErrorRetryController(natives, env, () => checkPlayerErrorState(), {
     onExhausted: () => {
       if (!isLiveVideoPlaying(doc?.getElementById?.('movie_player'))) {
@@ -243,23 +254,6 @@ export function createShieldDomRecovery(ctx, env) {
       bd.style?.setProperty?.('display', 'none', 'important');
     }
   }
-  function clearDialogObservers() {
-    for (const obs of dialogObservers.values()) {
-      try { obs?.disconnect?.(); } catch {}
-    }
-    dialogObservers.clear();
-  }
-  function ensureDialogObserved(dialog) {
-    if (!dialog || !isFn(win.MutationObserver) || dialogObservers.has(dialog)) return;
-    const obs = new win.MutationObserver(() => {
-      if (!env.isActive()) return;
-      scanEnforcementDialogs(dialog);
-    });
-    try {
-      obs.observe(dialog, { attributes: true, attributeFilter: ['opened'], childList: true });
-      dialogObservers.set(dialog, obs);
-    } catch {}
-  }
   function scanEnforcementDialogs(root) {
     if (!root || !env.isOn()) return false;
     let dismissedAny = false;
@@ -274,7 +268,6 @@ export function createShieldDomRecovery(ctx, env) {
       for (let i = 0; i < dialogs.length; i++) {
         const dialog = dialogs[i];
         if (!dialog) continue;
-        ensureDialogObserved(dialog);
         const enforcement = dialog.querySelector?.(PS_ENFORCEMENT_SEL) || null;
         if (!enforcement) {
           restoreHiddenEnforcementDialog(dialog);
@@ -433,7 +426,6 @@ export function createShieldDomRecovery(ctx, env) {
     obs.observe(host, {
       childList: true,
       subtree: true,
-      characterData: true,
       attributes: true,
       attributeFilter: ['class', 'opened', 'hidden', 'aria-hidden'],
     });
@@ -502,15 +494,16 @@ export function createShieldDomRecovery(ctx, env) {
       if (!relevant) {
         for (let i = 0; i < mutations.length; i++) {
           const m = mutations[i];
+          if (m?.type === 'attributes') {
+            if (isDialogEl(m.target)) {
+              enforcementRelevant = true;
+            }
+            continue;
+          }
           const removed = m?.removedNodes;
           if (removed && removed.length > 0 && popupToastObservers.size > 0) {
             for (let j = 0; j < removed.length; j++) {
               const r = removed[j];
-              const directDialogObs = dialogObservers.get(r);
-              if (directDialogObs) {
-                directDialogObs.disconnect?.();
-                dialogObservers.delete(r);
-              }
               const directObs = popupToastObservers.get(r);
               if (directObs) {
                 directObs.disconnect?.();
@@ -533,11 +526,7 @@ export function createShieldDomRecovery(ctx, env) {
             for (let j = 0; j < added.length; j++) {
               const n = added[j];
               if (!n || (typeof n.nodeType === 'number' && n.nodeType !== 1)) continue;
-              if (isDialogEl(n)) {
-                ensureDialogObserved(n);
-                relevant = true;
-                enforcementRelevant = true;
-              } else if (isEnforcementEl(n)) {
+              if (isDialogEl(n) || isEnforcementEl(n)) {
                 relevant = true;
                 enforcementRelevant = true;
               }
@@ -581,7 +570,7 @@ export function createShieldDomRecovery(ctx, env) {
         scanEnforcementDialogs(popupHost);
       }
     });
-    obs.observe(popupHost, { childList: true });
+    obs.observe(popupHost, { childList: true, subtree: true, attributes: true, attributeFilter: ['opened'] });
     popupObserver = obs;
     attachExistingPopupToastHosts(popupHost);
     scanSnackbars(popupHost);
@@ -619,7 +608,7 @@ export function createShieldDomRecovery(ctx, env) {
         errorScreenObserver = new win.MutationObserver(() => {
           if (!env.isActive()) return;
           if (toggleErrorScreenVisibility.isHidden() && (!env.href?.()?.watch || isLiveVideoPlaying(doc.getElementById?.('movie_player')))) { keepErrorScreenHidden(); return; }
-          errRetry.queue();
+          queueErrorCheck();
         });
         errorScreenObserver.observe(errScreen, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] });
         observedErrorScreen = errScreen;
@@ -634,7 +623,7 @@ export function createShieldDomRecovery(ctx, env) {
           if (!ytpErr) return;
           if (ytpErr !== observedYtpError) attachScopedObservers();
           if (toggleErrorScreenVisibility.isHidden() && (!env.href?.()?.watch || isLiveVideoPlaying(mpEl))) { keepErrorScreenHidden(); return; }
-          errRetry.queue();
+          queueErrorCheck();
         });
         try { moviePlayerObserver.observe(mpEl, { childList: true }); observedMoviePlayer = mpEl; } catch {}
       }
@@ -644,7 +633,7 @@ export function createShieldDomRecovery(ctx, env) {
         ytpErrorObserver = new win.MutationObserver(() => {
           if (!env.isActive()) return;
           if (toggleErrorScreenVisibility.isHidden() && (!env.href?.()?.watch || isLiveVideoPlaying(doc.getElementById?.('movie_player')))) { keepErrorScreenHidden(); return; }
-          errRetry.queue();
+          queueErrorCheck();
         });
         try { ytpErrorObserver.observe(ytpErrEl, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'style'] }); observedYtpError = ytpErrEl; } catch {}
       }
@@ -666,7 +655,6 @@ export function createShieldDomRecovery(ctx, env) {
     try {
       for (const obs of [snackbarObserver, popupObserver, flexyObserver, errorScreenObserver, moviePlayerObserver, ytpErrorObserver]) obs?.disconnect?.();
       clearPopupToastObservers();
-      clearDialogObservers();
       clearLazyHostObservers();
     } catch {}
     errRetry.clear();

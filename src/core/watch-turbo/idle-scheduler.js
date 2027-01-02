@@ -484,7 +484,11 @@ export function createIdleSchedulerBoost(ctx) {
           stats.schedulerJobsPromoted += 1;
           if (!microFlushScheduled) {
             microFlushScheduled = true;
-            enqueueMicrotask(flushMicroJobs);
+            if (priority < 3 && ctx.doc?.readyState === 'loading' && isFn(win.requestIdleCallback)) {
+              win.requestIdleCallback(flushMicroJobs, { timeout: 100 });
+            } else {
+              enqueueMicrotask(flushMicroJobs);
+            }
           }
           return jobId;
         }

@@ -30,6 +30,10 @@ import { attachAutoplayPrefetch, attachWatchTurboInteractions } from './watch-tu
 
 export * from './watch-turbo/extractors.js';
 
+const WT_HANDLE_PATH_RE = /^\/@[^/?#]+\/?$/;
+const WT_SHORTS_NAV_RE = /(?:^|\/)shorts(?:\/|[?#]|$)/;
+const WT_LC_PARAM_RE = /[?&]lc=/;
+
 export function installWatchTurbo(ctx) {
   const { win, doc, config, natives } = ctx;
 
@@ -245,7 +249,7 @@ export function installWatchTurbo(ctx) {
       hasLc:
         typeof hasLcOverride === 'boolean'
           ? hasLcOverride
-          : cleanUrl && (cleanUrl.includes('lc') || cleanUrl.includes('%'))
+          : cleanUrl && (WT_LC_PARAM_RE.test(cleanUrl) || cleanUrl.includes('%'))
             ? hasLinkedCommentParam(win, cleanUrl)
             : false,
       fromKey: getLocationKey(),
@@ -280,8 +284,8 @@ export function installWatchTurbo(ctx) {
     const navUrl = (isStr(destUrl) && destUrl) || metaUrl || '';
     const weVid = ep?.watchEndpoint?.videoId || (navUrl ? extractNavVideoId(navUrl) : null) || null;
     const navHasLc =
-      (isStr(destUrl) && (destUrl.includes('lc') || destUrl.includes('%')) && hasLinkedCommentParam(win, destUrl)) ||
-      (metaUrl && (metaUrl.includes('lc') || metaUrl.includes('%')) && hasLinkedCommentParam(win, metaUrl)) ||
+      (isStr(destUrl) && (WT_LC_PARAM_RE.test(destUrl) || destUrl.includes('%')) && hasLinkedCommentParam(win, destUrl)) ||
+      (metaUrl && (WT_LC_PARAM_RE.test(metaUrl) || metaUrl.includes('%')) && hasLinkedCommentParam(win, metaUrl)) ||
       Boolean(!navUrl && prevNav && weVid && prevNav.videoId === weVid && prevNav.hasLc);
     if (navUrl) {
       setPendingNav(navUrl, weVid, 15_000, navHasLc);
@@ -480,7 +484,7 @@ export function installWatchTurbo(ctx) {
     const prevNavB = rt.navB;
     const prevNavS = rt.navS;
     recordNavTargetFromEndpoint(ev?.detail?.endpoint, destUrl);
-    const curWatchVid = extractCurrentVideoId(win.location?.href);
+    const curWatchVid = getCachedCurrentVideoId();
     const destWatchVid = rt.navW?.target?.videoId || extractCurrentVideoId(navUrl, win.location?.origin || 'https://www.youtube.com');
     if (!curWatchVid || !destWatchVid || destWatchVid !== curWatchVid) {
       rt.abortWatchNextConts(destWatchVid || null);
@@ -502,7 +506,7 @@ export function installWatchTurbo(ctx) {
         prevNavB &&
         Date.now() - prevNavB.ts < 500 &&
         !(ev?.detail?.endpoint?.browseEndpoint?.params) &&
-        (!navUrl || /^\/@[^/?#]+\/?$/.test(navUrl))
+        (!navUrl || WT_HANDLE_PATH_RE.test(navUrl))
       ) {
         rt.navB = prevNavB;
       }
@@ -521,7 +525,7 @@ export function installWatchTurbo(ctx) {
       Boolean(rt.navW) ||
       (!navUrl && !rt.navB && !rt.navS && wtIsWatchOrLivePath(win));
     const isShortsDest =
-      /(?:^|\/)shorts(?:\/|[?#]|$)/.test(navUrl) || Boolean(rt.navS);
+      WT_SHORTS_NAV_RE.test(navUrl) || Boolean(rt.navS);
     shorts.onShortsNavStart(isShortsDest);
     if (isWatchDest) {
       if (getWatchInFlight.size > 0) {
@@ -567,7 +571,7 @@ export function installWatchTurbo(ctx) {
     rt.navW = null;
     rt.navB = null;
     rt.navS = null;
-    const curVid = extractCurrentVideoId(win.location?.href);
+    const curVid = getCachedCurrentVideoId();
     rt.abortWatchNextConts(curVid);
     if (config.warpWatchPrefetch || config.warpBrowsePrefetch) {
       if (auth.isLoggedIn() && (!auth.captured.hasAuth || auth.getAuthAgeMs() > 180_000)) {
@@ -592,7 +596,7 @@ export function installWatchTurbo(ctx) {
   }, { passive: true });
 
   onSharedEvent(win, 'popstate', () => {
-    rt.abortWatchNextConts(extractCurrentVideoId(win.location?.href));
+    rt.abortWatchNextConts(getCachedCurrentVideoId());
     clearActiveNav(true);
     const now = Date.now();
     rt.popUntil = now + 2500;

@@ -313,6 +313,7 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         const nParsedObj = nBytes ? (nRes.parsedObj || wtScheduleIdlePreparse(ctx, rt, nRes.bodyBytes || nRes.bodyText || nBytes)) : null;
         rec.splitChunks = { pPrefix: null, pBytes, pSuffix: null, nPrefix: null, nBytes, nSuffix: null, pParsedObj, nParsedObj };
         splitState.playerRes = null;
+        splitState.gvOrigins = null;
         splitState.rec = rec;
         splitState.done = true;
         storeBoundedGetWatch(rt.gwC, key, rec);
@@ -327,6 +328,8 @@ export function startSplitWatchPrefetch(ctx, rt, com, target, key, rawPayloads, 
         try { prefetchClearTimer(prefetchTimer); } catch {}
         prefetchTimer = null;
       }
+      splitState.playerRes = null;
+      splitState.gvOrigins = null;
       releaseSlot();
     });
 

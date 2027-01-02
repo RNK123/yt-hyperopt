@@ -1,6 +1,7 @@
 const WT_IDLE_SCROLL_PAUSE_MS = 220;
 const WT_IDLE_MAX_UI_SLICE_JOBS = 256;
 const WT_IDLE_UI_SLICE_BUDGET_MS = 6;
+const WT_IDLE_MAX_TRACKED_IDS = 512;
 
 export function wtIdleCreateUiSliceQueue({ ctx, win, enqueueMicrotask, nowMs, hasMicroJobs }) {
   const highIds = [];
@@ -43,7 +44,7 @@ export function wtIdleCreateUiSliceQueue({ ctx, win, enqueueMicrotask, nowMs, ha
             const wrapped = () => { rehomed.delete(id); cb(); };
             const nativeId = nativeAdd.call(nativeInst, wrapped, priority, 0);
             if (id < 0 && nativeId != null) {
-              if (rehomed.size >= 256) rehomed.delete(rehomed.keys().next().value);
+              if (rehomed.size >= WT_IDLE_MAX_TRACKED_IDS) rehomed.delete(rehomed.keys().next().value);
               rehomed.set(id, nativeId);
             }
           } catch {}
@@ -102,7 +103,14 @@ export function wtIdleCreateUiSliceQueue({ ctx, win, enqueueMicrotask, nowMs, ha
 
   function enqueue(fn, high, id) { (high ? highIds : sliceIds).push(id); (high ? highFns : sliceFns).push(fn); schedule(); }
   function cancel(id) {
-    if (id < 0 && (hasMicroJobs() || hasPending())) { cancelled.add(id); return true; }
+    if (id < 0 && (hasMicroJobs() || hasPending())) {
+      if (cancelled.size >= WT_IDLE_MAX_TRACKED_IDS) {
+        const oldest = cancelled.values().next().value;
+        if (oldest !== undefined) cancelled.delete(oldest);
+      }
+      cancelled.add(id);
+      return true;
+    }
     return false;
   }
   function setNativeScheduler(add, inst) { nativeAdd = add; nativeInst = inst; }

@@ -49,6 +49,34 @@ export function extractVideoIdFromPayload(payload) {
   return isStr(id) && id ? id : null;
 }
 
+export function analyzePlayerResponse(obj) {
+  if (!isObj(obj)) return { videoId: null, shape: 'none', pr: null, isArray: false };
+  if (Array.isArray(obj)) {
+    const lim = Math.min(obj.length, 8);
+    for (let i = 0; i < lim; i++) {
+      const item = obj[i];
+      if (!isObj(item)) continue;
+      const pr = isObj(item.playerResponse) ? item.playerResponse : null;
+      const id = pr?.videoDetails?.videoId;
+      if (isStr(id) && id) return { videoId: id, shape: 'array', pr, isArray: true };
+    }
+    return { videoId: null, shape: 'array', pr: null, isArray: true };
+  }
+  if (isStr(obj.videoDetails?.videoId) && obj.videoDetails.videoId) {
+    return { videoId: obj.videoDetails.videoId, shape: 'direct', pr: obj, isArray: false };
+  }
+  if (isObj(obj.playerResponse)) {
+    const id = obj.playerResponse.videoDetails?.videoId;
+    return {
+      videoId: isStr(id) && id ? id : null,
+      shape: 'wrapped',
+      pr: obj.playerResponse,
+      isArray: false,
+    };
+  }
+  return { videoId: null, shape: 'other', pr: null, isArray: false };
+}
+
 function extractButtonUrl(btn) {
   if (!isObj(btn)) return null;
   const url =
@@ -431,6 +459,7 @@ export function patchPlaybackPayload(payload, mode = 'param_first', options = {}
 
 const SHIELD_TIMEDTEXT_EXP_RE = /(?:^|[?&])exp=([^&]*)/;
 const SHIELD_TIMEDTEXT_SPARAMS_RE = /(?:^|[?&])sparams=([^&]*)/;
+const SHIELD_PCT_2C_G_RE = /%2[cC]/g;
 
 export function restoreCaptionTrackPotExp(pr) {
   const tracks = pr.captions?.playerCaptionsTracklistRenderer?.captionTracks;
@@ -442,14 +471,14 @@ export function restoreCaptionTrackPotExp(pr) {
     if (!isStr(url) || !url.includes('/api/timedtext')) continue;
     const sparamsMatch = SHIELD_TIMEDTEXT_SPARAMS_RE.exec(url);
     if (sparamsMatch) {
-      const signed = sparamsMatch[1].replace(/%2[cC]/g, ',').split(',');
+      const signed = sparamsMatch[1].replace(SHIELD_PCT_2C_G_RE, ',').split(',');
       if (signed.includes('exp')) continue;
     }
     const expMatch = SHIELD_TIMEDTEXT_EXP_RE.exec(url);
     if (!expMatch) {
       tr.baseUrl = `${url}${url.includes('?') ? '&' : '?'}exp=xpe`;
       modified = true;
-    } else if (!expMatch[1].replace(/%2[cC]/g, ',').split(',').includes('xpe')) {
+    } else if (!expMatch[1].replace(SHIELD_PCT_2C_G_RE, ',').split(',').includes('xpe')) {
       const prefix = expMatch[0];
       const nextVal = expMatch[1] ? `${expMatch[1]},xpe` : 'xpe';
       tr.baseUrl = url.replace(prefix, `${prefix.slice(0, prefix.indexOf('=') + 1)}${nextVal}`);

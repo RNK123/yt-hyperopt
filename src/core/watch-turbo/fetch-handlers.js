@@ -15,6 +15,7 @@ import {
   tapResponseClone,
   wakeStreamPull,
   wtBindAbortSignal,
+  wtCancelBodySafe,
   wtSafeAbort,
   wtWaitFlightWithTimeoutAndAbort,
   wtBuildWatchRequestPayloads,
@@ -334,7 +335,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
       return wtWaitFlightWithTimeoutAndAbort(entry.promise, reqSignal, entry.abortController, 6000)
         .then((res) => {
           if (reqSignal?.aborted) {
-            res?.body?.cancel?.()?.catch?.(() => {});
+            wtCancelBodySafe(res);
             if (entry.streamState && !entry.streamState.done) {
               cancelStreamState(entry.streamState);
             }
@@ -345,10 +346,18 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
               ctx.onShieldPrefetchClaimed?.(target.videoId);
             }
             stats.getWatchHits += 1;
-            scannerApi.tapClone(res, reqSignal);
+            const detachPostAbort = wtBindAbortSignal(reqSignal, () => {
+              wtCancelBodySafe(res);
+              if (entry.streamState && !entry.streamState.done) cancelStreamState(entry.streamState);
+            });
+            try {
+              scannerApi.tapClone(res, reqSignal);
+            } finally {
+              detachPostAbort();
+            }
             return res;
           }
-          res?.body?.cancel?.()?.catch?.(() => {});
+          wtCancelBodySafe(res);
           return claimActiveEntry() || baseFetch.apply(thisArg, args);
         }, (err) => {
           if (reqSignal?.aborted) {
@@ -431,23 +440,27 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
     const useSplit = shouldUseSplitWatch(win, rt);
     const hasWatchCacheOrFlight = rt.gwC.size > 0 || rt.gwF.size > 0;
     if ((hasWatchCacheOrFlight || useSplit) && canInspectOpaqueBody(input, init)) {
+      let poProbeLaunched = false;
+      const launchPoTokenProbeOnce = () => {
+        if (poProbeLaunched || !rt.needsPoTokenCapture?.()) return;
+        poProbeLaunched = true;
+        readRequestBodyJson(win, rt.dec, input, init)
+          .then((parsed) => {
+            if (parsed) {
+              extractTargetFromGetWatchBody(parsed);
+              if (parsed.playerRequest && !parsed.playerRequest.serviceIntegrityDimensions?.poToken) {
+                rt.notePoTokenProbeMiss?.();
+              }
+            }
+          })
+          .catch(() => {});
+      };
       if (freshNav && freshNav.confirmed && freshNav.target?.videoId && !scannerApi.isLcFor(freshNav.target.videoId)) {
         if (
           findMatchingWatchKey(rt.gwC, freshNav.target, hintStartTimeSecs, true, now, (rec) => !rec.claimedPlayer && !rec.claimedNext) ||
           findMatchingWatchKey(rt.gwF, freshNav.target, hintStartTimeSecs, false, now, (entry) => !entry.claimedPlayer && !entry.claimedNext)
         ) {
-          if (rt.needsPoTokenCapture?.()) {
-            readRequestBodyJson(win, rt.dec, input, init)
-              .then((parsed) => {
-                if (parsed) {
-                  extractTargetFromGetWatchBody(parsed);
-                  if (parsed.playerRequest && !parsed.playerRequest.serviceIntegrityDimensions?.poToken) {
-                    rt.notePoTokenProbeMiss?.();
-                  }
-                }
-              })
-              .catch(() => {});
-          }
+          launchPoTokenProbeOnce();
           rt.navW = null;
           return lookupGetWatchCacheOrInFlight(freshNav.target, reqSignal, baseFetch, thisArg, args, {
             hintStartTimeSecs,
@@ -472,18 +485,7 @@ export function createWatchTurboFetchHandlers(ctx, rt, scannerApi, hist, boost, 
           !hasAnyKeyForVideoId(rt.gwC, freshNav.target.videoId) &&
           !hasAnyKeyForVideoId(rt.gwF, freshNav.target.videoId)
         ) {
-          if (rt.needsPoTokenCapture?.()) {
-            readRequestBodyJson(win, rt.dec, input, init)
-              .then((parsed) => {
-                if (parsed) {
-                  extractTargetFromGetWatchBody(parsed);
-                  if (parsed.playerRequest && !parsed.playerRequest.serviceIntegrityDimensions?.poToken) {
-                    rt.notePoTokenProbeMiss?.();
-                  }
-                }
-              })
-              .catch(() => {});
-          }
+          launchPoTokenProbeOnce();
           const fastTarget = freshNav.target;
           rt.navW = null;
           return lookupGetWatchCacheOrInFlight(fastTarget, reqSignal, baseFetch, thisArg, args, {

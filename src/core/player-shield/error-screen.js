@@ -10,7 +10,9 @@ export const PS_PLAYER_YTP_ERROR_SEL = '#movie_player .ytp-error';
 export const PS_CAPTCHA_GUARD_SEL = 'player-captcha-view-model, [class*="captcha" i], iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="turnstile" i]';
 export const PS_SHIELD_RECOVERING_ATTR = 'data-ytho-shield-recovering';
 const PS_MINI_ERROR_SEL = 'yt-playability-error-supported-renderers.ytdMiniplayerPlayerContainerPlayabilityError';
-const PS_EMBEDDED_NUMERIC_ERR_RE = /(?:^|\D)(\d{6,12})(?:\D|$)/g;
+const PS_RESUME_VERIFY_TTL_MS = 20000;
+
+// --- Boot-critical error-screen helpers (used by CORE_BOOT_FILES) ---
 
 export function findErrorScreenEl(doc) {
   const watchEl = doc?.querySelector?.(PS_WATCH_ERROR_SCREEN_SEL) || null;
@@ -109,8 +111,8 @@ export function psPerformShieldReload({ ctx, win, doc, stats, natives, env, play
     player.loadVideoById(targetId, resumeAt);
     if (stats) stats.playerShieldRecoveries += 1;
     ctx?.recordDiagEvent?.('player-shield', 'recovery', `reason=${reason || 'error'} mode=${SHIELD_MODES[st?.idx ?? 0]} retry=${st?.retries ?? 1}`);
-    natives?.setTimeout?.(() => psMaybeRestorePlaylist(win, doc, player), 400);
-    return { ok: true, cooldown: false, exhausted: false };
+    const playlistTimer = natives?.setTimeout?.(() => psMaybeRestorePlaylist(win, doc, player), 400) ?? null;
+    return { ok: true, cooldown: false, exhausted: false, playlistTimer };
   } catch {
     return { ok: false, cooldown: false, exhausted: false };
   }
@@ -127,10 +129,25 @@ export function isElDomHidden(el) {
 
 export function hasNumericErrorCodeText(text) {
   if (!isStr(text) || text.length < 6) return false;
-  PS_EMBEDDED_NUMERIC_ERR_RE.lastIndex = 0;
-  let match;
-  while ((match = PS_EMBEDDED_NUMERIC_ERR_RE.exec(text)) !== null) {
-    if (match[1] !== '2802245') return true;
+  const len = text.length;
+  let i = 0;
+  while (i < len) {
+    const c = text.charCodeAt(i);
+    if (c >= 48 && c <= 57) {
+      const start = i;
+      i += 1;
+      while (i < len) {
+        const d = text.charCodeAt(i);
+        if (d < 48 || d > 57) break;
+        i += 1;
+      }
+      const runLen = i - start;
+      if (runLen >= 6 && runLen <= 12) {
+        if (runLen !== 7 || text.slice(start, i) !== '2802245') return true;
+      }
+    } else {
+      i += 1;
+    }
   }
   return false;
 }
@@ -331,7 +348,7 @@ export function createBootErrorGuard(ctx, env) {
   });
   let disposed = false;
   let pendingBootResume = null;
-  const PS_RESUME_VERIFY_TTL_MS = 20000;
+  let playlistRestoreTimer = null;
 
   let spineObs = null;
   let spineTarget = null;
@@ -565,6 +582,8 @@ export function createBootErrorGuard(ctx, env) {
       });
       if (res.cooldown) { errRetry.arm(); return; }
       if (!res.ok) return;
+      if (playlistRestoreTimer !== null) clearTimer(natives, playlistRestoreTimer);
+      playlistRestoreTimer = res.playlistTimer ?? null;
       env.clearPendingError?.();
       errRetry.clear();
     } catch {}
@@ -595,7 +614,10 @@ export function createBootErrorGuard(ctx, env) {
     if (pr.attempts >= 2) pendingBootResume = null;
     return false;
   }
-  function clearBootResume() { pendingBootResume = null; }
+  function clearBootResume() {
+    pendingBootResume = null;
+    playlistRestoreTimer = clearTimer(natives, playlistRestoreTimer);
+  }
 
   function attachWatchNodes() {
     if (disposed) return;
@@ -612,6 +634,7 @@ export function createBootErrorGuard(ctx, env) {
   const dispose = () => {
     disposed = true;
     errRetry.clear();
+    playlistRestoreTimer = clearTimer(natives, playlistRestoreTimer);
     disconnectAll();
   };
 

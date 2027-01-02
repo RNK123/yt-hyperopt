@@ -25,7 +25,7 @@ import {
 import { claimSplitWatchPlayer } from './split-watch.js';
 import { createShortsSequenceManager } from './shorts-sequence.js';
 
-const SHORTS_CACHE_MAX_ENTRIES = 6;
+const SHORTS_CACHE_MAX_ENTRIES = 8;
 const SHORTS_CACHE_TTL_MS = 30_000;
 const SHORTS_BACK_REUSE_TTL_MS = 20_000;
 const SHORTS_MAX_TRACKED_IDS = 64;

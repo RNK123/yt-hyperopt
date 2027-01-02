@@ -192,12 +192,16 @@ export function storeBoundedGetWatch(
   maxEntries = MAX_GET_WATCH_CACHE_ENTRIES,
   maxTotalBytes = MAX_GET_WATCH_TOTAL_CACHE_BYTES
 ) {
+  const recBytes = rec?.byteLength || rec?.bytes?.byteLength || 0;
+  if (recBytes > maxTotalBytes) {
+    wtCancelRecordPreparse(rec);
+    return;
+  }
   if (map.has(key)) {
     const prev = map.get(key);
     if (prev && prev !== rec) wtCancelRecordPreparse(prev);
     map.delete(key);
   }
-  const recBytes = rec?.byteLength || rec?.bytes?.byteLength || 0;
   let totalBytes = recBytes;
   const now = Date.now();
   for (const [k, existing] of map.entries()) {

@@ -179,6 +179,12 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
     if (abortController) rt.nextAbortControllers.set(key, abortController);
   }
 
+  function findGlobalWatchHit(target) {
+    if (rt.gwC?.size > 0 && findMatchingWatchKey(rt.gwC, target, null, true)) return true;
+    if (rt.gwF?.size > 0 && findMatchingWatchKey(rt.gwF, target, null, false)) return true;
+    return false;
+  }
+
   function prefetchWatchNext(target, { urgent = false } = {}) {
     if (!config.enabled || !config.warpWatchPrefetch || !target) return;
     if (!rt.canStart(2, urgent)) return;
@@ -195,10 +201,7 @@ export function createWatchTurboPrefetcher(ctx, rt, scannerApi) {
       return;
     }
     // Skip redundant /next prefetch if split-watch or /get_watch already caches or is fetching this target.
-    if (
-      (rt.gwC?.size > 0 && findMatchingWatchKey(rt.gwC, target, null, true)) ||
-      (rt.gwF?.size > 0 && findMatchingWatchKey(rt.gwF, target, null, false))
-    ) {
+    if (findGlobalWatchHit(target)) {
       return;
     }
 
